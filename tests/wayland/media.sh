@@ -121,21 +121,31 @@ check "media M6: the player is resumed after the last recording" nested_wait 4 f
 settle_media
 
 # --- M7. Hängende Player: Halten und Loslassen bleiben so schnell wie sonst ----------------------------------------------
+# Eine Messung (Drücken bis `start`, Loslassen bis `stop` am Daemon) mit den Werten in dt_start/dt_stop; Kontrolle ohne Hänger
+# unmittelbar davor, damit nur der Hänger den Unterschied macht (Zustand der Oberfläche und Last gleich)
+measure_hold() {
+    local st0 sp0 t
+    st0=$(count start)
+    t=$(now_ns)
+    hold_down
+    nested_wait 3 at_least start $((st0 + 1)) || return 1
+    dt_start=$((($(last_ns start) - t) / 1000000))
+    sleep 1.0
+    sp0=$(count stop)
+    t=$(now_ns)
+    hold_up
+    nested_wait 3 at_least stop $((sp0 + 1)) || return 1
+    dt_stop=$((($(last_ns stop) - t) / 1000000))
+    sleep 0.4
+}
+measure_hold || bad "media M7: control recording"
+dt_start_ctl=$dt_start dt_stop_ctl=$dt_stop
+settle_media
 kill -STOP "${FM_PID[qqalpha]}"
-st0=$(count start)
-t_press=$(now_ns)
-hold_down
-check "media M7: recording starts with a hung player on the bus" nested_wait 3 at_least start $((st0 + 1))
-dt_start_hung=$((($(last_ns start) - t_press) / 1000000))
-sleep 1.0
-sp0=$(count stop)
-t_rel=$(now_ns)
-hold_up
-nested_wait 3 at_least stop $((sp0 + 1))
-dt_stop_hung=$((($(last_ns stop) - t_rel) / 1000000))
-check "media M7: start with a hung player is as fast as without ($dt_start_hung ms against $dt_start_ok ms)" test "$dt_start_hung" -lt $((dt_start_ok + 250))
-check "media M7: stop with a hung player is as fast as without ($dt_stop_hung ms against $dt_stop_ok ms)" test "$dt_stop_hung" -lt $((dt_stop_ok + 250))
-sleep 0.4
+measure_hold || bad "media M7: recording with a hung player"
+dt_start_hung=$dt_start dt_stop_hung=$dt_stop
+check "media M7: start with a hung player is as fast as without ($dt_start_hung ms against $dt_start_ctl ms)" test "$dt_start_hung" -lt $((dt_start_ctl + 250))
+check "media M7: stop with a hung player is as fast as without ($dt_stop_hung ms against $dt_stop_ctl ms)" test "$dt_stop_hung" -lt $((dt_stop_ctl + 250))
 check "media M7: dictate-ui is alive" ui_alive
 kill -CONT "${FM_PID[qqalpha]}"
 settle_media
@@ -143,19 +153,10 @@ fm_stop qqalpha
 sleep 0.3
 # ein Player, der Pause nie beantwortet
 fm_start qqdelta Playing FAKE_MPRIS_HANG=pause
-st0=$(count start)
-t_press=$(now_ns)
-hold_down
-nested_wait 3 at_least start $((st0 + 1))
-dt_start_hang=$((($(last_ns start) - t_press) / 1000000))
-nested_wait 4 fm_at_least qqdelta Pause 1
-sleep 1.0
-sp0=$(count stop)
-t_rel=$(now_ns)
-hold_up
-nested_wait 3 at_least stop $((sp0 + 1))
-dt_stop_hang=$((($(last_ns stop) - t_rel) / 1000000))
-check "media M7: a player that never answers Pause costs nothing ($dt_start_hang ms start, $dt_stop_hang ms stop)" test "$dt_start_hang" -lt $((dt_start_ok + 250)) -a "$dt_stop_hang" -lt $((dt_stop_ok + 250))
+measure_hold || bad "media M7: recording with a player that never answers Pause"
+dt_start_hang=$dt_start dt_stop_hang=$dt_stop
+check "media M7: a player that never answers Pause costs nothing ($dt_start_hang ms start, $dt_stop_hang ms stop, control $dt_start_ctl/$dt_stop_ctl)" test "$dt_start_hang" -lt $((dt_start_ctl + 250)) -a "$dt_stop_hang" -lt $((dt_stop_ctl + 250))
+check "media M7: it was asked to pause" test "$(fm_n qqdelta Pause)" -ge 1
 settle_media
 st0=$(count start)
 hold_down
@@ -211,4 +212,4 @@ check "media M11: no player name, title or state in any dictate-ui log of this s
 fm_stop qqbeta
 # Oberfläche wieder wie die übrigen Abschnitte sie erwarten
 restart_ui media-end || bad "media: restart dictate-ui"
-echo "media timing (ms): start $dt_start_ok / hung $dt_start_hung / pause hangs $dt_start_hang; stop $dt_stop_ok / $dt_stop_hung / $dt_stop_hang"
+echo "media timing (ms): start $dt_start_ok (M2) / control $dt_start_ctl / hung $dt_start_hung / pause hangs $dt_start_hang; stop $dt_stop_ok (M2) / $dt_stop_ctl / $dt_stop_hung / $dt_stop_hang"
