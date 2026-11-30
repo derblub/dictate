@@ -45,6 +45,7 @@ pub mod gate;
 pub mod hold;
 pub mod keymap;
 pub mod keys;
+pub mod last_text;
 pub mod lock;
 pub mod markdown;
 pub mod output;

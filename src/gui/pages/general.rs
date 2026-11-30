@@ -47,13 +47,14 @@ pub const LANGUAGES: [(&str, &str); 14] = [
 ];
 
 /// Alle Kürzel aus `niri/dictate-binds.kdl` in derselben Reihenfolge (Lesart L47, Test `shortcuts_match_the_kdl`)
-const SHORTCUTS: [(&str, &str); 7] = [
+const SHORTCUTS: [(&str, &str); 8] = [
     ("Mod+E", "Hold to speak, release to type"),
     ("Mod+Shift+E", "Hands-free on or off"),
     ("Mod+Ctrl+E", "Cancel, type nothing"),
     ("Mod+Ctrl+Shift+E", "Open this window"),
     ("Mod+I", "Text actions on the selected text"),
     ("Mod+Shift+I", "Diagnose this computer"),
+    ("Mod+Alt+E", "Paste the last dictation again"),
     ("Mod+Alt+Space", "Command palette"),
 ];
 

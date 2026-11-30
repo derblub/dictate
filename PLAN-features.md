@@ -65,10 +65,10 @@ zur Tastenwahl (laut PR-Text läuft das beim Verfasser mit Discord). **Das deckt
   Test im verschachtelten niri mit einem Fake-Backend, Härtung der Unit prüfen). Ein Unterschied bleibt: die
   `niri/dictate-binds.kdl`-Tasten sind dann nicht mehr die Quelle; Hinweis in README und Einstellungen.
 
-## 2. Baustein 7: vier kleine Funktionen
+## 2. Baustein 7: fünf kleine Funktionen
 
-Jede Funktion bekommt einen eigenen Branch und PR. Vorgeschlagene Reihenfolge: F1, F4, F3, F2 (die letzte berührt
-die Härtung der Unit und braucht die meisten Prüfläufe). Gemeinsame Regeln: sichtbare Texte englisch, README und
+Jede Funktion bekommt einen eigenen Branch und PR. Vorgeschlagene Reihenfolge: F1, F4, F3, F5, F2 (die letzte berührt
+die Härtung der Unit und braucht die meisten Prüfläufe; F5 ist am 30.11.2026 dazugekommen). Gemeinsame Regeln: sichtbare Texte englisch, README und
 `CHANGELOG.md` (Unreleased) mitziehen, neue Module von `dictate-ui` in `MODULES` (`sources_stay_apart`), nie Inhalt
 loggen (auch nicht mit `DICTATE_DEBUG`), neue `.rs`-Dateien mit dem Lizenzkopf.
 
@@ -193,6 +193,31 @@ synthetischen Datei, bevor das Verhalten festgelegt wird.
 
 **Prüfschritte:** `fmt,licenses,clippy,unit`, dazu `speech` (nur wenn `wav.rs` oder der Pfad der Engine berührt wird).
 **Aufwand:** grob 1 bis 2 Tage.
+
+### F5 Erste Silbe geht verloren: Wecken der Audioquelle (PipeWire)
+
+Hinweis zur Nummer: Daniel nannte den Baustein am 26.11.2026 „F4“; diese Nummer trägt hier schon `transcribe`, darum
+heißt er im Plan F5.
+
+**Befund (Vermutung, zu messen):** Das Mikrofon öffnet erst beim Tastendruck. Schläft die Quelle (PipeWire suspendiert
+unbenutzte Quellen, besonders bei Bluetooth), vergeht Zeit bis zum ersten Sample, und der Anfang des Satzes fehlt.
+
+**Schritte (in dieser Reihenfolge)**
+1. **Messen:** Zeit von Tastendruck bis zum ersten Sample bei eingebautem Mikrofon, USB und Bluetooth, je kalt
+   (Quelle suspendiert) und warm. Ergebnis als Datei unter `$DICTATE_TEST_ROOT`; Bluetooth und USB braucht Daniels Geräte,
+   bei Bedarf per `ask` an nox.
+2. **Standard:** die Quelle nicht einschlafen lassen (PipeWire-Einstellung `session.suspend-timeout-seconds`/WirePlumber
+   für die gewählte Quelle, nur wirksam solange dictate läuft oder als Hinweis in der README; Weg nach der Messung
+   festlegen), das Mikrofon bleibt aber nur während des Diktats offen.
+3. **Vorlauf-Puffer** als einschaltbare Option (Vorgabe **aus**): das Mikrofon ist dann dauerhaft offen und ein
+   Ringpuffer von wenigen hundert Millisekunden geht dem Diktat voran. Klarer Hinweis in den Einstellungen und in der
+   README (Mikrofon dauerhaft offen, Anzeige des Systems), nichts verlässt den Arbeitsspeicher, nichts wird ohne
+   Tastendruck erkannt oder gespeichert.
+
+**Abnahme:** Messwerte je Gerät im Bericht; mit Schritt 2 fehlt in der Messung bei jedem Gerät keine Silbe mehr, oder der
+Rest ist belegt und benannt; Schritt 3 hat Test mit Attrappe-Quelle (Puffer vorn im Diktat, kein Puffer bei „aus“) und
+ist in der Konfiguration standardmäßig aus (Unit-Test auf `Config::default()`). **Prüfschritte:**
+`fmt,clippy,unit,speech` (Audio). **Aufwand:** grob 2 bis 3 Tage plus Geräte-Messung.
 
 ## 3. Baustein 8: freie Modellwahl über mehrere Engines (Schirm), darin der CPU-Weg
 
@@ -357,6 +382,12 @@ CER und WER (Normalisierung offengelegt), RAM- und VRAM-Spitze, Ladezeit und Auf
 die Wortlaute der Dateien nie im Log. Damit vergleichen Nutzer Modelle auf ihrer Maschine.
 *Abnahme:* ein Lauf je Modell ohne zweite Ladung, Zahlen innerhalb 10 % der Handmessung, `--list` zeigt die
 Katalogmodelle, ohne Testsätze läuft nur die Latenz; ein Test mit Attrappe-Engine. **Aufwand:** 2 bis 3 Tage.
+
+*Testgrundlage für mehr Sprecher (vorgemerkt am 30.11.2026, Daniel 26.11.):* das Polyschnack-Benchmark
+(<https://github.com/tilllt/polyschnack-benchmark>, MIT): 207 Proben, etwa 20 Minuten, Telefon, Lärm, Akzente und Zahlen,
+feste Prüfsummen und feste Normalisierung. Es verlangt einen OpenAI-kompatiblen `/v1`-Server vor der jeweiligen Engine
+(also eine Brücke für Whisper und für Parakeet). **Heute nicht gemessen**, nur vorgemerkt für den Vergleich in Entscheidung 5
+(Vorgabe-Modell). Lizenzen der Proben vor einer Weitergabe prüfen; Rohdaten nicht ins Repo.
 
 **E8 Weitere Engines (später, nur bei Bedarf).** Canary und Moonshine, falls sie über ONNX Runtime laufen und die
 Fähigkeiten des Traits (E1) genügen; Aufnahme nur mit eigener Messung nach E7 und eigenen Schwellen. **Aufwand:** je nach Modell.

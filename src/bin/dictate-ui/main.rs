@@ -119,6 +119,8 @@ enum Sub {
     Diagnose,
     /// Open or close the command palette (Mod+Alt+Space)
     Palette,
+    /// Paste the last dictation again (Mod+Alt+E; kept in memory for 30 minutes, never on disk)
+    PasteLast,
 }
 
 fn init_logging() {
@@ -171,6 +173,7 @@ fn main() -> ExitCode {
         Sub::Actions => client(UiCmd::Actions),
         Sub::Diagnose => client(UiCmd::Diagnose),
         Sub::Palette => client(UiCmd::Palette),
+        Sub::PasteLast => client(UiCmd::PasteLast),
         Sub::Run { fake_keys, boot_hint_ms, fake_programs } => {
             init_logging();
             // Suchpfad der Programme der Palette: der der Sitzung, in Tests nur der Ordner mit Fake-Programmen (L22).

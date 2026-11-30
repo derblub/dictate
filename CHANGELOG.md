@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `dictate-ui paste-last` (`Mod+Alt+E` in `niri/dictate-binds.kdl`) pastes the last dictation again through the same output
+  path. The text is kept only in the memory of `dictate-ui` for 30 minutes (not configurable), is never written to disk
+  or the log, and is dropped when the session locks or the next dictation replaces it. A cancelled dictation, the
+  command palette's voice input and text actions are never remembered. Install `niri/dictate-binds.kdl` together with
+  the new `dictate-ui`.
+- `dictate-ui.service` sets `LimitCORE=0`, so a crash leaves no core dump with that text.
 - A GitHub Sponsors link (`.github/FUNDING.yml` and a section in the README).
 
 ### Changed

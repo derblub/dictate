@@ -54,6 +54,7 @@ use crate::ui::diag_panel::{self, DiagPanel};
 use crate::ui::fake_keys::FileKeys;
 use crate::ui::hold::{self, DaemonCmd, Hold, Out};
 use crate::ui::keys::{Evdev, KeySource};
+use crate::ui::last_text::LastText;
 use crate::ui::output::{OutCfg, Queue};
 use crate::ui::pal_exec::{self, ExecCtx, Handoff, Outcome, Programs};
 use crate::ui::palette::{self, Palette, Source};
@@ -138,6 +139,10 @@ struct App {
     palette_reload: Option<glib::SourceId>,
     /// Warteschlange der Textausgabe (Hauptthread) und der Ausgabe-Thread
     queue: Queue,
+    /// Letztes Diktat für `paste-last`: nur im Speicher, 30 Minuten (`ui::last_text`)
+    last: LastText,
+    /// Zeitgeber, der den Text zur Frist verwirft (ein abgelaufener wird nur vergessen, nie mit `remove` entfernt)
+    last_timer: Option<glib::SourceId>,
     out: Option<Output>,
     out_cfg: OutCfg,
     /// Textaktionen: Automat, Fenster (beim ersten Zeigen angelegt), Daemon-Seite
@@ -236,6 +241,8 @@ pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs) 
         _palette_watch: None,
         palette_reload: None,
         queue: Queue::new(),
+        last: LastText::default(),
+        last_timer: None,
         out: Some(out),
         out_cfg: OutCfg::default(),
         panel: Panel::new(),
@@ -355,6 +362,10 @@ fn handle_msg(this: &Shared, msg: Msg) {
             info!("shortcut palette");
             palette_key(this);
         }
+        Msg::Ctl(UiCmd::PasteLast) => {
+            info!("shortcut paste-last");
+            paste_last(this);
+        }
         Msg::Pal(m) => pal_msg(this, m),
         Msg::PalAskTimeout(ms) => {
             debug!("palette: AI timeout {ms} ms");
@@ -406,7 +417,7 @@ fn handle_msg(this: &Shared, msg: Msg) {
                         a.voice.cancel();
                         a.hold.cancel()
                     }
-                    UiCmd::Actions | UiCmd::Diagnose | UiCmd::Palette => unreachable!("handled above"),
+                    UiCmd::Actions | UiCmd::Diagnose | UiCmd::Palette | UiCmd::PasteLast => unreachable!("handled above"),
                 }
             };
             apply(this, outs);
@@ -610,6 +621,7 @@ fn event(this: &Shared, ev: Event) {
             }
         }
         Event::Final { mut text, cancelled, keys, .. } => {
+            let mut remembered = false;
             // Ins Log nur Länge und Tasten, nie den Text
             let effects = {
                 let mut a = this.borrow_mut();
@@ -618,6 +630,11 @@ fn event(this: &Shared, ev: Event) {
                 let effects = match a.voice.final_event() {
                     Route::Window => {
                         let queued = a.queue.on_final(&text, &keys, cancelled);
+                        // nur ein ausgegebenes Diktat wird gemerkt (nie ein abgebrochenes, nie die Palette)
+                        if queued {
+                            a.last.remember(&text, Instant::now());
+                            remembered = true;
+                        }
                         if cancelled {
                             info!("final: cancelled");
                         } else {
@@ -642,6 +659,9 @@ fn event(this: &Shared, ev: Event) {
                 a.pump_output();
                 effects
             };
+            if remembered {
+                arm_last_timer(this);
+            }
             apply_pal(this, effects);
             render(this);
         }
@@ -743,6 +763,48 @@ impl App {
             self.pump_output();
         }
     }
+}
+
+/// Zeitgeber auf die Frist des gemerkten Diktats (ersetzt den alten); beim Ablauf wird der Text verworfen
+fn arm_last_timer(this: &Shared) {
+    let Some(deadline) = this.borrow().last.deadline() else { return };
+    let weak = Rc::downgrade(this);
+    let id = glib::timeout_add_local_once(deadline.saturating_duration_since(Instant::now()), move || {
+        let Some(this) = weak.upgrade() else { return };
+        let mut a = this.borrow_mut();
+        // abgelaufen: nur vergessen, nie `remove` darauf
+        a.last_timer = None;
+        if a.last.expire(Instant::now()) {
+            info!("last dictation: expired, discarded");
+        }
+    });
+    if let Some(old) = this.borrow_mut().last_timer.replace(id) {
+        old.remove();
+    }
+}
+
+/// `dictate-ui paste-last` (Mod+Alt+E): das letzte Diktat noch einmal über dieselbe Ausgabekette. Ins Log nur Länge
+fn paste_last(this: &Shared) {
+    let text = {
+        let mut a = this.borrow_mut();
+        if session_locked(&a) {
+            a.last.clear();
+        }
+        a.last.get(Instant::now())
+    };
+    let Some(mut text) = text else {
+        info!("paste-last: nothing to paste");
+        notice(this, "Nothing to paste".into(), NoticeKind::Info);
+        return;
+    };
+    {
+        let mut a = this.borrow_mut();
+        let chars = text.chars().count();
+        let id = a.queue.push_text(std::mem::take(&mut text));
+        info!("paste-last: queued as output job {id} ({chars} chars)");
+        a.pump_output();
+    }
+    wipe(&mut text);
 }
 
 fn notice(this: &Shared, text: String, kind: NoticeKind) {
@@ -1066,6 +1128,7 @@ fn locked(this: &Shared, reason: crate::ui::lock::Reason) {
             a.open_cancelled = true;
         }
         a.cancel_output();
+        a.last.clear();
         a.act.clear_all_now();
         // `close` bricht eine laufende Aktion ab (`act_cancel`) und verbirgt das Fenster
         a.panel.close()

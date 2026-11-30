@@ -55,6 +55,8 @@ ProtectClock=yes
 ProtectHostname=yes
 KeyringMode=private
 RestrictRealtime=yes
+# A crash must not leave a core dump with the last dictation (kept in memory for 30 minutes, see `dictate-ui paste-last`)
+LimitCORE=0
 CapabilityBoundingSet=
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources

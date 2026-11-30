@@ -133,6 +133,17 @@ send_final "$TEXT"
 check "T2: route keyboard for a keyboard-only app" wait_route keyboard "$n"
 check "T2: GTK field gets the exact text (umlauts, ß, €, quotes)" nested_wait 8 text_is kb "$TEXT"
 wait_done "$d0"
+# paste-last (F1): das letzte Diktat noch einmal, zweimal aufgerufen zweimal; Steuerbefehl ohne Text im Aufruf
+before=$(text_of kb)
+d0=$(done_count)
+"$UI" paste-last
+check "paste-last: last dictation typed again" nested_wait 8 text_is kb "$before$TEXT"
+wait_done "$d0"
+d0=$(done_count)
+"$UI" paste-last
+check "paste-last: a second call types it a second time" nested_wait 8 text_is kb "$before$TEXT$TEXT"
+wait_done "$d0"
+check "paste-last: logged as chars only" grep -qE 'paste-last: queued as output job [0-9]+ \([0-9]+ chars\)' "$UI_LOG"
 # BackSpace aus final.keys, andere Tasten verworfen
 before=$(text_of kb)
 d0=$(done_count)

@@ -15,6 +15,7 @@ binds {
     Mod+Ctrl+Shift+E repeat=false hotkey-overlay-title="dictate: settings" { spawn "dictate-settings"; }
     Mod+I repeat=false hotkey-overlay-title="dictate: text actions on the selection" { spawn "dictate-ui" "actions"; }
     Mod+Shift+I repeat=false hotkey-overlay-title="dictate: diagnose this computer" { spawn "dictate-ui" "diagnose"; }
+    Mod+Alt+E repeat=false hotkey-overlay-title="dictate: paste the last dictation again" { spawn "dictate-ui" "paste-last"; }
     Mod+Alt+Space repeat=false hotkey-overlay-title="dictate: command palette" { spawn "dictate-ui" "palette"; }
 }
 
