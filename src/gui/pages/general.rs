@@ -25,7 +25,7 @@
 // Program grant you additional permission to convey the resulting work.
 
 use crate::gui::theme::*;
-use crate::gui::{widgets::*, App};
+use crate::gui::{layout_log, widgets::*, App};
 use egui::Ui;
 
 /// Sprachen zur Auswahl (Code, englischer Name); auch für die Antwortsprache der Textaktionen.
@@ -98,6 +98,19 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             e_kb.as_deref(),
             |ui, _| {
                 string_list_marked(ui, &mut s.typing.keyboard_only_app_ids, "Add app_id", "Remove", true, 280.0, bad_kb);
+            },
+        );
+    });
+
+    group(ui, "Media", |ui| {
+        field(
+            ui,
+            "Pause media while you dictate",
+            Some("Pauses only players that are playing right now (music, and videos in browser tabs that report to the desktop) and resumes exactly those afterwards. Players that were already paused stay untouched. A very short tap pauses nothing."),
+            None,
+            |ui, _| {
+                let r = toggle_chip(ui, &mut s.features.pause_media, "Pause", "Keep playing");
+                layout_log::note(ui, || "general.pause_media".into(), &r);
             },
         );
     });

@@ -192,6 +192,35 @@ EOF
     esac
 }
 
+# Weiterer privater Bus (F2, tests/wayland/media.sh: Session-Bus für die Fake-Player), Adresse in $NESTED_PRIVATE_BUS_ADDR.
+# Nicht exportiert: nur Programme, die ihn ausdrücklich bekommen, sprechen mit ihm (nie die GTK-Fenster der anderen Tests).
+nested_private_bus() { # NAME
+    command -v dbus-daemon >/dev/null || { nested_log "missing dbus-daemon"; return 1; }
+    cat >"$NESTED_DIR/$1.conf" <<EOF2
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:path=$NESTED_RT/$1_socket</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+EOF2
+    dbus-daemon --config-file="$NESTED_DIR/$1.conf" --nofork --print-address=3 3>"$NESTED_DIR/$1.addr" \
+        >/dev/null 2>"$NESTED_DIR/$1-bus.log" &
+    NESTED_PIDS+=($!)
+    nested_wait 5 test -s "$NESTED_DIR/$1.addr" || { nested_log "private bus $1 did not start"; return 1; }
+    NESTED_PRIVATE_BUS_ADDR="$(head -n 1 "$NESTED_DIR/$1.addr")"
+    case "$NESTED_PRIVATE_BUS_ADDR" in
+    "unix:path=$NESTED_RT/"*) ;;
+    *) nested_log "private bus $1 has an unexpected address"; return 1 ;;
+    esac
+}
+
 nested_up() {
     local mode="${NESTED_MODE:-5120x2160}"
     command -v sway >/dev/null && command -v niri >/dev/null || { nested_log "missing sway or niri"; return 1; }

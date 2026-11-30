@@ -74,6 +74,8 @@ pub enum Msg {
     Act(crate::act::ActMsg),
     /// Diagnose: Zwischenzeilen und Antworten des Daemons (`diag.rs`)
     Diag(crate::diag::DiagMsg),
+    /// Medien pausieren: Zeitgeber und Ergebnisse der Bus-Aufrufe (`mpris.rs`)
+    Media(crate::mpris::MediaMsg),
     /// Befehlspalette: Öffnen, Antworten des Daemons, Ergebnis der Ausführung (`pal.rs`)
     Pal(crate::pal::PalMsg),
     /// `palette.timeout_ms` des Daemons (Frist von `pal_ask`, beim Verbinden und nach jeder Änderung der Config)

@@ -121,6 +121,32 @@ Under both units: reading the home directory, the session bus, the PulseAudio so
 system journal and `/proc/<pid>/fd` of the user's processes. Under the overlay unit also the cache directory and the
 key state of an input device (`EVIOCGKEY`; the group `input` still applies inside the user namespace).
 
+### Pausing media over the session bus (F2)
+
+"Pause media while you dictate" (`features.pause_media`) talks to MPRIS players on the **session bus** from inside
+**`dictate-ui`** (GIO, no `playerctl`, no child process, so no sandbox is inherited by anything). The daemon unit is not
+involved and stays as it is (still 5.9); the overlay unit needed **no change** (still 1.4, `systemd-analyze --user
+security --offline=yes`, 2026-12-01). Why nothing has to be opened:
+
+- The session bus is a Unix socket at `$XDG_RUNTIME_DIR/bus`. `RestrictAddressFamilies=AF_UNIX` allows it,
+  `ProtectHome=read-only` and `PrivateTmp` do not touch the runtime directory, and the user namespace keeps the user ID
+  for the bus authentication.
+- It was **measured**, not assumed: `tests/systemd/inside.py` has a new probe "session bus authenticated call ListNames
+  (MPRIS needs it)" in the "needed" group. Under both units it is `allowed`, as without hardening (`probe.py dictate-ui`
+  and `probe.py dictate`, verdict "kept", no "BROKEN"). The older probe only connected to the socket; this one logs in and
+  gets an answer. The output of the call is not shown.
+- Under the overlay unit the whole function also runs against fake players on a private session bus:
+  `DICTATE_UI_UNDER_UNIT=1 tests/wayland/run.sh` (section M1–M11 in `tests/wayland/media.sh`: pause, resume, a player that
+  vanishes, a hung player, SIGTERM during a recording, switched off, no bus). The test never reaches the real session bus.
+
+What the code limits itself to, so a bug in it reaches little: it reads one property (`PlaybackStatus`), never `GetAll`
+or `Metadata`; it calls only `Pause` and `Play` on the unique name of a player it saw playing; every call is made with
+`NO_AUTO_START` and a 400 ms limit; it never connects when no session bus is configured (GIO would otherwise fall back to
+`dbus-launch` as a child). The overlay unit already
+allowed the session bus (see "What stays allowed"), so no new permission is taken; a bus policy that would let only the
+MPRIS calls through is not something a user manager's unit options can express, so the limits above are the ones that
+count.
+
 ### Programs started by dictate (`programs.py`)
 
 All 22 command lines of the diagnosis catalog under the daemon unit and all 10 short commands under the overlay unit
@@ -190,8 +216,8 @@ Add a drop-in with `systemctl --user edit dictate-ui.service`; nothing in the un
   the overlay has. That changes how the diagnosis starts, limits and stops programs, which is security-reviewed code
   (the catalog is the only gate, nothing runs through a shell), so it needs a design and a security review of its own.
 - **`MemoryDenyWriteExecute` for the overlay**, once it is shown that GTK draws with the NVIDIA driver's fallback.
-- **Live use under the installed units** (hold to speak, text output into applications, panels) after the units are
-  installed on the author's machine.
+- **Live use under the installed units** (hold to speak, text output into applications, panels, and pausing a real
+  media player) after the units are installed on the author's machine.
 
 ## Packaging
 

@@ -42,6 +42,7 @@ use crate::actions::store::{wipe, SecretText, Source as TextSource};
 use crate::diag::{self, Diag, DiagMsg};
 use crate::link::{self, Commander, CtlServer, Msg};
 use crate::lock::Logind;
+use crate::mpris::Mpris;
 use crate::output::{Done, Output};
 use crate::overlay::Overlay;
 use crate::pal::{Origin, PalIo, PalMsg};
@@ -159,6 +160,8 @@ struct App {
     replaces: HashMap<u64, u64>,
     /// Sperr-Erkennung (logind); `None` nur ganz am Anfang
     logind: Option<Logind>,
+    /// Medien pausieren, solange aufgenommen wird (`mpris.rs`, F2)
+    media: Mpris,
     /// Diagnose: Automat, Daemon-Seite (`diag.rs`), Zeitgeber für `DiagPanel::next_deadline`
     diag: DiagPanel,
     diag_io: Diag,
@@ -192,6 +195,7 @@ pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs) 
     // Steuer-Socket zuerst: eine zweite Instanz endet hier, bevor sie GTK und das Display anfasst
     let (tx, rx) = async_channel::unbounded::<Msg>();
     let tx_quit = tx.clone();
+    let tx_media = tx.clone();
     let _ctl = CtlServer::bind(ctl::socket_path(), tx.clone())?;
     // `app_id` der GTK-Fenster (GTK nimmt den Programmnamen): nur das Panel ist ein Fenster, das Overlay eine
     // Layer-Fläche mit eigenem Namensraum
@@ -253,6 +257,7 @@ pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs) 
         panel_timer: None,
         replaces: HashMap::new(),
         logind: None,
+        media: Mpris::new(tx_media),
         diag: DiagPanel::new(),
         diag_io,
         diag_timer: None,
@@ -326,6 +331,8 @@ pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs) 
     if app.borrow().diag.is_open() {
         diag::clear_now(&protocol::socket_path());
     }
+    // Was wir pausiert haben, wieder abspielen (synchron und knapp; der Hauptthread läuft nicht mehr)
+    app.borrow_mut().media.shutdown();
     // Ausgabe beenden: laufenden Auftrag abbrechen, Tasten loslassen, Eingabemethode zerstören
     if let Some(out) = app.borrow_mut().out.take() {
         out.shutdown();
@@ -447,6 +454,7 @@ fn handle_msg(this: &Shared, msg: Msg) {
             let (outs, effects) = {
                 let mut a = this.borrow_mut();
                 a.state = State::Idle;
+                a.media.recording(false);
                 a.stable.clear();
                 a.tail.clear();
                 a.voice.reset();
@@ -463,8 +471,11 @@ fn handle_msg(this: &Shared, msg: Msg) {
         }
         Msg::OutCfg(c) => {
             debug!("output: paste {}, delay {} ms, {} terminal classes, {} keyboard-only apps", c.paste, c.delay_ms, c.terminals.len(), c.keyboard_only.len());
-            this.borrow_mut().out_cfg = c;
+            let mut a = this.borrow_mut();
+            a.media.set_enabled(c.pause_media);
+            a.out_cfg = c;
         }
+        Msg::Media(m) => this.borrow_mut().media.on(m),
         Msg::OutputDone { id, done } => {
             let replaced = this.borrow_mut().replaces.remove(&id);
             let note = if let Some(chars) = replaced {
@@ -523,6 +534,8 @@ fn event(this: &Shared, ev: Event) {
                 let was_recording = matches!(a.state, State::Loading | State::Listening);
                 a.state = state;
                 let recording = matches!(state, State::Loading | State::Listening);
+                // jede Aufnahme (auch die der Palette): das Mikrofon hört die Musik so oder so
+                a.media.recording(recording);
                 let route = a.voice.state(recording, state == State::Finalizing, pal_takes_voice(a));
                 if recording && !was_recording {
                     info!(
@@ -1128,6 +1141,8 @@ fn locked(this: &Shared, reason: crate::ui::lock::Reason) {
             a.open_cancelled = true;
         }
         a.cancel_output();
+        // Sperre: die Aufnahme endet (der Abbruch kommt als Zustand nach), die Medien laufen weiter
+        a.media.recording(false);
         a.last.clear();
         a.act.clear_all_now();
         // `close` bricht eine laufende Aktion ab (`act_cancel`) und verbirgt das Fenster

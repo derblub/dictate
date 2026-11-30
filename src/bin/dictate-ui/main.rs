@@ -71,6 +71,7 @@ mod diag;
 mod diag_view;
 mod link;
 mod lock;
+mod mpris;
 mod niri;
 mod output;
 mod overlay;

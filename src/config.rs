@@ -78,11 +78,14 @@ pub struct FeaturesCfg {
     pub ai: bool,
     /// Textaktionen auf der Markierung (Mod+I, `dictate-ui`); aus, bis der User es einschaltet
     pub actions: bool,
+    /// Medien pausieren, solange aufgenommen wird (MPRIS, `dictate-ui`): pausiert nur Player, die gerade spielen, und setzt
+    /// nur diese danach fort. An (Entscheidung Daniel, 26.11.2026), auch für bestehende Dateien ohne den Schlüssel.
+    pub pause_media: bool,
 }
 
 impl Default for FeaturesCfg {
     fn default() -> Self {
-        FeaturesCfg { voice_commands: true, vocabulary: true, history: false, profiles: true, ai: false, actions: false }
+        FeaturesCfg { voice_commands: true, vocabulary: true, history: false, profiles: true, ai: false, actions: false, pause_media: true }
     }
 }
 
@@ -2380,6 +2383,25 @@ email = "e"
         // nur Abweichungen stehen drin
         assert!(!text.contains("step_ms"), "{text}");
         assert!(text.contains("threads = 6"));
+    }
+
+    /// F2: `features.pause_media` ist ohne Schlüssel an (auch bei einer bestehenden Datei), wird als Abweichung gespeichert
+    /// und steht nur dann in der Datei
+    #[test]
+    fn pause_media_defaults_on_and_only_a_deviation_is_saved() {
+        assert!(FeaturesCfg::default().pause_media && Config::default().features.pause_media);
+        assert!(Config::from_toml("").unwrap().features.pause_media);
+        assert!(Config::from_toml("[features]\nhistory = true\n").unwrap().features.pause_media);
+        assert!(!Config::from_toml("[features]\npause_media = false\n").unwrap().features.pause_media);
+        assert_eq!(Config::default().to_json()["features"]["pause_media"], true);
+        let mut c = Config::default();
+        c.features.pause_media = false;
+        let text = c.render_toml("").unwrap();
+        assert!(text.contains("pause_media = false"), "{text}");
+        assert_eq!(Config::from_toml(&text).unwrap(), c);
+        // zurück auf die Vorgabe: die Datei ergibt wieder die Vorgabe (ein vorhandener Schlüssel darf stehen bleiben)
+        c.features.pause_media = true;
+        assert_eq!(Config::from_toml(&c.render_toml(&text).unwrap()).unwrap(), Config::default());
     }
 
     #[test]
