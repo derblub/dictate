@@ -191,6 +191,14 @@ synthetischen Datei, bevor das Verhalten festgelegt wird.
    dem Upstream laut Regel „Drittlizenzen“.
 5. README: unterstützte Formate und Grenzen.
 
+**Stand (30.11.2026, umgesetzt):** `src/decode.rs` (symphonia 0.5, rubato 5, Lizenztexte unter `licenses/upstream/symphonia-0.5.5`),
+Tests `tests/decode.rs` mit Fixtures `tests/audio_fixtures/`. 16-kHz-Mono-WAV geht weiter über hound (bit-gleich,
+Schritt `speech` grün). Grenzen: 2 Stunden und 2 GiB je Datei; das Resampling läuft in Blöcken, der Speicher folgt dem
+16-kHz-Ergebnis. **Opus** ist mit symphonia 0.5 nicht lesbar (Fehlermeldung mit ffmpeg-Hinweis, getestet). Lange Datei
+gemessen: 9:10 min Testsatz-Wiederholung als FLAC 44,1 kHz Stereo, ein Aufruf an die Engine, 14 s, Wortzahl wie die
+Wiederholungen (1040 von 1075 erwartet, kein Verlust, keine Schleife): **keine Zerlegung über die VAD nötig**. Die
+Verschiebung durch die ganzzahlig gerundete Verzögerung des Resamplers beträgt höchstens etwa ein Sample.
+
 **Prüfschritte:** `fmt,licenses,clippy,unit`, dazu `speech` (nur wenn `wav.rs` oder der Pfad der Engine berührt wird).
 **Aufwand:** grob 1 bis 2 Tage.
 
