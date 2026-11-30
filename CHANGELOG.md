@@ -7,6 +7,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- History with search and short retention (`features.history`, still **off by default**: nothing is saved and no file
+  is created while it is off). Switched on, entries are kept for `history.retention_days` (default **7**, 0 to 3650,
+  0 = only `history.max_entries`) and deleted automatically at start, on a settings change, on every new entry, on every
+  read and once an hour; rewrites are atomic and keep the file at 0600 (directory 0700). Settings › History gets a search
+  field (case-insensitive substring of raw speech and final text, searched locally in the daemon), a switch between text
+  and raw speech, per-entry "Delete" and the days field. New socket requests: `history` takes `query`, new
+  `history_delete` takes an `id` returned by `history`. Search terms and entries never reach the log. Existing history
+  files keep working; with the history off, an old file still expires by the same rule.
 - `dictate-ui paste-last` (`Mod+Alt+E` in `niri/dictate-binds.kdl`) pastes the last dictation again through the same output
   path. The text is kept only in the memory of `dictate-ui` for 30 minutes (not configurable), is never written to disk
   or the log, and is dropped when the session locks or the next dictation replaces it. A cancelled dictation, the

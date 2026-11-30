@@ -25,17 +25,26 @@
 // Program grant you additional permission to convey the resulting work.
 
 //! Verlauf: eine JSON-Zeile je Diktat (`ts`, `app`, `raw`, `text`) in `$XDG_STATE_HOME/dictate/history.jsonl`
-//! (Standard `~/.local/state/dictate/history.jsonl`), Datei 0600, Verzeichnis 0700, gekürzt auf `max_entries`.
+//! (Standard `~/.local/state/dictate/history.jsonl`), Datei 0600, Verzeichnis 0700.
 //!
-//! Geschrieben wird nur, wenn `features.history` an ist; das prüft der Aufrufer.
+//! Geschrieben wird nur, wenn `features.history` an ist; das prüft der Aufrufer. Ist der Verlauf aus, legt dieses Modul
+//! nie etwas an (nur Löschen und Kürzen einer vorhandenen Datei gibt es auch dann).
+//!
+//! Aufbewahrung ([`Policy`]): höchstens `max_entries` Einträge und, wenn `retention_days > 0`, nur Einträge, die jünger
+//! sind. Gekürzt wird beim Start, beim Anhängen, bei jedem Lesen, bei Änderung der Einstellung und in einem Zeitgeber
+//! des Daemons; jedes Umschreiben läuft atomar über eine temporäre Datei (0600) und `rename`, bleibt nach einem Abbruch
+//! also die alte Datei. Bleibt kein Eintrag übrig, wird die Datei entfernt. Die Uhr wird übergeben (Tests).
+//!
+//! Die Suche ist eine Teilzeichenkette ohne Beachtung der Groß-/Kleinschreibung über `raw` und `text`. Weder
+//! Suchbegriff noch Einträge verlassen dieses Modul in ein Log.
 
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Standardpfad nach XDG.
 pub fn default_path() -> PathBuf {
@@ -47,9 +56,31 @@ pub fn default_path() -> PathBuf {
         .join("dictate/history.jsonl")
 }
 
+/// Wie lange und wie viele Einträge bleiben (aus `history.max_entries` und `history.retention_days`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Policy {
+    pub max_entries: usize,
+    /// 0 = keine zeitliche Grenze, nur `max_entries`
+    pub retention_days: u32,
+}
+
+impl Policy {
+    /// Frühester Zeitpunkt (Sekunden seit 1970), der noch gilt; `None` ohne zeitliche Grenze.
+    fn cutoff(&self, now: SystemTime) -> Option<i64> {
+        (self.retention_days > 0).then(|| epoch_secs(now) - i64::from(self.retention_days) * 86_400)
+    }
+}
+
+fn epoch_secs(t: SystemTime) -> i64 {
+    match t.duration_since(UNIX_EPOCH) {
+        Ok(d) => d.as_secs() as i64,
+        Err(e) => -(e.duration().as_secs() as i64),
+    }
+}
+
 /// Zeitstempel in UTC, RFC 3339 mit Sekunden (`2026-10-22T18:04:05Z`).
 pub fn timestamp(t: SystemTime) -> String {
-    let secs = t.duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
+    let secs = epoch_secs(t);
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     // Tage seit 1970-01-01 → Datum (Howard Hinnant, civil_from_days)
     let z = days + 719_468;
@@ -64,100 +95,264 @@ pub fn timestamp(t: SystemTime) -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
-/// Zähler „noch nicht gezählt“
-const UNKNOWN: usize = usize::MAX;
+/// Gegenstück zu [`timestamp`]: `YYYY-MM-DDTHH:MM:SS` mit `Z` oder Versatz `±HH:MM`; `None` bei allem anderen.
+pub fn parse_timestamp(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b' ') || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let num = |a: usize, z: usize| -> Option<i64> { s.get(a..z)?.bytes().all(|c| c.is_ascii_digit()).then(|| s[a..z].parse().ok())? };
+    let (y, m, d, hh, mm, ss) = (num(0, 4)?, num(5, 7)?, num(8, 10)?, num(11, 13)?, num(14, 16)?, num(17, 19)?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || hh > 23 || mm > 59 || ss > 60 {
+        return None;
+    }
+    // Zeitzone: nach den Sekunden ein optionaler Bruchteil, dann `Z` oder ±HH:MM
+    let mut rest = &s[19..];
+    if let Some(r) = rest.strip_prefix('.') {
+        rest = r.trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    let offset = match rest {
+        "Z" => 0,
+        o if o.len() == 6 && (o.starts_with('+') || o.starts_with('-')) && o.as_bytes()[3] == b':' => {
+            let (oh, om) = (num_of(&o[1..3])?, num_of(&o[4..6])?);
+            let v = oh * 3600 + om * 60;
+            if o.starts_with('-') {
+                -v
+            } else {
+                v
+            }
+        }
+        _ => return None,
+    };
+    // Datum → Tage seit 1970 (Howard Hinnant, days_from_civil)
+    let y2 = y - i64::from(m <= 2);
+    let era = y2.div_euclid(400);
+    let yoe = y2.rem_euclid(400);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hh * 3600 + mm * 60 + ss - offset)
+}
+
+fn num_of(s: &str) -> Option<i64> {
+    s.bytes().all(|c| c.is_ascii_digit()).then(|| s.parse().ok())?
+}
+
+/// Kennung eines Eintrags: FNV-1a über die Zeile, 16 Hexziffern. Steht nicht in der Datei, sondern ergibt sich beim Lesen
+/// (ältere Dateien brauchen keine Umstellung). Zwei Zeilen mit demselben Inhalt teilen sich die Kennung.
+fn line_id(line: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in line.trim().bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// Zeile → (Zeitpunkt, Wert); `None` bei kaputten Zeilen (werden beim Umschreiben verworfen).
+fn parse_line(line: &str) -> Option<(Option<i64>, Value)> {
+    let v: Value = serde_json::from_str(line).ok().filter(Value::is_object)?;
+    let ts = v.get("ts").and_then(Value::as_str).and_then(parse_timestamp);
+    Some((ts, v))
+}
+
+#[derive(Default)]
+struct State {
+    /// Anzahl gültiger Einträge und Zeitpunkt des ältesten; `None` = noch nicht gelesen
+    known: Option<(usize, Option<i64>)>,
+}
 
 pub struct History {
     path: PathBuf,
-    /// Anzahl der Einträge in der Datei; gekürzt wird nur, wenn sie über `max` liegt (statt bei jedem Diktat die
-    /// ganze Datei zu lesen). Beim ersten Anhängen einmal gezählt.
-    count: AtomicUsize,
+    /// Merkt Zahl und ältesten Zeitpunkt, damit ein Anhängen ohne Kürzen die Datei nicht lesen muss.
+    state: Mutex<State>,
 }
 
 impl History {
     pub fn new(path: PathBuf) -> History {
-        History { path, count: AtomicUsize::new(UNKNOWN) }
+        History { path, state: Mutex::new(State::default()) }
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// Hängt einen Eintrag an und kürzt die Datei auf die letzten `max` Einträge.
-    pub fn append(&self, app: Option<&str>, raw: &str, text: &str, max: usize) -> Result<()> {
-        let line = json!({"ts": timestamp(SystemTime::now()), "app": app.unwrap_or(""), "raw": raw, "text": text}).to_string();
+    fn tmp_path(&self) -> PathBuf {
+        self.path.with_extension("jsonl.tmp")
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Hängt einen Eintrag an und kürzt danach nach `policy`.
+    pub fn append(&self, app: Option<&str>, raw: &str, text: &str, policy: Policy, now: SystemTime) -> Result<()> {
+        let line = json!({"ts": timestamp(now), "app": app.unwrap_or(""), "raw": raw, "text": text}).to_string();
         if let Some(dir) = self.path.parent() {
             std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
+        let known = self.state().known;
+        // Beim ersten Mal die vorhandenen Einträge zählen (vor dem Anhängen)
+        let (count, oldest) = match known {
+            Some(k) => k,
+            None => self.scan(),
+        };
         let mut f =
             std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(&self.path).with_context(|| format!("opening {}", self.path.display()))?;
         // eine schon vorhandene Datei mit weiteren Rechten wird enger gestellt
         f.set_permissions(std::fs::Permissions::from_mode(0o600)).with_context(|| format!("setting permissions of {}", self.path.display()))?;
-        let known = self.count.load(Ordering::Relaxed);
-        // Beim ersten Mal die vorhandenen Einträge zählen (vor dem Anhängen)
-        let before = if known == UNKNOWN { self.count_lines() } else { known };
         writeln!(f, "{line}")?;
         drop(f);
-        let now = before + 1;
-        let max = max.max(1);
-        if now > max {
-            self.truncate(max)?;
-            self.count.store(max, Ordering::Relaxed);
-        } else {
-            self.count.store(now, Ordering::Relaxed);
+        let new = (count + 1, oldest.or(Some(epoch_secs(now))));
+        self.state().known = Some(new);
+        self.prune(policy, now)
+    }
+
+    /// Zahl und ältester Zeitpunkt der gültigen Einträge in der Datei (fehlt sie: 0).
+    fn scan(&self) -> (usize, Option<i64>) {
+        let Ok(s) = std::fs::read_to_string(&self.path) else {
+            return (0, None);
+        };
+        let mut oldest: Option<i64> = None;
+        let mut n = 0;
+        for (ts, _) in s.lines().filter_map(parse_line) {
+            n += 1;
+            // ein Eintrag ohne lesbare Zeit gilt als der älteste
+            let t = ts.unwrap_or(i64::MIN);
+            oldest = Some(oldest.map_or(t, |o| o.min(t)));
         }
-        Ok(())
+        (n, oldest)
     }
 
-    /// Nicht leere Zeilen der Datei (fehlt sie, 0).
-    fn count_lines(&self) -> usize {
-        std::fs::read_to_string(&self.path).map(|s| s.lines().filter(|l| !l.trim().is_empty()).count()).unwrap_or(0)
-    }
-
-    /// Behält die letzten `max` Zeilen (atomar über eine temporäre Datei).
-    fn truncate(&self, max: usize) -> Result<()> {
-        let s = std::fs::read_to_string(&self.path)?;
-        let lines: Vec<&str> = s.lines().filter(|l| !l.trim().is_empty()).collect();
-        if lines.len() <= max {
+    /// Entfernt abgelaufene Einträge und kürzt auf `max_entries`; schreibt nur, wenn sich etwas ändert. Eine
+    /// liegengebliebene temporäre Datei eines abgebrochenen Umschreibens wird mit entfernt. Legt nie eine Datei an.
+    pub fn prune(&self, policy: Policy, now: SystemTime) -> Result<()> {
+        let max = policy.max_entries.max(1);
+        let cutoff = policy.cutoff(now);
+        let known = self.state().known;
+        let (count, oldest) = match known {
+            Some(k) => k,
+            None => {
+                let k = self.scan();
+                self.state().known = Some(k);
+                k
+            }
+        };
+        let expired = cutoff.is_some_and(|c| oldest.is_some_and(|o| o < c));
+        if count <= max && !expired {
             return Ok(());
         }
-        let keep = &lines[lines.len() - max..];
-        let tmp = self.path.with_extension("jsonl.tmp");
-        {
+        let s = std::fs::read_to_string(&self.path).with_context(|| format!("reading {}", self.path.display()))?;
+        let mut keep: Vec<&str> = s
+            .lines()
+            .filter_map(|l| {
+                let (ts, _) = parse_line(l)?;
+                // Einträge ohne lesbare Zeit zählen bei gesetzter Aufbewahrung als abgelaufen
+                match cutoff {
+                    Some(c) if ts.is_none_or(|t| t < c) => None,
+                    _ => Some(l),
+                }
+            })
+            .collect();
+        if keep.len() > max {
+            keep.drain(..keep.len() - max);
+        }
+        self.replace(&keep, false)
+    }
+
+    /// Schreibt `lines` atomar als neue Datei (0600); ohne Zeilen wird die Datei entfernt. `abort_before_rename` ist
+    /// der Prüfhaken der Tests für einen Abbruch mitten im Umschreiben.
+    fn replace(&self, lines: &[&str], abort_before_rename: bool) -> Result<()> {
+        if lines.is_empty() {
+            self.clear()?;
+            return Ok(());
+        }
+        let tmp = self.tmp_path();
+        let result = (|| -> Result<()> {
             let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(&tmp)?;
-            for l in keep {
+            // eine alte temporäre Datei mit weiteren Rechten wird enger gestellt
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            for l in lines {
                 writeln!(f, "{l}")?;
             }
             f.sync_all()?;
+            anyhow::ensure!(!abort_before_rename, "aborted before rename");
+            std::fs::rename(&tmp, &self.path)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            // Zähler neu lesen: die Datei ist unverändert, aber der Stand im Speicher ist nicht mehr sicher
+            self.state().known = None;
+            return result.with_context(|| format!("rewriting {}", self.path.display()));
         }
-        std::fs::rename(&tmp, &self.path)?;
+        let oldest = lines.iter().filter_map(|l| parse_line(l)).map(|(ts, _)| ts.unwrap_or(i64::MIN)).min();
+        self.state().known = Some((lines.len(), oldest));
         Ok(())
     }
 
-    /// Die letzten `limit` Einträge, neueste zuerst. Fehlt die Datei, ist die Liste leer; kaputte Zeilen werden
-    /// übersprungen.
-    pub fn entries(&self, limit: usize) -> Vec<Value> {
+    /// Einträge, neueste zuerst, höchstens `limit`; mit nicht leerer `query` nur Treffer in `raw` oder `text`. Kürzt vorher
+    /// nach `policy` (der Verlauf kann also beim Lesen kürzer werden). Jeder Eintrag trägt eine `id` für
+    /// [`History::delete`]. Fehlt die Datei, ist die Liste leer; kaputte Zeilen werden übersprungen.
+    pub fn entries(&self, query: &str, limit: usize, policy: Policy, now: SystemTime) -> Vec<Value> {
+        let _ = self.prune(policy, now);
         let Ok(s) = std::fs::read_to_string(&self.path) else {
             return Vec::new();
         };
-        s.lines().rev().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(Value::is_object).take(limit).collect()
+        let q = query.trim().to_lowercase();
+        let cutoff = policy.cutoff(now);
+        s.lines()
+            .rev()
+            .filter_map(|l| {
+                let (ts, mut v) = parse_line(l)?;
+                // auch ein Eintrag, der zwischen Kürzen und Lesen ablief (oder sich nicht kürzen ließ), wird nie gezeigt
+                if cutoff.is_some_and(|c| ts.is_none_or(|t| t < c)) {
+                    return None;
+                }
+                if !q.is_empty() && !["raw", "text"].iter().any(|k| v.get(*k).and_then(Value::as_str).is_some_and(|t| t.to_lowercase().contains(&q))) {
+                    return None;
+                }
+                v["id"] = json!(line_id(l));
+                Some(v)
+            })
+            .take(limit)
+            .collect()
     }
 
-    /// Löscht die Datei (fehlt sie, ist das kein Fehler).
+    /// Löscht den Eintrag mit dieser `id` (alle Zeilen mit gleichem Inhalt); `false`, wenn es ihn nicht gibt.
+    pub fn delete(&self, id: &str) -> Result<bool> {
+        let Ok(s) = std::fs::read_to_string(&self.path) else {
+            return Ok(false);
+        };
+        let keep: Vec<&str> = s.lines().filter(|l| parse_line(l).is_some() && line_id(l) != id).collect();
+        let before = s.lines().filter(|l| parse_line(l).is_some()).count();
+        if keep.len() == before {
+            return Ok(false);
+        }
+        self.replace(&keep, false)?;
+        Ok(true)
+    }
+
+    /// Löscht die Datei samt einer liegengebliebenen temporären (fehlt sie, ist das kein Fehler).
     pub fn clear(&self) -> Result<()> {
-        self.count.store(UNKNOWN, Ordering::Relaxed);
+        self.state().known = None;
+        let _ = std::fs::remove_file(self.tmp_path());
         match std::fs::remove_file(&self.path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| format!("removing {}", self.path.display())),
             _ => Ok(()),
         }
     }
+
+    /// Zeitgeber des Daemons: wie lange es höchstens dauert, bis ein abgelaufener Eintrag von der Platte verschwindet.
+    pub const SWEEP_EVERY: Duration = Duration::from_secs(3600);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
-    use std::time::Duration;
+
+    const DAY: u64 = 86_400;
 
     fn temp() -> PathBuf {
         let d = std::env::temp_dir().join(format!("dictate-hist-{}-{:?}", std::process::id(), std::thread::current().id()));
@@ -165,20 +360,37 @@ mod tests {
         d
     }
 
+    fn at(secs: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(secs)
+    }
+
+    /// Ein Zeitpunkt, an dem die Tests „heute“ sind
+    const T0: u64 = 1_800_000_000;
+
+    fn pol(max: usize, days: u32) -> Policy {
+        Policy { max_entries: max, retention_days: days }
+    }
+
+    fn texts(h: &History, q: &str, limit: usize, p: Policy, now: SystemTime) -> Vec<String> {
+        h.entries(q, limit, p, now).iter().map(|e| e["text"].as_str().unwrap().to_string()).collect()
+    }
+
     #[test]
     fn append_list_truncate_clear() {
         let d = temp();
         let h = History::new(d.join("state/dictate/history.jsonl"));
-        assert!(h.entries(10).is_empty());
+        let now = at(T0);
+        assert!(h.entries("", 10, pol(3, 0), now).is_empty());
+        assert!(!h.path().exists(), "reading creates nothing");
         for i in 0..5 {
-            h.append(Some("kitty"), &format!("raw {i}"), &format!("text {i}"), 3).unwrap();
+            h.append(Some("kitty"), &format!("raw {i}"), &format!("text {i}"), pol(3, 0), now).unwrap();
         }
-        let e = h.entries(10);
+        let e = h.entries("", 10, pol(3, 0), now);
         assert_eq!(e.len(), 3);
         assert_eq!(e[0]["text"], "text 4");
         assert_eq!(e[2]["raw"], "raw 2");
         assert_eq!(e[0]["app"], "kitty");
-        assert_eq!(h.entries(1).len(), 1);
+        assert_eq!(h.entries("", 1, pol(3, 0), now).len(), 1);
         let mode = std::fs::metadata(h.path()).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         let dmode = std::fs::metadata(h.path().parent().unwrap()).unwrap().permissions().mode() & 0o777;
@@ -193,34 +405,31 @@ mod tests {
     fn truncates_only_when_over_the_limit() {
         let d = temp();
         let h = History::new(d.join("h/history.jsonl"));
+        let now = at(T0);
         for i in 0..3 {
-            h.append(None, "r", &format!("t{i}"), 3).unwrap();
+            h.append(None, "r", &format!("t{i}"), pol(3, 7), now).unwrap();
         }
-        let big = std::fs::read_to_string(h.path()).unwrap();
-        assert_eq!(big.lines().count(), 3);
-        // Datei von außen verlängern: solange der Zähler nicht über max liegt, wird nicht angefasst
+        assert_eq!(std::fs::read_to_string(h.path()).unwrap().lines().count(), 3);
+        // solange nichts über dem Limit liegt und nichts abläuft, wird die Datei nicht neu geschrieben
         let ino = std::fs::metadata(h.path()).unwrap().ino();
-        h.append(None, "r", "t3", 5).unwrap();
+        h.append(None, "r", "t3", pol(5, 7), now).unwrap();
         assert_eq!(std::fs::metadata(h.path()).unwrap().ino(), ino, "append without truncation keeps the same file");
-        assert_eq!(h.entries(100).len(), 4);
-        // über dem Limit: auf max kürzen, danach wieder ohne Neuschreiben anhängen
-        h.append(None, "r", "t4", 5).unwrap();
-        h.append(None, "r", "t5", 5).unwrap();
-        let e = h.entries(100);
+        assert_eq!(h.entries("", 100, pol(5, 7), now).len(), 4);
+        h.append(None, "r", "t4", pol(5, 7), now).unwrap();
+        h.append(None, "r", "t5", pol(5, 7), now).unwrap();
+        let e = h.entries("", 100, pol(5, 7), now);
         assert_eq!((e.len(), e[0]["text"].as_str()), (5, Some("t5")));
         let ino = std::fs::metadata(h.path()).unwrap().ino();
-        h.append(None, "r", "t6", 6).unwrap();
+        h.append(None, "r", "t6", pol(6, 7), now).unwrap();
         assert_eq!(std::fs::metadata(h.path()).unwrap().ino(), ino);
-        // clear setzt den Zähler zurück
         h.clear().unwrap();
-        h.append(None, "r", "n0", 2).unwrap();
-        assert_eq!(h.entries(100).len(), 1);
+        h.append(None, "r", "n0", pol(2, 7), now).unwrap();
+        assert_eq!(h.entries("", 100, pol(2, 7), now).len(), 1);
         // eine bestehende Datei wird beim ersten Anhängen mitgezählt
         let h2 = History::new(h.path().to_path_buf());
-        h2.append(None, "r", "n1", 2).unwrap();
-        h2.append(None, "r", "n2", 2).unwrap();
-        let e = h2.entries(100);
-        assert_eq!((e.len(), e[0]["text"].as_str(), e[1]["text"].as_str()), (2, Some("n2"), Some("n1")));
+        h2.append(None, "r", "n1", pol(2, 7), now).unwrap();
+        h2.append(None, "r", "n2", pol(2, 7), now).unwrap();
+        assert_eq!(texts(&h2, "", 100, pol(2, 7), now), ["n2", "n1"]);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -231,15 +440,166 @@ mod tests {
         std::fs::create_dir_all(h.path().parent().unwrap()).unwrap();
         std::fs::write(h.path(), "").unwrap();
         std::fs::set_permissions(h.path(), std::fs::Permissions::from_mode(0o644)).unwrap();
-        h.append(None, "r", "t", 5).unwrap();
+        h.append(None, "r", "t", pol(5, 7), at(T0)).unwrap();
         assert_eq!(std::fs::metadata(h.path()).unwrap().permissions().mode() & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Schreibt Einträge im Abstand von Tagen vor `T0` (Alter in Tagen, ältester zuerst)
+    fn seeded(h: &History, ages_days: &[u64]) {
+        for (i, a) in ages_days.iter().enumerate() {
+            h.append(Some("app"), &format!("raw {i}"), &format!("text {i}"), pol(1000, 0), at(T0 - a * DAY)).unwrap();
+        }
+    }
+
+    #[test]
+    fn expired_entries_go_on_prune_append_and_read() {
+        let d = temp();
+        let h = History::new(d.join("h/history.jsonl"));
+        seeded(&h, &[20, 9, 6, 1]);
+        // Start: ein frischer Prozess kürzt die vorhandene Datei
+        let h = History::new(h.path().to_path_buf());
+        h.prune(pol(200, 7), at(T0)).unwrap();
+        let file = std::fs::read_to_string(h.path()).unwrap();
+        assert_eq!(file.lines().count(), 2, "{file}");
+        assert_eq!(std::fs::metadata(h.path()).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(!h.path().with_extension("jsonl.tmp").exists());
+
+        // knapp innerhalb der Frist bleibt, knapp danach geht (Uhr eingespeist): der Eintrag „6 Tage“ ist 7 Tage alt bei +1 Tag
+        assert_eq!(texts(&h, "", 10, pol(200, 7), at(T0 + DAY - 1)), ["text 3", "text 2"]);
+        assert_eq!(texts(&h, "", 10, pol(200, 7), at(T0 + DAY + 1)), ["text 3"], "reading drops what expired");
+        assert_eq!(std::fs::read_to_string(h.path()).unwrap().lines().count(), 1, "and rewrites the file");
+
+        // Anhängen später kürzt ebenfalls
+        h.append(None, "r", "fresh", pol(200, 7), at(T0 + 9 * DAY)).unwrap();
+        assert_eq!(texts(&h, "", 10, pol(200, 7), at(T0 + 9 * DAY)), ["fresh"]);
+
+        // alles abgelaufen: die Datei verschwindet ganz
+        h.prune(pol(200, 7), at(T0 + 30 * DAY)).unwrap();
+        assert!(!h.path().exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn retention_zero_keeps_by_count_only() {
+        let d = temp();
+        let h = History::new(d.join("h/history.jsonl"));
+        seeded(&h, &[400, 300, 2]);
+        assert_eq!(texts(&h, "", 10, pol(200, 0), at(T0)), ["text 2", "text 1", "text 0"]);
+        assert_eq!(texts(&h, "", 10, pol(2, 0), at(T0)), ["text 2", "text 1"], "max_entries still applies");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn entries_without_a_readable_time_expire_when_retention_is_set() {
+        let d = temp();
+        let h = History::new(d.join("h/history.jsonl"));
+        std::fs::create_dir_all(h.path().parent().unwrap()).unwrap();
+        std::fs::write(h.path(), "{\"ts\":\"garbage\",\"app\":\"\",\"raw\":\"a\",\"text\":\"old\"}\nnot json\n").unwrap();
+        assert_eq!(texts(&h, "", 10, pol(200, 0), at(T0)), ["old"]);
+        assert!(h.entries("", 10, pol(200, 7), at(T0)).is_empty());
+        assert!(!h.path().exists(), "nothing valid is left, so the file goes");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn search_matches_raw_and_text_ignores_case_and_limits() {
+        let d = temp();
+        let h = History::new(d.join("h/history.jsonl"));
+        let now = at(T0);
+        h.append(None, "hallo anna", "Hello Anna.", pol(200, 7), now).unwrap();
+        h.append(None, "git status", "git status", pol(200, 7), now).unwrap();
+        h.append(None, "anna ruft an", "Anna calls.", pol(200, 7), now).unwrap();
+        h.append(None, "ÄPFEL", "apples", pol(200, 7), now).unwrap();
+        assert_eq!(texts(&h, "ANNA", 10, pol(200, 7), now), ["Anna calls.", "Hello Anna."], "newest first, in raw and in text");
+        assert_eq!(texts(&h, "hallo", 10, pol(200, 7), now), ["Hello Anna."], "raw only");
+        assert_eq!(texts(&h, "hello", 10, pol(200, 7), now), ["Hello Anna."], "text only");
+        assert_eq!(texts(&h, "anna", 1, pol(200, 7), now), ["Anna calls."], "limit");
+        assert_eq!(texts(&h, "äpfel", 10, pol(200, 7), now), ["apples"], "non-ASCII case");
+        assert_eq!(texts(&h, "  Status  ", 10, pol(200, 7), now), ["git status"], "trimmed");
+        assert!(texts(&h, "zzz", 10, pol(200, 7), now).is_empty());
+        assert_eq!(h.entries("", 10, pol(200, 7), now).len(), 4, "an empty query lists everything");
+        assert_eq!(h.entries("   ", 10, pol(200, 7), now).len(), 4);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_crash_before_rename_keeps_the_old_file() {
+        let d = temp();
+        let h = History::new(d.join("h/history.jsonl"));
+        seeded(&h, &[1, 0]);
+        let before = std::fs::read(h.path()).unwrap();
+        let err = h.replace(&["{\"ts\":\"2026-01-01T00:00:00Z\",\"raw\":\"x\",\"text\":\"x\"}"], true).unwrap_err();
+        assert!(format!("{err:#}").contains("aborted"), "{err:#}");
+        assert_eq!(std::fs::read(h.path()).unwrap(), before, "the old file is intact");
+        assert!(!h.path().with_extension("jsonl.tmp").exists(), "no copy of the text is left behind");
+        // der Zähler wurde neu gelesen: danach geht alles normal weiter
+        h.append(None, "r", "after", pol(200, 7), at(T0)).unwrap();
+        assert_eq!(h.entries("", 10, pol(200, 7), at(T0)).len(), 3);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_stale_temp_file_is_removed_and_the_rewrite_is_0600() {
+        let d = temp();
+        let h = History::new(d.join("h/history.jsonl"));
+        seeded(&h, &[30, 0]);
+        let tmp = h.path().with_extension("jsonl.tmp");
+        std::fs::write(&tmp, "stale secret").unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+        h.prune(pol(200, 7), at(T0)).unwrap();
+        assert!(!tmp.exists());
+        assert_eq!(std::fs::metadata(h.path()).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(h.path().parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+        // auch ohne Kürzen-Anlass räumt `clear` sie weg
+        std::fs::write(&tmp, "stale secret").unwrap();
+        h.clear().unwrap();
+        assert!(!tmp.exists() && !h.path().exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn delete_removes_one_entry_by_id() {
+        let d = temp();
+        let h = History::new(d.join("h/history.jsonl"));
+        let now = at(T0);
+        for t in ["a", "b", "c"] {
+            h.append(None, t, t, pol(200, 7), now + Duration::from_secs(1)).unwrap();
+        }
+        let e = h.entries("", 10, pol(200, 7), now);
+        let id = e[1]["id"].as_str().unwrap().to_string();
+        assert_eq!(e[1]["text"], "b");
+        assert_eq!(id.len(), 16);
+        assert!(h.delete(&id).unwrap());
+        assert_eq!(texts(&h, "", 10, pol(200, 7), now), ["c", "a"]);
+        assert!(!h.delete(&id).unwrap(), "already gone");
+        assert!(!h.delete("0000000000000000").unwrap());
+        assert_eq!(std::fs::metadata(h.path()).unwrap().permissions().mode() & 0o777, 0o600);
+        // der letzte Eintrag: die Datei verschwindet
+        for e in h.entries("", 10, pol(200, 7), now) {
+            assert!(h.delete(e["id"].as_str().unwrap()).unwrap());
+        }
+        assert!(!h.path().exists());
+        assert!(!h.delete("x").unwrap(), "no file, no error");
         let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
     fn timestamps() {
         assert_eq!(timestamp(UNIX_EPOCH), "1970-01-01T00:00:00Z");
-        assert_eq!(timestamp(UNIX_EPOCH + Duration::from_secs(1_792_692_245)), "2026-10-22T18:04:05Z");
-        assert_eq!(timestamp(UNIX_EPOCH + Duration::from_secs(951_782_400)), "2000-02-29T00:00:00Z");
+        assert_eq!(timestamp(at(1_792_692_245)), "2026-10-22T18:04:05Z");
+        assert_eq!(timestamp(at(951_782_400)), "2000-02-29T00:00:00Z");
+    }
+
+    #[test]
+    fn timestamps_round_trip_and_reject_garbage() {
+        for s in [0, 951_782_400, 1_792_692_245, 4_102_444_800, 86_399, 1_800_000_000] {
+            assert_eq!(parse_timestamp(&timestamp(at(s))), Some(s as i64), "{s}");
+        }
+        assert_eq!(parse_timestamp("2026-10-22T09:14:03+02:00"), parse_timestamp("2026-10-22T07:14:03Z"));
+        assert_eq!(parse_timestamp("2026-10-22T09:14:03.250-01:30"), parse_timestamp("2026-10-22T10:44:03Z"));
+        for bad in ["", "garbage", "2026-13-01T00:00:00Z", "2026-10-22T25:00:00Z", "2026-10-22T09:14:03", "2026-10-22T09:14:03+0200", "2026-10-22X09:14:03Z"] {
+            assert_eq!(parse_timestamp(bad), None, "{bad}");
+        }
     }
 }

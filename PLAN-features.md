@@ -167,6 +167,23 @@ Netz, Datei 0600, Ordner 0700).
 
 **Prüfschritte:** `fmt,clippy,unit,gui`. **Aufwand:** grob 2 bis 3 Tage.
 
+**Stand (30.11.2026, umgesetzt):** `src/pipeline/history.rs` (`Policy`, `prune`, `entries(query, …)`, `delete`, Uhr
+eingespeist), `history.retention_days` (Vorgabe 7, 0 bis 3650) in `src/config.rs` und `src/gui/dto.rs`, Anfragen
+`history { query, limit }` und `history_delete { id }` (`src/protocol.rs`), Kürzen im Daemon (`sweep_history`: beim
+Start, bei geänderter Einstellung, stündlich; dazu beim Anhängen und Lesen), Seite „History“ mit Tage-Feld, Suchfeld,
+Umschalter Text/Rohtext und „Delete“ je Eintrag. Abweichungen und Ergänzungen zum Entwurf:
+- **Kennung eines Eintrags** für `history_delete` ist ein FNV-1a-Hash der Zeile, beim Lesen berechnet; die Datei
+  bekommt kein neues Feld, alte Dateien laufen unverändert weiter. Zeilen mit gleichem Inhalt teilen sich die Kennung.
+- **Ausgeschaltet** legt nichts an (Test: kein Verzeichnis, keine Datei), liest nichts und gibt eine leere Liste. Eine
+  schon vorhandene Datei wird trotzdem nach `retention_days` gekürzt (Start, Einstellungsänderung, stündlich), damit
+  Gespeichertes nicht länger als 7 Tage bleibt; „Clear history“ löscht sie sofort. Ausschalten löscht nichts von selbst.
+- Ein Eintrag mit unlesbarem Zeitstempel gilt bei gesetzter Aufbewahrung als abgelaufen; bleibt nichts übrig, wird die
+  Datei entfernt. Eine liegengebliebene `history.jsonl.tmp` wird beim nächsten Kürzen oder Löschen entfernt.
+- Suchbegriff höchstens 200 Zeichen, serverseitig; Feld `query` steht in `REQUEST_FIELDS` (Fehlermeldungen nennen nie den Wert).
+- Tests: `src/pipeline/history.rs` (Uhr, Suche, Abbruch vor `rename`, 0600/0700, Löschen), `src/protocol.rs`,
+  `tests/daemon_pipeline.rs` (Vorgaben, aus = keine Datei, Daemon-Ablauf), `tests/daemon_history_log.rs` (kein Inhalt
+  im Log, TRACE-Mitschnitt), `tests/gui/history.sh` (Suche, Löschen, Tage über den Injektor).
+
 ### F4 `dictate transcribe <Datei>` für Audiodateien
 
 **Befund (gelesen):** `transcribe_batch` (`src/main.rs`) liest über `wav::read_16k_mono` (hound) nur WAV mit 16 kHz Mono.

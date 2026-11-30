@@ -147,6 +147,7 @@ The daemon, under the options of `dictate.service` (`under-unit.py dictate -- <t
 | `daemon_pulse_real` (2 tests) | end to end like holding `Mod+E`: a virtual PulseAudio source plays recordings, a daemon captures them, recognizes on the GPU and answers on its socket | passed in 70 s ("Test 1, 2, 3" from the quiet recording), memory peak 546 MB |
 | `daemon_diagnose`, `daemon_palette`, `daemon_actions`, `daemon_ai`, `ai_http`, `diagnose_ai_http`, `palette_ai_http` | the daemon's own paths around child processes and the network: starting, throttling, stopping and reaping probes (fake programs), the HTTP client against local mock servers | all pass (134 tests); before the four calls were allowed again, 8 of 19 in `daemon_diagnose` failed |
 | the library's unit tests `diagnose::`, `http::`, `palette::` | the same paths at module level | 574 pass |
+| the library's unit tests `pipeline::history` (2026-11-30) | the history file's atomic rewrite (temporary file with 0600, `fsync`, `rename`, removing the file) and its retention, under the unit's system call filter | 12 pass |
 
 The overlay, under the options of `dictate-ui.service`:
 

@@ -105,7 +105,8 @@ a dictation tool, though, not a replacement for full voice control of the deskto
 - Selections, clipboard contents, palette input, diagnosis reports and AI answers never appear in a log, not even with
   `DICTATE_DEBUG`, and never in the history. Dictated text appears in the log only with `DICTATE_DEBUG=1`, and in the
   optional history (`features.history`, off by default: `~/.local/state/dictate/history.jsonl`, 0600) only if you turn
-  it on.
+  it on. With the history off, nothing is saved and no file is created; once it is on, entries are deleted after 7
+  days (see [History](#history)).
 - Locking the screen closes open panels, aborts a running output and discards selection and diagnosis data held in
   memory.
 - The systemd units are sandboxed (see [Installation](#from-source) and
@@ -247,6 +248,29 @@ never sent to the daemon. A newer dictation, locking the session or restarting `
 dictations, the command palette's voice input and text actions are never remembered. After the time is up (or when
 nothing was dictated) the overlay says "Nothing to paste". A process cannot rule out swapping to disk; the unit sets
 `LimitCORE=0` so a crash leaves no core dump with the text.
+
+### History
+
+**Off by default.** While `features.history` is off, dictate stores nothing and creates no history file. Turn it on in
+Settings › History (or `features.history = true`) to keep what you dictated: one line per dictation (time, program,
+raw speech, final text) in `~/.local/state/dictate/history.jsonl`, in a directory only you can enter (0700) and a file
+only you can read (0600). It never leaves your computer: no network, never sent to the AI. The command palette's voice
+input is never stored.
+
+- **Retention:** `history.retention_days` (default **7**, 0 to 3650, 0 = no time limit) and `history.max_entries`
+  (default 200). Older entries are removed at daemon start, when the setting changes, after every new entry, whenever
+  the list is read and once an hour; the file is rewritten atomically (a temporary file with 0600, then `rename`) and
+  deleted when nothing is left. Turning the history off does not delete what was saved earlier: it expires by the same
+  rule, or you press "Clear history".
+- **Search and delete:** Settings › History has a search field (a substring of the raw speech or the final text, case
+  does not matter; the search runs inside the daemon on the local file), a switch between final text and raw speech,
+  "Delete" per entry and "Clear history" for everything. The search term and the entries are never written to a log,
+  not even with `DICTATE_DEBUG`.
+- The same data is available on the control socket: `{"cmd":"history","query":"anna","limit":50}`,
+  `{"cmd":"history_delete","id":"…"}`, `{"cmd":"history_clear"}`.
+
+Deleted entries are removed from the file but, like any deleted file, may remain in unused disk blocks until
+overwritten; use full-disk encryption if that matters to you.
 
 ### AI post-processing
 
@@ -451,7 +475,9 @@ Settings live in `~/.config/dictate/config.toml` and are easiest to change in th
 values that differ from the defaults. Every key is optional, unknown keys are an error; the full list with defaults is
 in `src/config.rs`. The most important ones: `language` (`de`), `source` (Pulse source, empty = default),
 `max_gain_db` (default 30, 0 to 40, 0 = off), `commit_silence_ms` (700), `idle_unload_s` (600), `max_listen_s` (120,
-0 = unlimited), `initial_prompt` (terms as a hint for Whisper), `blocklist`, `trailing_space`.
+0 = unlimited), `initial_prompt` (terms as a hint for Whisper), `blocklist`, `trailing_space`. History:
+`features.history` (default `false`), `history.retention_days` (7) and `history.max_entries` (200), see
+[History](#history).
 
 **Quiet microphones:** Silero VAD depends on the level and recognizes speech around −40 dBFS only in fragments. dictate
 therefore raises the speech level of each recording to about −20 dBFS before VAD and Whisper, by at most

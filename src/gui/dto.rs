@@ -121,11 +121,12 @@ impl Default for Typing {
 #[serde(default)]
 pub struct HistoryCfg {
     pub max_entries: u32,
+    pub retention_days: u32,
 }
 
 impl Default for HistoryCfg {
     fn default() -> Self {
-        HistoryCfg { max_entries: 200 }
+        HistoryCfg { max_entries: 200, retention_days: 7 }
     }
 }
 

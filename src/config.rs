@@ -156,11 +156,13 @@ impl Default for TypingCfg {
 pub struct HistoryCfg {
     /// Datei `~/.local/state/dictate/history.jsonl` (0600)
     pub max_entries: usize,
+    /// Einträge, die älter sind, werden gelöscht (Vorgabe 7 Tage, 0 = nur `max_entries`)
+    pub retention_days: u32,
 }
 
 impl Default for HistoryCfg {
     fn default() -> Self {
-        HistoryCfg { max_entries: 200 }
+        HistoryCfg { max_entries: 200, retention_days: 7 }
     }
 }
 
@@ -1421,6 +1423,7 @@ impl Config {
             }
         }
         range("history.max_entries", self.history.max_entries, 1, 100_000)?;
+        range("history.retention_days", self.history.retention_days as usize, 0, 3650)?;
 
         for (i, t) in self.vocabulary.terms.iter().enumerate() {
             if t.trim().is_empty() {

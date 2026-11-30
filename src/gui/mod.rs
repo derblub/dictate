@@ -137,8 +137,11 @@ pub struct CatalogItem {
 
 #[derive(Clone, Debug)]
 pub struct HistoryEntry {
+    /// Kennung für `history_delete`
+    pub id: String,
     pub ts: String,
     pub app: String,
+    pub raw: String,
     pub text: String,
 }
 
@@ -192,6 +195,9 @@ pub struct App {
     pub ai_test: AiTest,
     pub profile_sel: usize,
     pub confirm_clear: bool,
+    /// Seite History: Suchfeld (geht nur an den Daemon, wird nie gespeichert) und Anzeige „text“ oder „raw“
+    pub history_query: String,
+    pub history_show: String,
     /// Seite Palette: Verlauf löschen wartet auf die Bestätigung; Ergebnis des letzten Knopfdrucks
     pub pal_confirm: bool,
     pub pal_notice: Option<(Tag, Status)>,
@@ -234,6 +240,8 @@ impl App {
             ai_test: AiTest::default(),
             profile_sel: 0,
             confirm_clear: false,
+            history_query: String::new(),
+            history_show: "text".into(),
             pal_confirm: false,
             pal_notice: None,
             theme,
@@ -313,6 +321,13 @@ impl App {
         }
     }
 
+    /// Lädt den Verlauf neu, mit dem Suchbegriff des Feldes (leer = alles).
+    pub fn request_history(&self) {
+        let query = self.history_query.trim();
+        let req = if query.is_empty() { json!({"cmd":"history","limit":200}) } else { json!({"cmd":"history","limit":200,"query":query}) };
+        self.net.request(Tag::History, req);
+    }
+
     /// Beim Betreten einer Seite nachladen, was sie braucht.
     pub fn enter_page(&mut self) {
         self.confirm_clear = false;
@@ -322,7 +337,7 @@ impl App {
             return;
         }
         match self.page {
-            Page::History => self.net.request(Tag::History, json!({"cmd":"history","limit":200})),
+            Page::History => self.request_history(),
             Page::Ai | Page::Actions | Page::Palette | Page::Diagnose => self.net.request(Tag::AiModels, json!({"cmd":"ai_models"})),
             Page::Model => self.net.request(Tag::Models, json!({"cmd":"list_models"})),
             Page::Commands => self.net.request(Tag::Commands, json!({"cmd":"commands"})),
@@ -497,7 +512,7 @@ impl App {
                         a.iter()
                             .map(|e| {
                                 let g = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-                                HistoryEntry { ts: g("ts"), app: g("app"), text: g("text") }
+                                HistoryEntry { id: g("id"), ts: g("ts"), app: g("app"), raw: g("raw"), text: g("text") }
                             })
                             .collect()
                     })
@@ -513,6 +528,12 @@ impl App {
             Tag::HistoryClear => {
                 self.history.clear();
                 self.confirm_clear = false;
+            }
+            Tag::HistoryDelete => {
+                if let Some((m, _)) = failure {
+                    self.status = Status::Err(m);
+                }
+                self.request_history();
             }
             Tag::PalClear | Tag::PalRefresh => {
                 self.pal_confirm = false;

@@ -176,6 +176,97 @@ fn history_on_off_and_clear() {
 }
 
 #[test]
+fn history_defaults_are_off_and_seven_days() {
+    let c = Config::default();
+    assert!(!c.features.history, "the history is off by default");
+    assert_eq!(c.history.retention_days, 7);
+    assert_eq!(c.history.max_entries, 200);
+    // eine Datei ohne den Schlüssel ergibt ebenfalls 7 Tage
+    let c = Config::from_toml("[history]\nmax_entries = 50\n").unwrap();
+    assert_eq!(c.history.retention_days, 7);
+    // Bereich: 0 bis 3650
+    for (days, ok) in [(0, true), (3650, true), (3651, false)] {
+        let mut c = Config::default();
+        c.history.retention_days = days;
+        assert_eq!(c.validate().is_ok(), ok, "{days}");
+    }
+    let mut c = Config::default();
+    c.history.retention_days = 4000;
+    assert_eq!(c.validate().unwrap_err().field, "history.retention_days");
+}
+
+#[test]
+fn history_off_never_creates_a_file_or_a_directory() {
+    let (h, mut s) = ready(quick_cfg());
+    dictate(&h, &mut s, Some("kitty"), "Geheim eins.");
+    dictate(&h, &mut s, None, "Geheim zwei.");
+    assert_eq!(h.req(r#"{"cmd":"history","query":"geheim"}"#), json!({"ok": true, "entries": []}));
+    assert_eq!(h.req(r#"{"cmd":"history_delete","id":"0000000000000000"}"#), json!({"ok": true, "deleted": false}));
+    assert_eq!(h.req(r#"{"cmd":"history_clear"}"#), json!({"ok": true}));
+    let dir = h.history_path().parent().unwrap().to_path_buf();
+    assert!(!h.history_path().exists());
+    let names: Vec<_> = std::fs::read_dir(&dir).map(|d| d.flatten().map(|e| e.file_name()).collect()).unwrap_or_default();
+    assert!(names.iter().all(|n| n.to_string_lossy() != "history.jsonl" && !n.to_string_lossy().contains("history")), "{names:?}");
+}
+
+#[test]
+fn history_search_delete_and_retention_through_the_daemon() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let stamp = |age_days: u64| dictate::pipeline::history::timestamp(SystemTime::now() - std::time::Duration::from_secs(age_days * 86_400 + 60));
+    let line = |ts: String, raw: &str, text: &str| json!({"ts": ts, "app": "x", "raw": raw, "text": text}).to_string();
+    let ctl = std::sync::Arc::new(Ctl::default());
+    // vorhandene Datei: ein Eintrag von vor 10 Tagen, einer von vor 3 Tagen
+    *ctl.state_files.lock().unwrap() =
+        vec![("history.jsonl".into(), format!("{}\n{}\n", line(stamp(10), "alt roh", "Alt ist abgelaufen"), line(stamp(3), "neu roh", "Neu bleibt")))];
+    let mut cfg = quick_cfg();
+    cfg.features.history = true;
+    let h = Harness::start_with(cfg, ctl);
+    h.wait_state("idle");
+    let mut s = h.subscribe();
+    s.until_state(State::Idle);
+    // schon beim Start ist der abgelaufene Eintrag von der Platte
+    let file = std::fs::read_to_string(h.history_path()).unwrap();
+    assert!(file.contains("Neu bleibt") && !file.contains("Alt ist abgelaufen"), "{file}");
+    assert_eq!(std::fs::metadata(h.history_path()).unwrap().permissions().mode() & 0o777, 0o600);
+
+    dictate(&h, &mut s, Some("kitty"), "Hallo Anna Punkt");
+    dictate(&h, &mut s, None, "Das Wetter ist schön");
+    let all = h.req(r#"{"cmd":"history"}"#);
+    assert_eq!(all["entries"].as_array().unwrap().len(), 3, "{all}");
+    // Suche: Groß/klein egal, Treffer im Rohtext und im Text, neueste zuerst
+    let hit = h.req(r#"{"cmd":"history","query":"ANNA"}"#);
+    let e = hit["entries"].as_array().unwrap();
+    assert_eq!(e.len(), 1, "{hit}");
+    assert_eq!(e[0]["raw"], "Hallo Anna Punkt");
+    assert_eq!(h.req(r#"{"cmd":"history","query":"neu roh"}"#)["entries"].as_array().unwrap().len(), 1, "raw");
+    assert_eq!(h.req(r#"{"cmd":"history","query":"wetter","limit":1}"#)["entries"].as_array().unwrap().len(), 1);
+    assert!(h.req(r#"{"cmd":"history","query":"zzzz"}"#)["entries"].as_array().unwrap().is_empty());
+    assert_eq!(h.req(r#"{"cmd":"history","query":""}"#), all, "an empty query is the plain list");
+
+    // einen Eintrag löschen
+    let id = hit["entries"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(h.req(&json!({"cmd": "history_delete", "id": id}).to_string()), json!({"ok": true, "deleted": true}));
+    assert_eq!(h.req(&json!({"cmd": "history_delete", "id": id}).to_string()), json!({"ok": true, "deleted": false}));
+    assert_eq!(h.req(r#"{"cmd":"history"}"#)["entries"].as_array().unwrap().len(), 2);
+    assert!(!std::fs::read_to_string(h.history_path()).unwrap().contains("Hallo Anna"));
+
+    // Aufbewahrung kürzer stellen: 1 Tag lässt den Eintrag von vor 3 Tagen sofort von der Platte gehen
+    let r = h.req(r#"{"cmd":"set_config","config":{"history":{"retention_days":1}}}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    let file = std::fs::read_to_string(h.history_path()).unwrap();
+    assert!(!file.contains("Neu bleibt") && file.contains("Wetter"), "{file}");
+    assert_eq!(h.req(r#"{"cmd":"set_config","config":{"history":{"retention_days":4000}}}"#)["ok"], false);
+
+    // Verlauf aus: vorhandene Einträge werden weiter nach der Aufbewahrung gekürzt, aber nichts wird mehr gelesen/geschrieben
+    h.req(r#"{"cmd":"set_config","config":{"features":{"history":false}}}"#);
+    dictate(&h, &mut s, None, "Nicht gespeichert");
+    assert!(!std::fs::read_to_string(h.history_path()).unwrap().contains("Nicht gespeichert"));
+    let _ = UNIX_EPOCH;
+    // Ungültige Anfragen
+    assert_eq!(h.req(r#"{"cmd":"history_delete"}"#)["ok"], false);
+}
+
+#[test]
 fn commands_table_command() {
     let (h, _s) = ready(quick_cfg());
     let r = h.req(r#"{"cmd":"commands"}"#);

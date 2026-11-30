@@ -25,50 +25,86 @@
 // Program grant you additional permission to convey the resulting work.
 
 use crate::gui::theme::*;
-use crate::gui::{net::Tag, widgets::*, App};
+use crate::gui::{layout_log, net::Tag, widgets::*, App};
 use egui::Ui;
 use serde_json::json;
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     page_header(ui, "History", "What you dictated, kept on this computer only.");
     let e_max = app.err("history.max_entries");
+    let e_days = app.err("history.retention_days");
     feature_switch(ui, &mut app.edited.features.history, "Enabled", "Disabled");
 
     if !app.edited.features.history {
-        ui.add(egui::Label::new(secondary("History is off. Enable it and press Apply to keep new dictations. The file stays private to you.")).wrap());
-        return;
+        ui.add(egui::Label::new(secondary("History is off. Nothing is saved. Enable it and press Apply to keep new dictations; they stay on this computer for the days set below, in a file only you can read.")).wrap());
+        ui.add_space(8.0);
+        ui.add(egui::Label::new(small("Turning it off does not delete what is already saved: it is removed when it expires, or press Clear history.")).wrap());
     }
-    group(ui, "Limit", |ui| {
+    group(ui, "Keep", |ui| {
+        field(
+            ui,
+            "Days to keep",
+            Some("Older entries are deleted automatically. 0 keeps entries until the limit below pushes them out."),
+            e_days.as_deref(),
+            |ui, e| {
+                let r = number(ui, &mut app.edited.history.retention_days, 0, 3650, " days", e);
+                layout_log::note(ui, || "history.retention_days".into(), &r);
+            },
+        );
         field(ui, "Entries to keep", None, e_max.as_deref(), |ui, e| {
             number(ui, &mut app.edited.history.max_entries, 1, 100000, "", e);
         });
     });
+    if !app.edited.features.history {
+        if app.online {
+            history_clear_row(app, ui);
+        }
+        return;
+    }
     group(ui, "Entries", |ui| {
         if !app.online {
             ui.label(secondary("The list needs the running daemon."));
             return;
         }
+        // Suche: läuft im Daemon, der Suchbegriff wird nirgends gespeichert oder geloggt
+        let mut search = false;
         ui.horizontal(|ui| {
-            if app.confirm_clear {
-                if secondary_button(ui, "Really delete all").clicked() {
-                    app.net.request(Tag::HistoryClear, json!({"cmd":"history_clear"}));
-                }
-                if link_button(ui, "Keep").clicked() {
-                    app.confirm_clear = false;
-                }
-            } else if secondary_button(ui, "Clear history").clicked() {
-                app.confirm_clear = true;
+            let r = text_edit_hint(ui, &mut app.history_query, "Search what you dictated", false, 320.0);
+            layout_log::note(ui, || "history.search".into(), &r);
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                search = true;
             }
-            if secondary_button(ui, "Reload").clicked() {
-                app.net.request(Tag::History, json!({"cmd":"history","limit":200}));
+            let b = secondary_button(ui, "Search");
+            layout_log::note(ui, || "history.search_go".into(), &b);
+            if b.clicked() {
+                search = true;
+            }
+            if !app.history_query.is_empty() && link_button(ui, "Show all").clicked() {
+                app.history_query.clear();
+                search = true;
+            }
+        });
+        if search {
+            app.request_history();
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(secondary("Show"));
+            let mut show = app.history_show.clone();
+            if chips(ui, &mut show, &[("text", "Text".to_string()), ("raw", "Raw speech".to_string())]) {
+                app.history_show = show;
             }
         });
         ui.add_space(8.0);
+        history_clear_row(app, ui);
+        ui.add_space(8.0);
         if app.history.is_empty() {
-            ui.label(secondary("Nothing here yet."));
+            ui.label(secondary(if app.history_query.trim().is_empty() { "Nothing here yet." } else { "No matches." }));
         }
         let mut copy = None;
-        for e in &app.history {
+        let mut delete = None;
+        let raw = app.history_show == "raw";
+        for (i, e) in app.history.iter().enumerate() {
             hairline(ui);
             ui.horizontal_top(|ui| {
                 cell(ui, egui::vec2(120.0, 24.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
@@ -78,19 +114,52 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         ui.label(mono(&e.app));
                     }
                 });
-                cell(ui, egui::vec2(480.0, 24.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                cell(ui, egui::vec2(400.0, 24.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
                     ui.add_space(6.0);
-                    ui.add(egui::Label::new(body(&e.text)).wrap());
+                    ui.add(egui::Label::new(body(if raw { &e.raw } else { &e.text })).wrap());
                     ui.add_space(6.0);
                 });
                 if link_button(ui, "Copy").clicked() {
-                    copy = Some(e.text.clone());
+                    copy = Some(if raw { e.raw.clone() } else { e.text.clone() });
+                }
+                let d = link_button(ui, "Delete");
+                layout_log::note(ui, || format!("history.delete[{i}]"), &d);
+                if d.clicked() && !e.id.is_empty() {
+                    delete = Some(e.id.clone());
                 }
             });
         }
         hairline(ui);
         if let Some(t) = copy {
             ui.ctx().copy_text(t);
+        }
+        if let Some(id) = delete {
+            app.net.request(Tag::HistoryDelete, json!({"cmd":"history_delete","id":id}));
+        }
+    });
+}
+
+/// „Clear history“ mit Bestätigung und „Reload“
+fn history_clear_row(app: &mut App, ui: &mut Ui) {
+    ui.horizontal(|ui| {
+        if app.confirm_clear {
+            let r = secondary_button(ui, "Really delete all");
+            layout_log::note(ui, || "history.clear_confirm".into(), &r);
+            if r.clicked() {
+                app.net.request(Tag::HistoryClear, json!({"cmd":"history_clear"}));
+            }
+            if link_button(ui, "Keep").clicked() {
+                app.confirm_clear = false;
+            }
+        } else {
+            let r = secondary_button(ui, "Clear history");
+            layout_log::note(ui, || "history.clear".into(), &r);
+            if r.clicked() {
+                app.confirm_clear = true;
+            }
+        }
+        if app.edited.features.history && secondary_button(ui, "Reload").clicked() {
+            app.request_history();
         }
     });
 }
