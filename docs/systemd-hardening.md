@@ -40,6 +40,8 @@ its state directory (`~/.local/state/dictate`, where it watches the colors Nocta
 (`~/.cache/dictate`, which `XDG_CACHE_HOME` points the graphics driver, GTK and fontconfig to) and the runtime
 directory `$XDG_RUNTIME_DIR/dictate` with its control socket. The runtime directory is shared with the daemon and the
 settings window, so it is kept when the unit stops (`RuntimeDirectoryPreserve=yes`).
+`LimitCORE=0` (not a sandbox option) keeps a crash of the overlay from writing a core dump that would contain the last
+dictation, which `dictate-ui paste-last` holds in memory for 30 minutes.
 
 ## Left out, and why
 

@@ -208,6 +208,7 @@ GTK applications; it ships no fonts of its own.
 | hold `Mod+E` | speak; releasing writes the text |
 | `Mod+Shift+E` | hands-free on/off |
 | `Mod+Ctrl+E` | cancel; nothing is written, a running output (dictation, replace) stops |
+| `Mod+Alt+E` | paste the last dictation again (see [Output](#output)) |
 | `Mod+Ctrl+Shift+E` | settings window (floating) |
 | `Mod+I` | text actions on the selection (pressing it again closes the panel) |
 | `Mod+Shift+I` | Linux diagnosis (pressing it again closes the panel) |
@@ -228,6 +229,14 @@ instead), otherwise through dictate's own virtual keyboard. Terminals (`actions.
 into, because pasted multi-line text could run commands; line breaks go there as Return, elsewhere as Shift+Return
 (chat fields where Enter sends). `type` always types; `typing.keyboard_only_app_ids` lists programs that never get the
 input method.
+
+**Paste the last dictation again** (`Mod+Alt+E`, or `dictate-ui paste-last`): types or pastes the last finished dictation
+once more through the same path, for example after the focus was in the wrong window. The text is kept only in the memory
+of `dictate-ui`, for 30 minutes at most (fixed, not a setting); it is never written to a file, the log or the history and
+never sent to the daemon. A newer dictation, locking the session or restarting `dictate-ui` drops it; cancelled
+dictations, the command palette's voice input and text actions are never remembered. After the time is up (or when
+nothing was dictated) the overlay says "Nothing to paste". A process cannot rule out swapping to disk; the unit sets
+`LimitCORE=0` so a crash leaves no core dump with the text.
 
 ### AI post-processing
 

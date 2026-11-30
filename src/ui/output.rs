@@ -303,6 +303,13 @@ impl Queue {
         true
     }
 
+    /// Letztes Diktat erneut ausgeben (`paste-last`): ein gewöhnlicher Textauftrag, ohne Tasten und ohne Replace
+    pub fn push_text(&mut self, text: String) -> u64 {
+        self.next_id += 1;
+        self.waiting.push_back(Job { id: self.next_id, text, keys: Vec::new(), replace: None });
+        self.next_id
+    }
+
     /// Replace der Textaktionen einreihen (hinter laufende Diktate); liefert die Nummer des Auftrags
     pub fn push_replace(&mut self, text: String, window: u64) -> u64 {
         self.next_id += 1;

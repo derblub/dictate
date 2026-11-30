@@ -24,7 +24,7 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Steuer-Socket von `dictate-ui` für die niri-Kürzel (`dictate-binds.kdl`): `dictate-ui hold|toggle|cancel|actions|diagnose|palette`.
+//! Steuer-Socket von `dictate-ui` für die niri-Kürzel (`dictate-binds.kdl`): `dictate-ui hold|toggle|cancel|actions|diagnose|palette|paste-last`.
 //!
 //! niri ruft bei einem Kürzel nur ein Programm auf (`spawn` mit Argumentliste). Das Halten muss aber der langlebige
 //! Prozess `dictate-ui` beobachten (Tastenzustand, Overlay, später die Stimme der Palette), darum schickt der kurze
@@ -35,9 +35,10 @@
 //! `actions` (Mod+I) öffnet bzw. schließt das Panel der Textaktionen; das zweite Mod+I kommt so als Befehl, nicht als
 //! Taste im Panel. `diagnose` (Mod+Shift+I, Kürzel ab Block W4-C) öffnet bzw. schließt das Diagnose-Panel; ein offenes
 //! Panel jeder Quelle schließt es nur (ein Panel zur Zeit). `palette` (Mod+Alt+Space, W5) öffnet bzw. schließt die
-//! Befehlspalette, ebenso nach der Regel „ein Panel zur Zeit“.
+//! Befehlspalette, ebenso nach der Regel „ein Panel zur Zeit“. `paste-last` (Mod+Alt+E, `PLAN-features.md` F1) gibt das
+//! letzte Diktat noch einmal aus ([`crate::ui::last_text`]).
 //!
-//! Zeilen: Anfrage `hold`, `toggle`, `cancel`, `actions`, `diagnose` oder `palette`; Antwort `ok` oder `error <text>`.
+//! Zeilen: Anfrage `hold`, `toggle`, `cancel`, `actions`, `diagnose`, `palette` oder `paste-last`; Antwort `ok` oder `error <text>`.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -58,6 +59,8 @@ pub enum UiCmd {
     Diagnose,
     /// Befehlspalette öffnen oder schließen
     Palette,
+    /// Letztes Diktat noch einmal ausgeben
+    PasteLast,
 }
 
 impl UiCmd {
@@ -69,6 +72,7 @@ impl UiCmd {
             UiCmd::Actions => "actions",
             UiCmd::Diagnose => "diagnose",
             UiCmd::Palette => "palette",
+            UiCmd::PasteLast => "paste-last",
         }
     }
 
@@ -80,6 +84,7 @@ impl UiCmd {
             "actions" => UiCmd::Actions,
             "diagnose" => UiCmd::Diagnose,
             "palette" => UiCmd::Palette,
+            "paste-last" => UiCmd::PasteLast,
             _ => return None,
         })
     }
@@ -127,7 +132,7 @@ pub fn send(sock: &Path, cmd: UiCmd) -> std::io::Result<Sent> {
 pub fn answer(line: &str) -> (Option<UiCmd>, String) {
     match UiCmd::parse(line) {
         Some(c) => (Some(c), "ok".into()),
-        None => (None, "error unknown command (expected hold, toggle, cancel, actions, diagnose or palette)".into()),
+        None => (None, "error unknown command (expected hold, toggle, cancel, actions, diagnose, palette or paste-last)".into()),
     }
 }
 
@@ -138,7 +143,7 @@ mod tests {
 
     #[test]
     fn names_roundtrip() {
-        for c in [UiCmd::Hold, UiCmd::Toggle, UiCmd::Cancel, UiCmd::Actions, UiCmd::Diagnose, UiCmd::Palette] {
+        for c in [UiCmd::Hold, UiCmd::Toggle, UiCmd::Cancel, UiCmd::Actions, UiCmd::Diagnose, UiCmd::Palette, UiCmd::PasteLast] {
             assert_eq!(UiCmd::parse(c.name()), Some(c));
             assert_eq!(UiCmd::parse(&format!(" {}\n", c.name())), Some(c));
         }

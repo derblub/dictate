@@ -351,6 +351,8 @@ source "$HERE/logout.sh"
 
 # --- 10. Nie Mitschrift, Text oder Inhalt der Zwischenablage ins Log -----------------------------------------------
 check "log: no transcript, final text or clipboard content" bash -c "! grep -h -e 'Testsatz' -e 'Umlauten' -e 'Grüße' -e 'Zweite Zeile' -e 'Eingefügt' -e 'Passwort123' -e 'alte Zwischenablage' -e 'echo eins' -e 'abcdefghij' -e 'danach' -e 'Während des Sicherns' -e 'Neben dem Passwort' -e 'Über X' -e 'Markierter Text' -e 'Alter Text' -e 'Ersetzter Text' -e 'Erklärung' -e 'Antwortliste' -e 'ls -l /tmp' '$D'/ui*.log"
+# F1 (paste-last): der gemerkte Text steht nirgends auf der Platte (Zustands-, Cache-, Laufzeit- und Testordner von dictate-ui)
+check "paste-last: the text never reaches a file of dictate-ui" bash -c "! find '$XDG_STATE_HOME/dictate' '$XDG_CACHE_HOME' '$NESTED_RT/dictate' -type f -print0 2>/dev/null | xargs -0 -r grep -l -e 'Grüße' -e 'Zweite Zeile'"
 # Diagnose (W4): Bericht, Pseudonyme im Klartext, Platzhalter samt Wert, Symptom, pstore-Abbild
 check "log: no report, plain values, symptom or pstore dump" bash -c "! grep -h -e 'diagmarker' -e 'geheimhost' -e 'erika.musterfrau' -e 'musterfrau' -e 'bootet' -e 'nicht check' -e 'Kernel panic' -e 'nvidia_isr' -e 'REDACTED' -e 'host-1' -e 'user-1 ' '$D'/ui*.log"
 # Befehlspalette (W5): Eingaben, Anzeige der Kandidaten und Fenstertitel tragen `palmarker` (Absichten wie `reboot` stehen
