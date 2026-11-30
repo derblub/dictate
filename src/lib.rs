@@ -30,6 +30,7 @@ pub mod actions;
 pub mod audio;
 pub mod config;
 pub mod daemon;
+pub mod decode;
 pub mod diagnose;
 pub mod engine;
 pub mod filter;

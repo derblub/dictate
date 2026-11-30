@@ -42,7 +42,6 @@ use crate::config::Config;
 use crate::engine::{DecodeOpts, Engine, Transcriber};
 use crate::filter::norm_word;
 use crate::stream::{Partial, Stats, Streamer, Tuning, RATE};
-use crate::wav;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::io::Write;
@@ -248,7 +247,7 @@ pub fn apply_tune_env(tun: &mut Tuning, spec: &str) -> Result<()> {
 }
 
 pub fn run(cfg: &Config, file: &Path, realtime: bool) -> Result<()> {
-    let mut pcm = wav::read_16k_mono(file)?;
+    let mut pcm = crate::decode::read_16k_mono_any(file)?;
     // Messhilfe: Stille anhängen, als ließe der Nutzer die Taste erst so spät nach dem letzten Wort los
     if let Some(ms) = std::env::var("DICTATE_SIM_TAIL_MS").ok().and_then(|v| v.parse::<usize>().ok()) {
         pcm.extend(std::iter::repeat_n(0.0, ms * RATE / 1000));

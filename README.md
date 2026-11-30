@@ -218,7 +218,17 @@ Only one panel is open at a time: the shortcut of another panel closes the open 
 
 Command line: `dictate-ui hold|toggle|cancel|actions|diagnose|palette` (the shortcuts call exactly these; `cancel` also
 works without a running `dictate-ui` and goes straight to the daemon), `dictate daemon` (the service) and
-`dictate transcribe FILE.wav [--stream]` to test the model on a 16 kHz mono file (`--stream` adds latency statistics).
+`dictate transcribe FILE [--stream]` to transcribe an audio file offline (`--stream` adds latency statistics); see below.
+
+### Transcribing audio files
+
+`dictate transcribe FILE` prints the text to stdout and timings to stderr. Supported: WAV (any sample rate, channel count
+and bit depth, integer or float), FLAC, MP3, Ogg Vorbis, M4A/AAC and WebM/MKV with Vorbis audio. The format is detected
+from the content, not the extension. Decoding and resampling to 16 kHz mono happen in the program (no ffmpeg needed);
+multi-channel audio is averaged to mono. Opus and other codecs are not supported: the error message says so and shows
+an `ffmpeg -i in.x -ar 16000 -ac 1 out.wav` conversion. Limits: 2 hours and 2 GiB per file; damaged, truncated or empty
+files end with an error message and exit code 1. The whole file goes to the model in one call, the same as before.
+Nothing is sent over the network and the text is not logged.
 
 ### Output
 

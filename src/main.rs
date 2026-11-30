@@ -28,7 +28,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use dictate::config::Config;
 use dictate::engine::{DecodeOpts, Engine, Transcriber};
-use dictate::{daemon, simulate, wav};
+use dictate::{daemon, decode, simulate};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -50,7 +50,7 @@ struct Cli {
 enum Sub {
     /// Run the daemon in the foreground (for systemd)
     Daemon,
-    /// Transcribe a 16 kHz mono WAV file (offline test)
+    /// Transcribe an audio file (WAV, FLAC, MP3, Ogg Vorbis, M4A/AAC, WebM) offline
     Transcribe {
         file: PathBuf,
         /// Feed the file through the streamer in 20 ms blocks and print events
@@ -72,7 +72,7 @@ fn init_tracing() {
 }
 
 fn transcribe_batch(cfg: &Config, file: &std::path::Path, audio_ctx: Option<i32>) -> Result<()> {
-    let pcm = wav::read_16k_mono(file)?;
+    let pcm = decode::read_16k_mono_any(file)?;
     let t_load = Instant::now();
     let mut engine = Engine::load(cfg)?;
     let load = t_load.elapsed();

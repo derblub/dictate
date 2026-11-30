@@ -12,6 +12,11 @@ All notable changes to this project are documented here. The format follows
   or the log, and is dropped when the session locks or the next dictation replaces it. A cancelled dictation, the
   command palette's voice input and text actions are never remembered. Install `niri/dictate-binds.kdl` together with
   the new `dictate-ui`.
+- `dictate transcribe FILE` reads WAV in any sample rate, channel count and bit depth (8/16/24/32-bit integer, 32-bit
+  float), FLAC, MP3, Ogg Vorbis, M4A/AAC and WebM/MKV (Vorbis), decoded and resampled to 16 kHz mono in pure Rust
+  (symphonia, rubato), no ffmpeg needed. Unsupported codecs (Opus), damaged, truncated, empty or oversized files (more
+  than 2 hours or 2 GiB) end with a clear message and exit code 1. 16 kHz mono WAV files take the old path and give
+  the same samples as before. `--stream` accepts the same formats.
 - `dictate-ui.service` sets `LimitCORE=0`, so a crash leaves no core dump with that text.
 - A GitHub Sponsors link (`.github/FUNDING.yml` and a section in the README).
 
