@@ -227,6 +227,11 @@ impl History {
     /// Entfernt abgelaufene Einträge und kürzt auf `max_entries`; schreibt nur, wenn sich etwas ändert. Eine
     /// liegengebliebene temporäre Datei eines abgebrochenen Umschreibens wird mit entfernt. Legt nie eine Datei an.
     pub fn prune(&self, policy: Policy, now: SystemTime) -> Result<()> {
+        // ein Abbruch vor `rename` hinterließ vielleicht eine Kopie des Textes: sie geht in jedem Fall weg
+        match std::fs::remove_file(self.tmp_path()) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => tracing::warn!("cannot remove the temporary history file: {e}"),
+            _ => {}
+        }
         let max = policy.max_entries.max(1);
         let cutoff = policy.cutoff(now);
         let known = self.state().known;
@@ -551,7 +556,11 @@ mod tests {
         assert!(!tmp.exists());
         assert_eq!(std::fs::metadata(h.path()).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(std::fs::metadata(h.path().parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
-        // auch ohne Kürzen-Anlass räumt `clear` sie weg
+        // auch wenn nichts zu kürzen ist (und die Datei fehlt), räumt `prune` sie weg
+        std::fs::write(&tmp, "stale secret").unwrap();
+        h.prune(pol(200, 7), at(T0)).unwrap();
+        assert!(!tmp.exists());
+        // und `clear` ebenfalls
         std::fs::write(&tmp, "stale secret").unwrap();
         h.clear().unwrap();
         assert!(!tmp.exists() && !h.path().exists());

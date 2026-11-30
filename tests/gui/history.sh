@@ -58,6 +58,14 @@ if gui_start -- "$BIN" --page history; then
   gui_waitfor "[ \$(n_cmd set_config) -ge 1 ]" 5
   check "retention: Apply sends history.retention_days" "$(mock '[r["config"]["history"] for r in reqs if r["cmd"] == "set_config"][-1]')" '{"max_entries": 200, "retention_days": 3}'
   shot retention
+
+  # Das Fenster läuft mit DICTATE_DEBUG: weder der Suchbegriff noch ein Eintragstext darf in seinem Log stehen
+  if grep -qiE "anna|Großglockner|schnelle Antwort" "$GUI_LOG" 2>/dev/null; then
+    echo "FAIL  log: the window log holds a search term or an entry text"
+    fail=$((fail + 1))
+  else
+    echo "PASS  log: no search term or entry text in the window log"
+  fi
 fi
 gui_stop
 

@@ -1,6 +1,6 @@
 # Plan: kleine Funktionen und freie Modellwahl (Bausteine 7 und 8)
 
-Stand 26.11.2026: **nur Plan, nichts gebaut.** Die fünf offenen Entscheidungen aus Abschnitt 3.4 hat Daniel am 26.11.2026
+Stand 30.11.2026: **F1, F3 und F4 sind umgesetzt** (Stand je Abschnitt), der Rest ist nur Plan. (Stand 26.11.2026: nur Plan, nichts gebaut.) Die fünf offenen Entscheidungen aus Abschnitt 3.4 hat Daniel am 26.11.2026
 getroffen; sie stehen dort und sind in den betroffenen Schritten nachgezogen. Dieser Plan gehört zu `ROADMAP.md`
 (Bausteine 7 und 8). Er hält fest, was Daniel am 25./26.11. wünschte: das GlobalShortcuts-Portal prüfen (Ergebnis: Abschnitt 1), vier kleine
 Funktionen planen (Abschnitt 2) und eine freie Modellwahl über mehrere Erkennungs-Engines samt CPU-Weg planen

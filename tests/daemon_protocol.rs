@@ -558,3 +558,24 @@ fn oversized_request_on_a_subscriber_connection_closes_it() {
     let lines = read_all_lines(&mut s);
     assert!(lines.iter().any(|l| l.contains("request too large")), "{lines:?}");
 }
+
+#[test]
+fn history_requests_over_the_socket_validate_their_fields() {
+    let h = Harness::start(quick_cfg());
+    h.wait_state("idle");
+    // `query` vom falschen Typ: Feld und Typ, nie der Wert
+    let r = h.req(r#"{"cmd":"history","query":["secretsearchmarker"]}"#);
+    assert_eq!(r["ok"], false);
+    assert_eq!(r["error"], "bad request: \"query\" must be a string");
+    assert!(!r.to_string().contains("secretsearchmarker"), "{r}");
+    assert_eq!(h.req(r#"{"cmd":"history","query":5}"#)["ok"], false);
+    // `history_delete` braucht eine Kennung und kennt unbekannte ohne Fehler
+    for line in [r#"{"cmd":"history_delete"}"#, r#"{"cmd":"history_delete","id":""}"#, r#"{"cmd":"history_delete","id":7}"#] {
+        assert_eq!(h.req(line)["ok"], false, "{line}");
+    }
+    assert_eq!(h.req(r#"{"cmd":"history_delete","id":"ffffffffffffffff"}"#), serde_json::json!({"ok": true, "deleted": false}));
+    // Suchbegriff und Limit zusammen, auch leer und mit Leerraum (Verlauf aus: immer leer, nie ein Fehler)
+    for line in [r#"{"cmd":"history","query":"x","limit":3}"#, r#"{"cmd":"history","query":"   "}"#, r#"{"cmd":"history","query":null}"#] {
+        assert_eq!(h.req(line), serde_json::json!({"ok": true, "entries": []}), "{line}");
+    }
+}
