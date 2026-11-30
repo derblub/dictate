@@ -1,6 +1,6 @@
 # Plan: kleine Funktionen und freie Modellwahl (Bausteine 7 und 8)
 
-Stand 26.11.2026: **nur Plan, nichts gebaut.** Die fünf offenen Entscheidungen aus Abschnitt 3.4 hat Daniel am 26.11.2026
+Stand 30.11.2026: **F1, F3 und F4 sind umgesetzt** (Stand je Abschnitt), der Rest ist nur Plan. (Stand 26.11.2026: nur Plan, nichts gebaut.) Die fünf offenen Entscheidungen aus Abschnitt 3.4 hat Daniel am 26.11.2026
 getroffen; sie stehen dort und sind in den betroffenen Schritten nachgezogen. Dieser Plan gehört zu `ROADMAP.md`
 (Bausteine 7 und 8). Er hält fest, was Daniel am 25./26.11. wünschte: das GlobalShortcuts-Portal prüfen (Ergebnis: Abschnitt 1), vier kleine
 Funktionen planen (Abschnitt 2) und eine freie Modellwahl über mehrere Erkennungs-Engines samt CPU-Weg planen
@@ -166,6 +166,23 @@ Netz, Datei 0600, Ordner 0700).
 6. Tests: Unit-Tests in `src/pipeline/history.rs`, Protokolltest (`tests/daemon_protocol.rs`), Schritt `gui` mit Lage-Log.
 
 **Prüfschritte:** `fmt,clippy,unit,gui`. **Aufwand:** grob 2 bis 3 Tage.
+
+**Stand (30.11.2026, umgesetzt):** `src/pipeline/history.rs` (`Policy`, `prune`, `entries(query, …)`, `delete`, Uhr
+eingespeist), `history.retention_days` (Vorgabe 7, 0 bis 3650) in `src/config.rs` und `src/gui/dto.rs`, Anfragen
+`history { query, limit }` und `history_delete { id }` (`src/protocol.rs`), Kürzen im Daemon (`sweep_history`: beim
+Start, bei geänderter Einstellung, stündlich; dazu beim Anhängen und Lesen), Seite „History“ mit Tage-Feld, Suchfeld,
+Umschalter Text/Rohtext und „Delete“ je Eintrag. Abweichungen und Ergänzungen zum Entwurf:
+- **Kennung eines Eintrags** für `history_delete` ist ein FNV-1a-Hash der Zeile, beim Lesen berechnet; die Datei
+  bekommt kein neues Feld, alte Dateien laufen unverändert weiter. Zeilen mit gleichem Inhalt teilen sich die Kennung.
+- **Ausgeschaltet** legt nichts an (Test: kein Verzeichnis, keine Datei), liest nichts und gibt eine leere Liste. Eine
+  schon vorhandene Datei wird trotzdem nach `retention_days` gekürzt (Start, Einstellungsänderung, stündlich), damit
+  Gespeichertes nicht länger als 7 Tage bleibt; „Clear history“ löscht sie sofort. Ausschalten löscht nichts von selbst.
+- Ein Eintrag mit unlesbarem Zeitstempel gilt bei gesetzter Aufbewahrung als abgelaufen; bleibt nichts übrig, wird die
+  Datei entfernt. Eine liegengebliebene `history.jsonl.tmp` wird beim nächsten Kürzen oder Löschen entfernt.
+- Suchbegriff höchstens 200 Zeichen, serverseitig; Feld `query` steht in `REQUEST_FIELDS` (Fehlermeldungen nennen nie den Wert).
+- Tests: `src/pipeline/history.rs` (Uhr, Suche, Abbruch vor `rename`, 0600/0700, Löschen), `src/protocol.rs`,
+  `tests/daemon_pipeline.rs` (Vorgaben, aus = keine Datei, Daemon-Ablauf), `tests/daemon_history_log.rs` (kein Inhalt
+  im Log, TRACE-Mitschnitt), `tests/gui/history.sh` (Suche, Löschen, Tage über den Injektor).
 
 ### F4 `dictate transcribe <Datei>` für Audiodateien
 

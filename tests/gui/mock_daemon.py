@@ -5,7 +5,7 @@
 """Mock-Daemon für das Einstellungsfenster: spricht das v2-Protokoll aus SPEC-v2.md mit Beispieldaten.
 
 Aufruf: mock_daemon.py SOCKET LOGFILE [HTTP_PORT]
-Jede set_config-Anfrage wird als JSON-Zeile in LOGFILE protokolliert. Ein kleiner HTTP-Server liefert eine
+Jede set_config-Anfrage (und die Anfragen history, history_delete, history_clear) wird als JSON-Zeile in LOGFILE protokolliert. Ein kleiner HTTP-Server liefert eine
 Testdatei für den Modell-Download (langsam, damit der Fortschritt sichtbar ist).
 """
 import hashlib, ipaddress, json, os, re, socket, sys, threading, time, http.server, socketserver, urllib.parse
@@ -25,7 +25,7 @@ config = {
     "features": {"voice_commands": True, "vocabulary": True, "history": True, "profiles": True, "ai": True, "actions": True},
     "overlay": {"position": "bottom", "max_width": 720, "transparency": True, "opacity": 0.8, "bottom_margin": 48},
     "typing": {"delay_ms": 12, "trailing_space": True, "output": "paste", "keyboard_only_app_ids": []},
-    "history": {"max_entries": 200},
+    "history": {"max_entries": 200, "retention_days": 7},
     "vocabulary": {"terms": ["PostgreSQL", "AwesomeWM", "chezmoi"], "replacements": {"post gress": "PostgreSQL"}},
     "profiles": [
         {"name": "terminal", "match_class": ["Alacritty", "kitty", "XTerm"], "punctuation": "strip",
@@ -86,9 +86,9 @@ if os.environ.get("MOCK_DIAGNOSE_BAD"):
                                "ping_targets": [{"name": "gateway", "address": "192.0.2.1"}, {"name": "-nas", "address": "not a host"},
                                                 {"name": "Gateway", "address": "192.0.2.2"}]})
 history = [
-    {"ts": "2026-10-22T09:14:03+02:00", "app": "Alacritty", "raw": "git status", "text": "git status"},
-    {"ts": "2026-10-22T09:41:55+02:00", "app": "thunderbird", "raw": "hallo anna danke für die schnelle antwort", "text": "Hallo Anna, danke für die schnelle Antwort."},
-    {"ts": "2026-10-22T10:02:10+02:00", "app": "firefox", "raw": "wie hoch ist der Großglockner", "text": "Wie hoch ist der Großglockner?"},
+    {"id": "0000000000000001", "ts": "2026-10-22T09:14:03+02:00", "app": "Alacritty", "raw": "git status", "text": "git status"},
+    {"id": "0000000000000002", "ts": "2026-10-22T09:41:55+02:00", "app": "thunderbird", "raw": "hallo anna danke für die schnelle antwort", "text": "Hallo Anna, danke für die schnelle Antwort."},
+    {"id": "0000000000000003", "ts": "2026-10-22T10:02:10+02:00", "app": "firefox", "raw": "wie hoch ist der Großglockner", "text": "Wie hoch ist der Großglockner?"},
 ]
 lock = threading.Lock()
 subs, meter_conns = [], {}
@@ -321,7 +321,13 @@ def handle_cmd(conn, req):
                     {"id": "test-small", "url": f"http://127.0.0.1:{http_port}/ggml-test-small.bin", "sha256": BLOB_SHA, "size": len(BLOB), "note": "Local test file"},
                     {"id": "test-bad-sum", "url": f"http://127.0.0.1:{http_port}/ggml-test-bad.bin", "sha256": "0" * 64, "size": len(BLOB), "note": "Checksum fails on purpose"}]}
     if cmd == "history":
-        return {"ok": True, "entries": history[: req.get("limit", 50)] if config["features"]["history"] else []}
+        q = (req.get("query") or "").strip().lower()
+        hits = [e for e in history if not q or q in e["raw"].lower() or q in e["text"].lower()]
+        return {"ok": True, "entries": list(reversed(hits))[: req.get("limit", 50)] if config["features"]["history"] else []}
+    if cmd == "history_delete":
+        n = len(history)
+        history[:] = [e for e in history if e["id"] != req.get("id")]
+        return {"ok": True, "deleted": len(history) != n}
     if cmd == "history_clear":
         history.clear()
         return {"ok": True}
@@ -368,6 +374,8 @@ def client(conn):
                 send(conn, {"event": "state", "state": "idle"})
                 send(conn, {"event": "overlay", "overlay": config["overlay"]})
                 continue
+            if req.get("cmd") in ("history", "history_delete", "history_clear"):
+                log(req)  # die Seite History prüft Suchbegriff und Kennung (history.sh)
             if req.get("cmd") == "meter":
                 log({"cmd": "meter", "on": req.get("on")})
                 if req.get("on"):

@@ -46,6 +46,7 @@ pub enum Tag {
     AiModels,
     History,
     HistoryClear,
+    HistoryDelete,
     AiTest,
     Commands,
     /// Seite Palette: `pal_frecency_clear` und `pal_sources_refresh`

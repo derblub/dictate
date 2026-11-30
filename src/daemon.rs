@@ -52,7 +52,7 @@ use crate::engine::{DecodeOpts, Engine, Transcriber};
 use crate::palette::sources::frecency;
 use crate::palette::{Palette, PaletteError};
 use crate::pipeline::ai::CancelFlag;
-use crate::pipeline::history::History;
+use crate::pipeline::history::{History, Policy};
 use crate::pipeline::Typed;
 use crate::protocol::{self, Cmd, Event, Reply, Request, State};
 use crate::stream::{Partial, Streamer};
@@ -67,7 +67,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tracing::{debug, info, warn};
 
 /// Streamer-Nutzung hinter einem Trait, damit der Daemon ohne GPU testbar ist.
@@ -556,6 +556,8 @@ struct Core {
     meter: Option<Meter>,
     meter_gen: u64,
     history: History,
+    /// Nächster Zeitpunkt, an dem abgelaufene Einträge der Verlaufsdatei entfernt werden
+    next_history_sweep: Instant,
     last_typed: LastTyped,
     ai_cancel: CancelFlag,
     /// Befehlspalette: der Kern gibt nur die Einstellungen weiter
@@ -622,10 +624,11 @@ impl Core {
 
     /// Nächste Frist des Kerns: die der Sitzung bzw. des Leerlaufs oder das Ende der Pegelmessung.
     fn deadline(&self) -> Option<Instant> {
-        match (self.main_deadline(), self.meter.as_ref().map(|m| m.expires)) {
+        let a = match (self.main_deadline(), self.meter.as_ref().map(|m| m.expires)) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
-        }
+        };
+        Some(a.map_or(self.next_history_sweep, |a| a.min(self.next_history_sweep)))
     }
 
     fn run(&mut self) {
@@ -635,6 +638,9 @@ impl Core {
                     Ok(m) => m,
                     Err(RecvTimeoutError::Timeout) => {
                         let now = Instant::now();
+                        if self.next_history_sweep <= now {
+                            self.sweep_history();
+                        }
                         if self.meter.as_ref().is_some_and(|m| m.expires <= now) {
                             debug!("meter timed out");
                             self.meter_off();
@@ -892,7 +898,11 @@ impl Core {
         let kind = reload_kind(&self.cfg, &new);
         let source_changed = new.source != self.cfg.source;
         info!("config changed ({})", kind.as_str());
+        let history_changed = new.history != self.cfg.history;
         self.cfg = new.clone();
+        if history_changed {
+            self.sweep_history();
+        }
         let _ = self.work.send(Work::Config(Box::new(new)));
         if kind == ReloadKind::Model && self.model != Model::Unloaded {
             // Altes Modell zuerst freigeben (VRAM), dann im Hintergrund neu laden
@@ -975,11 +985,25 @@ impl Core {
         }
         let typed = text.trim_end_matches(' ');
         if self.cfg.features.history && !typed.trim().is_empty() {
-            if let Err(e) = self.history.append(app, raw, typed, self.cfg.history.max_entries) {
+            if let Err(e) = self.history.append(app, raw, typed, self.history_policy(), SystemTime::now()) {
                 let msg = format!("cannot write history: {e:#}");
                 warn!("{msg}");
                 self.emit(&Event::Error { msg });
             }
+        }
+    }
+
+    fn history_policy(&self) -> Policy {
+        Policy { max_entries: self.cfg.history.max_entries, retention_days: self.cfg.history.retention_days }
+    }
+
+    /// Kürzt eine vorhandene Verlaufsdatei nach der Aufbewahrung (beim Start, bei geänderter Einstellung und stündlich).
+    /// Das gilt auch bei ausgeschaltetem Verlauf: was einmal gespeichert wurde, bleibt nicht länger als `retention_days`.
+    /// Legt nie eine Datei an; Fehler stehen ohne Inhalt im Log.
+    fn sweep_history(&mut self) {
+        self.next_history_sweep = Instant::now() + History::SWEEP_EVERY;
+        if let Err(e) = self.history.prune(self.history_policy(), SystemTime::now()) {
+            warn!("cannot trim the history: {e:#}");
         }
     }
 
@@ -1004,10 +1028,15 @@ impl Core {
             Request::GetConfig => self.get_config(),
             Request::SetConfig(v) => self.set_config(v),
             Request::Reload => self.reload(),
-            Request::History { limit } => {
-                let entries = if self.cfg.features.history { self.history.entries(limit) } else { Vec::new() };
+            Request::History { limit, query } => {
+                let entries =
+                    if self.cfg.features.history { self.history.entries(&query, limit, self.history_policy(), SystemTime::now()) } else { Vec::new() };
                 Reply::data(json!({"entries": entries}))
             }
+            Request::HistoryDelete { id } => match self.history.delete(&id) {
+                Ok(found) => Reply::data(json!({"deleted": found})),
+                Err(e) => Reply::err(format!("{e:#}")),
+            },
             Request::HistoryClear => self.history_clear(),
             Request::Meter { on } => self.meter_request(on, owner),
             // Diese Anfragen beantwortet die Verbindung selbst, ohne den Kern
@@ -2175,11 +2204,13 @@ pub fn run_at_path(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps:
         meter: None,
         meter_gen: 0,
         history: History::new(deps.history),
+        next_history_sweep: Instant::now() + History::SWEEP_EVERY,
         last_typed,
         ai_cancel,
         palette,
     };
     info!("daemon ready on {}", sock.display());
+    core.sweep_history();
     core.run();
 
     // Aufräumen: Accept-Thread wecken, Socket entfernen

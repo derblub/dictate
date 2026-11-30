@@ -123,6 +123,8 @@ impl Cmd {
 /// Standardzahl der Einträge bei `history` ohne `limit`.
 pub const HISTORY_DEFAULT_LIMIT: usize = 50;
 pub const HISTORY_MAX_LIMIT: usize = 10_000;
+/// Längster Suchbegriff in Zeichen; mehr wird abgeschnitten.
+pub const HISTORY_MAX_QUERY_CHARS: usize = 200;
 
 /// Eine Anfrage auf dem Socket.
 #[derive(Debug, Clone, PartialEq)]
@@ -151,8 +153,15 @@ pub enum Request {
     Reload,
     ListSources,
     ListModels,
+    /// Verlauf lesen; `query` (Teilzeichenkette, Groß/klein egal) sucht lokal im Daemon in `raw` und `text`, leer = alles.
+    /// Der Suchbegriff wird nie geloggt.
     History {
         limit: usize,
+        query: String,
+    },
+    /// Einen Eintrag des Verlaufs löschen (`id` aus der Antwort von `history`)
+    HistoryDelete {
+        id: String,
     },
     HistoryClear,
     AiModels,
@@ -345,6 +354,7 @@ const REQUEST_FIELDS: &[(&str, FieldKind)] = &[
     ("app", FieldKind::Str),
     ("config", FieldKind::Any),
     ("limit", FieldKind::Uint),
+    ("query", FieldKind::Str),
     ("on", FieldKind::Bool),
     ("mode", FieldKind::Str),
     ("text", FieldKind::Str),
@@ -410,6 +420,8 @@ struct RawRequest {
     config: Option<Value>,
     #[serde(default)]
     limit: Option<u64>,
+    #[serde(default)]
+    query: Option<String>,
     #[serde(default)]
     on: Option<bool>,
     #[serde(default)]
@@ -507,7 +519,11 @@ impl Request {
             "reload" => Request::Reload,
             "list_sources" => Request::ListSources,
             "list_models" => Request::ListModels,
-            "history" => Request::History { limit: raw.limit.map(|l| (l as usize).clamp(1, HISTORY_MAX_LIMIT)).unwrap_or(HISTORY_DEFAULT_LIMIT) },
+            "history" => Request::History {
+                limit: raw.limit.map(|l| (l as usize).clamp(1, HISTORY_MAX_LIMIT)).unwrap_or(HISTORY_DEFAULT_LIMIT),
+                query: raw.query.map(|q| q.trim().chars().take(HISTORY_MAX_QUERY_CHARS).collect()).unwrap_or_default(),
+            },
+            "history_delete" => Request::HistoryDelete { id: required(raw.id, "history_delete", "id")? },
             "history_clear" => Request::HistoryClear,
             "ai_models" => Request::AiModels,
             "ai_test" => match (raw.mode, raw.text) {
@@ -604,7 +620,9 @@ impl Request {
             Request::Reload => json!({"cmd": "reload"}),
             Request::ListSources => json!({"cmd": "list_sources"}),
             Request::ListModels => json!({"cmd": "list_models"}),
-            Request::History { limit } => json!({"cmd": "history", "limit": limit}),
+            Request::History { limit, query } if query.is_empty() => json!({"cmd": "history", "limit": limit}),
+            Request::History { limit, query } => json!({"cmd": "history", "limit": limit, "query": query}),
+            Request::HistoryDelete { id } => json!({"cmd": "history_delete", "id": id}),
             Request::HistoryClear => json!({"cmd": "history_clear"}),
             Request::AiModels => json!({"cmd": "ai_models"}),
             Request::AiTest { mode, text } => json!({"cmd": "ai_test", "mode": mode, "text": text}),
@@ -828,6 +846,7 @@ mod tests {
             (format!(r#"{{"cmd":"pal_resolve","input":{{"{M}":1}}}}"#), "bad request: \"input\" must be a string"),
             (format!(r#"{{"cmd":"history","limit":"{M}"}}"#), "bad request: \"limit\" must be a non-negative integer"),
             (r#"{"cmd":"history","limit":-17}"#.to_string(), "bad request: \"limit\" must be a non-negative integer"),
+            (format!(r#"{{"cmd":"history","query":["{M}"]}}"#), "bad request: \"query\" must be a string"),
             (r#"{"cmd":"history","limit":1.5}"#.to_string(), "bad request: \"limit\" must be a non-negative integer"),
             (format!(r#"{{"cmd":"set_enabled","on":"{M}"}}"#), "bad request: \"on\" must be true or false"),
             (format!(r#"{{"cmd":"diag_collect","skip":[1,"{M}"]}}"#), "bad request: \"skip\"[1] must be a non-negative integer"),
@@ -923,10 +942,14 @@ mod tests {
             (r#"{"cmd":"reload"}"#, Reload),
             (r#"{"cmd":"list_sources"}"#, ListSources),
             (r#"{"cmd":"list_models"}"#, ListModels),
-            (r#"{"cmd":"history"}"#, History { limit: HISTORY_DEFAULT_LIMIT }),
-            (r#"{"cmd":"history","limit":5}"#, History { limit: 5 }),
-            (r#"{"cmd":"history","limit":0}"#, History { limit: 1 }),
-            (r#"{"cmd":"history","limit":99999999}"#, History { limit: HISTORY_MAX_LIMIT }),
+            (r#"{"cmd":"history"}"#, History { limit: HISTORY_DEFAULT_LIMIT, query: String::new() }),
+            (r#"{"cmd":"history","limit":5}"#, History { limit: 5, query: String::new() }),
+            (r#"{"cmd":"history","limit":0}"#, History { limit: 1, query: String::new() }),
+            (r#"{"cmd":"history","limit":99999999}"#, History { limit: HISTORY_MAX_LIMIT, query: String::new() }),
+            (r#"{"cmd":"history","query":"  Anna  ","limit":3}"#, History { limit: 3, query: "Anna".into() }),
+            (r#"{"cmd":"history","query":"   "}"#, History { limit: HISTORY_DEFAULT_LIMIT, query: String::new() }),
+            (r#"{"cmd":"history","query":null}"#, History { limit: HISTORY_DEFAULT_LIMIT, query: String::new() }),
+            (r#"{"cmd":"history_delete","id":"0123456789abcdef"}"#, HistoryDelete { id: "0123456789abcdef".into() }),
             (r#"{"cmd":"history_clear"}"#, HistoryClear),
             (r#"{"cmd":"ai_models"}"#, AiModels),
             (r#"{"cmd":"ai_test","mode":"clean","text":"x"}"#, AiTest { mode: "clean".into(), text: "x".into() }),
@@ -948,8 +971,13 @@ mod tests {
             }
             assert_eq!(Request::parse(&r.to_line()), Ok(r));
         }
-        let h = History { limit: 7 };
-        assert_eq!(Request::parse(&h.to_line()), Ok(h));
+        for h in [History { limit: 7, query: String::new() }, History { limit: 7, query: "a \"b\" ü".into() }] {
+            assert_eq!(Request::parse(&h.to_line()), Ok(h));
+        }
+        assert!(Request::parse(r#"{"cmd":"history_delete"}"#).is_err());
+        assert!(Request::parse(r#"{"cmd":"history_delete","id":"  "}"#).is_err());
+        let long = format!(r#"{{"cmd":"history","query":"{}"}}"#, "x".repeat(HISTORY_MAX_QUERY_CHARS + 50));
+        assert!(matches!(Request::parse(&long), Ok(History { query, .. }) if query.chars().count() == HISTORY_MAX_QUERY_CHARS));
         let s = Start { app: "kitty".into() };
         assert_eq!(Request::parse(&s.to_line()), Ok(s));
     }
