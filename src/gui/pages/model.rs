@@ -27,13 +27,39 @@
 use crate::gui::{downloads, downloads::DlState, theme::*, widgets::*, App, CatalogItem};
 use egui::Ui;
 
+use dictate::config::expand_tilde;
+use dictate::models::{CatalogEntry, Engine, Languages};
+
+fn metadata(entry: &CatalogEntry) -> [String; 3] {
+    let engine = match entry.engine {
+        Engine::Whisper => "Whisper",
+        Engine::Parakeet => "Parakeet (requires ONNX support)",
+        Engine::SileroVad => "Silero VAD",
+    };
+    let memory = |value: Option<u32>| value.map_or_else(|| "unknown".into(), |mib| format!("{mib} MiB"));
+    let languages = match entry.languages {
+        Languages::Multilingual => "Multilingual".into(),
+        Languages::Listed(codes) => codes.join(", "),
+        Languages::Independent => "Language-independent".into(),
+    };
+    [
+        format!("{engine}  ·  Disk {}  ·  RAM {}  ·  VRAM {}", human(entry.disk_bytes()), memory(entry.ram_mib), memory(entry.vram_mib)),
+        format!("Languages: {languages}"),
+        format!("{}  ·  {}", entry.license, entry.attribution),
+    ]
+}
+
+fn same_model_path(configured: &str, installed: &str) -> bool {
+    expand_tilde(configured) == downloads::models_dir().join(installed)
+}
+
 fn human(n: u64) -> String {
     if n >= 1 << 30 {
-        format!("{:.1} GB", n as f64 / (1u64 << 30) as f64)
+        format!("{:.1} GiB", n as f64 / (1u64 << 30) as f64)
     } else if n >= 1 << 20 {
-        format!("{:.0} MB", n as f64 / (1u64 << 20) as f64)
+        format!("{:.0} MiB", n as f64 / (1u64 << 20) as f64)
     } else {
-        format!("{} KB", n / 1024)
+        format!("{} KiB", n / 1024)
     }
 }
 
@@ -52,10 +78,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
     group(ui, "Active model", |ui| {
         let s = &mut app.edited;
-        field(ui, "Model file", None, errs[0].as_deref(), |ui, e| {
+        let local_status = |path: &str| (!path.trim().is_empty()).then_some("Unverified");
+        let model_status = local_status(&s.model);
+        let vad_status = local_status(&s.vad_model);
+        field(ui, "Model file or folder", model_status, errs[0].as_deref(), |ui, e| {
             mono_edit(ui, &mut s.model, e, 520.0);
         });
-        field(ui, "Voice activity model", Some("Keeps silence from turning into invented text."), errs[1].as_deref(), |ui, e| {
+        field(ui, "Voice activity model", vad_status, errs[1].as_deref(), |ui, e| {
             mono_edit(ui, &mut s.vad_model, e, 520.0);
         });
         field(ui, "CPU threads", None, errs[2].as_deref(), |ui, e| {
@@ -80,7 +109,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 cell(ui, egui::vec2(80.0, 40.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.label(small(human(m.size)));
                 });
-                let active = app.edited.model.ends_with(&m.file);
+                let active = same_model_path(&app.edited.model, &m.file);
                 if chip(ui, if active { "In use" } else { "Use" }, active).clicked() && !active {
                     pick = Some(config_path_for(&m.file));
                 }
@@ -104,22 +133,33 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         let mut cancel = None;
         for c in &catalog {
             hairline(ui);
-            let file = downloads::file_name_from_url(&c.url).unwrap_or_default();
-            let have = app.installed.iter().any(|i| i.file == file);
+            let have = c.target_name().is_some_and(|target| app.installed.iter().any(|i| i.file == target));
             ui.horizontal(|ui| {
-                cell(ui, egui::vec2(380.0, 56.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                let details_width = (ui.available_width() - 208.0).clamp(240.0, 570.0);
+                cell(ui, egui::vec2(details_width, 56.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                    ui.set_max_width(details_width);
                     ui.add_space(8.0);
                     ui.label(body(&c.id));
                     match app.downloads.get(&c.id).map(|d| &d.progress.state) {
                         Some(DlState::Failed(m)) => {
-                            ui.label(text(m.clone(), Size::Small, egui::FontFamily::Proportional, th().error));
+                            ui.add(egui::Label::new(text(m.clone(), Size::Small, egui::FontFamily::Proportional, th().error)).wrap());
                         }
                         _ => {
-                            ui.label(small(format!("{}{}", human(c.size), if c.note.is_empty() { String::new() } else { format!("  ·  {}", c.note) })));
+                            if let Some(entry) = c.spec {
+                                ui.add(egui::Label::new(small(entry.note)).wrap());
+                                for line in metadata(entry) {
+                                    ui.add(egui::Label::new(small(line)).wrap());
+                                }
+                            } else {
+                                ui.add(egui::Label::new(small(format!("{}  ·  {}", human(c.size), c.note))).wrap());
+                            }
+                            if !c.has_checksum() {
+                                ui.label(small("Unverified · no catalog checksum"));
+                            }
                         }
                     }
                 });
-                cell(ui, egui::vec2(300.0, 56.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                cell(ui, egui::vec2(188.0, 56.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     match app.downloads.get(&c.id).map(|d| (d.progress.clone(), d.job.is_some())) {
                         Some((p, true)) => {
                             let frac = if p.total > 0 { p.done as f32 / p.total as f32 } else { 0.0 };
@@ -129,11 +169,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                                 cancel = Some(c.id.clone());
                             }
                         }
-                        other => {
-                            let _ = &other;
+                        _ => {
                             if have {
                                 chip(ui, "Installed", true);
-                            } else if secondary_button(ui, "Download").clicked() {
+                            } else if c.has_checksum() && secondary_button(ui, "Download").clicked() {
                                 start = Some(c.clone());
                             }
                         }
@@ -153,6 +192,20 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             }
         }
         ui.add_space(8.0);
-        ui.label(small("Files are checked against their SHA-256 sum before they are kept."));
+        ui.label(small("SHA-256 checks apply during downloads. The local files shown here are not rechecked."));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metadata_shows_parakeet_license_languages_and_memory() {
+        let entry = dictate::models::find("parakeet-tdt-0.6b-v3-int8").unwrap();
+        let [resources, languages, license] = metadata(entry);
+        assert!(resources.contains("ONNX") && resources.contains("Disk") && resources.contains("VRAM 0 MiB"));
+        assert!(languages.contains("de,") && languages.ends_with("uk"));
+        assert!(license.contains("CC-BY-4.0") && license.contains("NVIDIA") && license.contains("istupakov"));
+    }
 }

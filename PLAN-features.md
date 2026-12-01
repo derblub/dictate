@@ -1,7 +1,7 @@
 # Plan: kleine Funktionen und freie Modellwahl (Bausteine 7 und 8)
 
 Stand 01.12.2026: **F1 bis F4 sind umgesetzt** (F2: PR #17), **E0 ist gemessen und entschieden, E1 bis E3 sind umgesetzt**
-(E2: PR #19, E3: PR #20). **E4 ist begonnen:** lokale Dateiprüfung, Katalogdaten und geprüfter Mehrdateien-Download im Hintergrund.
+(E2: PR #19, E3: PR #20). **E4 ist umgesetzt:** lokale Dateiprüfung, Katalog und geprüfte Downloads in den Einstellungen.
 F5 und die übrigen Schritte sind offen. Die fünf offenen Entscheidungen aus Abschnitt 3.4 hat Daniel am 26.11.2026
 getroffen; sie stehen dort und sind in den betroffenen Schritten nachgezogen. Dieser Plan gehört zu `ROADMAP.md`
 (Bausteine 7 und 8). Er hält fest, was Daniel am 25./26.11. wünschte: das GlobalShortcuts-Portal prüfen (Ergebnis: Abschnitt 1), vier kleine
@@ -472,8 +472,10 @@ Gesamtfortschritt. Er veröffentlicht den Zielordner erst nach erfolgreicher Pr�
 Abbruch räumt er die temporären Dateien auf. Ein Folgelauf entfernt auch temporäre Ordner, die nach einem Prozessabbruch
 übrig sind. Ein vollständiger, geprüfter Zielordner wird wiederverwendet. Bei fehlenden oder abweichenden Dateien bleibt
 ein vorhandener Zielordner erhalten, und die Meldung nennt die betroffene Datei.
-*Offen:* Mehrdateien-Download in den Einstellungen freischalten, Katalogdaten anzeigen und eigene Modelle als
-„unverified“ kennzeichnen. E3a folgt nach E4.
+*Vierter Teil:* Die Modellseite zeigt Katalogdaten und bietet den Mehrdateien-Download über den vorhandenen
+Download-Knopf an. Vollständige Katalogordner erscheinen unter „Installed“ und können über „Use“ gewählt werden.
+Die aktiven Pfade für Dateien und Ordner tragen „Unverified“, da die Anzeige lokale Inhalte nicht nachprüft.
+E3a folgt nach E4.
 
 **E5 Wahl je Profil und in den Einstellungen.**
 `ProfileCfg` bekommt `model` (leer = globales Modell, wie bei `language`); der Daemon lädt beim ersten Gebrauch und hält

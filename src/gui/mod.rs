@@ -37,6 +37,7 @@ pub mod theme;
 pub mod watch;
 pub mod widgets;
 
+use dictate::models;
 use downloads::{DlState, Job, Progress};
 use dto::Settings;
 use net::{reply_error, Msg, Net, Tag};
@@ -133,6 +134,54 @@ pub struct CatalogItem {
     pub sha256: String,
     pub size: u64,
     pub note: String,
+    pub spec: Option<&'static models::CatalogEntry>,
+}
+
+impl CatalogItem {
+    fn from_reply(reply: &Value) -> Vec<Self> {
+        let Some(items) = reply.get("catalog").and_then(Value::as_array) else { return Vec::new() };
+        let mut catalog: Vec<_> = items
+            .iter()
+            .filter_map(|item| {
+                let string = |key| item.get(key).and_then(Value::as_str).unwrap_or_default();
+                let id = string("id");
+                let url = string("url");
+                let sha256 = string("sha256");
+                if id.is_empty() || models::find(id).is_some_and(|entry| entry.files.len() > 1) {
+                    return None;
+                }
+                let spec = models::find(id).filter(|entry| matches!(entry.files, [file] if file.url == url && file.sha256.eq_ignore_ascii_case(sha256)));
+                Some(Self {
+                    id: id.into(),
+                    url: url.into(),
+                    sha256: sha256.into(),
+                    size: item.get("size").and_then(Value::as_u64).unwrap_or_default(),
+                    note: string("note").into(),
+                    spec,
+                })
+            })
+            .collect();
+        catalog.extend(models::CATALOG.iter().filter(|entry| entry.files.len() > 1).map(|entry| Self {
+            id: entry.id.into(),
+            url: String::new(),
+            sha256: String::new(),
+            size: entry.disk_bytes(),
+            note: entry.note.into(),
+            spec: Some(entry),
+        }));
+        catalog
+    }
+
+    pub fn target_name(&self) -> Option<String> {
+        if self.spec.is_some_and(|entry| entry.files.len() > 1) {
+            return Some(self.id.clone());
+        }
+        downloads::file_name_from_url(&self.url)
+    }
+
+    pub fn has_checksum(&self) -> bool {
+        self.spec.is_some_and(|entry| entry.files.len() > 1) || downloads::sha256_valid(&self.sha256)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -291,17 +340,14 @@ impl App {
         if self.online {
             return;
         }
-        let mut v = Vec::new();
-        if let Ok(rd) = std::fs::read_dir(downloads::models_dir()) {
-            for e in rd.flatten() {
-                let name = e.file_name().to_string_lossy().to_string();
-                if name.ends_with(".bin") {
-                    v.push(Installed { file: name, size: e.metadata().map(|m| m.len()).unwrap_or(0) });
-                }
-            }
-        }
-        v.sort_by(|a, b| a.file.cmp(&b.file));
-        self.installed = v;
+        self.installed = models::installed_in(&models::models_dir()).into_iter().map(|entry| Installed { file: entry.file, size: entry.size }).collect();
+        self.add_installed_bundles();
+    }
+
+    fn add_installed_bundles(&mut self) {
+        let dir = models::models_dir();
+        self.installed.extend(installed_bundles_in(&dir));
+        self.installed.sort_by(|a, b| a.file.cmp(&b.file));
     }
 
     fn on_connected(&mut self, on: bool) {
@@ -478,15 +524,8 @@ impl App {
                     .and_then(Value::as_array)
                     .map(|a| a.iter().map(|i| Installed { file: s(i, "file"), size: n(i, "size") }).collect())
                     .unwrap_or_default();
-                self.catalog = v
-                    .get("catalog")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .map(|i| CatalogItem { id: s(i, "id"), url: s(i, "url"), sha256: s(i, "sha256"), size: n(i, "size"), note: s(i, "note") })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                self.add_installed_bundles();
+                self.catalog = CatalogItem::from_reply(&v);
             }
             Tag::AiModels => {
                 self.ai_models = match failure {
@@ -597,6 +636,20 @@ impl App {
             self.meter_on = false;
         }
     }
+}
+
+/// Erkennung der Download-Ordner anhand der Komponenten, ohne die Dateien beim Anzeigen zu hashen.
+fn installed_bundles_in(dir: &std::path::Path) -> Vec<Installed> {
+    models::CATALOG
+        .iter()
+        .filter(|entry| entry.files.len() > 1)
+        .filter_map(|entry| {
+            let target = dir.join(entry.id);
+            let installed = target.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+                && entry.files.iter().all(|file| target.join(file.name).symlink_metadata().is_ok_and(|meta| meta.is_file() && meta.len() == file.size));
+            installed.then(|| Installed { file: entry.id.into(), size: entry.disk_bytes() })
+        })
+        .collect()
 }
 
 /// `profiles[2].name` -> `profiles.2.name`
@@ -789,6 +842,47 @@ fn sidebar_item(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_reply_adds_builtin_bundle_and_keeps_legacy_downloads() {
+        let reply = json!({"catalog": [
+            {"id":"legacy", "url":"https://example.test/legacy.bin", "sha256":"", "size":5},
+            {"id":"parakeet-tdt-0.6b-v3-int8", "url":"https://example.test/ignored.bin"}
+        ]});
+        let catalog = CatalogItem::from_reply(&reply);
+        assert_eq!(catalog.len(), 2);
+        let legacy = &catalog[0];
+        assert!(!legacy.has_checksum());
+        assert_eq!(legacy.target_name().as_deref(), Some("legacy.bin"));
+        let bundle = &catalog[1];
+        assert!(bundle.has_checksum());
+        assert_eq!(bundle.target_name().as_deref(), Some("parakeet-tdt-0.6b-v3-int8"));
+        assert_eq!(bundle.spec.unwrap().files.len(), 4);
+        assert_eq!(bundle.size, 670_619_706);
+        assert!(CatalogItem::from_reply(&json!({"ok":false})).is_empty());
+    }
+
+    #[test]
+    fn installed_bundle_needs_every_expected_component() {
+        let dir = std::env::temp_dir().join(format!("dictate-installed-bundle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let entry = models::find("parakeet-tdt-0.6b-v3-int8").unwrap();
+        let target = dir.join(entry.id);
+        let stage = dir.join(format!(".{}.part-1-0", entry.id));
+        std::fs::create_dir_all(&stage).unwrap();
+        for file in entry.files {
+            std::fs::File::create(stage.join(file.name)).unwrap().set_len(file.size).unwrap();
+        }
+        assert!(installed_bundles_in(&dir).is_empty());
+        std::fs::rename(stage, &target).unwrap();
+        assert_eq!(installed_bundles_in(&dir)[0].file, entry.id);
+        let vocab = target.join("vocab.txt");
+        std::fs::write(&vocab, b"wrong size").unwrap();
+        assert!(installed_bundles_in(&dir).is_empty());
+        std::fs::remove_file(vocab).unwrap();
+        assert!(installed_bundles_in(&dir).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn list_errors_reach_the_field_and_the_entry() {

@@ -154,13 +154,14 @@ build downloads no binaries. Without the feature nothing changes: the default bu
 reads a model folder.
 
 The engine is chosen by `model` in the configuration: a file is a Whisper model (as before), a folder is a Parakeet
-model. Put the four files of [istupakov/parakeet-tdt-0.6b-v3-onnx](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx)
+model. Open **Model** in the settings window, download `parakeet-tdt-0.6b-v3-int8`, then select it under **Installed**
+with **Use** and apply the change. To install a model manually, put the four files of [istupakov/parakeet-tdt-0.6b-v3-onnx](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx)
 (`nemo128.onnx`, `encoder-model.int8.onnx`, `decoder_joint-model.int8.onnx`, `vocab.txt`, together 671 MB) into one
 folder and set `model = "~/.local/share/dictate/models/parakeet-tdt-0.6b-v3-onnx"` in `config.toml`. The Silero VAD
 model is still needed. dictate checks that the configured Whisper file or each required file in the Parakeet folder
-is a non-empty regular file before loading it. Custom model files have no catalog checksum. The built-in catalog
-records sizes and SHA-256 checksums for the four Parakeet int8 files. Download Parakeet manually for now. Catalog
-metadata in the settings window and model choice per profile are planned.
+is a non-empty regular file before loading it. The catalog shows the engine, languages, storage, memory and license.
+The download checks every file against its SHA-256 checksum. The settings label local paths **Unverified** because
+the page does not recheck their contents. Model choice per profile is planned.
 
 What differs from Whisper: Parakeet detects the language itself (a fixed `language` has no effect, and a one-word
 recording such as "Ja." may come back as "Yeah."), it takes no vocabulary hints (`vocabulary.terms` has no effect;
