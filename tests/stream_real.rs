@@ -30,7 +30,7 @@
 mod test_root;
 
 use dictate::config::Config;
-use dictate::engine::{DecodeOpts, Engine, Transcriber};
+use dictate::engine::{DecodeOpts, Engine};
 use dictate::simulate::{percentile, simulate};
 use dictate::stream::Streamer;
 use std::time::Instant;
@@ -40,10 +40,10 @@ fn audio(name: &str) -> Vec<f32> {
     dictate::wav::read_16k_mono(&path).unwrap_or_else(|e| panic!("{}: {e} ({})", path.display(), test_root::AUDIO_HINT))
 }
 
-fn engine() -> Engine {
-    let mut e = Engine::load(&Config::default()).unwrap();
+fn engine() -> Box<dyn Engine> {
+    let mut e = dictate::engine::load(&Config::default()).unwrap();
     let warm = vec![0.0f32; 16000];
-    e.transcribe(&warm, &DecodeOpts { audio_ctx: None, beam_size: 1, prompt: "", single_segment: true }).unwrap();
+    e.decode_partial(&warm, &DecodeOpts { audio_ctx: None, beam_size: 1, prompt: "" }).unwrap();
     e
 }
 
@@ -71,12 +71,12 @@ fn bench_partial_ctx() {
             for &m in &margins {
                 let frames = p.len().div_ceil(320) as i32;
                 let ctx = if m >= 1500 { None } else { Some((frames + m).min(1500)) };
-                let opts = DecodeOpts { audio_ctx: ctx, beam_size: 1, prompt: "", single_segment: true };
+                let opts = DecodeOpts { audio_ctx: ctx, beam_size: 1, prompt: "" };
                 let mut ms = Vec::new();
                 let mut out = String::new();
                 for _ in 0..3 {
                     let t = Instant::now();
-                    out = text(&e.transcribe(&p, &opts).unwrap());
+                    out = text(&e.decode_partial(&p, &opts).unwrap());
                     ms.push(t.elapsed().as_secs_f64() * 1000.0);
                 }
                 println!("len {secs:2}s pad {pad:3} ctx {:5}: {:4.0} ms | {out}", ctx.unwrap_or(1500), percentile(&ms, 50.0));
@@ -97,12 +97,12 @@ fn bench_final_beam() {
         p.extend(vec![0.0f32; 200 * 16]);
         for beam in [1usize, 2, 3, 5] {
             for ctx in [None, Some((p.len().div_ceil(320) + 128) as i32)] {
-                let opts = DecodeOpts { audio_ctx: ctx, beam_size: beam, prompt: "", single_segment: false };
+                let opts = DecodeOpts { audio_ctx: ctx, beam_size: beam, prompt: "" };
                 let mut ms = Vec::new();
                 let mut out = String::new();
                 for _ in 0..3 {
                     let t = Instant::now();
-                    out = text(&e.transcribe(&p, &opts).unwrap());
+                    out = text(&e.decode_final(&p, &opts).unwrap());
                     ms.push(t.elapsed().as_secs_f64() * 1000.0);
                 }
                 println!("FINAL len {secs:2}s ctx {:5} beam {beam}: {:4.0} ms | {out}", ctx.unwrap_or(1500), percentile(&ms, 50.0));
@@ -120,7 +120,7 @@ fn run_stream(name: &str) -> dictate::simulate::Report {
     let cfg = Config::default();
     let mut s = Streamer::new(&cfg);
     let mut emit = |_: &serde_json::Value| {};
-    let rep = simulate(&mut e, &mut s, &pcm, false, &mut emit).unwrap();
+    let rep = simulate(e.as_mut(), &mut s, &pcm, false, &mut emit).unwrap();
     println!(
         "{name}: shown p50 {:.0} p95 {:.0} ms, finalize {:.0} ms, passes {}/{}/{}\n  {}",
         percentile(&rep.shown_ms, 50.0),

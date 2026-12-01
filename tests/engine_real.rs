@@ -29,7 +29,7 @@
 mod test_root;
 
 use dictate::config::Config;
-use dictate::engine::{DecodeOpts, Engine, Transcriber};
+use dictate::engine::{DecodeOpts, Engine};
 use std::time::Instant;
 
 fn audio(name: &str) -> Vec<f32> {
@@ -40,7 +40,7 @@ fn audio(name: &str) -> Vec<f32> {
 #[test]
 #[ignore]
 fn vad_ranges_and_cost() {
-    let mut e = Engine::load(&Config::default()).unwrap();
+    let mut e = dictate::engine::load(&Config::default()).unwrap();
     let pcm = audio("de10");
     let t = Instant::now();
     let r = e.speech_ranges(&pcm).unwrap();
@@ -58,9 +58,9 @@ fn vad_ranges_and_cost() {
 #[test]
 #[ignore]
 fn transcribe_de05() {
-    let mut e = Engine::load(&Config::default()).unwrap();
-    let opts = DecodeOpts { audio_ctx: None, beam_size: 5, prompt: "", single_segment: true };
-    let segs = e.transcribe(&audio("de05"), &opts).unwrap();
+    let mut e = dictate::engine::load(&Config::default()).unwrap();
+    let opts = DecodeOpts { audio_ctx: None, beam_size: 5, prompt: "" };
+    let segs = e.decode_partial(&audio("de05"), &opts).unwrap();
     println!("{segs:?}");
     assert!(segs.iter().any(|s| s.text.contains("Fluorchlor")));
 }
@@ -70,13 +70,13 @@ fn transcribe_de05() {
 #[test]
 #[ignore]
 fn very_short_inputs() {
-    let mut e = Engine::load(&Config::default()).unwrap();
-    let opts = DecodeOpts { audio_ctx: None, beam_size: 1, prompt: "", single_segment: true };
+    let mut e = dictate::engine::load(&Config::default()).unwrap();
+    let opts = DecodeOpts { audio_ctx: None, beam_size: 1, prompt: "" };
     for n in [1usize, 320, 511] {
         let pcm = vec![0.01f32; n];
         let r = e.speech_ranges(&pcm).unwrap_or_else(|err| panic!("speech_ranges({n}): {err:#}"));
         println!("speech_ranges({n}) = {r:?}");
-        let t = e.transcribe(&pcm, &opts).unwrap_or_else(|err| panic!("transcribe({n}): {err:#}"));
+        let t = e.decode_partial(&pcm, &opts).unwrap_or_else(|err| panic!("transcribe({n}): {err:#}"));
         println!("transcribe({n}) = {} segments", t.len());
     }
 }
@@ -85,10 +85,10 @@ fn very_short_inputs() {
 #[test]
 #[ignore]
 fn streamer_finish_on_20ms() {
-    let mut e = Engine::load(&Config::default()).unwrap();
+    let mut e = dictate::engine::load(&Config::default()).unwrap();
     let mut s = dictate::stream::Streamer::new(&Config::default());
     s.push(&vec![0.01f32; 320]);
-    let text = s.finish(&mut e).unwrap();
+    let text = s.finish(e.as_mut()).unwrap();
     println!("finish(20 ms) = {text:?}");
     assert!(text.is_empty());
 }
@@ -98,15 +98,15 @@ fn streamer_finish_on_20ms() {
 #[test]
 #[ignore]
 fn session_language_overrides_config() {
-    let mut e = Engine::load(&Config::default()).unwrap();
-    let opts = DecodeOpts { audio_ctx: None, beam_size: 1, prompt: "", single_segment: false };
+    let mut e = dictate::engine::load(&Config::default()).unwrap();
+    let opts = DecodeOpts { audio_ctx: None, beam_size: 1, prompt: "" };
     let pcm = audio("de05");
-    let text = |e: &mut Engine| e.transcribe(&pcm, &opts).unwrap().iter().map(|s| s.text.clone()).collect::<String>();
-    let de = text(&mut e);
-    e.set_session_language(Some("en"));
-    let en = text(&mut e);
-    e.set_session_language(None);
-    let back = text(&mut e);
+    let text = |e: &mut dyn Engine| e.decode_final(&pcm, &opts).unwrap().iter().map(|s| s.text.clone()).collect::<String>();
+    let de = text(e.as_mut());
+    e.set_language(Some("en"));
+    let en = text(e.as_mut());
+    e.set_language(None);
+    let back = text(e.as_mut());
     println!("de: {de}\nen: {en}\nback: {back}");
     assert_ne!(de, en);
     assert_eq!(de, back);

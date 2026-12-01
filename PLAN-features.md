@@ -1,6 +1,6 @@
 # Plan: kleine Funktionen und freie Modellwahl (Bausteine 7 und 8)
 
-Stand 30.11.2026: **F1, F3 und F4 sind umgesetzt** (Stand je Abschnitt), der Rest ist nur Plan. (Stand 26.11.2026: nur Plan, nichts gebaut.) Die fünf offenen Entscheidungen aus Abschnitt 3.4 hat Daniel am 26.11.2026
+Stand 01.12.2026: **F1, F3 und F4 sind umgesetzt**, **E0 ist gemessen und entschieden, E1 ist umgesetzt** (Stand je Abschnitt), der Rest ist nur Plan. (Stand 26.11.2026: nur Plan, nichts gebaut.) Die fünf offenen Entscheidungen aus Abschnitt 3.4 hat Daniel am 26.11.2026
 getroffen; sie stehen dort und sind in den betroffenen Schritten nachgezogen. Dieser Plan gehört zu `ROADMAP.md`
 (Bausteine 7 und 8). Er hält fest, was Daniel am 25./26.11. wünschte: das GlobalShortcuts-Portal prüfen (Ergebnis: Abschnitt 1), vier kleine
 Funktionen planen (Abschnitt 2) und eine freie Modellwahl über mehrere Erkennungs-Engines samt CPU-Weg planen
@@ -328,8 +328,22 @@ Endlauf warm, gemessen gegen die Python-Zahl desselben Satzes (ein Satz trennt n
 und ohne heruntergeladene Binärdateien (Kriterium 1 mit Beleg); Aufwandsschätzung für den Decoder (Zeilen, Tage);
 Erstbauzeit, Binärgröße, Lizenz- und `licenses`-Befund; Ergebnis als Datei unter `$DICTATE_TEST_ROOT`. *Halt:* nach zwei
 erfolglosen Ansätzen je Bibliothek melden. **Aufwand:** 1 bis 2 Tage.
+**Ergebnis (gemessen 01.12.2026, i7-7700K, 4 Threads, drei Aufnahmen t02/t05/t18; Wegwerfprogramme außerhalb des Repos):**
+**`ort` (`=2.0.0-rc.15`, `default-features = false`, Features `std` + `pkg-config`) gegen das System-`onnxruntime`.**
+- *Kriterium 1:* Bau in `archlinux:latest` ohne Netz nach `cargo fetch` in **6,5 s**, **+5 Crates** (ort, ort-sys, ndarray,
+  matrixmultiply, rawpointer), `cargo deny check licenses` grün ohne Änderung an `deny.toml`, kein Fremdbinary (gebunden wird
+  `libonnxruntime.so.1` aus dem Systempaket). `sherpa-onnx` baut offline nur mit eigenem C++-Bau (**169 s**, 16 gepinnte
+  Tarballs, **+40 Crates**, `deny.toml` müsste erweitert werden, C++-Lizenzen von Hand) und **lädt das Katalog-Modell nicht**
+  (anderer Export, `vocab_size` fehlt in den Metadaten); die Vorgabe der Crate lädt beim Bau ein vorkompiliertes Archiv.
+- *Kriterium 2:* `ort` braucht eigenen Decoder, etwa **100 Zeilen Kern** (Merkmale über das mitgelieferte `nemo128.onnx`,
+  TDT-Schleife, Detokenisierer), mit Fehlern und Tests geschätzt 300 Zeilen, 1 bis 2 Tage; er lief beim ersten Durchlauf
+  und gab die Transkripte von `onnx-asr` wieder. `sherpa-onnx` braucht fast keinen Code.
+- *Kriterium 3:* Gleichstand; t18 (20,6 s) **1,27 bis 1,30 s** (`ort`) gegen 1,36 s (`sherpa-onnx` aus Quelltext).
+- *Vorbehalte:* ein Sprecher, drei Aufnahmen; das echte Linken von `ort` in das volle Binary mit `whisper-rs` (CUDA) ist
+  **nicht** gebaut (nur Auflösung und Lizenzen geprüft); `rc`-Versionen von `ort` ändern ihre API, darum mit `=` pinnen;
+  `ort-sys` verlangt über pkg-config `onnxruntime` ab Nebenversion 17; Rust 1.92 oder neuer (das Repo pinnt 1.95.0).
 
-**E1 Engine-Abstraktion in der Wurzel des Daemons.**
+**E1 Engine-Abstraktion in der Wurzel des Daemons. Umgesetzt (01.12.2026, `src/engine/`).**
 Aus dem vorhandenen `Transcriber` (`transcribe`, `speech_ranges`) und `Engine` (whisper-rs) wird ein Trait mit
 `load`, `decode_partial`, `decode_final` und einer Beschreibung der Fähigkeiten: `vocabulary_prompt`, `language_hint`,
 Kosten einer Vorschau (gemessen beim Laden, daraus wählt `stream.rs` Takt und Fensterlänge), größte sinnvolle
@@ -339,6 +353,17 @@ Engines dieselbe Sprachabgrenzung haben.
 *Abnahme:* kein Unterschied im Verhalten der Whisper-Engine (`fmt,clippy,unit,speech,gpu` grün, `speech.tsv` im
 Rauschen gleich), `whisper_rs` kommt nur noch in einem Modul vor (`grep`), eine Attrappe der Engine testet Daemon und
 Stream ohne Modell, die Fähigkeiten steuern Vokabular-Prompt, Sprachhinweis und Vorschau-Strategie. **Aufwand:** 3 bis 5 Tage.
+*Umsetzung (Stand):* `src/engine/mod.rs` enthält den Trait `Engine` (`decode_partial`, `decode_final`, `speech_ranges`,
+`capabilities`, `set_language`, `warmup`), `Segment`, `DecodeOpts` und `Capabilities` (`vocabulary_prompt`, `language_hint`,
+`preview_window`, `warmup`) sowie `load` als einzige Stelle, die den konkreten Typ nennt; `src/engine/whisper.rs` ist der
+Adapter `WhisperEngine` samt Silero-VAD als eigener Struktur und der einzige Ort mit `whisper_rs`. `Streamer`, Daemon,
+`simulate` und `transcribe` sprechen nur noch gegen den Trait; Vokabular-Prompt und Sprachhinweis gehen nur an Engines, die
+sie laut `capabilities()` brauchen. Das Verhalten der Whisper-Engine ist unverändert; `audio_ctx` und `beam_size` bleiben
+Aufrufparameter (Whisper-Begriffe, andere Engines ignorieren sie). **Verschoben auf E3:** (1) `preview_window` ist als Feld
+vorhanden (Whisper: `None`), `stream.rs` wertet es erst mit dem gedeckelten Fenster samt festem Text davor aus (Entwurfsänderung
+von 3.1, ohne zweite Engine nicht prüfbar); (2) die beim Laden gemessenen Kosten einer Vorschau (Takt und Fensterlänge) und
+„benötigte Geräte“, weil die Messung Whispers Timing änderte; (3) die Silero-VAD läuft weiter über whisper-rs und hängt am
+Trait (`speech_ranges`), nicht als eigene, engine-unabhängige Komponente.
 
 **E2 Bau ohne CUDA (Cargo-Feature `cuda`, Vorgabe an).**
 `whisper-rs` hängt heute fest an `features = ["cuda"]`; `cuda` wird ein Feature von dictate, das durchgereicht wird.
@@ -357,6 +382,10 @@ gelockert**).
 Live-Vorschau bei einem Fenster von etwa 2 s höchstens 250 ms je Durchlauf (int8 maß 172 ms bei 1–2 s, aber 294 ms bei 2–4 s,
 also gilt das Fenster, nicht 3 s); kein Vokabular-Hinweis im Aufruf
 (Test), `replacements` wirken; `speech`-Schritt mit der neuen Schwellen-Datei grün; RAM ≤ 2 GB. **Aufwand:** 1 bis 2 Wochen.
+*Hinweis aus E0:* Latenz und int8-Ausgabe hängen von der installierten ONNX-Runtime-Version ab. Mit Arch `onnxruntime` 1.29
+maß t18 **1,27 bis 1,36 s**, mit ORT 1.32 (gleiche Binärdatei und Modell) **0,96 bis 1,04 s**, und t05 wich in einem Wort ab
+(„Awesome-Modul“ statt „A Modul“). Die Schwellen aus E3 gelten darum für die dokumentierte ORT-Version und können mit einem
+Arch-Update wandern; gemessen wird auf dem Host, nicht im Container (dort 1,59 s mit `--cpus 4`).
 
 **E3a Zweites AUR-Paket `dictate-cpu` (nach E3 und E4).**
 **Entschieden (Daniel, 26.11.2026): zwei AUR-Pakete:** `dictate` (CUDA, wie heute) und `dictate-cpu` (ohne CUDA, Parakeet
@@ -427,7 +456,7 @@ Daniel hat alle fünf Punkte entschieden; die Spalte „Wo“ nennt, wo der Plan
 
 | Nr. | Entscheidung | Wo |
 |---|---|---|
-| 1 | **Bibliothek für E3:** E0 baut und misst `ort` **und** `sherpa-onnx` an einem Satz; danach wählt Daniels Assistent nach den Kriterien AUR-Bau ohne fremde Binärdateien, Aufwand für den Decoder, Latenz (in dieser Reihenfolge) | E0 |
+| 1 | **Bibliothek für E3:** E0 baut und misst `ort` **und** `sherpa-onnx` an einem Satz; danach wählt Daniels Assistent nach den Kriterien AUR-Bau ohne fremde Binärdateien, Aufwand für den Decoder, Latenz (in dieser Reihenfolge). **Gewählt am 01.12.2026: `ort` (`=2.0.0-rc.15`, `default-features = false`, `std` + `pkg-config`) gegen das System-`onnxruntime`** (Zahlen: E0) | E0, E3 |
 | 2 | **Zwei AUR-Pakete:** `dictate` (CUDA, wie heute) und `dictate-cpu` (ohne CUDA, Parakeet über ONNX auf der CPU) | E2, E3a, E6 |
 | 3 | **F1** letztes Diktat: nur im Arbeitsspeicher, 30 Minuten, nie auf der Platte. **F2** `features.pause_media`: Vorgabe **an** (pausiert nur, was spielt, setzt danach fort). **F3** Verlauf: Vorgabe **aus**; eingeschaltet 7 Tage Aufbewahrung, lokal | F1, F2, F3 |
 | 4 | **F1-Kürzel:** `Mod+Alt+E` (beim Bau gegen espanso und niri-coach prüfen) | F1, Abnahme 6 |

@@ -24,12 +24,13 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Whisper-Engine (whisper.cpp über whisper-rs, CUDA) mit Silero-VAD.
+//! Whisper-Adapter (whisper.cpp über whisper-rs, CUDA) mit Silero-VAD. Einziges Modul mit `whisper_rs`.
 //!
-//! `Engine` ist `Send` (alle Teile sind es), aber nicht `Sync`: Aufrufe brauchen `&mut self`, es läuft
+//! `WhisperEngine` ist `Send` (alle Teile sind es), aber nicht `Sync`: Aufrufe brauchen `&mut self`, es läuft
 //! immer höchstens ein Durchlauf gleichzeitig. Zustand und VAD-Kontext werden einmal beim Laden
 //! angelegt und wiederverwendet. Drop gibt Modell, Zustand und VRAM frei.
 
+use super::{Capabilities, DecodeOpts, Engine, Segment};
 use crate::config::Config;
 use anyhow::{anyhow, bail, Context, Result};
 use std::ops::Range;
@@ -37,34 +38,9 @@ use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState, WhisperVadContext, WhisperVadContextParams, WhisperVadParams,
 };
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Segment {
-    pub text: String,
-    pub t0_ms: i64,
-    pub t1_ms: i64,
-    pub no_speech_prob: f32,
-}
+pub(super) const CAPABILITIES: Capabilities = Capabilities { vocabulary_prompt: true, language_hint: true, preview_window: None, warmup: true };
 
-#[derive(Debug, Clone)]
-pub struct DecodeOpts<'a> {
-    /// Encoder-Kontext in Frames (1500 = volle 30 s); kleiner = schneller, nur für Zwischenstände.
-    pub audio_ctx: Option<i32>,
-    /// 1 = Greedy, >1 = Beam Search
-    pub beam_size: usize,
-    pub prompt: &'a str,
-    /// Ein Segment ohne Zeitstempel. Gilt zugleich als „Zwischenstand“: kein Temperatur-Fallback (jeder
-    /// Fallback ist ein weiterer kompletter Decoder-Lauf, im Test bis 2,7 s statt 150 ms) und eine Obergrenze für
-    /// die Tokenzahl nach Audiolänge, damit Wiederholungsschleifen nicht den Takt sprengen.
-    pub single_segment: bool,
-}
-
-pub trait Transcriber {
-    fn transcribe(&mut self, pcm: &[f32], opts: &DecodeOpts) -> Result<Vec<Segment>>;
-    /// Sprachabschnitte als Sample-Bereiche (16 kHz) laut Silero-VAD
-    fn speech_ranges(&mut self, pcm: &[f32]) -> Result<Vec<Range<usize>>>;
-}
-
-pub struct Engine {
+pub struct WhisperEngine {
     // Reihenfolge = Drop-Reihenfolge: erst Zustand und VAD, dann der Kontext
     state: WhisperState,
     vad: WhisperVadContext,
@@ -75,8 +51,8 @@ pub struct Engine {
     threads: i32,
 }
 
-impl Engine {
-    pub fn load(cfg: &Config) -> Result<Engine> {
+impl WhisperEngine {
+    pub fn load(cfg: &Config) -> Result<WhisperEngine> {
         // whisper.cpp/ggml-Logs über tracing (target whisper_rs::*), nicht auf stderr
         whisper_rs::install_logging_hooks();
         let model = cfg.model_path();
@@ -97,20 +73,12 @@ impl Engine {
         vp.set_use_gpu(false);
         let vad = WhisperVadContext::new(vad_model.to_str().context("VAD model path is not UTF-8")?, vp)
             .map_err(|e| anyhow!("loading VAD model {}: {e}", vad_model.display()))?;
-        Ok(Engine { state, vad, _ctx: ctx, language: cfg.language.clone(), session_language: None, threads: cfg.threads.max(1) as i32 })
+        Ok(WhisperEngine { state, vad, _ctx: ctx, language: cfg.language.clone(), session_language: None, threads: cfg.threads.max(1) as i32 })
     }
 }
 
-impl Engine {
-    /// Sprache für die folgenden Durchläufe (`None` = aus der Konfiguration). whisper.cpp nimmt die Sprache je
-    /// `full()`-Aufruf, ein Wechsel braucht kein neues Laden.
-    pub fn set_session_language(&mut self, lang: Option<&str>) {
-        self.session_language = lang.map(str::to_string);
-    }
-}
-
-impl Transcriber for Engine {
-    fn transcribe(&mut self, pcm: &[f32], opts: &DecodeOpts) -> Result<Vec<Segment>> {
+impl WhisperEngine {
+    fn run(&mut self, pcm: &[f32], opts: &DecodeOpts, single_segment: bool) -> Result<Vec<Segment>> {
         if pcm.is_empty() {
             return Ok(Vec::new());
         }
@@ -124,7 +92,7 @@ impl Transcriber for Engine {
         p.set_language(Some(self.session_language.as_deref().unwrap_or(&self.language)));
         p.set_translate(false);
         p.set_no_context(true);
-        p.set_single_segment(opts.single_segment);
+        p.set_single_segment(single_segment);
         p.set_print_special(false);
         p.set_print_progress(false);
         p.set_print_realtime(false);
@@ -137,7 +105,7 @@ impl Transcriber for Engine {
         if !opts.prompt.is_empty() {
             p.set_initial_prompt(opts.prompt);
         }
-        if opts.single_segment {
+        if single_segment {
             p.set_temperature_inc(0.0);
             // ~3 Wörter/s, deutsche Komposita brauchen bis zu 4 Tokens pro Wort
             p.set_max_tokens((pcm.len() / 16000 * 12 + 24) as i32);
@@ -155,6 +123,20 @@ impl Transcriber for Engine {
             });
         }
         Ok(out)
+    }
+}
+
+impl Engine for WhisperEngine {
+    fn capabilities(&self) -> Capabilities {
+        CAPABILITIES
+    }
+
+    fn decode_partial(&mut self, pcm: &[f32], opts: &DecodeOpts) -> Result<Vec<Segment>> {
+        self.run(pcm, opts, true)
+    }
+
+    fn decode_final(&mut self, pcm: &[f32], opts: &DecodeOpts) -> Result<Vec<Segment>> {
+        self.run(pcm, opts, false)
     }
 
     fn speech_ranges(&mut self, pcm: &[f32]) -> Result<Vec<Range<usize>>> {
@@ -179,13 +161,8 @@ impl Transcriber for Engine {
         }
         Ok(out)
     }
-}
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn engine_is_send() {
-        fn assert_send<T: Send>() {}
-        assert_send::<super::Engine>();
+    fn set_language(&mut self, lang: Option<&str>) {
+        self.session_language = lang.map(str::to_string);
     }
 }

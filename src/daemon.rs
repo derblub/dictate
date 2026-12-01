@@ -48,7 +48,7 @@ use crate::actions::store::{self as act_store, ActResult, NewSelection, ResultEr
 use crate::audio::{AudioSource, Capture, Level, LevelMeter, PulseSource};
 use crate::config::{reload_kind, Config, OverlayCfg, ReloadKind, SCHEMA};
 use crate::diagnose::service::{CollectRequest, DiagDeps, Diagnose};
-use crate::engine::{DecodeOpts, Engine, Transcriber};
+use crate::engine::Engine;
 use crate::palette::sources::frecency;
 use crate::palette::{Palette, PaletteError};
 use crate::pipeline::ai::CancelFlag;
@@ -99,20 +99,21 @@ pub trait Backend: Send + Sync + 'static {
 pub struct RealBackend;
 
 struct RealSession {
-    engine: Engine,
+    engine: Box<dyn Engine>,
     streamer: Streamer,
 }
 
 impl Backend for RealBackend {
     fn load(&self, cfg: &Config) -> Result<Box<dyn Session>> {
-        let mut engine = Engine::load(cfg)?;
-        // Aufwärmen: der erste CUDA-Durchlauf ist deutlich langsamer, das soll nicht die erste Phrase treffen
-        let warm = vec![0.0f32; 16_000];
-        let opts = DecodeOpts { audio_ctx: None, beam_size: 1, prompt: "", single_segment: true };
-        engine.transcribe(&warm, &opts)?;
-        let _ = engine.speech_ranges(&warm)?;
-        Ok(Box::new(RealSession { engine, streamer: Streamer::new(cfg) }))
+        session_with(crate::engine::load(cfg)?, cfg)
     }
+}
+
+/// Session über einer geladenen Engine (Tests geben eine Attrappe).
+fn session_with(mut engine: Box<dyn Engine>, cfg: &Config) -> Result<Box<dyn Session>> {
+    // Aufwärmen: der erste CUDA-Durchlauf ist deutlich langsamer, das soll nicht die erste Phrase treffen
+    crate::engine::warm_up(engine.as_mut())?;
+    Ok(Box::new(RealSession { engine, streamer: Streamer::new(cfg) }))
 }
 
 impl Session for RealSession {
@@ -123,10 +124,10 @@ impl Session for RealSession {
         self.streamer.due()
     }
     fn tick(&mut self) -> Result<Option<Partial>> {
-        self.streamer.tick(&mut self.engine)
+        self.streamer.tick(self.engine.as_mut())
     }
     fn finish(&mut self) -> Result<String> {
-        self.streamer.finish(&mut self.engine)
+        self.streamer.finish(self.engine.as_mut())
     }
     fn reset(&mut self) {
         self.streamer.reset()
@@ -141,7 +142,10 @@ impl Session for RealSession {
         self.streamer.set_log_text(on)
     }
     fn set_language(&mut self, lang: Option<&str>) {
-        self.engine.set_session_language(lang)
+        // nur Engines mit Sprachhinweis bekommen eine Sprache
+        if self.engine.capabilities().language_hint {
+            self.engine.set_language(lang)
+        }
     }
 }
 
@@ -2228,7 +2232,7 @@ pub fn run_at_path(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps:
 
 #[cfg(test)]
 mod tests {
-    use super::long_note;
+    use super::{long_note, session_with, Arc, Config, Engine, Mutex, Result};
 
     #[test]
     fn long_note_only_above_the_refine_target() {
@@ -2238,5 +2242,80 @@ mod tests {
         assert_eq!(long_note(200, 600), None);
         let n = long_note(200, 840).unwrap();
         assert!(n.contains("4.2 times") && n.contains("at most 3 times"), "{n}");
+    }
+
+    /// Attrappe: zeichnet Prompts, Sprachen und Aufrufe auf, die sie über den Trait erreichen
+    #[derive(Default)]
+    struct Seen {
+        prompts: Vec<String>,
+        languages: Vec<Option<String>>,
+        warmups: usize,
+    }
+
+    struct FakeEngine {
+        caps: crate::engine::Capabilities,
+        seen: Arc<Mutex<Seen>>,
+    }
+
+    impl Engine for FakeEngine {
+        fn capabilities(&self) -> crate::engine::Capabilities {
+            self.caps
+        }
+        fn decode_partial(&mut self, _: &[f32], o: &crate::engine::DecodeOpts) -> Result<Vec<crate::engine::Segment>> {
+            let mut s = self.seen.lock().unwrap();
+            s.prompts.push(o.prompt.to_string());
+            Ok(vec![crate::engine::Segment { text: " hallo".into(), t0_ms: 0, t1_ms: 0, no_speech_prob: 0.0 }])
+        }
+        fn decode_final(&mut self, pcm: &[f32], o: &crate::engine::DecodeOpts) -> Result<Vec<crate::engine::Segment>> {
+            self.decode_partial(pcm, o)
+        }
+        fn speech_ranges(&mut self, pcm: &[f32]) -> Result<Vec<std::ops::Range<usize>>> {
+            if pcm.iter().any(|x| *x != 0.0) {
+                Ok(std::iter::once(0..pcm.len()).collect())
+            } else {
+                Ok(Vec::new())
+            }
+        }
+        fn set_language(&mut self, lang: Option<&str>) {
+            self.seen.lock().unwrap().languages.push(lang.map(str::to_string));
+        }
+        fn warmup(&mut self) -> Result<()> {
+            self.seen.lock().unwrap().warmups += 1;
+            Ok(())
+        }
+    }
+
+    fn run_fake(caps: crate::engine::Capabilities) -> (String, Arc<Mutex<Seen>>) {
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let cfg = Config { initial_prompt: "Hinweis".into(), ..Config::default() };
+        let engine = Box::new(FakeEngine { caps, seen: seen.clone() });
+        let mut session = session_with(engine, &cfg).unwrap();
+        session.set_language(Some("en"));
+        let tone: Vec<f32> = (0..16_000 * 2).map(|i| 0.1 * (i as f32 * 0.2).sin()).collect();
+        session.push(&tone);
+        let text = session.finish().unwrap();
+        (text, seen)
+    }
+
+    /// Die echte Session (Streamer + Engine) läuft ohne Modell gegen den Trait und beachtet die Fähigkeiten.
+    #[test]
+    fn session_runs_against_the_engine_trait_and_respects_capabilities() {
+        use crate::engine::Capabilities;
+        let full = Capabilities { vocabulary_prompt: true, language_hint: true, preview_window: None, warmup: true };
+        let (text, seen) = run_fake(full);
+        assert!(text.contains("hallo"), "{text}");
+        let s = seen.lock().unwrap();
+        assert_eq!(s.warmups, 1);
+        assert_eq!(s.languages, [Some("en".to_string())]);
+        assert!(s.prompts.iter().any(|p| p.contains("Hinweis")), "{:?}", s.prompts);
+        drop(s);
+
+        let bare = Capabilities { vocabulary_prompt: false, language_hint: false, preview_window: None, warmup: false };
+        let (text, seen) = run_fake(bare);
+        assert!(text.contains("hallo"), "{text}");
+        let s = seen.lock().unwrap();
+        assert_eq!(s.warmups, 0);
+        assert!(s.languages.is_empty());
+        assert!(!s.prompts.is_empty() && s.prompts.iter().all(|p| p.is_empty()), "{:?}", s.prompts);
     }
 }
