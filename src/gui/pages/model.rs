@@ -61,6 +61,18 @@ fn same_model_path(configured: &str, installed: &str) -> bool {
     expand_tilde(configured) == downloads::models_dir().join(installed)
 }
 
+fn is_voice_activity_model(file: &str) -> bool {
+    dictate::models::CATALOG.iter().any(|entry| entry.engine == Engine::SileroVad && entry.files.iter().any(|component| component.name == file))
+}
+
+fn installed_model_field(settings: &mut super::super::dto::Settings, voice_activity: bool) -> &mut String {
+    if voice_activity {
+        &mut settings.vad_model
+    } else {
+        &mut settings.model
+    }
+}
+
 fn human(n: u64) -> String {
     if n >= 1 << 30 {
         format!("{:.1} GiB", n as f64 / (1u64 << 30) as f64)
@@ -107,28 +119,31 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         if app.installed.is_empty() {
             ui.label(secondary("No models found in ~/.local/share/dictate/models."));
         }
-        let mut pick = None;
         for m in &app.installed {
+            let voice_activity = is_voice_activity_model(&m.file);
             hairline(ui);
             ui.horizontal(|ui| {
                 cell(ui, egui::vec2(380.0, 40.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.label(mono(&m.file));
+                    ui.vertical(|ui| {
+                        ui.label(mono(&m.file));
+                        if voice_activity {
+                            ui.label(small("Voice activity model"));
+                        }
+                    });
                 });
                 cell(ui, egui::vec2(80.0, 40.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.label(small(human(m.size)));
                 });
                 ui.label(small(verification_label(&downloads::models_dir().join(&m.file))));
-                let active = same_model_path(&app.edited.model, &m.file);
+                let field = installed_model_field(&mut app.edited, voice_activity);
+                let active = same_model_path(field, &m.file);
                 if chip(ui, if active { "In use" } else { "Use" }, active).clicked() && !active {
-                    pick = Some(config_path_for(&m.file));
+                    *field = config_path_for(&m.file);
                 }
             });
         }
         if !app.installed.is_empty() {
             hairline(ui);
-        }
-        if let Some(p) = pick {
-            app.edited.model = p;
         }
     });
 
@@ -208,6 +223,24 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installed_model_selection_uses_the_matching_config_field() {
+        let mut settings = super::super::super::dto::Settings::default();
+        let original_model = settings.model.clone();
+        let vad = "ggml-silero-v5.1.2.bin";
+        assert!(is_voice_activity_model(vad));
+        *installed_model_field(&mut settings, is_voice_activity_model(vad)) = vad.into();
+        assert_eq!(settings.vad_model, vad);
+        assert_eq!(settings.model, original_model);
+
+        for model in ["ggml-small.bin", "parakeet-tdt-0.6b-v3-int8", "custom.bin"] {
+            assert!(!is_voice_activity_model(model));
+            *installed_model_field(&mut settings, is_voice_activity_model(model)) = model.into();
+            assert_eq!(settings.model, model);
+            assert_eq!(settings.vad_model, vad);
+        }
+    }
 
     #[test]
     fn metadata_shows_parakeet_license_languages_and_memory() {
