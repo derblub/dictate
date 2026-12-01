@@ -474,7 +474,7 @@ Abbruch räumt er die temporären Dateien auf. Ein Folgelauf entfernt auch tempo
 ein vorhandener Zielordner erhalten, und die Meldung nennt die betroffene Datei.
 *Vierter Teil:* Die Modellseite zeigt Katalogdaten und bietet den Mehrdateien-Download über den vorhandenen
 Download-Knopf an. Vollständige Katalogordner erscheinen unter „Installed“ und können über „Use“ gewählt werden.
-Die aktiven Pfade für Dateien und Ordner tragen „Unverified“, da die Anzeige lokale Inhalte nicht nachprüft.
+Eigene Modelle in der Liste und die aktiven Pfade tragen „Unverified“, da die Anzeige lokale Inhalte nicht nachprüft.
 E3a folgt nach E4.
 
 **E5 Wahl je Profil und in den Einstellungen.**

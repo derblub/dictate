@@ -109,6 +109,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 cell(ui, egui::vec2(80.0, 40.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.label(small(human(m.size)));
                 });
+                if !app.catalog.iter().any(|entry| entry.has_checksum() && entry.target_name().as_deref() == Some(m.file.as_str())) {
+                    ui.label(small("Unverified"));
+                }
                 let active = same_model_path(&app.edited.model, &m.file);
                 if chip(ui, if active { "In use" } else { "Use" }, active).clicked() && !active {
                     pick = Some(config_path_for(&m.file));
