@@ -392,6 +392,10 @@ Container ohne CUDA-Toolkit (`archlinux:latest` ohne Paket `cuda`), `dictate tra
 CPU (langsam, aber richtig), ein CI-Job übersetzt diese Fassung. Das bestehende PKGBUILD `dictate` bleibt unverändert
 (CUDA, `cuda` und `nvidia-utils` als Abhängigkeiten); das zweite Paket `dictate-cpu` folgt in E3a. whisper.cpp bleibt in
 beiden Fassungen eingebaut (Silero-VAD, E1). **Aufwand:** 1 bis 2 Tage.
+*Umsetzung (Stand 01.12.2026):* Feature `cuda = ["whisper-rs/cuda"]` in `Cargo.toml`, in `default` enthalten (der Standardbau
+ist unverändert); Bau ohne: `--no-default-features --features gui,ui`. CI-Job `cpu` in `ci.yml` (Container ohne das Paket
+`cuda`, `DICTATE_CI_NO_CUDA=1` in `scripts/ci-setup-arch.sh`). Das Feature `onnx` mit `ort` kommt erst mit dem Code von E3
+(eine ungenutzte Abhängigkeit würde nur Lockfile und Drittlizenzen bewegen).
 
 **E3 ONNX-Engine mit Parakeet v3 int8 (CPU-Ausführungsanbieter).**
 Neue Engine hinter dem Trait aus E1, Bibliothek nach E0. Fähigkeiten: kein Vokabular-Prompt, kein Sprachhinweis,
