@@ -12,9 +12,10 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN_DIR="$ROOT/target/release"
-PARAKEET_SRC="${DICTATE_PARAKEET_MODEL:-/home/data/stt-test/models/parakeet-tdt-0.6b-v3-onnx}"
+TEST_ROOT="${DICTATE_TEST_ROOT:-}"
+PARAKEET_SRC="${DICTATE_PARAKEET_MODEL:-${TEST_ROOT:+$TEST_ROOT/models/parakeet-tdt-0.6b-v3-onnx}}"
 VAD_SRC="${DICTATE_VAD_MODEL:-$HOME/.local/share/dictate/models/ggml-silero-v5.1.2.bin}"
-WAV="${DICTATE_VERIFY_WAV:-/home/data/stt-test/audio/testset/t01.wav}"
+WAV="${DICTATE_VERIFY_WAV:-${TEST_ROOT:+$TEST_ROOT/audio/testset/t01.wav}}"
 EXPECT="${DICTATE_VERIFY_EXPECT:-test.*(1|eins).*(2|zwei).*(3|drei)}"
 
 while [[ $# -gt 0 ]]; do
