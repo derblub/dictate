@@ -2,7 +2,7 @@
 
 Stand 01.12.2026: **F1 bis F4 sind umgesetzt** (F2: PR #17), **E0 ist gemessen und entschieden, E1 bis E3 sind umgesetzt**
 (E2: PR #19, E3: PR #20). **E4 ist umgesetzt:** Modellkatalog, geprüfte Downloads und Prüfnachweis in den Einstellungen.
-**E3a ist begonnen:** Parakeet int8 als Vorgabe im Build mit ONNX und ohne CUDA sowie geführter Erststart ohne Terminal. F5 und die übrigen Schritte sind offen. Die fünf offenen Entscheidungen aus Abschnitt 3.4 hat Daniel am 26.11.2026
+**E3a ist in Arbeit:** Parakeet int8 als Vorgabe ohne CUDA, geführter Erststart ohne Terminal (PR #29) sowie die Abnahme von CLI und Daemon ohne NVIDIA-Treiber (`scripts/verify-no-cuda.sh`) sind umgesetzt; die AUR-Pakete sind offen. F5 und die übrigen Schritte sind offen. Die fünf offenen Entscheidungen aus Abschnitt 3.4 hat Daniel am 26.11.2026
 getroffen; sie stehen dort und sind in den betroffenen Schritten nachgezogen. Dieser Plan gehört zu `ROADMAP.md`
 (Bausteine 7 und 8). Er hält fest, was Daniel am 25./26.11. wünschte: das GlobalShortcuts-Portal prüfen (Ergebnis: Abschnitt 1), vier kleine
 Funktionen planen (Abschnitt 2) und eine freie Modellwahl über mehrere Erkennungs-Engines samt CPU-Weg planen
@@ -459,8 +459,8 @@ einmalig einen anklickbaren Hinweis im Overlay; Klick, `Mod+E` und `Mod+Shift+E`
 `dictate-settings --page model`. Ohne `--page` öffnet `dictate-settings` auf „Model“, lädt den Katalog auch ohne
 laufenden Daemon aus `models::CATALOG` und bietet oben ein Banner mit „Download default model“, das Vorgabemodell und
 Silero-VAD über E4 (Fortschritt, SHA-256) herunterlädt (einheitlich für `dictate` und `dictate-cpu`).
-*Offen:* Abnahme von CLI und Daemon im treiberlosen Container (Bibliotheksprüfung, echte Spracherkennung),
-AUR-Paketrezepte samt `.SRCINFO` sowie `makepkg`-Bau und endgültiger Paketvergleich im README.
+*Dritter Teil (Abnahme ohne NVIDIA-Treiber, 02.12.2026, gemessen):* Im sauberen Container `archlinux:latest` ohne `cuda` und `nvidia-utils` (`onnxruntime-cpu 1.29.0-3`, `pulseaudio 17.0`, `rustc 1.95.0`) gebaut mit `--no-default-features --features gui,ui,onnx`. `readelf -d` und `ldd` zeigen für `dictate`, `dictate-ui` und `dictate-settings` keine Abhängigkeit auf CUDA/NVIDIA-Bibliotheken; `dictate` linkt `libonnxruntime.so.1` und `libpulse*.so.0`, ohne mitgelieferte `.so` in `target/release`. `scripts/verify-no-cuda.sh` bestätigt den Hinweis bei fehlendem Vorgabemodell, die CLI-Erkennung (Batch und `--stream`) sowie den Daemon über eine Pulse-Nullsenke (`module-null-sink`) mit den Vorgaben Parakeet int8 und Silero-VAD (`t01.wav`: „Test eins, zwei, drei.“; `t03.wav`: „Größere Änderungen übernehmen wir erst nach Rücksprache mit Frau Müller.“). Außerdem zeigen „Model file or folder“ und „Voice activity model“ in `dictate-settings` bei fehlendem Pfad „Not installed“ statt „Unverified“.
+*Offen:* AUR-Paketrezepte (`dictate`, `dictate-cpu`) samt `.SRCINFO`, `makepkg`-Bau im sauberen Container und endgültiger Paketvergleich im README.
 
 **E4 Modellkatalog mit Metadaten.**
 `src/models.rs` hat `CATALOG` (`id`, `file`, `url`, `sha256`, `size`, `note`) für Whisper-Dateien; er wird um `engine`,

@@ -50,7 +50,9 @@ fn metadata(entry: &CatalogEntry) -> [String; 3] {
 }
 
 fn verification_label(path: &std::path::Path) -> &'static str {
-    if super::super::model_verification::is_verified(path) {
+    if path.symlink_metadata().is_err() {
+        "Not installed"
+    } else if super::super::model_verification::is_verified(path) {
         "Verified"
     } else {
         "Unverified"
@@ -178,7 +180,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
     group(ui, "Active model", |ui| {
         let s = &mut app.edited;
-        let local_status = |path: &str| (!path.trim().is_empty()).then(|| verification_label(&expand_tilde(path)));
+        let local_status = |path: &str| (!path.trim().is_empty()).then(|| verification_label(&expand_tilde(path.trim())));
         let model_status = local_status(&s.model);
         let vad_status = local_status(&s.vad_model);
         field(ui, "Model file or folder", model_status, errs[0].as_deref(), |ui, e| {
@@ -329,5 +331,25 @@ mod tests {
         assert!(resources.contains("ONNX") && resources.contains("Disk") && resources.contains("VRAM 0 MiB"));
         assert!(languages.contains("de,") && languages.ends_with("uk"));
         assert!(license.contains("CC-BY-4.0") && license.contains("NVIDIA") && license.contains("istupakov"));
+    }
+
+    #[test]
+    fn missing_model_shows_not_installed_instead_of_unverified() {
+        let dir = std::env::temp_dir().join(format!("dictate-model-status-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = dictate::models::find("silero-v5.1.2").unwrap();
+        let file = &entry.files[0];
+        let path = dir.join(file.name);
+        assert_eq!(verification_label(&path), "Not installed");
+
+        let created = std::fs::File::create(&path).unwrap();
+        created.set_len(file.size).unwrap();
+        assert_eq!(verification_label(&path), "Unverified");
+
+        let stamp = crate::gui::model_verification::VerifiedFile::new(&path, file.sha256, &created.metadata().unwrap());
+        crate::gui::model_verification::write_receipt(&path, entry.id, vec![stamp]).unwrap();
+        assert_eq!(verification_label(&path), "Verified");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
