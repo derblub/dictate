@@ -76,11 +76,12 @@ pub struct Features {
     pub profiles: bool,
     pub ai: bool,
     pub actions: bool,
+    pub pause_media: bool,
 }
 
 impl Default for Features {
     fn default() -> Self {
-        Features { voice_commands: true, vocabulary: true, history: false, profiles: true, ai: false, actions: false }
+        Features { voice_commands: true, vocabulary: true, history: false, profiles: true, ai: false, actions: false, pause_media: true }
     }
 }
 
@@ -602,6 +603,15 @@ mod tests {
         assert_eq!(from_daemon.max_gain_db, crate::config::DEFAULT_MAX_GAIN_DB);
         let cfg = crate::config::Config::from_value(Settings { max_gain_db: 0, ..Settings::default() }.to_value()).unwrap();
         assert_eq!(cfg.max_gain_db, 0);
+    }
+
+    #[test]
+    fn pause_media_default_mirrors_the_daemon() {
+        let from_daemon = Settings::from_value(crate::config::Config::default().to_json()).unwrap();
+        assert!(from_daemon.features.pause_media && Settings::default().features.pause_media);
+        let off = Settings::from_value(json!({"features": {"pause_media": false}})).unwrap();
+        assert!(!off.features.pause_media);
+        assert_eq!(off.to_value()["features"]["pause_media"], false);
     }
 
     #[test]

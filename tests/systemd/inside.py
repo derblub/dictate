@@ -15,6 +15,7 @@ import fcntl
 import glob
 import os
 import socket
+import subprocess
 import sys
 
 libc = ctypes.CDLL(None, use_errno=True)
@@ -159,6 +160,19 @@ def modules_dir():
     return f"{len(os.listdir('/usr/lib/modules'))} entries"
 
 
+def bus_call():
+    """Ein beglaubigter Aufruf am Session-Bus (`ListNames`, lesend; wie ihn `dictate-ui` für MPRIS macht, F2): das
+    Verbinden allein sagt nicht, ob die Anmeldung und eine Antwort unter der Unit gelingen. Die Ausgabe wird nicht gezeigt."""
+    r = subprocess.run(
+        ["/usr/bin/gdbus", "call", "--address", f"unix:path={RUNTIME}/bus", "--dest", "org.freedesktop.DBus", "--object-path", "/org/freedesktop/DBus", "--method", "org.freedesktop.DBus.ListNames"],
+        capture_output=True,
+        timeout=10,
+    )
+    if r.returncode != 0:
+        raise OSError(5, "ListNames failed")
+    return f"answered ({len(r.stdout)} bytes, not shown)"
+
+
 def tcp_connect():
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.settimeout(3)
@@ -206,6 +220,7 @@ probe("/dev/nvidia-uvm-tools, not needed (DevicePolicy, not used)", lambda: open
 print("# needed")
 probe("read the home directory", lambda: os.listdir(HOME) and None)
 probe("session bus socket (connect only)", lambda: connect(f"{RUNTIME}/bus"))
+probe("session bus authenticated call ListNames (MPRIS needs it)", bus_call)
 probe("PulseAudio socket (connect only)", lambda: connect(f"{RUNTIME}/pulse/native"))
 probe("system bus socket (connect only)", lambda: connect("/run/dbus/system_bus_socket"))
 probe("/dev/nvidiactl (GPU)", lambda: open_close("/dev/nvidiactl", os.O_RDWR))

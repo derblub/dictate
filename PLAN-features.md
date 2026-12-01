@@ -138,6 +138,26 @@ Einstellungen abschaltbar.
 
 **Prüfschritte:** `fmt,clippy,unit,wayland,gui`. **Aufwand:** grob 2 bis 3 Tage.
 
+**Stand (1.12.2026): gebaut** (Branch `derblub/dictate-f2-mpris`, PR siehe Verlauf). Umsetzung: reiner Automat
+`src/ui/media.rs` (Haltefrist 300 ms, Fortsetzen 400 ms nach dem Ende, damit ein Folgediktat die Musik nicht anlaufen
+lässt; pro Aufnahme ein Versuch, ein Busauftrag zugleich, Abgleich nach jeder Eingabe), gio-Teil
+`src/bin/dictate-ui/mpris.rs` (nur `ListNames`, `GetNameOwner`, `Properties.Get(PlaybackStatus)`, `Pause`, `Play`; alles
+asynchron mit 400 ms je Aufruf und 2,5 s je Auftrag, `NO_AUTO_START`, Aufrufe an den eindeutigen Namen des Besitzers; ohne
+konfigurierten Session-Bus keine Verbindung, damit gio nicht `dbus-launch` startet; SIGTERM setzt synchron mit höchstens
+1,2 s fort). `features.pause_media` (Vorgabe an) in `FeaturesCfg`, `gui::dto::Features` und `OutCfg` (kommt mit `get_config`),
+Schalter „Pause media while you dictate“ auf General › Media (Klickziel `general.pause_media`). Auch die Aufnahme der
+Palette zählt (das Mikrofon hört die Musik so oder so).
+Tests: 12 Automaten-Tests, Config- und DTO-Tests, `tests/wayland/media.sh` (M1–M11, Fake-Player `tests/wayland/fake-mpris`
+auf einem eigenen privaten Session-Bus; Wächter, dass nie der echte Bus erreicht wird), `tests/gui/media.sh`,
+`tests/systemd/inside.py` mit der neuen Probe „session bus authenticated call ListNames“.
+**Härtung:** keine Änderung an den Units (gemessen: Probe unter beiden Units wie ohne Härtung, `dictate-ui` bleibt 1.4,
+`dictate` 5.9; `docs/systemd-hardening.md`, Abschnitt „Pausing media over the session bus“).
+**Zero Friction (gemessen im verschachtelten niri):** Drücken bis `start` am Daemon 65 ms ohne Hänger, 186 ms mit einem
+per SIGSTOP angehaltenen Player, 199 ms mit einem Player, der `Pause` nie beantwortet; Loslassen bis `stop` 87/84/102 ms
+(Rauschen der Messung, Schwelle im Test: höchstens +250 ms). Der Standardweg hat keinen neuen Schritt und kein neues Feld.
+**Nicht belegt:** Handtest mit einem echten Player (Firefox-Tab, Spotify, mpv) unter dem installierten `dictate-ui.service`
+(Daniel am Ende, wie vereinbart).
+
 ### F3 Verlauf mit Suche und kurzer Aufbewahrung
 
 **Befund (gelesen):** `features.history` ist aus (Sicherheitsregel in `ROADMAP.md`: Verlauf nur auf Wunsch).

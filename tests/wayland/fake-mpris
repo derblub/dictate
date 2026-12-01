@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+# Copyright (C) 2026 Daniel Kurdoghlian
+# Pushing Pixels, Vienna <https://pushingpixels.at>
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Fake für einen MPRIS-Player auf einem privaten Session-Bus (nur zum Testen von „Medien pausieren“ in dictate-ui,
+# tests/wayland/media.sh; wie tests/wayland/fake-logind nie am echten Bus).
+#   fake-mpris NAME STATUS     belegt org.mpris.MediaPlayer2.NAME auf dem Bus aus $DBUS_SESSION_BUS_ADDRESS
+# Der Pfad /org/mpris/MediaPlayer2 trägt Player mit der Eigenschaft PlaybackStatus (Playing|Paused|Stopped), Metadata (ein
+# Wert, der nie gelesen werden darf) und die Methoden Pause/Play/Stop. Jeder Zugriff steht mit dem Namen in $FAKE_MPRIS_LOG:
+#   NAME get PlaybackStatus | get Metadata | get <anderes> | Pause | Play
+# `GetAll` zeigt sich als `get Metadata` (GDBus fragt dazu jede Eigenschaft ab). Test-Schnittstelle (auf dem Namen
+# org.dictate.FakeMpris.NAME): SetStatus(s) wie ein Nutzer, der ihn selbst startet oder pausiert; Vanish() gibt den
+# Namen ab und beendet den Prozess wie ein geschlossenes Programm. Ein ganz hängender Player ist ein Prozess unter SIGSTOP;
+# mit FAKE_MPRIS_HANG=pause beantwortet er Pause nie (und pausiert nicht), alles andere wie sonst.
+import os, sys
+from gi.repository import Gio, GLib
+
+name, status = sys.argv[1], sys.argv[2]
+log = os.environ["FAKE_MPRIS_LOG"]
+PATH = "/org/mpris/MediaPlayer2"
+XML = """
+<node>
+  <interface name="org.mpris.MediaPlayer2"><method name="Quit"/><property name="Identity" type="s" access="read"/></interface>
+  <interface name="org.mpris.MediaPlayer2.Player">
+    <method name="Pause"/><method name="Play"/><method name="Stop"/>
+    <property name="PlaybackStatus" type="s" access="read"/>
+    <property name="Metadata" type="a{sv}" access="read"/>
+  </interface>
+  <interface name="org.dictate.FakeMpris">
+    <method name="SetStatus"><arg type="s" direction="in"/></method>
+    <method name="Vanish"/>
+  </interface>
+</node>
+"""
+info = Gio.DBusNodeInfo.new_for_xml(XML)
+loop = GLib.MainLoop()
+conn_ref = {}
+
+
+def note(line):
+    with open(log, "a") as f:
+        f.write("%s %s\n" % (name, line))
+
+
+def changed():
+    conn_ref["c"].emit_signal(None, PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                              GLib.Variant("(sa{sv}as)", ("org.mpris.MediaPlayer2.Player", {"PlaybackStatus": GLib.Variant("s", status)}, [])))
+
+
+def call(conn, sender, path, iface, method, params, inv):
+    global status
+    if iface == "org.mpris.MediaPlayer2.Player" and method in ("Pause", "Play", "Stop"):
+        note(method)
+        if method == "Pause" and os.environ.get("FAKE_MPRIS_HANG") == "pause":
+            return  # keine Antwort, der Aufruf bleibt offen
+        status = {"Pause": "Paused", "Play": "Playing", "Stop": "Stopped"}[method]
+        inv.return_value(None)
+        changed()
+    elif iface == "org.dictate.FakeMpris" and method == "SetStatus":
+        status = params.unpack()[0]
+        note("user " + status)
+        inv.return_value(None)
+    elif iface == "org.dictate.FakeMpris" and method == "Vanish":
+        note("vanish")
+        inv.return_value(None)
+        GLib.idle_add(loop.quit)
+    else:
+        inv.return_value(None)
+
+
+def get(conn, sender, path, iface, prop):
+    if iface == "org.mpris.MediaPlayer2.Player":
+        note("get " + prop)
+        if prop == "PlaybackStatus":
+            return GLib.Variant("s", status)
+        return GLib.Variant("a{sv}", {"xesam:title": GLib.Variant("s", "qq-secret-title")})
+    return GLib.Variant("s", "fake")
+
+
+def acquired(conn, _n):
+    conn_ref["c"] = conn
+    for iface in info.interfaces:
+        conn.register_object(PATH, iface, call, get, None)
+    note("ready")
+
+
+Gio.bus_own_name(Gio.BusType.SESSION, "org.mpris.MediaPlayer2." + name, Gio.BusNameOwnerFlags.NONE, acquired, None, lambda *a: loop.quit())
+# Test-Name: Steuerung unter einem eigenen Namen, damit er nicht mit MPRIS verwechselt wird
+Gio.bus_own_name(Gio.BusType.SESSION, "org.dictate.FakeMpris." + name, Gio.BusNameOwnerFlags.NONE, None, None, None)
+loop.run()

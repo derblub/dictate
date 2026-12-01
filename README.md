@@ -60,6 +60,8 @@ compositors and a non-NVIDIA backend are not supported yet.
   clipboard is restored afterwards) or typed through a virtual keyboard. Terminals are never pasted into, and
   clipboard contents marked as secret by a password manager are never read.
 - **Hold to speak or hands-free.** Hold `Mod+E`, or toggle hands-free mode with `Mod+Shift+E`.
+- **[Pauses your music](#pause-media-while-you-dictate)** while you speak and resumes it afterwards (on by default,
+  can be switched off).
 - **Optional AI post-processing** with your own API key: clean-up, e-mail, translation, turning a spoken request into
   a structured prompt. Anthropic, OpenAI-compatible servers (OpenAI, Mistral, OpenRouter, …) and local servers
   (Ollama, LM Studio) are supported. Off by default; the default server is a local Ollama, so nothing leaves the
@@ -248,6 +250,28 @@ never sent to the daemon. A newer dictation, locking the session or restarting `
 dictations, the command palette's voice input and text actions are never remembered. After the time is up (or when
 nothing was dictated) the overlay says "Nothing to paste". A process cannot rule out swapping to disk; the unit sets
 `LimitCORE=0` so a crash leaves no core dump with the text.
+
+### Pause media while you dictate
+
+**On by default** (`features.pause_media`, Settings › General › Media). When a recording lasts longer than 300 ms (a short
+tap pauses nothing), `dictate-ui` asks the session bus which media players report to the desktop (MPRIS,
+`org.mpris.MediaPlayer2.*`: music players, and videos in browser tabs as far as the browser reports them) and pauses
+exactly those that are **playing right now**. When the recording ends (text typed, cancelled, session locked, error,
+daemon gone, switched off), it resumes exactly those it paused, and only if they are still paused: a player that was
+already paused stays paused, one you restarted yourself is not started again, and one that has gone is ignored. A quick
+second dictation keeps the music paused in between. The command palette's voice input counts as a recording too.
+
+- **Privacy:** only the playback state (`PlaybackStatus`) is read, never titles, artists or other metadata. Player names,
+  titles and states are never written to the log, only counts such as "paused 1 player(s)". No `playerctl`, no child
+  process: the calls go over the session bus from inside `dictate-ui`.
+- **Never in the way:** every call has a 400 ms limit and runs in the background; a player that hangs or never answers
+  does not delay recording, typing or the next dictation. Without a session bus nothing happens.
+- **Limits:** if `dictate-ui` crashes (or the machine loses power) in the middle of a recording, the player stays paused;
+  press play. A normal exit, including `systemctl --user restart dictate-ui`, resumes it. A player that does not
+  implement `Pause`/`Play` is left alone. If you do not want this, turn it off in Settings or set
+  `features.pause_media = false`.
+- **Updating:** the default is on also for existing installations, because the setting did not exist before; the first
+  dictation after the update may pause a playing video in a browser tab.
 
 ### History
 
@@ -477,7 +501,8 @@ in `src/config.rs`. The most important ones: `language` (`de`), `source` (Pulse 
 `max_gain_db` (default 30, 0 to 40, 0 = off), `commit_silence_ms` (700), `idle_unload_s` (600), `max_listen_s` (120,
 0 = unlimited), `initial_prompt` (terms as a hint for Whisper), `blocklist`, `trailing_space`. History:
 `features.history` (default `false`), `history.retention_days` (7) and `history.max_entries` (200), see
-[History](#history).
+[History](#history). Media: `features.pause_media` (default `true`), see
+[Pause media while you dictate](#pause-media-while-you-dictate).
 
 **Quiet microphones:** Silero VAD depends on the level and recognizes speech around −40 dBFS only in fragments. dictate
 therefore raises the speech level of each recording to about −20 dBFS before VAD and Whisper, by at most

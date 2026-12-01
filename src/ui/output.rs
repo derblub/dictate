@@ -167,6 +167,8 @@ pub struct OutCfg {
     pub keyboard_only: Vec<String>,
     /// `actions.terminal_classes` (`app_id` bzw. X11-Klasse unter XWayland)
     pub terminals: Vec<String>,
+    /// `features.pause_media` (nicht die Ausgabe, kommt aber mit derselben Antwort von `get_config`)
+    pub pause_media: bool,
 }
 
 impl Default for OutCfg {
@@ -178,6 +180,7 @@ impl Default for OutCfg {
             paste: t.output == "paste",
             keyboard_only: t.keyboard_only_app_ids,
             terminals: crate::config::ActionsCfg::default().terminal_classes,
+            pause_media: crate::config::FeaturesCfg::default().pause_media,
         }
     }
 }
@@ -200,6 +203,9 @@ impl OutCfg {
         }
         if let Some(t) = strings(&c["actions"]["terminal_classes"]) {
             o.terminals = t;
+        }
+        if let Some(p) = c["features"]["pause_media"].as_bool() {
+            o.pause_media = p;
         }
         o
     }
@@ -415,7 +421,7 @@ mod tests {
     }
 
     fn cfg() -> OutCfg {
-        OutCfg { delay_ms: 12, paste: true, keyboard_only: keys(&["com.example.Broken"]), terminals: keys(&["Alacritty", "XTerm"]) }
+        OutCfg { delay_ms: 12, paste: true, keyboard_only: keys(&["com.example.Broken"]), terminals: keys(&["Alacritty", "XTerm"]), pause_media: true }
     }
 
     fn target(app: Option<&str>, im: bool) -> Target {
@@ -455,12 +461,14 @@ mod tests {
     #[test]
     fn cfg_from_config_json() {
         let j = serde_json::json!({"typing": {"delay_ms": 3, "output": "type", "keyboard_only_app_ids": ["a", " "]},
-            "actions": {"terminal_classes": ["foot"]}});
+            "actions": {"terminal_classes": ["foot"]}, "features": {"pause_media": false}});
         let o = OutCfg::from_config_json(&j);
-        assert_eq!(o, OutCfg { delay_ms: 3, paste: false, keyboard_only: keys(&["a"]), terminals: keys(&["foot"]) });
+        assert_eq!(o, OutCfg { delay_ms: 3, paste: false, keyboard_only: keys(&["a"]), terminals: keys(&["foot"]), pause_media: false });
         // älterer Daemon ohne die neuen Schlüssel: Vorgaben
         let old = OutCfg::from_config_json(&serde_json::json!({"typing": {"delay_ms": 12}}));
         assert!(old.paste && old.keyboard_only.is_empty() && old.terminals.iter().any(|t| t == "com.mitchellh.ghostty"));
+        // an, solange der Daemon es nicht anders sagt (F2)
+        assert!(old.pause_media);
     }
 
     #[test]

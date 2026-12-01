@@ -291,6 +291,11 @@ die Schritte laufen, die ihre Änderung berührt; die volle Suite (ca. 25 min, g
   Unit. (5) Flüchtige Test-Units nie mit den Verzeichnis-Direktiven unter dem Namen `dictate` (systemd fasst sonst
   die Ordner der laufenden Dienste an) und nie mit der Umgebung des User-Managers (das ist die echte Sitzung):
   `tests/systemd/unit.py` regelt beides. Kein `MemoryDenyWriteExecute` für `dictate-ui` (NVIDIA-OpenGL-Treiber).
+- **Medien pausieren** (F2, `src/ui/media.rs`, `src/bin/dictate-ui/mpris.rs`, `tests/wayland/media.sh`): nur
+  `PlaybackStatus` lesen, nie `GetAll`/`Metadata`, Aufrufe nur an den eindeutigen Namen des Besitzers, den der Automat
+  vorgemerkt hat, nie blockierend (async mit Frist je Aufruf), nie Namen, Titel oder Zustände loggen (nur Zahlen). Kein
+  `playerctl` als Kind. Die Tests laufen nur gegen den privaten Session-Bus (`nested_private_bus`, Wächter in `media.sh`),
+  nie gegen den echten; der Bus wird nur `dictate-ui` und den Fakes über `UI_SESSBUS` mitgegeben, sonst `disabled:`.
 - **Lizenzköpfe** (seit U1, `PLAN-lizenz.md`): jede neue `.rs`-Datei beginnt mit dem Kopf aus `RS_HEADER` in
   `tests/license_headers.rs` (byte-genau, dann Leerzeile), jedes neue Shell- oder Python-Skript trägt nach dem Shebang
   den Kurzkopf `SCRIPT_HEADER`; der Test im Schritt `unit` findet fehlende.

@@ -23,7 +23,7 @@
 #           tests/wayland/nested/harness.sh, Laufzeitordner unter $DICTATE_TEST_ROOT/wl-run)
 #   gui     Einstellungsfenster im verschachtelten niri gegen den Mock, jede Seite schwebend in voller Größe
 #           (tests/gui/smoke.sh), dazu die Bedienung der Seite Diagnose über den Injektor und die Antworten des Mocks
-#           (tests/gui/diagnose.sh), die Seite History mit Suche, Löschen und Aufbewahrung (tests/gui/history.sh) und das Thema aus der Noctalia-Palette, dunkel und hell (tests/gui/theme.sh;
+#           (tests/gui/diagnose.sh), die Seite History mit Suche, Löschen und Aufbewahrung (tests/gui/history.sh), den Schalter für Medien (tests/gui/media.sh) und das Thema aus der Noctalia-Palette, dunkel und hell (tests/gui/theme.sh;
 #           gemeinsame Teile tests/gui/lib.sh, Harness wie bei wayland)
 #   speech  Vorlese-Testsatz über eine virtuelle Pulse-Quelle mit echtem Modell (tests/speech_testset.rs,
 #           Schwellen und Mehrheitsregel in tests/speech/thresholds.tsv); ohne Aufnahmen übersprungen (Aufnahmen unter
@@ -83,6 +83,7 @@ step_gui() {
     LOGS="$RUN/gui" tests/gui/smoke.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/diagnose.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/history.sh "$ROOT/target/release/dictate-settings" &&
+    LOGS="$RUN/gui" tests/gui/media.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/theme.sh "$ROOT/target/release/dictate-settings"
 }
 step_speech() {

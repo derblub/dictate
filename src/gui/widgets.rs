@@ -189,7 +189,7 @@ pub fn toggle(ui: &mut Ui, val: &mut bool, on: &str, off: &str) -> bool {
 }
 
 /// Wie [`toggle`], mit der Antwort des Chips (für das Lage-Log)
-fn toggle_chip(ui: &mut Ui, val: &mut bool, on: &str, off: &str) -> Response {
+pub fn toggle_chip(ui: &mut Ui, val: &mut bool, on: &str, off: &str) -> Response {
     let r = chip(ui, if *val { on } else { off }, *val);
     if r.clicked() {
         *val = !*val;

@@ -48,6 +48,7 @@ pub mod keys;
 pub mod last_text;
 pub mod lock;
 pub mod markdown;
+pub mod media;
 pub mod output;
 pub mod pal_context;
 pub mod pal_exec;

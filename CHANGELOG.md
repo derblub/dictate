@@ -7,6 +7,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Pause media while you dictate (`features.pause_media`, **on by default**, also for existing installations; Settings ›
+  General › Media). A recording longer than 300 ms pauses exactly the MPRIS players that are playing at that moment
+  (music players, and videos in browser tabs as far as the browser reports them over MPRIS) and resumes exactly those
+  afterwards, if they are still paused: players that were already paused, that you restarted yourself or that are gone
+  are left alone, and a quick second dictation keeps the music paused in between. It runs inside `dictate-ui` over the
+  session bus (no `playerctl`, no child process), reads only `PlaybackStatus` (never titles or other metadata), logs
+  only counts, limits every call to 400 ms and never delays dictation, even when a player hangs. If `dictate-ui`
+  crashes during a recording, the player stays paused. No change to the systemd units
+  (`docs/systemd-hardening.md`).
 - History with search and short retention (`features.history`, still **off by default**: nothing is saved and no file
   is created while it is off). Switched on, entries are kept for `history.retention_days` (default **7**, 0 to 3650,
   0 = only `history.max_entries`) and deleted automatically at start, on a settings change, on every new entry, on every

@@ -205,7 +205,7 @@ if [[ -n ${DICTATE_UI_UNDER_UNIT:-} ]]; then
 fi
 start_ui() {
     # NIRI_SOCKET wie live (der User-Manager hat ihn): nur der verschachtelte Socket im eigenen Laufzeitordner
-    nested_spawn ui env DICTATE_LOG=dictate_ui=debug,info NIRI_SOCKET="$NESTED_NIRI_SOCKET" XDG_SESSION_ID="${UI_SESSION_ID:-2}" DBUS_SYSTEM_BUS_ADDRESS="${UI_SYSBUS:-$DBUS_SYSTEM_BUS_ADDRESS}" "${UI_UNDER[@]}" "$UI" run --fake-keys "$KEYS" --fake-programs "$FAKES" ${UI_BOOT_MS:+--boot-hint-ms "$UI_BOOT_MS"}
+    nested_spawn ui env DICTATE_LOG=dictate_ui=debug,info NIRI_SOCKET="$NESTED_NIRI_SOCKET" XDG_SESSION_ID="${UI_SESSION_ID:-2}" DBUS_SYSTEM_BUS_ADDRESS="${UI_SYSBUS:-$DBUS_SYSTEM_BUS_ADDRESS}" DBUS_SESSION_BUS_ADDRESS="${UI_SESSBUS:-disabled:}" "${UI_UNDER[@]}" "$UI" run --fake-keys "$KEYS" --fake-programs "$FAKES" ${UI_BOOT_MS:+--boot-hint-ms "$UI_BOOT_MS"}
     UI_PID=$NESTED_LAST_PID
     nested_wait 10 test -S "$NESTED_RT/dictate/ui.sock" || return 1
     # nur mit den Fakes weiter (die Zeile kommt vor dem Steuer-Socket)
@@ -344,6 +344,10 @@ source "$HERE/palette.sh"
 # --- 27.–33. Sperre (W3c, Diagnose W4, Palette W5) ----------------------------------------------------------------
 # shellcheck source=lock.sh
 source "$HERE/lock.sh"
+
+# --- M1.–M12. Medien pausieren (F2) ----------------------------------------------------------------------------------
+# shellcheck source=media.sh
+source "$HERE/media.sh"
 
 # --- P28. Abmelden (W5): beendet das verschachtelte niri, darum zuletzt ---------------------------------------------------
 # shellcheck source=logout.sh
