@@ -149,7 +149,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
     group(ui, "Download", |ui| {
         if app.catalog.is_empty() {
-            ui.add(egui::Label::new(secondary("The catalog comes from the running daemon.")).wrap());
+            ui.add(egui::Label::new(secondary("No models in catalog.")).wrap());
             return;
         }
         let catalog: Vec<CatalogItem> = app.catalog.clone();

@@ -28,7 +28,7 @@
 //! (Fortschritt, SHA-256-Prüfung), der Daemon liefert hier nur die Daten für `list_models`.
 
 use crate::config::SILERO_VAD_FILE;
-pub use crate::config::{models_dir, parakeet_int8_path, PARAKEET_INT8_ID};
+pub use crate::config::{default_model_id, models_dir, parakeet_int8_path, PARAKEET_INT8_ID, SILERO_VAD_ID, WHISPER_DEFAULT_ID};
 use serde_json::{json, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,6 +208,35 @@ pub fn find(id: &str) -> Option<&'static CatalogEntry> {
     CATALOG.iter().find(|e| e.id == id)
 }
 
+/// Vorgabemodell dieser Build-Konfiguration (Parakeet int8 bei `onnx` ohne `cuda`, sonst Whisper large-v3-turbo-q5_0).
+pub fn default_entry() -> &'static CatalogEntry {
+    find(default_model_id()).expect("default model must exist in catalog")
+}
+
+/// Benötigtes Silero-VAD-Modell aus dem Katalog.
+pub fn default_vad_entry() -> &'static CatalogEntry {
+    find(SILERO_VAD_ID).expect("Silero VAD model must exist in catalog")
+}
+
+/// Prüft, ob alle Komponenten eines Katalogeintrags in erwarteter Größe unter `dir` liegen.
+pub fn is_entry_installed_in(entry: &CatalogEntry, dir: &std::path::Path) -> bool {
+    let has_file =
+        |base: &std::path::Path, file: &CatalogFile| base.join(file.name).symlink_metadata().is_ok_and(|meta| meta.is_file() && meta.len() == file.size);
+    match entry.files {
+        [] => false,
+        [file] => has_file(dir, file),
+        files => {
+            let target = dir.join(entry.id);
+            target.symlink_metadata().is_ok_and(|meta| meta.is_dir()) && files.iter().all(|file| has_file(&target, file))
+        }
+    }
+}
+
+/// Fehlende Einträge aus Vorgabemodell und Silero-VAD unter `dir`.
+pub fn missing_default_entries_in(dir: &std::path::Path) -> Vec<&'static CatalogEntry> {
+    [default_entry(), default_vad_entry()].into_iter().filter(|entry| !is_entry_installed_in(entry, dir)).collect()
+}
+
 /// Eine installierte Modelldatei.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installed {
@@ -318,5 +347,52 @@ mod tests {
         assert!(j["catalog"][0]["sha256"].is_string());
         assert!(installed_in(&d.join("missing")).is_empty());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn default_model_follows_build_features_and_checks_vad() {
+        let default = default_entry();
+        if cfg!(all(feature = "onnx", not(feature = "cuda"))) {
+            assert_eq!(default.id, PARAKEET_INT8_ID);
+            assert_eq!(default.engine, Engine::Parakeet);
+        } else {
+            assert_eq!(default.id, WHISPER_DEFAULT_ID);
+            assert_eq!(default.engine, Engine::Whisper);
+        }
+        let vad = default_vad_entry();
+        assert_eq!(vad.id, SILERO_VAD_ID);
+        assert_eq!(vad.engine, Engine::SileroVad);
+
+        let dir = std::env::temp_dir().join(format!("dictate-default-models-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(missing_default_entries_in(&dir).iter().map(|e| e.id).collect::<Vec<_>>(), vec![default.id, vad.id]);
+
+        let install_entry = |entry: &CatalogEntry| {
+            let base = if entry.files.len() > 1 {
+                let sub = dir.join(entry.id);
+                std::fs::create_dir_all(&sub).unwrap();
+                sub
+            } else {
+                dir.clone()
+            };
+            for file in entry.files {
+                std::fs::File::create(base.join(file.name)).unwrap().set_len(file.size).unwrap();
+            }
+        };
+
+        install_entry(default);
+        assert!(is_entry_installed_in(default, &dir));
+        assert_eq!(missing_default_entries_in(&dir).iter().map(|e| e.id).collect::<Vec<_>>(), vec![vad.id]);
+
+        // Falsche Dateigröße zählt nicht als installiert.
+        std::fs::write(dir.join(vad.files[0].name), b"too-short").unwrap();
+        assert!(!is_entry_installed_in(vad, &dir));
+        assert_eq!(missing_default_entries_in(&dir).iter().map(|e| e.id).collect::<Vec<_>>(), vec![vad.id]);
+
+        install_entry(vad);
+        assert!(is_entry_installed_in(vad, &dir));
+        assert!(missing_default_entries_in(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

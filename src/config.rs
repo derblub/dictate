@@ -1221,7 +1221,18 @@ pub struct Config {
 }
 
 pub const SILERO_VAD_FILE: &str = "ggml-silero-v5.1.2.bin";
+pub const SILERO_VAD_ID: &str = "silero-v5.1.2";
 pub const PARAKEET_INT8_ID: &str = "parakeet-tdt-0.6b-v3-int8";
+pub const WHISPER_DEFAULT_ID: &str = "large-v3-turbo-q5_0";
+
+/// Katalog-ID des Standardmodells der gebauten Fassung.
+pub const fn default_model_id() -> &'static str {
+    if cfg!(all(feature = "onnx", not(feature = "cuda"))) {
+        PARAKEET_INT8_ID
+    } else {
+        WHISPER_DEFAULT_ID
+    }
+}
 
 /// Datenverzeichnis für heruntergeladene Modelle.
 pub fn models_dir() -> PathBuf {
