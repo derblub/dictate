@@ -1,7 +1,7 @@
 # Plan: kleine Funktionen und freie Modellwahl (Bausteine 7 und 8)
 
 Stand 01.12.2026: **F1 bis F4 sind umgesetzt** (F2: PR #17), **E0 ist gemessen und entschieden, E1 bis E3 sind umgesetzt**
-(E2: PR #19, E3: PR #20). **E4 ist umgesetzt:** lokale Dateiprüfung, Katalog und geprüfte Downloads in den Einstellungen.
+(E2: PR #19, E3: PR #20). **E4 ist umgesetzt:** Modellkatalog, geprüfte Downloads und Prüfnachweis in den Einstellungen.
 F5 und die übrigen Schritte sind offen. Die fünf offenen Entscheidungen aus Abschnitt 3.4 hat Daniel am 26.11.2026
 getroffen; sie stehen dort und sind in den betroffenen Schritten nachgezogen. Dieser Plan gehört zu `ROADMAP.md`
 (Bausteine 7 und 8). Er hält fest, was Daniel am 25./26.11. wünschte: das GlobalShortcuts-Portal prüfen (Ergebnis: Abschnitt 1), vier kleine
@@ -474,7 +474,9 @@ Abbruch räumt er die temporären Dateien auf. Ein Folgelauf entfernt auch tempo
 ein vorhandener Zielordner erhalten, und die Meldung nennt die betroffene Datei.
 *Vierter Teil:* Die Modellseite zeigt Katalogdaten und bietet den Mehrdateien-Download über den vorhandenen
 Download-Knopf an. Vollständige Katalogordner erscheinen unter „Installed“ und können über „Use“ gewählt werden.
-Eigene Modelle in der Liste und die aktiven Pfade tragen „Unverified“, da die Anzeige lokale Inhalte nicht nachprüft.
+Die Einstellungen zeigen „Verified“, wenn ein beim Download erstellter SHA-256-Prüfnachweis vorliegt und die Dateien
+weiterhin dieselbe Größe und Änderungszeit haben. Ohne gültigen Nachweis steht „Unverified“. Eine nachträgliche
+Hintergrundprüfung für Altbestände ohne Nachweis ist offen.
 E3a folgt nach E4.
 
 **E5 Wahl je Profil und in den Einstellungen.**

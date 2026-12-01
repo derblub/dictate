@@ -49,6 +49,14 @@ fn metadata(entry: &CatalogEntry) -> [String; 3] {
     ]
 }
 
+fn verification_label(path: &std::path::Path) -> &'static str {
+    if super::super::model_verification::is_verified(path) {
+        "Verified"
+    } else {
+        "Unverified"
+    }
+}
+
 fn same_model_path(configured: &str, installed: &str) -> bool {
     expand_tilde(configured) == downloads::models_dir().join(installed)
 }
@@ -78,7 +86,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
     group(ui, "Active model", |ui| {
         let s = &mut app.edited;
-        let local_status = |path: &str| (!path.trim().is_empty()).then_some("Unverified");
+        let local_status = |path: &str| (!path.trim().is_empty()).then(|| verification_label(&expand_tilde(path)));
         let model_status = local_status(&s.model);
         let vad_status = local_status(&s.vad_model);
         field(ui, "Model file or folder", model_status, errs[0].as_deref(), |ui, e| {
@@ -109,9 +117,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 cell(ui, egui::vec2(80.0, 40.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.label(small(human(m.size)));
                 });
-                if !app.catalog.iter().any(|entry| entry.has_checksum() && entry.target_name().as_deref() == Some(m.file.as_str())) {
-                    ui.label(small("Unverified"));
-                }
+                ui.label(small(verification_label(&downloads::models_dir().join(&m.file))));
                 let active = same_model_path(&app.edited.model, &m.file);
                 if chip(ui, if active { "In use" } else { "Use" }, active).clicked() && !active {
                     pick = Some(config_path_for(&m.file));
@@ -195,7 +201,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             }
         }
         ui.add_space(8.0);
-        ui.label(small("SHA-256 checks apply during downloads. The local files shown here are not rechecked."));
+        ui.label(small("Verified means the files still match the size and modification time recorded after a SHA-256 check."));
     });
 }
 

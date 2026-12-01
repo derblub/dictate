@@ -30,6 +30,7 @@ pub mod downloads;
 pub mod dto;
 pub mod fonts;
 pub mod layout_log;
+mod model_verification;
 pub mod net;
 pub mod pages;
 pub mod store;
