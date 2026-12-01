@@ -1,0 +1,30 @@
+# Thresholds of the speech test for the Parakeet engine (E3, PLAN-features.md); used when DICTATE_SPEECH_ENGINE_MODEL is set
+# (cargo test --features onnx --test speech_testset, see tests/speech_testset.rs). The thresholds of Whisper in thresholds.tsv
+# are never loosened. Same columns and rule as there: per sentence the highest measured CER + 0.05, total = highest total CER
+# + 0.02, rounded up to 0.01. Derived from the baseline of 01.12.2026: Parakeet TDT 0.6B v3 int8, Arch onnxruntime 1.29.0,
+# 4 threads, i7-7700K, 2 model loads x 3 runs per sentence (DICTATE_SPEECH_ALL=1 DICTATE_SPEECH_RUNS=3), totals 0.0261, 0.0211.
+# They depend on the ONNX Runtime version (E0) and may need to be derived again after an Arch update of onnxruntime.
+# t02: Parakeet has no language hint and hears "Ja." as "Yeah." (CER 1.5, known limit, PLAN-features.md 3.2); the hard check
+# `ends` is therefore off and the threshold is the measured value + 0.05 (a CER can exceed 1).
+# t04 (digits against number words) and t08 ("Das ist der erste Satz" heard as English in some runs) vary between runs; the
+# thresholds are the highest measured values.
+id	max_cer	check
+total	0.05	-
+t01	0.05	ends
+t02	1.55	-
+t03	0.05	-
+t04	0.19	-
+t05	0.12	-
+t06	0.10	-
+t07	0.05	-
+t08	0.15	-
+t09	0.21	-
+t10	0.05	-
+t11	0.43	marks
+t12	0.05	marks
+t13	0.05	ends
+t14	0.11	-
+t15	0.07	-
+t16	0.08	-
+t17	0.10	-
+t18	0.08	-

@@ -33,7 +33,9 @@
 //!   `tests/test_root/mod.rs`, auf blub `/home/data/stt-test`; 16 kHz mono, aufgenommen
 //!   mit `scripts/record-testset.sh`). Fehlen alle, wird übersprungen; fehlen einzelne, schlägt der Test fehl (die
 //!   Gesamt-Fehlerrate wäre nicht vergleichbar).
-//! - Schwellen und harte Prüfungen stehen in `tests/speech/thresholds.tsv` (dort auch, wie sie abgeleitet sind).
+//! - Schwellen und harte Prüfungen stehen in `tests/speech/thresholds.tsv` (dort auch, wie sie abgeleitet sind). Mit
+//!   `DICTATE_SPEECH_ENGINE_MODEL=<Parakeet-Ordner>` (Bau mit `--features onnx`) läuft dieselbe Prüfung mit Parakeet und
+//!   den eigenen Schwellen `tests/speech/thresholds-parakeet.tsv`; die von Whisper werden nie gelockert.
 //! - Ergebnis je Satz als TSV nach `$DICTATE_SPEECH_OUT` (Standard `$DICTATE_TEST_ROOT/logs/speech/speech-<zeit>.tsv`).
 //! - Bewertung: Mehrheit aus `DICTATE_SPEECH_RUNS` Läufen je Satz (ungerade, Standard 3; Regel und Begründung im Kopf
 //!   von `tests/speech/thresholds.tsv`). Läufe in Runden über alle Sätze; ein Satz läuft nicht weiter, sobald seine
@@ -58,6 +60,22 @@ use std::path::PathBuf;
 
 const SET: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/speech/testset.tsv");
 const LIMITS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/speech/thresholds.tsv");
+/// Eigene Schwellen der Parakeet-Engine (E3); die von Whisper bleiben unberührt
+const LIMITS_PARAKEET: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/speech/thresholds-parakeet.tsv");
+
+/// Modellordner einer ONNX-Engine (`DICTATE_SPEECH_ENGINE_MODEL`, Bau mit `--features onnx`); gesetzt = Lauf mit
+/// Parakeet und `thresholds-parakeet.tsv`, sonst Whisper wie immer
+fn engine_model() -> Option<String> {
+    std::env::var("DICTATE_SPEECH_ENGINE_MODEL").ok().filter(|m| !m.is_empty())
+}
+
+fn limits_file() -> &'static str {
+    if engine_model().is_some() {
+        LIMITS_PARAKEET
+    } else {
+        LIMITS
+    }
+}
 /// Pause zwischen `start` und Abspielbeginn bzw. von Dateiende bis `stop` (die Aufnahmen enthalten schon die kurze
 /// Stille vor und nach dem Sprechen; die 300 ms decken die Latenz von paplay ab, wie in `daemon_pulse_real`).
 const LEAD_MS: u64 = 150;
@@ -395,7 +413,7 @@ fn out_path() -> PathBuf {
 #[ignore]
 fn testset_over_pulse() {
     let mut rows = parse_set(&std::fs::read_to_string(SET).unwrap());
-    let limits = parse_limits(&std::fs::read_to_string(LIMITS).unwrap());
+    let limits = parse_limits(&std::fs::read_to_string(limits_file()).unwrap());
     let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
     let unknown: Vec<&String> = limits.rows.keys().filter(|k| !ids.contains(&k.as_str())).collect();
     let unlisted: Vec<&str> = ids.iter().copied().filter(|id| !limits.rows.contains_key(*id)).collect();
@@ -426,12 +444,15 @@ fn testset_over_pulse() {
     let all = std::env::var_os("DICTATE_SPEECH_ALL").is_some();
 
     let mut cfg = Config::default();
+    if let Some(model) = engine_model() {
+        cfg.model = model;
+    }
     cfg.features.ai = false;
     cfg.features.history = false;
     let e = E2e::start(cfg);
 
     let out = out_path();
-    let mut tsv = format!("# speech_testset runs={k} all={all} audio={} limits={LIMITS}\n", dir.display());
+    let mut tsv = format!("# speech_testset runs={k} all={all} audio={} limits={}\n", dir.display(), limits_file());
     tsv.push_str("id\trun\tcheck\tcer\tmax_cer\thard\trun_ok\treference\ttext\traw\n");
     let mut runs: Vec<Vec<Run>> = rows.iter().map(|_| Vec::new()).collect();
     let mut texts: Vec<Vec<String>> = rows.iter().map(|_| Vec::new()).collect();
@@ -658,14 +679,16 @@ fn majority_verdict_stops_once_settled() {
 #[test]
 fn testset_and_thresholds_agree() {
     let rows = parse_set(&std::fs::read_to_string(SET).unwrap());
-    let limits = parse_limits(&std::fs::read_to_string(LIMITS).unwrap());
     assert!(rows.len() >= 10);
-    for r in &rows {
-        let (max, check) = limits.rows.get(&r.id).unwrap_or_else(|| panic!("{} missing in thresholds.tsv", r.id));
-        assert!((0.0..=1.0).contains(max), "{}", r.id);
-        assert!(!matches!(*check, Check::Exact | Check::Marks) || r.expected.is_some(), "{}", r.id);
+    for file in [LIMITS, LIMITS_PARAKEET] {
+        let limits = parse_limits(&std::fs::read_to_string(file).unwrap());
+        for r in &rows {
+            let (max, check) = limits.rows.get(&r.id).unwrap_or_else(|| panic!("{} missing in {file}", r.id));
+            assert!((0.0..=2.0).contains(max), "{}", r.id);
+            assert!(!matches!(*check, Check::Exact | Check::Marks) || r.expected.is_some(), "{}", r.id);
+        }
+        assert_eq!(limits.rows.len(), rows.len(), "{file}");
     }
-    assert_eq!(limits.rows.len(), rows.len());
     assert_eq!(rows.iter().find(|r| r.id == "t08").unwrap().spoken, "Das ist der erste Satz. Und das ist der zweite Satz nach der Pause.");
     assert_eq!(rows.iter().find(|r| r.id == "t12").unwrap().expected.as_deref(), Some("Ist das schon alles?\n\nJa!"));
 }

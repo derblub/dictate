@@ -30,6 +30,9 @@ default = ["gui", "ui", "cuda"]
 # whisper.cpp with the CUDA backend (E2, PLAN-features.md). On by default, so the standard build is unchanged. Without it
 # (`--no-default-features --features gui,ui`) whisper.cpp is built for the CPU only and needs no CUDA toolkit.
 cuda = ["whisper-rs/cuda"]
+# ONNX Runtime engine for Parakeet TDT v3 (E3, PLAN-features.md). Off by default: it links the system library
+# `libonnxruntime` (Arch package `onnxruntime`), which the standard build neither needs nor requires. Orthogonal to `cuda`.
+onnx = ["dep:ort"]
 gui = ["dep:eframe", "dep:egui", "dep:sha2", "dep:image", "dep:skrifa"]
 ui = ["dep:gtk", "dep:gtk4-layer-shell", "dep:async-channel", "dep:niri-ipc", "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-misc"]
 
@@ -82,6 +85,9 @@ wayland-protocols-misc = { version = "=0.3.12", features = ["client"], optional 
 image = { version = "0.25", optional = true, default-features = false, features = ["png"] }
 symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "flac", "mp3", "ogg", "vorbis", "isomp4", "aac", "mkv"] }
 rubato = "5"
+# Parakeet engine (feature `onnx`). Pinned exactly: the rc releases change their API (E0 result in PLAN-features.md).
+# `pkg-config` links the system library; without `download-binaries`/`copy-dylibs` nothing foreign is fetched at build time.
+ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "pkg-config"] }
 
 [dev-dependencies]
 # Offline-TLS-Tests des HTTP-Clients: eigene Test-CA und Serverzertifikate (src/http.rs)

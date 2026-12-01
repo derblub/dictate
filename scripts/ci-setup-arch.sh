@@ -16,6 +16,9 @@
 # CUDA_ERROR_STUB_LIBRARY, und kein Test ohne `--ignored` ruft CUDA (U5c: alle Test-Binaries im Container mit dem Stub
 # grün). Eingebunden über ld.so.conf.d, nur im Container.
 #
+# DICTATE_CI_ONNX=1 (Job `onnx`, E3 in PLAN-features.md): dazu das Paket `onnxruntime-cpu` (liefert libonnxruntime.so.1 und
+# libonnxruntime.pc, gegen die `ort` mit dem Feature `pkg-config` linkt; nichts Vorkompiliertes beim Bau).
+#
 # DICTATE_CI_NO_CUDA=1 (Job `cpu` in ci.yml, E2 in PLAN-features.md): ohne das Paket `cuda` und ohne Stub, für den Bau
 # mit `--no-default-features --features gui,ui`.
 set -euo pipefail
@@ -26,6 +29,7 @@ cd "$(dirname "$0")/.."
 
 PKGS=(base-devel git rustup cmake clang gtk4 gtk4-layer-shell libpulse python cargo-deny)
 [[ ${DICTATE_CI_NO_CUDA:-} == 1 ]] || PKGS+=(cuda)
+[[ ${DICTATE_CI_ONNX:-} != 1 ]] || PKGS+=(onnxruntime-cpu)
 pacman -Syu --noconfirm --needed "${PKGS[@]}"
 # Paketcache frei machen: auf dem Runner ist der Platz knapp (CUDA allein über 5 GiB)
 rm -rf /var/cache/pacman/pkg/*

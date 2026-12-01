@@ -31,6 +31,8 @@
 //! Phrasen, Prompt und Festschreiben verwaltet. Was eine Engine kann, sagt [`Capabilities`]: Der Aufrufer gibt
 //! Vokabular-Prompt und Sprachhinweis nur an Engines weiter, die sie auswerten.
 
+#[cfg(feature = "onnx")]
+mod parakeet;
 mod whisper;
 
 use crate::config::Config;
@@ -65,8 +67,10 @@ pub struct Capabilities {
     pub vocabulary_prompt: bool,
     /// Die Engine nimmt eine feste Sprache (Konfiguration, Profil) entgegen; sonst erkennt sie die Sprache selbst.
     pub language_hint: bool,
-    /// Größte Audiolänge, die eine Vorschau je Durchlauf neu berechnen darf (`None` = keine Grenze). `stream.rs`
-    /// wertet das Feld erst mit E3 aus (gedeckeltes Fenster samt festem Text davor, `PLAN-features.md` 3.1).
+    /// Größte Audiolänge, die eine Vorschau je Durchlauf neu berechnen darf (`None` = keine Grenze). Mit `Some`
+    /// rechnet `stream.rs` nur das letzte Fenster neu und hält den Text davor fest (`PLAN-features.md` 3.1); die
+    /// Engine liefert dann in `decode_partial` ein Segment je Wort mit Zeiten, deren Texte das Leerzeichen am
+    /// Wortanfang selbst tragen (der Aufrufer setzt sie unverändert zusammen).
     pub preview_window: Option<Duration>,
     /// Der erste Durchlauf ist deutlich langsamer als die folgenden, [`warm_up`] lohnt nach dem Laden.
     pub warmup: bool,
@@ -109,7 +113,20 @@ pub trait Engine: Send {
 }
 
 /// Lädt die Engine der Konfiguration. Einzige Stelle, die einen konkreten Typ nennt.
+///
+/// Gewählt wird nach `model`: eine Datei ist ein Whisper-Modell (wie bisher), ein Ordner ein ONNX-Modell
+/// (Parakeet, Feature `onnx`). Bis der Modellkatalog (E4) und die Wahl je Profil (E5) kommen, ist das der einzige
+/// Weg dorthin; eine bestehende Konfiguration ändert sich nicht.
 pub fn load(cfg: &Config) -> Result<Box<dyn Engine>> {
+    if cfg.model_path().is_dir() {
+        #[cfg(feature = "onnx")]
+        return Ok(Box::new(parakeet::ParakeetEngine::load(cfg)?));
+        #[cfg(not(feature = "onnx"))]
+        anyhow::bail!(
+            "{} is a folder (an ONNX model), but this build has no ONNX engine: build with `--features onnx` (needs the system package onnxruntime)",
+            cfg.model_path().display()
+        );
+    }
     Ok(Box::new(whisper::WhisperEngine::load(cfg)?))
 }
 
@@ -174,6 +191,8 @@ mod tests {
         fn assert_send<T: Send + ?Sized>() {}
         assert_send::<dyn Engine>();
         assert_send::<whisper::WhisperEngine>();
+        #[cfg(feature = "onnx")]
+        assert_send::<parakeet::ParakeetEngine>();
     }
 
     #[test]
