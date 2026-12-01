@@ -130,6 +130,14 @@ pub fn load(cfg: &Config) -> Result<Box<dyn Engine>> {
     Ok(Box::new(whisper::WhisperEngine::load(cfg)?))
 }
 
+/// Prüft eine ausgewählte lokale Modelldatei vor dem Laden in die Engine.
+fn validate_model_file(path: &std::path::Path) -> Result<()> {
+    let metadata = std::fs::metadata(path).map_err(|error| anyhow::anyhow!("reading model file {}: {error}", path.display()))?;
+    anyhow::ensure!(metadata.is_file(), "not a regular model file: {}", path.display());
+    anyhow::ensure!(metadata.len() > 0, "empty model file: {}", path.display());
+    Ok(())
+}
+
 /// Wärmt die Engine auf, wenn sie das braucht.
 pub fn warm_up(engine: &mut dyn Engine) -> Result<()> {
     if engine.capabilities().warmup {
@@ -148,6 +156,20 @@ pub fn decode_batch(engine: &mut dyn Engine, cfg: &Config, pcm: &[f32], audio_ct
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn model_file_requires_a_nonempty_regular_file() {
+        let dir = std::env::temp_dir().join(format!("dictate-model-file-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("custom.bin");
+        assert!(super::validate_model_file(&file).is_err());
+        assert!(super::validate_model_file(&dir).unwrap_err().to_string().contains("not a regular model file"));
+        std::fs::write(&file, []).unwrap();
+        assert!(super::validate_model_file(&file).unwrap_err().to_string().contains("empty model file"));
+        std::fs::write(&file, b"fixture").unwrap();
+        super::validate_model_file(&file).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     use super::*;
 
     /// Zeichnet auf, was eine Engine zu sehen bekommt
