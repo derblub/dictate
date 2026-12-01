@@ -30,62 +30,175 @@
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
-/// Ein Modell, das sich über die Einstellungen herunterladen lässt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Engine {
+    Whisper,
+    Parakeet,
+    SileroVad,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Languages {
+    Multilingual,
+    Listed(&'static [&'static str]),
+    Independent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CatalogFile {
+    pub name: &'static str,
+    pub url: &'static str,
+    pub sha256: &'static str,
+    pub size: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CatalogEntry {
     pub id: &'static str,
-    /// Dateiname im Modellverzeichnis
-    pub file: &'static str,
-    pub url: &'static str,
-    /// SHA-256 der Datei (bei Hugging Face die LFS-`oid`); `None` = unbekannt, dann nur die Größe prüfen
-    pub sha256: Option<&'static str>,
-    /// Größe in Bytes
-    pub size: u64,
+    pub engine: Engine,
+    pub languages: Languages,
+    pub files: &'static [CatalogFile],
+    /// Richtwerte in MiB; `None` bedeutet, dass kein passender Wert vorliegt.
+    pub ram_mib: Option<u32>,
+    pub vram_mib: Option<u32>,
+    pub license: &'static str,
+    pub attribution: &'static str,
     /// Kurzbeschreibung (Englisch, für die Anzeige)
     pub note: &'static str,
 }
 
-/// Bekannte Modelle (Stand 22.10.2026; Größen und Prüfsummen stammen von Hugging Face).
+impl CatalogEntry {
+    pub fn disk_bytes(&self) -> u64 {
+        self.files.iter().map(|file| file.size).sum()
+    }
+}
+
+// Parakeet: feste Revision des ONNX-Exports. SHA-256 aus den LFS-OIDs
+// und für vocab.txt aus der Datei selbst.
+const PARAKEET_FILES: &[CatalogFile] = &[
+    CatalogFile {
+        name: "nemo128.onnx",
+        url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce/nemo128.onnx",
+        sha256: "a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f",
+        size: 139_764,
+    },
+    CatalogFile {
+        name: "encoder-model.int8.onnx",
+        url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce/encoder-model.int8.onnx",
+        sha256: "6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09",
+        size: 652_183_999,
+    },
+    CatalogFile {
+        name: "decoder_joint-model.int8.onnx",
+        url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce/decoder_joint-model.int8.onnx",
+        sha256: "eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70",
+        size: 18_202_004,
+    },
+    CatalogFile {
+        name: "vocab.txt",
+        url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce/vocab.txt",
+        sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+        size: 93_939,
+    },
+];
+
+/// Bekannte Modelle samt Dateigrößen und Prüfsummen.
 pub const CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
         id: "large-v3-turbo-q5_0",
-        file: "ggml-large-v3-turbo-q5_0.bin",
-        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
-        sha256: Some("394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"),
-        size: 574_041_195,
+        engine: Engine::Whisper,
+        languages: Languages::Multilingual,
+        files: &[CatalogFile {
+            name: "ggml-large-v3-turbo-q5_0.bin",
+            url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+            sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+            size: 574_041_195,
+        }],
+        // CUDA-Messung, PLAN-features.md, Abschnitt 3.1.
+        ram_mib: Some(674),
+        vram_mib: Some(1_152),
+        license: "MIT",
+        attribution: "OpenAI; GGML conversion from ggerganov/whisper.cpp",
         note: "Default. Whisper large-v3-turbo, 5-bit quantized: fast and accurate, about 1.2 GB of VRAM.",
     },
     CatalogEntry {
         id: "large-v3-turbo",
-        file: "ggml-large-v3-turbo.bin",
-        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin",
-        sha256: Some("1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69"),
-        size: 1_624_555_275,
+        engine: Engine::Whisper,
+        languages: Languages::Multilingual,
+        files: &[CatalogFile {
+            name: "ggml-large-v3-turbo.bin",
+            url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin",
+            sha256: "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+            size: 1_624_555_275,
+        }],
+        ram_mib: None,
+        vram_mib: Some(2_400),
+        license: "MIT",
+        attribution: "OpenAI; GGML conversion from ggerganov/whisper.cpp",
         note: "Whisper large-v3-turbo, full precision: slightly more accurate, about 2.5 GB of VRAM.",
     },
     CatalogEntry {
         id: "small",
-        file: "ggml-small.bin",
-        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
-        sha256: Some("1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"),
-        size: 487_601_967,
+        engine: Engine::Whisper,
+        languages: Languages::Multilingual,
+        files: &[CatalogFile {
+            name: "ggml-small.bin",
+            url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
+            sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+            size: 487_601_967,
+        }],
+        ram_mib: None,
+        vram_mib: None,
+        license: "MIT",
+        attribution: "OpenAI; GGML conversion from ggerganov/whisper.cpp",
         note: "Whisper small: for weak GPUs or CPU-only use, noticeably less accurate.",
     },
     CatalogEntry {
         id: "medium-q5_0",
-        file: "ggml-medium-q5_0.bin",
-        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium-q5_0.bin",
-        sha256: Some("19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f"),
-        size: 539_212_467,
+        engine: Engine::Whisper,
+        languages: Languages::Multilingual,
+        files: &[CatalogFile {
+            name: "ggml-medium-q5_0.bin",
+            url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium-q5_0.bin",
+            sha256: "19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f",
+            size: 539_212_467,
+        }],
+        ram_mib: None,
+        vram_mib: None,
+        license: "MIT",
+        attribution: "OpenAI; GGML conversion from ggerganov/whisper.cpp",
         note: "Whisper medium, 5-bit quantized: middle ground between small and large.",
     },
     CatalogEntry {
         id: "silero-v5.1.2",
-        file: "ggml-silero-v5.1.2.bin",
-        url: "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin",
-        sha256: Some("29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf"),
-        size: 885_098,
+        engine: Engine::SileroVad,
+        languages: Languages::Independent,
+        files: &[CatalogFile {
+            name: "ggml-silero-v5.1.2.bin",
+            url: "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin",
+            sha256: "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf",
+            size: 885_098,
+        }],
+        ram_mib: None,
+        vram_mib: None,
+        license: "MIT",
+        attribution: "Silero Team; GGML conversion by ggml-org",
         note: "Silero voice activity detection (needed next to every Whisper model).",
+    },
+    CatalogEntry {
+        id: "parakeet-tdt-0.6b-v3-int8",
+        engine: Engine::Parakeet,
+        languages: Languages::Listed(&[
+            "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it", "lt", "lv", "mt", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv",
+            "uk",
+        ]),
+        files: PARAKEET_FILES,
+        // CPU-Messung der Rust-Engine, PLAN-features.md, E3.
+        ram_mib: Some(1_660),
+        vram_mib: Some(0),
+        license: "CC-BY-4.0",
+        attribution: "© NVIDIA; ONNX export and quantization by istupakov",
+        note: "Parakeet TDT 0.6B v3, int8 quantized, runs on the CPU with ONNX Runtime.",
     },
 ];
 
@@ -128,8 +241,17 @@ pub fn installed() -> Vec<Installed> {
 /// Antwortdaten für `list_models` (die Dateien kommen aus `dir`).
 pub fn list_json_in(dir: &std::path::Path) -> Value {
     let installed: Vec<Value> = installed_in(dir).into_iter().map(|i| json!({"file": i.file, "size": i.size})).collect();
-    let catalog: Vec<Value> =
-        CATALOG.iter().map(|e| json!({"id": e.id, "file": e.file, "url": e.url, "sha256": e.sha256, "size": e.size, "note": e.note})).collect();
+    // Das bisherige Protokoll bedient den Ein-Datei-Download. Mehrdateien-Einträge folgen mit dem neuen Download.
+    let catalog: Vec<Value> = CATALOG
+        .iter()
+        .filter_map(|entry| match entry.files {
+            [file] => Some(json!({
+                "id": entry.id, "file": file.name, "url": file.url,
+                "sha256": file.sha256, "size": file.size, "note": entry.note
+            })),
+            _ => None,
+        })
+        .collect();
     json!({"installed": installed, "catalog": catalog, "dir": dir.display().to_string()})
 }
 
@@ -143,27 +265,41 @@ mod tests {
 
     #[test]
     fn catalog_is_consistent() {
-        assert!(CATALOG.len() >= 5);
-        for e in CATALOG {
-            assert!(e.url.starts_with("https://huggingface.co/"), "{}", e.id);
-            assert!(e.url.ends_with(e.file), "{}", e.id);
-            assert!(e.file.ends_with(".bin") && !e.file.contains('/'));
-            assert!(e.size > 0);
-            if let Some(h) = e.sha256 {
-                assert_eq!(h.len(), 64);
-                assert!(h.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+        let mut ids = std::collections::HashSet::new();
+        for entry in CATALOG {
+            assert!(ids.insert(entry.id), "{}", entry.id);
+            assert!(!entry.files.is_empty() && !entry.license.is_empty() && !entry.attribution.is_empty());
+            let mut names = std::collections::HashSet::new();
+            for file in entry.files {
+                assert!(names.insert(file.name), "{}", file.name);
+                assert!(file.url.starts_with("https://huggingface.co/"), "{}", entry.id);
+                assert_eq!(file.url.rsplit('/').next(), Some(file.name));
+                assert!(!file.name.contains(['/', '\\']) && !matches!(file.name, "" | "." | ".."));
+                assert!(file.size > 0);
+                assert_eq!(file.sha256.len(), 64);
+                assert!(file.sha256.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
             }
         }
-        let mut ids: Vec<_> = CATALOG.iter().map(|e| e.id).collect();
-        ids.sort_unstable();
-        ids.dedup();
-        assert_eq!(ids.len(), CATALOG.len());
-        assert_eq!(find("small").unwrap().file, "ggml-small.bin");
+        assert_eq!(find("small").unwrap().files[0].name, "ggml-small.bin");
         assert!(find("nope").is_none());
-        // Die Defaults der Konfiguration zeigen auf Katalogdateien
         let c = crate::config::Config::default();
-        assert!(c.model.ends_with(find("large-v3-turbo-q5_0").unwrap().file));
-        assert!(c.vad_model.ends_with(find("silero-v5.1.2").unwrap().file));
+        assert!(c.model.ends_with(find("large-v3-turbo-q5_0").unwrap().files[0].name));
+        assert!(c.vad_model.ends_with(find("silero-v5.1.2").unwrap().files[0].name));
+    }
+
+    #[test]
+    fn parakeet_int8_catalog_entry() {
+        let entry = find("parakeet-tdt-0.6b-v3-int8").unwrap();
+        assert_eq!(entry.engine, Engine::Parakeet);
+        assert_eq!(entry.license, "CC-BY-4.0");
+        assert!(entry.attribution.contains("NVIDIA") && entry.attribution.contains("istupakov"));
+        let Languages::Listed(languages) = entry.languages else { panic!("missing languages") };
+        assert_eq!(languages.len(), 25);
+        assert!(languages.contains(&"de"));
+        let names: Vec<_> = entry.files.iter().map(|file| file.name).collect();
+        assert_eq!(names, ["nemo128.onnx", "encoder-model.int8.onnx", "decoder_joint-model.int8.onnx", "vocab.txt"]);
+        assert_eq!(entry.disk_bytes(), 670_619_706);
+        assert_eq!(entry.vram_mib, Some(0));
     }
 
     #[test]
@@ -177,6 +313,7 @@ mod tests {
         assert_eq!(installed_in(&d), vec![Installed { file: "a.bin".into(), size: 3 }, Installed { file: "b.bin".into(), size: 10 }]);
         let j = list_json_in(&d);
         assert_eq!(j["installed"][1]["file"], "b.bin");
+        assert_eq!(j["catalog"].as_array().unwrap().len(), 5);
         assert_eq!(j["catalog"][0]["id"], "large-v3-turbo-q5_0");
         assert!(j["catalog"][0]["sha256"].is_string());
         assert!(installed_in(&d.join("missing")).is_empty());
