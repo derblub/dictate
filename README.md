@@ -157,7 +157,9 @@ The engine is chosen by `model` in the configuration: a file is a Whisper model 
 model. Put the four files of [istupakov/parakeet-tdt-0.6b-v3-onnx](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx)
 (`nemo128.onnx`, `encoder-model.int8.onnx`, `decoder_joint-model.int8.onnx`, `vocab.txt`, together 671 MB) into one
 folder and set `model = "~/.local/share/dictate/models/parakeet-tdt-0.6b-v3-onnx"` in `config.toml`. The Silero VAD
-model is still needed. A model catalog and a per-profile choice in the settings window are planned.
+model is still needed. dictate checks that the configured Whisper file or each required file in the Parakeet folder
+is a non-empty regular file before loading it. Custom model files have no catalog checksum. A model catalog and a
+per-profile choice in the settings window are planned.
 
 What differs from Whisper: Parakeet detects the language itself (a fixed `language` has no effect, and a one-word
 recording such as "Ja." may come back as "Yeah."), it takes no vocabulary hints (`vocabulary.terms` has no effect;

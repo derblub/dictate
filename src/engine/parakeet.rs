@@ -84,12 +84,16 @@ fn model_files(dir: &Path) -> Result<[PathBuf; 4]> {
         ensure!(p.is_file(), "{f} not found in {}", dir.display());
         Ok(p)
     };
-    Ok([
+    let files = [
         need(PREPROCESSOR)?,
         pick("encoder-model.int8.onnx", "encoder-model.onnx")?,
         pick("decoder_joint-model.int8.onnx", "decoder_joint-model.onnx")?,
         need(VOCAB)?,
-    ])
+    ];
+    for file in &files {
+        super::validate_model_file(file)?;
+    }
+    Ok(files)
 }
 
 /// Vokabular aus `vocab.txt` (`<Stück> <id>` je Zeile; `▁` steht für ein Leerzeichen am Wortanfang).
@@ -518,6 +522,9 @@ mod tests {
         let files = model_files(&d).unwrap();
         assert!(files[1].ends_with("encoder-model.int8.onnx"));
         assert!(files[2].ends_with("decoder_joint-model.onnx"));
+        std::fs::write(&files[1], []).unwrap();
+        let error = model_files(&d).unwrap_err().to_string();
+        assert!(error.contains("empty model file") && error.contains("encoder-model.int8.onnx"), "{error}");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

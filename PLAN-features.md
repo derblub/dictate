@@ -1,6 +1,8 @@
 # Plan: kleine Funktionen und freie Modellwahl (Bausteine 7 und 8)
 
-Stand 01.12.2026: **F1, F3 und F4 sind umgesetzt**, **E0 ist gemessen und entschieden, E1 ist umgesetzt** (Stand je Abschnitt), der Rest ist nur Plan. (Stand 26.11.2026: nur Plan, nichts gebaut.) Die fünf offenen Entscheidungen aus Abschnitt 3.4 hat Daniel am 26.11.2026
+Stand 01.12.2026: **F1 bis F4 sind umgesetzt** (F2: PR #17), **E0 ist gemessen und entschieden, E1 bis E3 sind umgesetzt**
+(E2: PR #19, E3: PR #20). **E4 ist begonnen:** lokale Dateiprüfung beim Laden eigener Modelle. F5 und die übrigen
+Schritte sind offen. Die fünf offenen Entscheidungen aus Abschnitt 3.4 hat Daniel am 26.11.2026
 getroffen; sie stehen dort und sind in den betroffenen Schritten nachgezogen. Dieser Plan gehört zu `ROADMAP.md`
 (Bausteine 7 und 8). Er hält fest, was Daniel am 25./26.11. wünschte: das GlobalShortcuts-Portal prüfen (Ergebnis: Abschnitt 1), vier kleine
 Funktionen planen (Abschnitt 2) und eine freie Modellwahl über mehrere Erkennungs-Engines samt CPU-Weg planen
@@ -457,6 +459,12 @@ Modelldatei“ je Engine**: Pfad oder Ordner, geprüft auf erwartete Dateien und
 *Abnahme:* Download und SHA-256-Prüfung wie bisher (`gui/downloads.rs`) für Mehrdateien-Modelle, Abbruch bei falscher
 Prüfsumme, Anzeige der Daten im Katalog der Einstellungen, Test mit eigenem Modellordner (Attrappe), Lizenzhinweis
 (CC-BY-4.0) in der README und im Katalog. **Aufwand:** 2 bis 3 Tage.
+
+*Erster Teil:* Der vorhandene `model`-Pfad wird beim Laden geprüft. Whisper braucht eine reguläre, nicht leere Datei.
+Für Parakeet gilt das für alle vier benötigten Dateien; die vorhandene Auswahl mit Vorrang für int8 gilt weiter.
+Tests verwenden Attrappen für gültige, fehlende und leere Dateien. README beschreibt die Dateiprüfung.
+*Offen:* Katalogdaten für Whisper und Parakeet, Mehrdateien-Download samt Prüfsummen, Anzeige in den Einstellungen
+einschließlich „unverified“ für eigene Modelle. E3a folgt nach E4.
 
 **E5 Wahl je Profil und in den Einstellungen.**
 `ProfileCfg` bekommt `model` (leer = globales Modell, wie bei `language`); der Daemon lädt beim ersten Gebrauch und hält

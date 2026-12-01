@@ -104,9 +104,7 @@ impl WhisperEngine {
         // whisper.cpp/ggml-Logs über tracing (target whisper_rs::*), nicht auf stderr
         whisper_rs::install_logging_hooks();
         let model = cfg.model_path();
-        if !model.is_file() {
-            bail!("model not found: {}", model.display());
-        }
+        super::validate_model_file(&model)?;
         // Fehlt das VAD-Modell, meldet das vor dem Laden des (großen) Whisper-Modells
         if !cfg.vad_model_path().is_file() {
             bail!("VAD model not found: {}", cfg.vad_model_path().display());
