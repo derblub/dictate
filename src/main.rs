@@ -27,7 +27,6 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use dictate::config::Config;
-use dictate::engine::{DecodeOpts, Engine, Transcriber};
 use dictate::{daemon, decode, simulate};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -74,12 +73,10 @@ fn init_tracing() {
 fn transcribe_batch(cfg: &Config, file: &std::path::Path, audio_ctx: Option<i32>) -> Result<()> {
     let pcm = decode::read_16k_mono_any(file)?;
     let t_load = Instant::now();
-    let mut engine = Engine::load(cfg)?;
+    let mut engine = dictate::engine::load(cfg)?;
     let load = t_load.elapsed();
-    let prompt = dictate::pipeline::vocabulary::prompt_base(cfg);
-    let opts = DecodeOpts { audio_ctx, beam_size: cfg.final_beam_size, prompt: &prompt, single_segment: false };
     let t_run = Instant::now();
-    let segs = engine.transcribe(&pcm, &opts)?;
+    let segs = dictate::engine::decode_batch(engine.as_mut(), cfg, &pcm, audio_ctx)?;
     let run = t_run.elapsed();
     let text = segs.iter().map(|s| s.text.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
     println!("{text}");

@@ -41,7 +41,7 @@
 //!    Sprache, verwendet das Festschreiben bzw. `finish` dieses Ergebnis, die Finalisierung kostet dann nur noch VAD.
 
 use crate::config::Config;
-use crate::engine::{DecodeOpts, Transcriber};
+use crate::engine::{DecodeOpts, Engine};
 use crate::filter;
 use crate::gain::{self, InputGain};
 use std::ops::Range;
@@ -270,7 +270,7 @@ impl Streamer {
 
     /// Ein Schritt: VAD, ggf. Festschreiben, ggf. Zwischen-Durchlauf. `Some` nur, wenn sich die Anzeige ändert.
     /// Kann so lange dauern wie ein finaler Durchlauf (Festschreiben bzw. Vorab-Durchlauf).
-    pub fn tick(&mut self, t: &mut dyn Transcriber) -> anyhow::Result<Option<Partial>> {
+    pub fn tick(&mut self, t: &mut dyn Engine) -> anyhow::Result<Option<Partial>> {
         self.since_tick = 0;
         self.next_due = self.step;
         self.stats.ticks += 1;
@@ -312,7 +312,7 @@ impl Streamer {
     }
 
     /// Restphrase final festschreiben, Gesamttext zurückgeben. Danach ist die Sitzung leer (Statistik bleibt).
-    pub fn finish(&mut self, t: &mut dyn Transcriber) -> anyhow::Result<String> {
+    pub fn finish(&mut self, t: &mut dyn Engine) -> anyhow::Result<String> {
         self.update_vad(t)?;
         if !self.ranges.is_empty() {
             let len = self.phrase.len();
@@ -378,7 +378,7 @@ impl Streamer {
     /// länger. Ein Streichen ließe die Phrase dann an einer Scheinpause festschreiben, und der finale Durchlauf sähe
     /// die gestrichenen Wörter nie (t03, 23.10.2026: „Größere Änderungen. Nach Rücksprache …“ ohne „übernehmen wir
     /// erst“, obwohl die Zwischen-Durchläufe sie schon gezeigt hatten). Alte und neue Bereiche werden vereinigt.
-    fn update_vad(&mut self, t: &mut dyn Transcriber) -> anyhow::Result<()> {
+    fn update_vad(&mut self, t: &mut dyn Engine) -> anyhow::Result<()> {
         let len = self.phrase.len();
         if self.vad_upto >= len {
             return Ok(());
@@ -463,13 +463,13 @@ impl Streamer {
         frames.clamp(self.tun.partial_ctx_min, 1500)
     }
 
-    fn partial_pass(&mut self, t: &mut dyn Transcriber, silence: usize) -> anyhow::Result<()> {
+    fn partial_pass(&mut self, t: &mut dyn Engine, silence: usize) -> anyhow::Result<()> {
         let len = self.phrase.len();
         let pcm = self.decode_input(&self.phrase[..len]);
         let prompt = self.prompt();
-        let opts = DecodeOpts { audio_ctx: Some(self.partial_ctx(pcm.len())), beam_size: self.tun.partial_beam, prompt: &prompt, single_segment: true };
+        let opts = DecodeOpts { audio_ctx: Some(self.partial_ctx(pcm.len())), beam_size: self.tun.partial_beam, prompt: t.capabilities().prompt(&prompt) };
         let t0 = Instant::now();
-        let segs = t.transcribe(&pcm, &opts)?;
+        let segs = t.decode_partial(&pcm, &opts)?;
         self.stats.partial_passes += 1;
         self.stats.partial_ms += t0.elapsed().as_secs_f64() * 1000.0;
         self.stats.covered = self.phrase_origin + len as u64;
@@ -546,7 +546,7 @@ impl Streamer {
     }
 
     /// Finaler Durchlauf über die Sprachbereiche in [0, cut)
-    fn final_text(&mut self, t: &mut dyn Transcriber, cut: usize) -> anyhow::Result<String> {
+    fn final_text(&mut self, t: &mut dyn Engine, cut: usize) -> anyhow::Result<String> {
         let mut pcm = Vec::new();
         let fade = ms(self.tun.edge_fade_ms);
         for r in self.speech_spans(cut) {
@@ -564,9 +564,9 @@ impl Streamer {
         let pcm = self.decode_input(&pcm);
         let prompt = self.prompt();
         let audio_ctx = self.tun.final_ctx_margin.map(|m| (pcm.len().div_ceil(SAMPLES_PER_FRAME) as i32 + m).clamp(self.tun.partial_ctx_min, 1500));
-        let opts = DecodeOpts { audio_ctx, beam_size: self.tun.final_beam, prompt: &prompt, single_segment: false };
+        let opts = DecodeOpts { audio_ctx, beam_size: self.tun.final_beam, prompt: t.capabilities().prompt(&prompt) };
         let t0 = Instant::now();
-        let segs = t.transcribe(&pcm, &opts)?;
+        let segs = t.decode_final(&pcm, &opts)?;
         self.stats.final_passes += 1;
         self.stats.final_ms += t0.elapsed().as_secs_f64() * 1000.0;
         let text = filter::segments_to_text(&segs, &self.blocklist);
@@ -583,7 +583,7 @@ impl Streamer {
         Ok(text)
     }
 
-    fn speculative_pass(&mut self, t: &mut dyn Transcriber) -> anyhow::Result<()> {
+    fn speculative_pass(&mut self, t: &mut dyn Engine) -> anyhow::Result<()> {
         let len = self.phrase.len();
         let text = self.final_text(t, len)?;
         self.stats.speculative_passes += 1;
@@ -597,7 +597,7 @@ impl Streamer {
     }
 
     /// Phrase bis `cut` final transkribieren, an den Gesamttext hängen, Rest behalten.
-    fn commit(&mut self, t: &mut dyn Transcriber, cut: usize) -> anyhow::Result<()> {
+    fn commit(&mut self, t: &mut dyn Engine, cut: usize) -> anyhow::Result<()> {
         let text = if self.spec_valid(cut) {
             self.stats.speculative_hits += 1;
             self.spec.take().map(|s| s.text).unwrap_or_default()
@@ -662,6 +662,9 @@ pub fn local_agreement(a: &[String], b: &[String]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::Capabilities;
+
+    const TEST_CAPS: Capabilities = Capabilities { vocabulary_prompt: true, language_hint: true, preview_window: None, warmup: false };
 
     fn w(s: &str) -> Vec<String> {
         s.split_whitespace().map(String::from).collect()
@@ -748,8 +751,14 @@ mod tests {
             vad_peak: f32,
             dec_peak: f32,
         }
-        impl Transcriber for Peek {
-            fn transcribe(&mut self, pcm: &[f32], _: &DecodeOpts) -> anyhow::Result<Vec<crate::engine::Segment>> {
+        impl Engine for Peek {
+            fn capabilities(&self) -> Capabilities {
+                TEST_CAPS
+            }
+            fn decode_final(&mut self, _: &[f32], _: &DecodeOpts) -> anyhow::Result<Vec<crate::engine::Segment>> {
+                Ok(Vec::new())
+            }
+            fn decode_partial(&mut self, pcm: &[f32], _: &DecodeOpts) -> anyhow::Result<Vec<crate::engine::Segment>> {
                 self.dec_peak = self.dec_peak.max(pcm.iter().fold(0.0, |m, x| m.max(x.abs())));
                 Ok(Vec::new())
             }
@@ -782,8 +791,14 @@ mod tests {
     fn vad_overlap_never_erases_detected_speech() {
         /// Sprache = Samples ungleich null; beginnt das Fenster in der Sprache, fehlt die erste Sekunde davon
         struct ColdStart;
-        impl Transcriber for ColdStart {
-            fn transcribe(&mut self, _: &[f32], _: &DecodeOpts) -> anyhow::Result<Vec<crate::engine::Segment>> {
+        impl Engine for ColdStart {
+            fn capabilities(&self) -> Capabilities {
+                TEST_CAPS
+            }
+            fn decode_final(&mut self, _: &[f32], _: &DecodeOpts) -> anyhow::Result<Vec<crate::engine::Segment>> {
+                Ok(Vec::new())
+            }
+            fn decode_partial(&mut self, _: &[f32], _: &DecodeOpts) -> anyhow::Result<Vec<crate::engine::Segment>> {
                 Ok(Vec::new())
             }
             fn speech_ranges(&mut self, pcm: &[f32]) -> anyhow::Result<Vec<Range<usize>>> {

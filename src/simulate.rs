@@ -39,7 +39,7 @@
 //! - `finalize`: von Dateiende („stop“) bis zum Endtext, inklusive eines dann noch laufenden Durchlaufs.
 
 use crate::config::Config;
-use crate::engine::{DecodeOpts, Engine, Transcriber};
+use crate::engine::Engine;
 use crate::filter::norm_word;
 use crate::stream::{Partial, Stats, Streamer, Tuning, RATE};
 use anyhow::{bail, Context, Result};
@@ -109,7 +109,7 @@ fn word_count(s: &str) -> usize {
 }
 
 /// Treibt `streamer` mit `pcm` wie der Daemon und ruft `emit` für jedes Event (Protokollformat).
-pub fn simulate(t: &mut dyn Transcriber, streamer: &mut Streamer, pcm: &[f32], realtime: bool, emit: &mut dyn FnMut(&Value)) -> Result<Report> {
+pub fn simulate(t: &mut dyn Engine, streamer: &mut Streamer, pcm: &[f32], realtime: bool, emit: &mut dyn FnMut(&Value)) -> Result<Report> {
     if pcm.is_empty() {
         bail!("no audio");
     }
@@ -256,11 +256,9 @@ pub fn run(cfg: &Config, file: &Path, realtime: bool) -> Result<()> {
     if let Ok(s) = std::env::var("DICTATE_TUNE") {
         apply_tune_env(&mut tun, &s)?;
     }
-    let mut engine = Engine::load(cfg)?;
+    let mut engine = crate::engine::load(cfg)?;
     // Aufwärmen: der erste CUDA-Durchlauf ist deutlich langsamer (der Daemon sollte das nach dem Laden auch tun)
-    let warm = vec![0.0f32; RATE];
-    engine.transcribe(&warm, &DecodeOpts { audio_ctx: None, beam_size: 1, prompt: "", single_segment: true })?;
-    let _ = engine.speech_ranges(&warm)?;
+    crate::engine::warm_up(engine.as_mut())?;
 
     let mut streamer = Streamer::with_tuning(cfg, tun);
     let stdout = std::io::stdout();
@@ -269,7 +267,7 @@ pub fn run(cfg: &Config, file: &Path, realtime: bool) -> Result<()> {
         let _ = writeln!(out, "{v}");
         let _ = out.flush();
     };
-    let rep = simulate(&mut engine, &mut streamer, &pcm, realtime, &mut emit)?;
+    let rep = simulate(engine.as_mut(), &mut streamer, &pcm, realtime, &mut emit)?;
     print_report(&rep, streamer.tuning());
     Ok(())
 }

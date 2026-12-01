@@ -1,0 +1,214 @@
+// Copyright (C) 2026 Daniel Kurdoghlian
+// Pushing Pixels, Vienna <https://pushingpixels.at>
+//
+// This program is free software; you can redistribute it and/or modify it
+// under the terms of the GNU General Public License as published by the Free
+// Software Foundation; either version 3 of the License, or (at your option)
+// any later version.
+//
+// This program is distributed in the hope that it will be useful, but
+// WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+// or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+// for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, see <https://www.gnu.org/licenses>.
+//
+// Additional permission under GNU GPL version 3 section 7
+//
+// If you modify this Program, or any covered work, by linking or combining
+// it with NVIDIA CUDA (the libraries of the NVIDIA CUDA Toolkit, such as
+// libcudart, libcublas and libcublasLt, and the CUDA driver library libcuda
+// of the NVIDIA driver) (or a modified version of that library), containing
+// parts covered by the terms of the NVIDIA CUDA Toolkit End User License
+// Agreement or the NVIDIA Driver License Agreement, the licensors of this
+// Program grant you additional permission to convey the resulting work.
+
+//! Erkennungs-Engines hinter einem Trait (E1, `PLAN-features.md`).
+//!
+//! `Streamer`, Daemon, `simulate` und `transcribe` kennen nur [`Engine`]; welche Engine geladen wird, entscheidet
+//! allein [`load`]. Eine Engine hat keinen Zustand zwischen zwei Aufrufen, der Aufrufer ist der Einzige, der
+//! Phrasen, Prompt und Festschreiben verwaltet. Was eine Engine kann, sagt [`Capabilities`]: Der Aufrufer gibt
+//! Vokabular-Prompt und Sprachhinweis nur an Engines weiter, die sie auswerten.
+
+mod whisper;
+
+use crate::config::Config;
+use anyhow::Result;
+use std::ops::Range;
+use std::time::Duration;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Segment {
+    pub text: String,
+    pub t0_ms: i64,
+    pub t1_ms: i64,
+    pub no_speech_prob: f32,
+}
+
+/// Parameter eines Durchlaufs. `audio_ctx` und `beam_size` sind Begriffe von Whisper; Engines, die sie nicht
+/// kennen, ignorieren sie.
+#[derive(Debug, Clone)]
+pub struct DecodeOpts<'a> {
+    /// Encoder-Kontext in Frames (1500 = volle 30 s); kleiner = schneller, nur für Zwischenstände.
+    pub audio_ctx: Option<i32>,
+    /// 1 = Greedy, >1 = Beam Search
+    pub beam_size: usize,
+    /// Vokabular-Prompt; wirkt nur bei `Capabilities::vocabulary_prompt` (siehe [`Capabilities::prompt`])
+    pub prompt: &'a str,
+}
+
+/// Was eine Engine kann und braucht.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Capabilities {
+    /// Die Engine wertet einen Prompt (Vokabular-Begriffe, Ende des festgeschriebenen Texts) aus.
+    pub vocabulary_prompt: bool,
+    /// Die Engine nimmt eine feste Sprache (Konfiguration, Profil) entgegen; sonst erkennt sie die Sprache selbst.
+    pub language_hint: bool,
+    /// Größte Audiolänge, die eine Vorschau je Durchlauf neu berechnen darf (`None` = keine Grenze). `stream.rs`
+    /// wertet das Feld erst mit E3 aus (gedeckeltes Fenster samt festem Text davor, `PLAN-features.md` 3.1).
+    pub preview_window: Option<Duration>,
+    /// Der erste Durchlauf ist deutlich langsamer als die folgenden, [`warm_up`] lohnt nach dem Laden.
+    pub warmup: bool,
+}
+
+impl Capabilities {
+    /// Der Prompt für diese Engine: leer, wenn sie keinen auswertet.
+    pub fn prompt<'a>(&self, prompt: &'a str) -> &'a str {
+        if self.vocabulary_prompt {
+            prompt
+        } else {
+            ""
+        }
+    }
+}
+
+/// Eine Erkennungs-Engine. Aufrufe brauchen `&mut self`; es läuft höchstens ein Durchlauf gleichzeitig. Drop gibt
+/// Modell und Speicher (bei CUDA den VRAM) frei.
+pub trait Engine: Send {
+    fn capabilities(&self) -> Capabilities;
+    /// Zwischenstand einer laufenden Phrase: ein Segment ohne Zeitstempel, ohne Temperatur-Fallback und mit einer
+    /// Obergrenze für die Länge nach Audiolänge (jeder Fallback ist ein weiterer kompletter Lauf, im Test bis 2,7 s
+    /// statt 150 ms; Wiederholungsschleifen dürfen den Takt nicht sprengen).
+    fn decode_partial(&mut self, pcm: &[f32], opts: &DecodeOpts) -> Result<Vec<Segment>>;
+    /// Endgültiger Durchlauf über eine abgeschlossene Phrase.
+    fn decode_final(&mut self, pcm: &[f32], opts: &DecodeOpts) -> Result<Vec<Segment>>;
+    /// Sprachabschnitte als Sample-Bereiche (16 kHz) laut Silero-VAD
+    fn speech_ranges(&mut self, pcm: &[f32]) -> Result<Vec<Range<usize>>>;
+    /// Sprache für die folgenden Durchläufe (`None` = aus der Konfiguration); nur für Engines mit
+    /// `Capabilities::language_hint`, der Aufrufer fragt das vorher ab.
+    fn set_language(&mut self, _lang: Option<&str>) {}
+    /// Ein kurzer Durchlauf über Stille, der den langsamen ersten Lauf vorwegnimmt (nur sinnvoll mit
+    /// `Capabilities::warmup`, Aufruf über [`warm_up`]).
+    fn warmup(&mut self) -> Result<()> {
+        let warm = vec![0.0f32; 16_000];
+        self.decode_partial(&warm, &DecodeOpts { audio_ctx: None, beam_size: 1, prompt: "" })?;
+        self.speech_ranges(&warm)?;
+        Ok(())
+    }
+}
+
+/// Lädt die Engine der Konfiguration. Einzige Stelle, die einen konkreten Typ nennt.
+pub fn load(cfg: &Config) -> Result<Box<dyn Engine>> {
+    Ok(Box::new(whisper::WhisperEngine::load(cfg)?))
+}
+
+/// Wärmt die Engine auf, wenn sie das braucht.
+pub fn warm_up(engine: &mut dyn Engine) -> Result<()> {
+    if engine.capabilities().warmup {
+        engine.warmup()?;
+    }
+    Ok(())
+}
+
+/// Ganze Aufnahme in einem Durchlauf (`dictate transcribe` ohne `--stream`): Vokabular-Prompt aus der Konfiguration,
+/// soweit die Engine ihn auswertet.
+pub fn decode_batch(engine: &mut dyn Engine, cfg: &Config, pcm: &[f32], audio_ctx: Option<i32>) -> Result<Vec<Segment>> {
+    let prompt = crate::pipeline::vocabulary::prompt_base(cfg);
+    let opts = DecodeOpts { audio_ctx, beam_size: cfg.final_beam_size, prompt: engine.capabilities().prompt(&prompt) };
+    engine.decode_final(pcm, &opts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Zeichnet auf, was eine Engine zu sehen bekommt
+    #[derive(Default)]
+    struct Fake {
+        caps: Option<Capabilities>,
+        prompts: Vec<String>,
+        calls: Vec<&'static str>,
+        language: Option<String>,
+    }
+
+    fn caps(vocabulary_prompt: bool, language_hint: bool, warmup: bool) -> Capabilities {
+        Capabilities { vocabulary_prompt, language_hint, preview_window: None, warmup }
+    }
+
+    impl Engine for Fake {
+        fn capabilities(&self) -> Capabilities {
+            self.caps.unwrap_or(caps(true, true, true))
+        }
+        fn decode_partial(&mut self, _: &[f32], opts: &DecodeOpts) -> Result<Vec<Segment>> {
+            self.calls.push("partial");
+            self.prompts.push(opts.prompt.to_string());
+            Ok(Vec::new())
+        }
+        fn decode_final(&mut self, _: &[f32], opts: &DecodeOpts) -> Result<Vec<Segment>> {
+            self.calls.push("final");
+            self.prompts.push(opts.prompt.to_string());
+            Ok(vec![Segment { text: " ok".into(), t0_ms: 0, t1_ms: 0, no_speech_prob: 0.0 }])
+        }
+        fn speech_ranges(&mut self, _: &[f32]) -> Result<Vec<Range<usize>>> {
+            self.calls.push("vad");
+            Ok(Vec::new())
+        }
+        fn set_language(&mut self, lang: Option<&str>) {
+            self.language = lang.map(str::to_string);
+        }
+    }
+
+    #[test]
+    fn engine_is_send() {
+        fn assert_send<T: Send + ?Sized>() {}
+        assert_send::<dyn Engine>();
+        assert_send::<whisper::WhisperEngine>();
+    }
+
+    #[test]
+    fn whisper_capabilities() {
+        // Whisper wertet Prompt und Sprache aus, hat keine Vorschau-Grenze und einen langsamen ersten Lauf
+        assert_eq!(whisper::CAPABILITIES, caps(true, true, true));
+        assert_eq!(whisper::CAPABILITIES.preview_window, None);
+    }
+
+    #[test]
+    fn capabilities_gate_the_prompt() {
+        assert_eq!(caps(true, true, true).prompt("Kubernetes"), "Kubernetes");
+        assert_eq!(caps(false, true, true).prompt("Kubernetes"), "");
+    }
+
+    #[test]
+    fn warm_up_runs_only_when_wanted() {
+        let mut e = Fake::default();
+        warm_up(&mut e).unwrap();
+        assert_eq!(e.calls, ["partial", "vad"]);
+        let mut e = Fake { caps: Some(caps(true, true, false)), ..Fake::default() };
+        warm_up(&mut e).unwrap();
+        assert!(e.calls.is_empty());
+    }
+
+    #[test]
+    fn batch_prompt_follows_the_capabilities() {
+        let cfg = Config { initial_prompt: "Hinweis".into(), ..Config::default() };
+        let mut e = Fake::default();
+        decode_batch(&mut e, &cfg, &[0.0; 16_000], None).unwrap();
+        assert!(e.prompts[0].contains("Hinweis"), "{:?}", e.prompts);
+        let mut e = Fake { caps: Some(caps(false, false, false)), ..Fake::default() };
+        let segs = decode_batch(&mut e, &cfg, &[0.0; 16_000], None).unwrap();
+        assert_eq!(e.prompts, [""]);
+        assert_eq!(e.calls, ["final"]);
+        assert_eq!(segs.len(), 1);
+    }
+}

@@ -31,7 +31,7 @@
 //! „halluziniert“ er als „Vielen Dank.“, damit das VAD-Gating prüfbar ist.
 
 use dictate::config::Config;
-use dictate::engine::{DecodeOpts, Segment, Transcriber};
+use dictate::engine::{Capabilities, DecodeOpts, Engine, Segment};
 use dictate::stream::{Partial, Streamer, Tuning};
 use std::ops::Range;
 
@@ -77,11 +77,13 @@ fn runs(pcm: &[f32]) -> Vec<(usize, Range<usize>)> {
     out
 }
 
-impl Transcriber for Mock {
-    fn transcribe(&mut self, pcm: &[f32], opts: &DecodeOpts) -> anyhow::Result<Vec<Segment>> {
+const CAPS: Capabilities = Capabilities { vocabulary_prompt: true, language_hint: true, preview_window: None, warmup: false };
+
+impl Mock {
+    fn decode(&mut self, pcm: &[f32], opts: &DecodeOpts, partial: bool) -> anyhow::Result<Vec<Segment>> {
         assert!(pcm.len() >= RATE, "decode input must be padded to >= 1 s");
         self.ctxs.push(opts.audio_ctx);
-        if opts.single_segment {
+        if partial {
             self.partial_calls += 1;
             self.max_partial_len = self.max_partial_len.max(pcm.len());
         } else {
@@ -101,13 +103,24 @@ impl Transcriber for Mock {
                 words.push(w.chars().take(n).collect());
             }
         }
-        if opts.single_segment && self.flaky && self.partial_calls % 2 == 1 && words.len() >= 2 {
+        if partial && self.flaky && self.partial_calls % 2 == 1 && words.len() >= 2 {
             let k = words.len() - 2;
             words[k].push('x');
         }
         Ok(vec![Segment { text: format!(" {}", words.join(" ")), t0_ms: 0, t1_ms: 0, no_speech_prob: 0.0 }])
     }
+}
 
+impl Engine for Mock {
+    fn capabilities(&self) -> Capabilities {
+        CAPS
+    }
+    fn decode_partial(&mut self, pcm: &[f32], opts: &DecodeOpts) -> anyhow::Result<Vec<Segment>> {
+        self.decode(pcm, opts, true)
+    }
+    fn decode_final(&mut self, pcm: &[f32], opts: &DecodeOpts) -> anyhow::Result<Vec<Segment>> {
+        self.decode(pcm, opts, false)
+    }
     fn speech_ranges(&mut self, pcm: &[f32]) -> anyhow::Result<Vec<Range<usize>>> {
         self.vad_calls += 1;
         let mut out: Vec<Range<usize>> = Vec::new();
@@ -330,8 +343,14 @@ fn leading_silence_is_trimmed_and_ctx_is_small() {
 /// Transcriber, der immer scheitert (Festschreiben schlägt fehl).
 struct Failing;
 
-impl Transcriber for Failing {
-    fn transcribe(&mut self, _pcm: &[f32], _opts: &DecodeOpts) -> anyhow::Result<Vec<Segment>> {
+impl Engine for Failing {
+    fn capabilities(&self) -> Capabilities {
+        CAPS
+    }
+    fn decode_partial(&mut self, _pcm: &[f32], _opts: &DecodeOpts) -> anyhow::Result<Vec<Segment>> {
+        anyhow::bail!("mock failure")
+    }
+    fn decode_final(&mut self, _pcm: &[f32], _opts: &DecodeOpts) -> anyhow::Result<Vec<Segment>> {
         anyhow::bail!("mock failure")
     }
     fn speech_ranges(&mut self, pcm: &[f32]) -> anyhow::Result<Vec<Range<usize>>> {
