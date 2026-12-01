@@ -1220,11 +1220,41 @@ pub struct Config {
     pub diagnose: DiagnoseCfg,
 }
 
+pub const SILERO_VAD_FILE: &str = "ggml-silero-v5.1.2.bin";
+pub const PARAKEET_INT8_ID: &str = "parakeet-tdt-0.6b-v3-int8";
+
+/// Datenverzeichnis für heruntergeladene Modelle.
+pub fn models_dir() -> PathBuf {
+    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("dictate/models")
+}
+
+pub fn parakeet_int8_path() -> PathBuf {
+    models_dir().join(PARAKEET_INT8_ID)
+}
+
+/// Standardmodell der gebauten Fassung. Explizite Pfade in der Konfiguration gehen vor.
+pub fn default_model() -> String {
+    if cfg!(all(feature = "onnx", not(feature = "cuda"))) {
+        parakeet_int8_path().display().to_string()
+    } else {
+        "~/.local/share/dictate/models/ggml-large-v3-turbo-q5_0.bin".into()
+    }
+}
+
+/// Lege das für Parakeet ebenfalls benötigte VAD-Modell zum Katalogordner.
+pub fn default_vad_model() -> String {
+    if cfg!(all(feature = "onnx", not(feature = "cuda"))) {
+        models_dir().join(SILERO_VAD_FILE).display().to_string()
+    } else {
+        "~/.local/share/dictate/models/ggml-silero-v5.1.2.bin".into()
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Config {
-            model: "~/.local/share/dictate/models/ggml-large-v3-turbo-q5_0.bin".into(),
-            vad_model: "~/.local/share/dictate/models/ggml-silero-v5.1.2.bin".into(),
+            model: default_model(),
+            vad_model: default_vad_model(),
             language: "de".into(),
             source: String::new(),
             max_gain_db: DEFAULT_MAX_GAIN_DB,
@@ -2032,6 +2062,18 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn omitted_model_uses_build_default_and_explicit_model_wins() {
+        let cfg = Config::from_toml("").unwrap();
+        assert_eq!(cfg.model, default_model());
+        assert_eq!(cfg.vad_model, default_vad_model());
+        let rendered: toml::Value = toml::from_str(&cfg.render_toml("").unwrap()).unwrap();
+        assert!(rendered.get("model").is_none());
+        assert!(rendered.get("vad_model").is_none());
+        assert_eq!(Config::from_toml("model = \"custom-model.bin\"").unwrap().model, "custom-model.bin");
+        assert_eq!(Config::from_toml("model = \"custom-model-folder\"").unwrap().model, "custom-model-folder");
+    }
 
     #[test]
     fn empty_file_gives_defaults() {

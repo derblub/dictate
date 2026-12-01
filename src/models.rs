@@ -27,8 +27,9 @@
 //! Katalog bekannter Modelle und Liste der installierten Dateien. Heruntergeladen wird im Einstellungsfenster
 //! (Fortschritt, SHA-256-Prüfung), der Daemon liefert hier nur die Daten für `list_models`.
 
+use crate::config::SILERO_VAD_FILE;
+pub use crate::config::{models_dir, parakeet_int8_path, PARAKEET_INT8_ID};
 use serde_json::{json, Value};
-use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Engine {
@@ -174,7 +175,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         engine: Engine::SileroVad,
         languages: Languages::Independent,
         files: &[CatalogFile {
-            name: "ggml-silero-v5.1.2.bin",
+            name: SILERO_VAD_FILE,
             url: "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin",
             sha256: "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf",
             size: 885_098,
@@ -186,7 +187,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         note: "Silero voice activity detection (needed next to every Whisper model).",
     },
     CatalogEntry {
-        id: "parakeet-tdt-0.6b-v3-int8",
+        id: PARAKEET_INT8_ID,
         engine: Engine::Parakeet,
         languages: Languages::Listed(&[
             "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it", "lt", "lv", "mt", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv",
@@ -205,11 +206,6 @@ pub const CATALOG: &[CatalogEntry] = &[
 /// Modell aus dem Katalog nach Id.
 pub fn find(id: &str) -> Option<&'static CatalogEntry> {
     CATALOG.iter().find(|e| e.id == id)
-}
-
-/// Verzeichnis der Modelle: `~/.local/share/dictate/models`.
-pub fn models_dir() -> PathBuf {
-    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("dictate/models")
 }
 
 /// Eine installierte Modelldatei.
@@ -283,7 +279,11 @@ mod tests {
         assert_eq!(find("small").unwrap().files[0].name, "ggml-small.bin");
         assert!(find("nope").is_none());
         let c = crate::config::Config::default();
-        assert!(c.model.ends_with(find("large-v3-turbo-q5_0").unwrap().files[0].name));
+        if cfg!(all(feature = "onnx", not(feature = "cuda"))) {
+            assert_eq!(c.model_path(), parakeet_int8_path());
+        } else {
+            assert!(c.model.ends_with(find("large-v3-turbo-q5_0").unwrap().files[0].name));
+        }
         assert!(c.vad_model.ends_with(find("silero-v5.1.2").unwrap().files[0].name));
     }
 
