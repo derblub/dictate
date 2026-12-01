@@ -158,8 +158,9 @@ model. Put the four files of [istupakov/parakeet-tdt-0.6b-v3-onnx](https://huggi
 (`nemo128.onnx`, `encoder-model.int8.onnx`, `decoder_joint-model.int8.onnx`, `vocab.txt`, together 671 MB) into one
 folder and set `model = "~/.local/share/dictate/models/parakeet-tdt-0.6b-v3-onnx"` in `config.toml`. The Silero VAD
 model is still needed. dictate checks that the configured Whisper file or each required file in the Parakeet folder
-is a non-empty regular file before loading it. Custom model files have no catalog checksum. A model catalog and a
-per-profile choice in the settings window are planned.
+is a non-empty regular file before loading it. Custom model files have no catalog checksum. The built-in catalog
+records sizes and SHA-256 checksums for the four Parakeet int8 files. Download Parakeet manually for now. Catalog
+metadata in the settings window and model choice per profile are planned.
 
 What differs from Whisper: Parakeet detects the language itself (a fixed `language` has no effect, and a one-word
 recording such as "Ja." may come back as "Yeah."), it takes no vocabulary hints (`vocabulary.terms` has no effect;
@@ -169,8 +170,9 @@ Intel i7-7700K with four threads a 20 s recording takes 1.3 to 1.5 s and the eng
 window takes about 0.2 s (measured with ONNX Runtime 1.29, newer versions are faster). Parakeet int8 is somewhat less accurate than Whisper on German test sentences
 (`PLAN-features.md`, 3.1), so Whisper on a GPU stays the default.
 
-Parakeet TDT 0.6B v3 is © NVIDIA, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); the ONNX
-export is by istupakov. dictate does not ship the model.
+[Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) is © NVIDIA and licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The ONNX export and int8 quantization are by istupakov.
+dictate does not ship the model.
 
 Download the speech models in the settings window (page "Model"). The Noctalia template
 is at `/usr/share/dictate/dictate.json.tmpl` (see [Colors](#colors)).

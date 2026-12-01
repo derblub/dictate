@@ -1,8 +1,8 @@
 # Plan: kleine Funktionen und freie Modellwahl (Bausteine 7 und 8)
 
 Stand 01.12.2026: **F1 bis F4 sind umgesetzt** (F2: PR #17), **E0 ist gemessen und entschieden, E1 bis E3 sind umgesetzt**
-(E2: PR #19, E3: PR #20). **E4 ist begonnen:** lokale Dateiprüfung beim Laden eigener Modelle. F5 und die übrigen
-Schritte sind offen. Die fünf offenen Entscheidungen aus Abschnitt 3.4 hat Daniel am 26.11.2026
+(E2: PR #19, E3: PR #20). **E4 ist begonnen:** lokale Dateiprüfung beim Laden eigener Modelle und Katalogdaten für Whisper und Parakeet int8.
+F5 und die übrigen Schritte sind offen. Die fünf offenen Entscheidungen aus Abschnitt 3.4 hat Daniel am 26.11.2026
 getroffen; sie stehen dort und sind in den betroffenen Schritten nachgezogen. Dieser Plan gehört zu `ROADMAP.md`
 (Bausteine 7 und 8). Er hält fest, was Daniel am 25./26.11. wünschte: das GlobalShortcuts-Portal prüfen (Ergebnis: Abschnitt 1), vier kleine
 Funktionen planen (Abschnitt 2) und eine freie Modellwahl über mehrere Erkennungs-Engines samt CPU-Weg planen
@@ -463,7 +463,11 @@ Prüfsumme, Anzeige der Daten im Katalog der Einstellungen, Test mit eigenem Mod
 *Erster Teil:* Der vorhandene `model`-Pfad wird beim Laden geprüft. Whisper braucht eine reguläre, nicht leere Datei.
 Für Parakeet gilt das für alle vier benötigten Dateien; die vorhandene Auswahl mit Vorrang für int8 gilt weiter.
 Tests verwenden Attrappen für gültige, fehlende und leere Dateien. README beschreibt die Dateiprüfung.
-*Offen:* Katalogdaten für Whisper und Parakeet, Mehrdateien-Download samt Prüfsummen, Anzeige in den Einstellungen
+*Zweiter Teil:* Der Katalog enthält Engine, Sprachangaben, Plattenbedarf als Summe der Dateigrößen, RAM- und
+VRAM-Richtwerte, Lizenz und Namensnennung. Speicherwerte ohne passenden Beleg bleiben offen. Die vier Dateien für
+Parakeet int8 stehen mit Größe und SHA-256 im Katalog und verweisen auf eine feste Revision des ONNX-Exports.
+Die bisherige `list_models`-Antwort für den Ein-Datei-Download bleibt kompatibel.
+*Offen:* Mehrdateien-Download samt Prüfsummen und Abbruch bei falscher Prüfsumme, Anzeige in den Einstellungen
 einschließlich „unverified“ für eigene Modelle. E3a folgt nach E4.
 
 **E5 Wahl je Profil und in den Einstellungen.**
