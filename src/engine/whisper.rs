@@ -40,10 +40,58 @@ use whisper_rs::{
 
 pub(super) const CAPABILITIES: Capabilities = Capabilities { vocabulary_prompt: true, language_hint: true, preview_window: None, warmup: true };
 
+/// Silero-VAD über whisper.cpp (CPU, 1 Thread). Eigene Struktur, damit auch Engines ohne Whisper (Parakeet, E3) dieselbe
+/// Sprachabgrenzung bekommen; `whisper_rs` bleibt in diesem Modul.
+pub(super) struct SileroVad {
+    ctx: WhisperVadContext,
+}
+
+impl SileroVad {
+    pub(super) fn load(cfg: &Config) -> Result<SileroVad> {
+        // whisper.cpp/ggml-Logs über tracing (target whisper_rs::*), nicht auf stderr
+        whisper_rs::install_logging_hooks();
+        let vad_model = cfg.vad_model_path();
+        if !vad_model.is_file() {
+            bail!("VAD model not found: {}", vad_model.display());
+        }
+        let mut vp = WhisperVadContextParams::new();
+        vp.set_n_threads(1);
+        // CPU, 1 Thread: Silero ist sequentiell, mehr Threads kosten nur (4 Threads: 156 ms, 1 Thread: 48 ms
+        // für 10 s). Auf der GPU stürzt der VAD-Kontext ab (SIGABRT, 22.10.2026).
+        vp.set_use_gpu(false);
+        let ctx = WhisperVadContext::new(vad_model.to_str().context("VAD model path is not UTF-8")?, vp)
+            .map_err(|e| anyhow!("loading VAD model {}: {e}", vad_model.display()))?;
+        Ok(SileroVad { ctx })
+    }
+
+    pub(super) fn ranges(&mut self, pcm: &[f32]) -> Result<Vec<Range<usize>>> {
+        if pcm.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut params = WhisperVadParams::new();
+        // Schwelle und Pausen wie im Vortest (Silero-Defaults, kurze Pausen zusammenhalten)
+        params.set_threshold(0.5);
+        params.set_min_speech_duration(250);
+        params.set_min_silence_duration(100);
+        params.set_speech_pad(30);
+        let segs = self.ctx.segments_from_samples(params, pcm).map_err(|e| anyhow!("VAD failed: {e}"))?;
+        let mut out = Vec::new();
+        for s in segs {
+            // Zentisekunden -> Samples bei 16 kHz
+            let a = ((s.start * 160.0) as usize).min(pcm.len());
+            let b = ((s.end * 160.0) as usize).min(pcm.len());
+            if b > a {
+                out.push(a..b);
+            }
+        }
+        Ok(out)
+    }
+}
+
 pub struct WhisperEngine {
     // Reihenfolge = Drop-Reihenfolge: erst Zustand und VAD, dann der Kontext
     state: WhisperState,
-    vad: WhisperVadContext,
+    vad: SileroVad,
     _ctx: WhisperContext,
     language: String,
     /// Sprache dieser Sitzung (Profil), sonst `language`
@@ -56,23 +104,17 @@ impl WhisperEngine {
         // whisper.cpp/ggml-Logs über tracing (target whisper_rs::*), nicht auf stderr
         whisper_rs::install_logging_hooks();
         let model = cfg.model_path();
-        let vad_model = cfg.vad_model_path();
         if !model.is_file() {
             bail!("model not found: {}", model.display());
         }
-        if !vad_model.is_file() {
-            bail!("VAD model not found: {}", vad_model.display());
+        // Fehlt das VAD-Modell, meldet das vor dem Laden des (großen) Whisper-Modells
+        if !cfg.vad_model_path().is_file() {
+            bail!("VAD model not found: {}", cfg.vad_model_path().display());
         }
         let ctx =
             WhisperContext::new_with_params(&model, WhisperContextParameters::default()).map_err(|e| anyhow!("loading model {}: {e}", model.display()))?;
         let state = ctx.create_state().map_err(|e| anyhow!("creating whisper state: {e}"))?;
-        let mut vp = WhisperVadContextParams::new();
-        vp.set_n_threads(1);
-        // CPU, 1 Thread: Silero ist sequentiell, mehr Threads kosten nur (4 Threads: 156 ms, 1 Thread: 48 ms
-        // für 10 s). Auf der GPU stürzt der VAD-Kontext ab (SIGABRT, 22.10.2026).
-        vp.set_use_gpu(false);
-        let vad = WhisperVadContext::new(vad_model.to_str().context("VAD model path is not UTF-8")?, vp)
-            .map_err(|e| anyhow!("loading VAD model {}: {e}", vad_model.display()))?;
+        let vad = SileroVad::load(cfg)?;
         Ok(WhisperEngine { state, vad, _ctx: ctx, language: cfg.language.clone(), session_language: None, threads: cfg.threads.max(1) as i32 })
     }
 }
@@ -140,26 +182,7 @@ impl Engine for WhisperEngine {
     }
 
     fn speech_ranges(&mut self, pcm: &[f32]) -> Result<Vec<Range<usize>>> {
-        if pcm.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut params = WhisperVadParams::new();
-        // Schwelle und Pausen wie im Vortest (Silero-Defaults, kurze Pausen zusammenhalten)
-        params.set_threshold(0.5);
-        params.set_min_speech_duration(250);
-        params.set_min_silence_duration(100);
-        params.set_speech_pad(30);
-        let segs = self.vad.segments_from_samples(params, pcm).map_err(|e| anyhow!("VAD failed: {e}"))?;
-        let mut out = Vec::new();
-        for s in segs {
-            // Zentisekunden -> Samples bei 16 kHz
-            let a = ((s.start * 160.0) as usize).min(pcm.len());
-            let b = ((s.end * 160.0) as usize).min(pcm.len());
-            if b > a {
-                out.push(a..b);
-            }
-        }
-        Ok(out)
+        self.vad.ranges(pcm)
     }
 
     fn set_language(&mut self, lang: Option<&str>) {

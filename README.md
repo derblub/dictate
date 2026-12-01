@@ -145,7 +145,32 @@ systemctl --user enable --now dictate.service dictate-ui.service
 
 Then add `include "/usr/share/dictate/dictate-binds.kdl"` to `~/.config/niri/config.kdl`. The package updates this file
 together with the binaries, so shortcuts, window rules and `dictate-ui` always match; do not include a copied
-`dictate-binds.kdl` as well. Download the speech models in the settings window (page "Model"). The Noctalia template
+`dictate-binds.kdl` as well. #### Parakeet on the CPU (optional, `onnx` feature)
+
+The optional Cargo feature `onnx` adds a second engine, NVIDIA Parakeet TDT 0.6B v3 run by ONNX Runtime on the CPU
+(`cargo install --path . --locked --no-default-features --features gui,ui,onnx` for a build without CUDA). It links the
+system library `libonnxruntime` (Arch package `onnxruntime`, provided by `onnxruntime-cpu` and `onnxruntime-cuda`); the
+build downloads no binaries. Without the feature nothing changes: the default build neither needs ONNX Runtime nor
+reads a model folder.
+
+The engine is chosen by `model` in the configuration: a file is a Whisper model (as before), a folder is a Parakeet
+model. Put the four files of [istupakov/parakeet-tdt-0.6b-v3-onnx](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx)
+(`nemo128.onnx`, `encoder-model.int8.onnx`, `decoder_joint-model.int8.onnx`, `vocab.txt`, together 671 MB) into one
+folder and set `model = "~/.local/share/dictate/models/parakeet-tdt-0.6b-v3-onnx"` in `config.toml`. The Silero VAD
+model is still needed. A model catalog and a per-profile choice in the settings window are planned.
+
+What differs from Whisper: Parakeet detects the language itself (a fixed `language` has no effect, and a one-word
+recording such as "Ja." may come back as "Yeah."), it takes no vocabulary hints (`vocabulary.terms` has no effect;
+`vocabulary.replacements` still apply after recognition), and it has no streaming mode, so the live preview re-decodes
+only the last two seconds and keeps the earlier words fixed. The final pass over a phrase always sees all of it. On an
+Intel i7-7700K with four threads a 20 s recording takes 1.3 to 1.5 s and the engine needs about 1.7 GB of RAM; a preview pass over the two-second
+window takes about 0.2 s (measured with ONNX Runtime 1.29, newer versions are faster). Parakeet int8 is somewhat less accurate than Whisper on German test sentences
+(`PLAN-features.md`, 3.1), so Whisper on a GPU stays the default.
+
+Parakeet TDT 0.6B v3 is © NVIDIA, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); the ONNX
+export is by istupakov. dictate does not ship the model.
+
+Download the speech models in the settings window (page "Model"). The Noctalia template
 is at `/usr/share/dictate/dictate.json.tmpl` (see [Colors](#colors)).
 
 The package builds the release tag with Arch's current Rust and takes CUDA from the packages `cuda` and

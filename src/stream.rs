@@ -189,6 +189,11 @@ pub struct Streamer {
     unaligned_run: u32,
     /// Phrasenlänge beim letzten Zwischen-Durchlauf
     hyp_covered: usize,
+    /// Gedeckeltes Vorschau-Fenster (`Capabilities::preview_window`): Anfang des Audios, das der Zwischen-Durchlauf
+    /// neu berechnet, in Phrasen-Koordinaten (0 = ganze Phrase) …
+    win_from: usize,
+    /// … und der feste Text davor (Segmenttexte unverändert aneinandergehängt, mit eigenen Leerzeichen)
+    win_text: String,
     spec: Option<Speculative>,
 
     stats: Stats,
@@ -222,6 +227,8 @@ impl Streamer {
             cur_tail: Vec::new(),
             unaligned_run: 0,
             hyp_covered: 0,
+            win_from: 0,
+            win_text: String::new(),
             spec: None,
             stats: Stats::default(),
             log_text: true,
@@ -362,6 +369,8 @@ impl Streamer {
         self.cur_tail.clear();
         self.unaligned_run = 0;
         self.hyp_covered = 0;
+        self.win_from = 0;
+        self.win_text.clear();
         self.spec = None;
     }
 
@@ -415,6 +424,7 @@ impl Streamer {
         self.ranges = self.ranges.iter().filter(|r| r.end > n).map(|r| r.start.saturating_sub(n)..r.end - n).collect();
         self.vad_upto = self.vad_upto.saturating_sub(n);
         self.hyp_covered = self.hyp_covered.saturating_sub(n);
+        self.win_from = self.win_from.saturating_sub(n);
         if let Some(s) = &mut self.spec {
             // Vorab-Ergebnis bleibt gültig, wenn nur Stille vor der Sprache wegfällt
             if s.first >= n {
@@ -465,7 +475,10 @@ impl Streamer {
 
     fn partial_pass(&mut self, t: &mut dyn Engine, silence: usize) -> anyhow::Result<()> {
         let len = self.phrase.len();
-        let pcm = self.decode_input(&self.phrase[..len]);
+        // Engines mit `preview_window` rechnen nur das letzte Fenster neu, der Text davor bleibt fest
+        let window = t.capabilities().preview_window;
+        let from = if window.is_some() { self.win_from.min(len) } else { 0 };
+        let pcm = self.decode_input(&self.phrase[from..len]);
         let prompt = self.prompt();
         let opts = DecodeOpts { audio_ctx: Some(self.partial_ctx(pcm.len())), beam_size: self.tun.partial_beam, prompt: t.capabilities().prompt(&prompt) };
         let t0 = Instant::now();
@@ -473,7 +486,17 @@ impl Streamer {
         self.stats.partial_passes += 1;
         self.stats.partial_ms += t0.elapsed().as_secs_f64() * 1000.0;
         self.stats.covered = self.phrase_origin + len as u64;
-        let text = filter::segments_to_text(&segs, &self.blocklist);
+        let text = match window {
+            None => filter::segments_to_text(&segs, &self.blocklist),
+            Some(w) => {
+                // Segmente sind Wörter mit eigenem Leerzeichen: unverändert aneinanderhängen (`join` würde
+                // gleiche Nachbarwörter und Satzzeichen anfassen), dann die Phrase wie sonst bereinigen
+                let mut whole = self.win_text.clone();
+                append_words(&mut whole, &segs);
+                self.advance_window(&segs, from, len, w);
+                filter::clean_phrase(&whole, &self.blocklist)
+            }
+        };
         // Transkripte nur mit DICTATE_DEBUG, sonst die Wortzahl
         if crate::debug_text() && self.log_text {
             tracing::debug!(len_ms = len / 16, ms = t0.elapsed().as_millis() as u64, "partial pass: {text}");
@@ -485,6 +508,30 @@ impl Streamer {
         let speech_over = silence >= ms(200);
         self.agree(text.split_whitespace().map(String::from).collect(), speech_over);
         Ok(())
+    }
+
+    /// Schiebt das Vorschau-Fenster nach vorn, wenn die berechnete Strecke `window` überschreitet: Wörter, die vor der
+    /// letzten halben Fensterlänge beginnen, werden fester Text, das Fenster beginnt kurz vor dem ersten verbliebenen
+    /// Wort (die letzte halbe Fensterlänge bleibt als Kontext). Ohne Wortzeiten oder mit nur einem Wort bleibt es.
+    /// Nur Anzeige: der finale Durchlauf sieht immer die ganze Phrase.
+    fn advance_window(&mut self, segs: &[crate::engine::Segment], from: usize, len: usize, window: std::time::Duration) {
+        let window_ms = window.as_millis() as i64;
+        let region_ms = ((len - from) / 16) as i64;
+        if region_ms <= window_ms || segs.len() < 2 {
+            return;
+        }
+        let keep_from = region_ms - window_ms / 2;
+        // Das Fenster beginnt an einem Wortanfang (Segment mit Leerzeichen davor), nie an einem Satzzeichen
+        let starts_word = |s: &crate::engine::Segment| s.text.starts_with(char::is_whitespace);
+        let k = segs.iter().position(|s| s.t0_ms >= keep_from && starts_word(s)).or_else(|| segs.iter().rposition(starts_word));
+        // Das Fenster beginnt eine halbe Frame-Länge (40 ms) vor dem ersten verbliebenen Wort
+        let Some(k) = k.filter(|k| *k > 0) else { return };
+        let start = (segs[k].t0_ms - 40).max(0) as usize * 16;
+        if from + start <= from {
+            return;
+        }
+        append_words(&mut self.win_text, &segs[..k]);
+        self.win_from = (from + start).min(len);
     }
 
     /// LocalAgreement-2: längster gemeinsamer Wortpräfix (normalisiert) der letzten zwei Hypothesen.
@@ -612,6 +659,16 @@ impl Streamer {
         self.drop_front(cut);
         Ok(())
     }
+}
+
+/// Hängt Wort-Segmente einer Engine mit `preview_window` unverändert an `acc`. Das erste Wort einer Erkennung trägt kein
+/// Leerzeichen davor; folgt es auf schon festen Text, kommt eins dazwischen (das Fenster beginnt immer an einem Wort).
+fn append_words(acc: &mut String, segs: &[crate::engine::Segment]) {
+    let Some(first) = segs.first() else { return };
+    if !acc.is_empty() && !first.text.starts_with(char::is_whitespace) {
+        acc.push(' ');
+    }
+    acc.extend(segs.iter().map(|s| s.text.as_str()));
 }
 
 /// Weiche Kanten (Hann-Flanken über `fade_in` bzw. `fade_out` Samples, je höchstens die halbe Länge) an Anfang
@@ -826,5 +883,111 @@ mod tests {
         assert_eq!(s.partial_ctx(RATE), s.tun.partial_ctx_min);
         assert_eq!(s.partial_ctx(RATE * 29), 1500);
         assert_eq!(s.partial_ctx(RATE * 10), 500 + s.tun.partial_ctx_margin);
+    }
+
+    /// Engine mit Vorschau-Fenster: erkennt je 500 ms Audio ein Wort. Der Wortname steht im Audio selbst (Block `n`
+    /// hat den Wert `n / 100`), so sieht der Test, welche Strecke der Streamer neu berechnen lässt.
+    struct Windowed {
+        lens: Vec<usize>,
+        window: Option<std::time::Duration>,
+    }
+
+    impl Engine for Windowed {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities { vocabulary_prompt: false, language_hint: false, preview_window: self.window, warmup: false }
+        }
+        fn decode_final(&mut self, _: &[f32], _: &DecodeOpts) -> anyhow::Result<Vec<crate::engine::Segment>> {
+            Ok(Vec::new())
+        }
+        fn decode_partial(&mut self, pcm: &[f32], opts: &DecodeOpts) -> anyhow::Result<Vec<crate::engine::Segment>> {
+            assert_eq!(opts.prompt, "", "an engine without a prompt must not get one");
+            self.lens.push(pcm.len());
+            // ein Wort je Lauf gleicher Werte von mindestens 400 ms (unabhängig davon, wo das Fenster beginnt)
+            let mut out: Vec<crate::engine::Segment> = Vec::new();
+            let mut i = 0;
+            while i < pcm.len() {
+                let j = pcm[i..].iter().position(|x| *x != pcm[i]).map_or(pcm.len(), |p| i + p);
+                if j - i >= ms(400) {
+                    let n = (pcm[i] * 100.0).round() as u32;
+                    let text = if out.is_empty() { format!("w{n}") } else { format!(" w{n}") };
+                    out.push(crate::engine::Segment { text, t0_ms: (i / 16) as i64, t1_ms: (j / 16) as i64, no_speech_prob: 0.0 });
+                }
+                i = j;
+            }
+            Ok(out)
+        }
+        fn speech_ranges(&mut self, pcm: &[f32]) -> anyhow::Result<Vec<Range<usize>>> {
+            Ok(std::iter::once(0..pcm.len()).collect())
+        }
+    }
+
+    /// Tonfolge aus Blöcken zu 500 ms: Block `n` hat den Wert `n / 100`
+    fn blocks(first: u32, n: u32) -> Vec<f32> {
+        (first..first + n).flat_map(|b| vec![b as f32 / 100.0; ms(500)]).collect()
+    }
+
+    fn feed(window: Option<std::time::Duration>, blocks_total: u32) -> (Streamer, Windowed, Vec<Partial>) {
+        let cfg = Config { max_gain_db: 0, max_phrase_ms: 60_000, ..Config::default() };
+        let mut s = Streamer::new(&cfg);
+        let mut t = Windowed { lens: Vec::new(), window };
+        let mut shown = Vec::new();
+        for b in 1..=blocks_total {
+            // 250-ms-Schritte, ein Block = zwei Schritte
+            for half in blocks(b, 1).chunks(ms(250)) {
+                s.push(half);
+                if let Some(p) = s.tick(&mut t).unwrap() {
+                    shown.push(p);
+                }
+            }
+        }
+        (s, t, shown)
+    }
+
+    #[test]
+    fn preview_window_caps_the_recomputed_audio_and_keeps_the_text() {
+        let window = std::time::Duration::from_secs(2);
+        let (s, t, _) = feed(Some(window), 30);
+        // 15 s Sprache: kein Durchlauf rechnet mehr als das Fenster plus einen Schritt
+        let longest = t.lens.iter().copied().max().unwrap();
+        assert!(longest <= ms(2000) + ms(500), "longest pass {} ms", longest / 16);
+        // Der angezeigte Text umfasst trotzdem die ganze Phrase, Wort für Wort in der richtigen Reihenfolge
+        let all = format!("{} {}", s.committed, s.partial().stable).trim().to_string();
+        let shown = s.partial();
+        let text = format!("{} {}", shown.stable, shown.tail);
+        let words: Vec<u32> = text.split_whitespace().map(|w| w.trim_start_matches('w').parse().unwrap()).collect();
+        assert!(words.len() >= 25, "{text} / {all}");
+        assert!(words.windows(2).all(|p| p[1] == p[0] + 1), "words out of order or repeated: {text}");
+        assert_eq!(words[0], 1, "{text}");
+    }
+
+    #[test]
+    fn engines_without_a_window_see_the_whole_phrase() {
+        let (_, t, _) = feed(None, 30);
+        // wie bisher: jeder Durchlauf rechnet die ganze Phrase neu, sie wächst bis 15 s
+        assert!(t.lens.windows(2).all(|p| p[1] >= p[0]), "{:?}", t.lens);
+        assert!(*t.lens.last().unwrap() >= ms(14_500));
+    }
+
+    #[test]
+    fn window_state_is_cleared_with_the_phrase() {
+        let (mut s, _, _) = feed(Some(std::time::Duration::from_secs(2)), 12);
+        assert!(s.win_from > 0 && !s.win_text.is_empty());
+        s.clear_phrase_state();
+        assert_eq!((s.win_from, s.win_text.as_str()), (0, ""));
+        // vorn abgeschnittenes Audio verschiebt auch den Fensteranfang
+        let (mut s, _, _) = feed(Some(std::time::Duration::from_secs(2)), 12);
+        let before = s.win_from;
+        s.drop_front(ms(1000));
+        assert_eq!(s.win_from, before - ms(1000));
+    }
+
+    #[test]
+    fn appended_words_get_one_space_at_the_seam() {
+        let seg = |t: &str| crate::engine::Segment { text: t.into(), t0_ms: 0, t1_ms: 0, no_speech_prob: 0.0 };
+        let mut acc = String::new();
+        append_words(&mut acc, &[seg("Der"), seg(" Daemon"), seg(",")]);
+        assert_eq!(acc, "Der Daemon,");
+        append_words(&mut acc, &[seg("schickt"), seg(" nein"), seg(" nein")]);
+        assert_eq!(acc, "Der Daemon, schickt nein nein", "repeated words must survive");
     }
 }

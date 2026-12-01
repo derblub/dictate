@@ -81,3 +81,36 @@ jobs:
       - run: command -v nvcc && { echo "nvcc present, this job must run without CUDA" >&2; exit 1; } || true
       - run: cargo build --release --locked --no-default-features --features gui,ui
       - run: cargo test --release --locked --no-default-features --features gui,ui
+
+  # E3 (PLAN-features.md): the Cargo feature `onnx` (Parakeet via ONNX Runtime, `ort`), the combination of the CPU package
+  # `dictate-cpu`. Links the system library from the Arch package `onnxruntime-cpu`: nothing precompiled is downloaded at
+  # build time (checked below: the binary needs libonnxruntime.so.1, and no ORT library sits in the build tree).
+  onnx:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    timeout-minutes: 90
+    env:
+      DICTATE_CI_NO_CUDA: "1"
+      DICTATE_CI_ONNX: "1"
+      CUDA_PATH: ""
+      CMAKE_CUDA_ARCHITECTURES: ""
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: arch-onnx-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: arch-onnx-
+      - run: scripts/ci-setup-arch.sh
+      - run: command -v nvcc && { echo "nvcc present, this job must run without CUDA" >&2; exit 1; } || true
+      - run: cargo build --release --locked --no-default-features --features gui,ui,onnx
+      - run: |
+          readelf -d target/release/dictate | grep -F 'libonnxruntime.so.1'
+          if readelf -d target/release/dictate | grep -Ei 'cuda|cudnn'; then echo "dictate must not need CUDA libraries" >&2; exit 1; fi
+          if find target/release -name 'libonnxruntime*' | grep .; then echo "an ONNX Runtime library was downloaded into the build tree" >&2; exit 1; fi
+      - run: cargo clippy --release --locked --all-targets --no-default-features --features gui,ui,onnx -- -D warnings
+      - run: cargo test --release --locked --no-default-features --features gui,ui,onnx

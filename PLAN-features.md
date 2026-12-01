@@ -411,6 +411,29 @@ maß t18 **1,27 bis 1,36 s**, mit ORT 1.32 (gleiche Binärdatei und Modell) **0,
 („Awesome-Modul“ statt „A Modul“). Die Schwellen aus E3 gelten darum für die dokumentierte ORT-Version und können mit einem
 Arch-Update wandern; gemessen wird auf dem Host, nicht im Container (dort 1,59 s mit `--cpus 4`).
 
+*Umsetzung (Stand 01.12.2026, Branch `derblub/dictate-e3-parakeet`):* Cargo-Feature `onnx` (nicht in `default`; `ort =2.0.0-rc.15`,
+`default-features = false`, `std` + `pkg-config`, +5 Crates), `src/engine/parakeet.rs` (einziges Modul mit `ort`: Merkmale über
+`nemo128.onnx`, Encoder, TDT-Schleife `greedy` hinter dem Trait `Joint` mit Attrappe getestet, Detokenisierer wie `onnx-asr`,
+ein Segment je Wort mit Zeiten in der Vorschau). Die Silero-VAD ist jetzt eine eigene Struktur `SileroVad` in `whisper.rs`, die
+beide Engines nutzen. Gewählt wird nach `model`: Datei = Whisper (unverändert), Ordner = Parakeet (bis E4/E5 der einzige Weg);
+ohne das Feature meldet ein Ordner einen klaren Fehler. `preview_window` wertet `stream.rs` aus (`Streamer::advance_window`): nur
+das letzte Fenster (2 s) wird neu berechnet, Wörter, die vor der letzten Fensterhälfte beginnen, werden fester Text; nur die
+Anzeige, der Endlauf sieht die ganze Phrase. Whisper (`preview_window: None`) läuft den alten Weg. Die Umgebung von ONNX Runtime
+wird einmal je Prozess angelegt (`ort` lehnt eine zweite ab, auch nach dem Entladen). Drittlizenzen: `scripts/third-party-licenses.py`
+nimmt das Feature `onnx` mit auf (kein neuer Upstream-Eintrag nötig, `cargo deny` grün ohne Änderung); CI-Job `onnx`
+(`DICTATE_CI_ONNX=1`, Paket `onnxruntime-cpu`, `--no-default-features --features gui,ui,onnx`, prüft `NEEDED libonnxruntime.so.1`
+und keine heruntergeladene Bibliothek). Speech-Lauf mit `DICTATE_SPEECH_ENGINE_MODEL=<Ordner>` und eigenen Schwellen
+`tests/speech/thresholds-parakeet.tsv` (2 Ladungen × 3 Läufe, Gesamt-CER 0,0261 und 0,0211); Referenz der 18 Sätze aus dem
+`onnx-asr`-Lauf: `tests/speech/parakeet-reference.tsv`.
+*Gemessen am 01.12.2026 auf blub (Arch `onnxruntime` 1.29, 4 Threads, `tests/engine_parakeet_real.rs`):* 18 Sätze: 7 von 218 Wörtern
+weichen vom Python-Lauf (ORT 1.32) ab (t05, t09, t16, t17; ORT-Version, nicht der Decoder); Endlauf t18 (20,6 s) Median 1,30 bis
+1,45 s (Grenze 1,5 s, wenig Luft; läuft unter Last darüber); RAM-Spitze 1,74 GB (Grenze 2 GB); Vorschau über 2 s Median 0,23 s
+(Grenze 0,25 s, einzelne Läufe bis 0,32 s); im Streamer-Lauf über t18 im Mittel 0,18 s je Vorschau-Durchlauf. Das Linken von `ort`
+mit `whisper-rs` und CUDA im selben Binary ist gebaut und läuft (offener Punkt aus E0 erledigt). `replacements` wirken, weil sie
+nach der Erkennung laufen; kein Vokabular-Hinweis im Aufruf: Test `batch_prompt_follows_the_capabilities` und der Test des
+Fensters (`Windowed` verlangt einen leeren Prompt). *Offen:* Umgebungsvariablen zum Linken auf blub (kein Systempaket
+`onnxruntime` installiert: Messung gegen die entpackte Arch-Bibliothek aus dem E0-Ordner); Takt mit mehr Last, Modellkatalog (E4).
+
 **E3a Zweites AUR-Paket `dictate-cpu` (nach E3 und E4).**
 **Entschieden (Daniel, 26.11.2026): zwei AUR-Pakete:** `dictate` (CUDA, wie heute) und `dictate-cpu` (ohne CUDA, Parakeet
 über ONNX auf der CPU). Der Name `dictate-cpu` ist im AUR frei (26.11.2026 über die AUR-RPC geprüft: nur `dictate`

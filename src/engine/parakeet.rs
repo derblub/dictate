@@ -1,0 +1,529 @@
+// Copyright (C) 2026 Daniel Kurdoghlian
+// Pushing Pixels, Vienna <https://pushingpixels.at>
+//
+// This program is free software; you can redistribute it and/or modify it
+// under the terms of the GNU General Public License as published by the Free
+// Software Foundation; either version 3 of the License, or (at your option)
+// any later version.
+//
+// This program is distributed in the hope that it will be useful, but
+// WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+// or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+// for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, see <https://www.gnu.org/licenses>.
+//
+// Additional permission under GNU GPL version 3 section 7
+//
+// If you modify this Program, or any covered work, by linking or combining
+// it with NVIDIA CUDA (the libraries of the NVIDIA CUDA Toolkit, such as
+// libcudart, libcublas and libcublasLt, and the CUDA driver library libcuda
+// of the NVIDIA driver) (or a modified version of that library), containing
+// parts covered by the terms of the NVIDIA CUDA Toolkit End User License
+// Agreement or the NVIDIA Driver License Agreement, the licensors of this
+// Program grant you additional permission to convey the resulting work.
+
+//! Parakeet TDT 0.6B v3 über ONNX Runtime (`ort`, Feature `onnx`, E3 in `PLAN-features.md`). Einziges Modul mit `ort`.
+//!
+//! Modellordner (ONNX-Export `istupakov/parakeet-tdt-0.6b-v3-onnx`, CC-BY-4.0): `nemo128.onnx` (Merkmalsberechnung, ein
+//! kleines Netz statt eigenem Mel-Code), `encoder-model.int8.onnx`, `decoder_joint-model.int8.onnx` (Vorrang vor den
+//! fp32-Dateien ohne `.int8`) und `vocab.txt`. Die Erkennung ist zustandslos: jeder Aufruf kodiert das ganze Audio neu
+//! und startet den TDT-Decoder mit leerem Zustand. Das Modell erkennt die Sprache selbst und kennt weder Prompt noch
+//! Sprachhinweis ([`CAPABILITIES`]). Das Silero-VAD ist dasselbe wie bei Whisper ([`super::whisper::SileroVad`]).
+//!
+//! Der Decoder ist die gierige TDT-Schleife von `onnx-asr`: Der Joiner liefert je Encoder-Frame (80 ms) Token- und
+//! Dauer-Logits; ein Token außer `<blk>` ändert den Decoder-Zustand, die Dauer springt über Frames, ein Frame darf
+//! höchstens [`MAX_TOKENS_PER_FRAME`] Tokens ausgeben. [`greedy`] kennt kein ONNX (Trait [`Joint`]) und ist mit einer
+//! Attrappe getestet.
+//!
+//! Zeitstempel: Die Vorschau ([`Engine::decode_partial`]) liefert **ein Segment je Wort** mit Zeiten relativ zum
+//! Eingabeanfang und ihrem eigenen Leerzeichen am Anfang; `stream.rs` setzt sie für das gedeckelte Fenster zusammen
+//! (`Capabilities::preview_window`). Der Endlauf liefert ein Segment mit dem ganzen Text.
+
+use super::whisper::SileroVad;
+use super::{Capabilities, DecodeOpts, Engine, Segment};
+use crate::config::Config;
+use anyhow::{anyhow, ensure, Context, Result};
+use ort::session::Session;
+use ort::value::Tensor;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Fenster der Live-Vorschau: int8 auf der CPU braucht 172 ms bei 1 bis 2 s, aber 294 ms bei 2 bis 4 s
+/// (`PLAN-features.md` 3.1); der Takt ist 250 ms
+pub(super) const PREVIEW_WINDOW: Duration = Duration::from_secs(2);
+
+pub(super) const CAPABILITIES: Capabilities =
+    Capabilities { vocabulary_prompt: false, language_hint: false, preview_window: Some(PREVIEW_WINDOW), warmup: true };
+
+/// Dauer eines Encoder-Frames (Faktor 8 über 10-ms-Merkmalen)
+const FRAME_MS: i64 = 80;
+/// Höchstens so viele Tokens je Frame, danach geht es einen Frame weiter (wie `onnx-asr`)
+const MAX_TOKENS_PER_FRAME: usize = 10;
+/// Breite des Encoder-Ausgangs je Frame
+const ENC_DIM: usize = 1024;
+/// Form eines LSTM-Zustands des Decoders: Schichten × Batch × Breite
+const STATE_SHAPE: [usize; 3] = [2, 1, 640];
+const STATE_LEN: usize = 2 * 640;
+const SAMPLE_RATE: i64 = 16_000;
+/// Kürzeste Eingabe des Merkmalsnetzes (200 ms)
+const MIN_SAMPLES: usize = 3_200;
+
+const PREPROCESSOR: &str = "nemo128.onnx";
+const VOCAB: &str = "vocab.txt";
+
+/// Dateien eines Modellordners: Merkmalsnetz, Encoder, Decoder/Joiner, Vokabular; int8 hat Vorrang.
+fn model_files(dir: &Path) -> Result<[PathBuf; 4]> {
+    let pick = |int8: &str, fp32: &str| -> Result<PathBuf> {
+        [int8, fp32].iter().map(|f| dir.join(f)).find(|p| p.is_file()).ok_or_else(|| anyhow!("{} (or {fp32}) not found in {}", int8, dir.display()))
+    };
+    let need = |f: &str| -> Result<PathBuf> {
+        let p = dir.join(f);
+        ensure!(p.is_file(), "{f} not found in {}", dir.display());
+        Ok(p)
+    };
+    Ok([
+        need(PREPROCESSOR)?,
+        pick("encoder-model.int8.onnx", "encoder-model.onnx")?,
+        pick("decoder_joint-model.int8.onnx", "decoder_joint-model.onnx")?,
+        need(VOCAB)?,
+    ])
+}
+
+/// Vokabular aus `vocab.txt` (`<Stück> <id>` je Zeile; `▁` steht für ein Leerzeichen am Wortanfang).
+struct Vocab {
+    /// Text je Token-ID; Sondertokens (`<unk>`, `<|…|>`, `<blk>`) sind leer
+    pieces: Vec<String>,
+    blank: usize,
+}
+
+impl Vocab {
+    fn parse(text: &str) -> Result<Vocab> {
+        let mut entries = Vec::new();
+        for (n, line) in text.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let (tok, id) = line.rsplit_once(' ').with_context(|| format!("vocab.txt line {}: expected \"<token> <id>\"", n + 1))?;
+            let id: usize = id.parse().with_context(|| format!("vocab.txt line {}: bad id", n + 1))?;
+            entries.push((tok, id));
+        }
+        ensure!(!entries.is_empty(), "vocab.txt is empty");
+        let size = entries.iter().map(|e| e.1).max().unwrap_or(0) + 1;
+        ensure!(size == entries.len() && size < 1 << 20, "vocab.txt: ids are not 0..{} without gaps", entries.len());
+        let mut pieces = vec![String::new(); size];
+        let mut blank = None;
+        for (tok, id) in entries {
+            if tok == "<blk>" {
+                blank = Some(id);
+            } else if !(tok.starts_with('<') && tok.ends_with('>') && tok.len() > 2) {
+                pieces[id] = tok.replace('\u{2581}', " ");
+            }
+        }
+        Ok(Vocab { pieces, blank: blank.context("vocab.txt has no <blk> token")? })
+    }
+
+    fn size(&self) -> usize {
+        self.pieces.len()
+    }
+}
+
+/// Ein ausgegebenes Token mit dem Frame, in dem es entstand, und der Dauer, die der Joiner dafür vorsah.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Emitted {
+    id: usize,
+    frame: usize,
+    /// Frames bis zum nächsten Token (mindestens 1)
+    frames: usize,
+}
+
+/// Ein Rechenschritt des Joiners für das TDT-Verfahren. Die echte Fassung ruft ONNX, der Test eine Attrappe.
+trait Joint {
+    /// Zustand des Decoders (LSTM)
+    type State: Clone;
+    fn init(&self) -> Self::State;
+    /// Joiner für Frame `frame` mit dem zuletzt ausgegebenen Token (`<blk>` am Anfang): Token, Dauer-Index, neuer
+    /// Zustand (nur für `Token != <blk>` zu übernehmen)
+    fn step(&mut self, frame: usize, last: usize, state: &Self::State) -> Result<(usize, usize, Self::State)>;
+}
+
+/// Gierige TDT-Dekodierung über `n_frames` Encoder-Frames.
+fn greedy<J: Joint>(joint: &mut J, n_frames: usize, blank: usize) -> Result<Vec<Emitted>> {
+    let mut state = joint.init();
+    let mut out: Vec<Emitted> = Vec::new();
+    let (mut frame, mut emitted) = (0usize, 0usize);
+    while frame < n_frames {
+        let last = out.last().map_or(blank, |e| e.id);
+        let (token, step, next) = joint.step(frame, last, &state)?;
+        if token != blank {
+            state = next;
+            out.push(Emitted { id: token, frame, frames: step.max(1) });
+            emitted += 1;
+        }
+        if step > 0 {
+            frame += step;
+            emitted = 0;
+        } else if token == blank || emitted == MAX_TOKENS_PER_FRAME {
+            frame += 1;
+            emitted = 0;
+        }
+    }
+    Ok(out)
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Leerzeichen der Stücke wie `onnx-asr` (`re.sub(r"\A\s|\s\B|(\s)\b", …)`): am Anfang und vor Zeichen, die kein
+/// Wortzeichen sind (Satzzeichen, Ende), fallen sie weg, vor einem Wortzeichen bleibt eines. `first` = Anfang des ganzen
+/// Texts (dort fällt auch ein Leerzeichen vor einem Wort weg).
+fn tidy(chunk: &str, first: bool) -> String {
+    let ch: Vec<char> = chunk.chars().collect();
+    let mut out = String::with_capacity(chunk.len());
+    for (i, &c) in ch.iter().enumerate() {
+        if c.is_whitespace() {
+            if i == 0 && first {
+                continue;
+            }
+            if ch.get(i + 1).copied().is_some_and(is_word_char) {
+                out.push(' ');
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Ein erkanntes Wort mit Zeiten (ms, relativ zum Anfang der Eingabe).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Word {
+    /// mit führendem Leerzeichen, wo der Text eins braucht: alle Wörter hintereinander ergeben den Text
+    text: String,
+    t0_ms: i64,
+    t1_ms: i64,
+}
+
+/// Tokens zu Wörtern: ein Wort beginnt an einem Stück mit führendem Leerzeichen.
+fn words(vocab: &Vocab, toks: &[Emitted]) -> Vec<Word> {
+    let mut out: Vec<Word> = Vec::new();
+    let mut raw = String::new();
+    let (mut t0, mut t1) = (0i64, 0i64);
+    let flush = |out: &mut Vec<Word>, raw: &mut String, t0: i64, t1: i64| {
+        if !raw.is_empty() {
+            let text = tidy(raw, out.is_empty());
+            if !text.trim().is_empty() {
+                out.push(Word { text, t0_ms: t0, t1_ms: t1 });
+            }
+            raw.clear();
+        }
+    };
+    for t in toks {
+        let piece = &vocab.pieces[t.id];
+        if piece.is_empty() {
+            continue;
+        }
+        if piece.starts_with(' ') {
+            flush(&mut out, &mut raw, t0, t1);
+            t0 = t.frame as i64 * FRAME_MS;
+        } else if raw.is_empty() {
+            t0 = t.frame as i64 * FRAME_MS;
+        }
+        raw.push_str(piece);
+        t1 = (t.frame + t.frames) as i64 * FRAME_MS;
+    }
+    flush(&mut out, &mut raw, t0, t1);
+    out
+}
+
+/// Der Joiner mit dem Encoder-Ausgang einer Aufnahme.
+struct OnnxJoint<'a> {
+    session: &'a mut Session,
+    /// Encoder-Ausgang `[1, ENC_DIM, T]` (Kanal-major)
+    enc: Vec<f32>,
+    frames: usize,
+    vocab: usize,
+    frame: Vec<f32>,
+}
+
+type State = (Vec<f32>, Vec<f32>);
+
+fn argmax(v: &[f32]) -> usize {
+    v.iter().enumerate().fold((0, f32::MIN), |a, (i, &x)| if x > a.1 { (i, x) } else { a }).0
+}
+
+impl Joint for OnnxJoint<'_> {
+    type State = State;
+
+    fn init(&self) -> State {
+        (vec![0.0; STATE_LEN], vec![0.0; STATE_LEN])
+    }
+
+    fn step(&mut self, frame: usize, last: usize, state: &State) -> Result<(usize, usize, State)> {
+        for (c, v) in self.frame.iter_mut().enumerate() {
+            *v = self.enc[c * self.frames + frame];
+        }
+        let mut run = || -> ort::Result<(usize, usize, State)> {
+            let out = self.session.run(ort::inputs![
+                "encoder_outputs" => Tensor::from_array(([1usize, ENC_DIM, 1], self.frame.clone()))?,
+                "targets" => Tensor::from_array(([1usize, 1], vec![last as i32]))?,
+                "target_length" => Tensor::from_array(([1usize], vec![1i32]))?,
+                "input_states_1" => Tensor::from_array((STATE_SHAPE, state.0.clone()))?,
+                "input_states_2" => Tensor::from_array((STATE_SHAPE, state.1.clone()))?,
+            ])?;
+            let (_, logits) = out["outputs"].try_extract_tensor::<f32>()?;
+            let token = argmax(&logits[..self.vocab]);
+            let step = argmax(&logits[self.vocab..]);
+            let s1 = out["output_states_1"].try_extract_tensor::<f32>()?.1.to_vec();
+            let s2 = out["output_states_2"].try_extract_tensor::<f32>()?.1.to_vec();
+            Ok((token, step, (s1, s2)))
+        };
+        run().map_err(|e| anyhow!("decoder/joiner: {e}"))
+    }
+}
+
+/// Die Umgebung von ONNX Runtime gibt es höchstens einmal je Prozess, auch nach dem Entladen: `ort` lehnt jede zweite ab
+/// („only one environment is allowed per process“), und der Daemon lädt die Engine nach `idle_unload_s` neu. Darum
+/// wird sie einmal angelegt und nie freigegeben.
+fn environment() -> Result<ort::environment::Environment> {
+    static ENV: std::sync::OnceLock<std::result::Result<ort::environment::Environment, String>> = std::sync::OnceLock::new();
+    ENV.get_or_init(|| ort::init().with_name("dictate").build().map_err(|e| format!("initializing ONNX Runtime: {e}"))).clone().map_err(|e| anyhow!(e))
+}
+
+pub struct ParakeetEngine {
+    // Reihenfolge = Drop-Reihenfolge: erst die Sitzungen, dann die Umgebung
+    pre: Session,
+    enc: Session,
+    dec: Session,
+    _env: ort::environment::Environment,
+    vocab: Vocab,
+    vad: SileroVad,
+}
+
+impl ParakeetEngine {
+    /// Lädt den Modellordner `cfg.model` und das Silero-VAD. Eigenes Einlesen aller Dateien vor dem ersten Aufruf
+    /// (ORT plant je Eingabelänge neu, [`Engine::warmup`] nimmt den ersten langsamen Lauf vorweg).
+    pub fn load(cfg: &Config) -> Result<ParakeetEngine> {
+        let dir = cfg.model_path();
+        ensure!(dir.is_dir(), "Parakeet model folder not found: {}", dir.display());
+        let [pre_f, enc_f, dec_f, vocab_f] = model_files(&dir)?;
+        let vocab = Vocab::parse(&std::fs::read_to_string(&vocab_f).with_context(|| format!("reading {}", vocab_f.display()))?)?;
+        let vad = SileroVad::load(cfg)?;
+        let env = environment()?;
+        let threads = cfg.threads.max(1);
+        let session = |f: &Path| -> Result<Session> {
+            let build = || -> ort::Result<Session> { Session::builder(&env)?.with_intra_threads(threads)?.with_inter_threads(1)?.commit_from_file(f) };
+            build().map_err(|e| anyhow!("loading {}: {e}", f.display()))
+        };
+        Ok(ParakeetEngine { pre: session(&pre_f)?, enc: session(&enc_f)?, dec: session(&dec_f)?, _env: env, vocab, vad })
+    }
+
+    /// Erkennt `pcm` (16 kHz mono) und gibt die Wörter mit Zeiten zurück.
+    fn recognize(&mut self, pcm: &[f32]) -> Result<Vec<Word>> {
+        if pcm.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Das Merkmalsnetz spiegelt den Rand (Pad reflect) und scheitert an wenigen Samples: kurze Eingaben mit Stille
+        // auffüllen (der Streamer liefert ohnehin mindestens 1 s)
+        let padded;
+        let pcm = if pcm.len() < MIN_SAMPLES {
+            padded = pcm.iter().copied().chain(std::iter::repeat(0.0)).take(MIN_SAMPLES).collect::<Vec<f32>>();
+            &padded[..]
+        } else {
+            pcm
+        };
+        let n = pcm.len();
+        let (frames, enc, enc_len) = (|| -> ort::Result<(usize, Vec<f32>, usize)> {
+            let out = self.pre.run(ort::inputs![
+                "waveforms" => Tensor::from_array(([1usize, n], pcm.to_vec()))?,
+                "waveforms_lens" => Tensor::from_array(([1usize], vec![n as i64]))?,
+            ])?;
+            let (shape, feats) = out["features"].try_extract_tensor::<f32>()?;
+            let t = shape[2] as usize;
+            let (_, flen) = out["features_lens"].try_extract_tensor::<i64>()?;
+            let eo = self.enc.run(ort::inputs![
+                "audio_signal" => Tensor::from_array(([1usize, 128, t], feats.to_vec()))?,
+                "length" => Tensor::from_array(([1usize], flen.to_vec()))?,
+            ])?;
+            let (es, e) = eo["outputs"].try_extract_tensor::<f32>()?;
+            let (_, elen) = eo["encoded_lengths"].try_extract_tensor::<i64>()?;
+            Ok((es[2] as usize, e.to_vec(), elen[0].max(0) as usize))
+        })()
+        .map_err(|e| anyhow!("Parakeet encoder: {e}"))?;
+        ensure!(enc.len() == ENC_DIM * frames, "unexpected encoder output ({} values for {frames} frames)", enc.len());
+        let mut joint = OnnxJoint { session: &mut self.dec, enc, frames, vocab: self.vocab.size(), frame: vec![0.0; ENC_DIM] };
+        let toks = greedy(&mut joint, enc_len.min(frames), self.vocab.blank)?;
+        Ok(words(&self.vocab, &toks))
+    }
+}
+
+impl Engine for ParakeetEngine {
+    fn capabilities(&self) -> Capabilities {
+        CAPABILITIES
+    }
+
+    fn decode_partial(&mut self, pcm: &[f32], _: &DecodeOpts) -> Result<Vec<Segment>> {
+        Ok(self.recognize(pcm)?.into_iter().map(|w| Segment { text: w.text, t0_ms: w.t0_ms, t1_ms: w.t1_ms, no_speech_prob: 0.0 }).collect())
+    }
+
+    fn decode_final(&mut self, pcm: &[f32], _: &DecodeOpts) -> Result<Vec<Segment>> {
+        let text: String = self.recognize(pcm)?.into_iter().map(|w| w.text).collect();
+        if text.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(vec![Segment { text, t0_ms: 0, t1_ms: pcm.len() as i64 * 1000 / SAMPLE_RATE, no_speech_prob: 0.0 }])
+    }
+
+    fn speech_ranges(&mut self, pcm: &[f32]) -> Result<Vec<Range<usize>>> {
+        self.vad.ranges(pcm)
+    }
+
+    /// Stille in der Länge von Mindesteingabe und Vorschau-Fenster: ORT plant je neuer Eingabelänge neu
+    fn warmup(&mut self) -> Result<()> {
+        for secs in [1, PREVIEW_WINDOW.as_secs() as usize] {
+            self.recognize(&vec![0.0f32; secs * SAMPLE_RATE as usize])?;
+        }
+        self.vad.ranges(&vec![0.0f32; SAMPLE_RATE as usize])?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vocab() -> Vocab {
+        let text = "<unk> 0\n<|nospeech|> 1\n\u{2581}Der 2\n\u{2581}D 3\naemon 4\n\u{2581}schickt 5\n, 6\n\u{2581}. 7\n\u{2581}a 8\n\u{2581} 9\n\u{2581}1 10\n<blk> 11\n";
+        Vocab::parse(text).unwrap()
+    }
+
+    fn tok(id: usize, frame: usize, frames: usize) -> Emitted {
+        Emitted { id, frame, frames }
+    }
+
+    #[test]
+    fn vocab_skips_special_tokens() {
+        let v = vocab();
+        assert_eq!(v.blank, 11);
+        assert_eq!(v.size(), 12);
+        assert_eq!(v.pieces[0], "");
+        assert_eq!(v.pieces[1], "");
+        assert_eq!(v.pieces[2], " Der");
+        assert_eq!(v.pieces[11], "");
+    }
+
+    #[test]
+    fn vocab_rejects_broken_files() {
+        assert!(Vocab::parse("").is_err());
+        assert!(Vocab::parse("a 0\nb 2\n<blk> 3\n").is_err(), "gap");
+        assert!(Vocab::parse("a 0\nb 1\n").is_err(), "no blank");
+        assert!(Vocab::parse("a x\n").is_err());
+    }
+
+    #[test]
+    fn tidy_follows_the_python_rule() {
+        // Anfang, vor Satzzeichen und am Ende fallen Leerzeichen weg, vor einem Wort bleibt eins
+        assert_eq!(tidy(" Der Demon .", true), "Der Demon.");
+        assert_eq!(tidy(" Hallo", true), "Hallo");
+        assert_eq!(tidy(" Hallo", false), " Hallo");
+        assert_eq!(tidy(" .", false), ".");
+        assert_eq!(tidy(" ", false), "");
+        assert_eq!(tidy("  1", false), " 1");
+        assert_eq!(tidy(" _x", false), " _x");
+    }
+
+    #[test]
+    fn words_join_to_the_whole_text() {
+        let v = vocab();
+        let toks = [tok(2, 0, 1), tok(3, 2, 1), tok(4, 3, 2), tok(5, 6, 1), tok(6, 6, 1), tok(7, 8, 1), tok(8, 9, 1), tok(9, 9, 1), tok(10, 10, 2)];
+        let w = words(&v, &toks);
+        let text: String = w.iter().map(|w| w.text.as_str()).collect();
+        // Ganzer Text über die Regel von onnx-asr
+        let raw: String = toks.iter().map(|t| v.pieces[t.id].as_str()).collect();
+        assert_eq!(text, tidy(&raw, true));
+        assert_eq!(text, "Der Daemon schickt,. a 1");
+        assert_eq!(w[0], Word { text: "Der".into(), t0_ms: 0, t1_ms: 80 });
+        // Wort aus zwei Stücken: von Frame 2 bis zum Ende des zweiten Stücks (Frame 5)
+        assert_eq!((w[1].text.as_str(), w[1].t0_ms, w[1].t1_ms), (" Daemon", 160, 400));
+        // Satzzeichen ohne eigenes Leerzeichen hängt am Wort davor
+        assert_eq!(w[2].text, " schickt,");
+        assert!(w.windows(2).all(|p| p[0].t0_ms <= p[1].t0_ms));
+    }
+
+    /// Joiner-Attrappe: Skript je Aufruf (Token, Dauer-Index); der Zustand zählt die ausgegebenen Tokens
+    struct Script {
+        steps: Vec<(usize, usize)>,
+        calls: Vec<(usize, usize, u32)>,
+    }
+
+    impl Joint for Script {
+        type State = u32;
+        fn init(&self) -> u32 {
+            0
+        }
+        fn step(&mut self, frame: usize, last: usize, state: &u32) -> Result<(usize, usize, u32)> {
+            self.calls.push((frame, last, *state));
+            let (token, step) = self.steps.get(self.calls.len() - 1).copied().unwrap_or((BLANK, 1));
+            Ok((token, step, state + 1))
+        }
+    }
+
+    const BLANK: usize = 99;
+
+    #[test]
+    fn greedy_skips_by_duration_and_keeps_state_only_for_tokens() {
+        // Frame 0: Token 5 mit Dauer 2 -> Frame 2; dort <blk> mit Dauer 0 -> ein Frame weiter; Frame 3: Token 6 Dauer 1
+        let mut j = Script { steps: vec![(5, 2), (BLANK, 0), (6, 1)], calls: vec![] };
+        let out = greedy(&mut j, 5, BLANK).unwrap();
+        assert_eq!(out, [tok(5, 0, 2), tok(6, 3, 1)]);
+        // Aufrufe: Frame, letztes Token, Zustand (nur nach Tokens erhöht, nicht nach <blk>)
+        assert_eq!(j.calls[0], (0, BLANK, 0));
+        assert_eq!(j.calls[1], (2, 5, 1));
+        assert_eq!(j.calls[2], (3, 5, 1));
+        assert_eq!(j.calls[3], (4, 6, 2));
+    }
+
+    #[test]
+    fn greedy_limits_tokens_per_frame() {
+        // Token mit Dauer 0 bleibt auf dem Frame, bis MAX_TOKENS_PER_FRAME erreicht sind
+        let mut j = Script { steps: vec![(5, 0); 30], calls: vec![] };
+        let out = greedy(&mut j, 1, BLANK).unwrap();
+        assert_eq!(out.len(), MAX_TOKENS_PER_FRAME);
+        assert!(out.iter().all(|e| e.frame == 0 && e.frames == 1));
+    }
+
+    #[test]
+    fn greedy_without_frames_decodes_nothing() {
+        let mut j = Script { steps: vec![], calls: vec![] };
+        assert!(greedy(&mut j, 0, BLANK).unwrap().is_empty());
+        assert!(j.calls.is_empty());
+    }
+
+    #[test]
+    fn model_files_prefer_int8_and_name_what_is_missing() {
+        let d = std::env::temp_dir().join(format!("dictate-pk-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(model_files(&d).unwrap_err().to_string().contains(PREPROCESSOR));
+        std::fs::write(d.join(VOCAB), "x").unwrap();
+        std::fs::write(d.join(PREPROCESSOR), "x").unwrap();
+        // Dateiauswahl: ohne Encoder eine klare Meldung, int8 vor fp32
+        let e = model_files(&d).unwrap_err().to_string();
+        assert!(e.contains("encoder-model.int8.onnx"), "{e}");
+        for f in ["encoder-model.onnx", "decoder_joint-model.onnx", "encoder-model.int8.onnx"] {
+            std::fs::write(d.join(f), "x").unwrap();
+        }
+        let files = model_files(&d).unwrap();
+        assert!(files[1].ends_with("encoder-model.int8.onnx"));
+        assert!(files[2].ends_with("decoder_joint-model.onnx"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn capabilities_match_the_plan() {
+        assert_eq!(CAPABILITIES, Capabilities { vocabulary_prompt: false, language_hint: false, preview_window: Some(Duration::from_secs(2)), warmup: true });
+        assert_eq!(CAPABILITIES.preview_window, Some(Duration::from_secs(2)));
+    }
+}
