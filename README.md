@@ -138,14 +138,35 @@ dictate is built from source, either through the AUR package or with cargo.
 
 ### Arch Linux (AUR)
 
+Two mutually exclusive AUR packages build dictate from the same release tag (`dictate-cpu` provides `dictate`):
+
+| Package | When to choose | Engine & dependencies | Default model | PKGBUILD |
+|---|---|---|---|---|
+| `dictate` | Systems with an NVIDIA GPU (Turing / RTX 20xx or newer) | whisper.cpp with CUDA + Parakeet ONNX (`cuda`, `nvidia-utils`, `onnxruntime-cpu`) | Whisper (`large-v3-turbo-q5_0` recommended) | [`packaging/aur/`](packaging/aur/) |
+| `dictate-cpu` | Systems without an NVIDIA GPU or CUDA driver | Parakeet ONNX + whisper.cpp CPU (`onnxruntime-cpu` only, no `cuda` / `nvidia-utils`) | Parakeet TDT v3 int8 + Silero VAD | [`packaging/aur/dictate-cpu/`](packaging/aur/dictate-cpu/) |
+
 ```bash
-paru -S dictate   # or another AUR helper, or makepkg -si in a clone of the AUR repository
+paru -S dictate       # NVIDIA GPU (or makepkg -si in a clone of the AUR repository)
+# or without NVIDIA / CUDA:
+paru -S dictate-cpu
+
 systemctl --user enable --now dictate.service dictate-ui.service
 ```
 
 Then add `include "/usr/share/dictate/dictate-binds.kdl"` to `~/.config/niri/config.kdl`. The package updates this file
 together with the binaries, so shortcuts, window rules and `dictate-ui` always match; do not include a copied
-`dictate-binds.kdl` as well. #### Parakeet on the CPU (optional, `onnx` feature)
+`dictate-binds.kdl` as well.
+
+Download the speech models in the settings window (page "Model"); on first start with missing models, Settings guides
+you to download the default model (`--page model`). The Noctalia template is at `/usr/share/dictate/dictate.json.tmpl`
+(see [Colors](#colors)).
+
+Both packages build with Arch's current Rust and ship no NVIDIA or ONNX binaries. For `dictate`, `whisper.cpp` is
+compiled for the GPU architectures it picks by default (Turing, RTX 20xx, and newer; cards without prebuilt code
+compile it once on the first start), so the build needs no GPU. To build only for your card, which is faster, set
+the architecture before building, for example `CMAKE_CUDA_ARCHITECTURES=86` for an RTX 30xx.
+
+#### Parakeet on the CPU (optional, `onnx` feature)
 
 The optional Cargo feature `onnx` adds a second engine, NVIDIA Parakeet TDT 0.6B v3 run by ONNX Runtime on the CPU
 (`cargo install --path . --locked --no-default-features --features gui,ui,onnx` for a build without CUDA). It links the
@@ -175,15 +196,6 @@ window takes about 0.2 s (measured with ONNX Runtime 1.29, newer versions are fa
 [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) is © NVIDIA and licensed under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The ONNX export and int8 quantization are by istupakov.
 dictate does not ship the model.
-
-Download the speech models in the settings window (page "Model"). The Noctalia template
-is at `/usr/share/dictate/dictate.json.tmpl` (see [Colors](#colors)).
-
-The package builds the release tag with Arch's current Rust and takes CUDA from the packages `cuda` and
-`nvidia-utils`; it contains no NVIDIA files. whisper.cpp is compiled for the GPU architectures it picks by default
-(Turing, RTX 20xx, and newer; cards without prebuilt code compile it once on the first start), so the build needs
-no GPU. To build only for your card, which is faster, set the architecture before building, for example
-`CMAKE_CUDA_ARCHITECTURES=86` for an RTX 30xx. The PKGBUILD lives in [`packaging/aur/`](packaging/aur/).
 
 ### From source
 
