@@ -27,11 +27,15 @@
 //! Modell-Downloads im Hintergrund-Thread: Fortschritt, SHA-256-Prüfung, erst in `.part`, dann umbenennen.
 
 use super::net::Msg;
-use dictate::http;
+use dictate::{http, models};
 use sha2::{Digest, Sha256};
-use std::io::Write;
+use std::ffi::CString;
+use std::fs::{self, OpenOptions, TryLockError};
+use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::Duration;
@@ -117,14 +121,19 @@ pub fn start(id: String, url: String, sha256: String, expected: u64, dest_dir: P
                 }
             };
             let mut last_report = std::time::Instant::now();
-            let mut last = (0u64, expected);
-            let res = download(&url, &sha256, expected, &dest_dir, &c2, |done, total| {
+            let bundle = models::find(&id).filter(|entry| entry.files.len() > 1);
+            let mut last = (0u64, bundle.map_or(expected, models::CatalogEntry::disk_bytes));
+            let report = |done, total| {
                 last = (done, total);
                 if last_report.elapsed().as_millis() >= 100 {
                     last_report = std::time::Instant::now();
                     send(done, total, DlState::Running);
                 }
-            });
+            };
+            let res = match bundle {
+                Some(entry) => download_bundle(entry, &dest_dir, &c2, report),
+                None => download(&url, &sha256, expected, &dest_dir, &c2, report),
+            };
             match res {
                 Ok(()) => send(last.1.max(last.0), last.1.max(last.0), DlState::Done),
                 Err(DlError::Cancelled) => send(last.0, last.1, DlState::Cancelled),
@@ -153,7 +162,7 @@ fn fail<E: std::fmt::Display>(e: E) -> DlError {
     DlError::Failed(e.to_string())
 }
 
-fn download(url: &str, sha256: &str, expected: u64, dir: &Path, cancel: &AtomicBool, mut progress: impl FnMut(u64, u64)) -> Result<(), DlError> {
+fn download(url: &str, sha256: &str, expected: u64, dir: &Path, cancel: &AtomicBool, progress: impl FnMut(u64, u64)) -> Result<(), DlError> {
     // Ohne gültige Prüfsumme gibt es keinen Download
     if !sha256_valid(sha256) {
         return Err(DlError::Failed("no valid SHA-256 for this file, refusing to download".into()));
@@ -161,8 +170,13 @@ fn download(url: &str, sha256: &str, expected: u64, dir: &Path, cancel: &AtomicB
     let sha256 = sha256.trim();
     let name = file_name_from_url(url).ok_or_else(|| DlError::Failed("bad file name in URL (only letters, digits, . _ - and the extension .bin)".into()))?;
     std::fs::create_dir_all(dir).map_err(fail)?;
-    let final_path = dir.join(&name);
-    let part = dir.join(format!("{name}.part"));
+    download_file(url, sha256, expected, &dir.join(&name), cancel, progress)
+}
+
+fn download_file(url: &str, sha256: &str, expected: u64, final_path: &Path, cancel: &AtomicBool, mut progress: impl FnMut(u64, u64)) -> Result<(), DlError> {
+    let mut name = final_path.as_os_str().to_os_string();
+    name.push(".part");
+    let part = PathBuf::from(name);
     let lim = http::Limits::transfer(CONNECT_TIMEOUT, IDLE_TIMEOUT, Some(cancel));
     let mut resp = get_following_https(url, &lim)?;
     let content_length = resp.content_length().unwrap_or(0);
@@ -186,13 +200,146 @@ fn download(url: &str, sha256: &str, expected: u64, dir: &Path, cancel: &AtomicB
         if !got.eq_ignore_ascii_case(sha256) {
             return Err(DlError::Failed(format!("SHA-256 mismatch (expected {}…, got {}…)", &sha256[..8], &got[..8])));
         }
-        std::fs::rename(&part, &final_path).map_err(fail)?;
+        std::fs::rename(&part, final_path).map_err(fail)?;
         Ok(())
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&part);
     }
     result
+}
+
+/// Der Zielordner erscheint erst nach der Prüfung aller Komponenten.
+fn download_bundle(entry: &models::CatalogEntry, dir: &Path, cancel: &AtomicBool, mut progress: impl FnMut(u64, u64)) -> Result<(), DlError> {
+    check_cancel(cancel)?;
+    fs::create_dir_all(dir).map_err(fail)?;
+
+    // Die Sperrdatei bleibt liegen, damit parallele Prozesse immer denselben Inode sperren.
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(dir.join(format!(".{}.download.lock", entry.id)))
+        .map_err(fail)?;
+    lock.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => DlError::Failed(format!("Another download for {} is running", entry.id)),
+        TryLockError::Error(error) => fail(error),
+    })?;
+
+    let prefix = format!(".{}.part-", entry.id);
+    for item in fs::read_dir(dir).map_err(fail)? {
+        let item = item.map_err(fail)?;
+        let name = item.file_name();
+        // Nur eigene alte Staging-Ordner (PID und laufende Nummer) unter der Modellsperre entfernen.
+        if name
+            .to_str()
+            .and_then(|name| name.strip_prefix(&prefix))
+            .is_some_and(|suffix| suffix.split_once('-').is_some_and(|(pid, seq)| pid.parse::<u32>().is_ok() && seq.parse::<u64>().is_ok()))
+            && item.file_type().map_err(fail)?.is_dir()
+        {
+            fs::remove_dir_all(item.path()).map_err(fail)?;
+        }
+    }
+
+    let target = dir.join(entry.id);
+    let total = entry.disk_bytes();
+    match fs::symlink_metadata(&target) {
+        Ok(meta) if meta.is_dir() => {
+            let mut done = 0;
+            for file in entry.files {
+                verify_existing(&target, file, cancel)?;
+                done += file.size;
+                progress(done, total);
+            }
+            return check_cancel(cancel);
+        }
+        Ok(_) => return Err(existing_error(&target, "the path is not a directory")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(fail(error)),
+    }
+
+    static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
+    let seq = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
+    let stage = dir.join(format!("{prefix}{}-{seq}", std::process::id()));
+    fs::create_dir(&stage).map_err(fail)?;
+    let result = (|| {
+        let mut done = 0;
+        for file in entry.files {
+            check_cancel(cancel)?;
+            if !sha256_valid(file.sha256) {
+                return Err(DlError::Failed(format!("{}: no valid SHA-256", file.name)));
+            }
+            download_file(file.url, file.sha256, file.size, &stage.join(file.name), cancel, |bytes, _| {
+                progress(done + bytes.min(file.size), total);
+            })
+            .map_err(|error| match error {
+                DlError::Failed(message) => DlError::Failed(format!("{}: {message}", file.name)),
+                DlError::Cancelled => DlError::Cancelled,
+            })?;
+            done += file.size;
+        }
+        check_cancel(cancel)?;
+        rename_bundle(&stage, &target)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&stage);
+    }
+    result
+}
+
+fn check_cancel(cancel: &AtomicBool) -> Result<(), DlError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(DlError::Cancelled);
+    }
+    Ok(())
+}
+
+fn existing_error(dir: &Path, reason: &str) -> DlError {
+    DlError::Failed(format!("Existing model folder {}: {reason}. Move or remove the folder, then download again.", dir.display()))
+}
+
+fn verify_existing(dir: &Path, file: &models::CatalogFile, cancel: &AtomicBool) -> Result<(), DlError> {
+    check_cancel(cancel)?;
+    let error = |reason| existing_error(dir, &format!("{} {reason}", file.name));
+    let mut input = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(dir.join(file.name))
+        .map_err(|e| error(if e.kind() == io::ErrorKind::NotFound { "is missing" } else { "cannot be opened for verification" }))?;
+    let meta = input.metadata().map_err(|_| error("cannot be inspected"))?;
+    if !meta.is_file() || meta.len() != file.size {
+        return Err(error("is not a regular file of the expected size"));
+    }
+    let mut hash = Sha256::new();
+    let mut buf = [0; 64 * 1024];
+    loop {
+        check_cancel(cancel)?;
+        let n = input.read(&mut buf).map_err(|_| error("cannot be read"))?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    if !hex(&hash.finalize()).eq_ignore_ascii_case(file.sha256) {
+        return Err(error("has a different SHA-256 checksum"));
+    }
+    Ok(())
+}
+
+fn rename_bundle(stage: &Path, target: &Path) -> Result<(), DlError> {
+    let src = CString::new(stage.as_os_str().as_bytes()).map_err(fail)?;
+    let dst = CString::new(target.as_os_str().as_bytes()).map_err(fail)?;
+    // SAFETY: beide C-Strings sind gültig und bleiben bis zum Ende des Aufrufs am Leben.
+    let result = unsafe { libc::renameat2(libc::AT_FDCWD, src.as_ptr(), libc::AT_FDCWD, dst.as_ptr(), libc::RENAME_NOREPLACE) };
+    if result == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::AlreadyExists {
+        return Err(existing_error(target, "the path appeared during the download"));
+    }
+    Err(fail(error))
 }
 
 fn hex(b: &[u8]) -> String {
@@ -202,8 +349,6 @@ fn hex(b: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
-    use std::sync::atomic::Ordering;
 
     #[test]
     fn name_from_url() {
@@ -307,6 +452,126 @@ mod tests {
 
     fn tmpdir(n: &str) -> PathBuf {
         std::env::temp_dir().join(format!("dictate-dl-{n}-{}", std::process::id()))
+    }
+
+    fn bundle_fixture(second: &[u8]) -> (models::CatalogEntry, [Arc<std::sync::atomic::AtomicUsize>; 2]) {
+        let file = |name, body: &[u8], expected: &[u8]| {
+            let (port, hits) = serve_raw("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", body.to_vec());
+            (
+                models::CatalogFile {
+                    name,
+                    url: Box::leak(format!("http://{}:{port}/{name}", std::net::Ipv4Addr::LOCALHOST).into_boxed_str()),
+                    sha256: Box::leak(sha(expected).into_boxed_str()),
+                    size: expected.len() as u64,
+                },
+                hits,
+            )
+        };
+        let (first, first_hits) = file("encoder.onnx", b"encoder", b"encoder");
+        let (second, second_hits) = file("vocab.txt", second, b"vocab");
+        let entry = models::CatalogEntry { id: "fixture", files: Box::leak(Box::new([first, second])), ..*models::find("parakeet-tdt-0.6b-v3-int8").unwrap() };
+        (entry, [first_hits, second_hits])
+    }
+
+    fn assert_no_stage(dir: &Path) {
+        assert!(fs::read_dir(dir).unwrap().all(|item| !item.unwrap().file_name().to_string_lossy().starts_with(".fixture.part-")));
+    }
+
+    #[test]
+    fn bundle_publishes_all_files_and_reuses_verified_folder() {
+        let (entry, hits) = bundle_fixture(b"vocab");
+        let dir = tmpdir("bundle-ok");
+        let stale = dir.join(".fixture.part-12-34");
+        fs::create_dir_all(&stale).unwrap();
+        fs::write(stale.join("encoder.onnx.part"), b"stale").unwrap();
+        let other = dir.join(".other.part-12-34");
+        fs::create_dir(&other).unwrap();
+        let target = dir.join(entry.id);
+        let mut last = 0;
+        let cancel = AtomicBool::new(false);
+        assert!(download_bundle(&entry, &dir, &cancel, |done, total| {
+            assert!(!target.exists());
+            assert!(done >= last && done <= total);
+            assert_eq!(total, 12);
+            last = done;
+        })
+        .is_ok());
+        assert_eq!(last, 12);
+        assert_eq!(fs::read(target.join("encoder.onnx")).unwrap(), b"encoder");
+        assert_eq!(fs::read(target.join("vocab.txt")).unwrap(), b"vocab");
+        assert_no_stage(&dir);
+        assert!(other.is_dir());
+        assert!(download_bundle(&entry, &dir, &cancel, |_, _| {}).is_ok());
+        assert!(hits.iter().all(|hits| hits.load(Ordering::Relaxed) == 1));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bundle_wrong_second_checksum_leaves_no_model_or_stage() {
+        let (entry, hits) = bundle_fixture(b"wrong");
+        let dir = tmpdir("bundle-bad");
+        let result = download_bundle(&entry, &dir, &AtomicBool::new(false), |_, _| {});
+        assert!(matches!(result, Err(DlError::Failed(m)) if m.contains("vocab.txt: SHA-256 mismatch")));
+        assert!(hits.iter().all(|hits| hits.load(Ordering::Relaxed) == 1));
+        assert!(!dir.join(entry.id).exists());
+        assert_no_stage(&dir);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bundle_cancellation_cleans_staging_and_keeps_target_absent() {
+        let (entry, hits) = bundle_fixture(b"vocab");
+        let dir = tmpdir("bundle-cancel");
+        let cancel = AtomicBool::new(false);
+        let result = download_bundle(&entry, &dir, &cancel, |done, _| {
+            if done > entry.files[0].size {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        });
+        assert!(matches!(result, Err(DlError::Cancelled)));
+        assert!(hits.iter().all(|hits| hits.load(Ordering::Relaxed) == 1));
+        assert!(!dir.join(entry.id).exists());
+        assert_no_stage(&dir);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bundle_keeps_incomplete_or_changed_existing_folder() {
+        let (entry, hits) = bundle_fixture(b"vocab");
+        let dir = tmpdir("bundle-existing");
+        let target = dir.join(entry.id);
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("encoder.onnx"), b"encoder").unwrap();
+        let verify = || download_bundle(&entry, &dir, &AtomicBool::new(false), |_, _| {});
+        let assert_error = |result, reason| {
+            assert!(matches!(result, Err(DlError::Failed(m))
+                if m.contains(target.to_str().unwrap()) && m.contains(reason) && m.contains("Move or remove")));
+        };
+        assert_error(verify(), "vocab.txt is missing");
+        assert!(!target.join("vocab.txt").exists());
+        fs::write(target.join("vocab.txt"), b"wrong").unwrap();
+        assert_error(verify(), "vocab.txt has a different SHA-256 checksum");
+        assert_eq!(fs::read(target.join("encoder.onnx")).unwrap(), b"encoder");
+        assert_eq!(fs::read(target.join("vocab.txt")).unwrap(), b"wrong");
+        assert!(hits.iter().all(|hits| hits.load(Ordering::Relaxed) == 0));
+        assert_no_stage(&dir);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bundle_never_replaces_a_target_created_during_download() {
+        let (entry, _) = bundle_fixture(b"vocab");
+        let dir = tmpdir("bundle-race");
+        let target = dir.join(entry.id);
+        let result = download_bundle(&entry, &dir, &AtomicBool::new(false), |done, total| {
+            if done == total && !target.exists() {
+                fs::create_dir(&target).unwrap();
+            }
+        });
+        assert!(matches!(result, Err(DlError::Failed(m)) if m.contains("appeared during the download")));
+        assert_eq!(fs::read_dir(target).unwrap().count(), 0);
+        assert_no_stage(&dir);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
