@@ -4,7 +4,7 @@
 # Geführter Erststart (E3a): fehlendes Modell/Silero-VAD im Overlay (einmalig anklickbar) sowie Mod+E und Mod+Shift+E.
 # Wird von tests/wayland/run.sh vor logout.sh eingebunden.
 
-settings_calls() { grep -c '^dictate-settings \[--page\] \[model\]$' "$FAKE_LOG" 2>/dev/null || echo 0; }
+settings_calls() { grep -c '^dictate-settings \[--page\] \[model\]$' "$FAKE_LOG" 2>/dev/null || true; }
 more_settings() { (($(settings_calls) > $1)); }
 
 touch "$D/model_missing"

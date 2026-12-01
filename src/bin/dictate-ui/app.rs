@@ -105,7 +105,6 @@ impl TimedHint {
     fn end(&mut self) -> bool {
         let was = self.pending || self.until.is_some();
         self.pending = false;
-        self.shown = false;
         if let Some(t) = self.until.take() {
             // läuft noch (ein abgelaufener Zeitgeber hat `until` selbst geleert)
             t.remove();

@@ -1243,12 +1243,20 @@ pub fn parakeet_int8_path() -> PathBuf {
     models_dir().join(PARAKEET_INT8_ID)
 }
 
+fn default_model_entry_path(name: &str) -> String {
+    if dirs::data_dir().is_some_and(|dir| dirs::home_dir().is_some_and(|home| dir == home.join(".local/share"))) {
+        format!("~/.local/share/dictate/models/{name}")
+    } else {
+        models_dir().join(name).display().to_string()
+    }
+}
+
 /// Standardmodell der gebauten Fassung. Explizite Pfade in der Konfiguration gehen vor.
 pub fn default_model() -> String {
     if cfg!(all(feature = "onnx", not(feature = "cuda"))) {
         parakeet_int8_path().display().to_string()
     } else {
-        "~/.local/share/dictate/models/ggml-large-v3-turbo-q5_0.bin".into()
+        default_model_entry_path("ggml-large-v3-turbo-q5_0.bin")
     }
 }
 
@@ -1257,7 +1265,7 @@ pub fn default_vad_model() -> String {
     if cfg!(all(feature = "onnx", not(feature = "cuda"))) {
         models_dir().join(SILERO_VAD_FILE).display().to_string()
     } else {
-        "~/.local/share/dictate/models/ggml-silero-v5.1.2.bin".into()
+        default_model_entry_path(SILERO_VAD_FILE)
     }
 }
 
