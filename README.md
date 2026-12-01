@@ -172,6 +172,10 @@ the compute capabilities in the environment, such as `CMAKE_CUDA_ARCHITECTURES=8
 a different `nvcc`. Cargo does not notice a later change to these variables: run `cargo clean -p whisper-rs-sys`
 before building again.
 
+Without an NVIDIA GPU or the CUDA toolkit, build the CPU-only variant: `cargo install --path . --locked
+--no-default-features --features gui,ui` (the Cargo feature `cuda` is on by default). Whisper then runs on the CPU, which
+is slow with the large model.
+
 Download the speech models in the settings window (page "Model"), or place them under
 `~/.local/share/dictate/models/` yourself: `ggml-large-v3-turbo-q5_0.bin` from
 [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp) and `ggml-silero-v5.1.2.bin` from

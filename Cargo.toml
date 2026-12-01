@@ -26,7 +26,10 @@ path = "src/bin/dictate-ui/main.rs"
 required-features = ["ui"]
 
 [features]
-default = ["gui", "ui"]
+default = ["gui", "ui", "cuda"]
+# whisper.cpp with the CUDA backend (E2, PLAN-features.md). On by default, so the standard build is unchanged. Without it
+# (`--no-default-features --features gui,ui`) whisper.cpp is built for the CPU only and needs no CUDA toolkit.
+cuda = ["whisper-rs/cuda"]
 gui = ["dep:eframe", "dep:egui", "dep:sha2", "dep:image", "dep:skrifa"]
 ui = ["dep:gtk", "dep:gtk4-layer-shell", "dep:async-channel", "dep:niri-ipc", "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-misc"]
 
@@ -42,7 +45,7 @@ hound = "3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 dirs = "5"
-whisper-rs = { version = "0.16", features = ["cuda", "tracing_backend"] }
+whisper-rs = { version = "0.16", features = ["tracing_backend"] }
 libpulse-binding = "2"
 libpulse-simple-binding = "2"
 signal-hook = "0.3"

@@ -55,3 +55,29 @@ jobs:
       - run: scripts/ci-setup-arch.sh
       - run: echo /opt/cuda/bin >> "$GITHUB_PATH"
       - run: scripts/check.sh --only unit
+
+  # E2 (PLAN-features.md): the build without the Cargo feature `cuda`, in a container without the package `cuda`.
+  # Builds whisper.cpp for the CPU and runs the unit tests of that build; the default build above stays as it is.
+  cpu:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    timeout-minutes: 90
+    env:
+      DICTATE_CI_NO_CUDA: "1"
+      CUDA_PATH: ""
+      CMAKE_CUDA_ARCHITECTURES: ""
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: arch-cpu-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: arch-cpu-
+      - run: scripts/ci-setup-arch.sh
+      - run: command -v nvcc && { echo "nvcc present, this job must run without CUDA" >&2; exit 1; } || true
+      - run: cargo build --release --locked --no-default-features --features gui,ui
+      - run: cargo test --release --locked --no-default-features --features gui,ui

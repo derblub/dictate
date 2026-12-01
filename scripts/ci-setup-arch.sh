@@ -15,22 +15,27 @@
 # GPU genügt der Stub des Toolkits (`lib64/stubs/libcuda.so`, SONAME libcuda.so.1): er lädt, jeder Aufruf meldet
 # CUDA_ERROR_STUB_LIBRARY, und kein Test ohne `--ignored` ruft CUDA (U5c: alle Test-Binaries im Container mit dem Stub
 # grün). Eingebunden über ld.so.conf.d, nur im Container.
+#
+# DICTATE_CI_NO_CUDA=1 (Job `cpu` in ci.yml, E2 in PLAN-features.md): ohne das Paket `cuda` und ohne Stub, für den Bau
+# mit `--no-default-features --features gui,ui`.
 set -euo pipefail
 
 [[ -f /etc/arch-release ]] || { echo "FAILED: not an Arch Linux container" >&2; exit 1; }
 [[ $(id -u) -eq 0 ]] || { echo "FAILED: needs root (container only)" >&2; exit 1; }
 cd "$(dirname "$0")/.."
 
-pacman -Syu --noconfirm --needed \
-  base-devel git rustup cmake clang \
-  cuda gtk4 gtk4-layer-shell libpulse python cargo-deny
+PKGS=(base-devel git rustup cmake clang gtk4 gtk4-layer-shell libpulse python cargo-deny)
+[[ ${DICTATE_CI_NO_CUDA:-} == 1 ]] || PKGS+=(cuda)
+pacman -Syu --noconfirm --needed "${PKGS[@]}"
 # Paketcache frei machen: auf dem Runner ist der Platz knapp (CUDA allein über 5 GiB)
 rm -rf /var/cache/pacman/pkg/*
 
-mkdir -p /opt/cuda-stub
-ln -sf /opt/cuda/lib64/stubs/libcuda.so /opt/cuda-stub/libcuda.so.1
-echo /opt/cuda-stub >/etc/ld.so.conf.d/cuda-stub.conf
-ldconfig
+if [[ ${DICTATE_CI_NO_CUDA:-} != 1 ]]; then
+  mkdir -p /opt/cuda-stub
+  ln -sf /opt/cuda/lib64/stubs/libcuda.so /opt/cuda-stub/libcuda.so.1
+  echo /opt/cuda-stub >/etc/ld.so.conf.d/cuda-stub.conf
+  ldconfig
+fi
 
 rustup toolchain install # Fassung und Komponenten aus rust-toolchain.toml
 cargo fetch --locked
