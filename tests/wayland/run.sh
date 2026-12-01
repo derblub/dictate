@@ -349,6 +349,10 @@ source "$HERE/lock.sh"
 # shellcheck source=media.sh
 source "$HERE/media.sh"
 
+# --- E3a. Geführter Erststart (Hinweis im Overlay + Mod+E/Mod+Shift+E -> dictate-settings --page model) ------------
+# shellcheck source=first_start.sh
+source "$HERE/first_start.sh"
+
 # --- P28. Abmelden (W5): beendet das verschachtelte niri, darum zuletzt ---------------------------------------------------
 # shellcheck source=logout.sh
 source "$HERE/logout.sh"

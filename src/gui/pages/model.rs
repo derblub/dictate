@@ -24,7 +24,7 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-use crate::gui::{downloads, downloads::DlState, theme::*, widgets::*, App, CatalogItem};
+use crate::gui::{downloads, downloads::DlState, layout_log, theme::*, widgets::*, App, CatalogItem};
 use egui::Ui;
 
 use dictate::config::expand_tilde;
@@ -92,8 +92,88 @@ fn config_path_for(file: &str) -> String {
     }
 }
 
+fn default_model_banner(app: &mut App, ui: &mut Ui) {
+    let dir = downloads::models_dir();
+    let default = dictate::models::default_entry();
+    let vad = dictate::models::default_vad_entry();
+    let defaults = [default, vad];
+    let missing = dictate::models::missing_default_entries_in(&dir);
+
+    let running = defaults.iter().any(|e| app.downloads.get(e.id).is_some_and(|d| d.job.is_some()));
+    let failed = (!running)
+        .then(|| {
+            defaults.iter().find_map(|e| match app.downloads.get(e.id).map(|d| &d.progress.state) {
+                Some(DlState::Failed(msg)) => Some(format!("{}: {msg}", e.id)),
+                _ => None,
+            })
+        })
+        .flatten();
+    if missing.is_empty() && !running && failed.is_none() {
+        return;
+    }
+
+    let (done, total) = defaults.iter().fold((0u64, 0u64), |(d_sum, t_sum), entry| {
+        if let Some(dl) = app.downloads.get(entry.id) {
+            let total = dl.progress.total.max(entry.disk_bytes());
+            let done = match dl.progress.state {
+                DlState::Done => total,
+                _ => dl.progress.done.min(total),
+            };
+            (d_sum + done, t_sum + total)
+        } else {
+            (d_sum, t_sum)
+        }
+    });
+    let missing_bytes: u64 = missing.iter().map(|e| e.disk_bytes()).sum();
+
+    egui::Frame::new().fill(th().raised).corner_radius(CONTROL).inner_margin(egui::Margin::symmetric(20, 16)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let text_w = (ui.available_width() - 220.0).max(240.0);
+            ui.vertical(|ui| {
+                ui.set_max_width(text_w);
+                ui.label(body(if running { "Downloading default model…" } else { "Default model required for dictation" }));
+                let summary = if running {
+                    format!("{} and {} · verified with SHA-256.", default.id, vad.id)
+                } else {
+                    format!("{} and {} ({}) · verified with SHA-256.", default.id, vad.id, human(missing_bytes))
+                };
+                ui.add(egui::Label::new(small(summary)).wrap());
+                if let Some(err) = &failed {
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(text(err, Size::Small, egui::FontFamily::Proportional, th().error)).wrap());
+                }
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if running {
+                    if link_button(ui, "Cancel").clicked() {
+                        for entry in defaults {
+                            if let Some(d) = app.downloads.get(entry.id) {
+                                if let Some(j) = &d.job {
+                                    j.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                                }
+                            }
+                        }
+                    }
+                    let frac = if total > 0 { done as f32 / total as f32 } else { 0.0 };
+                    ui.label(small(format!("{:.0}%", frac * 100.0)));
+                    pixel_meter(ui, frac);
+                } else {
+                    let btn = primary_button(ui, "Download default model", true);
+                    layout_log::note(ui, || "model.download_default".into(), &btn);
+                    if btn.clicked() {
+                        app.start_default_downloads();
+                    }
+                }
+            });
+        });
+    });
+    ui.add_space(24.0);
+}
+
 pub fn show(app: &mut App, ui: &mut Ui) {
     page_header(ui, "Model", "Which recognition model runs, and how long it stays in memory.");
+    default_model_banner(app, ui);
     let errs: Vec<Option<String>> = ["model", "vad_model", "threads", "idle_unload_s"].iter().map(|k| app.err(k)).collect();
 
     group(ui, "Active model", |ui| {

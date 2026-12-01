@@ -92,9 +92,14 @@ fn main() -> eframe::Result<()> {
             std::process::exit(1);
         }
     };
-    // Mit `--page NAME` direkt auf eine Seite starten (Tests, Desktop-Aktionen)
+    // Mit `--page NAME` direkt auf eine Seite starten (Tests, Desktop-Aktionen); ohne `--page` auf Model, solange
+    // Modell oder Silero-VAD fehlen
     let args: Vec<String> = std::env::args().collect();
-    let start = args.windows(2).find(|w| w[0] == "--page").and_then(|w| gui::Page::from_arg(&w[1])).unwrap_or(gui::Page::General);
+    let start = args
+        .windows(2)
+        .find(|w| w[0] == "--page")
+        .and_then(|w| gui::Page::from_arg(&w[1]))
+        .unwrap_or_else(|| gui::default_start_page(&gui::store::config_path()));
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Dictate Settings")

@@ -139,6 +139,7 @@ impl Theme {
             ("accent on surface (links, labels)", self.accent, self.surface),
             ("accent on selected chip", self.accent, over(self.surface, CHIP_FILL)),
             ("error on surface", self.error, self.surface),
+            ("error on raised", self.error, self.raised),
             ("on_accent on accent (primary button)", self.on_accent, self.accent),
             ("on_accent on hovered primary button", self.on_accent, blend(self.accent, self.on_accent, STATE_LAYER)),
             ("text on active sidebar row", self.text, over(self.sidebar, ROW_FILL)),

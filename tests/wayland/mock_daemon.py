@@ -229,7 +229,8 @@ def handle(conn):
                 subs.append(conn)
             continue
         if cmd == "get_config":
-            reply = {"ok": True, "config": {"max_listen_s": max_listen, **extra_config()}}
+            ready = not os.path.exists(os.path.join(ctl_dir, "model_missing"))
+            reply = {"ok": True, "config": {"max_listen_s": max_listen, **extra_config()}, "model_ready": ready}
         elif cmd == "test_final":
             set_state("finalizing")
             text, keys = req.get("text", ""), req.get("keys", [])
@@ -249,8 +250,11 @@ def handle(conn):
                 log("app " + req["app"])
             if req.get("target"):
                 log("start_target " + str(req["target"]))
-            start()
-            reply = {"ok": True, "state": state}
+            if os.path.exists(os.path.join(ctl_dir, "model_missing")):
+                reply = {"ok": False, "error": "Speech model missing", "model_missing": True}
+            else:
+                start()
+                reply = {"ok": True, "state": state}
         elif cmd in ("stop", "cancel"):
             finish(cmd == "cancel")
             reply = {"ok": True, "state": state}
@@ -260,10 +264,14 @@ def handle(conn):
             if req.get("target"):
                 log("start_target " + str(req["target"]))
             if state == "idle":
-                start()
+                if os.path.exists(os.path.join(ctl_dir, "model_missing")):
+                    reply = {"ok": False, "error": "Speech model missing", "model_missing": True}
+                else:
+                    start()
+                    reply = {"ok": True, "state": state}
             else:
                 finish(False)
-            reply = {"ok": True, "state": state}
+                reply = {"ok": True, "state": state}
         elif cmd == "status":
             reply = {"ok": True, "state": state}
         elif cmd == "act_grab":

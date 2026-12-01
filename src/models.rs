@@ -237,6 +237,34 @@ pub fn missing_default_entries_in(dir: &std::path::Path) -> Vec<&'static Catalog
     [default_entry(), default_vad_entry()].into_iter().filter(|entry| !is_entry_installed_in(entry, dir)).collect()
 }
 
+fn non_empty_file(path: &std::path::Path) -> bool {
+    path.metadata().is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+}
+
+fn parakeet_folder_present(dir: &std::path::Path) -> bool {
+    non_empty_file(&dir.join("nemo128.onnx"))
+        && (non_empty_file(&dir.join("encoder-model.int8.onnx")) || non_empty_file(&dir.join("encoder-model.onnx")))
+        && (non_empty_file(&dir.join("decoder_joint-model.int8.onnx")) || non_empty_file(&dir.join("decoder_joint-model.onnx")))
+        && non_empty_file(&dir.join("vocab.txt"))
+}
+
+/// Prüft ohne Hashing, ob Modellpfad und Silero-VAD lokal vorliegen.
+pub fn configured_paths_present(model: &std::path::Path, vad: &std::path::Path) -> bool {
+    let model_ok = if model.is_dir() {
+        cfg!(feature = "onnx") && parakeet_folder_present(model)
+    } else if cfg!(all(feature = "onnx", not(feature = "cuda"))) && model == parakeet_int8_path() {
+        false
+    } else {
+        non_empty_file(model)
+    };
+    model_ok && non_empty_file(vad)
+}
+
+/// Prüft ohne Hashing, ob das konfigurierte Erkennungsmodell samt Silero-VAD lokal vorliegt.
+pub fn configured_models_present(cfg: &crate::config::Config) -> bool {
+    configured_paths_present(&cfg.model_path(), &cfg.vad_model_path())
+}
+
 /// Eine installierte Modelldatei.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installed {
@@ -393,6 +421,37 @@ mod tests {
         install_entry(vad);
         assert!(is_entry_installed_in(vad, &dir));
         assert!(missing_default_entries_in(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn configured_models_present_checks_model_and_vad() {
+        let dir = std::env::temp_dir().join(format!("dictate-configured-models-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let whisper = dir.join("model.bin");
+        let vad = dir.join("vad.bin");
+        let mut cfg = crate::config::Config { model: whisper.display().to_string(), vad_model: vad.display().to_string(), ..Default::default() };
+        assert!(!configured_models_present(&cfg));
+
+        std::fs::write(&whisper, b"whisper").unwrap();
+        assert!(!configured_models_present(&cfg), "VAD still missing");
+
+        std::fs::write(&vad, b"").unwrap();
+        assert!(!configured_models_present(&cfg), "empty VAD must not count");
+
+        std::fs::write(&vad, b"vad").unwrap();
+        assert!(configured_models_present(&cfg));
+
+        let parakeet = dir.join("parakeet");
+        std::fs::create_dir_all(&parakeet).unwrap();
+        cfg.model = parakeet.display().to_string();
+        assert!(!configured_models_present(&cfg));
+        for name in ["nemo128.onnx", "encoder-model.int8.onnx", "decoder_joint-model.int8.onnx", "vocab.txt"] {
+            std::fs::write(parakeet.join(name), b"x").unwrap();
+        }
+        assert_eq!(configured_models_present(&cfg), cfg!(feature = "onnx"));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -46,6 +46,7 @@ use std::time::{Duration, Instant};
 pub struct Ctl {
     pub load_delay_ms: AtomicU64,
     pub load_fail: AtomicBool,
+    pub model_missing: AtomicBool,
     pub tick_panic: AtomicBool,
     pub partial_bytes: AtomicUsize,
     pub audio_fail: AtomicBool,
@@ -96,6 +97,10 @@ impl Backend for MockBackend {
         }
         self.0.loads.fetch_add(1, Ordering::SeqCst);
         Ok(Box::new(MockSession { ctl: self.0.clone(), samples: 0, since_tick: 0, ticks: 0 }))
+    }
+
+    fn ready(&self, _cfg: &Config) -> bool {
+        !self.0.model_missing.load(Ordering::SeqCst)
     }
 }
 

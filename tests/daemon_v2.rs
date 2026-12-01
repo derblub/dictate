@@ -422,3 +422,31 @@ fn set_config_streams_terminal_classes() {
     let ev = sub.until(is_overlay);
     assert!(!ev.iter().any(|e| matches!(e, Event::Terminals { .. })), "{ev:?}");
 }
+
+#[test]
+fn missing_model_reports_not_ready_and_rejects_start_without_error_state() {
+    let ctl = std::sync::Arc::new(Ctl::default());
+    ctl.model_missing.store(true, Ordering::SeqCst);
+    let h = Harness::start_with(quick_cfg(), ctl.clone());
+    h.wait_state("idle");
+    assert_eq!(h.ctl.loads.load(Ordering::SeqCst), 0);
+
+    let cfg = h.req(r#"{"cmd":"get_config"}"#);
+    assert_eq!(cfg["model_ready"], false);
+
+    for cmd in [r#"{"cmd":"start"}"#, r#"{"cmd":"toggle"}"#, r#"{"cmd":"start","target":"palette"}"#] {
+        let r = h.req(cmd);
+        assert_eq!(r["ok"], false, "{r}");
+        assert_eq!(r["model_missing"], true, "{r}");
+    }
+    assert_eq!(h.state(), "idle");
+    assert_eq!(h.ctl.opens.load(Ordering::SeqCst), 0);
+
+    // Sobald das Modell vorliegt, meldet get_config bereit und der nächste Start lädt und diktiert.
+    ctl.model_missing.store(false, Ordering::SeqCst);
+    assert_eq!(h.req(r#"{"cmd":"get_config"}"#)["model_ready"], true);
+    let r = h.req(r#"{"cmd":"start"}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    h.wait_until("model loaded", || h.ctl.loads.load(Ordering::SeqCst) == 1);
+    h.cmd("cancel");
+}

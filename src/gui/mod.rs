@@ -637,7 +637,6 @@ impl App {
     }
 
     /// Startet fehlende Downloads aus `entries` in `dir` über `downloads::start` bzw. `start_entry`.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn start_entries_in(&mut self, entries: &[&'static models::CatalogEntry], dir: &std::path::Path) -> Vec<&'static str> {
         let mut started = Vec::new();
         for &entry in entries {
@@ -651,10 +650,14 @@ impl App {
     }
 
     /// Startet fehlende Downloads für Vorgabemodell und Silero-VAD in `dir`.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn start_default_downloads_in(&mut self, dir: &std::path::Path) -> Vec<&'static str> {
         let missing = models::missing_default_entries_in(dir);
         self.start_entries_in(&missing, dir)
+    }
+
+    /// Startet fehlende Downloads für Vorgabemodell und Silero-VAD im Standardverzeichnis.
+    pub fn start_default_downloads(&mut self) -> Vec<&'static str> {
+        self.start_default_downloads_in(&downloads::models_dir())
     }
 
     /// Pegel nur messen, solange die Audio-Seite sichtbar und der Daemon da ist.
@@ -675,6 +678,16 @@ impl App {
             self.net.meter(false);
             self.meter_on = false;
         }
+    }
+}
+
+/// Startseite ohne `--page`: `Model`, solange das konfigurierte Modell oder Silero-VAD fehlen.
+pub fn default_start_page(config_path: &std::path::Path) -> Page {
+    let cfg = if config_path.exists() { crate::config::Config::load(Some(config_path)).unwrap_or_default() } else { crate::config::Config::default() };
+    if models::configured_paths_present(&cfg.model_path(), &cfg.vad_model_path()) {
+        Page::General
+    } else {
+        Page::Model
     }
 }
 
@@ -1069,6 +1082,23 @@ mod tests {
             }
         }
         assert!(app.start_default_downloads_in(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_start_page_opens_model_until_configured_models_exist() {
+        let dir = std::env::temp_dir().join(format!("dictate-gui-start-page-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let model = dir.join("model.bin");
+        let vad = dir.join("vad.bin");
+        let cfg = dir.join("config.toml");
+        std::fs::write(&cfg, format!("model = \"{}\"\nvad_model = \"{}\"\n", model.display(), vad.display())).unwrap();
+        assert_eq!(default_start_page(&cfg), Page::Model);
+        std::fs::write(&model, b"model").unwrap();
+        assert_eq!(default_start_page(&cfg), Page::Model);
+        std::fs::write(&vad, b"vad").unwrap();
+        assert_eq!(default_start_page(&cfg), Page::General);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
