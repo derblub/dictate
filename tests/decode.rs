@@ -56,6 +56,28 @@ impl Drop for Tmp {
     }
 }
 
+#[cfg(all(feature = "onnx", not(feature = "cuda")))]
+#[test]
+fn transcribe_without_a_model_points_to_the_parakeet_download() {
+    let tmp = Tmp::new("cpu-default");
+    let config = tmp.path("config.toml");
+    std::fs::write(&config, "").unwrap();
+    let data = tmp.path("data");
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_dictate"))
+        .env("XDG_DATA_HOME", &data)
+        .arg("--config")
+        .arg(config)
+        .arg("transcribe")
+        .arg(fixture("tone-48k-stereo.flac"))
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(error.contains("Parakeet model folder not found"), "{error}");
+    assert!(error.contains("Download parakeet-tdt-0.6b-v3-int8 on the Model page"), "{error}");
+    assert!(error.contains(&*data.display().to_string()), "{error}");
+}
+
 fn tone(rate: u32, frames: usize) -> Vec<f32> {
     (0..frames).map(|i| AMP * (TAU * FREQ * i as f32 / rate as f32).sin()).collect()
 }

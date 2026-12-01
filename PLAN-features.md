@@ -2,7 +2,7 @@
 
 Stand 01.12.2026: **F1 bis F4 sind umgesetzt** (F2: PR #17), **E0 ist gemessen und entschieden, E1 bis E3 sind umgesetzt**
 (E2: PR #19, E3: PR #20). **E4 ist umgesetzt:** Modellkatalog, geprüfte Downloads und Prüfnachweis in den Einstellungen.
-F5 und die übrigen Schritte sind offen. Die fünf offenen Entscheidungen aus Abschnitt 3.4 hat Daniel am 26.11.2026
+**E3a ist begonnen:** Parakeet int8 als Vorgabe im Build mit ONNX und ohne CUDA. F5 und die übrigen Schritte sind offen. Die fünf offenen Entscheidungen aus Abschnitt 3.4 hat Daniel am 26.11.2026
 getroffen; sie stehen dort und sind in den betroffenen Schritten nachgezogen. Dieser Plan gehört zu `ROADMAP.md`
 (Bausteine 7 und 8). Er hält fest, was Daniel am 25./26.11. wünschte: das GlobalShortcuts-Portal prüfen (Ergebnis: Abschnitt 1), vier kleine
 Funktionen planen (Abschnitt 2) und eine freie Modellwahl über mehrere Erkennungs-Engines samt CPU-Weg planen
@@ -449,6 +449,13 @@ haben keine Abhängigkeit auf CUDA-Bibliotheken (`readelf -d`, `ldd`); `dictate 
 und erkennen einen Satz auf einem Rechner ohne NVIDIA-Treiber; README, Abschnitt AUR: beide Pakete und wann welches;
 `.SRCINFO` nur aus `makepkg --printsrcinfo`. Release-Regel unverändert (`CLAUDE.md`, „Release und AUR“): Tag, GitHub-Release
 und AUR-Upload nur mit Daniels Freigabe je Schritt, Bau-Test unter dem Host-Lock. **Aufwand:** 2 bis 3 Tage.
+
+*Erster Teil:* Ein Build mit `onnx` und ohne `cuda` verwendet den Parakeet-int8-Katalogordner als Vorgabe.
+Das benötigte Silero-VAD liegt standardmäßig im selben Download-Verzeichnis. Daemon, `dictate transcribe` und
+Einstellungen verwenden dieselben Vorgaben; explizite Modellpfade haben Vorrang.
+Ein fehlender Vorgabeordner führt zum Download-Hinweis für die Seite „Model“.
+*Offen:* geführter Erststart mit Download-Angebot, AUR-Paketrezepte samt `.SRCINFO` und endgültiger Paketvergleich im
+README. Danach `makepkg`, Bibliotheksprüfung und echte Spracherkennung mit CLI und Daemon im treiberlosen Container.
 
 **E4 Modellkatalog mit Metadaten.**
 `src/models.rs` hat `CATALOG` (`id`, `file`, `url`, `sha256`, `size`, `note`) für Whisper-Dateien; er wird um `engine`,

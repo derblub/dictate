@@ -397,8 +397,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            model: "~/.local/share/dictate/models/ggml-large-v3-turbo-q5_0.bin".into(),
-            vad_model: "~/.local/share/dictate/models/ggml-silero-v5.1.2.bin".into(),
+            model: crate::config::default_model(),
+            vad_model: crate::config::default_vad_model(),
             language: "de".into(),
             source: String::new(),
             max_gain_db: 30,

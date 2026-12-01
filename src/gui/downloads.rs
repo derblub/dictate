@@ -63,7 +63,7 @@ pub struct Job {
 
 /// Zielverzeichnis für Modelle.
 pub fn models_dir() -> PathBuf {
-    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("dictate/models")
+    models::models_dir()
 }
 
 /// Dateiname aus der URL (letztes Pfadsegment ohne Query und Fragment). Erlaubt ist nur `[A-Za-z0-9._-]+\.bin`, der

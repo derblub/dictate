@@ -114,17 +114,23 @@ pub trait Engine: Send {
 
 /// Lädt die Engine der Konfiguration. Einzige Stelle, die einen konkreten Typ nennt.
 ///
-/// Gewählt wird nach `model`: eine Datei ist ein Whisper-Modell (wie bisher), ein Ordner ein ONNX-Modell
-/// (Parakeet, Feature `onnx`). Bis der Modellkatalog (E4) und die Wahl je Profil (E5) kommen, ist das der einzige
-/// Weg dorthin; eine bestehende Konfiguration ändert sich nicht.
+/// Gewählt wird nach `model`: Dateien für Whisper, Ordner für Parakeet (Feature `onnx`).
 pub fn load(cfg: &Config) -> Result<Box<dyn Engine>> {
-    if cfg.model_path().is_dir() {
+    let path = cfg.model_path();
+    if path.is_dir() {
         #[cfg(feature = "onnx")]
         return Ok(Box::new(parakeet::ParakeetEngine::load(cfg)?));
         #[cfg(not(feature = "onnx"))]
         anyhow::bail!(
             "{} is a folder (an ONNX model), but this build has no ONNX engine: build with `--features onnx` (needs the system package onnxruntime)",
             cfg.model_path().display()
+        );
+    }
+    if cfg!(all(feature = "onnx", not(feature = "cuda"))) && path == crate::models::parakeet_int8_path() {
+        anyhow::bail!(
+            "Parakeet model folder not found: {}. Download {} on the Model page in dictate-settings.",
+            path.display(),
+            crate::models::PARAKEET_INT8_ID
         );
     }
     Ok(Box::new(whisper::WhisperEngine::load(cfg)?))

@@ -154,7 +154,8 @@ build downloads no binaries. Without the feature nothing changes: the default bu
 reads a model folder.
 
 The engine is chosen by `model` in the configuration: a file is a Whisper model (as before), a folder is a Parakeet
-model. Open **Model** in the settings window, download `parakeet-tdt-0.6b-v3-int8`, then select it under **Installed**
+model. A build with `onnx` and without `cuda` defaults to the Parakeet int8 catalog folder when `model` is omitted.
+Open **Model** in the settings window, download `parakeet-tdt-0.6b-v3-int8`, then select it under **Installed**
 with **Use** and apply the change. To install a model manually, put the four files of [istupakov/parakeet-tdt-0.6b-v3-onnx](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx)
 (`nemo128.onnx`, `encoder-model.int8.onnx`, `decoder_joint-model.int8.onnx`, `vocab.txt`, together 671 MB) into one
 folder and set `model = "~/.local/share/dictate/models/parakeet-tdt-0.6b-v3-onnx"` in `config.toml`. The Silero VAD
