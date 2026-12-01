@@ -74,6 +74,9 @@ use tracing::{debug, info, warn};
 
 /// Dauer von Hinweisen (`notice_timeout` in init.lua)
 const NOTICE: Duration = Duration::from_secs(3);
+/// Hinweis im Overlay, solange kein Modell geladen ist (klickbar -> dictate-settings --page model)
+const MODEL_HINT_TEXT: &str = "No speech model installed · Click or press Mod+E to download";
+const MODEL_HINT_SHOW: Duration = Duration::from_secs(20);
 /// Hinweis, wenn das Halten nicht erkannt wurde und die Aufnahme als Schalter weiterläuft (`hold::Out::Latched`)
 const LATCHED_TEXT: &str = "Key release not detected: press the dictate key again to stop";
 
@@ -90,19 +93,15 @@ struct Notice {
     timer: glib::SourceId,
 }
 
-/// Boot-Hinweis (`ui::boot_hint`): Fragen an den Daemon, ein wartendes „ja“, der stehende Hinweis
-struct Boot {
-    asker: Asker,
-    /// „ja“ kam, das Overlay war noch nicht frei
+/// Stehender anklickbarer Hinweis im Overlay, sobald es frei ist (Modell-Hinweis und Boot-Hinweis).
+#[derive(Default)]
+struct TimedHint {
     pending: bool,
-    /// Der Hinweis steht (Zeitgeber bis zum Ende); er zeigt sich, solange das Overlay frei ist
     until: Option<glib::SourceId>,
-    /// Zuletzt gezeichnet: Hinweis sichtbar (und anklickbar)
     shown: bool,
 }
 
-impl Boot {
-    /// Hinweis beenden (Diagnose geöffnet): auch ein wartendes „ja“ entfällt
+impl TimedHint {
     fn end(&mut self) -> bool {
         let was = self.pending || self.until.is_some();
         self.pending = false;
@@ -111,6 +110,26 @@ impl Boot {
             t.remove();
         }
         was
+    }
+}
+
+/// Erststart-Hinweis im Overlay (einmal je Start von `dictate-ui`, wenn Modell oder Silero-VAD fehlen)
+#[derive(Default)]
+struct ModelHint {
+    offered: bool,
+    hint: TimedHint,
+}
+
+/// Boot-Hinweis (`ui::boot_hint`): Fragen an den Daemon, ein wartendes „ja“, der stehende Hinweis
+struct Boot {
+    asker: Asker,
+    hint: TimedHint,
+}
+
+impl Boot {
+    /// Hinweis beenden (Diagnose geöffnet): auch ein wartendes „ja“ entfällt
+    fn end(&mut self) -> bool {
+        self.hint.end()
     }
 }
 
@@ -166,6 +185,7 @@ struct App {
     diag: DiagPanel,
     diag_io: Diag,
     diag_timer: Option<glib::SourceId>,
+    model_hint: ModelHint,
     boot: Boot,
     /// Befehlspalette: Automat, Daemon-Seite und Ausführen (`pal.rs`), Zeitgeber für `CmdPal::next_deadline`
     cmdpal: CmdPal,
@@ -261,7 +281,8 @@ pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs) 
         diag: DiagPanel::new(),
         diag_io,
         diag_timer: None,
-        boot: Boot { asker: Asker::new(boot_timing), pending: false, until: None, shown: false },
+        model_hint: ModelHint::default(),
+        boot: Boot { asker: Asker::new(boot_timing), hint: TimedHint::default() },
         cmdpal: CmdPal::new(),
         pal_io,
         pal_timer: None,
@@ -272,11 +293,11 @@ pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs) 
         diag_origin: None,
         voice: VoiceOwner::new(),
     }));
-    // Klick auf den Boot-Hinweis (nur solange er steht, sonst nimmt das Overlay keine Klicks an)
+    // Klick auf den stehenden Hinweis (nur solange er steht, sonst nimmt das Overlay keine Klicks an)
     {
         let tx = app.borrow().tx.clone();
         app.borrow().overlay.on_click(move || {
-            let _ = tx.send_blocking(Msg::BootClick);
+            let _ = tx.send_blocking(Msg::OverlayClick);
         });
     }
     if boot_timing != Timing::default() {
@@ -343,12 +364,14 @@ pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs) 
 
 fn handle(this: &Shared, msg: Msg) {
     handle_msg(this, msg);
-    // ein wartender oder stehender Boot-Hinweis zeigt sich, sobald das Overlay frei ist (Panel zu, Aufnahme vorbei,
+    // ein wartender oder stehender Hinweis zeigt sich, sobald das Overlay frei ist (Panel zu, Aufnahme vorbei,
     // entsperrt), und verschwindet, solange es das nicht ist
     let redraw = {
         let a = this.borrow();
         let free = overlay_free(&a);
-        (free && a.boot.pending) || a.boot.shown != (free && a.boot.until.is_some())
+        let show_model = free && a.model_hint.hint.until.is_some();
+        let show_boot = !show_model && free && a.boot.hint.until.is_some();
+        (free && (a.model_hint.hint.pending || a.boot.hint.pending)) || a.model_hint.hint.shown != show_model || a.boot.hint.shown != show_boot
     };
     if redraw {
         render(this);
@@ -379,11 +402,53 @@ fn handle_msg(this: &Shared, msg: Msg) {
             this.borrow_mut().pal_io.set_ask_timeout_ms(ms);
         }
         Msg::BootHint(ans) => boot_answer(this, ans),
-        Msg::BootClick => {
-            // nur, wenn er gerade gezeigt wird (ein später Klick bei inzwischen offenem Panel zählt nicht)
-            if this.borrow().boot.shown {
-                info!("boot hint: clicked");
-                diagnose_key(this);
+        Msg::ModelReady(ready) => {
+            let mut changed = false;
+            {
+                let mut a = this.borrow_mut();
+                if ready {
+                    changed = a.model_hint.hint.end();
+                } else if !a.model_hint.offered {
+                    a.model_hint.offered = true;
+                    a.model_hint.hint.pending = true;
+                    changed = true;
+                }
+            }
+            if changed {
+                render(this);
+            }
+        }
+        Msg::OverlayClick => {
+            enum ClickAction {
+                Model,
+                Boot,
+                None,
+            }
+            let action = {
+                let mut a = this.borrow_mut();
+                if a.model_hint.hint.shown {
+                    a.model_hint.hint.end();
+                    ClickAction::Model
+                } else if a.boot.hint.shown {
+                    ClickAction::Boot
+                } else {
+                    ClickAction::None
+                }
+            };
+            match action {
+                ClickAction::Model => {
+                    info!("model hint: clicked");
+                    render(this);
+                    let opened = open_settings(this.borrow().pal_io.programs(), "model");
+                    if !opened {
+                        notice(this, "Open dictate-settings › Model to download a model".into(), NoticeKind::Info);
+                    }
+                }
+                ClickAction::Boot => {
+                    info!("boot hint: clicked");
+                    diagnose_key(this);
+                }
+                ClickAction::None => {}
             }
         }
         Msg::Act(m) => act_msg(this, m),
@@ -502,23 +567,30 @@ fn handle_msg(this: &Shared, msg: Msg) {
             }
         }
         Msg::OutputNotice(text, kind) => notice(this, text, kind),
-        Msg::Failed { cmd, seq, msg } => {
+        Msg::Failed { cmd, seq, msg, model_missing } => {
             // Start gescheitert (Daemon fehlt, Fehler): kein Halten ohne Aufnahme; nur das Halten, das dieses `start`
             // ausgelöst hat (eine späte Antwort setzt kein neueres zurück)
-            let outs = {
+            let (outs, opened) = {
                 let mut a = this.borrow_mut();
                 if matches!(cmd, DaemonCmd::Start | DaemonCmd::Toggle) {
                     // das `start`/`toggle` der Palette: es beginnt keine Sitzung für sie
                     a.voice.failed(seq);
                 }
-                if cmd == DaemonCmd::Start && seq == a.start_seq {
-                    a.hold.reset()
+                let outs = if cmd == DaemonCmd::Start && seq == a.start_seq { a.hold.reset() } else { vec![] };
+                let opened = if model_missing {
+                    a.model_hint.hint.end();
+                    Some(open_settings(a.pal_io.programs(), "model"))
                 } else {
-                    vec![]
-                }
+                    None
+                };
+                (outs, opened)
             };
             apply(this, outs);
-            notice(this, msg, NoticeKind::Error);
+            match opened {
+                Some(true) => notice(this, "Speech model missing · Opening Model settings".into(), NoticeKind::Info),
+                Some(false) => notice(this, "Speech model missing · Open dictate-settings › Model".into(), NoticeKind::Error),
+                None => notice(this, msg, NoticeKind::Error),
+            }
         }
     }
 }
@@ -841,27 +913,47 @@ fn render(this: &Shared) {
     let mut a = this.borrow_mut();
     let a = &mut *a;
     let free = overlay_free(a);
-    if free && a.boot.pending {
-        a.boot.pending = false;
+    if free && a.model_hint.hint.pending {
+        a.model_hint.hint.pending = false;
         let weak = Rc::downgrade(this);
-        a.boot.until = Some(glib::timeout_add_local_once(a.boot.asker.timing().show, move || {
+        a.model_hint.hint.until = Some(glib::timeout_add_local_once(MODEL_HINT_SHOW, move || {
             if let Some(this) = weak.upgrade() {
                 // abgelaufen: nur vergessen (ein `remove` darauf wäre ein Fehler)
-                this.borrow_mut().boot.until = None;
+                this.borrow_mut().model_hint.hint.until = None;
+                info!("model hint: ended");
+                render(&this);
+            }
+        }));
+        info!("model hint: shown");
+    }
+    let show_model = free && a.model_hint.hint.until.is_some();
+    a.model_hint.hint.shown = show_model;
+    if !show_model && free && a.boot.hint.pending {
+        a.boot.hint.pending = false;
+        let weak = Rc::downgrade(this);
+        a.boot.hint.until = Some(glib::timeout_add_local_once(a.boot.asker.timing().show, move || {
+            if let Some(this) = weak.upgrade() {
+                // abgelaufen: nur vergessen (ein `remove` darauf wäre ein Fehler)
+                this.borrow_mut().boot.hint.until = None;
                 info!("boot hint: ended");
                 render(&this);
             }
         }));
         info!("boot hint: shown");
     }
-    let hint = free && a.boot.until.is_some();
-    a.boot.shown = hint;
-    let notice = a.notice.as_ref().map(|n| (n.text.as_str(), n.kind)).or(hint.then_some((boot_hint::TEXT, NoticeKind::Info)));
+    let show_boot = !show_model && free && a.boot.hint.until.is_some();
+    a.boot.hint.shown = show_boot;
+    let notice = a
+        .notice
+        .as_ref()
+        .map(|n| (n.text.as_str(), n.kind))
+        .or(show_model.then_some((MODEL_HINT_TEXT, NoticeKind::Info)))
+        .or(show_boot.then_some((boot_hint::TEXT, NoticeKind::Info)));
     // eine Aufnahme der Palette zeigt sich nur im Panel; im Overlay stehen dann nur Hinweise und Fehler
     let state = if a.voice.hides_overlay() { State::Idle } else { a.state };
     let content = view::content(state, &a.stable, &a.tail, notice);
     a.overlay.show(&content, state == State::Listening);
-    a.overlay.set_clickable(hint);
+    a.overlay.set_clickable(show_model || show_boot);
 }
 
 /// Boot-Hinweis nur, wenn das Overlay sonst nichts zeigt, kein Panel offen und die Sitzung nicht gesperrt ist
@@ -897,7 +989,7 @@ fn boot_answer(this: &Shared, ans: boot_hint::Answer) {
     match next {
         Next::Ask(d) => boot_ask_later(this, d),
         Next::Show => {
-            this.borrow_mut().boot.pending = true;
+            this.borrow_mut().boot.hint.pending = true;
             render(this);
         }
         Next::Done => {}
@@ -1240,7 +1332,9 @@ fn apply_panel(this: &Shared, effects: Vec<Effect>) {
                     }
                 }
                 Effect::Notice(t) => notices.push((t, NoticeKind::Info)),
-                Effect::Settings(page) => open_settings(a.pal_io.programs(), page),
+                Effect::Settings(page) => {
+                    open_settings(a.pal_io.programs(), page);
+                }
             }
         }
         a.act.set_gen(a.panel.gen());
@@ -1276,16 +1370,17 @@ fn schedule_panel(this: &Shared) {
 /// Kindprozess. Ein Kind erbte die Härtung von `dictate-ui.service` (Heimatordner nur lesbar, kein Netz): es könnte
 /// weder Modelle laden noch einen Browser öffnen (docs/systemd-hardening.md). Die Anfrage an niri läuft in einem eigenen
 /// Thread (der Hauptthread wartet nie auf niri); niri meldet einen Startfehler nicht (`niri::spawn_at`)
-fn open_settings(programs: &Programs, page: &'static str) {
+fn open_settings(programs: &Programs, page: &'static str) -> bool {
     let Some(launch) = pal_exec::settings_launch(programs, Some(page)) else {
         warn!("cannot start dictate-settings: not in PATH");
-        return;
+        return false;
     };
     let _ = std::thread::Builder::new().name("settings-spawn".into()).spawn(move || {
         if let Err(e) = crate::niri::socket().and_then(|sock| crate::niri::spawn_at(&sock, launch)) {
             warn!("cannot start dictate-settings: {e}");
         }
     });
+    true
 }
 
 // --- Diagnose -------------------------------------------------------------------------------------------------

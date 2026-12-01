@@ -111,6 +111,28 @@ fn get_following_https(url: &str, lim: &http::Limits) -> Result<http::Response, 
 }
 
 pub fn start(id: String, url: String, sha256: String, expected: u64, dest_dir: PathBuf, tx: Sender<Msg>, ctx: egui::Context) -> Job {
+    let source = match models::find(&id).filter(|entry| entry.files.len() > 1) {
+        Some(entry) => DlSource::Entry(entry),
+        None => DlSource::Single { id, url, sha256, expected },
+    };
+    start_source(source, dest_dir, tx, ctx)
+}
+
+/// Startet den Download eines Katalogeintrags (Einzeldatei oder Mehrdateien-Ordner).
+pub fn start_entry(entry: &'static models::CatalogEntry, dest_dir: PathBuf, tx: Sender<Msg>, ctx: egui::Context) -> Job {
+    start_source(DlSource::Entry(entry), dest_dir, tx, ctx)
+}
+
+enum DlSource {
+    Single { id: String, url: String, sha256: String, expected: u64 },
+    Entry(&'static models::CatalogEntry),
+}
+
+fn start_source(source: DlSource, dest_dir: PathBuf, tx: Sender<Msg>, ctx: egui::Context) -> Job {
+    let id = match &source {
+        DlSource::Single { id, .. } => id.clone(),
+        DlSource::Entry(entry) => entry.id.to_string(),
+    };
     let cancel = Arc::new(AtomicBool::new(false));
     let c2 = cancel.clone();
     std::thread::Builder::new()
@@ -122,8 +144,11 @@ pub fn start(id: String, url: String, sha256: String, expected: u64, dest_dir: P
                 }
             };
             let mut last_report = std::time::Instant::now();
-            let bundle = models::find(&id).filter(|entry| entry.files.len() > 1);
-            let mut last = (0u64, bundle.map_or(expected, models::CatalogEntry::disk_bytes));
+            let total = match &source {
+                DlSource::Single { expected, .. } => *expected,
+                DlSource::Entry(entry) => entry.disk_bytes(),
+            };
+            let mut last = (0u64, total);
             let report = |done, total| {
                 last = (done, total);
                 if last_report.elapsed().as_millis() >= 100 {
@@ -131,9 +156,12 @@ pub fn start(id: String, url: String, sha256: String, expected: u64, dest_dir: P
                     send(done, total, DlState::Running);
                 }
             };
-            let res = match bundle {
-                Some(entry) => download_bundle(entry, &dest_dir, &c2, report),
-                None => download(&id, &url, &sha256, expected, &dest_dir, &c2, report),
+            let res = match source {
+                DlSource::Single { id, url, sha256, expected } => download(&id, &url, &sha256, expected, &dest_dir, &c2, report),
+                DlSource::Entry(entry) => match entry.files {
+                    [file] => download(entry.id, file.url, file.sha256, file.size, &dest_dir, &c2, report),
+                    _ => download_bundle(entry, &dest_dir, &c2, report),
+                },
             };
             match res {
                 Ok(()) => send(last.1.max(last.0), last.1.max(last.0), DlState::Done),
@@ -705,5 +733,52 @@ mod tests {
     #[test]
     fn hex_encodes() {
         assert_eq!(hex(&[0, 255, 16]), "00ff10");
+    }
+
+    #[test]
+    fn start_entry_downloads_bundle_and_vad_with_receipts() {
+        let (bundle, _) = bundle_fixture(b"vocab");
+        let bundle_entry: &'static models::CatalogEntry = Box::leak(Box::new(bundle));
+        let vad_body = b"silero-vad-fixture".to_vec();
+        let vad_port = serve(vad_body.clone());
+        let vad_entry: &'static models::CatalogEntry = Box::leak(Box::new(models::CatalogEntry {
+            id: "silero-fixture",
+            files: Box::leak(Box::new([models::CatalogFile {
+                name: "ggml-silero-fixture.bin",
+                url: Box::leak(format!("http://127.0.0.1:{vad_port}/ggml-silero-fixture.bin").into_boxed_str()),
+                sha256: Box::leak(sha(&vad_body).into_boxed_str()),
+                size: vad_body.len() as u64,
+            }])),
+            ..*models::default_vad_entry()
+        }));
+
+        let dir = tmpdir("start-entry");
+        let _ = fs::remove_dir_all(&dir);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = egui::Context::default();
+        let _bundle_job = start_entry(bundle_entry, dir.clone(), tx.clone(), ctx.clone());
+        let _vad_job = start_entry(vad_entry, dir.clone(), tx, ctx);
+
+        let mut done_ids = Vec::new();
+        while done_ids.len() < 2 {
+            let Msg::Download(p) = rx.recv_timeout(Duration::from_secs(5)).expect("download progress") else {
+                continue;
+            };
+            match p.state {
+                DlState::Done => {
+                    assert_eq!(p.done, p.total);
+                    done_ids.push(p.id);
+                }
+                DlState::Failed(msg) => panic!("unexpected failure for {}: {msg}", p.id),
+                DlState::Running | DlState::Cancelled => {}
+            }
+        }
+        done_ids.sort();
+        assert_eq!(done_ids, vec!["fixture", "silero-fixture"]);
+        assert!(models::is_entry_installed_in(bundle_entry, &dir));
+        assert!(models::is_entry_installed_in(vad_entry, &dir));
+        assert!(dir.join(bundle_entry.id).join(".dictate-verified.json").is_file());
+        assert!(dir.join(".ggml-silero-fixture.bin.dictate-verified.json").is_file());
+        let _ = fs::remove_dir_all(dir);
     }
 }

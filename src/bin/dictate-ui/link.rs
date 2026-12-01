@@ -67,7 +67,10 @@ pub enum Msg {
         /// das es ausgelöst hat
         seq: u64,
         msg: String,
+        model_missing: bool,
     },
+    /// Ob das konfigurierte Modell samt Silero-VAD vorliegt (aus `get_config`)
+    ModelReady(bool),
     /// SIGTERM, SIGINT oder SIGHUP: geordnet beenden
     Quit,
     /// Textaktionen: Antworten des Daemons und gemerkter Fokus (`act.rs`)
@@ -82,8 +85,8 @@ pub enum Msg {
     PalAskTimeout(u64),
     /// Boot-Hinweis: Antwort auf `diag_boot_hint` (`diag::boot_hint`, Hilfsthread)
     BootHint(crate::ui::boot_hint::Answer),
-    /// Klick auf den stehenden Boot-Hinweis im Overlay
-    BootClick,
+    /// Klick auf einen anklickbaren Hinweis im Overlay (Modell- oder Boot-Hinweis)
+    OverlayClick,
     /// Textaktionen: Eingaben im Panel (`panel.rs`)
     Panel(crate::panel::UiEv),
     /// Sperr-Erkennung über logind (`lock.rs`)
@@ -177,17 +180,19 @@ impl Commander {
                         (DaemonCmd::Start | DaemonCmd::Toggle, Target::Window) => with_app(c),
                         _ => daemon_request(c),
                     };
-                    let msg = match request(&sock, &req) {
+                    let (msg, model_missing) = match request(&sock, &req) {
                         Ok(Some(r)) if r.ok => {
                             debug!("daemon {c:?}{}: ok in {} ms", if target == Target::Palette { " (palette)" } else { "" }, t.elapsed().as_millis());
                             continue;
                         }
-                        Ok(Some(r)) => r.error.unwrap_or_else(|| "command failed".into()),
-                        Ok(None) => "The dictate daemon is not running".into(),
-                        Err(e) => format!("{e:#}"),
+                        Ok(Some(r)) => {
+                            (r.error.unwrap_or_else(|| "command failed".into()), r.extra.get("model_missing").and_then(|v| v.as_bool()).unwrap_or(false))
+                        }
+                        Ok(None) => ("The dictate daemon is not running".into(), false),
+                        Err(e) => (format!("{e:#}"), false),
                     };
                     warn!("daemon {c:?} failed: {msg}");
-                    if back.send_blocking(Msg::Failed { cmd: c, seq, msg }).is_err() {
+                    if back.send_blocking(Msg::Failed { cmd: c, seq, msg, model_missing }).is_err() {
                         return;
                     }
                 }
@@ -286,6 +291,9 @@ fn send_config(sock: &Path, tx: &async_channel::Sender<Msg>) {
             let _ = tx.send_blocking(Msg::OutCfg(crate::ui::output::OutCfg::from_config_json(c)));
             if let Some(ms) = c["palette"]["timeout_ms"].as_u64() {
                 let _ = tx.send_blocking(Msg::PalAskTimeout(ms));
+            }
+            if let Some(ready) = r.extra.get("model_ready").and_then(|v| v.as_bool()) {
+                let _ = tx.send_blocking(Msg::ModelReady(ready));
             }
         }
         Ok(None) => {}

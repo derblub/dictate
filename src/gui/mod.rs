@@ -139,6 +139,18 @@ pub struct CatalogItem {
 }
 
 impl CatalogItem {
+    pub fn from_entry(entry: &'static models::CatalogEntry) -> Self {
+        let (url, sha256) = match entry.files {
+            [file] => (file.url.into(), file.sha256.into()),
+            _ => (String::new(), String::new()),
+        };
+        Self { id: entry.id.into(), url, sha256, size: entry.disk_bytes(), note: entry.note.into(), spec: Some(entry) }
+    }
+
+    pub fn builtin() -> Vec<Self> {
+        models::CATALOG.iter().map(Self::from_entry).collect()
+    }
+
     fn from_reply(reply: &Value) -> Vec<Self> {
         let Some(items) = reply.get("catalog").and_then(Value::as_array) else { return Vec::new() };
         let mut catalog: Vec<_> = items
@@ -162,14 +174,7 @@ impl CatalogItem {
                 })
             })
             .collect();
-        catalog.extend(models::CATALOG.iter().filter(|entry| entry.files.len() > 1).map(|entry| Self {
-            id: entry.id.into(),
-            url: String::new(),
-            sha256: String::new(),
-            size: entry.disk_bytes(),
-            note: entry.note.into(),
-            spec: Some(entry),
-        }));
+        catalog.extend(models::CATALOG.iter().filter(|entry| entry.files.len() > 1).map(Self::from_entry));
         catalog
     }
 
@@ -257,12 +262,17 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, sock: PathBuf, start_page: Page) -> App {
-        let theme = theme::Live::start(&cc.egui_ctx);
+        let app = Self::with_context(cc.egui_ctx.clone(), sock, start_page);
+        app.net.spawn_subscriber();
+        app
+    }
+
+    pub fn with_context(ctx: egui::Context, sock: PathBuf, start_page: Page) -> App {
+        let theme = theme::Live::start(&ctx);
         let (tx, rx) = channel();
-        let net = Net::new(sock, tx, cc.egui_ctx.clone());
-        net.spawn_subscriber();
+        let net = Net::new(sock, tx, ctx.clone());
         App {
-            ctx: cc.egui_ctx.clone(),
+            ctx,
             net,
             rx,
             page: start_page,
@@ -277,7 +287,7 @@ impl App {
             config_path: store::config_path(),
             sources: Vec::new(),
             installed: Vec::new(),
-            catalog: Vec::new(),
+            catalog: CatalogItem::builtin(),
             ai_models: Err(String::new()),
             history: Vec::new(),
             commands: None,
@@ -333,6 +343,7 @@ impl App {
                 self.loaded = true;
             }
         }
+        self.catalog = CatalogItem::builtin();
         self.scan_models_dir();
     }
 
@@ -613,9 +624,40 @@ impl App {
     }
 
     pub fn start_download(&mut self, c: &CatalogItem) {
-        let job = downloads::start(c.id.clone(), c.url.clone(), c.sha256.clone(), c.size, downloads::models_dir(), self.net.sender(), self.ctx.clone());
+        self.start_download_in(c, downloads::models_dir());
+    }
+
+    pub fn start_download_in(&mut self, c: &CatalogItem, dir: PathBuf) {
+        let job = match c.spec {
+            Some(entry) if entry.files.len() > 1 => downloads::start_entry(entry, dir, self.net.sender(), self.ctx.clone()),
+            _ => downloads::start(c.id.clone(), c.url.clone(), c.sha256.clone(), c.size, dir, self.net.sender(), self.ctx.clone()),
+        };
         self.downloads
             .insert(c.id.clone(), DlEntry { progress: Progress { id: c.id.clone(), done: 0, total: c.size, state: DlState::Running }, job: Some(job) });
+    }
+
+    /// Startet fehlende Downloads aus `entries` in `dir` über `downloads::start` bzw. `start_entry`.
+    pub fn start_entries_in(&mut self, entries: &[&'static models::CatalogEntry], dir: &std::path::Path) -> Vec<&'static str> {
+        let mut started = Vec::new();
+        for &entry in entries {
+            if models::is_entry_installed_in(entry, dir) || self.downloads.get(entry.id).is_some_and(|e| e.job.is_some()) {
+                continue;
+            }
+            self.start_download_in(&CatalogItem::from_entry(entry), dir.to_path_buf());
+            started.push(entry.id);
+        }
+        started
+    }
+
+    /// Startet fehlende Downloads für Vorgabemodell und Silero-VAD in `dir`.
+    pub fn start_default_downloads_in(&mut self, dir: &std::path::Path) -> Vec<&'static str> {
+        let missing = models::missing_default_entries_in(dir);
+        self.start_entries_in(&missing, dir)
+    }
+
+    /// Startet fehlende Downloads für Vorgabemodell und Silero-VAD im Standardverzeichnis.
+    pub fn start_default_downloads(&mut self) -> Vec<&'static str> {
+        self.start_default_downloads_in(&downloads::models_dir())
     }
 
     /// Pegel nur messen, solange die Audio-Seite sichtbar und der Daemon da ist.
@@ -639,17 +681,22 @@ impl App {
     }
 }
 
+/// Startseite ohne `--page`: `Model`, solange das konfigurierte Modell oder Silero-VAD fehlen.
+pub fn default_start_page(config_path: &std::path::Path) -> Page {
+    let cfg = if config_path.exists() { crate::config::Config::load(Some(config_path)).unwrap_or_default() } else { crate::config::Config::default() };
+    if models::configured_paths_present(&cfg.model_path(), &cfg.vad_model_path()) {
+        Page::General
+    } else {
+        Page::Model
+    }
+}
+
 /// Erkennung der Download-Ordner anhand der Komponenten, ohne die Dateien beim Anzeigen zu hashen.
 fn installed_bundles_in(dir: &std::path::Path) -> Vec<Installed> {
     models::CATALOG
         .iter()
-        .filter(|entry| entry.files.len() > 1)
-        .filter_map(|entry| {
-            let target = dir.join(entry.id);
-            let installed = target.symlink_metadata().is_ok_and(|meta| meta.is_dir())
-                && entry.files.iter().all(|file| target.join(file.name).symlink_metadata().is_ok_and(|meta| meta.is_file() && meta.len() == file.size));
-            installed.then(|| Installed { file: entry.id.into(), size: entry.disk_bytes() })
-        })
+        .filter(|entry| entry.files.len() > 1 && models::is_entry_installed_in(entry, dir))
+        .map(|entry| Installed { file: entry.id.into(), size: entry.disk_bytes() })
         .collect()
 }
 
@@ -910,5 +957,148 @@ mod tests {
         assert_eq!(Page::from_arg("palette"), Some(Page::Palette));
         assert_eq!(Page::from_arg("diagnose"), Some(Page::Diagnose));
         assert_eq!(Page::from_arg("voice"), Some(Page::Commands));
+    }
+
+    #[test]
+    fn builtin_catalog_loads_without_daemon() {
+        let builtin = CatalogItem::builtin();
+        assert_eq!(builtin.len(), models::CATALOG.len());
+        for (item, entry) in builtin.iter().zip(models::CATALOG) {
+            assert_eq!(item.id, entry.id);
+            assert_eq!(item.size, entry.disk_bytes());
+            assert!(item.has_checksum(), "{}", item.id);
+            assert!(item.target_name().is_some(), "{}", item.id);
+            assert_eq!(item.spec.map(|s| s.id), Some(entry.id));
+        }
+
+        let dir = std::env::temp_dir().join(format!("dictate-gui-offline-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::General);
+        app.config_path = dir.join("config.toml");
+        assert_eq!(app.catalog.len(), models::CATALOG.len());
+        app.catalog.clear();
+        app.on_connected(false);
+        assert!(app.loaded);
+        assert!(!app.online);
+        assert_eq!(app.catalog.len(), models::CATALOG.len());
+        assert!(app.catalog.iter().any(|item| item.id == models::default_model_id()));
+        assert!(app.catalog.iter().any(|item| item.id == models::SILERO_VAD_ID));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn start_entries_in_downloads_model_and_vad_over_downloads_start() {
+        use sha2::{Digest, Sha256};
+        use std::io::{Read, Write};
+
+        let serve = |body: Vec<u8>| -> u16 {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                for mut stream in listener.incoming().flatten() {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf);
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = stream.write_all(&body);
+                }
+            });
+            port
+        };
+        let sha_hex = |b: &[u8]| -> String { b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join("") };
+        let digest = |b: &[u8]| -> &'static str { Box::leak(sha_hex(&Sha256::digest(b)).into_boxed_str()) };
+
+        let p1 = serve(b"encoder".to_vec());
+        let p2 = serve(b"vocab".to_vec());
+        let pv = serve(b"silero-vad".to_vec());
+        let bundle_entry: &'static models::CatalogEntry = Box::leak(Box::new(models::CatalogEntry {
+            id: "default-bundle-fixture",
+            files: Box::leak(Box::new([
+                models::CatalogFile {
+                    name: "encoder-model.int8.onnx",
+                    url: Box::leak(format!("http://127.0.0.1:{p1}/encoder-model.int8.onnx").into_boxed_str()),
+                    sha256: digest(b"encoder"),
+                    size: 7,
+                },
+                models::CatalogFile {
+                    name: "vocab.txt",
+                    url: Box::leak(format!("http://127.0.0.1:{p2}/vocab.txt").into_boxed_str()),
+                    sha256: digest(b"vocab"),
+                    size: 5,
+                },
+            ])),
+            ..*models::find(models::PARAKEET_INT8_ID).unwrap()
+        }));
+        let vad_entry: &'static models::CatalogEntry = Box::leak(Box::new(models::CatalogEntry {
+            id: "silero-fixture",
+            files: Box::leak(Box::new([models::CatalogFile {
+                name: "ggml-silero-fixture.bin",
+                url: Box::leak(format!("http://127.0.0.1:{pv}/ggml-silero-fixture.bin").into_boxed_str()),
+                sha256: digest(b"silero-vad"),
+                size: 10,
+            }])),
+            ..*models::default_vad_entry()
+        }));
+
+        let dir = std::env::temp_dir().join(format!("dictate-gui-default-dl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::Model);
+        let entries = [bundle_entry, vad_entry];
+        assert_eq!(app.start_entries_in(&entries, &dir), vec!["default-bundle-fixture", "silero-fixture"]);
+        // Solange beide laufen, startet ein zweiter Aufruf nichts doppelt.
+        assert!(app.start_entries_in(&entries, &dir).is_empty());
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Ok(msg) = app.rx.recv_timeout(Duration::from_millis(50)) {
+                app.handle(msg);
+            }
+            let finished = entries.iter().all(|e| matches!(app.downloads.get(e.id), Some(d) if matches!(d.progress.state, DlState::Done) && d.job.is_none()));
+            if finished {
+                break;
+            }
+        }
+        for entry in entries {
+            let dl = app.downloads.get(entry.id).unwrap();
+            assert!(matches!(dl.progress.state, DlState::Done), "{}: {:?}", entry.id, dl.progress.state);
+            assert!(dl.job.is_none());
+            assert!(models::is_entry_installed_in(entry, &dir), "{}", entry.id);
+        }
+        assert!(dir.join(bundle_entry.id).join(".dictate-verified.json").is_file());
+        assert!(dir.join(".ggml-silero-fixture.bin.dictate-verified.json").is_file());
+        assert!(app.start_entries_in(&entries, &dir).is_empty());
+
+        // Sind Vorgabemodell und Silero-VAD schon vorhanden, startet auch start_default_downloads_in nichts.
+        for entry in [models::default_entry(), models::default_vad_entry()] {
+            let base = if entry.files.len() > 1 {
+                let sub = dir.join(entry.id);
+                std::fs::create_dir_all(&sub).unwrap();
+                sub
+            } else {
+                dir.clone()
+            };
+            for file in entry.files {
+                std::fs::File::create(base.join(file.name)).unwrap().set_len(file.size).unwrap();
+            }
+        }
+        assert!(app.start_default_downloads_in(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_start_page_opens_model_until_configured_models_exist() {
+        let dir = std::env::temp_dir().join(format!("dictate-gui-start-page-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let model = dir.join("model.bin");
+        let vad = dir.join("vad.bin");
+        let cfg = dir.join("config.toml");
+        std::fs::write(&cfg, format!("model = \"{}\"\nvad_model = \"{}\"\n", model.display(), vad.display())).unwrap();
+        assert_eq!(default_start_page(&cfg), Page::Model);
+        std::fs::write(&model, b"model").unwrap();
+        assert_eq!(default_start_page(&cfg), Page::Model);
+        std::fs::write(&vad, b"vad").unwrap();
+        assert_eq!(default_start_page(&cfg), Page::General);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

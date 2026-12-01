@@ -23,6 +23,12 @@ for p in general audio model recognition overlay voice vocabulary profiles ai ac
       echo "FAIL  $p: meter not switched on at the mock"
       fail=$((fail + 1))
     fi
+    if [ "$p" = model ]; then
+      if [ -z "$(gui_spot model.download_default)" ]; then
+        echo "FAIL  $p: missing Download default model banner button"
+        fail=$((fail + 1))
+      fi
+    fi
     if [ "$p" = about ]; then
       # About hat keine Aktionsleiste: dort darf es kein Apply geben
       if [ -n "$(gui_spot apply)" ]; then
@@ -45,5 +51,16 @@ for p in general audio model recognition overlay voice vocabulary profiles ai ac
   gui_stop
   [ "$fail" -eq "$before" ] && echo "PASS  $p" || echo "FAIL  $p"
 done
+# Ohne --page startet dictate-settings auf Model, solange das Vorgabemodell oder Silero-VAD fehlen.
+before=$fail
+if gui_start -- "$BIN"; then
+  gshot "$LOGS/gui-first-start.png"
+  if [ -z "$(gui_spot model.download_default)" ]; then
+    echo "FAIL  first-start: did not open on Model without --page"
+    fail=$((fail + 1))
+  fi
+fi
+gui_stop
+[ "$fail" -eq "$before" ] && echo "PASS  first-start" || echo "FAIL  first-start"
 echo "== $fail problem(s), screenshots: $LOGS/gui-*.png =="
 [ "$fail" -eq 0 ]

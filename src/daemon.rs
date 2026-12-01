@@ -94,6 +94,10 @@ pub trait Session: Send {
 /// Lädt das Modell und liefert eine Session.
 pub trait Backend: Send + Sync + 'static {
     fn load(&self, cfg: &Config) -> Result<Box<dyn Session>>;
+    /// Ob das konfigurierte Modell samt Silero-VAD lokal vorliegt (Attrappen liefern `true`).
+    fn ready(&self, _cfg: &Config) -> bool {
+        true
+    }
 }
 
 pub struct RealBackend;
@@ -106,6 +110,9 @@ struct RealSession {
 impl Backend for RealBackend {
     fn load(&self, cfg: &Config) -> Result<Box<dyn Session>> {
         session_with(crate::engine::load(cfg)?, cfg)
+    }
+    fn ready(&self, cfg: &Config) -> bool {
+        crate::models::configured_models_present(cfg)
     }
 }
 
@@ -534,6 +541,7 @@ struct Core {
     tx: Sender<Msg>,
     work: Sender<Work>,
     worker: Option<std::thread::JoinHandle<()>>,
+    backend: Arc<dyn Backend>,
     audio: Arc<dyn AudioSource>,
     subs: Vec<(u64, SyncSender<Arc<str>>)>,
     model: Model,
@@ -569,6 +577,8 @@ struct Core {
 }
 
 use crate::debug_text;
+
+struct ModelMissing(String);
 
 impl Core {
     fn state(&self) -> State {
@@ -708,8 +718,11 @@ impl Core {
     }
 
     /// `window`: die Aufnahme gehört einem Fenster (sonst der Befehlspalette, deren Text nie ins Log darf)
-    fn start_listening(&mut self, app: Option<String>, window: bool) -> Result<(), String> {
+    fn start_listening(&mut self, app: Option<String>, window: bool) -> std::result::Result<(), ModelMissing> {
         self.error = None;
+        if self.model != Model::Ready && !self.backend.ready(&self.cfg) {
+            return Err(ModelMissing("Speech model or Silero VAD is missing (opening Settings › Model)".into()));
+        }
         if self.model == Model::Unloaded {
             self.request_load();
         }
@@ -770,8 +783,8 @@ impl Core {
                     self.pending_app = app;
                     self.pending_window = self.next_window;
                 } else if self.recording.is_none() {
-                    if let Err(e) = self.start_listening(app, self.next_window) {
-                        return Reply::err(e);
+                    if let Err(ModelMissing(msg)) = self.start_listening(app, self.next_window) {
+                        return Reply::err(msg).with("model_missing", json!(true));
                     }
                     self.rec_window = self.next_window;
                 }
@@ -808,6 +821,7 @@ impl Core {
             "config": self.desired().to_json(),
             "path": self.config_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
             "schema": SCHEMA,
+            "model_ready": self.backend.ready(self.desired()),
         }))
     }
 
@@ -909,9 +923,13 @@ impl Core {
         }
         let _ = self.work.send(Work::Config(Box::new(new)));
         if kind == ReloadKind::Model && self.model != Model::Unloaded {
-            // Altes Modell zuerst freigeben (VRAM), dann im Hintergrund neu laden
+            // Altes Modell zuerst freigeben (VRAM), dann bei Bedarf im Hintergrund neu laden
             let _ = self.work.send(Work::Unload);
-            self.request_load();
+            if self.backend.ready(&self.cfg) {
+                self.request_load();
+            } else {
+                self.model = Model::Unloaded;
+            }
         }
         if source_changed {
             // Messaufnahme auf die neue Quelle umstellen
@@ -2124,8 +2142,11 @@ pub fn run_at_path(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps:
         let (core_tx, backend, cfg, lt, ac) = (tx.clone(), deps.backend.clone(), cfg.clone(), last_typed.clone(), ai_cancel.clone());
         std::thread::Builder::new().name("dictate-engine".into()).spawn(move || worker_main(wrx, core_tx, backend, cfg, lt, ac))?
     };
-    // Modell im Hintergrund vorladen
-    let _ = wtx.send(Work::Load);
+    // Modell im Hintergrund vorladen, sobald Modell und Silero-VAD vorliegen
+    let preload = deps.backend.ready(&cfg);
+    if preload {
+        let _ = wtx.send(Work::Load);
+    }
 
     if handle_signals {
         let mut sigs = signal_hook::iterator::Signals::new([signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT])?;
@@ -2188,10 +2209,11 @@ pub fn run_at_path(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps:
         tx,
         work: wtx,
         worker: Some(worker),
+        backend: deps.backend,
         audio: deps.audio,
         subs: Vec::new(),
-        model: Model::Loading,
-        loads_inflight: 1,
+        model: if preload { Model::Loading } else { Model::Unloaded },
+        loads_inflight: u32::from(preload),
         recording: None,
         rec_gen: 0,
         finalizing: false,
@@ -2202,7 +2224,7 @@ pub fn run_at_path(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps:
         pending_window: true,
         next_window: true,
         error: None,
-        last_state: State::Loading,
+        last_state: if preload { State::Loading } else { State::Idle },
         idle_since: Instant::now(),
         started: None,
         meter: None,
