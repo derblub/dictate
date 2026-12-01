@@ -77,7 +77,7 @@ pub fn file_name_from_url(url: &str) -> Option<String> {
 }
 
 /// Genau 64 Hexzeichen.
-fn sha256_valid(s: &str) -> bool {
+pub fn sha256_valid(s: &str) -> bool {
     s.trim().len() == 64 && s.trim().bytes().all(|b| b.is_ascii_hexdigit())
 }
 
