@@ -26,6 +26,7 @@
 
 //! Modell-Downloads im Hintergrund-Thread: Fortschritt, SHA-256-Prüfung, erst in `.part`, dann umbenennen.
 
+use super::model_verification::{write_receipt, VerifiedFile};
 use super::net::Msg;
 use dictate::{http, models};
 use sha2::{Digest, Sha256};
@@ -132,7 +133,7 @@ pub fn start(id: String, url: String, sha256: String, expected: u64, dest_dir: P
             };
             let res = match bundle {
                 Some(entry) => download_bundle(entry, &dest_dir, &c2, report),
-                None => download(&url, &sha256, expected, &dest_dir, &c2, report),
+                None => download(&id, &url, &sha256, expected, &dest_dir, &c2, report),
             };
             match res {
                 Ok(()) => send(last.1.max(last.0), last.1.max(last.0), DlState::Done),
@@ -162,7 +163,7 @@ fn fail<E: std::fmt::Display>(e: E) -> DlError {
     DlError::Failed(e.to_string())
 }
 
-fn download(url: &str, sha256: &str, expected: u64, dir: &Path, cancel: &AtomicBool, progress: impl FnMut(u64, u64)) -> Result<(), DlError> {
+fn download(id: &str, url: &str, sha256: &str, expected: u64, dir: &Path, cancel: &AtomicBool, progress: impl FnMut(u64, u64)) -> Result<(), DlError> {
     // Ohne gültige Prüfsumme gibt es keinen Download
     if !sha256_valid(sha256) {
         return Err(DlError::Failed("no valid SHA-256 for this file, refusing to download".into()));
@@ -170,20 +171,30 @@ fn download(url: &str, sha256: &str, expected: u64, dir: &Path, cancel: &AtomicB
     let sha256 = sha256.trim();
     let name = file_name_from_url(url).ok_or_else(|| DlError::Failed("bad file name in URL (only letters, digits, . _ - and the extension .bin)".into()))?;
     std::fs::create_dir_all(dir).map_err(fail)?;
-    download_file(url, sha256, expected, &dir.join(&name), cancel, progress)
+    let path = dir.join(&name);
+    let file = download_file(url, sha256, expected, &path, cancel, progress)?;
+    write_receipt(&path, id, vec![file]).map_err(fail)
 }
 
-fn download_file(url: &str, sha256: &str, expected: u64, final_path: &Path, cancel: &AtomicBool, mut progress: impl FnMut(u64, u64)) -> Result<(), DlError> {
+fn download_file(
+    url: &str,
+    sha256: &str,
+    expected: u64,
+    final_path: &Path,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(u64, u64),
+) -> Result<VerifiedFile, DlError> {
+    static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
     let mut name = final_path.as_os_str().to_os_string();
-    name.push(".part");
+    name.push(format!(".part-{}-{}", std::process::id(), NEXT_FILE.fetch_add(1, Ordering::Relaxed)));
     let part = PathBuf::from(name);
     let lim = http::Limits::transfer(CONNECT_TIMEOUT, IDLE_TIMEOUT, Some(cancel));
     let mut resp = get_following_https(url, &lim)?;
     let content_length = resp.content_length().unwrap_or(0);
     let limit = size_limit(expected, content_length);
     let total = if content_length > 0 { content_length } else { expected };
+    let mut f = OpenOptions::new().write(true).create_new(true).open(&part).map_err(fail)?;
     let result = (|| {
-        let mut f = std::fs::File::create(&part).map_err(fail)?;
         let mut hasher = Sha256::new();
         let mut done = 0u64;
         while let Some(buf) = resp.next(&lim)? {
@@ -200,8 +211,10 @@ fn download_file(url: &str, sha256: &str, expected: u64, final_path: &Path, canc
         if !got.eq_ignore_ascii_case(sha256) {
             return Err(DlError::Failed(format!("SHA-256 mismatch (expected {}…, got {}…)", &sha256[..8], &got[..8])));
         }
+        check_cancel(cancel)?;
+        let verified = VerifiedFile::new(final_path, &got, &f.metadata().map_err(fail)?);
         std::fs::rename(&part, final_path).map_err(fail)?;
-        Ok(())
+        Ok(verified)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&part);
@@ -265,12 +278,13 @@ fn download_bundle(entry: &models::CatalogEntry, dir: &Path, cancel: &AtomicBool
     fs::create_dir(&stage).map_err(fail)?;
     let result = (|| {
         let mut done = 0;
+        let mut verified = Vec::with_capacity(entry.files.len());
         for file in entry.files {
             check_cancel(cancel)?;
             if !sha256_valid(file.sha256) {
                 return Err(DlError::Failed(format!("{}: no valid SHA-256", file.name)));
             }
-            download_file(file.url, file.sha256, file.size, &stage.join(file.name), cancel, |bytes, _| {
+            let receipt = download_file(file.url, file.sha256, file.size, &stage.join(file.name), cancel, |bytes, _| {
                 progress(done + bytes.min(file.size), total);
             })
             .map_err(|error| match error {
@@ -278,7 +292,10 @@ fn download_bundle(entry: &models::CatalogEntry, dir: &Path, cancel: &AtomicBool
                 DlError::Cancelled => DlError::Cancelled,
             })?;
             done += file.size;
+            verified.push(receipt);
         }
+        check_cancel(cancel)?;
+        write_receipt(&stage, entry.id, verified).map_err(fail)?;
         check_cancel(cancel)?;
         rename_bundle(&stage, &target)
     })();
@@ -412,10 +429,11 @@ mod tests {
         let url = format!("http://127.0.0.1:{port}/m.bin");
         let cancel = AtomicBool::new(false);
         let mut last = 0;
-        assert!(download(&url, &sha(&body), 0, &dir, &cancel, |d, _| last = d).is_ok());
+        assert!(download("fixture", &url, &sha(&body), 0, &dir, &cancel, |d, _| last = d).is_ok());
         assert_eq!(last, 600_000);
         assert_eq!(std::fs::read(dir.join("m.bin")).unwrap().len(), 600_000);
-        assert!(!dir.join("m.bin.part").exists());
+        assert!(dir.join(".m.bin.dictate-verified.json").is_file());
+        assert!(fs::read_dir(&dir).unwrap().all(|entry| !entry.unwrap().file_name().to_string_lossy().contains(".part-")));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -425,7 +443,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dictate-dl-bad-{}", std::process::id()));
         let url = format!("http://127.0.0.1:{port}/m.bin");
         let cancel = AtomicBool::new(false);
-        let r = download(&url, &"0".repeat(64), 0, &dir, &cancel, |_, _| {});
+        let r = download("fixture", &url, &"0".repeat(64), 0, &dir, &cancel, |_, _| {});
         assert!(matches!(r, Err(DlError::Failed(m)) if m.contains("SHA-256")));
         assert!(!dir.join("m.bin").exists());
         assert!(!dir.join("m.bin.part").exists());
@@ -499,6 +517,7 @@ mod tests {
         assert_eq!(last, 12);
         assert_eq!(fs::read(target.join("encoder.onnx")).unwrap(), b"encoder");
         assert_eq!(fs::read(target.join("vocab.txt")).unwrap(), b"vocab");
+        assert!(target.join(".dictate-verified.json").is_file());
         assert_no_stage(&dir);
         assert!(other.is_dir());
         assert!(download_bundle(&entry, &dir, &cancel, |_, _| {}).is_ok());
@@ -581,7 +600,7 @@ mod tests {
         let url = format!("http://127.0.0.1:{port}/m.bin");
         let cancel = AtomicBool::new(false);
         for bad in ["", "abc", &"z".repeat(64), &"a".repeat(63)] {
-            let r = download(&url, bad, 4, &dir, &cancel, |_, _| {});
+            let r = download("fixture", &url, bad, 4, &dir, &cancel, |_, _| {});
             assert!(matches!(r, Err(DlError::Failed(ref m)) if m.contains("SHA-256")), "{bad}");
         }
         assert_eq!(hits.load(Ordering::Relaxed), 0, "no request without a checksum");
@@ -597,7 +616,7 @@ mod tests {
         let url = format!("http://127.0.0.1:{port}/m.bin");
         let cancel = AtomicBool::new(false);
         let mut seen = 0;
-        let r = download(&url, &sha(&[9u8; 5000]), 1000, &dir, &cancel, |d, _| seen = d);
+        let r = download("fixture", &url, &sha(&[9u8; 5000]), 1000, &dir, &cancel, |d, _| seen = d);
         assert!(
             matches!(r, Err(DlError::Failed(ref m)) if m.contains("larger than expected")),
             "{:?}",
@@ -612,7 +631,7 @@ mod tests {
         let body = vec![5u8; 1010];
         let (port, _) = serve_raw("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", body.clone());
         let url = format!("http://127.0.0.1:{port}/m.bin");
-        assert!(download(&url, &sha(&body), 1000, &dir, &cancel, |_, _| {}).is_ok());
+        assert!(download("fixture", &url, &sha(&body), 1000, &dir, &cancel, |_, _| {}).is_ok());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -625,12 +644,12 @@ mod tests {
         let (port, _) = serve_raw(head, Vec::new());
         let dir = tmpdir("redir");
         let cancel = AtomicBool::new(false);
-        let r = download(&format!("http://127.0.0.1:{port}/m.bin"), &sha(b"data"), 4, &dir, &cancel, |_, _| {});
+        let r = download("fixture", &format!("http://127.0.0.1:{port}/m.bin"), &sha(b"data"), 4, &dir, &cancel, |_, _| {});
         assert!(matches!(r, Err(DlError::Failed(ref m)) if m.contains("refusing redirect")));
         assert_eq!(thits.load(Ordering::Relaxed), 0, "the http target must not be contacted");
         // relative Weiterleitung bleibt http und wird ebenfalls abgelehnt
         let (port, _) = serve_raw("HTTP/1.1 301 Moved\r\nLocation: /other.bin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", Vec::new());
-        assert!(download(&format!("http://127.0.0.1:{port}/m.bin"), &sha(b"data"), 4, &dir, &cancel, |_, _| {}).is_err());
+        assert!(download("fixture", &format!("http://127.0.0.1:{port}/m.bin"), &sha(b"data"), 4, &dir, &cancel, |_, _| {}).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -652,7 +671,7 @@ mod tests {
         let c2 = cancel.clone();
         let mut seen = 0;
         let t = std::time::Instant::now();
-        let r = download(&format!("http://127.0.0.1:{port}/m.bin"), &sha(b"x"), 1000, &dir, &cancel, |d, _| {
+        let r = download("fixture", &format!("http://127.0.0.1:{port}/m.bin"), &sha(b"x"), 1000, &dir, &cancel, |d, _| {
             seen = d;
             c2.store(true, Ordering::Relaxed);
         });
@@ -668,7 +687,7 @@ mod tests {
         let (port, _) = serve_raw("HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found", Vec::new());
         let dir = tmpdir("404");
         let cancel = AtomicBool::new(false);
-        let r = download(&format!("http://127.0.0.1:{port}/m.bin"), &sha(b"not found"), 9, &dir, &cancel, |_, _| {});
+        let r = download("fixture", &format!("http://127.0.0.1:{port}/m.bin"), &sha(b"not found"), 9, &dir, &cancel, |_, _| {});
         assert!(matches!(r, Err(DlError::Failed(ref m)) if m == "HTTP 404 from 127.0.0.1"));
         assert!(!dir.join("m.bin").exists());
         let _ = std::fs::remove_dir_all(dir);
@@ -678,7 +697,7 @@ mod tests {
     fn bad_file_names_never_touch_the_disk() {
         let dir = tmpdir("name");
         let cancel = AtomicBool::new(false);
-        let r = download("http://127.0.0.1:9/..%2f..%2fevil.bin", &sha(b"x"), 1, &dir, &cancel, |_, _| {});
+        let r = download("fixture", "http://127.0.0.1:9/..%2f..%2fevil.bin", &sha(b"x"), 1, &dir, &cancel, |_, _| {});
         assert!(matches!(r, Err(DlError::Failed(ref m)) if m.contains("file name")));
         assert!(!dir.exists(), "the directory is not even created");
     }

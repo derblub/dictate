@@ -160,8 +160,8 @@ with **Use** and apply the change. To install a model manually, put the four fil
 folder and set `model = "~/.local/share/dictate/models/parakeet-tdt-0.6b-v3-onnx"` in `config.toml`. The Silero VAD
 model is still needed. dictate checks that the configured Whisper file or each required file in the Parakeet folder
 is a non-empty regular file before loading it. The catalog shows the engine, languages, storage, memory and license.
-The download checks every file against its SHA-256 checksum. The settings label local paths **Unverified** because
-the page does not recheck their contents. Model choice per profile is planned.
+The download checks every file against its SHA-256 checksum. Settings shows **Verified** when the files still match
+the recorded sizes and modification times. Local files without a matching verification record show **Unverified**. Model choice per profile is planned.
 
 What differs from Whisper: Parakeet detects the language itself (a fixed `language` has no effect, and a one-word
 recording such as "Ja." may come back as "Yeah."), it takes no vocabulary hints (`vocabulary.terms` has no effect;
