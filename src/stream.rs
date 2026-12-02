@@ -395,11 +395,12 @@ impl Streamer {
         let start = self.vad_upto.saturating_sub(ms(self.tun.vad_overlap_ms));
         let t0 = Instant::now();
         let fresh = t.speech_ranges(&gain::apply(&self.phrase[start..len], self.gain.factor()))?;
+        let elapsed = t0.elapsed();
         tracing::debug!(target: "dictate_capture", stage = "vad", from = self.phrase_origin + start as u64,
             to = self.phrase_origin + len as u64, first_speech = ?fresh.first().map(|r| self.phrase_origin + (start + r.start) as u64),
-            elapsed_us = t0.elapsed().as_micros() as u64);
+            elapsed_us = elapsed.as_micros() as u64);
         self.stats.vad_calls += 1;
-        self.stats.vad_ms += t0.elapsed().as_secs_f64() * 1000.0;
+        self.stats.vad_ms += elapsed.as_secs_f64() * 1000.0;
         let mut all: Vec<Range<usize>> = self.ranges.clone();
         all.extend(fresh.into_iter().map(|r| (r.start + start)..(r.end + start).min(len)).filter(|r| !r.is_empty()));
         all.sort_by_key(|r| r.start);
@@ -486,9 +487,9 @@ impl Streamer {
         let pcm = self.decode_input(&self.phrase[from..len]);
         let prompt = self.prompt();
         let opts = DecodeOpts { audio_ctx: Some(self.partial_ctx(pcm.len())), beam_size: self.tun.partial_beam, prompt: t.capabilities().prompt(&prompt) };
-        let t0 = Instant::now();
         tracing::debug!(target: "dictate_capture", stage = "decode_partial", from = self.phrase_origin + from as u64,
             input_samples = len - from, padded_samples = pcm.len());
+        let t0 = Instant::now();
         let segs = t.decode_partial(&pcm, &opts)?;
         self.stats.partial_passes += 1;
         self.stats.partial_ms += t0.elapsed().as_secs_f64() * 1000.0;
@@ -622,8 +623,8 @@ impl Streamer {
         let prompt = self.prompt();
         let audio_ctx = self.tun.final_ctx_margin.map(|m| (pcm.len().div_ceil(SAMPLES_PER_FRAME) as i32 + m).clamp(self.tun.partial_ctx_min, 1500));
         let opts = DecodeOpts { audio_ctx, beam_size: self.tun.final_beam, prompt: t.capabilities().prompt(&prompt) };
-        let t0 = Instant::now();
         tracing::debug!(target: "dictate_capture", stage = "decode_final", from = ?first, input_samples, padded_samples = pcm.len());
+        let t0 = Instant::now();
         let segs = t.decode_final(&pcm, &opts)?;
         self.stats.final_passes += 1;
         self.stats.final_ms += t0.elapsed().as_secs_f64() * 1000.0;
