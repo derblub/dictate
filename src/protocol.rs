@@ -146,6 +146,10 @@ pub enum Request {
         toggle: bool,
         app: Option<String>,
     },
+    /// UI-Aufnahme: Antwort nach dem Öffnungsauftrag, danach liefert dieselbe Verbindung die App-ID.
+    WindowCapture {
+        toggle: bool,
+    },
     Subscribe,
     GetConfig,
     /// Vollständige oder teilweise Konfiguration als JSON; Schlüssel der obersten Ebene ersetzen die bisherigen
@@ -502,6 +506,7 @@ impl Request {
         let raw: RawRequest = serde_json::from_value(value).map_err(|_| "bad request: a field has the wrong type".to_string())?;
         Ok(match raw.cmd.as_str() {
             "subscribe" => Request::Subscribe,
+            "window_start" | "window_toggle" => Request::WindowCapture { toggle: raw.cmd == "window_toggle" },
             "start" | "toggle" if raw.target.as_deref().is_some_and(|t| t != "window") => match raw.target.as_deref() {
                 Some("palette") => Request::PaletteVoice { toggle: raw.cmd == "toggle", app: raw.app.map(|a| a.trim().to_string()).filter(|a| !a.is_empty()) },
                 _ => return Err(format!("{} \"target\" must be \"window\" or \"palette\"", raw.cmd)),
@@ -603,6 +608,7 @@ impl Request {
     pub fn to_line(&self) -> String {
         let v = match self {
             Request::Cmd(c) => json!({"cmd": c.name()}),
+            Request::WindowCapture { toggle } => json!({"cmd": if *toggle { "window_toggle" } else { "window_start" }}),
             // `cmd` zuerst, wie in der Spezifikation
             Request::Start { app } => return format!("{{\"cmd\":\"start\",\"app\":{}}}", Value::String(app.clone())),
             Request::Toggle { app } => return format!("{{\"cmd\":\"toggle\",\"app\":{}}}", Value::String(app.clone())),

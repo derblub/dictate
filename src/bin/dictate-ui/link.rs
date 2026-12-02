@@ -103,6 +103,10 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Eine Anfrage, eine Antwortzeile; `Ok(None)`: kein Daemon
 fn request(sock: &Path, req: &Request) -> anyhow::Result<Option<Reply>> {
     let Some(mut s) = connect(sock)? else { return Ok(None) };
+    request_on(&mut s, req).map(Some)
+}
+
+fn request_on(s: &mut std::os::unix::net::UnixStream, req: &Request) -> anyhow::Result<Reply> {
     s.set_read_timeout(Some(REPLY_TIMEOUT))?;
     s.set_write_timeout(Some(Duration::from_secs(5)))?;
     writeln!(s, "{}", req.to_line())?;
@@ -111,7 +115,7 @@ fn request(sock: &Path, req: &Request) -> anyhow::Result<Option<Reply>> {
     if line.trim().is_empty() {
         anyhow::bail!("the daemon closed the connection without a reply");
     }
-    Ok(Some(serde_json::from_str(line.trim())?))
+    Ok(serde_json::from_str(line.trim())?)
 }
 
 /// `start` bzw. `toggle` mit der `app_id` des fokussierten Fensters (Profil je Programm, `profiles.*.match_class`),
@@ -122,6 +126,27 @@ fn with_app(c: DaemonCmd) -> Request {
         (DaemonCmd::Toggle, Some(app)) => Request::Toggle { app },
         _ => daemon_request(c),
     }
+}
+
+fn window_capture(sock: &Path, cmd: DaemonCmd) -> anyhow::Result<Option<Reply>> {
+    let Some(mut s) = connect(sock)? else { return Ok(None) };
+    let reply = request_on(&mut s, &Request::WindowCapture { toggle: cmd == DaemonCmd::Toggle })?;
+    if reply.error.as_deref().is_some_and(|err| matches!(err, "unknown command: window_start" | "unknown command: window_toggle")) {
+        return request(sock, &with_app(cmd));
+    }
+    if reply.ok && reply.extra.get("focus_pending").and_then(|v| v.as_bool()) == Some(true) {
+        // Keep Stop/Cancel on the command thread even while niri is answering.
+        if let Err(e) = std::thread::Builder::new().name("dictation-focus".into()).spawn(move || {
+            let app = crate::niri::focused_app_id();
+            debug!(target: "dictate_capture", stage = "ui_focus_resolved");
+            if let Ok(line) = serde_json::to_string(&app) {
+                let _ = writeln!(s, "{line}");
+            }
+        }) {
+            warn!("cannot start dictation focus lookup: {e}");
+        }
+    }
+    Ok(Some(reply))
 }
 
 fn daemon_request(c: DaemonCmd) -> Request {
@@ -178,15 +203,17 @@ impl Commander {
                     if matches!(c, DaemonCmd::Start | DaemonCmd::Toggle) {
                         debug!(target: "dictate_capture", stage = "ui_prepare_request", seq);
                     }
-                    let req = match (c, target) {
-                        (DaemonCmd::Start | DaemonCmd::Toggle, Target::Palette) => Request::PaletteVoice { toggle: c == DaemonCmd::Toggle, app: None },
-                        (DaemonCmd::Start | DaemonCmd::Toggle, Target::Window) => with_app(c),
-                        _ => daemon_request(c),
-                    };
                     if matches!(c, DaemonCmd::Start | DaemonCmd::Toggle) {
                         debug!(target: "dictate_capture", stage = "ui_daemon_request", seq);
                     }
-                    let (msg, model_missing) = match request(&sock, &req) {
+                    let result = match (c, target) {
+                        (DaemonCmd::Start | DaemonCmd::Toggle, Target::Palette) => {
+                            request(&sock, &Request::PaletteVoice { toggle: c == DaemonCmd::Toggle, app: None })
+                        }
+                        (DaemonCmd::Start | DaemonCmd::Toggle, Target::Window) => window_capture(&sock, c),
+                        _ => request(&sock, &daemon_request(c)),
+                    };
+                    let (msg, model_missing) = match result {
                         Ok(Some(r)) if r.ok => {
                             debug!("daemon {c:?}{}: ok in {} ms", if target == Target::Palette { " (palette)" } else { "" }, t.elapsed().as_millis());
                             continue;
