@@ -40,11 +40,20 @@
 # Terminal stehen nur Schritt, Ergebnis und Zeit, bei Fehlern das Ende des Logs. Builds mit CARGO_BUILD_JOBS=4 (Hitze),
 # nie zwei Läufe gleichzeitig (Sperrdatei). Echte Sitzung (niri), dictate.service und die Standard-Quelle/-Senke
 # bleiben unberührt; verschachteltes niri, Mocks, Test-Daemons und eigene Pulse-Module werden auch bei Abbruch beendet.
+#
+# Gemeinsame Sperre des Rechners (blub): Alles Schwere (ab clippy: Builds, Tests, verschachteltes niri, GPU) läuft unter
+# ~/.cache/blub-heavy.lock (`flock`, übersteuerbar mit BLUB_HEAVY_LOCK) und mit `nice -n 10`, damit nie zwei schwere Läufe
+# verschiedener Projekte zugleich laufen (Hitze, Last). Das Skript WARTET auf die Sperre (Hinweis auf stderr), bricht
+# nicht ab. Genommen wird sie einmal je Lauf, erst vor dem ersten schweren Schritt: --list, fmt und licenses (unter 2 s)
+# brauchen sie nicht. Wiedereintritt: ist BLUB_HEAVY_HELD gesetzt (ein Aufrufer hält die Sperre schon), wird sie nicht
+# noch einmal genommen; nach dem Nehmen setzt das Skript BLUB_HEAVY_HELD=1 für alle Kindprozesse. Aus: SKIP_FLOCK=1,
+# CI=true oder kein `flock` (CI, andere Rechner). Die Sperre unter $DICTATE_TEST_ROOT (oben) bleibt zusätzlich: sie
+# schützt die Testordner dieses Projekts, die gemeinsame Sperre die Maschine. CARGO_BUILD_JOBS ist 4, wenn nicht gesetzt.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 ROOT=$PWD
-export CARGO_BUILD_JOBS=4 CARGO_TERM_COLOR=never
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" CARGO_TERM_COLOR=never
 # GUI-Programme nie auf dem echten Desktop öffnen: die Schritte wayland und gui starten sie nur im verschachtelten
 # niri (tests/wayland/nested/harness.sh). Die echte Sitzung darum hier schon entfernen; ein Programm ohne eigenes
 # Display findet so keins statt das echte (am 20.11. öffnete der damalige Schritt xephyr dictate-settings auf dem
@@ -106,6 +115,26 @@ step_gpu() {
 
 # name, in der Reihenfolge, in der sie laufen (billig zuerst)
 steps=(fmt licenses clippy unit wayland gui speech gpu)
+# Schritte ohne gemeinsame Sperre (je unter etwa 2 s, kein Build)
+cheap_steps=" fmt licenses "
+
+# Gemeinsame Sperre des Rechners nehmen (siehe Kopf): einmal je Lauf, wartend; Deskriptor 8 bleibt offen, die Kinder
+# erben ihn, die Sperre fällt mit dem letzten Prozess. Danach läuft dieser Prozess und jedes Kind mit `nice -n 10`.
+host_lock_held=0
+host_lock_take() {
+  [[ "$host_lock_held" -eq 0 && -z "${BLUB_HEAVY_HELD:-}" ]] || return 0
+  [[ "${SKIP_FLOCK:-0}" != 1 && "${CI:-}" != true ]] && command -v flock >/dev/null 2>&1 || return 0
+  local file="${BLUB_HEAVY_LOCK:-$HOME/.cache/blub-heavy.lock}"
+  mkdir -p "$(dirname "$file")"
+  exec 8>>"$file"
+  if ! flock -n 8; then
+    echo "heavy: waiting for the host lock ($file), a heavy run of another project is on ..." >&2
+    flock 8
+  fi
+  host_lock_held=1
+  export BLUB_HEAVY_HELD=1
+  renice -n 10 -p $$ >/dev/null 2>&1 || true
+}
 
 only=""
 case "${1:-}" in
@@ -185,6 +214,7 @@ for name in "${steps[@]}"; do
   if [[ -n "$only" && ",$only," != *",$name,"* ]]; then
     continue
   fi
+  [[ "$cheap_steps" == *" $name "* ]] || host_lock_take
   log="$RUN/$name.log"
   printf '==> %-8s ' "$name"
   t0=$SECONDS
