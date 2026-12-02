@@ -469,9 +469,20 @@ fn slow_name_lookup_is_cancelled_and_dropped() {
     );
     assert_eq!(r.err(), Some(Error::Cancelled));
     assert!(t.elapsed() < Duration::from_millis(400), "{:?}", t.elapsed());
-    // Fehler der Auflösung kommen als Text mit dem Host
-    let e = request(Method::Get, "http://nonexistent.invalid/", &[], None, &lim(5000)).unwrap_err().to_string();
-    assert!(e.starts_with("cannot reach server nonexistent.invalid"), "{e}");
+    // Fehler der Auflösung kommen als Text mit dem Host (deterministisch über injizierten Resolver ohne Netz-DNS)
+    let e = request_with(Method::Get, "http://nonexistent.invalid/", &[], None, &lim(5000), |_, _| Err(std::io::Error::other("simulated dns failure")))
+        .unwrap_err()
+        .to_string();
+    assert!(e.starts_with("cannot reach server nonexistent.invalid: simulated dns failure"), "{e}");
+    // Und `request_with` bricht bei hängender Auflösung ebenfalls pünktlich an der Frist ab
+    let t2 = Instant::now();
+    let err = request_with(Method::Get, "http://nonexistent.invalid/", &[], None, &lim(150), |_, _| {
+        std::thread::sleep(Duration::from_secs(3));
+        Ok(Vec::new())
+    })
+    .unwrap_err();
+    assert_eq!(err, Error::Timeout(150));
+    assert!(t2.elapsed() < Duration::from_millis(400), "{:?}", t2.elapsed());
 }
 
 // ---------------------------------------------------------------------------------------------------------------

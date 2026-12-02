@@ -478,8 +478,11 @@ fn connect_any(addrs: &[SocketAddr], lim: &Limits, started: Instant) -> Result<T
     }
 }
 
-/// Baut die Verbindung auf: Namensauflösung, TCP, bei `https` der TLS-Handshake. `host` nur für Meldungen.
-fn open(u: &url::Url, host: &str, https: bool, lim: &Limits) -> Result<Conn, Error> {
+/// Baut die Verbindung auf: Namensauflösung über `lookup`, TCP, bei `https` der TLS-Handshake. `host` nur für Meldungen.
+fn open_with<F>(u: &url::Url, host: &str, https: bool, lim: &Limits, lookup: F) -> Result<Conn, Error>
+where
+    F: FnOnce(String, u16) -> std::io::Result<Vec<SocketAddr>> + Send + 'static,
+{
     let started = Instant::now();
     let unreachable = |why: &str| other(format!("cannot reach server {host}: {why}"));
     let port = u.port_or_known_default().ok_or_else(|| unreachable("no port"))?;
@@ -489,7 +492,7 @@ fn open(u: &url::Url, host: &str, https: bool, lim: &Limits) -> Result<Conn, Err
         Some(url::Host::Domain(d)) => {
             let name = rustls::pki_types::ServerName::try_from(d.to_string()).map_err(|e| other(format!("invalid server name: {e}")))?;
             let d = d.to_string();
-            let addrs = resolve(move || (d.as_str(), port).to_socket_addrs().map(Iterator::collect), lim, started)?.map_err(|e| unreachable(&e.to_string()))?;
+            let addrs = resolve(move || lookup(d, port), lim, started)?.map_err(|e| unreachable(&e.to_string()))?;
             (addrs, name)
         }
         None => return Err(unreachable("no host")),
@@ -555,6 +558,13 @@ fn reserved(k: &str) -> bool {
 /// Antwortkopf. Keine Weiterleitungen: ein 3xx kommt als Antwort zurück. Kopfzeilen müssen gültig sein
 /// ([`valid_name`], [`valid_value`]), sonst Fehler ohne den Wert.
 pub fn request(method: Method, url: &str, headers: &[(&str, String)], body: Option<&[u8]>, lim: &Limits) -> Result<Response, Error> {
+    request_with(method, url, headers, body, lim, |d, port| (d.as_str(), port).to_socket_addrs().map(Iterator::collect))
+}
+
+fn request_with<F>(method: Method, url: &str, headers: &[(&str, String)], body: Option<&[u8]>, lim: &Limits, lookup: F) -> Result<Response, Error>
+where
+    F: FnOnce(String, u16) -> std::io::Result<Vec<SocketAddr>> + Send + 'static,
+{
     let u = url::Url::parse(url).map_err(|e| other(format!("invalid server address: {e}")))?;
     let https = match u.scheme() {
         "https" => true,
@@ -569,7 +579,7 @@ pub fn request(method: Method, url: &str, headers: &[(&str, String)], body: Opti
     }
     lim.check(None)?;
     let host = u.host_str().unwrap_or("").to_string();
-    let mut conn = open(&u, &host, https, lim)?;
+    let mut conn = open_with(&u, &host, https, lim, lookup)?;
 
     let host_header = &u[url::Position::BeforeHost..url::Position::AfterPort];
     let path = &u[url::Position::BeforePath..url::Position::AfterQuery];
