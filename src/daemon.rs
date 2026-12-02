@@ -1091,6 +1091,7 @@ impl Core {
             Request::Meter { on } => self.meter_request(on, owner),
             // Diese Anfragen beantwortet die Verbindung selbst, ohne den Kern
             Request::Subscribe
+            | Request::WindowCapture { .. }
             | Request::ListSources
             | Request::ListModels
             | Request::AiModels
@@ -1429,6 +1430,7 @@ fn execute(
         | Request::DiagClear
         | Request::DiagBootHint => diag_request(req, core, diag, lines, peer),
         Request::Subscribe => Reply::err("already subscribed"),
+        Request::WindowCapture { .. } => Reply::err("window capture needs its own connection"),
         req => {
             let (rtx, rrx) = mpsc::channel();
             if capture_request(&req) {
