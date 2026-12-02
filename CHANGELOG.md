@@ -5,6 +5,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-02
+
+### Fixed
+
+- Tests no longer depend on network DNS: `http::tests::slow_name_lookup_is_cancelled_and_dropped` now injects an
+  offline resolver instead of resolving `nonexistent.invalid`, so `cargo test` and AUR `check()` pass reliably offline.
+
 ## [0.2.0] - 2026-12-02
 
 ### Added
@@ -68,8 +75,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- Clicking **Use** on an installed Silero VAD model in Settings › Model now updates the **Voice activity model**
-  (`vad_model`) field instead of replacing the speech recognition `model`.
+- Silero VAD models under **Settings › Model › Installed** were previously offered as recognition models via **Use**;
+  they are now labelled **Voice activity model** and **Use** sets the **Voice activity model** (`vad_model`) path.
 
 ## [0.1.0] - 2026-11-24
 
@@ -97,6 +104,7 @@ The first public release of dictate. The history before it stays private; the re
 - Package for Arch Linux in the AUR (`dictate`), built from the release tag with CUDA from the system; the PKGBUILD is
   in `packaging/aur/`.
 
-[Unreleased]: https://github.com/derblub/dictate/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/derblub/dictate/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/derblub/dictate/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/derblub/dictate/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/derblub/dictate/releases/tag/v0.1.0
