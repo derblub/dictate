@@ -572,8 +572,11 @@ impl Streamer {
         let pad = ms(self.tun.final_pad_ms);
         let join = ms(self.tun.span_join_ms);
         let mut out: Vec<Range<usize>> = Vec::new();
-        for r in self.ranges.iter().filter(|r| r.start < cut) {
-            let a = r.start.saturating_sub(pad);
+        for (i, r) in self.ranges.iter().take_while(|r| r.start < cut).enumerate() {
+            // The first detection can lag the initial consonant. Reuse the leading
+            // audio retained by trim_leading before the first detected speech.
+            let lead = if i == 0 { pad.max(ms(250)) } else { pad };
+            let a = r.start.saturating_sub(lead);
             let b = (r.end.min(cut) + pad).min(cut);
             match out.last_mut() {
                 Some(last) if a <= last.end + join => last.end = last.end.max(b),
@@ -807,8 +810,8 @@ mod tests {
         let mut s = Streamer::new(&Config::default());
         s.phrase = vec![0.0; ms(6000)];
         s.ranges = vec![ms(500)..ms(1500), ms(1900)..ms(2500), ms(4000)..ms(5000)];
-        // Rand 100 ms: Lücke 1600–1800 (200 ms) bleibt, 2600–3900 (1,3 s) fällt weg
-        assert_eq!(s.speech_spans(ms(6000)), vec![ms(400)..ms(2600), ms(3900)..ms(5100)]);
+        // 250 ms Vorlauf zur ersten Sprache; die kurze Pause bleibt, die lange fällt weg.
+        assert_eq!(s.speech_spans(ms(6000)), vec![ms(250)..ms(2600), ms(3900)..ms(5100)]);
         s.tun.span_join_ms = 0;
         assert_eq!(s.speech_spans(ms(6000)).len(), 3);
     }

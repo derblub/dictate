@@ -71,7 +71,8 @@ impl SileroVad {
         let mut params = WhisperVadParams::new();
         // Schwelle und Pausen wie im Vortest (Silero-Defaults, kurze Pausen zusammenhalten)
         params.set_threshold(0.5);
-        params.set_min_speech_duration(250);
+        // A single short word can contain much less than 250 ms of voiced audio.
+        params.set_min_speech_duration(100);
         params.set_min_silence_duration(100);
         params.set_speech_pad(30);
         let segs = self.ctx.segments_from_samples(params, pcm).map_err(|e| anyhow!("VAD failed: {e}"))?;
