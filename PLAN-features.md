@@ -1,8 +1,7 @@
 # Plan: kleine Funktionen und freie Modellwahl (Bausteine 7 und 8)
 
-Stand 01.12.2026: **F1 bis F4 sind umgesetzt** (F2: PR #17), **E0 ist gemessen und entschieden, E1 bis E3 sind umgesetzt**
-(E2: PR #19, E3: PR #20). **E4 ist umgesetzt:** Modellkatalog, geprüfte Downloads und Prüfnachweis in den Einstellungen.
-**E3a ist in Arbeit:** Parakeet int8 als Vorgabe ohne CUDA, geführter Erststart ohne Terminal (PR #29) sowie die Abnahme von CLI und Daemon ohne NVIDIA-Treiber (`scripts/verify-no-cuda.sh`) sind umgesetzt; die AUR-Pakete sind offen. F5 und die übrigen Schritte sind offen. Die fünf offenen Entscheidungen aus Abschnitt 3.4 hat Daniel am 26.11.2026
+Stand 02.12.2026: **F1 bis F4 sind umgesetzt** (F2: PR #17), **E0 ist gemessen und entschieden, E1 bis E3a und E4 sind umgesetzt**
+(E2: PR #19, E3: PR #20; E3a: Vorgabemodell, geführter Erststart PR #29, treiberlose Abnahme PR #30, AUR-Rezepte `dictate`/`dictate-cpu`). F5 und die übrigen Schritte sind offen. Die fünf offenen Entscheidungen aus Abschnitt 3.4 hat Daniel am 26.11.2026
 getroffen; sie stehen dort und sind in den betroffenen Schritten nachgezogen. Dieser Plan gehört zu `ROADMAP.md`
 (Bausteine 7 und 8). Er hält fest, was Daniel am 25./26.11. wünschte: das GlobalShortcuts-Portal prüfen (Ergebnis: Abschnitt 1), vier kleine
 Funktionen planen (Abschnitt 2) und eine freie Modellwahl über mehrere Erkennungs-Engines samt CPU-Weg planen
@@ -460,7 +459,7 @@ einmalig einen anklickbaren Hinweis im Overlay; Klick, `Mod+E` und `Mod+Shift+E`
 laufenden Daemon aus `models::CATALOG` und bietet oben ein Banner mit „Download default model“, das Vorgabemodell und
 Silero-VAD über E4 (Fortschritt, SHA-256) herunterlädt (einheitlich für `dictate` und `dictate-cpu`).
 *Dritter Teil (Abnahme ohne NVIDIA-Treiber, 02.12.2026, gemessen):* Im sauberen Container `archlinux:latest` ohne `cuda` und `nvidia-utils` (`onnxruntime-cpu 1.29.0-3`, `pulseaudio 17.0`, `rustc 1.95.0`) gebaut mit `--no-default-features --features gui,ui,onnx`. `readelf -d` und `ldd` zeigen für `dictate`, `dictate-ui` und `dictate-settings` keine Abhängigkeit auf CUDA/NVIDIA-Bibliotheken; `dictate` linkt `libonnxruntime.so.1` und `libpulse*.so.0`, ohne mitgelieferte `.so` in `target/release`. `scripts/verify-no-cuda.sh` bestätigt den Hinweis bei fehlendem Vorgabemodell, die CLI-Erkennung (Batch und `--stream`) sowie den Daemon über eine Pulse-Nullsenke (`module-null-sink`) mit den Vorgaben Parakeet int8 und Silero-VAD (`t01.wav`: „Test eins, zwei, drei.“; `t03.wav`: „Größere Änderungen übernehmen wir erst nach Rücksprache mit Frau Müller.“). Außerdem zeigen „Model file or folder“ und „Voice activity model“ in `dictate-settings` bei fehlendem Pfad „Not installed“ statt „Unverified“.
-*Offen:* AUR-Paketrezepte (`dictate`, `dictate-cpu`) samt `.SRCINFO`, `makepkg`-Bau im sauberen Container und endgültiger Paketvergleich im README.
+*Vierter Teil (AUR-Paketrezepte `dictate` und `dictate-cpu`, 02.12.2026, gemessen):* `packaging/aur/` (`dictate`: `--features onnx`, `onnxruntime-cpu`, `conflicts=('dictate-cpu')`, installiert `docs/systemd-hardening.md`) und `packaging/aur/dictate-cpu/` (`dictate-cpu`: `--no-default-features --features gui,ui,onnx`, `onnxruntime-cpu`, ohne `cuda`/`nvidia-utils`, `provides=('dictate')`, `conflicts=('dictate')`, `dictate-cpu.install`); beide `.SRCINFO` aus `makepkg --printsrcinfo`, beide `sha256sums=('SKIP')` bis zum nächsten Release-Tag (`updpkgsums` bei Tag-Freigabe durch Daniel). `namcap PKGBUILD` zeigt für beide 0 Warnungen/Fehler; `makepkg -s` und `pacman -U` im sauberen `archlinux:latest`-Container bestehen für `dictate-cpu` (ohne `cuda`/`nvidia-utils`; `verify-no-cuda.sh --bin-dir /usr/bin` mit Parakeet auf `t01.wav` bestanden) und `dictate` (`CMAKE_CUDA_ARCHITECTURES=86`; `readelf -d` zeigt `libcublas.so.13`, `libcudart.so.13`, `libcuda.so.1`, `libonnxruntime.so.1`), `namcap` auf beiden `.pkg.tar.zst` zeigt nur die bekannten `dlopen`/`niri`-Hinweise. `README.md` (Abschnitt „Arch Linux (AUR)“) vergleicht beide Pakete samt Einsatzbereich. Release-Tag und AUR-Upload bleiben offen bis zu Daniels Freigabe.
 
 **E4 Modellkatalog mit Metadaten.**
 `src/models.rs` hat `CATALOG` (`id`, `file`, `url`, `sha256`, `size`, `note`) für Whisper-Dateien; er wird um `engine`,
@@ -542,11 +541,11 @@ Daniel hat alle fünf Punkte entschieden; die Spalte „Wo“ nennt, wo der Plan
 | 4 | **F1-Kürzel:** `Mod+Alt+E` (beim Bau gegen espanso und niri-coach prüfen) | F1, Abnahme 6 |
 | 5 | **Vorgabe-Modell:** ohne CUDA automatisch Parakeet (`dictate-cpu`), mit GPU bleibt Whisper; nach E7 mit mehr Sprechern prüfen | Abschnitt 3, E3a, E6 |
 
-**Daraus folgt, beim Bau festzulegen (keine neue Entscheidung, nur Einzelheiten):**
-- Ob die CUDA-Fassung `dictate` die ONNX-Engine ebenfalls mitbaut. Wahl je Profil (E5) und Rückfall (E6) brauchen beide
-  Engines in einer Fassung; dafür bekäme `dictate` die Abhängigkeit `onnxruntime-cpu`. Zu klären in E3a mit dem Ergebnis von E0.
-- Ob `dictate-cpu` `provides=('dictate')` trägt (Pakete, die von `dictate` abhängen) und wie beide Pakete im README
-  beschrieben werden.
+**Daraus folgt, beim Bau festzulegen (in E3a festgelegt):**
+- Die CUDA-Fassung `dictate` baut die ONNX-Engine mit (`--features onnx`) und trägt `onnxruntime-cpu` in `depends`
+  (beide Engines in einer Fassung für E4-Katalog, E5 und E6, in E3 als gemeinsam linkbar belegt).
+- `dictate-cpu` trägt `provides=('dictate')` und `conflicts=('dictate')`, `dictate` trägt `conflicts=('dictate-cpu')`;
+  `README.md` (Abschnitt „Arch Linux (AUR)“) beschreibt beide Pakete im Vergleich.
 - Maßstab der Prüfung nach E7 (Punkt 5): die **vorher festgelegten** Sichten der Messung (alle Sätze streng; ohne die
   Sätze mit gesprochenen Daten und Satzzeichenbefehlen), mit weiteren Sprechern; nie eine nachträglich gewählte Sicht.
   Solange Parakeet auf der GPU dort nicht gleich gut oder besser ist, bleibt Whisper mit GPU die Vorgabe.
