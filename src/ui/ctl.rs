@@ -128,6 +128,29 @@ pub fn send(sock: &Path, cmd: UiCmd) -> std::io::Result<Sent> {
     })
 }
 
+/// Exit status and diagnostics shared by both hotkey entry points.
+pub fn client(cmd: UiCmd, cancel_direct: impl FnOnce() -> std::process::ExitCode) -> std::process::ExitCode {
+    use std::process::ExitCode;
+
+    let path = socket_path();
+    match send(&path, cmd) {
+        Ok(Sent::Ok) => ExitCode::SUCCESS,
+        Ok(Sent::Refused(e)) => {
+            eprintln!("dictate-ui: {e}");
+            ExitCode::from(1)
+        }
+        Ok(Sent::NotRunning) if cmd == UiCmd::Cancel => cancel_direct(),
+        Ok(Sent::NotRunning) => {
+            eprintln!("dictate-ui: not running (no socket at {})", path.display());
+            ExitCode::from(2)
+        }
+        Err(e) => {
+            eprintln!("dictate-ui: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 /// Antwortzeile des Servers auf eine Anfragezeile (ohne Zeilenende); `None` bei unbekanntem Befehl
 pub fn answer(line: &str) -> (Option<UiCmd>, String) {
     match UiCmd::parse(line) {

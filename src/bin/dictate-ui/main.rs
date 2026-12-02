@@ -29,8 +29,8 @@
 //! `dictate-ui run` ist der langlebige Prozess (User-Dienst `dictate-ui.service` in der Wayland-Sitzung): er hängt
 //! wie früher das Awesome-Modul am Daemon (`subscribe`), zeichnet das Overlay als Layer-Fläche (ohne Fokus,
 //! klick-durch) und führt das Halten zum Sprechen aus (Tastenzustand nur über `EVIOCGKEY`, `ui::keys`). Die
-//! niri-Kürzel (`niri/dictate-binds.kdl`) rufen `dictate-ui hold|toggle|cancel` auf; diese kurzen Aufrufe schicken
-//! eine Zeile an den Steuer-Socket des laufenden Prozesses (`ui::ctl`) und starten GTK nie.
+//! niri-Kürzel (`niri/dictate-binds.kdl`) rufen `dictate-hotkey hold|toggle` bzw. `dictate-ui cancel` auf. Die
+//! Kurzläufer schicken eine Zeile an den Steuer-Socket des laufenden Prozesses (`ui::ctl`).
 //!
 //! Den fertigen Text schreibt der Ausgabe-Thread (`output.rs`, Block W2): Eingabemethode, Einfügen über die
 //! Zwischenablage (`clip.rs`) oder eigene virtuelle Tastatur, über eine eigene Wayland-Verbindung (`wl.rs`); das
@@ -85,7 +85,7 @@ mod wl;
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use ui::ctl::{self, Sent, UiCmd};
+use ui::ctl::{self, UiCmd};
 
 #[derive(Parser)]
 #[command(name = "dictate-ui", version, about = "Wayland overlay, hold-to-speak and text output for dictate (niri)")]
@@ -131,27 +131,6 @@ fn init_logging() {
     tracing_subscriber::fmt().with_env_filter(filter).with_ansi(ansi).with_writer(std::io::stderr).init();
 }
 
-/// Kurzer Aufruf aus einem niri-Kürzel: eine Zeile an die laufende Oberfläche. Exit 0 ok, 1 abgelehnt/Fehler, 2 keine
-/// Oberfläche (bei `cancel`: kein Daemon)
-fn client(cmd: UiCmd) -> ExitCode {
-    match ctl::send(&ctl::socket_path(), cmd) {
-        Ok(Sent::Ok) => ExitCode::SUCCESS,
-        Ok(Sent::Refused(e)) => {
-            eprintln!("dictate-ui: {e}");
-            ExitCode::from(1)
-        }
-        Ok(Sent::NotRunning) if cmd == UiCmd::Cancel => link::cancel_direct(),
-        Ok(Sent::NotRunning) => {
-            eprintln!("dictate-ui: not running (no socket at {})", ctl::socket_path().display());
-            ExitCode::from(2)
-        }
-        Err(e) => {
-            eprintln!("dictate-ui: {e}");
-            ExitCode::from(1)
-        }
-    }
-}
-
 /// Suchpfad aus genau einem Ordner mit Fake-Programmen (`--fake-programs`, L22): absolut, UTF-8, vorhanden. Sonst ein
 /// Fehler, denn `Programs::with_dirs` verwürfe den Ordner still, und ein leerer Suchpfad sähe wie ein Test aus
 fn fake_programs_dir(dir: &Path) -> Result<ui::pal_exec::Programs, String> {
@@ -168,13 +147,13 @@ fn main() -> ExitCode {
     // Argumente vor allem anderen: die kurzen Aufrufe berühren GTK und das Display nie
     let cli = Cli::parse();
     match cli.command {
-        Sub::Hold => client(UiCmd::Hold),
-        Sub::Toggle => client(UiCmd::Toggle),
-        Sub::Cancel => client(UiCmd::Cancel),
-        Sub::Actions => client(UiCmd::Actions),
-        Sub::Diagnose => client(UiCmd::Diagnose),
-        Sub::Palette => client(UiCmd::Palette),
-        Sub::PasteLast => client(UiCmd::PasteLast),
+        Sub::Hold => ctl::client(UiCmd::Hold, link::cancel_direct),
+        Sub::Toggle => ctl::client(UiCmd::Toggle, link::cancel_direct),
+        Sub::Cancel => ctl::client(UiCmd::Cancel, link::cancel_direct),
+        Sub::Actions => ctl::client(UiCmd::Actions, link::cancel_direct),
+        Sub::Diagnose => ctl::client(UiCmd::Diagnose, link::cancel_direct),
+        Sub::Palette => ctl::client(UiCmd::Palette, link::cancel_direct),
+        Sub::PasteLast => ctl::client(UiCmd::PasteLast, link::cancel_direct),
         Sub::Run { fake_keys, boot_hint_ms, fake_programs } => {
             init_logging();
             // Suchpfad der Programme der Palette: der der Sitzung, in Tests nur der Ordner mit Fake-Programmen (L22).

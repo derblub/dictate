@@ -21,7 +21,7 @@
 # /dev/input: die Tasten des Injektors erscheinen dort nicht, uinput ist in Tests verboten. Abbau aller Prozesse per
 # PID/Prozessgruppe, auch bei Abbruch (trap).
 #
-# Aufruf: tests/wayland/run.sh (nach `cargo build --release --bin dictate-ui` und dem Bau des Injektors)
+# Aufruf: tests/wayland/run.sh (nach `cargo build --release --bin dictate-ui --bin dictate-hotkey` und dem Bau des Injektors)
 #   DICTATE_UI_UNDER_UNIT=1 dictate-ui unter der Härtung von systemd/dictate-ui.service (docs/systemd-hardening.md)
 #   DICTATE_TEST_LOGS=DIR   Logs dorthin kopieren (Vorgabe $DICTATE_TEST_ROOT/logs/wl-test, Testordner aus
 #                           scripts/test-root.sh)
@@ -30,7 +30,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 UI="$ROOT/target/release/dictate-ui"
-[[ -x $UI ]] || { echo "FAILED: $UI is not built"; exit 1; }
+[[ -x $UI && -x $ROOT/target/release/dictate-hotkey ]] || { echo "FAILED: dictate-ui or dictate-hotkey is not built"; exit 1; }
 [[ -x $HERE/nested/target/debug/nested-inject && -x $HERE/nested/target/debug/nested-clip ]] || { echo "FAILED: injector/clip not built (tests/wayland/nested)"; exit 1; }
 
 # shellcheck source=nested/harness.sh

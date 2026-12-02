@@ -200,7 +200,7 @@ dictate does not ship the model.
 ### From source
 
 ```bash
-cargo install --path . --locked   # installs dictate, dictate-ui and dictate-settings to ~/.cargo/bin
+cargo install --path . --locked   # installs dictate, dictate-ui, dictate-hotkey and dictate-settings to ~/.cargo/bin
 
 cp systemd/dictate.service systemd/dictate-ui.service ~/.config/systemd/user/
 systemctl --user enable --now dictate.service dictate-ui.service
@@ -266,7 +266,7 @@ GTK applications; it ships no fonts of its own.
 
 Only one panel is open at a time: the shortcut of another panel closes the open one.
 
-Command line: `dictate-ui hold|toggle|cancel|actions|diagnose|palette` (the shortcuts call exactly these; `cancel` also
+Command line: `dictate-ui hold|toggle|cancel|actions|diagnose|palette` (the recording shortcuts use the lightweight `dictate-hotkey` client; `cancel` also
 works without a running `dictate-ui` and goes straight to the daemon), `dictate daemon` (the service) and
 `dictate transcribe FILE [--stream]` to transcribe an audio file offline (`--stream` adds latency statistics); see below.
 
