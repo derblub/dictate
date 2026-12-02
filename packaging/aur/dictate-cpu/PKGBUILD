@@ -5,7 +5,7 @@
 # whisper.cpp on CPU for Silero VAD and optional CPU Whisper models.
 
 pkgname=dictate-cpu
-pkgver=0.2.0
+pkgver=0.2.1
 pkgrel=1
 pkgdesc='Local live dictation for niri on Wayland without CUDA (Parakeet ONNX, whisper.cpp CPU)'
 arch=('x86_64')
