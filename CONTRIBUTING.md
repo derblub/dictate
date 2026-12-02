@@ -75,6 +75,14 @@ must be absolute and may only contain `A-Z a-z 0-9 . _ - /`, and it must be at m
 Unix sockets of the nested session are created below it. The lock lives in that folder too, so runs with different
 folders do not block each other.
 
+**Host lock:** on the author's machine, every project shares one lock, `~/.cache/blub-heavy.lock`, so that only one
+CPU-heavy run happens at a time. From `clippy` on, `check.sh` takes it once per run, waits for it (a note goes to
+stderr) instead of aborting, and runs at `nice -n 10`. `--list`, `fmt` and `licenses` do not need it. If
+`BLUB_HEAVY_HELD` is already set, a caller holds the lock and `check.sh` does not take it again; after taking it, the
+script sets the variable for its child processes. `BLUB_HEAVY_LOCK` changes the file. `SKIP_FLOCK=1`, `CI=true` (as on
+GitHub Actions) or a missing `flock` turn the lock off, so the script works on other machines unchanged.
+`CARGO_BUILD_JOBS` defaults to 4 if you do not set it.
+
 ```bash
 cargo fetch --locked                       # the license checks run offline and read the fetched crate sources
 scripts/check.sh --only fmt,licenses,clippy,unit,wayland,gui
