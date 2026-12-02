@@ -1,8 +1,10 @@
 # Plan: kleine Funktionen und freie Modellwahl (Bausteine 7 und 8)
 
-Stand 02.12.2026: **F1 bis F4 sind umgesetzt** (F2: PR #17), **E0 ist gemessen und entschieden, E1 bis E3a und E4 sind umgesetzt**
-(E2: PR #19, E3: PR #20; E3a: Vorgabemodell, geführter Erststart PR #29, treiberlose Abnahme PR #30, AUR-Rezepte `dictate`/`dictate-cpu`). F5 und die übrigen Schritte sind offen. Die fünf offenen Entscheidungen aus Abschnitt 3.4 hat Daniel am 26.11.2026
-getroffen; sie stehen dort und sind in den betroffenen Schritten nachgezogen. Dieser Plan gehört zu `ROADMAP.md`
+Stand 02.12.2026: **v0.2.1 ist veröffentlicht**, **F1 bis F4 sind umgesetzt** (F2: PR #17), **E0 ist gemessen und
+entschieden, E1, E2, E3, E3a und E4 sind umgesetzt** (E2: PR #19, E3: PR #20, E3a: Vorgabemodell, geführter
+Erststart PR #29, treiberlose Abnahme PR #30, AUR-Rezepte `dictate`/`dictate-cpu`). F5 ist teilweise gemessen.
+Die fünf offenen Entscheidungen aus Abschnitt 3.4 hat Daniel am 26.11.2026 getroffen; sie stehen dort und sind in den
+betroffenen Schritten nachgezogen. Dieser Plan gehört zu `ROADMAP.md`
 (Bausteine 7 und 8). Er hält fest, was Daniel am 25./26.11. wünschte: das GlobalShortcuts-Portal prüfen (Ergebnis: Abschnitt 1), vier kleine
 Funktionen planen (Abschnitt 2) und eine freie Modellwahl über mehrere Erkennungs-Engines samt CPU-Weg planen
 (Abschnitt 3). Aufwandsangaben sind grobe Schätzungen von Claude für einen Arbeitstag mit Prüfläufen; sie sind kein
@@ -259,6 +261,22 @@ unbenutzte Quellen, besonders bei Bluetooth), vergeht Zeit bis zum ersten Sample
    Ringpuffer von wenigen hundert Millisekunden geht dem Diktat voran. Klarer Hinweis in den Einstellungen und in der
    README (Mikrofon dauerhaft offen, Anzeige des Systems), nichts verlässt den Arbeitsspeicher, nichts wird ohne
    Tastendruck erkannt oder gespeichert.
+
+**Messung (02.12.2026):** `scripts/measure-audio-start.py` misst ab dem Öffnen über libpulse-simple bis zum
+ersten gelesenen 20-ms-Block mit einem 1050-Hz-Testton. Je fünf Öffnungen aus `SUSPENDED` (kalt) und `IDLE`
+(warm). Logitech BRIO, Median/Maximum: **67,5/85,1 ms kalt**, **45,6/46,3 ms warm**. Am eingebauten
+Analogeingang meldete PipeWire den Mikrofonport als nicht verfügbar. Die ersten Blöcke kamen nach
+52,9/63,7 ms kalt und 50,9/57,3 ms warm, enthielten aber in keinem Versuch ein Signal. Die CSV-Dateien
+liegen unter `$DICTATE_TEST_ROOT/logs/f5/`. Für die akustische Messung am Analogeingang fehlt ein
+angeschlossenes Mikrofon, für Bluetooth ein Termin mit verbundenem Gerät.
+
+**Vorschlag für Schritt 2:** WirePlumber den Suspend nur für die gewählte Quelle aufschieben lassen,
+solange eine separate PipeWire-Clientverbindung von dictate besteht. Die Policy soll nach der ersten
+regulären Aufnahme greifen und bei Verbindungsende automatisch wieder den normalen Suspend-Timer
+einplanen. Der Aufnahmestream bleibt auf das Diktat beschränkt. Der erste Start aus `SUSPENDED` bleibt
+in dieser Variante kalt. Bei der BRIO spart die warme Quelle im Median rund 22 ms. Vor einer Umsetzung
+die Wirkung an einem angeschlossenen Analogmikrofon und am Bluetooth-Gerät messen und die Freigabe
+für die Verhaltensänderung einholen.
 
 **Abnahme:** Messwerte je Gerät im Bericht; mit Schritt 2 fehlt in der Messung bei jedem Gerät keine Silbe mehr, oder der
 Rest ist belegt und benannt; Schritt 3 hat Test mit Attrappe-Quelle (Puffer vorn im Diktat, kein Puffer bei „aus“) und
