@@ -175,6 +175,9 @@ impl Commander {
             .spawn(move || {
                 for (c, target, seq) in rx {
                     let t = Instant::now();
+                    if matches!(c, DaemonCmd::Start | DaemonCmd::Toggle) {
+                        debug!(target: "dictate_capture", stage = "ui_prepare_request", seq);
+                    }
                     let req = match (c, target) {
                         (DaemonCmd::Start | DaemonCmd::Toggle, Target::Palette) => Request::PaletteVoice { toggle: c == DaemonCmd::Toggle, app: None },
                         (DaemonCmd::Start | DaemonCmd::Toggle, Target::Window) => with_app(c),
