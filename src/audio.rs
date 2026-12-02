@@ -227,6 +227,10 @@ fn record_loop(source: &str, stop: &AtomicBool, sink: &mut (dyn FnMut(Capture) +
     let mut buf = vec![0u8; bytes];
     let mut first = true;
     let trace = tracing::enabled!(target: "dictate_capture", tracing::Level::DEBUG);
+    let trace_levels = tracing::enabled!(target: "dictate_capture_levels", tracing::Level::DEBUG);
+    // 32 × 20 ms for aligning a fixed fixture to the captured prefix without recording audio.
+    const START_LEVEL_BLOCKS: usize = 32;
+    let mut start_levels = Vec::new();
     let mut signal_seen = false;
     let mut offset = 0;
     while !stop.load(Ordering::Relaxed) {
@@ -247,7 +251,13 @@ fn record_loop(source: &str, stop: &AtomicBool, sink: &mut (dyn FnMut(Capture) +
             }
             offset += block.len();
         }
+        if trace_levels && start_levels.len() < START_LEVEL_BLOCKS {
+            start_levels.push(rms_db(&block));
+        }
         sink(Capture::Block(block));
+    }
+    if trace_levels {
+        tracing::debug!(target: "dictate_capture_levels", stage = "start_levels", rms_db = ?start_levels);
     }
     Ok(())
 }
