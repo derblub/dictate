@@ -69,7 +69,7 @@ def main():
     pulse.pa_simple_free.argtypes = [c.c_void_p]
     pulse.pa_simple_free.restype = None
 
-    # Match src/audio.rs: PA_SAMPLE_FLOAT32LE, 16 kHz mono, 20 ms reads.
+    # Match the original F5 baseline: PA_SAMPLE_FLOAT32LE, 16 kHz mono, 20 ms reads.
     spec = SampleSpec(5, 16000, 1)
     block = c.create_string_buffer(320 * 4)
     attr = BufferAttr(-1, -1, -1, -1, len(block))
