@@ -5,8 +5,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-02
+
 ### Added
 
+- Optional `cuda` Cargo feature (on by default): building with `--no-default-features --features gui,ui` drops CUDA and
+  NVIDIA driver dependencies so Whisper runs on the CPU, verified by a dedicated no-CUDA CI job (`E2`).
+- ONNX Runtime speech engine (`onnx` Cargo feature, linked via `pkg-config` against system `libonnxruntime.so.1`) for
+  NVIDIA Parakeet TDT 0.6B v3 int8 on the CPU with a capped 2-second preview window (`E3`).
+- Expanded model catalog with engine, language, storage, memory, license and attribution metadata, checksummed
+  multi-file downloads in Settings › Model, local file validation before loading, and **Verified** / **Unverified** /
+  **Not installed** status indicators recording verified file sizes and modification times (`E4`).
+- Guided first start and CPU packaging (`E3a`):
+  - Builds with `onnx` and without `cuda` default to Parakeet int8 and Silero VAD (`scripts/verify-no-cuda.sh` verifies
+    CLI batch, CLI `--stream` and PulseAudio null-sink daemon speech recognition without CUDA/NVIDIA libraries).
+  - When models are missing, `dictate-ui` shows a one-time clickable hint and `dictate-settings` opens on **Model**
+    with a **Download default model** banner (downloading the default model and Silero VAD with SHA-256 verification),
+    while `Mod+E` / `Mod+Shift+E` route directly to Settings › Model.
+  - Added the `dictate-cpu` AUR package (`packaging/aur/dictate-cpu/`, no `cuda`/`nvidia-utils`, `provides=('dictate')`)
+    alongside `dictate` (`packaging/aur/`, built with both Whisper CUDA and Parakeet ONNX) and a comparison table in the
+    README.
 - Pause media while you dictate (`features.pause_media`, **on by default**, also for existing installations; Settings ›
   General › Media). A recording longer than 300 ms pauses exactly the MPRIS players that are playing at that moment
   (music players, and videos in browser tabs as far as the browser reports them over MPRIS) and resumes exactly those
@@ -48,6 +66,11 @@ All notable changes to this project are documented here. The format follows
 - The "Settings" button in a panel starts the settings window through niri instead of as a child of the overlay, so
   the window does not inherit the overlay's sandbox.
 
+### Fixed
+
+- Clicking **Use** on an installed Silero VAD model in Settings › Model now updates the **Voice activity model**
+  (`vad_model`) field instead of replacing the speech recognition `model`.
+
 ## [0.1.0] - 2026-11-24
 
 The first public release of dictate. The history before it stays private; the repository starts with a single commit.
@@ -74,5 +97,6 @@ The first public release of dictate. The history before it stays private; the re
 - Package for Arch Linux in the AUR (`dictate`), built from the release tag with CUDA from the system; the PKGBUILD is
   in `packaging/aur/`.
 
-[Unreleased]: https://github.com/derblub/dictate/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/derblub/dictate/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/derblub/dictate/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/derblub/dictate/releases/tag/v0.1.0

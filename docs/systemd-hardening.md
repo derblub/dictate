@@ -225,8 +225,7 @@ The AUR package installs the unit files from the release tarball (`packaging/aur
 the binaries), so the hardened units ship with the first release after 0.1.0; `dictate 0.1.0-1` keeps the units
 without hardening. For that release the PKGBUILD should also install this page as
 `/usr/share/doc/dictate/docs/systemd-hardening.md`, next to the README that links to it (the unit files name the page
-in the repository). The PKGBUILD in this repository still builds 0.1.0, whose tarball does not contain the page, so
-that line belongs to the release change.
+in the repository). Since `0.2.0`, both AUR PKGBUILDs install the hardened units and this documentation page.
 
 The unit file of the overlay and the `dictate-ui` binary belong together: a `dictate-ui` from before this change
 under the new unit would start the settings window inside the sandbox.
