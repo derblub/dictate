@@ -220,18 +220,44 @@ fn record_loop(source: &str, stop: &AtomicBool, sink: &mut (dyn FnMut(Capture) +
     let attr = BufferAttr { maxlength: u32::MAX, tlength: u32::MAX, prebuf: u32::MAX, minreq: u32::MAX, fragsize: bytes as u32 };
     let dev = if source.is_empty() { None } else { Some(source) };
     let t0 = Instant::now();
+    tracing::debug!(target: "dictate_capture", stage = "stream_connect");
     let simple = Simple::new(None, "dictate", Direction::Record, dev, "dictation", &spec, None, Some(&attr))
         .map_err(|e| format!("cannot open audio source{}: {e}", dev.map(|d| format!(" '{d}'")).unwrap_or_default()))?;
+    tracing::debug!(target: "dictate_capture", stage = "stream_open");
     let mut buf = vec![0u8; bytes];
     let mut first = true;
+    let trace = tracing::enabled!(target: "dictate_capture", tracing::Level::DEBUG);
+    let trace_levels = tracing::enabled!(target: "dictate_capture_levels", tracing::Level::DEBUG);
+    // 32 × 20 ms for aligning a fixed fixture to the captured prefix without recording audio.
+    const START_LEVEL_BLOCKS: usize = 32;
+    let mut start_levels = Vec::new();
+    let mut signal_seen = false;
+    let mut offset = 0;
     while !stop.load(Ordering::Relaxed) {
         simple.read(&mut buf).map_err(|e| format!("audio read failed: {e}"))?;
         if first {
             first = false;
+            tracing::debug!(target: "dictate_capture", stage = "first_read", samples = BLOCK_SAMPLES);
             sink(Capture::Opened(t0.elapsed()));
         }
         let block: Vec<f32> = buf.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        if trace {
+            // −60 dBFS: a level marker for controlled fixtures, independent of Silero.
+            if !signal_seen {
+                if let Some(i) = block.iter().position(|v| v.abs() >= 0.001) {
+                    tracing::debug!(target: "dictate_capture", stage = "first_signal", sample = offset + i);
+                    signal_seen = true;
+                }
+            }
+            offset += block.len();
+        }
+        if trace_levels && start_levels.len() < START_LEVEL_BLOCKS {
+            start_levels.push(rms_db(&block));
+        }
         sink(Capture::Block(block));
+    }
+    if trace_levels {
+        tracing::debug!(target: "dictate_capture_levels", stage = "start_levels", rms_db = ?start_levels);
     }
     Ok(())
 }

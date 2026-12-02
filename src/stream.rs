@@ -395,8 +395,12 @@ impl Streamer {
         let start = self.vad_upto.saturating_sub(ms(self.tun.vad_overlap_ms));
         let t0 = Instant::now();
         let fresh = t.speech_ranges(&gain::apply(&self.phrase[start..len], self.gain.factor()))?;
+        let elapsed = t0.elapsed();
+        tracing::debug!(target: "dictate_capture", stage = "vad", from = self.phrase_origin + start as u64,
+            to = self.phrase_origin + len as u64, first_speech = ?fresh.first().map(|r| self.phrase_origin + (start + r.start) as u64),
+            elapsed_us = elapsed.as_micros() as u64);
         self.stats.vad_calls += 1;
-        self.stats.vad_ms += t0.elapsed().as_secs_f64() * 1000.0;
+        self.stats.vad_ms += elapsed.as_secs_f64() * 1000.0;
         let mut all: Vec<Range<usize>> = self.ranges.clone();
         all.extend(fresh.into_iter().map(|r| (r.start + start)..(r.end + start).min(len)).filter(|r| !r.is_empty()));
         all.sort_by_key(|r| r.start);
@@ -443,7 +447,9 @@ impl Streamer {
                 // keine Sprache: angezeigte Hypothesen sind gegenstandslos
                 self.clear_phrase_state();
             }
-            self.drop_front(first - ms(self.tun.lead_keep_ms));
+            let dropped = first - ms(self.tun.lead_keep_ms);
+            tracing::debug!(target: "dictate_capture", stage = "trim_leading", from = self.phrase_origin, dropped);
+            self.drop_front(dropped);
         }
     }
 
@@ -481,6 +487,8 @@ impl Streamer {
         let pcm = self.decode_input(&self.phrase[from..len]);
         let prompt = self.prompt();
         let opts = DecodeOpts { audio_ctx: Some(self.partial_ctx(pcm.len())), beam_size: self.tun.partial_beam, prompt: t.capabilities().prompt(&prompt) };
+        tracing::debug!(target: "dictate_capture", stage = "decode_partial", from = self.phrase_origin + from as u64,
+            input_samples = len - from, padded_samples = pcm.len());
         let t0 = Instant::now();
         let segs = t.decode_partial(&pcm, &opts)?;
         self.stats.partial_passes += 1;
@@ -596,7 +604,9 @@ impl Streamer {
     fn final_text(&mut self, t: &mut dyn Engine, cut: usize) -> anyhow::Result<String> {
         let mut pcm = Vec::new();
         let fade = ms(self.tun.edge_fade_ms);
-        for r in self.speech_spans(cut) {
+        let spans = self.speech_spans(cut);
+        let first = spans.first().map(|r| self.phrase_origin + r.start as u64);
+        for r in spans {
             // Nur eigene Schnitte weich machen: am Anfang der Aufnahme und am Ende des vorhandenen Audios (Stop)
             // endet das Signal wirklich, ein Ausblenden schnitte dort nur das letzte Phonem an
             let fade_in = if r.start == 0 && self.phrase_origin == 0 { 0 } else { fade };
@@ -608,10 +618,12 @@ impl Streamer {
         if pcm.is_empty() {
             return Ok(String::new());
         }
+        let input_samples = pcm.len();
         let pcm = self.decode_input(&pcm);
         let prompt = self.prompt();
         let audio_ctx = self.tun.final_ctx_margin.map(|m| (pcm.len().div_ceil(SAMPLES_PER_FRAME) as i32 + m).clamp(self.tun.partial_ctx_min, 1500));
         let opts = DecodeOpts { audio_ctx, beam_size: self.tun.final_beam, prompt: t.capabilities().prompt(&prompt) };
+        tracing::debug!(target: "dictate_capture", stage = "decode_final", from = ?first, input_samples, padded_samples = pcm.len());
         let t0 = Instant::now();
         let segs = t.decode_final(&pcm, &opts)?;
         self.stats.final_passes += 1;

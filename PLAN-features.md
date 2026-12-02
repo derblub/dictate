@@ -270,13 +270,34 @@ Analogeingang meldete PipeWire den Mikrofonport als nicht verfügbar. Die ersten
 liegen unter `$DICTATE_TEST_ROOT/logs/f5/`. Für die akustische Messung am Analogeingang fehlt ein
 angeschlossenes Mikrofon, für Bluetooth ein Termin mit verbundenem Gerät.
 
-**Vorschlag für Schritt 2:** WirePlumber den Suspend nur für die gewählte Quelle aufschieben lassen,
-solange eine separate PipeWire-Clientverbindung von dictate besteht. Die Policy soll nach der ersten
-regulären Aufnahme greifen und bei Verbindungsende automatisch wieder den normalen Suspend-Timer
-einplanen. Der Aufnahmestream bleibt auf das Diktat beschränkt. Der erste Start aus `SUSPENDED` bleibt
-in dieser Variante kalt. Bei der BRIO spart die warme Quelle im Median rund 22 ms. Vor einer Umsetzung
-die Wirkung an einem angeschlossenen Analogmikrofon und am Bluetooth-Gerät messen und die Freigabe
-für die Verhaltensänderung einholen.
+**Entscheidung (02.12.2026):** Daniel diktiert meistens mit der BRIO. Die rund 22 ms Differenz zwischen
+kalten und warmen Starts erklären allein keine verlorene Silbe. Die WirePlumber-Regel ist zurückgestellt.
+Als Nächstes wurde die Aufnahme vom Kürzel bis zum Erkenner gemessen.
+
+Mit `DICTATE_LOG=warn,dictate_capture=debug` protokollieren Daemon und Oberfläche die Stationen vom
+Kürzel-Socket bis zur ersten Whisper-Eingabe. `dictate_capture_levels=debug` ergänzt die ersten bis zu
+32 Blockpegel zum Abgleich mit einer Testaufnahme.
+
+**Messung vom Kürzel bis zum Erkenner (02.12.2026):** Im isolierten niri unter Xvfb und mit einer virtuellen
+Pulse-Quelle brauchte der Start vom eingespeisten Tastendruck bis zum ersten Block 82,7/104,5 ms
+(Median/Maximum, zehn Läufe mit Wiedergabe beim Tastendruck). Davon entfielen 40,0/65,2 ms auf den Weg
+bis zum Kürzel-Socket. Die Aufnahme begann 33,7/42,6 ms nach Beginn der Testdatei, Whisper erkannte das
+erste Wort in sieben von zehn Läufen. Bei Wiedergabe nach dem ersten gelesenen Block war es in zehn
+von zehn Läufen dabei. In beiden Reihen begann der erste finale Whisper-Ausschnitt bei Sample null
+der Aufnahme.
+
+Mit 250 ms zusätzlicher Wartezeit bei der synchronen niri-Fokusabfrage fehlten 293,2/303,9 ms bereits
+vor der Aufnahme. Das erste Wort fehlte in allen zehn Läufen. Einmal nahm der finale VAD-Schnitt
+weitere 30 ms weg. Bei einem separaten, absichtlich auf 220 ms gekürzten Fragment ließ Silero in vier
+von zehn Läufen gar keinen Block zu Whisper durch. Der 420-ms-Ausschnitt mit dem vollständigen ersten
+Wort kam in zehn von zehn Läufen durch. Die Zeiten je Station und die Versuchsreihen stehen im PR
+und unter `$DICTATE_TEST_ROOT/logs/f5/`.
+
+**Vorschlag:** Die Aufnahme gleich beim Start anstoßen und die Fokusabfrage parallel ausführen.
+Die Audioanfänge bis zur Profilwahl puffern, damit der Erkenner weiter das Profil des gewählten
+Fensters verwendet. Dafür mit Tests für verzögerte Fokusantwort und Abbruch 1–2 Tage einplanen.
+Danach den Start des Kürzel-Clients und die Dauer bis zum ersten Block erneut messen. Die Ursache
+und die Größe des Ausfalls in Daniels Alltagssitzung sind noch offen.
 
 **Abnahme:** Messwerte je Gerät im Bericht; mit Schritt 2 fehlt in der Messung bei jedem Gerät keine Silbe mehr, oder der
 Rest ist belegt und benannt; Schritt 3 hat Test mit Attrappe-Quelle (Puffer vorn im Diktat, kein Puffer bei „aus“) und
