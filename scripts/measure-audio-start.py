@@ -6,7 +6,8 @@
 
 Run with timeout(1) to bound blocking libpulse calls. Redirect stdout to
 DICTATE_TEST_ROOT. For acoustic measurements, supply a steady external signal
-throughout the run and choose a threshold above the measured room noise.
+throughout the run, pass its frequency with --tone-hz and choose a threshold
+above the room noise in that frequency bin.
 """
 
 import argparse
@@ -50,10 +51,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", help="Exact Pulse source name")
     parser.add_argument("--trials", type=int, default=5)
-    parser.add_argument("--threshold-dbfs", type=float, required=True, help="Absolute sample threshold")
+    parser.add_argument("--threshold-dbfs", type=float, required=True, help="Sample or tone amplitude threshold")
+    parser.add_argument("--tone-hz", type=int, help="Detect a steady test tone (a multiple of 50 Hz)")
     args = parser.parse_args()
     if args.trials < 5 or not math.isfinite(args.threshold_dbfs) or args.threshold_dbfs >= 0:
         parser.error("Use at least five trials and a finite negative dBFS threshold")
+    if args.tone_hz is not None and (not 0 < args.tone_hz < 8000 or args.tone_hz % 50):
+        parser.error("The tone must be a positive multiple of 50 Hz below 8 kHz")
 
     pulse = c.CDLL("libpulse-simple.so.0")
     pulse.pa_simple_new.argtypes = [
@@ -72,6 +76,11 @@ def main():
     threshold = 10 ** (args.threshold_dbfs / 20)
     source = args.source.encode()
     error = c.c_int()
+    phases = []
+    if args.tone_hz is not None:
+        for i in range(320):
+            angle = math.tau * args.tone_hz * i / 16000
+            phases.append((math.cos(angle), math.sin(angle)))
 
     @contextmanager
     def open_stream():
@@ -94,27 +103,36 @@ def main():
 
     writer = csv.writer(sys.stdout)
     writer.writerow(("condition", "trial", "state", "first_read_ms", "first_nonzero_ms",
-                     "first_signal_ms", "peak_dbfs", "threshold_dbfs"))
+                     "first_signal_ms", "peak_dbfs", "detector_dbfs", "threshold_dbfs", "tone_hz"))
 
     def measure(condition, trial, state):
         with open_stream() as (stream, start):
             first_read = first_nonzero = first_signal = None
-            peak = 0.0
+            peak = detector_peak = 0.0
             while True:
                 elapsed = read(stream, start)
                 if first_read is None:
                     first_read = elapsed
-                block_peak = max(abs(sample) for (sample,) in struct.iter_unpack("<f", block))
+                samples = struct.unpack("<320f", block)
+                block_peak = max(map(abs, samples))
+                level = block_peak
+                if phases:
+                    real = sum(sample * cosine for sample, (cosine, _) in zip(samples, phases))
+                    imag = sum(sample * sine for sample, (_, sine) in zip(samples, phases))
+                    level = 2 * math.hypot(real, imag) / len(samples)
                 peak = max(peak, block_peak)
+                detector_peak = max(detector_peak, level)
                 if first_nonzero is None and block_peak > 0:
                     first_nonzero = elapsed
-                if block_peak >= threshold:
+                if level >= threshold:
                     first_signal = elapsed
                     break
                 if elapsed >= 1000:
                     break
         writer.writerow((condition, trial, state, first_read, first_nonzero, first_signal,
-                         20 * math.log10(peak) if peak else "-inf", args.threshold_dbfs))
+                         20 * math.log10(peak) if peak else "-inf",
+                         20 * math.log10(detector_peak) if detector_peak else "-inf",
+                         args.threshold_dbfs, args.tone_hz))
         sys.stdout.flush()
 
     for trial in range(1, args.trials + 1):
