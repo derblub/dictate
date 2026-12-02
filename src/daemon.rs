@@ -197,6 +197,10 @@ pub fn run(cfg: Config, config_path: Option<PathBuf>) -> Result<()> {
 // ---------------------------------------------------------------------------------------------------------------
 // Nachrichten
 
+fn capture_request(req: &Request) -> bool {
+    matches!(req, Request::Cmd(Cmd::Start | Cmd::Toggle) | Request::Start { .. } | Request::Toggle { .. } | Request::PaletteVoice { .. })
+}
+
 enum Work {
     Load,
     /// Beginn einer Aufnahmesitzung mit dieser Generation und dem App-Namen (`app_id`) für das Profil;
@@ -351,6 +355,9 @@ impl Worker {
                         }
                         Err(_) => break,
                     }
+                }
+                if self.samples == 0 {
+                    debug!(target: "dictate_capture", stage = "engine_audio", gen = g, samples = block.len(), model_ready = self.session.is_some());
                 }
                 self.samples += block.len() as u64;
                 let mut fail: Option<String> = None;
@@ -728,6 +735,7 @@ impl Core {
         }
         self.rec_gen += 1;
         let gen = self.rec_gen;
+        debug!(target: "dictate_capture", stage = "start_listening", gen);
         let tx = self.tx.clone();
         let work = self.work.clone();
         let mut meter = LevelMeter::default();
@@ -1102,6 +1110,9 @@ impl Core {
                 let _ = tx.send(Box::new(self.desired().clone()));
             }
             Msg::Req(req, owner, reply) => {
+                if capture_request(&req) {
+                    debug!(target: "dictate_capture", stage = "daemon_dispatch");
+                }
                 let shutdown = req == Request::Cmd(Cmd::Shutdown);
                 let r = self.request(req, owner);
                 let _ = reply.send(r);
@@ -1394,6 +1405,9 @@ fn execute(
         Request::Subscribe => Reply::err("already subscribed"),
         req => {
             let (rtx, rrx) = mpsc::channel();
+            if capture_request(&req) {
+                debug!(target: "dictate_capture", stage = "daemon_ipc");
+            }
             if core.send(Msg::Req(req, owner, rtx)).is_err() {
                 return Reply::err("daemon is shutting down");
             }

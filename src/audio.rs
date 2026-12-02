@@ -222,8 +222,11 @@ fn record_loop(source: &str, stop: &AtomicBool, sink: &mut (dyn FnMut(Capture) +
     let t0 = Instant::now();
     let simple = Simple::new(None, "dictate", Direction::Record, dev, "dictation", &spec, None, Some(&attr))
         .map_err(|e| format!("cannot open audio source{}: {e}", dev.map(|d| format!(" '{d}'")).unwrap_or_default()))?;
+    tracing::debug!(target: "dictate_capture", stage = "stream_open");
     let mut buf = vec![0u8; bytes];
     let mut first = true;
+    let mut signal_seen = false;
+    let mut offset = 0;
     while !stop.load(Ordering::Relaxed) {
         simple.read(&mut buf).map_err(|e| format!("audio read failed: {e}"))?;
         if first {
@@ -231,6 +234,19 @@ fn record_loop(source: &str, stop: &AtomicBool, sink: &mut (dyn FnMut(Capture) +
             sink(Capture::Opened(t0.elapsed()));
         }
         let block: Vec<f32> = buf.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        if tracing::enabled!(target: "dictate_capture", tracing::Level::DEBUG) {
+            if offset == 0 {
+                tracing::debug!(target: "dictate_capture", stage = "first_read", samples = block.len());
+            }
+            // −60 dBFS: a level marker for controlled fixtures, independent of Silero.
+            if !signal_seen {
+                if let Some(i) = block.iter().position(|v| v.abs() >= 0.001) {
+                    tracing::debug!(target: "dictate_capture", stage = "first_signal", sample = offset + i);
+                    signal_seen = true;
+                }
+            }
+            offset += block.len();
+        }
         sink(Capture::Block(block));
     }
     Ok(())

@@ -476,6 +476,9 @@ fn handle_msg(this: &Shared, msg: Msg) {
             }
         }
         Msg::Ctl(c) => {
+            if matches!(c, UiCmd::Hold | UiCmd::Toggle) {
+                tracing::debug!(target: "dictate_capture", stage = "ui_dispatch");
+            }
             info!("shortcut {}", c.name());
             let outs = {
                 let mut a = this.borrow_mut();

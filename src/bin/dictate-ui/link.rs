@@ -180,6 +180,9 @@ impl Commander {
                         (DaemonCmd::Start | DaemonCmd::Toggle, Target::Window) => with_app(c),
                         _ => daemon_request(c),
                     };
+                    if matches!(c, DaemonCmd::Start | DaemonCmd::Toggle) {
+                        debug!(target: "dictate_capture", stage = "ui_daemon_request", seq);
+                    }
                     let (msg, model_missing) = match request(&sock, &req) {
                         Ok(Some(r)) if r.ok => {
                             debug!("daemon {c:?}{}: ok in {} ms", if target == Target::Palette { " (palette)" } else { "" }, t.elapsed().as_millis());
@@ -366,6 +369,9 @@ impl CtlServer {
                     }
                     let (cmd, mut reply) = ctl::answer(&line);
                     if let Some(c) = cmd {
+                        if matches!(c, UiCmd::Hold | UiCmd::Toggle) {
+                            debug!(target: "dictate_capture", stage = "ui_hotkey_ipc");
+                        }
                         if tx.send_blocking(Msg::Ctl(c)).is_err() {
                             reply = "error shutting down".into();
                         }
