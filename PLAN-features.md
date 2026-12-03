@@ -2,7 +2,7 @@
 
 Stand 02.12.2026: **v0.2.1 ist veröffentlicht**, **F1 bis F4 sind umgesetzt** (F2: PR #17), **E0 ist gemessen und
 entschieden, E1, E2, E3, E3a und E4 sind umgesetzt** (E2: PR #19, E3: PR #20, E3a: Vorgabemodell, geführter
-Erststart PR #29, treiberlose Abnahme PR #30, AUR-Rezepte `dictate`/`dictate-cpu`). F5 ist teilweise gemessen.
+Erststart PR #29, treiberlose Abnahme PR #30, AUR-Rezepte `dictate`/`dictate-cpu`). F5: Messung und früher Start (PR #37, #38) sind gemergt, **Schritt 3 (Vorlauf-Puffer) ist gebaut** (PR #40, Entwurf, Stand 03.12.2026); Schritt 2 (WirePlumber-Regel) bleibt zurückgestellt.
 Die fünf offenen Entscheidungen aus Abschnitt 3.4 hat Daniel am 26.11.2026 getroffen; sie stehen dort und sind in den
 betroffenen Schritten nachgezogen. Dieser Plan gehört zu `ROADMAP.md`
 (Bausteine 7 und 8). Er hält fest, was Daniel am 25./26.11. wünschte: das GlobalShortcuts-Portal prüfen (Ergebnis: Abschnitt 1), vier kleine
@@ -298,6 +298,90 @@ Die Audioanfänge bis zur Profilwahl puffern, damit der Erkenner weiter das Prof
 Fensters verwendet. Dafür mit Tests für verzögerte Fokusantwort und Abbruch 1–2 Tage einplanen.
 Danach den Start des Kürzel-Clients und die Dauer bis zum ersten Block erneut messen. Die Ursache
 und die Größe des Ausfalls in Daniels Alltagssitzung sind noch offen.
+
+**Schritt 3 gebaut (03.12.2026, PR #40; Daniel am 03.12.: „Schritt 3 jetzt bauen“, ohne WirePlumber-Regel):**
+`features.preroll` (Standard **aus**, Einstellungen › Audio › Lead-in, README „Lead-in: keep the microphone open“).
+Bei „an“ liegt im Daemon ein dauerhaft offener Stream (`src/preroll.rs`, `Standing`), dessen Ring die letzten **500 ms**
+nur im Arbeitsspeicher hält. Der Tastendruck setzt den Ring in derselben Sperre vor die Aufnahme, in der die Weiche auf
+„Sitzung“ umstellt (kein zweiter Stream, darum weder Lücke noch doppeltes Sample); nach der Sitzung wird der Ring geleert.
+Begründung für 500 ms: Tastendruck bis erster Block 52 bis 74 ms (PR #38), kalter USB-Start bis 85 ms (BRIO, Messung vom
+02.12.), langsame Fokusabfrage bis 250 ms; die Länge ist fest, der Plan sah keine Einstellung vor.
+
+- **Lebt der Strom nicht** (Fehler gemeldet, noch kein Block, nicht mehr im Takt des Servers), öffnet der Tastendruck frisch
+  wie bei „aus“, aber **mit geprüfter Quelle** (`AudioSource::open_pinned`, siehe unten), und der Daemon ersetzt den
+  Dauerstream danach; nach einem Fehler öffnet er mit wachsender Wartezeit (1 s bis 15 s) neu, ohne Fehlerzustand und ohne
+  Meldung an die Oberfläche. Ein Wechsel der Einstellung oder der Quelle schließt und öffnet ihn; **„aus“ und neue Quelle
+  gelten, sobald die Aufnahme zu Ende ist** (`sync_standing` liest die aufgeschobene Konfiguration), nicht erst nach dem
+  Finalisieren; geöffnet wird nie in einer Sitzung.
+- **Durchsicht der Fassung vom 03.12. (Codex, `review-pr40.md`: „fix first“, 2 Blocker, 4 wichtige Befunde) und die Antworten:**
+  1. *Falsches Mikrofon (Blocker).* Gemessen am 03.12. mit PipeWire 1.6.12 auf einem privaten Server nur mit virtuellen Geräten:
+     eine Quelle, die es nicht gibt, legt pipewire-pulse beim Öffnen still auf die Standardquelle, auch mit `DONT_MOVE`;
+     verschwindet das Gerät unter einem Stream ohne `DONT_MOVE`, wird er verschoben (der Move-Rückruf und `get_device_name` nennen
+     die neue Quelle, wahrheitsgemäß); mit `DONT_MOVE` endet er mit einem Fehler, und `move-source-output` wird verweigert
+     (`Invalid argument`); die Standardquelle zu wechseln, bewegt einen gepinnten Stream nicht, einen ungepinnten verschiebt sie sofort (Move-Rückruf);
+     der Server meldet den Wechsel als Ereignis `SERVER` (Korrektur am 03.12. in Runde 2: die Fassung dieses Satzes behauptete das
+     Gegenteil). Darum `src/pulse_capture.rs` (asynchrones libpulse statt
+     `pa_simple`, das weder `DONT_MOVE` setzen noch die Quelle abfragen kann): gewählte Quelle vorher auflösen (gibt es sie
+     nicht, entsteht gar kein Stream) und pinnen; kein PCM vor der Bestätigung der Quelle (`get_device_name` und
+     Introspektion des eigenen Source-Outputs, erneut alle 5 s); Abweichung = Fehler, der Ring wird geleert, der Daemon öffnet
+     nach der Wartezeit neu („wenn die gewählte Quelle zurückkommt“); ohne gewählte Quelle wird `@DEFAULT_SOURCE@` aufgelöst und der Stream auf diesen Namen gepinnt (Runde 2, N3);
+     der Reader abonniert `SERVER`, löst bei jedem Ereignis neu auf und wechselt in derselben Verbindung auf die neue
+     Standardquelle (`Capture::SourceChanged` leert den Ring; eine laufende Aufnahme geht weiter, N4), und `go_live` fragt den
+     Server vorher noch einmal (`Confirmer`, 300 ms, ohne Antwort kein Vorlauf). Eine Anfrage je Minute sichert den Fall ab, dass
+     ein Ereignis ausbleibt. Auch der Rückfall beim Tastendruck
+     öffnet so (`open_pinned`) und scheitert mit einem Fehler, statt auf ein anderes Mikrofon aufzunehmen. **Offen:** der
+     gewöhnliche Weg bei „aus“ (`pa_simple`, wie auf `main`) hat dieselbe Eigenschaft; ihn umzustellen ändert das
+     Verhalten von `main` und den Start (neue Messung) und ist nicht Teil dieses PR.
+  2. *Aus Proben abgeleitete Debug-Logs (Blocker).* Der Dauerstream und der Vorlauf haben keinen `Tracer` mehr (kein Pegel, keine
+     Position des ersten Signals, keine Länge des Rings); `go_live` loggt nur den Zeitpunkt (`stage=lead_in_handover`). Test
+     `the_standing_path_has_no_sample_derived_tracing` (Quelltext) und das Log-Mitschneiden auf Stufe TRACE im Test gegen den
+     privaten Server. Die Messung des Starts liest für „an“ das Ergebnis aus dem Erkennungstext (erstes Wort), nicht mehr aus
+     dem Log.
+  3. *Altersgrenze.* Das Alter richtet sich nach der Aufnahmezeit, nicht nach der Länge: `Pace` vergleicht die Ankunft jedes
+     Blocks mit dem Takt des Servers (bis 25 ms zu früh, bis 50 ms zu spät; Takt mit 2 s Zeitkonstante nachgeführt, weil der
+     Gerätetakt um etwa 100 ppm gegen `CLOCK_BOOTTIME` driftet), sonst ist das Alter nicht belegt: Ring leeren, Block
+     verwerfen, bis ein Block wieder im Takt kommt (dann ist ein Rückstau abgebaut). `Ring::take` schneidet die Proben der letzten
+     500 ms probengenau; der jüngste Block darf höchstens einen Block plus 50 ms zurückliegen, sonst gilt der Strom als
+     hängend (Beispiel der Durchsicht: 500 ms Ring, jüngster Block 200 ms alt = Proben bis 700 ms alt: jetzt kein Vorlauf).
+     Ein verspäteter Block wird auf den Zeitpunkt datiert, an dem er nach dem Takt fertig war. Beim Tastendruck wird ein
+     Rückstau im Server (Suspend) nicht diktiert: die Sitzung nimmt Blöcke erst an, wenn einer im Takt ankommt.
+  4. *Beenden des Streams.* Der Reader hat einen eigenen Thread mit eigener Hauptschleife, die in `poll` wartet und über ein
+     Wecksignal sofort aufwacht; `Drop` trennt den Stream bestätigt (höchstens 300 ms), schließt die Verbindung und endet,
+     es gibt kein Abkoppeln mehr. `Standing` setzt `retired`, bevor es den Ring leert: ein später ankommender Block füllt den
+     Ring nicht neu. Frist ohne Daten 2 s: der Reader meldet selbst einen Fehler, der Daemon erholt sich ohne Tastendruck
+     (Test: Server mit `SIGSTOP` anhalten).
+  5. *Aus und Stoppgrenze.* `sync_standing` schließt den Stream, sobald die Aufnahme endet (aufgeschobene Konfiguration gilt
+     dafür sofort, Test mit langsamer Erkennung). `LiveGuard` merkt sich den Zeitpunkt des Endes und teilt den Block, der ihn
+     überspannt: der Teil davor geht an die Sitzung, der ganze Block in den Ring, der alles vor dem Ende verwirft (`floor`);
+     nach dem Ende erreicht nichts die Sitzung, und nichts aus der alten Sitzung beginnt die nächste.
+  6. *Test gegen den echten Server.* `tests/daemon_preroll_pulse.rs` läuft nur noch gegen einen privaten Server
+     (`pulse_common::private_server`: eigener `pipewire`, `wireplumber -p policy`, `pipewire-pulse`, eigener Laufzeitordner,
+     kein D-Bus des Users, bricht ab, wenn er ein anderes als ein virtuelles Gerät kennt) und prüft die **Zahl der
+     Aufnahme-Streams und ihre Quelle**; der gemeinsame `Tap` schreibt den Dauerstream nie mit, `DICTATE_E2E_DUMP` und
+     `DICTATE_E2E_PREROLL` schließen einander aus.
+- **Kosten** (Leerlauf, eine Minute, virtuelle Quelle, 2 Läufe je Zustand, i7-7700K, nach der Prüfung der Quelle, 03.12.2026):
+  Daemon 0,15 und 0,25 % („aus“) gegen 0,33 und 0,6 % („an“) eines Kerns, pipewire 0,2 %, pipewire-pulse 0,3 % dazu, Audio-Thread
+  20,4 Aufwachen je Sekunde (Aufwachen des ganzen Daemons schwanken mit der Last des Rechners zu stark: 48 bis 122 „aus“, 69 bis 164 „an“,
+  keine Aussage daraus). Mit 10-ms-Blöcken wie in der Aufnahme
+  waren es 4,3 % in Summe (1,27 % Daemon, 224 Aufwachen), mit 25 ms 1,6 %, mit 50 ms 0,9 %, mit 100 ms 0,8 %. Darum liest
+  der Dauerstream in **50-ms-Blöcken** (`audio::STANDING_FRAGMENT_MS`). Preis: das Ende einer Aufnahme wartet auf den Block, der
+  gerade gefüllt wird (`LiveGuard::drop`, wie das `join` der Aufnahme ohne Vorlauf; im Schnitt 25 ms statt 5 ms, höchstens
+  80 ms), damit das zuletzt Gesprochene nicht fehlt; der Anfang verliert nichts, weil der Rest nach dem Tastendruck als
+  Block der Sitzung ankommt.
+- **Messung** (`$DICTATE_TEST_ROOT/logs/f5/schritt3/`, Harness aus PR #38 mit Vorlauf-Messpunkt; erstes Wort aus dem
+  Erkennungstext, nicht aus dem Log; „an“ misst die Übergabe des Rings ohne Proben im Log): Runde 1 der Fehlerbehebung
+  (03.12.2026, zwei Runden zu je zehn Läufen, abwechselnd „aus“, „an“, mit geprüfter und angehefteter Quelle): erstes Wort bei
+  Sprachbeginn gleichzeitig mit dem Tastendruck 10/20 („aus“), **20/20 („an“)**; mit +250 ms Fokusverzögerung 13/20, **20/20**.
+  Tastendruck bis erster Block (Median/Maximum): 65 bis 77/102 ms („aus“), 20,6 bis 21,0/29 ms („an“, bis zur Übergabe des Rings).
+  Die Zahlen der ersten Fassung (drei Runden gegen PR #38: 23/30, 23/30, 30/30) gelten für die Fassung vor der Durchsicht.
+- **Tests:** `src/preroll.rs` (Ring und Takt mit übergebenen Zeiten: Reihenfolge, 500 ms probengenau, Verspätung, Rückstau
+  nach Suspend, Drift, Boden; Weiche mit eigener Uhr (`Standing::open_with_clock`): Übergabe lückenlos, Ende genau an der
+  Stoppzeit, nichts aus der Sitzung im nächsten Vorlauf, Frist, späte Blöcke nach dem Schließen, Rückstau beim Tastendruck, Fehler;
+  Quelltext ohne Ableitungen aus Proben), `tests/daemon_preroll.rs` (aus: kein Stream vor dem Start; an: ein Stream, kein
+  zweites `open`, Vorlauf vor dem Diktat; Wechsel zur Laufzeit; neue Quelle; Gerät weg; hängender Stream; Rückfall mit geprüfter
+  Quelle; „aus“ und neue Quelle bei langsamer Erkennung), `tests/daemon_preroll_pulse.rs` (privater Server: ein Stream auf der
+  gewählten Quelle, fehlende Quelle öffnet nie einen Stream, Quelle weg und zurück, `DONT_MOVE`, Standardquelle, angehaltener
+  Server, Log ohne Ableitungen aus Proben), `tests/gui/preroll.sh`.
 
 **Abnahme:** Messwerte je Gerät im Bericht; mit Schritt 2 fehlt in der Messung bei jedem Gerät keine Silbe mehr, oder der
 Rest ist belegt und benannt; Schritt 3 hat Test mit Attrappe-Quelle (Puffer vorn im Diktat, kein Puffer bei „aus“) und

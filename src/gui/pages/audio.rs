@@ -24,7 +24,7 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-use crate::gui::{theme::*, widgets::*, App};
+use crate::gui::{layout_log, theme::*, widgets::*, App};
 use egui::Ui;
 
 pub fn show(app: &mut App, ui: &mut Ui) {
@@ -51,6 +51,19 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             e_gain.as_deref(),
             |ui, e| {
                 number(ui, &mut app.edited.max_gain_db, 0, 40, " dB", e);
+            },
+        );
+    });
+
+    group(ui, "Lead-in", |ui| {
+        field(
+            ui,
+            "Keep the microphone open for a short lead-in",
+            Some("Off by default. When on, the microphone stays open for as long as dictate runs (your system shows it as in use) so that the half second before you press the shortcut is not lost. That audio stays in memory only, is overwritten continuously and is never saved or sent anywhere. It is used only when you start a dictation, and nothing is recognized without a shortcut. Takes effect when you apply the settings."),
+            None,
+            |ui, _| {
+                let r = toggle_chip(ui, &mut app.edited.features.preroll, "Keep open", "Open on shortcut");
+                layout_log::note(ui, || "audio.preroll".into(), &r);
             },
         );
     });

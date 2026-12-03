@@ -26,6 +26,8 @@
 
 //! Audioaufnahme über libpulse simple (16 kHz mono f32), nur während des Zuhörens geöffnet.
 
+pub use crate::pulse_capture::Confirmer;
+use crate::pulse_capture::PulseCapture;
 use libpulse_binding::def::BufferAttr;
 use libpulse_binding::sample::{Format, Spec};
 use libpulse_binding::stream::Direction;
@@ -38,6 +40,12 @@ use std::time::{Duration, Instant};
 pub const SAMPLE_RATE: u32 = 16000;
 /// 10 ms pro Block
 pub const BLOCK_SAMPLES: usize = SAMPLE_RATE as usize / 100;
+/// Blockgröße des Dauerstreams im Leerlauf (Vorlauf-Puffer). Gemessen auf dem Rechner des Autors (virtuelle Quelle, 30 s
+/// Leerlauf, Summe aus Daemon, pipewire und pipewire-pulse, Anteil eines Kerns): 10 ms 4,3 %, 25 ms 1,6 %, 50 ms 0,9 %,
+/// 100 ms 0,8 %. 50 ms ist die kleinste Größe am Knick. Der Preis: das Ende einer Aufnahme wartet auf den Block, der gerade
+/// gefüllt wird (`preroll::LiveGuard`, im Schnitt 25 ms statt 5 ms bei 10 ms Fragmenten, höchstens 80 ms), damit das zuletzt
+/// Gesprochene nicht fehlt; der Anfang verliert nichts.
+pub const STANDING_FRAGMENT_MS: usize = 50;
 
 /// Meldungen der Aufnahme an den Daemon.
 #[derive(Debug)]
@@ -45,12 +53,38 @@ pub enum Capture {
     /// Stream offen, erster Block gelesen; Dauer ab dem Öffnen
     Opened(Duration),
     Block(Vec<f32>),
+    /// Der Stream wechselte auf eine andere Quelle (neue Standardquelle, ohne gewählte Quelle): alles Frühere stammt von
+    /// der alten Quelle, der Vorlauf-Puffer verwirft es. Eine laufende Aufnahme geht weiter.
+    SourceChanged,
     Failed(String),
 }
 
+/// Empfänger der Aufnahmeblöcke; läuft im Aufnahme-Thread.
+pub type Sink = Box<dyn FnMut(Capture) + Send>;
+
 /// Quelle von Audioblöcken; austauschbar für Tests. Der Rückgabewert beendet die Aufnahme beim Drop.
 pub trait AudioSource: Send + Sync + 'static {
-    fn open(&self, source: &str, sink: Box<dyn FnMut(Capture) + Send>) -> Box<dyn Send>;
+    fn open(&self, source: &str, sink: Sink) -> Box<dyn Send>;
+
+    /// Wie `open`, aber für den dauerhaft offenen Stream des Vorlauf-Puffers ([`crate::preroll`]): er darf in größeren
+    /// Stücken liefern ([`STANDING_FRAGMENT_MS`]), weil im Leerlauf jedes Aufwachen Strom kostet. Standard: wie `open`.
+    fn open_standing(&self, source: &str, sink: Sink) -> Box<dyn Send> {
+        self.open(source, sink)
+    }
+
+    /// Wie `open_standing`, dazu eine Prüfung für den Tastendruck ([`Confirmer`]): `false` heißt, der Strom ist nicht mehr auf
+    /// der Quelle, die er haben soll (die Standardquelle wechselte und der Server antwortet nicht rechtzeitig). Standard:
+    /// keine Prüfung.
+    fn open_standing_checked(&self, source: &str, sink: Sink) -> (Box<dyn Send>, Option<Confirmer>) {
+        (self.open_standing(source, sink), None)
+    }
+
+    /// Wie `open`, aber mit geprüfter Quelle ([`crate::pulse_capture`]): der Stream liegt nachweislich auf der gewählten
+    /// Quelle (nie auf einer anderen, auf die der Server ihn legt), sonst meldet er einen Fehler. Der Daemon öffnet so,
+    /// wenn der Vorlauf-Puffer an ist und der Dauerstream nicht liefert. Standard: wie `open`.
+    fn open_pinned(&self, source: &str, sink: Sink) -> Box<dyn Send> {
+        self.open(source, sink)
+    }
 
     /// Verfügbare Eingabequellen (ohne Monitore); Standard: keine.
     fn list_sources(&self) -> Result<Vec<SourceInfo>, String> {
@@ -72,8 +106,22 @@ pub struct SourceInfo {
 pub struct PulseSource;
 
 impl AudioSource for PulseSource {
-    fn open(&self, source: &str, sink: Box<dyn FnMut(Capture) + Send>) -> Box<dyn Send> {
+    fn open(&self, source: &str, sink: Sink) -> Box<dyn Send> {
         Box::new(Recording::start(source, sink))
+    }
+
+    fn open_standing(&self, source: &str, sink: Sink) -> Box<dyn Send> {
+        Box::new(PulseCapture::start(source, STANDING_FRAGMENT_MS * BLOCK_SAMPLES / 10, sink))
+    }
+
+    fn open_standing_checked(&self, source: &str, sink: Sink) -> (Box<dyn Send>, Option<Confirmer>) {
+        let rec = PulseCapture::start(source, STANDING_FRAGMENT_MS * BLOCK_SAMPLES / 10, sink);
+        let check = rec.confirmer();
+        (Box::new(rec), Some(check))
+    }
+
+    fn open_pinned(&self, source: &str, sink: Sink) -> Box<dyn Send> {
+        Box::new(PulseCapture::start(source, BLOCK_SAMPLES, sink))
     }
 
     fn list_sources(&self) -> Result<Vec<SourceInfo>, String> {
@@ -167,14 +215,19 @@ pub struct Recording {
 }
 
 impl Recording {
-    pub fn start(source: &str, mut sink: Box<dyn FnMut(Capture) + Send>) -> Recording {
+    pub fn start(source: &str, sink: Sink) -> Recording {
+        Recording::start_with(source, BLOCK_SAMPLES, sink)
+    }
+
+    /// Wie `start`, mit `block_samples` Proben je Fragment und Block (Standard: [`BLOCK_SAMPLES`]).
+    pub fn start_with(source: &str, block_samples: usize, mut sink: Sink) -> Recording {
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
         let source = source.to_string();
         let handle = std::thread::Builder::new()
             .name("dictate-audio".into())
             .spawn(move || {
-                if let Err(e) = record_loop(&source, &stop2, &mut sink) {
+                if let Err(e) = record_loop(&source, block_samples, &stop2, &mut sink) {
                     if !stop2.load(Ordering::Relaxed) {
                         sink(Capture::Failed(e));
                     }
@@ -213,9 +266,9 @@ impl Drop for Recording {
     }
 }
 
-fn record_loop(source: &str, stop: &AtomicBool, sink: &mut (dyn FnMut(Capture) + Send)) -> Result<(), String> {
+fn record_loop(source: &str, block_samples: usize, stop: &AtomicBool, sink: &mut (dyn FnMut(Capture) + Send)) -> Result<(), String> {
     let spec = Spec { format: Format::F32le, channels: 1, rate: SAMPLE_RATE };
-    let bytes = BLOCK_SAMPLES * 4;
+    let bytes = block_samples * 4;
     // Ein 10-ms-Fragment verkürzt den ersten Read; die restlichen Puffergrenzen bleiben beim Server.
     let attr = BufferAttr { maxlength: u32::MAX, tlength: u32::MAX, prebuf: u32::MAX, minreq: u32::MAX, fragsize: bytes as u32 };
     let dev = if source.is_empty() { None } else { Some(source) };
@@ -226,40 +279,84 @@ fn record_loop(source: &str, stop: &AtomicBool, sink: &mut (dyn FnMut(Capture) +
     tracing::debug!(target: "dictate_capture", stage = "stream_open");
     let mut buf = vec![0u8; bytes];
     let mut first = true;
-    let trace = tracing::enabled!(target: "dictate_capture", tracing::Level::DEBUG);
-    let trace_levels = tracing::enabled!(target: "dictate_capture_levels", tracing::Level::DEBUG);
-    // 640 ms for aligning a fixed fixture to the captured prefix without recording audio.
-    const START_LEVEL_BLOCKS: usize = 64;
-    let mut start_levels = Vec::new();
-    let mut signal_seen = false;
-    let mut offset = 0;
+    let mut tracer = Tracer::new();
     while !stop.load(Ordering::Relaxed) {
         simple.read(&mut buf).map_err(|e| format!("audio read failed: {e}"))?;
         if first {
             first = false;
-            tracing::debug!(target: "dictate_capture", stage = "first_read", samples = BLOCK_SAMPLES);
+            tracer.first_read(block_samples);
             sink(Capture::Opened(t0.elapsed()));
         }
         let block: Vec<f32> = buf.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
-        if trace {
-            // −60 dBFS: a level marker for controlled fixtures, independent of Silero.
-            if !signal_seen {
-                if let Some(i) = block.iter().position(|v| v.abs() >= 0.001) {
-                    tracing::debug!(target: "dictate_capture", stage = "first_signal", sample = offset + i);
-                    signal_seen = true;
-                }
-            }
-            offset += block.len();
-        }
-        if trace_levels && start_levels.len() < START_LEVEL_BLOCKS {
-            start_levels.push(rms_db(&block));
-        }
+        tracer.block(&block);
         sink(Capture::Block(block));
     }
-    if trace_levels {
-        tracing::debug!(target: "dictate_capture_levels", stage = "start_levels", rms_db = ?start_levels);
-    }
+    tracer.finish();
     Ok(())
+}
+
+/// Debug-Messpunkte einer Aufnahme (`dictate_capture`, `dictate_capture_levels`), nur mit eingeschaltetem Log. Sie
+/// tragen nie Audio, nur Zahlen: Zeitpunkt des ersten Blocks, Index der ersten Probe über −60 dBFS und die Pegel der
+/// ersten Blöcke zum Abgleich mit einer Testaufnahme. Eine Aufnahme mit Vorlauf (`preroll`) zählt ab dem Beginn des
+/// Vorlaufs.
+pub struct Tracer {
+    trace: bool,
+    trace_levels: bool,
+    start_levels: Vec<f32>,
+    signal_seen: bool,
+    offset: usize,
+}
+
+impl Tracer {
+    /// 640 ms for aligning a fixed fixture to the captured prefix without recording audio.
+    const START_LEVEL_BLOCKS: usize = 64;
+
+    pub fn new() -> Tracer {
+        Tracer {
+            trace: tracing::enabled!(target: "dictate_capture", tracing::Level::DEBUG),
+            trace_levels: tracing::enabled!(target: "dictate_capture_levels", tracing::Level::DEBUG),
+            start_levels: Vec::new(),
+            signal_seen: false,
+            offset: 0,
+        }
+    }
+
+    /// Der erste Audioblock liegt vor.
+    pub fn first_read(&self, samples: usize) {
+        tracing::debug!(target: "dictate_capture", stage = "first_read", samples);
+    }
+
+    pub fn block(&mut self, block: &[f32]) {
+        if self.trace {
+            // −60 dBFS: a level marker for controlled fixtures, independent of Silero.
+            if !self.signal_seen {
+                if let Some(i) = block.iter().position(|v| v.abs() >= 0.001) {
+                    tracing::debug!(target: "dictate_capture", stage = "first_signal", sample = self.offset + i);
+                    self.signal_seen = true;
+                }
+            }
+            self.offset += block.len();
+        }
+        if self.trace_levels {
+            for chunk in block.chunks(BLOCK_SAMPLES) {
+                if self.start_levels.len() < Self::START_LEVEL_BLOCKS {
+                    self.start_levels.push(rms_db(chunk));
+                }
+            }
+        }
+    }
+
+    pub fn finish(&self) {
+        if self.trace_levels {
+            tracing::debug!(target: "dictate_capture_levels", stage = "start_levels", rms_db = ?self.start_levels);
+        }
+    }
+}
+
+impl Default for Tracer {
+    fn default() -> Self {
+        Tracer::new()
+    }
 }
 
 /// Pegel pro Messfenster (~100 ms): RMS in dBFS plus Sprach-Flag.

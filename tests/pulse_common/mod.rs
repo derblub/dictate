@@ -28,9 +28,12 @@
 //! eigenes `module-null-sink`, Aufnahme per `paplay` hinein, eigener Daemon (eigener Socket, eigene Konfiguration,
 //! eigener Verlauf) nimmt vom Monitor dieser Senke auf, `start`/`stop` wie beim Halten von Mod+e. Das Modul wird am
 //! Ende wieder entladen; Standardquelle und -senke des Users bleiben unberührt (geprüft).
-//! `DICTATE_E2E_MAX_GAIN_DB=0` schaltet die Eingangsverstärkung ab, `DICTATE_E2E_DUMP=<dir>` schreibt das beim
-//! Daemon angekommene Audio je Lauf als WAV (Diagnose).
+//! `DICTATE_E2E_PREROLL=1` schaltet den Vorlauf-Puffer ein, `DICTATE_E2E_MAX_GAIN_DB=0` die Eingangsverstärkung ab, `DICTATE_E2E_DUMP=<dir>` schreibt das beim
+//! Daemon angekommene Audio je Lauf als WAV (Diagnose; nie zusammen mit `DICTATE_E2E_PREROLL`, der Dauerstream wird nie
+//! mitgeschrieben).
 #![allow(dead_code)]
+
+pub mod private_server;
 
 use crate::daemon_common::{self, temp_dir, Sub};
 use dictate::audio::{AudioSource, Capture, PulseSource};
@@ -84,19 +87,32 @@ struct Tap {
     pcm: Arc<Mutex<Vec<f32>>>,
 }
 
-impl AudioSource for Tap {
-    fn open(&self, source: &str, mut sink: Box<dyn FnMut(Capture) + Send>) -> Box<dyn Send> {
+impl Tap {
+    fn tapped(&self, mut sink: Box<dyn FnMut(Capture) + Send>) -> Box<dyn FnMut(Capture) + Send> {
         let pcm = self.pcm.clone();
         pcm.lock().unwrap().clear();
-        self.inner.open(
-            source,
-            Box::new(move |c| {
-                if let Capture::Block(b) = &c {
-                    pcm.lock().unwrap().extend_from_slice(b);
-                }
-                sink(c)
-            }),
-        )
+        Box::new(move |c| {
+            if let Capture::Block(b) = &c {
+                pcm.lock().unwrap().extend_from_slice(b);
+            }
+            sink(c)
+        })
+    }
+}
+
+impl AudioSource for Tap {
+    fn open(&self, source: &str, sink: Box<dyn FnMut(Capture) + Send>) -> Box<dyn Send> {
+        self.inner.open(source, self.tapped(sink))
+    }
+
+    /// Der Dauerstream des Vorlauf-Puffers wird **nie** mitgeschrieben: er trägt im Leerlauf Umgebungsaudio, das nicht in
+    /// den Speicher des Tests und schon gar nicht in eine WAV-Datei gehört.
+    fn open_standing(&self, source: &str, sink: Box<dyn FnMut(Capture) + Send>) -> Box<dyn Send> {
+        self.inner.open_standing(source, sink)
+    }
+
+    fn open_pinned(&self, source: &str, sink: Box<dyn FnMut(Capture) + Send>) -> Box<dyn Send> {
+        self.inner.open_pinned(source, sink)
     }
 }
 
@@ -125,6 +141,14 @@ impl E2e {
         let mut cfg = Config { source: sink.monitor(), idle_unload_s: 0, ..cfg };
         if let Some(v) = std::env::var("DICTATE_E2E_MAX_GAIN_DB").ok().and_then(|v| v.parse().ok()) {
             cfg.max_gain_db = v;
+        }
+        // `DICTATE_E2E_PREROLL=1`: dieselben Läufe mit dem Vorlauf-Puffer (Mikrofon dauerhaft offen)
+        if std::env::var("DICTATE_E2E_PREROLL").is_ok_and(|v| v == "1") {
+            assert!(
+                std::env::var_os("DICTATE_E2E_DUMP").is_none(),
+                "DICTATE_E2E_DUMP cannot be combined with DICTATE_E2E_PREROLL: the dump would have to keep the audio of the always-open stream"
+            );
+            cfg.features.preroll = true;
         }
         let deps = Deps {
             backend: Arc::new(RealBackend),

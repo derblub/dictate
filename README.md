@@ -91,7 +91,8 @@ a dictation tool, though, not a replacement for full voice control of the deskto
 
 ## Privacy and security
 
-- Speech recognition is local. The microphone is open only while dictate is listening.
+- Speech recognition is local. By default the microphone is open only while dictate is listening. The optional
+  [lead-in](#lead-in-keep-the-microphone-open) (`features.preroll`, off by default) keeps it open all the time.
 - The default AI server is a local Ollama; a cloud provider is used only if you choose one, with your own key.
   Dictation post-processing (`features.ai`), text actions and the diagnosis are off by default; the command palette is
   on, and asks the configured model only on request.
@@ -319,6 +320,51 @@ second dictation keeps the music paused in between. The command palette's voice 
   `features.pause_media = false`.
 - **Updating:** the default is on also for existing installations, because the setting did not exist before; the first
   dictation after the update may pause a playing video in a browser tab.
+
+### Lead-in: keep the microphone open
+
+**Off by default** (`features.preroll`, Settings › Audio › Lead-in). Normally the microphone opens when you press the
+shortcut, and a USB or Bluetooth microphone needs a moment to deliver its first sample. If you start speaking at the
+same moment you press, the first syllable can be missing. With the lead-in on, `dictate daemon` keeps the microphone
+open for as long as it runs and holds the **last 500 ms** of audio in memory. When you press the shortcut, that half
+second goes in front of the recording without a gap, and the dictation continues as usual.
+
+- **The microphone shows as in use** in your system (for example the microphone indicator of your desktop) for as long
+  as the daemon runs, including while you are not dictating. That is the price of the feature, which is why it is off.
+- **Nothing leaves memory:** the audio is held in a ring in the daemon's memory, is overwritten continuously, is never
+  written to disk, never logged, and goes only into a recording you start. Nothing is recognized without a shortcut.
+  Not even debug logging derives anything from that audio (no levels, no position of the first signal, no length of the
+  ring). When a dictation ends it ends at the moment you stopped: nothing recorded after that goes into it, and nothing
+  of it is kept, the next one starts with what was recorded after the previous one ended.
+- **Why 500 ms:** from the key press to the first block of audio about 50 to 75 ms pass in a measurement with a virtual
+  source, a cold USB microphone needs up to 85 ms for its first sample (BRIO, measured), and a slow answer from the
+  compositor about the focused window can add 250 ms. 500 ms covers that with a margin and takes no more of what was
+  said before the key press than necessary. The length is fixed, and it is measured by when the audio was recorded, not
+  by how much of it is buffered: audio whose age cannot be proven (after suspend, after a hanging audio server, a backlog
+  that arrives all at once) is dropped and the lead-in starts over.
+- **It never records from another microphone than the one you chose.** The stream is pinned to your `source` (so the
+  server cannot move it) and the daemon verifies on which source it actually sits, before the first block and every five
+  seconds. PipeWire would otherwise silently put a stream on the default microphone when the chosen one does not exist or is
+  unplugged (measured with PipeWire 1.6.12). If the chosen microphone is missing or the stream ends up elsewhere, the
+  stream is closed and the lead-in is empty until the microphone is back: the daemon retries with a growing wait (1 s up to
+  15 s) and no error is shown. The same holds for the stream that a key press opens when the always-open stream is not
+  available. With an empty `source` the stream is pinned to whatever the system default microphone is, and the daemon
+  watches the server for changes of the default (the server reports them; a slow check once a minute backs that up). When
+  the default changes, the stream is reopened on the new microphone with an empty ring, and a key press asks the server once
+  more before it takes the lead-in. A dictation that is running at that moment continues on the new default microphone,
+  as it does with the lead-in off; it is not cancelled, and neither is one when the default microphone is unplugged: the
+  daemon waits up to three seconds for a new default and fails only if none appears. The switch can cost a few hundred
+  milliseconds of audio during a live dictation (with the lead-in off the server moves the stream without a gap). If the audio server does not deliver anything for two seconds, the daemon
+  gives up that stream and opens a new one without another key press.
+- **Turning it off or changing the microphone** takes effect as soon as the current dictation has stopped recording (not
+  only after the recognition has finished). Changing the setting or the microphone in Settings takes effect when you apply
+  it.
+- **Cost:** while idle the stream is read in blocks of 50 ms (the audio thread wakes up 20 times a second). Measured on a
+  4-core i7-7700K with a virtual source, two one-minute runs per state: the daemon needs 0.3 to 0.6 % of a core (0.15 to
+  0.25 % with the lead-in off), pipewire 0.2 % and pipewire-pulse 0.3 % on top. Reading every 10 ms would cost 4.3 % in total. The
+  price of 50 ms blocks: when a dictation ends, the daemon waits for the block that is just being filled so that the
+  last words are not cut off, 25 ms on average and 80 ms at most (5 ms on average with the lead-in off); the beginning
+  loses nothing.
 
 ### History
 
@@ -549,7 +595,8 @@ in `src/config.rs`. The most important ones: `language` (`de`), `source` (Pulse 
 0 = unlimited), `initial_prompt` (terms as a hint for Whisper), `blocklist`, `trailing_space`. History:
 `features.history` (default `false`), `history.retention_days` (7) and `history.max_entries` (200), see
 [History](#history). Media: `features.pause_media` (default `true`), see
-[Pause media while you dictate](#pause-media-while-you-dictate).
+[Pause media while you dictate](#pause-media-while-you-dictate). Lead-in: `features.preroll` (default `false`), see
+[Lead-in](#lead-in-keep-the-microphone-open).
 
 **Quiet microphones:** Silero VAD depends on the level and recognizes speech around −40 dBFS only in fragments. dictate
 therefore raises the speech level of each recording to about −20 dBFS before VAD and Whisper, by at most
@@ -613,7 +660,7 @@ Logs: `journalctl --user -u dictate -u dictate-ui`. Transcripts appear there onl
 ## Architecture
 
 - `dictate daemon` (user service) keeps Whisper `large-v3-turbo-q5_0` and Silero VAD loaded, opens the microphone only
-  while listening and streams events over `$XDG_RUNTIME_DIR/dictate/control.sock`. It has no connection to the
+  while listening (or all the time with the optional lead-in) and streams events over `$XDG_RUNTIME_DIR/dictate/control.sock`. It has no connection to the
   display. Streaming re-decodes the current phrase about every 250 ms (small `audio_ctx`, greedy) and confirms words
   with LocalAgreement-2; at pauses the phrase is committed, and the final pass starts 150 ms after speech ends.
 - `dictate-ui` (user service, Wayland session only; GTK 4 and gtk4-layer-shell, links neither Whisper nor CUDA) draws

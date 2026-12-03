@@ -32,7 +32,9 @@
 //! - Engine-Thread (`worker`): besitzt die `Session` (Engine + Streamer), arbeitet `Work` ab, nie mehrere Durchläufe
 //!   gleichzeitig; Audio, das während eines Durchlaufs eintrifft, wird danach gesammelt nachgeschoben.
 //! - Audio-Thread (`audio::Recording`): nur während des Zuhörens, schickt Blöcke direkt an den Engine-Thread
-//!   und Pegel an den Kern.
+//!   und Pegel an den Kern. Mit `features.preroll` (Standard aus) läuft stattdessen dauerhaft ein Stream
+//!   (`preroll::Standing`), der im Leerlauf nur einen Ring von 500 ms im Speicher füllt und beim Start den Ring vor die
+//!   Aufnahme setzt; ohne den Schalter ist das Mikrofon nur während des Zuhörens offen.
 //! - Accept-Thread und je Verbindung ein Thread; je Subscriber zusätzlich ein Schreib-Thread. KI-Aufrufe
 //!   (`ai_test`, `ai_models`, Textaktionen `act_run`) laufen auf dem Verbindungs-Thread, der Kern liefert nur kurz die
 //!   Einstellungen.
@@ -54,6 +56,7 @@ use crate::palette::{Palette, PaletteError};
 use crate::pipeline::ai::CancelFlag;
 use crate::pipeline::history::{History, Policy};
 use crate::pipeline::Typed;
+use crate::preroll::{Standing, StandingEvent};
 use crate::protocol::{self, Cmd, Event, Reply, Request, State};
 use crate::stream::{Partial, Streamer};
 use anyhow::{bail, Context, Result};
@@ -260,6 +263,9 @@ enum Msg {
     MeterFailed(u64, String),
     AudioOpened(u64, Duration),
     AudioFailed(u64, String),
+    /// Der dauerhaft offene Stream (`features.preroll`) hat seinen ersten Block gelesen / ist beendet; Generation des Streams
+    StandingOpened(u64),
+    StandingFailed(u64, String),
     Loaded(Result<(), String>),
     Partial(Partial),
     Final(FinalMsg),
@@ -553,6 +559,13 @@ struct Meter {
 /// So lange (ms) läuft `meter` höchstens ohne erneutes `on`. Nur für Tests veränderbar.
 pub static METER_TIMEOUT_MS: AtomicU64 = AtomicU64::new(60_000);
 
+/// Erste Wartezeit, bevor ein gescheiterter Dauerstream (`features.preroll`) neu geöffnet wird; sie verdoppelt sich bis
+/// [`PREROLL_RETRY_MAX_MS`]. Nur für Tests veränderbar.
+pub static PREROLL_RETRY_MS: AtomicU64 = AtomicU64::new(1_000);
+const PREROLL_RETRY_MAX_MS: u64 = 15_000;
+/// Lebte ein Dauerstream so lange (ms), beginnt die Wartezeit nach einem Fehler wieder bei der ersten Stufe.
+const PREROLL_HEALTHY_MS: u64 = 5_000;
+
 struct Core {
     /// Laufende Konfiguration (so, wie sie Modell und Engine-Thread gerade verwenden)
     cfg: Config,
@@ -574,6 +587,14 @@ struct Core {
     /// Anzahl der an den Engine-Thread geschickten, noch nicht gemeldeten `Load`-Aufträge
     loads_inflight: u32,
     recording: Option<Box<dyn Send>>,
+    /// Dauerstream mit Vorlauf-Puffer (`features.preroll`); `None` = aus oder gerade nicht offen
+    standing: Option<Standing>,
+    standing_gen: u64,
+    /// Wann der Dauerstream seinen ersten Block las (für die Wartezeit nach einem Fehler)
+    standing_up_since: Option<Instant>,
+    /// Nächster Versuch, den Dauerstream zu öffnen, nachdem er scheiterte
+    standing_retry: Option<Instant>,
+    standing_backoff: Duration,
     rec_gen: u64,
     finalizing: bool,
     cancel_req: bool,
@@ -668,10 +689,15 @@ impl Core {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
+        let a = match (a, self.standing_retry.filter(|_| self.cfg.features.preroll && !self.busy())) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         Some(a.map_or(self.next_history_sweep, |a| a.min(self.next_history_sweep)))
     }
 
     fn run(&mut self) {
+        self.sync_standing();
         loop {
             let msg = match self.deadline() {
                 Some(d) => match self.rx.recv_timeout(d.saturating_duration_since(Instant::now())) {
@@ -685,6 +711,7 @@ impl Core {
                             debug!("meter timed out");
                             self.meter_off();
                         }
+                        self.sync_standing();
                         if self.main_deadline().is_some_and(|d| d <= now) {
                             if self.recording.is_some() {
                                 // Aufnahmelimit erreicht: wie `stop`, der Text wird finalisiert und gesendet
@@ -724,11 +751,13 @@ impl Core {
             }
         }
         self.sync_meter();
+        self.sync_standing();
     }
 
     fn shutdown(&mut self) {
         self.meter = None;
         self.recording = None;
+        self.standing = None;
         let _ = self.work.send(Work::Quit);
         if let Some(h) = self.worker.take() {
             let _ = h.join();
@@ -759,7 +788,8 @@ impl Core {
         let work = self.work.clone();
         let mut meter = LevelMeter::default();
         let _ = self.work.send(Work::Begin(gen, app, debug_text() && window));
-        let sink = Box::new(move |c: Capture| match c {
+        let head = work.clone();
+        let sink: crate::audio::Sink = Box::new(move |c: Capture| match c {
             Capture::Block(b) => {
                 if let Some(l) = meter.push(&b) {
                     let _ = tx.send(Msg::Level(gen, l));
@@ -772,13 +802,100 @@ impl Core {
             Capture::Failed(e) => {
                 let _ = tx.send(Msg::AudioFailed(gen, e));
             }
+            // Eine laufende Aufnahme geht auf der neuen Standardquelle weiter (wie ohne Vorlauf-Puffer); es gibt nichts zu tun
+            Capture::SourceChanged => {}
         });
         self.started = Some(Instant::now());
-        // Erst die Diktat-Aufnahme öffnen, dann erst die Messaufnahme schließen (`sync_meter`): die Messung darf
-        // den Start nie verzögern oder stören. Während des Zuhörens kommen die Pegel aus der Aufnahme.
-        self.recording = Some(self.audio.open(&self.cfg.source, sink));
+        // Mit Vorlauf-Puffer läuft der Dauerstream weiter: sein Ring geht vor die Aufnahme (hinter `Begin`), danach
+        // kommen die Blöcke wie sonst. Lebt der Strom nicht (Fehler, noch kein Block, letzter Block zu alt), öffnet der
+        // Daemon wie bei ausgeschaltetem Puffer frisch und ersetzt den Dauerstream nach der Sitzung.
+        let sink = match self.standing.as_ref() {
+            Some(standing) => match standing.go_live(move |pre| drop(head.send(Work::Audio(gen, pre))), sink) {
+                Ok(guard) => {
+                    self.recording = Some(Box::new(guard) as Box<dyn Send>);
+                    None
+                }
+                Err(sink) => Some(sink),
+            },
+            None => Some(sink),
+        };
+        if let Some(sink) = sink {
+            // Erst die Diktat-Aufnahme öffnen, dann erst die Messaufnahme schließen (`sync_meter`): die Messung darf
+            // den Start nie verzögern oder stören. Während des Zuhörens kommen die Pegel aus der Aufnahme. Mit
+            // Vorlauf-Puffer öffnet der Rückfall mit geprüfter Quelle: ein Server, der die gewählte Quelle nicht kennt
+            // oder den Stream verschiebt, legt einen gewöhnlichen Stream still auf ein anderes Mikrofon
+            // (`pulse_capture`); der Rückfall scheitert dann mit einem Fehler, statt dorthin aufzunehmen.
+            self.recording =
+                Some(if self.cfg.features.preroll { self.audio.open_pinned(&self.cfg.source, sink) } else { self.audio.open(&self.cfg.source, sink) });
+            if let Some(stale) = self.standing.take() {
+                warn!("preroll: the always-open stream is not delivering audio, opening the microphone now and replacing it afterwards");
+                self.standing_retry = None;
+                drop(stale);
+            }
+        }
         self.sync_meter();
         Ok(())
+    }
+
+    /// Hält den Dauerstream des Vorlauf-Puffers im Soll: offen genau bei `features.preroll` und auf der gewählten Quelle,
+    /// nie während einer Aufnahme (dort läuft er als deren Aufnahme). Nach einem Fehler öffnet er mit wachsender Wartezeit
+    /// neu, ohne Fehlerzustand: ohne Dauerstream öffnet der Tastendruck das Mikrofon wie bei ausgeschaltetem Puffer.
+    ///
+    /// **Aus und Quelle gelten, sobald die Aufnahme zu Ende ist**, nicht erst nach dem Finalisieren: eine gespeicherte, aber
+    /// aufgeschobene Konfiguration (`pending`) entscheidet dann über das Schließen, damit der Stream nicht weiter mithört,
+    /// während die Erkennung noch rechnet. Neu geöffnet wird erst nach der Sitzung.
+    fn sync_standing(&mut self) {
+        if self.recording.is_some() {
+            return;
+        }
+        let target = self.pending.as_ref().unwrap_or(&self.cfg);
+        let (want, source) = (target.features.preroll, target.source.clone());
+        if !want {
+            self.standing = None;
+            self.standing_retry = None;
+            self.standing_up_since = None;
+            return;
+        }
+        if self.standing.as_ref().is_some_and(|s| s.source() != source) {
+            self.standing = None;
+        }
+        if self.busy() {
+            return;
+        }
+        if self.standing.is_some() || self.standing_retry.is_some_and(|t| t > Instant::now()) {
+            return;
+        }
+        self.standing_retry = None;
+        self.standing_up_since = None;
+        self.standing_gen += 1;
+        let gen = self.standing_gen;
+        let tx = self.tx.clone();
+        debug!("preroll: opening the always-open stream");
+        self.standing = Some(Standing::open(&*self.audio, &self.cfg.source, move |e| {
+            let _ = tx.send(match e {
+                StandingEvent::Opened => Msg::StandingOpened(gen),
+                StandingEvent::Failed(e) => Msg::StandingFailed(gen, e),
+            });
+        }));
+    }
+
+    /// Der Dauerstream ist beendet: schließen und nach der Wartezeit neu öffnen.
+    fn standing_failed(&mut self, e: &str) {
+        let initial = Duration::from_millis(PREROLL_RETRY_MS.load(Ordering::Relaxed));
+        if self.standing_up_since.is_some_and(|t| t.elapsed() >= Duration::from_millis(PREROLL_HEALTHY_MS)) {
+            self.standing_backoff = initial;
+        }
+        let wait = self.standing_backoff.max(initial);
+        // Nur der erste Fehler einer Reihe ist eine Warnung, die Wiederholungen füllen das Log nicht
+        if wait == initial {
+            warn!("preroll: the always-open microphone stream failed, retrying in {} ms: {e}", wait.as_millis());
+        } else {
+            debug!("preroll: the always-open microphone stream is still unavailable, retrying in {} ms: {e}", wait.as_millis());
+        }
+        self.standing_backoff = (wait * 2).min(Duration::from_millis(PREROLL_RETRY_MAX_MS).max(initial));
+        self.standing_retry = Some(Instant::now() + wait);
+        self.standing_up_since = None;
+        self.standing = None;
     }
 
     /// Beendet die Aufnahme und schickt `Finish` oder `Cancel` an den Engine-Thread.
@@ -950,6 +1067,8 @@ impl Core {
             self.sweep_history();
         }
         let _ = self.work.send(Work::Config(Box::new(new)));
+        // Vorlauf-Puffer ein-/ausschalten bzw. auf die neue Quelle umstellen (nie in einer Sitzung: `apply` läuft ohne)
+        self.sync_standing();
         if kind == ReloadKind::Model && self.model != Model::Unloaded {
             // Altes Modell zuerst freigeben (VRAM), dann bei Bedarf im Hintergrund neu laden
             let _ = self.work.send(Work::Unload);
@@ -1014,7 +1133,7 @@ impl Core {
             Capture::Failed(e) => {
                 let _ = tx.send(Msg::MeterFailed(gen, e));
             }
-            Capture::Opened(_) => {}
+            Capture::Opened(_) | Capture::SourceChanged => {}
         });
         m.rec = Some(self.audio.open(&self.cfg.source, sink));
     }
@@ -1181,6 +1300,16 @@ impl Core {
                 if gen == self.rec_gen {
                     let since = self.started.map(|t| t.elapsed().as_millis()).unwrap_or(0);
                     debug!("audio open: first block after {} ms ({} ms since start)", d.as_millis(), since);
+                }
+            }
+            Msg::StandingOpened(gen) => {
+                if gen == self.standing_gen && self.standing.is_some() {
+                    self.standing_up_since = Some(Instant::now());
+                }
+            }
+            Msg::StandingFailed(gen, e) => {
+                if gen == self.standing_gen && self.standing.is_some() {
+                    self.standing_failed(&e);
                 }
             }
             Msg::AudioFailed(gen, e) => {
@@ -2283,6 +2412,11 @@ pub fn run_at_path(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps:
         model: if preload { Model::Loading } else { Model::Unloaded },
         loads_inflight: u32::from(preload),
         recording: None,
+        standing: None,
+        standing_gen: 0,
+        standing_up_since: None,
+        standing_retry: None,
+        standing_backoff: Duration::from_millis(PREROLL_RETRY_MS.load(Ordering::Relaxed)),
         rec_gen: 0,
         finalizing: false,
         cancel_req: false,
