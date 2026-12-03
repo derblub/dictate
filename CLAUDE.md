@@ -291,13 +291,26 @@ die Schritte laufen, die ihre Änderung berührt; die volle Suite (ca. 25 min, g
   Unit. (5) Flüchtige Test-Units nie mit den Verzeichnis-Direktiven unter dem Namen `dictate` (systemd fasst sonst
   die Ordner der laufenden Dienste an) und nie mit der Umgebung des User-Managers (das ist die echte Sitzung):
   `tests/systemd/unit.py` regelt beides. Kein `MemoryDenyWriteExecute` für `dictate-ui` (NVIDIA-OpenGL-Treiber).
-- **Vorlauf-Puffer** (F5 Schritt 3, `src/preroll.rs`, `features.preroll`, Standard aus): ein Dauerstream mit Ring von 500 ms;
-  der Tastendruck setzt den Ring in derselben Sperre vor die Aufnahme, in der die Weiche umstellt (`Standing::go_live`), nie
-  ein zweiter Stream. Der Ring wird nie geloggt, nie gespeichert, nur an die laufende Aufnahme übergeben und nach jeder
-  Sitzung geleert; die Messpunkte (`audio::Tracer`) tragen nur Zahlen. Der Dauerstream liest im Leerlauf in 50-ms-Blöcken
-  (`STANDING_FRAGMENT_MS`, Messung dort): 10 ms kosten das Vierfache. Tests mit `MockAudio` und `realtime_audio` (ein
-  nicht echtzeitiger Mock erschiene dem Ring als Rückstau); echte Pulse-Tests **nie** mit Quellen, die es nicht gibt, oder unter
-  laufendem Stream entladen: PipeWire legt den Stream dann auf die Standardquelle, also auf das echte Mikrofon.
+- **Vorlauf-Puffer** (F5 Schritt 3, `src/preroll.rs`, `src/pulse_capture.rs`, `features.preroll`, Standard aus): ein
+  Dauerstream mit Ring von 500 ms; der Tastendruck setzt den Ring in derselben Sperre vor die Aufnahme, in der die Weiche
+  umstellt (`Standing::go_live`), nie ein zweiter Stream. **Quelle geprüft, nie `pa_simple`:** der Dauerstream und der
+  Rückfall beim Tastendruck (`AudioSource::open_pinned`) laufen über `pulse_capture` (asynchrones libpulse, eigener Thread mit
+  eigener Hauptschleife): gewählte Quelle vorher auflösen und mit `DONT_MOVE` pinnen, kein PCM vor der Bestätigung
+  (`get_device_name` plus Introspektion des eigenen Source-Outputs, alle 5 s erneut), jede Abweichung ist ein Fehler, Frist
+  ohne Daten 2 s, `Drop` trennt bestätigt und endet ohne Abkoppeln. PipeWire legt sonst einen Stream auf eine nicht
+  vorhandene Quelle oder nach einem Gerätewechsel still auf die Standardquelle, also auf das echte Mikrofon. **Alter nach
+  Aufnahmezeit** (`Pace`, `Ring::take`): ein Block ist nur belegt, wenn er im Takt des Servers ankommt; Rückstau, Lücke und
+  Verspätung über 50 ms leeren den Ring. **Ende exakt:** `LiveGuard` teilt den Block, der den Zeitpunkt des Endes überspannt;
+  nach dem Ende erreicht nichts die Sitzung, und der Ring verwirft alles davor (`floor`). „Aus“ und neue Quelle gelten, sobald
+  die Aufnahme zu Ende ist (`sync_standing` liest `pending`), nicht erst nach dem Finalisieren. **Nichts aus Proben ins Log**
+  (kein `Tracer`, kein Pegel, keine Position des ersten Signals, keine Ringlänge; Test
+  `the_standing_path_has_no_sample_derived_tracing`). Der Ring wird nie geloggt, nie gespeichert, nur an die laufende Aufnahme
+  übergeben. Der Dauerstream liest im Leerlauf in 50-ms-Blöcken (`STANDING_FRAGMENT_MS`, Messung dort): 10 ms kosten das
+  Vierfache. Tests: Ring und Weiche mit eigener Uhr (`Standing::open_with_clock`), Daemon mit `MockAudio` und
+  `realtime_audio`; **echte Pulse-Tests nur gegen den privaten Server** (`tests/pulse_common/private_server.rs`: eigener
+  `pipewire`, `wireplumber -p policy`, `pipewire-pulse`, nur virtuelle Geräte, bricht ab, wenn der Server ein anderes Gerät
+  kennt) mit Prüfung der Stream-Zahl und der Quelle; der Dauerstream wird nie mitgeschrieben (`Tap`), `DICTATE_E2E_DUMP`
+  und `DICTATE_E2E_PREROLL` schließen einander aus.
 - **Medien pausieren** (F2, `src/ui/media.rs`, `src/bin/dictate-ui/mpris.rs`, `tests/wayland/media.sh`): nur
   `PlaybackStatus` lesen, nie `GetAll`/`Metadata`, Aufrufe nur an den eindeutigen Namen des Besitzers, den der Automat
   vorgemerkt hat, nie blockierend (async mit Frist je Aufruf), nie Namen, Titel oder Zustände loggen (nur Zahlen). Kein

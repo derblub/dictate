@@ -333,23 +333,30 @@ second goes in front of the recording without a gap, and the dictation continues
   as the daemon runs, including while you are not dictating. That is the price of the feature, which is why it is off.
 - **Nothing leaves memory:** the audio is held in a ring in the daemon's memory, is overwritten continuously, is never
   written to disk, never logged, and goes only into a recording you start. Nothing is recognized without a shortcut.
-  After a dictation nothing is kept: the next one starts with what arrived after the previous one ended.
+  Not even debug logging derives anything from that audio (no levels, no position of the first signal, no length of the
+  ring). When a dictation ends it ends at the moment you stopped: nothing recorded after that goes into it, and nothing
+  of it is kept, the next one starts with what was recorded after the previous one ended.
 - **Why 500 ms:** from the key press to the first block of audio about 50 to 75 ms pass in a measurement with a virtual
   source, a cold USB microphone needs up to 85 ms for its first sample (BRIO, measured), and a slow answer from the
   compositor about the focused window can add 250 ms. 500 ms covers that with a margin and takes no more of what was
-  said before the key press than necessary. The length is fixed.
-- **Devices and sessions:** the lead-in follows what the audio server does with the stream: with an empty `source` it
-  follows the system default microphone. If the server reports an error (for example it restarts), the stream is reopened
-  with a growing wait (1 s up to 15 s) and no error is shown; a key press in the meantime opens the microphone as it does
-  with the lead-in off. After suspend or a hanging audio server, audio older than a gap of 250 ms is dropped, so the
-  lead-in never contains anything from before. PipeWire does not end a stream when its device disappears: it moves the
-  stream to the default microphone (measured with PipeWire 1.6.12, and the same happens to a recording without the
-  lead-in). If you set `source` to one particular microphone and unplug it, the lead-in therefore comes from the default
-  microphone until you apply the settings again or restart the daemon. Changing the setting or the microphone in
-  Settings takes effect when you apply it.
-- **Cost:** while idle the stream is read in blocks of 50 ms. Measured on a 4-core i7-7700K with a virtual source, one
-  minute idle: the daemon needs 0.3 % of a core (0.08 % with the lead-in off), pipewire 0.2 % and pipewire-pulse 0.3 %
-  on top, and the daemon wakes up 65 times a second instead of 22. Reading every 10 ms would cost 4.3 % in total. The
+  said before the key press than necessary. The length is fixed, and it is measured by when the audio was recorded, not
+  by how much of it is buffered: audio whose age cannot be proven (after suspend, after a hanging audio server, a backlog
+  that arrives all at once) is dropped and the lead-in starts over.
+- **It never records from another microphone than the one you chose.** The stream is pinned to your `source` (so the
+  server cannot move it) and the daemon verifies on which source it actually sits, before the first block and every five
+  seconds. PipeWire would otherwise silently put a stream on the default microphone when the chosen one does not exist or is
+  unplugged (measured with PipeWire 1.6.12). If the chosen microphone is missing or the stream ends up elsewhere, the
+  stream is closed and the lead-in is empty until the microphone is back: the daemon retries with a growing wait (1 s up to
+  15 s) and no error is shown. The same holds for the stream that a key press opens when the always-open stream is not
+  available. With an empty `source` the stream follows the system default microphone; when the default changes, the stream
+  is reopened on the new one with an empty ring. If the audio server does not deliver anything for two seconds, the daemon
+  gives up that stream and opens a new one without another key press.
+- **Turning it off or changing the microphone** takes effect as soon as the current dictation has stopped recording (not
+  only after the recognition has finished). Changing the setting or the microphone in Settings takes effect when you apply
+  it.
+- **Cost:** while idle the stream is read in blocks of 50 ms (the audio thread wakes up 20 times a second). Measured on a
+  4-core i7-7700K with a virtual source, two one-minute runs per state: the daemon needs 0.3 to 0.6 % of a core (0.15 to
+  0.25 % with the lead-in off), pipewire 0.2 % and pipewire-pulse 0.3 % on top. Reading every 10 ms would cost 4.3 % in total. The
   price of 50 ms blocks: when a dictation ends, the daemon waits for the block that is just being filled so that the
   last words are not cut off, 25 ms on average and 80 ms at most (5 ms on average with the lead-in off); the beginning
   loses nothing.
