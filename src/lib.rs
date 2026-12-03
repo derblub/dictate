@@ -39,6 +39,7 @@ pub mod http;
 pub mod models;
 pub mod palette;
 pub mod pipeline;
+pub mod preroll;
 pub mod protocol;
 pub mod simulate;
 pub mod stream;

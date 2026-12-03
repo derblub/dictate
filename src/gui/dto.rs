@@ -77,11 +77,12 @@ pub struct Features {
     pub ai: bool,
     pub actions: bool,
     pub pause_media: bool,
+    pub preroll: bool,
 }
 
 impl Default for Features {
     fn default() -> Self {
-        Features { voice_commands: true, vocabulary: true, history: false, profiles: true, ai: false, actions: false, pause_media: true }
+        Features { voice_commands: true, vocabulary: true, history: false, profiles: true, ai: false, actions: false, pause_media: true, preroll: false }
     }
 }
 
@@ -612,6 +613,16 @@ mod tests {
         let off = Settings::from_value(json!({"features": {"pause_media": false}})).unwrap();
         assert!(!off.features.pause_media);
         assert_eq!(off.to_value()["features"]["pause_media"], false);
+    }
+
+    #[test]
+    fn preroll_default_mirrors_the_daemon() {
+        let from_daemon = Settings::from_value(crate::config::Config::default().to_json()).unwrap();
+        assert!(!from_daemon.features.preroll && !Settings::default().features.preroll);
+        let on = Settings::from_value(json!({"features": {"preroll": true}})).unwrap();
+        assert!(on.features.preroll);
+        assert_eq!(on.to_value()["features"]["preroll"], true);
+        assert!(crate::config::Config::from_value(on.to_value()).unwrap().features.preroll);
     }
 
     #[test]

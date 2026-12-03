@@ -226,40 +226,84 @@ fn record_loop(source: &str, stop: &AtomicBool, sink: &mut (dyn FnMut(Capture) +
     tracing::debug!(target: "dictate_capture", stage = "stream_open");
     let mut buf = vec![0u8; bytes];
     let mut first = true;
-    let trace = tracing::enabled!(target: "dictate_capture", tracing::Level::DEBUG);
-    let trace_levels = tracing::enabled!(target: "dictate_capture_levels", tracing::Level::DEBUG);
-    // 640 ms for aligning a fixed fixture to the captured prefix without recording audio.
-    const START_LEVEL_BLOCKS: usize = 64;
-    let mut start_levels = Vec::new();
-    let mut signal_seen = false;
-    let mut offset = 0;
+    let mut tracer = Tracer::new();
     while !stop.load(Ordering::Relaxed) {
         simple.read(&mut buf).map_err(|e| format!("audio read failed: {e}"))?;
         if first {
             first = false;
-            tracing::debug!(target: "dictate_capture", stage = "first_read", samples = BLOCK_SAMPLES);
+            tracer.first_read(BLOCK_SAMPLES);
             sink(Capture::Opened(t0.elapsed()));
         }
         let block: Vec<f32> = buf.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
-        if trace {
-            // −60 dBFS: a level marker for controlled fixtures, independent of Silero.
-            if !signal_seen {
-                if let Some(i) = block.iter().position(|v| v.abs() >= 0.001) {
-                    tracing::debug!(target: "dictate_capture", stage = "first_signal", sample = offset + i);
-                    signal_seen = true;
-                }
-            }
-            offset += block.len();
-        }
-        if trace_levels && start_levels.len() < START_LEVEL_BLOCKS {
-            start_levels.push(rms_db(&block));
-        }
+        tracer.block(&block);
         sink(Capture::Block(block));
     }
-    if trace_levels {
-        tracing::debug!(target: "dictate_capture_levels", stage = "start_levels", rms_db = ?start_levels);
-    }
+    tracer.finish();
     Ok(())
+}
+
+/// Debug-Messpunkte einer Aufnahme (`dictate_capture`, `dictate_capture_levels`), nur mit eingeschaltetem Log. Sie
+/// tragen nie Audio, nur Zahlen: Zeitpunkt des ersten Blocks, Index der ersten Probe über −60 dBFS und die Pegel der
+/// ersten Blöcke zum Abgleich mit einer Testaufnahme. Eine Aufnahme mit Vorlauf (`preroll`) zählt ab dem Beginn des
+/// Vorlaufs.
+pub struct Tracer {
+    trace: bool,
+    trace_levels: bool,
+    start_levels: Vec<f32>,
+    signal_seen: bool,
+    offset: usize,
+}
+
+impl Tracer {
+    /// 640 ms for aligning a fixed fixture to the captured prefix without recording audio.
+    const START_LEVEL_BLOCKS: usize = 64;
+
+    pub fn new() -> Tracer {
+        Tracer {
+            trace: tracing::enabled!(target: "dictate_capture", tracing::Level::DEBUG),
+            trace_levels: tracing::enabled!(target: "dictate_capture_levels", tracing::Level::DEBUG),
+            start_levels: Vec::new(),
+            signal_seen: false,
+            offset: 0,
+        }
+    }
+
+    /// Der erste Audioblock liegt vor.
+    pub fn first_read(&self, samples: usize) {
+        tracing::debug!(target: "dictate_capture", stage = "first_read", samples);
+    }
+
+    pub fn block(&mut self, block: &[f32]) {
+        if self.trace {
+            // −60 dBFS: a level marker for controlled fixtures, independent of Silero.
+            if !self.signal_seen {
+                if let Some(i) = block.iter().position(|v| v.abs() >= 0.001) {
+                    tracing::debug!(target: "dictate_capture", stage = "first_signal", sample = self.offset + i);
+                    self.signal_seen = true;
+                }
+            }
+            self.offset += block.len();
+        }
+        if self.trace_levels {
+            for chunk in block.chunks(BLOCK_SAMPLES) {
+                if self.start_levels.len() < Self::START_LEVEL_BLOCKS {
+                    self.start_levels.push(rms_db(chunk));
+                }
+            }
+        }
+    }
+
+    pub fn finish(&self) {
+        if self.trace_levels {
+            tracing::debug!(target: "dictate_capture_levels", stage = "start_levels", rms_db = ?self.start_levels);
+        }
+    }
+}
+
+impl Default for Tracer {
+    fn default() -> Self {
+        Tracer::new()
+    }
 }
 
 /// Pegel pro Messfenster (~100 ms): RMS in dBFS plus Sprach-Flag.

@@ -81,11 +81,15 @@ pub struct FeaturesCfg {
     /// Medien pausieren, solange aufgenommen wird (MPRIS, `dictate-ui`): pausiert nur Player, die gerade spielen, und setzt
     /// nur diese danach fort. An (Entscheidung Daniel, 26.11.2026), auch für bestehende Dateien ohne den Schlüssel.
     pub pause_media: bool,
+    /// Vorlauf-Puffer (F5 Schritt 3, `preroll.rs`): das Mikrofon ist dauerhaft offen, solange der Daemon läuft, und die
+    /// letzten 500 ms (nur im Arbeitsspeicher, laufend überschrieben) gehen dem Diktat voran. Aus (Entscheidung Daniel,
+    /// 03.12.2026): dann öffnet das Mikrofon erst beim Tastendruck.
+    pub preroll: bool,
 }
 
 impl Default for FeaturesCfg {
     fn default() -> Self {
-        FeaturesCfg { voice_commands: true, vocabulary: true, history: false, profiles: true, ai: false, actions: false, pause_media: true }
+        FeaturesCfg { voice_commands: true, vocabulary: true, history: false, profiles: true, ai: false, actions: false, pause_media: true, preroll: false }
     }
 }
 
@@ -2463,6 +2467,24 @@ email = "e"
         // zurück auf die Vorgabe: die Datei ergibt wieder die Vorgabe (ein vorhandener Schlüssel darf stehen bleiben)
         c.features.pause_media = true;
         assert_eq!(Config::from_toml(&c.render_toml(&text).unwrap()).unwrap(), Config::default());
+    }
+
+    /// F5 Schritt 3: der Vorlauf-Puffer (Mikrofon dauerhaft offen) ist aus, bis der User ihn einschaltet; ein Wechsel
+    /// betrifft nur den Daemon-Betrieb (`Live`), kein Modell
+    #[test]
+    fn preroll_is_off_by_default_and_only_a_deviation_is_saved() {
+        assert!(!FeaturesCfg::default().preroll && !Config::default().features.preroll);
+        assert!(!Config::from_toml("").unwrap().features.preroll);
+        assert!(!Config::from_toml("[features]\nhistory = true\n").unwrap().features.preroll);
+        assert!(Config::from_toml("[features]\npreroll = true\n").unwrap().features.preroll);
+        assert_eq!(Config::default().to_json()["features"]["preroll"], false);
+        assert_eq!(Config::default().render_toml("").unwrap(), "");
+        let mut c = Config::default();
+        c.features.preroll = true;
+        let text = c.render_toml("").unwrap();
+        assert!(text.contains("preroll = true"), "{text}");
+        assert_eq!(Config::from_toml(&text).unwrap(), c);
+        assert_eq!(reload_kind(&Config::default(), &c), ReloadKind::Live);
     }
 
     #[test]
