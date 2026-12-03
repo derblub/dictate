@@ -296,7 +296,7 @@ die Schritte laufen, die ihre Änderung berührt; die volle Suite (ca. 25 min, g
   ein zweiter Stream. Der Ring wird nie geloggt, nie gespeichert, nur an die laufende Aufnahme übergeben und nach jeder
   Sitzung geleert; die Messpunkte (`audio::Tracer`) tragen nur Zahlen. Der Dauerstream liest im Leerlauf in 50-ms-Blöcken
   (`STANDING_FRAGMENT_MS`, Messung dort): 10 ms kosten das Vierfache. Tests mit `MockAudio` und `realtime_audio` (ein
-  nicht echtzeitiger Mock sähe der Ring als Rückstau); echte Pulse-Tests **nie** mit Quellen, die es nicht gibt, oder unter
+  nicht echtzeitiger Mock erschiene dem Ring als Rückstau); echte Pulse-Tests **nie** mit Quellen, die es nicht gibt, oder unter
   laufendem Stream entladen: PipeWire legt den Stream dann auf die Standardquelle, also auf das echte Mikrofon.
 - **Medien pausieren** (F2, `src/ui/media.rs`, `src/bin/dictate-ui/mpris.rs`, `tests/wayland/media.sh`): nur
   `PlaybackStatus` lesen, nie `GetAll`/`Metadata`, Aufrufe nur an den eindeutigen Namen des Besitzers, den der Automat

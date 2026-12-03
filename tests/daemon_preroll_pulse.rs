@@ -22,6 +22,7 @@
 // of the NVIDIA driver) (or a modified version of that library), containing
 // parts covered by the terms of the NVIDIA CUDA Toolkit End User License
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
+// Program grant you additional permission to convey the resulting work.
 
 //! Vorlauf-Puffer gegen einen echten Pulse-/PipeWire-Server, ohne GPU und ohne Modell (Attrappe als Engine):
 //! `cargo test --release --test daemon_preroll_pulse -- --ignored --nocapture --test-threads=1`

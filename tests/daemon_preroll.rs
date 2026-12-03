@@ -22,6 +22,7 @@
 // of the NVIDIA driver) (or a modified version of that library), containing
 // parts covered by the terms of the NVIDIA CUDA Toolkit End User License
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
+// Program grant you additional permission to convey the resulting work.
 
 //! Vorlauf-Puffer (`features.preroll`, F5 Schritt 3) im Daemon: aus = das Mikrofon öffnet erst beim Start; an = ein
 //! Dauerstream, dessen letzte 500 ms vor die Aufnahme gesetzt werden. Eigene Test-Binary, weil die Wartezeit des

@@ -22,6 +22,8 @@
 // of the NVIDIA driver) (or a modified version of that library), containing
 // parts covered by the terms of the NVIDIA CUDA Toolkit End User License
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
+// Program grant you additional permission to convey the resulting work.
+
 //! Vorlauf-Puffer (`features.preroll`, F5 Schritt 3): ein dauerhaft offener Aufnahme-Stream, dessen letzte
 //! [`PREROLL_MS`] Millisekunden nur im Arbeitsspeicher liegen und beim Tastendruck vor die Aufnahme gesetzt werden.
 //!
