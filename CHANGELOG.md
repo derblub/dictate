@@ -5,6 +5,33 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-03
+
+### Added
+
+- Optional lead-in (pre-roll) buffer (`features.preroll`, Settings › Audio › Lead-in), **off by default**. Normally the
+  microphone opens when you press the shortcut, and a USB or Bluetooth microphone needs a moment to deliver its first
+  sample, so the first syllable can be missing. With the lead-in on, `dictate daemon` keeps the microphone open for as
+  long as it runs and puts the last 500 ms in front of a recording. **While it is on, the microphone stays open as long
+  as the daemon runs and your desktop shows the microphone as in use, also while you are not dictating.** Nothing older
+  than 500 ms and nothing outside a dictation is used: the audio lives only in a ring in the daemon's memory, is never
+  written to disk or logged, and goes only into a recording you start. It follows the default microphone when you
+  change it, and it is pinned to the microphone you chose, so it never records from another one. Details and the
+  measurements behind the 500 ms are in the README (Lead-in: keep the microphone open).
+- Optional level envelope in the capture trace, for aligning test fixtures without logging audio, and measurements of
+  hotkey, capture and recognizer startup timing (`F5`), documented in the plan.
+
+### Fixed
+
+- The beginning of a dictation is no longer lost: capture starts before the focused window is looked up, leading audio
+  is kept, and short speech spans are accepted by the recognizer.
+- The niri recording bindings use a client without GTK, and the exit status of the hotkey client is checked, so a
+  failing binding is reported instead of ignored.
+
+### Development
+
+- `scripts/check.sh` runs its heavy steps under the shared host lock.
+
 ## [0.2.1] - 2026-12-02
 
 ### Fixed
@@ -104,7 +131,8 @@ The first public release of dictate. The history before it stays private; the re
 - Package for Arch Linux in the AUR (`dictate`), built from the release tag with CUDA from the system; the PKGBUILD is
   in `packaging/aur/`.
 
-[Unreleased]: https://github.com/derblub/dictate/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/derblub/dictate/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/derblub/dictate/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/derblub/dictate/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/derblub/dictate/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/derblub/dictate/releases/tag/v0.1.0
