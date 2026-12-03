@@ -352,7 +352,9 @@ second goes in front of the recording without a gap, and the dictation continues
   watches the server for changes of the default (the server reports them; a slow check once a minute backs that up). When
   the default changes, the stream is reopened on the new microphone with an empty ring, and a key press asks the server once
   more before it takes the lead-in. A dictation that is running at that moment continues on the new default microphone,
-  as it does with the lead-in off; it is not cancelled. If the audio server does not deliver anything for two seconds, the daemon
+  as it does with the lead-in off; it is not cancelled, and neither is one when the default microphone is unplugged: the
+  daemon waits up to three seconds for a new default and fails only if none appears. The switch can cost a few hundred
+  milliseconds of audio during a live dictation (with the lead-in off the server moves the stream without a gap). If the audio server does not deliver anything for two seconds, the daemon
   gives up that stream and opens a new one without another key press.
 - **Turning it off or changing the microphone** takes effect as soon as the current dictation has stopped recording (not
   only after the recognition has finished). Changing the setting or the microphone in Settings takes effect when you apply

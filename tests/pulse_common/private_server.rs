@@ -204,6 +204,22 @@ impl PrivateServer {
         self.wait_for("the virtual source", |s| s.pactl(&["list", "short", "sources"]).lines().any(|l| l.split_whitespace().nth(1) == Some(name)));
     }
 
+    /// Entfernt eine virtuelle Quelle wie ein abgezogenes Mikrofon (`pw-cli destroy` auf den Knoten dieses Servers).
+    pub fn destroy_virtual_source(&self, name: &str) {
+        let sources: serde_json::Value = serde_json::from_str(&self.pactl(&["--format=json", "list", "sources"])).expect("sources json");
+        let id = sources
+            .as_array()
+            .and_then(|a| a.iter().find(|s| s["name"] == name))
+            .and_then(|s| s["properties"]["object.id"].as_str())
+            .unwrap_or_else(|| panic!("no object.id for the source {name}"))
+            .to_string();
+        let mut c = Command::new("pw-cli");
+        c.args(["destroy", &id]).stdout(Stdio::null()).stderr(Stdio::null());
+        self.env(&mut c);
+        assert!(c.status().expect("pw-cli").success(), "cannot destroy the virtual source {name}");
+        self.wait_for("the source to disappear", |s| !s.pactl(&["list", "short", "sources"]).lines().any(|l| l.split_whitespace().nth(1) == Some(name)));
+    }
+
     pub fn unload_module(&self, module: &str) {
         self.pactl(&["unload-module", module]);
     }

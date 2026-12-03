@@ -92,6 +92,9 @@ pub static REVERIFY_MS: AtomicU64 = AtomicU64::new(5_000);
 /// Langsame Sicherheitsprüfung der Standardquelle, falls ein Ereignis des Servers ausbleibt. Das Ereignis ist der Weg; diese
 /// Anfrage kostet einmal je Minute einen Rundlauf.
 const DEFAULT_RECHECK: Duration = Duration::from_secs(60);
+/// Abstand der Wiederholung der Auflösung, solange die Standardquelle fehlt oder ihr Stream mit ihr endete (das Ereignis des
+/// Servers ist der schnelle Weg, dies der Rückhalt).
+const LOST_RETRY: Duration = Duration::from_millis(250);
 /// So lange wartet der Tastendruck auf die Bestätigung der Standardquelle ([`PulseCapture::confirmer`]).
 pub const CONFIRM_WAIT: Duration = Duration::from_millis(300);
 
@@ -222,9 +225,72 @@ struct Core {
     switch_to: Option<(String, u32)>,
     /// Anfragen des Tastendrucks, die auf die frische Bestätigung warten
     waiters: Vec<mpsc::Sender<()>>,
+    /// Seit wann die Standardquelle verloren ist (kein Standard mehr, oder ihr Stream endete mit ihr); gilt als Wechsel im Gang,
+    /// nicht als Fehler, und endet mit der Bestätigung des neuen Streams. Nur ohne gewählte Quelle.
+    lost_since: Option<Instant>,
+    /// Der Stream ist beendet (die Quelle ging weg); es gibt nichts zu prüfen, nur auf eine neue Standardquelle zu warten
+    stream_dead: bool,
+    /// Seit wann die Auflösung der Standardquelle ohne Antwort ist
+    default_started: Option<Instant>,
+    /// Seit wann der Stream nach einem Wechsel öffnet, bis er `Ready` ist
+    opening_since: Option<Instant>,
 }
 
 impl Core {
+    fn new(expected_name: String, expected_index: u32, default_mode: bool, now: Instant) -> Core {
+        Core {
+            expected_name,
+            expected_index,
+            default_mode,
+            verified: false,
+            verify_pending: false,
+            verify_started: None,
+            verify_gen: 0,
+            need_verify: false,
+            res_output: None,
+            failed: None,
+            ready_at: None,
+            last_data: None,
+            next_verify: None,
+            first: true,
+            acc: Vec::new(),
+            default_dirty: false,
+            default_pending: false,
+            default_gen: 0,
+            next_default_check: now + DEFAULT_RECHECK,
+            switch_to: None,
+            waiters: Vec::new(),
+            lost_since: None,
+            stream_dead: false,
+            default_started: None,
+            opening_since: None,
+        }
+    }
+
+    /// Die Standardquelle ist weg (`dead`: ihr Stream endete mit ihr). Das ist ein Wechsel im Gang: der Reader bleibt, löst bei
+    /// jedem Ereignis des Servers und alle [`LOST_RETRY`] neu auf und wechselt, sobald es eine Standardquelle gibt; er scheitert
+    /// erst, wenn binnen [`SETUP_TIMEOUT`] keine kommt. Von der alten Quelle erreicht nichts mehr den Sink.
+    fn lose_default(&mut self, dead: bool, now: Instant) {
+        if self.lost_since.is_none() {
+            self.lost_since = Some(now);
+        }
+        self.default_dirty = true;
+        self.next_default_check = now + LOST_RETRY;
+        if dead && !self.stream_dead {
+            self.stream_dead = true;
+            self.verified = false;
+            self.acc.clear();
+            self.ready_at = None;
+            self.last_data = None;
+            self.need_verify = false;
+            self.verify_pending = false;
+            self.verify_started = None;
+            self.verify_gen += 1;
+            self.res_output = None;
+            self.next_verify = None;
+        }
+    }
+
     fn fail(&mut self, msg: impl Into<String>) {
         if self.failed.is_none() {
             self.failed = Some(msg.into());
@@ -237,6 +303,7 @@ impl Core {
             Some(false) => self.fail("the audio stream is not on the chosen source"),
             Some(true) => {
                 self.verified = true;
+                self.lost_since = None;
                 self.verify_pending = false;
                 self.verify_started = None;
                 self.next_verify = Some(Instant::now() + reverify());
@@ -247,7 +314,14 @@ impl Core {
 
     /// Antwortet den Anfragen des Tastendrucks, sobald nichts mehr aussteht und der Stream auf der Standardquelle liegt.
     fn answer_waiters(&mut self) {
-        if !self.waiters.is_empty() && !self.default_dirty && !self.default_pending && self.switch_to.is_none() && self.verified && self.last_data.is_some() {
+        if !self.waiters.is_empty()
+            && !self.default_dirty
+            && !self.default_pending
+            && self.switch_to.is_none()
+            && self.lost_since.is_none()
+            && self.verified
+            && self.last_data.is_some()
+        {
             for w in self.waiters.drain(..) {
                 let _ = w.send(());
             }
@@ -394,6 +468,64 @@ fn close_stream(ml: &mut Mainloop, stream: &Rc<RefCell<Stream>>) {
     stream.borrow_mut().set_state_callback(None);
 }
 
+/// Wie lange der Reader höchstens in `pump` wartet, oder der Fehler, wenn eine Frist um ist. Jede Anfrage an den Server und jeder
+/// Wechsel hat eine eigene Frist; nur ohne offene Auflösung bestimmt `next_default_check` die Wartezeit (sonst weckte die
+/// vergangene Zeit den Reader alle 5 ms).
+fn next_wait(c: &Core, now: Instant, t0: Instant) -> Result<Duration, String> {
+    let min_wait = Duration::from_millis(5);
+    let mut wait = Duration::from_secs(1);
+    if let Some(r) = c.ready_at {
+        if !c.verified && now.duration_since(r) > SETUP_TIMEOUT {
+            return Err("cannot verify the audio source".into());
+        }
+        let since = c.last_data.unwrap_or(r);
+        if c.verified && now.duration_since(since) > NO_DATA {
+            return Err("the audio source delivers no data".into());
+        }
+        if c.verified {
+            wait = wait.min(NO_DATA.saturating_sub(now.duration_since(since))).max(min_wait);
+        }
+    } else if let Some(t) = c.opening_since {
+        // Nach einem Wechsel: der neue Stream muss `Ready` werden
+        if now.duration_since(t) > SETUP_TIMEOUT {
+            return Err("the audio stream does not open".into());
+        }
+        wait = wait.min((t + SETUP_TIMEOUT).saturating_duration_since(now)).max(min_wait);
+    } else if c.switch_to.is_none() && c.lost_since.is_none() && now.duration_since(t0) > SETUP_TIMEOUT + SETUP_TIMEOUT && c.last_data.is_none() && c.first {
+        return Err("the audio stream does not open".into());
+    }
+    if let Some(t) = c.lost_since {
+        if now.duration_since(t) > SETUP_TIMEOUT {
+            return Err("there is no default audio source".into());
+        }
+        wait = wait.min((t + SETUP_TIMEOUT).saturating_duration_since(now)).max(min_wait);
+    }
+    // Die nächste Prüfung bestimmt die Wartezeit nur, solange keine läuft (eine laufende hat ihre eigene Frist)
+    if c.verified && !c.verify_pending {
+        if let Some(t) = c.next_verify {
+            wait = wait.min(t.saturating_duration_since(now)).max(min_wait);
+        }
+    }
+    if c.verify_pending {
+        if let Some(t) = c.verify_started {
+            wait = wait.min((t + SETUP_TIMEOUT).saturating_duration_since(now)).max(min_wait);
+        }
+    }
+    if c.default_mode {
+        if c.default_pending {
+            if let Some(t) = c.default_started {
+                if now.duration_since(t) > SETUP_TIMEOUT {
+                    return Err("the audio server does not answer".into());
+                }
+                wait = wait.min((t + SETUP_TIMEOUT).saturating_duration_since(now)).max(min_wait);
+            }
+        } else {
+            wait = wait.min(c.next_default_check.saturating_duration_since(now)).max(min_wait);
+        }
+    }
+    Ok(wait)
+}
+
 fn run(source: &str, fragment_samples: usize, stop: Arc<AtomicBool>, mut wake_rx: UnixStream, sink: SharedSink, requests: Requests) -> Result<(), String> {
     let t0 = Instant::now();
     tracing::debug!(target: "dictate_capture", stage = "stream_connect");
@@ -458,29 +590,7 @@ fn run(source: &str, fragment_samples: usize, stop: Arc<AtomicBool>, mut wake_rx
         pump(&mut ml, Duration::from_millis(100))?;
     };
 
-    let core: Slots = Rc::new(RefCell::new(Core {
-        expected_name: expected_name.clone(),
-        expected_index,
-        default_mode,
-        verified: false,
-        verify_pending: false,
-        verify_started: None,
-        verify_gen: 0,
-        need_verify: false,
-        res_output: None,
-        failed: None,
-        ready_at: None,
-        last_data: None,
-        next_verify: None,
-        first: true,
-        acc: Vec::new(),
-        default_dirty: false,
-        default_pending: false,
-        default_gen: 0,
-        next_default_check: Instant::now() + DEFAULT_RECHECK,
-        switch_to: None,
-        waiters: Vec::new(),
-    }));
+    let core: Slots = Rc::new(RefCell::new(Core::new(expected_name.clone(), expected_index, default_mode, Instant::now())));
 
     if default_mode {
         // Ereignisse des Servers: jede Änderung am Server (auch eine andere Standardquelle) lässt die Standardquelle neu
@@ -530,6 +640,8 @@ fn run(source: &str, fragment_samples: usize, stop: Arc<AtomicBool>, mut wake_rx
                 c.next_verify = None;
                 c.expected_name = name.clone();
                 c.expected_index = index;
+                c.stream_dead = false;
+                c.opening_since = Some(Instant::now());
                 // die neue Quelle gilt erst nach einer frischen Auflösung als die Standardquelle
                 c.default_dirty = true;
             }
@@ -557,20 +669,26 @@ fn run(source: &str, fragment_samples: usize, stop: Arc<AtomicBool>, mut wake_rx
             }
             // Der Zustand des Streams wird hier gelesen, nicht im Rückruf: der Rückruf feuert schon während `connect_record`,
             // das den Stream gerade geliehen hat
-            match stream.borrow().get_state() {
-                StreamState::Ready if c.ready_at.is_none() => {
-                    c.ready_at = Some(Instant::now());
-                    c.need_verify = true;
+            if !c.stream_dead {
+                match stream.borrow().get_state() {
+                    StreamState::Ready if c.ready_at.is_none() => {
+                        c.ready_at = Some(Instant::now());
+                        c.opening_since = None;
+                        c.need_verify = true;
+                    }
+                    // Ohne gewählte Quelle endet der Stream, wenn seine Quelle verschwindet (`DONT_MOVE`): das ist ein Wechsel im
+                    // Gang. Mit gewählter Quelle bleibt es ein Fehler.
+                    StreamState::Failed | StreamState::Terminated if c.default_mode => c.lose_default(true, Instant::now()),
+                    StreamState::Failed | StreamState::Terminated => break Err("the audio stream ended".into()),
+                    _ => {}
                 }
-                StreamState::Failed | StreamState::Terminated => break Err("the audio stream ended".into()),
-                _ => {}
             }
             let now = Instant::now();
             // Eine Prüfung ohne Antwort ist ein Fehler, kein Dauerzustand
             if c.verify_pending && c.verify_started.is_some_and(|t| now.duration_since(t) > SETUP_TIMEOUT) {
                 break Err("cannot verify the audio source".into());
             }
-            if c.need_verify || (c.verified && c.next_verify.is_some_and(|t| t <= now) && !c.verify_pending) {
+            if !c.stream_dead && (c.need_verify || (c.verified && c.next_verify.is_some_and(|t| t <= now) && !c.verify_pending)) {
                 let reset = c.need_verify;
                 c.need_verify = false;
                 if reset {
@@ -602,10 +720,14 @@ fn run(source: &str, fragment_samples: usize, stop: Arc<AtomicBool>, mut wake_rx
                                 c.res_output = Some(i.source == expected);
                                 c.settle();
                             }
+                            // Ohne gewählte Quelle heißt das meist: der Stream ist mit seiner Quelle verschwunden
+                            ListResult::Error if c.default_mode => c.lose_default(true, Instant::now()),
                             ListResult::Error => c.fail("cannot verify the audio source"),
                             ListResult::End => {}
                         }
                     }));
+                } else if c.default_mode {
+                    c.lose_default(true, now);
                 } else {
                     c.fail("cannot verify the audio source");
                 }
@@ -621,6 +743,7 @@ fn run(source: &str, fragment_samples: usize, stop: Arc<AtomicBool>, mut wake_rx
             if c.default_dirty && !c.default_pending && c.switch_to.is_none() {
                 c.default_dirty = false;
                 c.default_pending = true;
+                c.default_started = Some(Instant::now());
                 c.default_gen += 1;
                 c.next_default_check = Instant::now() + DEFAULT_RECHECK;
                 let gen = c.default_gen;
@@ -634,52 +757,31 @@ fn run(source: &str, fragment_samples: usize, stop: Arc<AtomicBool>, mut wake_rx
                     match r {
                         ListResult::Item(i) => {
                             c.default_pending = false;
+                            c.default_started = None;
                             let name = i.name.as_deref().unwrap_or("").to_string();
-                            if i.index != c.expected_index || name != c.expected_name {
+                            if c.stream_dead || i.index != c.expected_index || name != c.expected_name {
                                 c.switch_to = Some((name, i.index));
+                            } else {
+                                // dieselbe Quelle, der Stream lebt: der Standard war nur kurz weg
+                                c.lost_since = None;
                             }
                         }
-                        ListResult::Error => c.fail("there is no default audio source"),
+                        // Kein Standard: im Wechsel (etwa ein Gerät, das ausfällt), kein Fehler; erneut bei der nächsten Meldung
+                        // des Servers oder nach LOST_RETRY, bis SETUP_TIMEOUT um ist
+                        ListResult::Error => {
+                            c.default_pending = false;
+                            c.default_started = None;
+                            c.lose_default(false, Instant::now());
+                        }
                         ListResult::End => {}
                     }
                 }));
             }
         }
-        let c = core.borrow();
-        let now = Instant::now();
-        let mut wait = Duration::from_secs(1);
-        if let Some(r) = c.ready_at {
-            if !c.verified && now.duration_since(r) > SETUP_TIMEOUT {
-                drop(c);
-                break Err("cannot verify the audio source".into());
-            }
-            let since = c.last_data.unwrap_or(c.ready_at.unwrap_or(now));
-            if c.verified && now.duration_since(since) > NO_DATA {
-                drop(c);
-                break Err("the audio source delivers no data".into());
-            }
-            if c.verified {
-                wait = wait.min(NO_DATA.saturating_sub(now.duration_since(since))).max(Duration::from_millis(5));
-            }
-        } else if c.switch_to.is_none() && now.duration_since(t0) > SETUP_TIMEOUT + SETUP_TIMEOUT && c.last_data.is_none() && c.first {
-            drop(c);
-            break Err("the audio stream does not open".into());
-        }
-        // Die nächste Prüfung bestimmt die Wartezeit nur, solange keine läuft (eine laufende hat ihre eigene Frist)
-        if c.verified && !c.verify_pending {
-            if let Some(t) = c.next_verify {
-                wait = wait.min(t.saturating_duration_since(now)).max(Duration::from_millis(5));
-            }
-        }
-        if c.verify_pending {
-            if let Some(t) = c.verify_started {
-                wait = wait.min((t + SETUP_TIMEOUT).saturating_duration_since(now)).max(Duration::from_millis(5));
-            }
-        }
-        if c.default_mode {
-            wait = wait.min(c.next_default_check.saturating_duration_since(now)).max(Duration::from_millis(5));
-        }
-        drop(c);
+        let wait = match next_wait(&core.borrow(), Instant::now(), t0) {
+            Ok(w) => w,
+            Err(e) => break Err(e),
+        };
         if let Err(e) = pump(&mut ml, wait) {
             break Err(e);
         }
@@ -732,5 +834,72 @@ mod tests {
         assert_eq!(ops.0.len(), 2);
         ops.cancel_all();
         assert!(cancelled.get() && ops.0.is_empty());
+    }
+
+    fn core(default_mode: bool) -> (Core, Instant) {
+        let now = Instant::now();
+        let mut c = Core::new("m1".into(), 1, default_mode, now);
+        c.ready_at = Some(now);
+        c.verified = true;
+        c.last_data = Some(now);
+        (c, now)
+    }
+
+    /// Eine Auflösung der Standardquelle ohne Antwort ist nach SETUP_TIMEOUT ein Fehler (Review PR #40, Runde 3), und bis dahin
+    /// weckt die vergangene Zeit des nächsten Checks den Reader nicht alle 5 ms.
+    #[test]
+    fn a_stalled_default_resolve_fails_after_the_setup_timeout_and_does_not_spin() {
+        let (mut c, now) = core(true);
+        c.next_default_check = now; // fällig, aber die Auflösung läuft schon
+        c.default_pending = true;
+        c.default_started = Some(now);
+        let w = next_wait(&c, now + Duration::from_millis(100), now).unwrap();
+        assert!(w > Duration::from_millis(500), "{w:?}: wakes up on the passed check instead of the deadline");
+        assert!(next_wait(&c, now + SETUP_TIMEOUT + Duration::from_millis(1), now).is_err());
+        // ohne offene Auflösung bestimmt der Check die Wartezeit wie bisher
+        c.default_pending = false;
+        c.next_default_check = now + Duration::from_millis(100);
+        assert!(next_wait(&c, now, now).unwrap() <= Duration::from_millis(100));
+    }
+
+    /// Ein neuer Stream nach einem Wechsel, der nie `Ready` wird, ist nach SETUP_TIMEOUT ein Fehler.
+    #[test]
+    fn a_stream_that_never_gets_ready_after_a_switch_fails_after_the_setup_timeout() {
+        let (mut c, now) = core(true);
+        c.ready_at = None;
+        c.last_data = None;
+        c.first = false;
+        c.opening_since = Some(now);
+        assert!(next_wait(&c, now + Duration::from_secs(1), now).is_ok());
+        assert!(next_wait(&c, now + SETUP_TIMEOUT + Duration::from_millis(1), now).is_err());
+        // die Frist des ersten Öffnens (6 s) hätte das nie gefangen
+        let c2 = Core { opening_since: None, ..c };
+        assert!(next_wait(&c2, now + SETUP_TIMEOUT + Duration::from_millis(1), now).is_ok());
+    }
+
+    /// Ein verlorener Standard ist ein Wechsel im Gang: kein Fehler bis SETUP_TIMEOUT, dann einer; kein Weckruf aller 5 ms.
+    #[test]
+    fn a_lost_default_is_a_pending_switch_until_the_setup_timeout() {
+        let (mut c, now) = core(true);
+        c.lose_default(true, now);
+        assert!(c.stream_dead && !c.verified && c.default_dirty && c.failed.is_none());
+        assert!(next_wait(&c, now + Duration::from_secs(2), now).is_ok());
+        assert!(next_wait(&c, now + SETUP_TIMEOUT + Duration::from_millis(1), now).is_err());
+        // ein zweites Mal ändert den Beginn nicht (sonst verlängerte jede Wiederholung die Frist)
+        c.lose_default(false, now + Duration::from_secs(1));
+        assert_eq!(c.lost_since, Some(now));
+        // und es antwortet niemandem, bis der neue Stream bestätigt ist
+        let (tx, rx) = mpsc::channel();
+        c.waiters.push(tx);
+        c.default_dirty = false;
+        c.verified = true;
+        c.last_data = Some(now);
+        c.answer_waiters();
+        assert!(rx.try_recv().is_err());
+        c.res_output = Some(true);
+        c.settle();
+        assert!(c.lost_since.is_none());
+        c.answer_waiters();
+        assert!(rx.try_recv().is_ok());
     }
 }

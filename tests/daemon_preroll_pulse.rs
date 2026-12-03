@@ -434,6 +434,74 @@ fn a_default_change_during_a_dictation_does_not_cancel_it() {
     drop(d);
 }
 
+/// Die Samples eines `Final` (Attrappe der Engine zählt sie).
+fn samples_of(text: &str) -> usize {
+    text.rsplit("samples=").next().unwrap().trim().parse().unwrap_or_else(|_| panic!("{text:?}"))
+}
+
+#[test]
+#[ignore]
+fn unplugging_the_default_microphone_during_a_dictation_does_not_cancel_it() {
+    // Standard m2, ein Diktat läuft, m2 wird abgezogen: der Daemon wechselt auf m1 (wie ohne Vorlauf), kein Fehler
+    let server = PrivateServer::start();
+    server.create_virtual_source("dictate_pw_m1");
+    server.create_virtual_source("dictate_pw_m2");
+    server.set_default_source("dictate_pw_m2");
+    let d = Daemon::start(&server, "");
+    wait("the always-open stream", 10, || only_output(&server).is_some_and(|o| o.source == "dictate_pw_m2"));
+    let mut sub = Sub::connect(&d.sock);
+    sub.until(|e| matches!(e, Event::State { state: State::Idle }));
+    d.cmd("start");
+    sleep(700);
+    server.destroy_virtual_source("dictate_pw_m2");
+    sleep(500);
+    d.cmd("stop");
+    let events = sub.until(|e| matches!(e, Event::Final { .. } | Event::Error { .. }));
+    assert!(!events.iter().any(|e| matches!(e, Event::Error { .. })), "unplugging the default microphone cancelled the dictation: {events:?}");
+    let Some(Event::Final { text, .. }) = events.last() else { panic!("{events:?}") };
+    assert!(samples_of(text) >= 8000, "{text:?}: the dictation lost its audio");
+    // danach liegt der Dauerstream auf der verbliebenen Quelle, und es ist genau einer
+    wait("the standing stream on the remaining source", 10, || only_output(&server).is_some_and(|o| o.source == "dictate_pw_m1"));
+    drop(d);
+}
+
+#[test]
+#[ignore]
+fn when_no_source_remains_the_dictation_fails_cleanly_and_the_microphone_closes() {
+    let server = PrivateServer::start();
+    server.create_virtual_source("dictate_pw_m1");
+    server.set_default_source("dictate_pw_m1");
+    let d = Daemon::start(&server, "");
+    wait("the always-open stream", 10, || only_output(&server).is_some());
+    let mut sub = Sub::connect(&d.sock);
+    sub.until(|e| matches!(e, Event::State { state: State::Idle }));
+    d.cmd("start");
+    sleep(500);
+    let t = Instant::now();
+    server.destroy_virtual_source("dictate_pw_m1");
+    // kein Fehler sofort (Wechsel im Gang), aber nach SETUP_TIMEOUT (3 s) und nicht stecken geblieben
+    let events = sub.until(|e| matches!(e, Event::Final { .. } | Event::Error { .. } | Event::State { state: State::Error }));
+    assert!(!events.iter().any(|e| matches!(e, Event::Final { .. })), "{events:?}");
+    if let Some(Event::Error { msg }) = events.iter().find(|e| matches!(e, Event::Error { .. })) {
+        assert!(msg.contains("no default audio source"), "{msg}");
+    }
+    assert!(t.elapsed() >= Duration::from_millis(2500), "failed after {:?}: not given the time to find a new default", t.elapsed());
+    assert!(t.elapsed() < Duration::from_secs(8), "failed only after {:?}", t.elapsed());
+    wait("the microphone to close", 5, || server.source_outputs().is_empty());
+    // nichts hängt: ein neues Diktat mit neuem Mikrofon geht wieder
+    server.create_virtual_source("dictate_pw_m2");
+    server.set_default_source("dictate_pw_m2");
+    wait("the standing stream on the new microphone", 15, || only_output(&server).is_some_and(|o| o.source == "dictate_pw_m2"));
+    d.cmd("start");
+    sleep(300);
+    d.cmd("stop");
+    // das abgebrochene Diktat von oben kann noch ein leeres `Final` nachschicken
+    let events = sub.until(|e| matches!(e, Event::Final { text, .. } if !text.is_empty()) || matches!(e, Event::Error { .. }));
+    let Some(Event::Final { text, .. }) = events.last() else { panic!("{events:?}") };
+    assert!(samples_of(text) >= 4000, "{text:?}");
+    drop(d);
+}
+
 #[test]
 #[ignore]
 fn the_pending_requests_stay_bounded_over_many_verifications() {
