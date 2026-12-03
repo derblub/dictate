@@ -221,6 +221,7 @@ check "warm-up: overlay hidden again before the first shortcut" nested_wait 5 ov
 echo 1 >"$KEYS"
 press alt+e
 check "hold: Mod+E starts listening" nested_wait 3 at_least start 1
+check "hold: window_start uses the focus handshake" nested_wait 3 grep -q ' window_start_focus dictate-test-target$' "$MOCK_LOG"
 check "overlay is mapped as layer surface" nested_wait 5 overlay_up
 check "overlay: layer Overlay, keyboard None" overlay_no_keyboard
 check "overlay: target window keeps the focus" target_focused
@@ -249,9 +250,13 @@ sed -e 's/#7aa2f7/#e0af68/' "$HERE/palette-tokyo.json" >"$XDG_STATE_HOME/dictate
 mv "$XDG_STATE_HOME/dictate/palette.json.tmp" "$XDG_STATE_HOME/dictate/palette.json"
 check "palette: reloaded after the file changed" nested_wait 3 grep -q 'palette from' "$UI_LOG"
 ACCENT=e0af68
+touch "$D/legacy_window_capture"
 echo 1 >"$KEYS"
 press alt+e
 check "hold again: start" nested_wait 3 at_least start 2
+check "hold: legacy daemon rejects window_start" grep -q ' legacy rejects window_start$' "$MOCK_LOG"
+check "hold: legacy fallback sends the app_id with start" nested_wait 3 grep -q ' app dictate-test-target$' "$MOCK_LOG"
+rm -f "$D/legacy_window_capture"
 check "overlay remapped" nested_wait 5 overlay_up
 check "overlay: drawn after remap in the new palette" nested_wait 5 overlay_drawn remap
 check "overlay: click passes through after remap" click_through
@@ -295,9 +300,10 @@ nested_wait 5 overlay_down
 press shift+alt+e
 check "toggle: Mod+Shift+E" nested_wait 3 at_least toggle 1
 nested_wait 3 overlay_up
+check "toggle: window_toggle uses the focus handshake" nested_wait 3 grep -q ' window_toggle_focus dictate-test-target$' "$MOCK_LOG"
 press shift+alt+e
 check "toggle: second Mod+Shift+E" nested_wait 3 at_least toggle 2
-check "toggle carries the app_id of the focused window" grep -q ' toggle_app dictate-test-target$' "$MOCK_LOG"
+check "toggle: both presses use window_toggle" test "$(count window_toggle)" -eq 2
 
 # --- 7. Beenden während einer Aufnahme bricht sie ab -----------------------------------------------------------
 nested_wait 5 overlay_down

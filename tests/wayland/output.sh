@@ -236,7 +236,7 @@ d0=$(done_count)
 send_final "danach"
 check "late final: the next final is typed again" nested_wait 5 text_is kb "${before}danach"
 wait_done "$d0"
-check "start carries the app_id of the focused window" grep -q " app $KBAPP\$" "$MOCK_LOG"
+check "start carries the app_id of the focused window" grep -q " window_start_focus $KBAPP\$" "$MOCK_LOG"
 
 # --- 16. Einfügen (keyboard_only + paste): alle Typen samt fremdem Typ und 5 MB zurück, Verlauf mit Hinweis ------
 set_config '{"typing": {"output": "paste", "keyboard_only_app_ids": ["dictate-test-kbd"]}, "actions": {"terminal_classes": ["Alacritty", "XTerm", "xterm"]}}' || bad "config reload (paste)"

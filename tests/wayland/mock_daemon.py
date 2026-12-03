@@ -220,6 +220,16 @@ def handle(conn):
             continue
         cmd = req.get("cmd")
         log(cmd)
+        window_capture = cmd in ("window_start", "window_toggle")
+        if window_capture:
+            if os.path.exists(os.path.join(ctl_dir, "legacy_window_capture")):
+                log(f"legacy rejects {cmd}")
+                conn.sendall(json.dumps({"ok": False, "error": f"unknown command: {cmd}"}).encode() + b"\n")
+                break
+            cmd = cmd.removeprefix("window_")
+            # Preserve the command counters used by the existing behavior checks.
+            log(cmd)
+        focus_pending = window_capture and state == "idle"
         if cmd == "subscribe":
             conn.sendall(json.dumps({"ok": True, "state": state}).encode() + b"\n")
             conn.sendall(json.dumps({"event": "state", "state": state}).encode() + b"\n")
@@ -310,8 +320,19 @@ def handle(conn):
                 break
         else:
             reply = {"ok": False, "error": f"unknown command: {cmd}"}
+        if window_capture:
+            reply["focus_pending"] = focus_pending
         try:
             conn.sendall(json.dumps(reply).encode() + b"\n")
+            if window_capture and reply["ok"] and focus_pending:
+                conn.settimeout(2)
+                focus_line = f.readline(65536)
+                if focus_line:
+                    app = json.loads(focus_line)
+                    if app is None or isinstance(app, str):
+                        log(f"window_{cmd}_focus {app}")
+            if window_capture:
+                break
         except OSError:
             # die Antwort kam nicht mehr an (aufgelegt, nachdem `diag_cancel` den Vorgang beendet hatte)
             if cmd and cmd.startswith("diag_"):

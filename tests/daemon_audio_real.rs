@@ -25,7 +25,7 @@
 // Program grant you additional permission to convey the resulting work.
 
 //! Echte Pulse-Aufnahme (ignoriert): `DICTATE_TEST_SOURCE=dictate_test.monitor cargo test --test daemon_audio_real -- --ignored --nocapture`
-use dictate::audio::{AudioSource, Capture, PulseSource};
+use dictate::audio::{AudioSource, Capture, PulseSource, BLOCK_SAMPLES};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -50,7 +50,7 @@ fn open_latency_to_first_block() {
             if let Ok((at, c)) = rx.recv_timeout(Duration::from_millis(100)) {
                 match c {
                     Capture::Block(b) => {
-                        assert_eq!(b.len(), 320);
+                        assert_eq!(b.len(), BLOCK_SAMPLES);
                         blocks += 1;
                         first_block.get_or_insert(at.duration_since(t));
                     }
