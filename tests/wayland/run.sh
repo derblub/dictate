@@ -322,6 +322,8 @@ check "no ui: dictate-ui cancel exits 0" test $? -eq 0
 check "no ui: cancel reached the daemon" nested_wait 3 at_least cancel 3
 "$UI" hold >"$D/hold-direct.log" 2>&1
 check "no ui: dictate-ui hold exits 2" test $? -eq 2
+"$ROOT/target/release/dictate-hotkey" hold >"$D/hotkey-direct.log" 2>&1
+check "no ui: dictate-hotkey hold exits 2" test $? -eq 2
 
 # --- 9. Zweite Instanz wird abgelehnt, ohne die erste zu stören ------------------------------------------------
 cp "$UI_LOG" "$D/ui-first.log"
