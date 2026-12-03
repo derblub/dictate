@@ -41,6 +41,7 @@ pub mod palette;
 pub mod pipeline;
 pub mod preroll;
 pub mod protocol;
+pub mod pulse_capture;
 pub mod simulate;
 pub mod stream;
 pub mod ui;

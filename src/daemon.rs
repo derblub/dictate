@@ -789,7 +789,7 @@ impl Core {
         let mut meter = LevelMeter::default();
         let _ = self.work.send(Work::Begin(gen, app, debug_text() && window));
         let head = work.clone();
-        let sink: Box<dyn FnMut(Capture) + Send> = Box::new(move |c: Capture| match c {
+        let sink: crate::audio::Sink = Box::new(move |c: Capture| match c {
             Capture::Block(b) => {
                 if let Some(l) = meter.push(&b) {
                     let _ = tx.send(Msg::Level(gen, l));
@@ -819,8 +819,12 @@ impl Core {
         };
         if let Some(sink) = sink {
             // Erst die Diktat-Aufnahme öffnen, dann erst die Messaufnahme schließen (`sync_meter`): die Messung darf
-            // den Start nie verzögern oder stören. Während des Zuhörens kommen die Pegel aus der Aufnahme.
-            self.recording = Some(self.audio.open(&self.cfg.source, sink));
+            // den Start nie verzögern oder stören. Während des Zuhörens kommen die Pegel aus der Aufnahme. Mit
+            // Vorlauf-Puffer öffnet der Rückfall mit geprüfter Quelle: ein Server, der die gewählte Quelle nicht kennt
+            // oder den Stream verschiebt, legt einen gewöhnlichen Stream still auf ein anderes Mikrofon
+            // (`pulse_capture`); der Rückfall scheitert dann mit einem Fehler, statt dorthin aufzunehmen.
+            self.recording =
+                Some(if self.cfg.features.preroll { self.audio.open_pinned(&self.cfg.source, sink) } else { self.audio.open(&self.cfg.source, sink) });
             if let Some(stale) = self.standing.take() {
                 warn!("preroll: the always-open stream is not delivering audio, opening the microphone now and replacing it afterwards");
                 self.standing_retry = None;
@@ -832,20 +836,29 @@ impl Core {
     }
 
     /// Hält den Dauerstream des Vorlauf-Puffers im Soll: offen genau bei `features.preroll` und auf der gewählten Quelle,
-    /// nie während einer Sitzung (dort läuft er als deren Aufnahme). Nach einem Fehler öffnet er mit wachsender Wartezeit
+    /// nie während einer Aufnahme (dort läuft er als deren Aufnahme). Nach einem Fehler öffnet er mit wachsender Wartezeit
     /// neu, ohne Fehlerzustand: ohne Dauerstream öffnet der Tastendruck das Mikrofon wie bei ausgeschaltetem Puffer.
+    ///
+    /// **Aus und Quelle gelten, sobald die Aufnahme zu Ende ist**, nicht erst nach dem Finalisieren: eine gespeicherte, aber
+    /// aufgeschobene Konfiguration (`pending`) entscheidet dann über das Schließen, damit der Stream nicht weiter mithört,
+    /// während die Erkennung noch rechnet. Neu geöffnet wird erst nach der Sitzung.
     fn sync_standing(&mut self) {
-        if !self.cfg.features.preroll {
+        if self.recording.is_some() {
+            return;
+        }
+        let target = self.pending.as_ref().unwrap_or(&self.cfg);
+        let (want, source) = (target.features.preroll, target.source.clone());
+        if !want {
             self.standing = None;
             self.standing_retry = None;
             self.standing_up_since = None;
             return;
         }
+        if self.standing.as_ref().is_some_and(|s| s.source() != source) {
+            self.standing = None;
+        }
         if self.busy() {
             return;
-        }
-        if self.standing.as_ref().is_some_and(|s| s.source() != self.cfg.source) {
-            self.standing = None;
         }
         if self.standing.is_some() || self.standing_retry.is_some_and(|t| t > Instant::now()) {
             return;

@@ -26,6 +26,7 @@
 
 //! Audioaufnahme über libpulse simple (16 kHz mono f32), nur während des Zuhörens geöffnet.
 
+use crate::pulse_capture::PulseCapture;
 use libpulse_binding::def::BufferAttr;
 use libpulse_binding::sample::{Format, Spec};
 use libpulse_binding::stream::Direction;
@@ -54,13 +55,23 @@ pub enum Capture {
     Failed(String),
 }
 
+/// Empfänger der Aufnahmeblöcke; läuft im Aufnahme-Thread.
+pub type Sink = Box<dyn FnMut(Capture) + Send>;
+
 /// Quelle von Audioblöcken; austauschbar für Tests. Der Rückgabewert beendet die Aufnahme beim Drop.
 pub trait AudioSource: Send + Sync + 'static {
-    fn open(&self, source: &str, sink: Box<dyn FnMut(Capture) + Send>) -> Box<dyn Send>;
+    fn open(&self, source: &str, sink: Sink) -> Box<dyn Send>;
 
     /// Wie `open`, aber für den dauerhaft offenen Stream des Vorlauf-Puffers ([`crate::preroll`]): er darf in größeren
     /// Stücken liefern ([`STANDING_FRAGMENT_MS`]), weil im Leerlauf jedes Aufwachen Strom kostet. Standard: wie `open`.
-    fn open_standing(&self, source: &str, sink: Box<dyn FnMut(Capture) + Send>) -> Box<dyn Send> {
+    fn open_standing(&self, source: &str, sink: Sink) -> Box<dyn Send> {
+        self.open(source, sink)
+    }
+
+    /// Wie `open`, aber mit geprüfter Quelle ([`crate::pulse_capture`]): der Stream liegt nachweislich auf der gewählten
+    /// Quelle (nie auf einer anderen, auf die der Server ihn legt), sonst meldet er einen Fehler. Der Daemon öffnet so,
+    /// wenn der Vorlauf-Puffer an ist und der Dauerstream nicht liefert. Standard: wie `open`.
+    fn open_pinned(&self, source: &str, sink: Sink) -> Box<dyn Send> {
         self.open(source, sink)
     }
 
@@ -84,12 +95,16 @@ pub struct SourceInfo {
 pub struct PulseSource;
 
 impl AudioSource for PulseSource {
-    fn open(&self, source: &str, sink: Box<dyn FnMut(Capture) + Send>) -> Box<dyn Send> {
+    fn open(&self, source: &str, sink: Sink) -> Box<dyn Send> {
         Box::new(Recording::start(source, sink))
     }
 
-    fn open_standing(&self, source: &str, sink: Box<dyn FnMut(Capture) + Send>) -> Box<dyn Send> {
-        Box::new(Recording::start_with(source, STANDING_FRAGMENT_MS * BLOCK_SAMPLES / 10, sink))
+    fn open_standing(&self, source: &str, sink: Sink) -> Box<dyn Send> {
+        Box::new(PulseCapture::start(source, STANDING_FRAGMENT_MS * BLOCK_SAMPLES / 10, sink))
+    }
+
+    fn open_pinned(&self, source: &str, sink: Sink) -> Box<dyn Send> {
+        Box::new(PulseCapture::start(source, BLOCK_SAMPLES, sink))
     }
 
     fn list_sources(&self) -> Result<Vec<SourceInfo>, String> {
@@ -183,12 +198,12 @@ pub struct Recording {
 }
 
 impl Recording {
-    pub fn start(source: &str, sink: Box<dyn FnMut(Capture) + Send>) -> Recording {
+    pub fn start(source: &str, sink: Sink) -> Recording {
         Recording::start_with(source, BLOCK_SAMPLES, sink)
     }
 
     /// Wie `start`, mit `block_samples` Proben je Fragment und Block (Standard: [`BLOCK_SAMPLES`]).
-    pub fn start_with(source: &str, block_samples: usize, mut sink: Box<dyn FnMut(Capture) + Send>) -> Recording {
+    pub fn start_with(source: &str, block_samples: usize, mut sink: Sink) -> Recording {
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
         let source = source.to_string();
