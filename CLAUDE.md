@@ -291,6 +291,13 @@ die Schritte laufen, die ihre Änderung berührt; die volle Suite (ca. 25 min, g
   Unit. (5) Flüchtige Test-Units nie mit den Verzeichnis-Direktiven unter dem Namen `dictate` (systemd fasst sonst
   die Ordner der laufenden Dienste an) und nie mit der Umgebung des User-Managers (das ist die echte Sitzung):
   `tests/systemd/unit.py` regelt beides. Kein `MemoryDenyWriteExecute` für `dictate-ui` (NVIDIA-OpenGL-Treiber).
+- **Vorlauf-Puffer** (F5 Schritt 3, `src/preroll.rs`, `features.preroll`, Standard aus): ein Dauerstream mit Ring von 500 ms;
+  der Tastendruck setzt den Ring in derselben Sperre vor die Aufnahme, in der die Weiche umstellt (`Standing::go_live`), nie
+  ein zweiter Stream. Der Ring wird nie geloggt, nie gespeichert, nur an die laufende Aufnahme übergeben und nach jeder
+  Sitzung geleert; die Messpunkte (`audio::Tracer`) tragen nur Zahlen. Der Dauerstream liest im Leerlauf in 50-ms-Blöcken
+  (`STANDING_FRAGMENT_MS`, Messung dort): 10 ms kosten das Vierfache. Tests mit `MockAudio` und `realtime_audio` (ein
+  nicht echtzeitiger Mock sähe der Ring als Rückstau); echte Pulse-Tests **nie** mit Quellen, die es nicht gibt, oder unter
+  laufendem Stream entladen: PipeWire legt den Stream dann auf die Standardquelle, also auf das echte Mikrofon.
 - **Medien pausieren** (F2, `src/ui/media.rs`, `src/bin/dictate-ui/mpris.rs`, `tests/wayland/media.sh`): nur
   `PlaybackStatus` lesen, nie `GetAll`/`Metadata`, Aufrufe nur an den eindeutigen Namen des Besitzers, den der Automat
   vorgemerkt hat, nie blockierend (async mit Frist je Aufruf), nie Namen, Titel oder Zustände loggen (nur Zahlen). Kein

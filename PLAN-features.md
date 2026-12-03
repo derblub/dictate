@@ -2,7 +2,7 @@
 
 Stand 02.12.2026: **v0.2.1 ist veröffentlicht**, **F1 bis F4 sind umgesetzt** (F2: PR #17), **E0 ist gemessen und
 entschieden, E1, E2, E3, E3a und E4 sind umgesetzt** (E2: PR #19, E3: PR #20, E3a: Vorgabemodell, geführter
-Erststart PR #29, treiberlose Abnahme PR #30, AUR-Rezepte `dictate`/`dictate-cpu`). F5 ist teilweise gemessen.
+Erststart PR #29, treiberlose Abnahme PR #30, AUR-Rezepte `dictate`/`dictate-cpu`). F5: Messung und früher Start (PR #37, #38) sind gemergt, **Schritt 3 (Vorlauf-Puffer) ist gebaut** (PR #40, Entwurf, Stand 03.12.2026); Schritt 2 (WirePlumber-Regel) bleibt zurückgestellt.
 Die fünf offenen Entscheidungen aus Abschnitt 3.4 hat Daniel am 26.11.2026 getroffen; sie stehen dort und sind in den
 betroffenen Schritten nachgezogen. Dieser Plan gehört zu `ROADMAP.md`
 (Bausteine 7 und 8). Er hält fest, was Daniel am 25./26.11. wünschte: das GlobalShortcuts-Portal prüfen (Ergebnis: Abschnitt 1), vier kleine
@@ -298,6 +298,41 @@ Die Audioanfänge bis zur Profilwahl puffern, damit der Erkenner weiter das Prof
 Fensters verwendet. Dafür mit Tests für verzögerte Fokusantwort und Abbruch 1–2 Tage einplanen.
 Danach den Start des Kürzel-Clients und die Dauer bis zum ersten Block erneut messen. Die Ursache
 und die Größe des Ausfalls in Daniels Alltagssitzung sind noch offen.
+
+**Schritt 3 gebaut (03.12.2026, PR #40; Daniel am 03.12.: „Schritt 3 jetzt bauen“, ohne WirePlumber-Regel):**
+`features.preroll` (Standard **aus**, Einstellungen › Audio › Lead-in, README „Lead-in: keep the microphone open“).
+Bei „an“ liegt im Daemon ein dauerhaft offener Stream (`src/preroll.rs`, `Standing`), dessen Ring die letzten **500 ms**
+nur im Arbeitsspeicher hält. Der Tastendruck setzt den Ring in derselben Sperre vor die Aufnahme, in der die Weiche auf
+„Sitzung“ umstellt (kein zweiter Stream, darum weder Lücke noch doppeltes Sample); nach der Sitzung wird der Ring geleert.
+Begründung für 500 ms: Tastendruck bis erster Block 52 bis 74 ms (PR #38), kalter USB-Start bis 85 ms (BRIO, Messung vom
+02.12.), langsame Fokusabfrage bis 250 ms; die Länge ist fest, der Plan sah keine Einstellung vor.
+
+- **Lebt der Strom nicht** (Fehler gemeldet, noch kein Block, letzter Block älter als 250 ms), öffnet der Tastendruck frisch
+  wie bei „aus“ und der Daemon ersetzt den Dauerstream danach; nach einem Fehler öffnet er mit wachsender Wartezeit
+  (1 s bis 15 s) neu, ohne Fehlerzustand und ohne Meldung an die Oberfläche. Ein Wechsel der Einstellung oder der Quelle
+  schließt und öffnet ihn im `apply`, nie in einer Sitzung.
+- **Alter:** Ankunftszeit auf `CLOCK_BOOTTIME` (zählt Suspend mit). Eine Lücke über 250 ms leert den Ring; ein Rückstau
+  nach einer Pause wird auf die verstrichene Zeit gekürzt. `clock_gettime` fällt unter `@system-service` der Unit.
+- **Kosten** (Leerlauf, eine Minute, virtuelle Quelle, 2 Läufe je Zustand, i7-7700K): Daemon 0,08 % → 0,33 % eines Kerns,
+  pipewire 0,2 %, pipewire-pulse 0,3 % dazu, Daemon-Aufwachen 22 → 65 je Sekunde. Mit 10-ms-Blöcken wie in der Aufnahme
+  waren es 4,3 % in Summe (1,27 % Daemon, 224 Aufwachen), mit 25 ms 1,6 %, mit 50 ms 0,9 %, mit 100 ms 0,8 %. Darum liest
+  der Dauerstream in **50-ms-Blöcken** (`audio::STANDING_FRAGMENT_MS`). Preis: am Ende einer Aufnahme fehlen bis zu 50 ms
+  des zuletzt Gesprochenen (bei 10 ms: bis 10 ms), der Anfang verliert nichts, weil der Rest nach dem Tastendruck als
+  Block der Sitzung ankommt.
+- **PipeWire beendet den Stream nicht, wenn das Gerät verschwindet** (am 03.12. mit PipeWire 1.6.12 beim Entladen einer
+  eigenen Nullsenke gemessen; dasselbe bei einer Quelle, die es beim Öffnen nicht gibt): der Server legt ihn auf die
+  Standardquelle. Bei leerem `source` folgt der Stream der Standardquelle richtig; bei einer fest gewählten, abgezogenen
+  Quelle kommt der Vorlauf bis zum nächsten `apply` oder Neustart von der Standardquelle. **Offen** (nicht gebaut):
+  die Quelle des Streams gelegentlich über die Introspektion prüfen und bei Abweichung neu öffnen. Tests, die das
+  nachstellen, lesen vom echten Mikrofon und sind darum nicht erlaubt (`tests/daemon_preroll_pulse.rs`, Kopf).
+- **Messung** (`$DICTATE_TEST_ROOT/logs/f5/schritt3/`, Harness aus PR #38 mit Vorlauf-Messpunkt, drei Runden zu je zehn
+  Läufen, abwechselnd PR #38, „aus“, „an“): erstes Wort bei Sprachbeginn gleichzeitig mit dem Tastendruck 23/30 (PR #38),
+  23/30 („aus“), **30/30 („an“)**; mit +250 ms Fokusverzögerung 23/30, 24/30, **30/30**. Tastendruck bis erster Block
+  (Median/Maximum): 75,8/95,6 ms (PR #38), 61,9/86,6 ms („aus“), 23,7/26,4 ms („an“, gemessen bis zur Übergabe des Rings).
+- **Tests:** `src/preroll.rs` (Ring: Reihenfolge, Länge, Lücke, Rückstau, Alter; Weiche: lückenlose Folge bei laufendem
+  Erzeuger, nichts aus der Sitzung im nächsten Vorlauf, Fehler), `tests/daemon_preroll.rs` (aus: kein Stream vor dem
+  Start; an: ein Stream, kein zweites `open`, Vorlauf vor dem Diktat; Wechsel zur Laufzeit; neue Quelle; Gerät weg;
+  hängender Stream), `tests/daemon_preroll_pulse.rs` (echter Server, nur eigene Nullsenke), `tests/gui/preroll.sh`.
 
 **Abnahme:** Messwerte je Gerät im Bericht; mit Schritt 2 fehlt in der Messung bei jedem Gerät keine Silbe mehr, oder der
 Rest ist belegt und benannt; Schritt 3 hat Test mit Attrappe-Quelle (Puffer vorn im Diktat, kein Puffer bei „aus“) und
