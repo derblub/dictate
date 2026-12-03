@@ -59,6 +59,10 @@ fn opens(h: &Harness) -> usize {
     h.ctl.opens.load(Ordering::SeqCst)
 }
 
+fn pinned(h: &Harness) -> usize {
+    h.ctl.pinned_opens.load(Ordering::SeqCst)
+}
+
 fn sleep(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
 }
@@ -85,6 +89,7 @@ fn off_opens_the_microphone_only_after_the_start() {
     h.cmd("start");
     h.wait_state("listening");
     assert_eq!((opens(&h), live(&h)), (1, 1));
+    assert_eq!(pinned(&h), 0, "off keeps main's ordinary open");
     h.cmd("cancel");
     h.wait_state("idle");
     h.wait_until("the stream closes after the dictation", || live(&h) == 0);
@@ -197,14 +202,90 @@ fn a_stalled_stream_falls_back_to_a_fresh_open() {
     h.wait_until("stream", || live(&h) == 1);
     sleep(100);
     ctl.hang_read.store(true, Ordering::SeqCst);
-    sleep(dictate::preroll::MAX_GAP_MS + 100);
+    sleep(300);
     // der frische Strom hängt im Mock ebenfalls (gleicher Schalter); es zählt, dass der Start nicht am toten Strom hängt
     h.cmd("start");
     h.wait_state("listening");
     assert_eq!(opens(&h), 2, "a fresh stream was opened for the dictation");
+    assert_eq!(pinned(&h), 1, "and it was opened with a verified source, never as a plain stream the server may move");
     ctl.hang_read.store(false, Ordering::SeqCst);
     ctl.release_hang.store(true, Ordering::SeqCst);
     h.cmd("cancel");
     h.wait_state("idle");
     h.wait_until("the stream is replaced after the dictation", || opens(&h) == 3 && live(&h) == 1);
+}
+
+/// Ohne Dauerstrom (Gerät beim Start weg) öffnet der Tastendruck mit geprüfter Quelle, nie als gewöhnlicher Stream: der
+/// Server könnte ihn auf ein anderes Mikrofon legen.
+#[test]
+fn without_a_standing_stream_the_start_opens_with_a_verified_source() {
+    PREROLL_RETRY_MS.store(60_000, Ordering::SeqCst);
+    let ctl = realtime();
+    ctl.audio_fail.store(true, Ordering::SeqCst);
+    let h = Harness::start_with(cfg(true), ctl.clone());
+    let mut sub = h.subscribe();
+    sub.until_state(State::Idle);
+    h.wait_until("the failed standing open", || opens(&h) >= 1);
+    let before = pinned(&h);
+    ctl.audio_fail.store(false, Ordering::SeqCst);
+    h.cmd("start");
+    h.wait_state("listening");
+    assert_eq!(pinned(&h), before + 1, "the fallback opened with a verified source");
+    h.cmd("cancel");
+    h.wait_state("idle");
+    PREROLL_RETRY_MS.store(1_000, Ordering::SeqCst);
+}
+
+/// „Aus“ gilt, sobald die Aufnahme zu Ende ist, nicht erst nach dem Finalisieren: der Stream hört nicht weiter mit, während
+/// die Erkennung noch rechnet.
+#[test]
+fn off_is_honoured_when_the_recording_ends_not_after_the_finalisation() {
+    let ctl = realtime();
+    ctl.finish_delay_ms.store(1_500, Ordering::SeqCst);
+    let h = Harness::start_with_file_ctl(cfg(true), ctl.clone());
+    h.wait_until("the always-open stream", || live(&h) == 1);
+    sleep(300);
+    let mut sub = h.subscribe();
+    sub.until_state(State::Idle);
+    h.cmd("start");
+    h.wait_state("listening");
+    // während der Aufnahme gespeichert: aufgeschoben
+    let mut c = cfg(false);
+    c.features.preroll = false;
+    let r = h.req(&json!({"cmd": "set_config", "config": c.to_json()}).to_string());
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["deferred"], true, "{r}");
+    assert_eq!(live(&h), 1, "the dictation itself runs on the stream");
+    h.cmd("stop");
+    // die Erkennung braucht noch 1,5 s: der Stream ist trotzdem sofort zu
+    h.wait_until("the stream is closed right after Stop", || live(&h) == 0);
+    assert_ne!(h.state(), "idle", "the recognition is still finalising");
+    let events = sub.until(|e| matches!(e, Event::Final { .. }));
+    assert!(matches!(events.last(), Some(Event::Final { cancelled: false, .. })), "{events:?}");
+    h.wait_state("idle");
+    sleep(300);
+    assert_eq!(live(&h), 0, "and it stays closed");
+}
+
+/// Wie oben bei einem Wechsel der Quelle: der alte Stream ist mit dem Ende der Aufnahme zu, der neue öffnet nach der Sitzung.
+#[test]
+fn a_new_source_is_honoured_when_the_recording_ends() {
+    let ctl = realtime();
+    ctl.finish_delay_ms.store(1_000, Ordering::SeqCst);
+    let h = Harness::start_with_file_ctl(cfg(true), ctl.clone());
+    h.wait_until("the always-open stream", || live(&h) == 1);
+    sleep(200);
+    let mut sub = h.subscribe();
+    sub.until_state(State::Idle);
+    h.cmd("start");
+    h.wait_state("listening");
+    let mut c = cfg(true);
+    c.source = "alsa_input.other".into();
+    let r = h.req(&json!({"cmd": "set_config", "config": c.to_json()}).to_string());
+    assert_eq!(r["deferred"], true, "{r}");
+    h.cmd("stop");
+    h.wait_until("the old stream is closed right after Stop", || live(&h) == 0);
+    sub.until(|e| matches!(e, Event::Final { .. }));
+    h.wait_until("the stream reopens on the new source", || live(&h) == 1);
+    assert_eq!(h.ctl.opened_sources.lock().unwrap().last().map(String::as_str), Some("alsa_input.other"));
 }

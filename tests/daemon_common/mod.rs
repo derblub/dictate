@@ -53,6 +53,8 @@ pub struct Ctl {
     pub loads: AtomicUsize,
     pub unloads: AtomicUsize,
     pub opens: AtomicUsize,
+    /// Wie viele `open` über `open_pinned` kamen (geprüfte Quelle, Rückfall mit Vorlauf-Puffer)
+    pub pinned_opens: AtomicUsize,
     pub live_recordings: AtomicUsize,
     pub resets: AtomicUsize,
     /// `tick` schlägt fehl
@@ -65,6 +67,8 @@ pub struct Ctl {
     pub realtime_audio: AtomicBool,
     /// Quelle jedes `open` in der Reihenfolge der Aufrufe
     pub opened_sources: Mutex<Vec<String>>,
+    /// `finish` braucht so lange (ms), eine langsame Erkennung beim Finalisieren
+    pub finish_delay_ms: AtomicU64,
     /// Text, den `finish` liefert (Standard: „Grüße samples=N“)
     pub finish_text: Mutex<Option<String>>,
     /// Bestätigter Text jedes Zwischenstands (Standard: „WortN“ bzw. `partial_bytes`)
@@ -138,6 +142,7 @@ impl Session for MockSession {
         Ok(Some(Partial { stable, tail: "Rest".into() }))
     }
     fn finish(&mut self) -> Result<String> {
+        std::thread::sleep(Duration::from_millis(self.ctl.finish_delay_ms.load(Ordering::SeqCst)));
         match self.ctl.finish_text.lock().unwrap().clone() {
             Some(t) => Ok(t),
             None => Ok(format!("Grüße samples={}", self.samples)),
@@ -183,6 +188,11 @@ impl AudioSource for MockAudio {
             dictate::audio::SourceInfo { name: "alsa_input.mock".into(), description: "Mock Microphone".into(), default: true },
             dictate::audio::SourceInfo { name: "alsa_input.other".into(), description: "Other Input".into(), default: false },
         ])
+    }
+
+    fn open_pinned(&self, source: &str, sink: Box<dyn FnMut(Capture) + Send>) -> Box<dyn Send> {
+        self.0.pinned_opens.fetch_add(1, Ordering::SeqCst);
+        self.open(source, sink)
     }
 
     fn open(&self, source: &str, mut sink: Box<dyn FnMut(Capture) + Send>) -> Box<dyn Send> {
@@ -250,6 +260,11 @@ impl Harness {
     /// Daemon mit Konfigurationsdatei (leer, in einem Temp-Verzeichnis), damit `set_config` und `reload` schreiben bzw. lesen.
     pub fn start_with_file(cfg: Config) -> Harness {
         Harness::start_full(cfg, Arc::new(Ctl::default()), true)
+    }
+
+    /// Wie `start_with_file`, mit eigener Steuerung.
+    pub fn start_with_file_ctl(cfg: Config, ctl: Arc<Ctl>) -> Harness {
+        Harness::start_full(cfg, ctl, true)
     }
 
     fn start_full(cfg: Config, ctl: Arc<Ctl>, with_file: bool) -> Harness {

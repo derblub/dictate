@@ -27,35 +27,57 @@
 //! Vorlauf-Puffer gegen einen echten Pulse-/PipeWire-Server, ohne GPU und ohne Modell (Attrappe als Engine):
 //! `cargo test --release --test daemon_preroll_pulse -- --ignored --nocapture --test-threads=1`
 //!
-//! Eine eigene Nullsenke (`module-null-sink`) steht für das Mikrofon: der Dauerstream öffnet beim Start des Daemons, im
-//! Leerlauf liegt genau ein Stream auf dem Server, der Tastendruck öffnet keinen zweiten, und die Aufnahme beginnt mit
-//! dem Vorlauf. Standardquelle und -senke des Users werden weder angefasst noch gelesen außer zur Kontrolle am Ende.
+//! **Ein eigener Server nur mit virtuellen Geräten** (`pulse_common::private_server`: eigener `pipewire`, `wireplumber` im
+//! Profil `policy`, `pipewire-pulse`, eigener Laufzeitordner, kein D-Bus des Users). Der Test kann kein echtes Mikrofon
+//! berühren, auch wenn der Server einen Stream verschiebt oder auf die Standardquelle zurückfällt; der Server bricht ab, wenn er
+//! ein anderes als ein virtuelles Gerät kennt. Jeder Test prüft die **Zahl der Aufnahme-Streams und ihre Quelle** auf dem
+//! Server, nicht nur, dass „irgendein Stream dieses Prozesses“ existiert. Es gibt keinen Tap auf dem Dauerstream und keine WAV.
 //!
-//! **Nicht automatisierbar (am 03.12.2026 mit PipeWire 1.6.12 gemessen, dabei hat der Test das echte Mikrofon kurz
-//! berührt):** Gerät weg. Entlädt man die Senke unter dem laufenden Stream, oder nennt man beim Öffnen eine Quelle, die es
-//! nicht gibt, beendet PipeWire den Stream nicht und verweigert das Öffnen nicht, sondern legt ihn auf die Standardquelle des
-//! Users. Ein Test dafür liest also vom echten Mikrofon und darf nicht laufen. Für den Daemon ist das der Fall „Strom
-//! lebt weiter“. Meldet ein Server doch einen Fehler, deckt der Neuöffnen-Weg `a_missing_device_is_retried_without_an_error_state`
-//! in `daemon_preroll.rs` ab.
+//! Gemessen am 03.12.2026 mit PipeWire 1.6.12 (Grundlage von `src/pulse_capture.rs`): ein Stream auf einer Quelle, die es nicht
+//! gibt, landet still auf der Standardquelle (auch mit `DONT_MOVE`); verschwindet das Gerät unter einem Stream ohne
+//! `DONT_MOVE`, wird er verschoben; mit `DONT_MOVE` endet er, und `move-source-output` wird verweigert.
 
 mod daemon_common;
 mod pulse_common;
+mod test_root;
 
 use daemon_common::{temp_dir, Ctl, MockBackend, Sub};
 use dictate::audio::PulseSource;
 use dictate::config::Config;
-use dictate::daemon::{run_at_path, Deps};
+use dictate::daemon::{run_at_path, Deps, PREROLL_RETRY_MS};
 use dictate::protocol::{Event, State};
-use pulse_common::pactl;
-use std::sync::Arc;
+use pulse_common::private_server::{PrivateServer, SourceOutput};
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// Hat dieser Prozess gerade einen Aufnahme-Stream auf dem Server?
-fn have_stream() -> bool {
-    let json = pactl(&["--format=json", "list", "source-outputs"]);
-    let v: serde_json::Value = serde_json::from_str(&json).expect("pactl json");
-    let me = std::process::id().to_string();
-    v.as_array().is_some_and(|a| a.iter().any(|o| o["properties"]["application.process.id"] == me.as_str()))
+static LOG: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+struct LogWriter;
+
+impl Write for LogWriter {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        LOG.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Das Log des Prozesses auf jeder Stufe mitschneiden (auch `dictate_capture` und `dictate_capture_levels`).
+fn capture_logs() {
+    static ONCE: OnceLock<()> = OnceLock::new();
+    ONCE.get_or_init(|| {
+        let sub = tracing_subscriber::fmt().with_max_level(tracing::Level::TRACE).with_ansi(false).with_writer(|| LogWriter).finish();
+        tracing::subscriber::set_global_default(sub).expect("kein anderer Subscriber in diesem Test-Binary");
+    });
+}
+
+fn log() -> String {
+    String::from_utf8_lossy(&LOG.lock().unwrap()).to_string()
 }
 
 fn wait(what: &str, secs: u64, f: impl Fn() -> bool) {
@@ -66,50 +88,219 @@ fn wait(what: &str, secs: u64, f: impl Fn() -> bool) {
     }
 }
 
+fn sleep(ms: u64) {
+    std::thread::sleep(Duration::from_millis(ms));
+}
+
+/// Der Daemon mit Attrappe als Engine und echtem Pulse-Zugriff; Drop beendet ihn und räumt auf.
+struct Daemon {
+    sock: PathBuf,
+    dir: PathBuf,
+    handle: Option<std::thread::JoinHandle<anyhow::Result<()>>>,
+}
+
+impl Daemon {
+    fn start(source: &str) -> Daemon {
+        capture_logs();
+        PREROLL_RETRY_MS.store(100, Ordering::SeqCst);
+        let dir = temp_dir();
+        let sock = dir.join("run/control.sock");
+        let deps = Deps {
+            backend: Arc::new(MockBackend(Arc::new(Ctl::default()))),
+            audio: Arc::new(PulseSource),
+            history: dir.join("state/history.jsonl"),
+            act_ttl: dictate::actions::store::TTL,
+            palette_env: None,
+            diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
+        };
+        let mut cfg = Config { source: source.to_string(), idle_unload_s: 0, ..Config::default() };
+        cfg.features.preroll = true;
+        let s2 = sock.clone();
+        let handle = std::thread::spawn(move || run_at_path(cfg, None, &s2, deps, false));
+        wait("daemon", 5, || std::os::unix::net::UnixStream::connect(&sock).is_ok());
+        Daemon { sock, dir, handle: Some(handle) }
+    }
+
+    fn cmd(&self, c: &str) -> String {
+        daemon_common::raw_cmd(&self.sock, c)
+    }
+
+    /// Ein Diktat von `ms`; liefert die Zahl der Proben, die die Engine bekam.
+    fn dictate_for(&self, ms: u64) -> usize {
+        let mut sub = Sub::connect(&self.sock);
+        sub.until(|e| matches!(e, Event::State { state: State::Idle }));
+        self.cmd("start");
+        sleep(ms);
+        self.cmd("stop");
+        let events = sub.until(|e| matches!(e, Event::Final { .. }));
+        let Some(Event::Final { text, .. }) = events.last() else { panic!("{events:?}") };
+        text.rsplit("samples=").next().unwrap().trim().parse().unwrap_or_else(|_| panic!("{text:?}"))
+    }
+
+    fn shutdown(&mut self) {
+        if let Some(h) = self.handle.take() {
+            // Drop läuft auch beim Abbruch des Tests: dort darf `raw_cmd` nicht ein zweites Mal Panik machen
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.cmd("shutdown")));
+            let _ = h.join();
+        }
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        self.shutdown();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Der einzige Aufnahme-Stream des Servers; `None`, wenn es keinen oder mehr als einen gibt.
+fn only_output(s: &PrivateServer) -> Option<SourceOutput> {
+    let mut v = s.source_outputs();
+    (v.len() == 1).then(|| v.remove(0))
+}
+
+fn mine(o: &SourceOutput) -> bool {
+    o.pid.as_deref() == Some(std::process::id().to_string().as_str())
+}
+
+/// Ein Server mit zwei Nullsenken `A` und `B`; die Standardquelle ist `B.monitor`, nie die gewählte.
+fn server_with_a_and_b() -> (PrivateServer, String, String) {
+    let s = PrivateServer::start();
+    let a = s.load_null_sink("dictate_pw_a");
+    let b = s.load_null_sink("dictate_pw_b");
+    s.set_default_source("dictate_pw_b.monitor");
+    (s, a, b)
+}
+
 #[test]
 #[ignore]
-fn the_standing_stream_over_pulse_gives_the_lead_in() {
-    let (default_source, default_sink) = (pactl(&["get-default-source"]), pactl(&["get-default-sink"]));
-    let name = format!("dictate_e2e_pre_{}", std::process::id());
-    let module = pactl(&["load-module", "module-null-sink", &format!("sink_name={name}"), "sink_properties=device.description=dictate-e2e-preroll"]);
-
-    let dir = temp_dir();
-    let sock = dir.join("run/control.sock");
-    let ctl = Arc::new(Ctl::default());
-    let deps = Deps {
-        backend: Arc::new(MockBackend(ctl.clone())),
-        audio: Arc::new(PulseSource),
-        history: dir.join("state/history.jsonl"),
-        act_ttl: dictate::actions::store::TTL,
-        palette_env: None,
-        diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
-    };
-    let mut cfg = Config { source: format!("{name}.monitor"), idle_unload_s: 0, ..Config::default() };
-    cfg.features.preroll = true;
-    let s2 = sock.clone();
-    let handle = std::thread::spawn(move || run_at_path(cfg, None, &s2, deps, false));
-    wait("daemon", 5, || std::os::unix::net::UnixStream::connect(&sock).is_ok());
-    let cmd = |c: &str| daemon_common::raw_cmd(&sock, c);
-
-    wait("the always-open stream on the server", 10, have_stream);
-    std::thread::sleep(Duration::from_millis(800));
-    assert!(cmd("status").contains("idle"));
-    let mut sub = Sub::connect(&sock);
-    sub.until(|e| matches!(e, Event::State { state: State::Idle }));
-    cmd("start");
-    std::thread::sleep(Duration::from_millis(100));
-    cmd("stop");
-    let events = sub.until(|e| matches!(e, Event::Final { .. }));
-    let Some(Event::Final { text, .. }) = events.last() else { panic!("{events:?}") };
-    let n: usize = text.rsplit("samples=").next().unwrap().trim().parse().unwrap_or_else(|_| panic!("{text:?}"));
+fn exactly_one_stream_on_the_chosen_source_gives_the_lead_in_and_closes_with_the_daemon() {
+    let (server, _a, _b) = server_with_a_and_b();
+    let default_before = server.pactl(&["get-default-source"]);
+    assert!(server.source_outputs().is_empty(), "the private server starts without any recording stream");
+    let mut d = Daemon::start("dictate_pw_a.monitor");
+    wait("the always-open stream", 10, || only_output(&server).is_some());
+    let first = only_output(&server).unwrap();
+    assert!(mine(&first), "{first:?}");
+    assert_eq!(first.source, "dictate_pw_a.monitor", "on the chosen source, not on the default");
+    sleep(800);
+    assert_eq!(only_output(&server), Some(first.clone()), "still the same single stream");
+    let n = d.dictate_for(100);
     assert!(n >= 8000, "{n} samples: the lead-in is missing");
-    assert!(have_stream(), "the stream stays open after the dictation");
+    assert!(n <= 8000 + 3200, "{n} samples: more than the lead-in plus the dictation");
+    assert_eq!(only_output(&server), Some(first), "the key press opened no second stream, and the stream stays open");
+    // nichts Stichprobenabgeleitetes im Log, auf keiner Stufe
+    let log = log();
+    for w in ["first_signal", "start_levels", "rms_db", "stage=\"preroll\"", "first_read", "sample="] {
+        assert!(!log.contains(w), "{w} in the log:\n{log}");
+    }
+    d.shutdown();
+    wait("the stream to close with the daemon", 5, || server.source_outputs().is_empty());
+    assert_eq!(server.pactl(&["get-default-source"]), default_before, "the default source is untouched");
+}
 
-    cmd("shutdown");
-    let _ = handle.join();
-    wait("the stream to close with the daemon", 5, || !have_stream());
-    pactl(&["unload-module", &module]);
-    assert_eq!(pactl(&["get-default-source"]), default_source, "default source changed");
-    assert_eq!(pactl(&["get-default-sink"]), default_sink, "default sink changed");
-    let _ = std::fs::remove_dir_all(&dir);
+#[test]
+#[ignore]
+fn a_missing_chosen_source_never_opens_a_stream_not_even_on_the_default() {
+    let (server, _a, _b) = server_with_a_and_b();
+    let d = Daemon::start("dictate_pw_nonexistent.monitor");
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_millis(2500) {
+        assert!(server.source_outputs().is_empty(), "a stream exists although the chosen source does not: {:?}", server.source_outputs());
+        sleep(20);
+    }
+    // auch der Tastendruck öffnet keinen Stream auf ein anderes Mikrofon: der Rückfall hat die geprüfte Quelle
+    d.cmd("start");
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_millis(1500) {
+        assert!(server.source_outputs().is_empty(), "the key press opened a stream: {:?}", server.source_outputs());
+        sleep(20);
+    }
+    d.cmd("cancel");
+}
+
+#[test]
+#[ignore]
+fn the_stream_ends_with_its_source_and_returns_with_it() {
+    let (server, _a, _b) = server_with_a_and_b();
+    let c = server.load_null_sink("dictate_pw_c");
+    let d = Daemon::start("dictate_pw_c.monitor");
+    wait("the always-open stream", 10, || only_output(&server).is_some());
+    let before = only_output(&server).unwrap();
+    assert_eq!(before.source, "dictate_pw_c.monitor");
+    server.unload_module(&c);
+    // das Gerät ist weg: kein Stream, auch nicht auf der Standardquelle
+    let t = Instant::now();
+    wait("the stream to end", 5, || server.source_outputs().is_empty());
+    while t.elapsed() < Duration::from_millis(2500) {
+        assert!(server.source_outputs().is_empty(), "a stream is back although the source is gone: {:?}", server.source_outputs());
+        sleep(20);
+    }
+    // und mit dem Gerät kommt der Stream zurück, ohne Tastendruck
+    server.load_null_sink("dictate_pw_c");
+    wait("the stream to come back on the returned source", 10, || only_output(&server).is_some());
+    let after = only_output(&server).unwrap();
+    assert_eq!(after.source, "dictate_pw_c.monitor");
+    assert_ne!(after.index, before.index, "a new stream");
+    drop(d);
+}
+
+#[test]
+#[ignore]
+fn a_pinned_stream_cannot_be_moved_and_ignores_the_default() {
+    let (server, _a, _b) = server_with_a_and_b();
+    let d = Daemon::start("dictate_pw_a.monitor");
+    wait("the always-open stream", 10, || only_output(&server).is_some());
+    let first = only_output(&server).unwrap();
+    // der Server verweigert die Verschiebung
+    let moved = std::process::Command::new("pactl")
+        .args(["move-source-output", &first.index.to_string(), "dictate_pw_b.monitor"])
+        .env("PULSE_SERVER", &server.pulse)
+        .status()
+        .unwrap();
+    assert!(!moved.success(), "the server moved a DONT_MOVE stream");
+    server.set_default_source("dictate_pw_a.monitor");
+    server.set_default_source("dictate_pw_b.monitor");
+    sleep(1500);
+    assert_eq!(only_output(&server), Some(first), "the stream stays on its source");
+    drop(d);
+}
+
+#[test]
+#[ignore]
+fn without_a_chosen_source_the_stream_follows_the_default_and_starts_over() {
+    let (server, _a, _b) = server_with_a_and_b();
+    // PipeWire wählt als Standard nur echte Quellen (keine Monitore): zwei virtuelle Quellen
+    server.create_virtual_source("dictate_pw_m1");
+    server.create_virtual_source("dictate_pw_m2");
+    server.set_default_source("dictate_pw_m1");
+    let d = Daemon::start("");
+    wait("the always-open stream", 10, || only_output(&server).is_some());
+    let first = only_output(&server).unwrap();
+    assert_eq!(first.source, "dictate_pw_m1");
+    server.set_default_source("dictate_pw_m2");
+    wait("the stream on the new default", 10, || only_output(&server).is_some_and(|o| o.source == "dictate_pw_m2"));
+    let second = only_output(&server).unwrap();
+    assert_ne!(second.index, first.index, "a new stream, so the ring started empty");
+    // ein Diktat sofort nach dem Wechsel: nichts aus der alten Quelle (der Ring beginnt leer)
+    let n = d.dictate_for(60);
+    assert!(n <= 8000 + 960, "{n} samples: more than 500 ms of lead-in plus the dictation");
+    drop(d);
+}
+
+#[test]
+#[ignore]
+fn a_server_that_stops_answering_is_recovered_without_a_key_press() {
+    let (server, _a, _b) = server_with_a_and_b();
+    let d = Daemon::start("dictate_pw_a.monitor");
+    wait("the always-open stream", 10, || only_output(&server).is_some());
+    let before = only_output(&server).unwrap();
+    server.signal_pulse("STOP");
+    // die Frist ohne Daten ist 2 s; danach gibt der Reader auf
+    sleep(dictate::pulse_capture::NO_DATA.as_millis() as u64 + 1500);
+    server.signal_pulse("CONT");
+    wait("a new stream after the server answers again", 15, || only_output(&server).is_some_and(|o| o.index != before.index));
+    let after = only_output(&server).unwrap();
+    assert_eq!(after.source, "dictate_pw_a.monitor");
+    drop(d);
 }

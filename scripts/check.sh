@@ -105,7 +105,7 @@ step_speech() {
     DICTATE_SPEECH_OUT="$RUN/speech.tsv" cargo test --release --test speech_testset testset_over_pulse -- --ignored --nocapture --test-threads=1
 }
 step_gpu() {
-  need pactl && need paplay && need sox || return 1
+  need pactl && need paplay && need sox && need pipewire && need wireplumber && need pipewire-pulse && need pw-cli || return 1
   # Eigene Nullsenke als Quelle für daemon_audio_real (wird nach dem Schritt sicher wieder entladen)
   local sink="dictate_check_$$"
   pactl load-module module-null-sink "sink_name=$sink" sink_properties=device.description=dictate-check >/dev/null
