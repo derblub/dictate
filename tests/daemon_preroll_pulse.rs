@@ -100,7 +100,9 @@ struct Daemon {
 }
 
 impl Daemon {
-    fn start(source: &str) -> Daemon {
+    fn start(server: &PrivateServer, source: &str) -> Daemon {
+        // kein Daemon, der etwas anderes als den privaten Server erreichen könnte
+        server.assert_isolated();
         capture_logs();
         PREROLL_RETRY_MS.store(100, Ordering::SeqCst);
         let dir = temp_dir();
@@ -174,11 +176,50 @@ fn server_with_a_and_b() -> (PrivateServer, String, String) {
 
 #[test]
 #[ignore]
+fn an_ended_server_leaves_a_dead_environment_never_a_fallback_to_the_real_server() {
+    {
+        let server = PrivateServer::start();
+        server.assert_isolated();
+        assert!(!pulse_common::private_server::environment_is_dead());
+    }
+    // `PULSE_SERVER` fehlt nicht: ohne sie fiele libpulse auf `$XDG_RUNTIME_DIR/pulse/native` zurück, den echten Server
+    assert!(std::env::var_os("PULSE_SERVER").is_some(), "PULSE_SERVER was removed");
+    assert!(pulse_common::private_server::environment_is_dead(), "the environment still points at a live socket");
+    let root = test_root::root();
+    assert!(std::env::var("XDG_RUNTIME_DIR").unwrap().starts_with(root.to_str().unwrap()), "XDG_RUNTIME_DIR left the test folder");
+}
+
+#[test]
+#[ignore]
+fn private_servers_never_overlap_in_one_process() {
+    use std::sync::atomic::AtomicUsize;
+    static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+    static MAX: AtomicUsize = AtomicUsize::new(0);
+    let threads: Vec<_> = (0..3)
+        .map(|_| {
+            std::thread::spawn(|| {
+                let server = PrivateServer::start();
+                let n = ACTIVE.fetch_add(1, Ordering::SeqCst) + 1;
+                MAX.fetch_max(n, Ordering::SeqCst);
+                server.assert_isolated();
+                sleep(300);
+                ACTIVE.fetch_sub(1, Ordering::SeqCst);
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+    assert_eq!(MAX.load(Ordering::SeqCst), 1, "two private servers were alive at the same time");
+}
+
+#[test]
+#[ignore]
 fn exactly_one_stream_on_the_chosen_source_gives_the_lead_in_and_closes_with_the_daemon() {
     let (server, _a, _b) = server_with_a_and_b();
     let default_before = server.pactl(&["get-default-source"]);
     assert!(server.source_outputs().is_empty(), "the private server starts without any recording stream");
-    let mut d = Daemon::start("dictate_pw_a.monitor");
+    let mut d = Daemon::start(&server, "dictate_pw_a.monitor");
     wait("the always-open stream", 10, || only_output(&server).is_some());
     let first = only_output(&server).unwrap();
     assert!(mine(&first), "{first:?}");
@@ -203,7 +244,7 @@ fn exactly_one_stream_on_the_chosen_source_gives_the_lead_in_and_closes_with_the
 #[ignore]
 fn a_missing_chosen_source_never_opens_a_stream_not_even_on_the_default() {
     let (server, _a, _b) = server_with_a_and_b();
-    let d = Daemon::start("dictate_pw_nonexistent.monitor");
+    let d = Daemon::start(&server, "dictate_pw_nonexistent.monitor");
     let t = Instant::now();
     while t.elapsed() < Duration::from_millis(2500) {
         assert!(server.source_outputs().is_empty(), "a stream exists although the chosen source does not: {:?}", server.source_outputs());
@@ -224,7 +265,7 @@ fn a_missing_chosen_source_never_opens_a_stream_not_even_on_the_default() {
 fn the_stream_ends_with_its_source_and_returns_with_it() {
     let (server, _a, _b) = server_with_a_and_b();
     let c = server.load_null_sink("dictate_pw_c");
-    let d = Daemon::start("dictate_pw_c.monitor");
+    let d = Daemon::start(&server, "dictate_pw_c.monitor");
     wait("the always-open stream", 10, || only_output(&server).is_some());
     let before = only_output(&server).unwrap();
     assert_eq!(before.source, "dictate_pw_c.monitor");
@@ -249,7 +290,7 @@ fn the_stream_ends_with_its_source_and_returns_with_it() {
 #[ignore]
 fn a_pinned_stream_cannot_be_moved_and_ignores_the_default() {
     let (server, _a, _b) = server_with_a_and_b();
-    let d = Daemon::start("dictate_pw_a.monitor");
+    let d = Daemon::start(&server, "dictate_pw_a.monitor");
     wait("the always-open stream", 10, || only_output(&server).is_some());
     let first = only_output(&server).unwrap();
     // der Server verweigert die Verschiebung
@@ -274,7 +315,7 @@ fn without_a_chosen_source_the_stream_follows_the_default_and_starts_over() {
     server.create_virtual_source("dictate_pw_m1");
     server.create_virtual_source("dictate_pw_m2");
     server.set_default_source("dictate_pw_m1");
-    let d = Daemon::start("");
+    let d = Daemon::start(&server, "");
     wait("the always-open stream", 10, || only_output(&server).is_some());
     let first = only_output(&server).unwrap();
     assert_eq!(first.source, "dictate_pw_m1");
@@ -292,7 +333,7 @@ fn without_a_chosen_source_the_stream_follows_the_default_and_starts_over() {
 #[ignore]
 fn a_server_that_stops_answering_is_recovered_without_a_key_press() {
     let (server, _a, _b) = server_with_a_and_b();
-    let d = Daemon::start("dictate_pw_a.monitor");
+    let d = Daemon::start(&server, "dictate_pw_a.monitor");
     wait("the always-open stream", 10, || only_output(&server).is_some());
     let before = only_output(&server).unwrap();
     server.signal_pulse("STOP");

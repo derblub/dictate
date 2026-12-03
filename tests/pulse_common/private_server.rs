@@ -31,16 +31,33 @@
 //! berühren, auch wenn ein Server eine Quelle verschiebt oder auf die Standardquelle zurückfällt (gemessen am 03.12.2026:
 //! pipewire-pulse tut beides still).
 //!
-//! `start` bricht ab, wenn der Server ein anderes Gerät als ein virtuelles kennt. `PULSE_SERVER` des Prozesses zeigt danach
-//! auf diesen Server (jeder libpulse-Aufruf im Test-Binary landet dort); das Test-Binary darf darum nur Tests mit diesem
-//! Server enthalten.
+//! `start` bricht ab, wenn der Server ein anderes Gerät als ein virtuelles kennt. `PULSE_SERVER` und `XDG_RUNTIME_DIR` des
+//! Prozesses zeigen danach auf diesen Server (jeder libpulse-Aufruf im Test-Binary landet dort); das Test-Binary darf darum
+//! nur Tests mit diesem Server enthalten.
+//!
+//! **Kein Test erreicht je den echten Server, auch nicht in einem parallelen Lauf** (Review PR #40, Runde 2, N1):
+//! - Ein statisches Schloss ([`SERVERS`]) hält jeder [`PrivateServer`] für ihre ganze Lebenszeit; Tests im selben Binary laufen
+//!   darum nacheinander, auch ohne `--test-threads=1`. Jeder Server hat eine eigene Wurzel (`pw-<pid>-<n>`).
+//! - Nach dem Ende zeigt `PULSE_SERVER` auf einen toten Socket statt entfernt zu sein: libpulse fällt nur zurück (auf
+//!   `$XDG_RUNTIME_DIR/pulse/native`, den echten Server), wenn die Variable fehlt. `XDG_RUNTIME_DIR` zeigt ebenfalls auf die
+//!   (tote) Wurzel, nie auf den Ordner des Users.
+//! - [`PrivateServer::assert_isolated`] prüft vor jedem Test-Daemon, dass die Umgebung dieses Prozesses genau auf diesen Server
+//!   zeigt; `Daemon::start` verlangt dafür den Server als Argument, ein Daemon ohne Server lässt sich nicht bauen.
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+/// Höchstens ein privater Server zugleich im Prozess (die Umgebung ist prozessweit).
+static SERVERS: Mutex<()> = Mutex::new(());
+static COUNTER: AtomicU32 = AtomicU32::new(0);
+
 pub struct PrivateServer {
+    /// Fällt als letztes (nach `Drop::drop`): die Umgebung ist dann schon tot
+    _guard: MutexGuard<'static, ()>,
     root: PathBuf,
     children: Vec<(String, Child)>,
     pub pulse: String,
@@ -57,7 +74,8 @@ pub struct SourceOutput {
 
 impl PrivateServer {
     pub fn start() -> PrivateServer {
-        let root = crate::test_root::root().join(format!("pw-{}", std::process::id()));
+        let guard = SERVERS.lock().unwrap_or_else(|e| e.into_inner());
+        let root = crate::test_root::root().join(format!("pw-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst)));
         // Unix-Sockets fassen 107 Zeichen; `pulse/native` kommt dazu
         assert!(root.as_os_str().len() <= 80, "test folder too long for sockets: {}", root.display());
         let _ = std::fs::remove_dir_all(&root);
@@ -65,7 +83,9 @@ impl PrivateServer {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
         let pulse = format!("unix:{}/pulse/native", root.display());
-        let mut server = PrivateServer { root: root.clone(), children: Vec::new(), pulse: pulse.clone() };
+        // Bis der Server steht, führt die Umgebung ins Leere, nie zum Server des Users
+        point_at_dead_socket(&root);
+        let mut server = PrivateServer { _guard: guard, root: root.clone(), children: Vec::new(), pulse: pulse.clone() };
         server.spawn("pipewire", &["pipewire"]);
         server.wait_for("pipewire", |s| s.root.join("pipewire-0").exists());
         server.spawn("wireplumber", &["wireplumber", "-p", "policy"]);
@@ -74,7 +94,17 @@ impl PrivateServer {
         server.assert_virtual_only();
         std::env::set_var("PULSE_SERVER", &pulse);
         std::env::set_var("PIPEWIRE_RUNTIME_DIR", &root);
+        std::env::set_var("XDG_RUNTIME_DIR", &root);
+        server.assert_isolated();
         server
+    }
+
+    /// Bricht laut ab, wenn dieser Prozess etwas anderes als diesen Server erreichen würde: `PULSE_SERVER` muss auf genau
+    /// diesen Server zeigen und `XDG_RUNTIME_DIR` auf seine Wurzel (der Rückfall von libpulse).
+    pub fn assert_isolated(&self) {
+        assert_eq!(std::env::var("PULSE_SERVER").ok().as_deref(), Some(self.pulse.as_str()), "PULSE_SERVER does not point at the private server");
+        assert_eq!(std::env::var_os("XDG_RUNTIME_DIR").as_deref(), Some(self.root.as_os_str()), "XDG_RUNTIME_DIR is not the private root");
+        assert!(self.root.join("pulse/native").exists(), "the private server has no socket");
     }
 
     fn env(&self, c: &mut Command) {
@@ -219,8 +249,24 @@ impl Drop for PrivateServer {
                 }
             }
         }
-        std::env::remove_var("PULSE_SERVER");
-        std::env::remove_var("PIPEWIRE_RUNTIME_DIR");
         let _ = std::fs::remove_dir_all(&self.root);
+        // nie `remove_var`: ohne `PULSE_SERVER` fiele libpulse auf den Server des Users zurück
+        point_at_dead_socket(&self.root);
     }
+}
+
+/// Setzt die Umgebung auf einen Socket, den es nicht gibt (unter `root`, das es nicht mehr oder noch nicht gibt).
+fn point_at_dead_socket(root: &Path) {
+    let dead = root.join("dead");
+    std::env::set_var("PULSE_SERVER", format!("unix:{}/native", dead.display()));
+    std::env::set_var("PIPEWIRE_RUNTIME_DIR", &dead);
+    std::env::set_var("XDG_RUNTIME_DIR", &dead);
+}
+
+/// Für Tests: zeigt die Umgebung dieses Prozesses auf einen toten Socket (kein Server, kein Rückfall)?
+pub fn environment_is_dead() -> bool {
+    let pulse = std::env::var("PULSE_SERVER").unwrap_or_default();
+    let xdg = std::env::var("XDG_RUNTIME_DIR").unwrap_or_default();
+    let path = pulse.strip_prefix("unix:").unwrap_or("");
+    pulse.starts_with("unix:") && !Path::new(path).exists() && !Path::new(&xdg).exists()
 }
