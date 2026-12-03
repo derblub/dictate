@@ -349,7 +349,8 @@ second goes in front of the recording without a gap, and the dictation continues
   stream is closed and the lead-in is empty until the microphone is back: the daemon retries with a growing wait (1 s up to
   15 s) and no error is shown. The same holds for the stream that a key press opens when the always-open stream is not
   available. With an empty `source` the stream follows the system default microphone; when the default changes, the stream
-  is reopened on the new one with an empty ring. If the audio server does not deliver anything for two seconds, the daemon
+  is reopened on the new one with an empty ring (noticed within five seconds: a key press in that window can still take up
+  to 500 ms of lead-in from the previous default microphone). If the audio server does not deliver anything for two seconds, the daemon
   gives up that stream and opens a new one without another key press.
 - **Turning it off or changing the microphone** takes effect as soon as the current dictation has stopped recording (not
   only after the recognition has finished). Changing the setting or the microphone in Settings takes effect when you apply
