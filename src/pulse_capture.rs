@@ -274,9 +274,10 @@ impl Core {
         if self.lost_since.is_none() {
             self.lost_since = Some(now);
         }
-        self.default_dirty = true;
         self.next_default_check = now + LOST_RETRY;
         if dead && !self.stream_dead {
+            // die erste Auflösung geht sofort hinaus; Wiederholungen kommen mit dem Ereignis des Servers oder nach LOST_RETRY
+            self.default_dirty = true;
             self.stream_dead = true;
             self.verified = false;
             self.acc.clear();
@@ -289,6 +290,52 @@ impl Core {
             self.res_output = None;
             self.next_verify = None;
         }
+    }
+
+    /// Antwort der Auflösung der Standardquelle: eine Quelle mit Name und Index.
+    fn default_resolved(&mut self, name: String, index: u32) {
+        self.default_pending = false;
+        self.default_started = None;
+        if self.stream_dead || index != self.expected_index || name != self.expected_name {
+            self.switch_to = Some((name, index));
+        } else if self.verified {
+            // dieselbe Quelle, der Stream lebt und ist bestätigt: der Standard war nur kurz weg. Ein noch nicht bestätigter Stream
+            // (etwa einer, der gleich wieder endet) beendet den Verlust nicht; das tut `settle` nach der vollen Prüfung.
+            self.lost_since = None;
+        }
+    }
+
+    /// Antwort der Auflösung der Standardquelle: kein Standard. Im Wechsel, kein Fehler; die Wiederholung kommt mit dem nächsten
+    /// Ereignis des Servers oder nach LOST_RETRY, nicht sofort (sonst läuft der Reader im Takt des Servers).
+    fn default_missing(&mut self, now: Instant) {
+        self.default_pending = false;
+        self.default_started = None;
+        self.lose_default(false, now);
+    }
+
+    /// Beginn eines Wechsels auf `name`: alles vom alten Stream ist ungültig. Läuft ein Verlust, gilt dessen Frist weiter und
+    /// beginnt nicht mit jedem Öffnen neu.
+    fn begin_switch(&mut self, name: String, index: u32, now: Instant) {
+        self.verify_gen += 1;
+        self.default_gen += 1;
+        self.default_pending = false;
+        self.verified = false;
+        self.verify_pending = false;
+        self.verify_started = None;
+        self.need_verify = false;
+        self.res_output = None;
+        self.acc.clear();
+        self.ready_at = None;
+        self.last_data = None;
+        self.next_verify = None;
+        self.expected_name = name;
+        self.expected_index = index;
+        self.stream_dead = false;
+        if self.lost_since.is_none() {
+            self.opening_since = Some(now);
+        }
+        // die neue Quelle gilt erst nach einer frischen Auflösung als die Standardquelle
+        self.default_dirty = true;
     }
 
     fn fail(&mut self, msg: impl Into<String>) {
@@ -625,25 +672,7 @@ fn run(source: &str, fragment_samples: usize, stop: Arc<AtomicBool>, mut wake_rx
         if let Some((name, index)) = switch {
             tracing::debug!(target: "dictate_capture", stage = "source_switch");
             {
-                let mut c = core.borrow_mut();
-                c.verify_gen += 1;
-                c.default_gen += 1;
-                c.default_pending = false;
-                c.verified = false;
-                c.verify_pending = false;
-                c.verify_started = None;
-                c.need_verify = false;
-                c.res_output = None;
-                c.acc.clear();
-                c.ready_at = None;
-                c.last_data = None;
-                c.next_verify = None;
-                c.expected_name = name.clone();
-                c.expected_index = index;
-                c.stream_dead = false;
-                c.opening_since = Some(Instant::now());
-                // die neue Quelle gilt erst nach einer frischen Auflösung als die Standardquelle
-                c.default_dirty = true;
+                core.borrow_mut().begin_switch(name.clone(), index, Instant::now());
             }
             ops_out.cancel_all();
             ops_info.cancel_all();
@@ -755,24 +784,9 @@ fn run(source: &str, fragment_samples: usize, stop: Arc<AtomicBool>, mut wake_rx
                         return;
                     }
                     match r {
-                        ListResult::Item(i) => {
-                            c.default_pending = false;
-                            c.default_started = None;
-                            let name = i.name.as_deref().unwrap_or("").to_string();
-                            if c.stream_dead || i.index != c.expected_index || name != c.expected_name {
-                                c.switch_to = Some((name, i.index));
-                            } else {
-                                // dieselbe Quelle, der Stream lebt: der Standard war nur kurz weg
-                                c.lost_since = None;
-                            }
-                        }
-                        // Kein Standard: im Wechsel (etwa ein Gerät, das ausfällt), kein Fehler; erneut bei der nächsten Meldung
-                        // des Servers oder nach LOST_RETRY, bis SETUP_TIMEOUT um ist
-                        ListResult::Error => {
-                            c.default_pending = false;
-                            c.default_started = None;
-                            c.lose_default(false, Instant::now());
-                        }
+                        ListResult::Item(i) => c.default_resolved(i.name.as_deref().unwrap_or("").to_string(), i.index),
+                        // Kein Standard: im Wechsel (etwa ein Gerät, das ausfällt), kein Fehler
+                        ListResult::Error => c.default_missing(Instant::now()),
                         ListResult::End => {}
                     }
                 }));
@@ -901,5 +915,51 @@ mod tests {
         assert!(c.lost_since.is_none());
         c.answer_waiters();
         assert!(rx.try_recv().is_ok());
+    }
+
+    /// Ein Standard, dessen Streams alle sofort enden: die Auflösung antwortet mit demselben Namen, bevor der Reader das `Failed` des
+    /// neuen Streams gelesen hat. Das darf den Verlust nicht beenden, und die Frist gilt ab dem ersten Verlust (Review PR #40,
+    /// Runde 4).
+    #[test]
+    fn reopening_a_source_that_ends_every_stream_fails_at_the_setup_timeout_from_the_first_loss() {
+        let (mut c, t) = core(true);
+        c.lose_default(true, t);
+        let mut now = t;
+        for _ in 0..5 {
+            now += Duration::from_millis(400);
+            // Auflösung: dieselbe Quelle, der Stream ist tot -> Wechsel, neuer Stream
+            c.default_resolved("m1".into(), 1);
+            let (n, i) = c.switch_to.take().expect("a dead stream is replaced");
+            c.begin_switch(n, i, now);
+            // die nächste Auflösung antwortet, bevor `Failed` des neuen Streams gelesen ist (stream_dead false, nicht bestätigt)
+            c.default_resolved("m1".into(), 1);
+            assert!(c.switch_to.is_none() && c.lost_since == Some(t), "an unverified stream ended the loss");
+            // dann liest der Reader `Failed`
+            c.lose_default(true, now);
+            assert_eq!(c.lost_since, Some(t));
+        }
+        assert!(c.opening_since.is_none(), "every reopen restarted the opening deadline");
+        assert!(next_wait(&c, t + SETUP_TIMEOUT + Duration::from_millis(1), t).is_err());
+        // ein bestätigter Stream auf derselben Quelle beendet den Verlust weiterhin
+        let (mut c, t) = core(true);
+        c.lose_default(false, t);
+        c.default_resolved("m1".into(), 1);
+        assert!(c.lost_since.is_none());
+    }
+
+    /// „Kein Standard“ markiert die nächste Auflösung nicht sofort als fällig: sie wartet auf LOST_RETRY oder ein Ereignis.
+    #[test]
+    fn a_missing_default_retries_after_lost_retry_not_at_once() {
+        let (mut c, t) = core(true);
+        c.lose_default(true, t); // der erste Verlust löst sofort auf
+        assert!(c.default_dirty);
+        c.default_dirty = false; // die Auflösung ging hinaus
+        c.default_pending = true;
+        c.default_missing(t);
+        assert!(!c.default_dirty && !c.default_pending);
+        assert_eq!(c.next_default_check, t + LOST_RETRY);
+        let w = next_wait(&c, t, t).unwrap();
+        assert!(w >= Duration::from_millis(200), "{w:?}: wakes up at once");
+        assert!(next_wait(&c, t + LOST_RETRY, t).unwrap() <= Duration::from_millis(5));
     }
 }
