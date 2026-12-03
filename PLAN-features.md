@@ -316,8 +316,9 @@ Begründung für 500 ms: Tastendruck bis erster Block 52 bis 74 ms (PR #38), kal
 - **Kosten** (Leerlauf, eine Minute, virtuelle Quelle, 2 Läufe je Zustand, i7-7700K): Daemon 0,08 % → 0,33 % eines Kerns,
   pipewire 0,2 %, pipewire-pulse 0,3 % dazu, Daemon-Aufwachen 22 → 65 je Sekunde. Mit 10-ms-Blöcken wie in der Aufnahme
   waren es 4,3 % in Summe (1,27 % Daemon, 224 Aufwachen), mit 25 ms 1,6 %, mit 50 ms 0,9 %, mit 100 ms 0,8 %. Darum liest
-  der Dauerstream in **50-ms-Blöcken** (`audio::STANDING_FRAGMENT_MS`). Preis: am Ende einer Aufnahme fehlen bis zu 50 ms
-  des zuletzt Gesprochenen (bei 10 ms: bis 10 ms), der Anfang verliert nichts, weil der Rest nach dem Tastendruck als
+  der Dauerstream in **50-ms-Blöcken** (`audio::STANDING_FRAGMENT_MS`). Preis: das Ende einer Aufnahme wartet auf den Block, der
+  gerade gefüllt wird (`LiveGuard::drop`, wie das `join` der Aufnahme ohne Vorlauf; im Schnitt 25 ms statt 5 ms, höchstens
+  80 ms), damit das zuletzt Gesprochene nicht fehlt; der Anfang verliert nichts, weil der Rest nach dem Tastendruck als
   Block der Sitzung ankommt.
 - **PipeWire beendet den Stream nicht, wenn das Gerät verschwindet** (am 03.12. mit PipeWire 1.6.12 beim Entladen einer
   eigenen Nullsenke gemessen; dasselbe bei einer Quelle, die es beim Öffnen nicht gibt): der Server legt ihn auf die

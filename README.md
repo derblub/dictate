@@ -350,8 +350,9 @@ second goes in front of the recording without a gap, and the dictation continues
 - **Cost:** while idle the stream is read in blocks of 50 ms. Measured on a 4-core i7-7700K with a virtual source, one
   minute idle: the daemon needs 0.3 % of a core (0.08 % with the lead-in off), pipewire 0.2 % and pipewire-pulse 0.3 %
   on top, and the daemon wakes up 65 times a second instead of 22. Reading every 10 ms would cost 4.3 % in total. The
-  price of 50 ms blocks is that when a dictation ends, up to 50 ms of the very last speech may not have arrived yet
-  (up to 10 ms with the lead-in off); the beginning loses nothing.
+  price of 50 ms blocks: when a dictation ends, the daemon waits for the block that is just being filled so that the
+  last words are not cut off, 25 ms on average and 80 ms at most (5 ms on average with the lead-in off); the beginning
+  loses nothing.
 
 ### History
 

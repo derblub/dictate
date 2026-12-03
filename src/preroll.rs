@@ -36,7 +36,8 @@
 //! **Kosten:** im Leerlauf liest der Dauerstream in Blöcken von [`crate::audio::STANDING_FRAGMENT_MS`] (50 ms) statt 10 ms.
 //! Die Aufwachrate und damit die Last von Daemon, pipewire und pipewire-pulse sinkt auf etwa ein Fünftel (Messung bei
 //! `STANDING_FRAGMENT_MS`). Der Strom ist derselbe, der Anfang einer Aufnahme verliert nichts: was beim Tastendruck noch
-//! im Server steht, kommt gleich danach als Block der Sitzung.
+//! im Server steht, kommt gleich danach als Block der Sitzung. Am Ende einer Sitzung wartet [`LiveGuard`] auf den Block, der
+//! gerade gefüllt wird (höchstens 80 ms), damit das zuletzt Gesprochene nicht fehlt.
 //!
 //! **Datenschutz:** der Ring wird nie auf Platte geschrieben, nie geloggt (die Messpunkte tragen nur Zahlen, siehe
 //! [`crate::audio::Tracer`]) und nur an die laufende Aufnahme übergeben. Am Ende einer Sitzung, beim Schließen und bei
@@ -50,7 +51,8 @@
 
 use crate::audio::{AudioSource, Capture, Tracer, SAMPLE_RATE};
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// Länge des Vorlaufs. Gemessen (PR #38, `PLAN-features.md` F5): vom Tastendruck bis zum ersten Block vergehen 52/74 ms
 /// (Median/Maximum), bis zum ersten Sample der Aufnahme bei einem kalten USB-Mikrofon bis zu 85 ms, und eine langsame
@@ -159,13 +161,26 @@ struct Inner {
     live: Option<Live>,
     /// Der Strom meldete einen Fehler; er liefert nichts mehr und wird ersetzt
     dead: bool,
+    /// Blöcke, die in der laufenden Sitzung an deren Sink gingen (für das Ausliefern des Rests beim Ende)
+    live_blocks: u64,
 }
 
-type Shared = Arc<Mutex<Inner>>;
+#[derive(Default)]
+struct Switch {
+    inner: Mutex<Inner>,
+    /// Wird nach jedem Block der Sitzung und beim Fehler geweckt
+    block: Condvar,
+}
+
+type Shared = Arc<Switch>;
 
 fn lock(shared: &Shared) -> MutexGuard<'_, Inner> {
-    shared.lock().unwrap_or_else(|e| e.into_inner())
+    shared.inner.lock().unwrap_or_else(|e| e.into_inner())
 }
+
+/// So lange wartet das Ende einer Sitzung höchstens auf den Block, der gerade beim Server gefüllt wird (ein Fragment
+/// plus Reserve). Liefert der Strom nicht mehr, geht die Sitzung danach trotzdem zu Ende.
+const DRAIN_MAX: Duration = Duration::from_millis(crate::audio::STANDING_FRAGMENT_MS as u64 + 30);
 
 /// Was der Dauerstream dem Daemon meldet (ohne Audio).
 #[derive(Debug, PartialEq, Eq)]
@@ -199,6 +214,8 @@ impl Standing {
                             l.trace.block(&b);
                             (l.sink)(Capture::Block(b));
                             g.ring.touch(now);
+                            g.live_blocks += 1;
+                            inner.block.notify_all();
                         }
                         None => g.ring.push(now, b),
                     }
@@ -214,6 +231,7 @@ impl Standing {
                         (l.sink)(Capture::Failed(e.clone()));
                     }
                     drop(g);
+                    inner.block.notify_all();
                     events(StandingEvent::Failed(e));
                 }
             }
@@ -256,7 +274,10 @@ impl Drop for Standing {
     }
 }
 
-/// Hält die Weiche auf „Sitzung“; Drop stellt sie zurück auf „Puffern“ und leert den Ring.
+/// Hält die Weiche auf „Sitzung“; Drop stellt sie zurück auf „Puffern“ und leert den Ring. Vorher wartet Drop auf den
+/// Block, der beim Server gerade gefüllt wird (höchstens [`DRAIN_MAX`], im Schnitt ein halbes Fragment), damit das zuletzt
+/// Gesprochene nicht fehlt: die Aufnahme ohne Vorlauf wartet auf ihren Thread genauso (`Recording::drop`), nur bei 10 ms
+/// statt 50 ms Fragmenten.
 pub struct LiveGuard {
     shared: Shared,
 }
@@ -264,6 +285,17 @@ pub struct LiveGuard {
 impl Drop for LiveGuard {
     fn drop(&mut self) {
         let mut g = lock(&self.shared);
+        if g.live.is_some() && !g.dead {
+            let seen = g.live_blocks;
+            let deadline = Instant::now() + DRAIN_MAX;
+            while g.live_blocks == seen && !g.dead {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                g = self.shared.block.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner()).0;
+            }
+        }
         if let Some(l) = g.live.take() {
             l.trace.finish();
         }
@@ -359,6 +391,8 @@ mod tests {
     struct Counter {
         stop: Arc<AtomicBool>,
         fail_after: Option<usize>,
+        /// Pause zwischen zwei Blöcken
+        pause_us: u64,
     }
     struct CounterRec(Arc<AtomicBool>, Option<std::thread::JoinHandle<()>>);
     impl Drop for CounterRec {
@@ -373,6 +407,7 @@ mod tests {
         fn open(&self, _source: &str, mut sink: Box<dyn FnMut(Capture) + Send>) -> Box<dyn Send> {
             let stop = self.stop.clone();
             let fail_after = self.fail_after;
+            let pause = std::time::Duration::from_micros(self.pause_us);
             let h = std::thread::spawn(move || {
                 sink(Capture::Opened(std::time::Duration::ZERO));
                 let mut next = 0usize;
@@ -385,7 +420,7 @@ mod tests {
                     sink(Capture::Block(block(next, 160)));
                     next += 160;
                     blocks += 1;
-                    std::thread::sleep(std::time::Duration::from_micros(400));
+                    std::thread::sleep(pause);
                 }
             });
             Box::new(CounterRec(self.stop.clone(), Some(h)))
@@ -403,7 +438,7 @@ mod tests {
     #[test]
     fn hand_over_is_gapless_without_duplicates_while_the_producer_runs() {
         for _ in 0..20 {
-            let audio = Counter { stop: Arc::new(AtomicBool::new(false)), fail_after: None };
+            let audio = Counter { stop: Arc::new(AtomicBool::new(false)), fail_after: None, pause_us: 400 };
             let standing = Standing::open(&audio, "", |_| {});
             // erst Vorlauf sammeln, dann mitten im Lauf umschalten
             std::thread::sleep(std::time::Duration::from_millis(40));
@@ -440,7 +475,7 @@ mod tests {
 
     #[test]
     fn nothing_from_a_session_is_kept_for_the_next_one() {
-        let audio = Counter { stop: Arc::new(AtomicBool::new(false)), fail_after: None };
+        let audio = Counter { stop: Arc::new(AtomicBool::new(false)), fail_after: None, pause_us: 400 };
         let standing = Standing::open(&audio, "", |_| {});
         std::thread::sleep(std::time::Duration::from_millis(30));
         let first: Arc<Mutex<Vec<f32>>> = Arc::default();
@@ -470,7 +505,7 @@ mod tests {
 
     #[test]
     fn a_failed_stream_refuses_the_hand_over_and_reports_once() {
-        let audio = Counter { stop: Arc::new(AtomicBool::new(false)), fail_after: Some(30) };
+        let audio = Counter { stop: Arc::new(AtomicBool::new(false)), fail_after: Some(30), pause_us: 400 };
         let events: Arc<Mutex<Vec<StandingEvent>>> = Arc::default();
         let e2 = events.clone();
         let standing = Standing::open(&audio, "", move |e| e2.lock().unwrap().push(e));
@@ -481,7 +516,7 @@ mod tests {
 
     #[test]
     fn a_failure_during_a_session_reaches_the_session_sink() {
-        let audio = Counter { stop: Arc::new(AtomicBool::new(false)), fail_after: Some(1500) };
+        let audio = Counter { stop: Arc::new(AtomicBool::new(false)), fail_after: Some(1500), pause_us: 400 };
         let standing = Standing::open(&audio, "", |_| {});
         std::thread::sleep(std::time::Duration::from_millis(15));
         let failed = Arc::new(AtomicBool::new(false));
@@ -497,5 +532,47 @@ mod tests {
             )
             .unwrap_or_else(|_| panic!());
         wait_for("failure in the session", || failed.load(Ordering::SeqCst));
+    }
+
+    /// Beim Ende der Sitzung kommt der Block an, der gerade gefüllt wird (wie das `join` der Aufnahme ohne Vorlauf):
+    /// das zuletzt Gesprochene fehlt nicht.
+    #[test]
+    fn ending_a_session_delivers_the_block_in_flight() {
+        let audio = Counter { stop: Arc::new(AtomicBool::new(false)), fail_after: None, pause_us: 20_000 };
+        let standing = Standing::open(&audio, "", |_| {});
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let blocks = Arc::new(Mutex::new(0usize));
+        let b2 = blocks.clone();
+        let guard = standing
+            .go_live(
+                |_| {},
+                Box::new(move |c| {
+                    if let Capture::Block(_) = c {
+                        *b2.lock().unwrap() += 1
+                    }
+                }),
+            )
+            .unwrap_or_else(|_| panic!());
+        wait_for("session blocks", || *blocks.lock().unwrap() >= 3);
+        let before = *blocks.lock().unwrap();
+        let t = std::time::Instant::now();
+        drop(guard);
+        assert!(*blocks.lock().unwrap() > before, "the block in flight was lost");
+        assert!(t.elapsed() < DRAIN_MAX + std::time::Duration::from_millis(40), "waited {:?}", t.elapsed());
+    }
+
+    /// Liefert der Strom nichts mehr, geht das Ende trotzdem nach `DRAIN_MAX` durch.
+    #[test]
+    fn ending_a_session_does_not_wait_longer_than_the_limit() {
+        let audio = Counter { stop: Arc::new(AtomicBool::new(false)), fail_after: None, pause_us: 600_000 };
+        let standing = Standing::open(&audio, "", |_| {});
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let guard = standing.go_live(|_| {}, Box::new(|_| {})).unwrap_or_else(|_| panic!());
+        let t = std::time::Instant::now();
+        drop(guard);
+        let waited = t.elapsed();
+        assert!(waited >= DRAIN_MAX - std::time::Duration::from_millis(5) && waited < DRAIN_MAX + std::time::Duration::from_millis(100), "waited {waited:?}");
+        audio.stop.store(true, Ordering::SeqCst);
+        drop(standing);
     }
 }

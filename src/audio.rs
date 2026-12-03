@@ -40,8 +40,9 @@ pub const SAMPLE_RATE: u32 = 16000;
 pub const BLOCK_SAMPLES: usize = SAMPLE_RATE as usize / 100;
 /// Blockgröße des Dauerstreams im Leerlauf (Vorlauf-Puffer). Gemessen auf dem Rechner des Autors (virtuelle Quelle, 30 s
 /// Leerlauf, Summe aus Daemon, pipewire und pipewire-pulse, Anteil eines Kerns): 10 ms 4,3 %, 25 ms 1,6 %, 50 ms 0,9 %,
-/// 100 ms 0,8 %. 50 ms ist die kleinste Größe am Knick; der Preis ist, dass beim Ende einer Aufnahme bis zu 50 ms des
-/// Gesprochenen noch nicht angekommen sein können (bei 10 ms: bis zu 10 ms), der Anfang verliert nichts.
+/// 100 ms 0,8 %. 50 ms ist die kleinste Größe am Knick. Der Preis: das Ende einer Aufnahme wartet auf den Block, der gerade
+/// gefüllt wird (`preroll::LiveGuard`, im Schnitt 25 ms statt 5 ms bei 10 ms Fragmenten, höchstens 80 ms), damit das zuletzt
+/// Gesprochene nicht fehlt; der Anfang verliert nichts.
 pub const STANDING_FRAGMENT_MS: usize = 50;
 
 /// Meldungen der Aufnahme an den Daemon.
