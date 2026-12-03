@@ -26,6 +26,7 @@
 
 //! Audioaufnahme über libpulse simple (16 kHz mono f32), nur während des Zuhörens geöffnet.
 
+pub use crate::pulse_capture::Confirmer;
 use crate::pulse_capture::PulseCapture;
 use libpulse_binding::def::BufferAttr;
 use libpulse_binding::sample::{Format, Spec};
@@ -52,6 +53,9 @@ pub enum Capture {
     /// Stream offen, erster Block gelesen; Dauer ab dem Öffnen
     Opened(Duration),
     Block(Vec<f32>),
+    /// Der Stream wechselte auf eine andere Quelle (neue Standardquelle, ohne gewählte Quelle): alles Frühere stammt von
+    /// der alten Quelle, der Vorlauf-Puffer verwirft es. Eine laufende Aufnahme geht weiter.
+    SourceChanged,
     Failed(String),
 }
 
@@ -66,6 +70,13 @@ pub trait AudioSource: Send + Sync + 'static {
     /// Stücken liefern ([`STANDING_FRAGMENT_MS`]), weil im Leerlauf jedes Aufwachen Strom kostet. Standard: wie `open`.
     fn open_standing(&self, source: &str, sink: Sink) -> Box<dyn Send> {
         self.open(source, sink)
+    }
+
+    /// Wie `open_standing`, dazu eine Prüfung für den Tastendruck ([`Confirmer`]): `false` heißt, der Strom ist nicht mehr auf
+    /// der Quelle, die er haben soll (die Standardquelle wechselte und der Server antwortet nicht rechtzeitig). Standard:
+    /// keine Prüfung.
+    fn open_standing_checked(&self, source: &str, sink: Sink) -> (Box<dyn Send>, Option<Confirmer>) {
+        (self.open_standing(source, sink), None)
     }
 
     /// Wie `open`, aber mit geprüfter Quelle ([`crate::pulse_capture`]): der Stream liegt nachweislich auf der gewählten
@@ -101,6 +112,12 @@ impl AudioSource for PulseSource {
 
     fn open_standing(&self, source: &str, sink: Sink) -> Box<dyn Send> {
         Box::new(PulseCapture::start(source, STANDING_FRAGMENT_MS * BLOCK_SAMPLES / 10, sink))
+    }
+
+    fn open_standing_checked(&self, source: &str, sink: Sink) -> (Box<dyn Send>, Option<Confirmer>) {
+        let rec = PulseCapture::start(source, STANDING_FRAGMENT_MS * BLOCK_SAMPLES / 10, sink);
+        let check = rec.confirmer();
+        (Box::new(rec), Some(check))
     }
 
     fn open_pinned(&self, source: &str, sink: Sink) -> Box<dyn Send> {

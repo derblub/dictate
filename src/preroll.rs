@@ -35,8 +35,9 @@
 //!
 //! **Die Quelle ist geprüft** ([`crate::pulse_capture`]): der Stream liegt nachweislich auf der gewählten Quelle (gepinnt
 //! mit `DONT_MOVE`, vor dem ersten Block bestätigt, alle fünf Sekunden erneut), sonst meldet er einen Fehler, der Ring wird
-//! geleert und der Daemon öffnet nach der Wartezeit neu. Ohne gewählte Quelle beendet ein Wechsel der Standardquelle den
-//! Stream ebenso.
+//! geleert und der Daemon öffnet nach der Wartezeit neu. Ohne gewählte Quelle ist der Stream auf die aufgelöste
+//! Standardquelle gepinnt; wechselt sie, öffnet der Reader auf der neuen und meldet [`Capture::SourceChanged`] (der Ring
+//! wird geleert, eine laufende Sitzung geht weiter), und [`Standing::go_live`] fragt den Server vorher noch einmal.
 //!
 //! **Alter nach Aufnahmezeit, nicht nach Länge:** jeder Block trägt den Zeitpunkt, zu dem er aufgenommen wurde
 //! (`CLOCK_BOOTTIME`, zählt die Zeit im Suspend mit). Der Server liefert ein Fragment, wenn es voll ist; [`Pace`] vergleicht
@@ -45,7 +46,8 @@
 //! und der Block verworfen, bis ein Block wieder im Takt ankommt (dann ist der Rückstau abgebaut). Ein verspäteter Block
 //! bekommt den Zeitpunkt, an dem er nach dem Takt fertig war, nicht den der Ankunft. [`Ring::take`] schneidet auf Proben,
 //! die höchstens [`PREROLL_MS`] vor dem Tastendruck aufgenommen wurden, auf die Probe genau; Fehler der Zeit: höchstens
-//! die Verspätung, die noch als belegt gilt.
+//! die Verspätung, die noch als belegt gilt, dazu die feste Verzögerung von Quelle und pipewire-pulse (zehn bis einige
+//! zehn Millisekunden), die `Pace` nicht sieht (offener Punkt N6).
 //!
 //! **Ende einer Sitzung:** [`LiveGuard`] merkt sich den Zeitpunkt des Endes (`t_stop`) und wartet auf den Block, der ihn
 //! überspannt (höchstens [`DRAIN_MAX`]). Dessen Teil bis `t_stop` geht an die Sitzung, nichts danach; der ganze Block
@@ -63,7 +65,7 @@
 //! `STANDING_FRAGMENT_MS`). Der Strom ist derselbe, der Anfang einer Aufnahme verliert nichts: was beim Tastendruck noch
 //! im Server steht, kommt gleich danach als Block der Sitzung.
 
-use crate::audio::{AudioSource, Capture, Sink, SAMPLE_RATE};
+use crate::audio::{AudioSource, Capture, Confirmer, Sink, SAMPLE_RATE};
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -260,6 +262,13 @@ impl Ring {
         self.blocks.retain(|b| !b.pcm.is_empty());
     }
 
+    /// Neuer Strom auf einer anderen Quelle: der Inhalt stammt von der alten, und der Takt beginnt neu (der erste Block des
+    /// neuen Stroms nahm vor seinem Öffnen nichts auf).
+    pub fn restart(&mut self) {
+        self.clear();
+        self.pace = Pace::default();
+    }
+
     /// Verwirft den Inhalt. Der Takt bleibt: der Strom lebt weiter.
     pub fn clear(&mut self) {
         self.blocks.clear();
@@ -358,6 +367,8 @@ pub struct Standing {
     shared: Shared,
     source: String,
     clock: Clock,
+    /// Prüfung beim Tastendruck (ohne gewählte Quelle: ist die Standardquelle noch dieselbe?), vor dem Lock aufgerufen
+    check: Option<Confirmer>,
     _rec: Box<dyn Send>,
 }
 
@@ -426,6 +437,10 @@ impl Standing {
                     drop(g);
                     events(StandingEvent::Opened);
                 }
+                Capture::SourceChanged => {
+                    // die Standardquelle wechselte: nichts von der alten Quelle bleibt; eine laufende Sitzung geht weiter
+                    g.ring.restart();
+                }
                 Capture::Failed(e) => {
                     g.dead = true;
                     g.ring.clear();
@@ -438,8 +453,8 @@ impl Standing {
                 }
             }
         });
-        let rec = audio.open_standing(source, sink);
-        Standing { shared, source: source.to_string(), clock, _rec: rec }
+        let (rec, check) = audio.open_standing_checked(source, sink);
+        Standing { shared, source: source.to_string(), clock, check, _rec: rec }
     }
 
     /// Die Quelle, auf der der Stream geöffnet wurde.
@@ -452,6 +467,11 @@ impl Standing {
     /// Sample. `Err` gibt den Sink zurück, wenn der Strom nicht lebt (Fehler gemeldet, noch kein Block, nicht mehr im
     /// Takt) oder schon eine Sitzung läuft; dann öffnet der Aufrufer frisch (mit geprüfter Quelle).
     pub fn go_live(&self, head: impl FnOnce(Vec<f32>), sink: Sink) -> Result<LiveGuard, Sink> {
+        // Noch einmal beim Server fragen, ob der Strom auf der Standardquelle liegt; nach einem Wechsel ist der Ring dann
+        // schon geleert. Nie unter dem Lock: der Reader braucht ihn, um zu antworten. Keine Antwort heißt: nicht belegt.
+        if self.check.as_ref().is_some_and(|c| !c()) {
+            return Err(sink);
+        }
         let mut g = lock(&self.shared);
         if g.dead || g.retired || g.live.is_some() {
             return Err(sink);
@@ -764,6 +784,62 @@ mod tests {
         fn now(&self) -> u64 {
             self.clock.load(Ordering::SeqCst)
         }
+    }
+
+    /// Eine neue Standardquelle: nichts von der alten bleibt im Ring, der Strom lebt weiter und beginnt seinen Takt neu.
+    #[test]
+    fn a_source_change_empties_the_ring_and_keeps_the_stream_alive() {
+        let mut rig = Rig::new();
+        rig.steady(40);
+        (rig.feed.lock().unwrap().as_mut().unwrap())(Capture::SourceChanged);
+        // die Lücke des Wechsels ist kein Rückstau: der erste Block des neuen Stroms beginnt den Takt
+        rig.block_after(120_000, B10);
+        let (got, sink) = collector();
+        let pre = Arc::new(Mutex::new(Vec::new()));
+        let p = pre.clone();
+        let guard = rig.standing.go_live(move |v| p.lock().unwrap().extend(v), sink);
+        assert!(guard.is_ok(), "the stream lives on after a source change");
+        assert!(pre.lock().unwrap().len() <= B10, "{} samples from the old source", pre.lock().unwrap().len());
+        assert!(got.lock().unwrap().is_empty());
+    }
+
+    struct Checked {
+        feed: Arc<Mutex<Option<Sink>>>,
+        answer: Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl AudioSource for Checked {
+        fn open(&self, _source: &str, sink: Sink) -> Box<dyn Send> {
+            *self.feed.lock().unwrap() = Some(sink);
+            Box::new(())
+        }
+        fn open_standing_checked(&self, source: &str, sink: Sink) -> (Box<dyn Send>, Option<Confirmer>) {
+            let a = self.answer.clone();
+            (self.open(source, sink), Some(Arc::new(move || a.load(Ordering::SeqCst))))
+        }
+    }
+
+    /// Bestätigt der Server die Standardquelle beim Tastendruck nicht, gibt es keinen Vorlauf aus dem Dauerstrom.
+    #[test]
+    fn an_unconfirmed_default_source_refuses_the_hand_over() {
+        let feed = Arc::default();
+        let answer = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let audio = Checked { feed: Arc::clone(&feed), answer: answer.clone() };
+        let clock = Arc::new(AtomicU64::new(1_000_000 * MS));
+        let c = clock.clone();
+        let standing = Standing::open_with_clock(&audio, "", Arc::new(move || c.load(Ordering::SeqCst)), |_| {});
+        for i in 0..40 {
+            clock.fetch_add(10_000_000, Ordering::SeqCst);
+            (feed.lock().unwrap().as_mut().unwrap())(Capture::Block(block(i * B10, B10)));
+        }
+        answer.store(false, Ordering::SeqCst);
+        let (_got, sink) = collector();
+        let heads = Arc::new(Mutex::new(0usize));
+        let h = heads.clone();
+        assert!(standing.go_live(move |v| *h.lock().unwrap() += v.len(), sink).is_err());
+        assert_eq!(*heads.lock().unwrap(), 0, "nothing was handed over");
+        answer.store(true, Ordering::SeqCst);
+        let (_got, sink) = collector();
+        assert!(standing.go_live(|_| {}, sink).is_ok());
     }
 
     type Got = Arc<Mutex<Vec<f32>>>;

@@ -296,7 +296,9 @@ die Schritte laufen, die ihre Änderung berührt; die volle Suite (ca. 25 min, g
   umstellt (`Standing::go_live`), nie ein zweiter Stream. **Quelle geprüft, nie `pa_simple`:** der Dauerstream und der
   Rückfall beim Tastendruck (`AudioSource::open_pinned`) laufen über `pulse_capture` (asynchrones libpulse, eigener Thread mit
   eigener Hauptschleife): gewählte Quelle vorher auflösen und mit `DONT_MOVE` pinnen, kein PCM vor der Bestätigung
-  (`get_device_name` plus Introspektion des eigenen Source-Outputs, alle 5 s erneut), jede Abweichung ist ein Fehler, Frist
+  (`get_device_name` plus Introspektion des eigenen Source-Outputs, alle 5 s erneut; ohne gewählte Quelle wird `@DEFAULT_SOURCE@`
+aufgelöst und gepinnt, der Reader abonniert `SERVER` und wechselt auf die neue Standardquelle, ohne eine laufende Aufnahme
+zu beenden: `Capture::SourceChanged` leert den Ring, `go_live` fragt vorher den Server), jede Abweichung ist ein Fehler, Frist
   ohne Daten 2 s, `Drop` trennt bestätigt und endet ohne Abkoppeln. PipeWire legt sonst einen Stream auf eine nicht
   vorhandene Quelle oder nach einem Gerätewechsel still auf die Standardquelle, also auf das echte Mikrofon. **Alter nach
   Aufnahmezeit** (`Pace`, `Ring::take`): ein Block ist nur belegt, wenn er im Takt des Servers ankommt; Rückstau, Lücke und

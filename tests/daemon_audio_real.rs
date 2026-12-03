@@ -55,7 +55,7 @@ fn open_latency_to_first_block() {
                         first_block.get_or_insert(at.duration_since(t));
                     }
                     Capture::Failed(e) => panic!("{e}"),
-                    Capture::Opened(_) => {}
+                    Capture::Opened(_) | Capture::SourceChanged => {}
                 }
             }
         }

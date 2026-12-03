@@ -35,14 +35,20 @@
 //! die tatsächliche Quelle abfragen.
 //!
 //! **Darum:**
-//! - Eine gewählte Quelle wird vor dem Öffnen aufgelöst (gibt es sie nicht, entsteht gar kein Stream) und mit `DONT_MOVE`
-//!   gepinnt. Ohne gewählte Quelle (Standard) folgt der Stream der Standardquelle, ein Wechsel beendet ihn aber (Rückruf
-//!   „moved“): der Daemon öffnet dann neu auf der neuen Standardquelle, der Ring ist leer.
-//! - **Kein PCM, bevor die Quelle bestätigt ist:** nach dem Öffnen und nach jedem Move fragt der Reader
-//!   `Stream::get_device_name` und über die Introspektion den Index der Quelle des eigenen Source-Outputs ab (bei der
-//!   Standardquelle zusätzlich, ob sie noch die Standardquelle ist). Bis zur Bestätigung wird jeder Block verworfen. Eine
-//!   Abweichung beendet den Reader mit einem Fehler (der Ring wird dann geleert, der Daemon öffnet nach der Wartezeit neu,
-//!   „wenn die gewählte Quelle zurückkommt“). Alle fünf Sekunden wird erneut geprüft.
+//! - Jede Quelle wird vor dem Öffnen aufgelöst (gibt es sie nicht, entsteht gar kein Stream) und mit `DONT_MOVE` gepinnt. Ohne
+//!   gewählte Quelle (Standard) ist das Ziel `@DEFAULT_SOURCE@`, aufgelöst zu ihrem Namen; der Stream liegt auf genau dieser
+//!   Quelle wie bei einer gewählten. Der Reader abonniert die Ereignisse des Servers (`SERVER`), löst die Standardquelle bei
+//!   jedem erneut auf und wechselt, sobald sie eine andere ist: er trennt den Stream (bestätigt), meldet
+//!   [`Capture::SourceChanged`] (der Ring wird geleert) und öffnet auf der neuen Standardquelle, ohne dass eine laufende
+//!   Aufnahme endet (wie auf `main`, wo der Stream der Standardquelle folgt). Der Server meldet den Wechsel (gemessen am
+//!   03.12.2026, PipeWire 1.6.12); eine langsame Sicherheitsprüfung ([`DEFAULT_RECHECK`]) deckt einen verlorenen Abonnenten ab.
+//!   [`PulseCapture::confirmer`] fragt den Server beim Tastendruck noch einmal (derselbe Socket, die Antwort steht hinter jedem
+//!   früheren Ereignis).
+//! - **Kein PCM, bevor die Quelle bestätigt ist:** nach dem Öffnen und nach jedem Wechsel fragt der Reader
+//!   `Stream::get_device_name` und über die Introspektion den Index der Quelle des eigenen Source-Outputs ab. Bis zur
+//!   Bestätigung wird jeder Block verworfen. Eine Abweichung beendet den Reader mit einem Fehler (der Ring wird dann geleert,
+//!   der Daemon öffnet nach der Wartezeit neu, „wenn die gewählte Quelle zurückkommt“). Alle fünf Sekunden wird erneut
+//!   geprüft (Frist je Prüfung: [`SETUP_TIMEOUT`], danach Fehler).
 //! - **Frist ohne Daten** ([`NO_DATA`]): liefert der Server so lange nichts, meldet der Reader selbst einen Fehler; der Daemon
 //!   erholt sich ohne weiteren Tastendruck.
 //! - **Abbrechbar, ohne Abkoppeln:** der Reader hat einen eigenen Thread mit eigener Hauptschleife, die blockierungsfrei in
@@ -54,6 +60,7 @@
 
 use crate::audio::{Capture, Sink, SAMPLE_RATE};
 use libpulse_binding::callbacks::ListResult;
+use libpulse_binding::context::subscribe::InterestMaskSet;
 use libpulse_binding::context::{Context, FlagSet as CtxFlags, State as CtxState};
 use libpulse_binding::def::BufferAttr;
 use libpulse_binding::mainloop::api::Mainloop as _;
@@ -68,8 +75,9 @@ use std::io::{Read, Write};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -79,18 +87,41 @@ const DEFAULT_SOURCE: &str = "@DEFAULT_SOURCE@";
 const SETUP_TIMEOUT: Duration = Duration::from_secs(3);
 /// Liefert der bestätigte Stream so lange keinen Block, ist er ausgefallen.
 pub const NO_DATA: Duration = Duration::from_secs(2);
-/// Abstand der erneuten Prüfung der Quelle.
-const REVERIFY: Duration = Duration::from_secs(5);
+/// Abstand der erneuten Prüfung der Quelle in Millisekunden (Tests verkürzen ihn).
+pub static REVERIFY_MS: AtomicU64 = AtomicU64::new(5_000);
+/// Langsame Sicherheitsprüfung der Standardquelle, falls ein Ereignis des Servers ausbleibt. Das Ereignis ist der Weg; diese
+/// Anfrage kostet einmal je Minute einen Rundlauf.
+const DEFAULT_RECHECK: Duration = Duration::from_secs(60);
+/// So lange wartet der Tastendruck auf die Bestätigung der Standardquelle ([`PulseCapture::confirmer`]).
+pub const CONFIRM_WAIT: Duration = Duration::from_millis(300);
+
+fn reverify() -> Duration {
+    Duration::from_millis(REVERIFY_MS.load(Ordering::Relaxed))
+}
+
+/// Größte Zahl offener Anfragen an den Server, die ein Reader je hielt (Messung für Tests: sie bleibt klein).
+pub static OPS_PEAK: AtomicUsize = AtomicUsize::new(0);
+/// Zahl der Prüfungen der Quelle seit Prozessstart (Messung für Tests).
+pub static VERIFICATIONS: AtomicUsize = AtomicUsize::new(0);
 /// So lange wartet der Abbau auf die Bestätigung des Servers, bevor er die Verbindung einfach schließt.
 const TEARDOWN: Duration = Duration::from_millis(300);
 /// So lange wartet `Drop` auf den Thread (er braucht höchstens [`TEARDOWN`] plus einen Schleifendurchlauf).
 const STOP_JOIN: Duration = Duration::from_secs(2);
+
+/// Anfragen des Tastendrucks an den Reader: jede wird beantwortet, sobald die Standardquelle frisch bestätigt ist.
+type Requests = Arc<Mutex<Vec<mpsc::Sender<()>>>>;
+
+/// Prüft beim Tastendruck, ob der Strom noch auf der Standardquelle liegt ([`PulseCapture::confirmer`]).
+pub type Confirmer = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// Laufende Aufnahme; `Drop` trennt den Stream bestätigt und beendet den Thread.
 pub struct PulseCapture {
     stop: Arc<AtomicBool>,
     wake: UnixStream,
     handle: Option<JoinHandle<()>>,
+    requests: Requests,
+    /// Ohne gewählte Quelle folgt der Reader der Standardquelle
+    default_mode: bool,
 }
 
 impl PulseCapture {
@@ -101,21 +132,49 @@ impl PulseCapture {
         let (wake_tx, wake_rx) = UnixStream::pair().expect("Wecksignal anlegen");
         let _ = wake_tx.set_nonblocking(true);
         let _ = wake_rx.set_nonblocking(true);
+        let default_mode = source.is_empty();
         let source = source.to_string();
-        let stop2 = stop.clone();
+        let requests: Requests = Arc::default();
+        let (stop2, requests2) = (stop.clone(), requests.clone());
         let handle = std::thread::Builder::new()
             .name("dictate-audio".into())
             .spawn(move || {
                 // Der Sink wandert nur in diesen Thread; Rc ist hier erlaubt, weil er ihn nie verlässt.
                 let shared_sink: SharedSink = Rc::new(RefCell::new(sink));
-                if let Err(e) = run(&source, fragment_samples, stop2.clone(), wake_rx, shared_sink.clone()) {
+                let result = run(&source, fragment_samples, stop2.clone(), wake_rx, shared_sink.clone(), requests2.clone());
+                // wer noch auf eine Antwort wartet, bekommt keine mehr
+                requests2.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                if let Err(e) = result {
                     if !stop2.load(Ordering::SeqCst) {
                         (shared_sink.borrow_mut())(Capture::Failed(e));
                     }
                 }
             })
             .expect("Audio-Thread starten");
-        PulseCapture { stop, wake: wake_tx, handle: Some(handle) }
+        PulseCapture { stop, wake: wake_tx, handle: Some(handle), requests, default_mode }
+    }
+
+    /// Eine Prüfung für den Tastendruck, unabhängig von `self` aufrufbar (läuft nie unter dem Lock des Vorlaufs: der Reader
+    /// braucht ihn zum Antworten). Ohne gewählte Quelle fragt sie den Server nach der Standardquelle und liefert erst, wenn
+    /// der Stream auf ihr liegt und wieder Blöcke kommen (nach einem Wechsel ist der Ring dann schon geleert); `false` bei
+    /// Fehler oder wenn der Server nicht innerhalb von [`CONFIRM_WAIT`] antwortet. Mit gewählter Quelle gibt es nichts zu
+    /// prüfen (`true`).
+    pub fn confirmer(&self) -> Confirmer {
+        let (requests, stop, default_mode) = (self.requests.clone(), self.stop.clone(), self.default_mode);
+        let wake = self.wake.try_clone().ok();
+        Arc::new(move || {
+            if !default_mode {
+                return true;
+            }
+            let Some(wake) = wake.as_ref() else { return false };
+            if stop.load(Ordering::SeqCst) {
+                return false;
+            }
+            let (tx, rx) = mpsc::channel();
+            requests.lock().unwrap_or_else(|e| e.into_inner()).push(tx);
+            let _ = (&*wake).write(&[1]);
+            rx.recv_timeout(CONFIRM_WAIT).is_ok()
+        })
     }
 }
 
@@ -134,18 +193,18 @@ impl Drop for PulseCapture {
 
 /// Zustand des Readers; nur im Reader-Thread.
 struct Core {
-    /// Auflösung der gewählten bzw. der Standardquelle beim Öffnen
+    /// Auflösung der Quelle, auf der der Stream liegen muss
     expected_name: String,
     expected_index: u32,
-    /// Eine Quelle ist gewählt (`DONT_MOVE`); sonst folgt der Stream der Standardquelle
-    pinned: bool,
+    /// Ohne gewählte Quelle: der Stream folgt der Standardquelle durch Wechsel (`DONT_MOVE` je Stream)
+    default_mode: bool,
     /// Die Quelle des Streams ist bestätigt; nur dann gehen Blöcke an den Sink
     verified: bool,
-    /// Eine Prüfung läuft; `verify_gen` verwirft veraltete Antworten
+    /// Eine Prüfung läuft (seit `verify_started`); `verify_gen` verwirft veraltete Antworten
     verify_pending: bool,
+    verify_started: Option<Instant>,
     verify_gen: u64,
     need_verify: bool,
-    res_default: Option<bool>,
     res_output: Option<bool>,
     failed: Option<String>,
     ready_at: Option<Instant>,
@@ -154,6 +213,15 @@ struct Core {
     first: bool,
     /// Proben, die noch keinen ganzen Block füllen
     acc: Vec<f32>,
+    /// Die Standardquelle ist neu aufzulösen (Ereignis des Servers, Anfrage des Tastendrucks, Sicherheitsprüfung)
+    default_dirty: bool,
+    default_pending: bool,
+    default_gen: u64,
+    next_default_check: Instant,
+    /// Die Standardquelle ist eine andere: der Stream wechselt
+    switch_to: Option<(String, u32)>,
+    /// Anfragen des Tastendrucks, die auf die frische Bestätigung warten
+    waiters: Vec<mpsc::Sender<()>>,
 }
 
 impl Core {
@@ -163,16 +231,26 @@ impl Core {
         }
     }
 
-    /// Wertet die Antworten der Prüfung aus.
+    /// Wertet die Antwort der Prüfung aus.
     fn settle(&mut self) {
-        if self.res_output == Some(false) {
-            self.fail("the audio stream is not on the chosen source");
-        } else if !self.pinned && self.res_default == Some(false) {
-            self.fail("the default audio source changed");
-        } else if self.res_output == Some(true) && (self.pinned || self.res_default == Some(true)) {
-            self.verified = true;
-            self.verify_pending = false;
-            self.next_verify = Some(Instant::now() + REVERIFY);
+        match self.res_output {
+            Some(false) => self.fail("the audio stream is not on the chosen source"),
+            Some(true) => {
+                self.verified = true;
+                self.verify_pending = false;
+                self.verify_started = None;
+                self.next_verify = Some(Instant::now() + reverify());
+            }
+            None => {}
+        }
+    }
+
+    /// Antwortet den Anfragen des Tastendrucks, sobald nichts mehr aussteht und der Stream auf der Standardquelle liegt.
+    fn answer_waiters(&mut self) {
+        if !self.waiters.is_empty() && !self.default_dirty && !self.default_pending && self.switch_to.is_none() && self.verified && self.last_data.is_some() {
+            for w in self.waiters.drain(..) {
+                let _ = w.send(());
+            }
         }
     }
 }
@@ -184,6 +262,40 @@ type SharedSink = Rc<RefCell<Sink>>;
 type InfoOp = Operation<dyn FnMut(ListResult<&libpulse_binding::context::introspect::SourceInfo>)>;
 type OutputOp = Operation<dyn FnMut(ListResult<&libpulse_binding::context::introspect::SourceOutputInfo>)>;
 
+/// Eine Anfrage an den Server, die noch laufen oder schon fertig sein kann.
+trait Pending {
+    fn running(&self) -> bool;
+    fn cancel_it(&mut self);
+}
+
+impl<F: ?Sized> Pending for Operation<F> {
+    fn running(&self) -> bool {
+        self.get_state() == libpulse_binding::operation::State::Running
+    }
+    fn cancel_it(&mut self) {
+        self.cancel();
+    }
+}
+
+/// Die offenen Anfragen eines Readers. Fertige werden beim nächsten Eintrag verworfen: ein Stream, der tagelang lebt, prüft
+/// alle fünf Sekunden und darf dabei nicht wachsen (Review PR #40, Runde 2, N2).
+struct OpList<T: Pending>(Vec<T>);
+
+impl<T: Pending> OpList<T> {
+    fn push(&mut self, op: T) {
+        self.0.retain(|o| o.running());
+        self.0.push(op);
+        OPS_PEAK.fetch_max(self.0.len(), Ordering::Relaxed);
+    }
+
+    fn cancel_all(&mut self) {
+        for o in self.0.iter_mut() {
+            o.cancel_it();
+        }
+        self.0.clear();
+    }
+}
+
 fn pump(ml: &mut Mainloop, max: Duration) -> Result<(), String> {
     let us = (max.as_micros() as u64).clamp(1_000, 1_000_000);
     ml.prepare(Some(MicroSeconds(us))).map_err(|e| format!("audio main loop: {e}"))?;
@@ -192,99 +304,28 @@ fn pump(ml: &mut Mainloop, max: Duration) -> Result<(), String> {
     Ok(())
 }
 
-fn run(source: &str, fragment_samples: usize, stop: Arc<AtomicBool>, mut wake_rx: UnixStream, sink: SharedSink) -> Result<(), String> {
-    let t0 = Instant::now();
-    tracing::debug!(target: "dictate_capture", stage = "stream_connect");
-    let mut ml = Mainloop::new().ok_or("cannot create the audio main loop")?;
-    let wake_fd = wake_rx.as_raw_fd();
-    let _wake_event = ml.new_io_event(
-        wake_fd,
-        IoFlags::INPUT,
-        Box::new(move |_, _, _| {
-            let mut buf = [0u8; 16];
-            while wake_rx.read(&mut buf).map(|n| n > 0).unwrap_or(false) {}
-        }),
-    );
-    let mut ctx = Context::new(&ml, "dictate").ok_or("cannot create the audio context")?;
-    ctx.connect(None, CtxFlags::NOFLAGS, None).map_err(|e| format!("cannot connect to the audio server: {e}"))?;
-
-    let deadline = Instant::now() + SETUP_TIMEOUT;
-    while ctx.get_state() != CtxState::Ready {
-        if stop.load(Ordering::SeqCst) {
-            return Ok(());
-        }
-        if matches!(ctx.get_state(), CtxState::Failed | CtxState::Terminated) || Instant::now() >= deadline {
-            return Err("cannot connect to the audio server".into());
-        }
-        pump(&mut ml, Duration::from_millis(100))?;
-    }
-
-    // Quelle auflösen: gibt es sie nicht, öffnet gar kein Stream (pipewire-pulse legte ihn sonst auf die Standardquelle)
-    let pinned = !source.is_empty();
-    let target = if pinned { source } else { DEFAULT_SOURCE };
-    let resolved: Resolved = Rc::default();
-    let _resolve_op = {
-        let slot = resolved.clone();
-        ctx.introspect().get_source_info_by_name(target, move |r| {
-            let mut s = slot.borrow_mut();
-            match r {
-                ListResult::Item(i) => *s = Some(Ok((i.name.as_deref().unwrap_or("").to_string(), i.index))),
-                ListResult::End | ListResult::Error => {
-                    if s.is_none() {
-                        *s = Some(Err(()));
-                    }
-                }
-            }
-        })
-    };
-    let (expected_name, expected_index) = loop {
-        if stop.load(Ordering::SeqCst) {
-            return Ok(());
-        }
-        if let Some(r) = resolved.borrow().clone() {
-            break r.map_err(|_| if pinned { format!("audio source '{source}' is not available") } else { "there is no default audio source".to_string() })?;
-        }
-        if Instant::now() >= deadline {
-            return Err("the audio server does not answer".into());
-        }
-        pump(&mut ml, Duration::from_millis(100))?;
-    };
-
-    let core: Slots = Rc::new(RefCell::new(Core {
-        expected_name,
-        expected_index,
-        pinned,
-        verified: false,
-        verify_pending: false,
-        verify_gen: 0,
-        need_verify: false,
-        res_default: None,
-        res_output: None,
-        failed: None,
-        ready_at: None,
-        last_data: None,
-        next_verify: None,
-        first: true,
-        acc: Vec::new(),
-    }));
-
+/// Öffnet einen Aufnahme-Stream auf `name` (gepinnt). Die Rückrufe laufen im Reader-Thread; was sie anstoßen, steht im
+/// `Core`.
+fn open_stream(
+    ctx: &mut Context,
+    core: &Slots,
+    sink: &SharedSink,
+    stop: &Arc<AtomicBool>,
+    name: &str,
+    bytes: u32,
+    t0: Instant,
+) -> Result<Rc<RefCell<Stream>>, String> {
     let spec = Spec { format: Format::F32le, channels: 1, rate: SAMPLE_RATE };
-    let bytes = (fragment_samples * 4) as u32;
     let attr = BufferAttr { maxlength: u32::MAX, tlength: u32::MAX, prebuf: u32::MAX, minreq: u32::MAX, fragsize: bytes };
-    let stream = Rc::new(RefCell::new(Stream::new(&mut ctx, "dictation", &spec, None).ok_or("cannot create the audio stream")?));
-
+    let stream = Rc::new(RefCell::new(Stream::new(ctx, "dictation", &spec, None).ok_or("cannot create the audio stream")?));
     {
         let core = core.clone();
         stream.borrow_mut().set_moved_callback(Some(Box::new(move || {
             let mut c = core.borrow_mut();
-            // Jede Verschiebung beendet den Reader: er öffnet neu (Standardquelle) bzw. meldet den Fehler (gewählte Quelle)
+            // Mit `DONT_MOVE` kommt das nicht vor; geschähe es doch, ist der Stream nicht mehr auf der geprüften Quelle
             c.verified = false;
             c.acc.clear();
-            if c.pinned {
-                c.fail("the audio stream was moved off the chosen source");
-            } else {
-                c.fail("the default audio source changed");
-            }
+            c.fail("the audio stream was moved off the chosen source");
         })));
     }
     {
@@ -331,22 +372,180 @@ fn run(source: &str, fragment_samples: usize, stop: Arc<AtomicBool>, mut wake_rx
             }
         })));
     }
-    let mut flags = StreamFlags::ADJUST_LATENCY;
-    if pinned {
-        flags |= StreamFlags::DONT_MOVE;
+    // Immer gepinnt: der Name steht fest, ein Server, der den Stream auf ein anderes Gerät legen will, scheitert
+    stream
+        .borrow_mut()
+        .connect_record(Some(name), Some(&attr), StreamFlags::ADJUST_LATENCY | StreamFlags::DONT_MOVE)
+        .map_err(|e| format!("cannot open audio source: {e}"))?;
+    Ok(stream)
+}
+
+/// Trennt einen Stream bestätigt (höchstens [`TEARDOWN`]): ab jetzt erreicht kein Block von ihm mehr den Sink.
+fn close_stream(ml: &mut Mainloop, stream: &Rc<RefCell<Stream>>) {
+    stream.borrow_mut().set_read_callback(None);
+    stream.borrow_mut().set_moved_callback(None);
+    let _ = stream.borrow_mut().disconnect();
+    let t = Instant::now();
+    while !matches!(stream.borrow().get_state(), StreamState::Terminated | StreamState::Failed | StreamState::Unconnected) && t.elapsed() < TEARDOWN {
+        if pump(ml, Duration::from_millis(20)).is_err() {
+            break;
+        }
     }
-    // Gewählte Quelle: ausdrücklich nennen und pinnen. Standard: ohne Namen, der Server wählt; die Prüfung vergleicht
-    // danach mit dem aufgelösten Namen.
-    let dev = if pinned { Some(source) } else { None };
-    stream.borrow_mut().connect_record(dev, Some(&attr), flags).map_err(|e| format!("cannot open audio source: {e}"))?;
+    stream.borrow_mut().set_state_callback(None);
+}
+
+fn run(source: &str, fragment_samples: usize, stop: Arc<AtomicBool>, mut wake_rx: UnixStream, sink: SharedSink, requests: Requests) -> Result<(), String> {
+    let t0 = Instant::now();
+    tracing::debug!(target: "dictate_capture", stage = "stream_connect");
+    let mut ml = Mainloop::new().ok_or("cannot create the audio main loop")?;
+    let wake_fd = wake_rx.as_raw_fd();
+    let _wake_event = ml.new_io_event(
+        wake_fd,
+        IoFlags::INPUT,
+        Box::new(move |_, _, _| {
+            let mut buf = [0u8; 16];
+            while wake_rx.read(&mut buf).map(|n| n > 0).unwrap_or(false) {}
+        }),
+    );
+    let mut ctx = Context::new(&ml, "dictate").ok_or("cannot create the audio context")?;
+    ctx.connect(None, CtxFlags::NOFLAGS, None).map_err(|e| format!("cannot connect to the audio server: {e}"))?;
+
+    let deadline = Instant::now() + SETUP_TIMEOUT;
+    while ctx.get_state() != CtxState::Ready {
+        if stop.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        if matches!(ctx.get_state(), CtxState::Failed | CtxState::Terminated) || Instant::now() >= deadline {
+            return Err("cannot connect to the audio server".into());
+        }
+        pump(&mut ml, Duration::from_millis(100))?;
+    }
+
+    // Quelle auflösen: gibt es sie nicht, öffnet gar kein Stream (pipewire-pulse legte ihn sonst auf die Standardquelle)
+    let default_mode = source.is_empty();
+    let target = if default_mode { DEFAULT_SOURCE } else { source };
+    let resolved: Resolved = Rc::default();
+    let _resolve_op = {
+        let slot = resolved.clone();
+        ctx.introspect().get_source_info_by_name(target, move |r| {
+            let mut s = slot.borrow_mut();
+            match r {
+                ListResult::Item(i) => *s = Some(Ok((i.name.as_deref().unwrap_or("").to_string(), i.index))),
+                ListResult::End | ListResult::Error => {
+                    if s.is_none() {
+                        *s = Some(Err(()));
+                    }
+                }
+            }
+        })
+    };
+    let (expected_name, expected_index) = loop {
+        if stop.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        if let Some(r) = resolved.borrow().clone() {
+            break r.map_err(|_| {
+                if default_mode {
+                    "there is no default audio source".to_string()
+                } else {
+                    format!("audio source '{source}' is not available")
+                }
+            })?;
+        }
+        if Instant::now() >= deadline {
+            return Err("the audio server does not answer".into());
+        }
+        pump(&mut ml, Duration::from_millis(100))?;
+    };
+
+    let core: Slots = Rc::new(RefCell::new(Core {
+        expected_name: expected_name.clone(),
+        expected_index,
+        default_mode,
+        verified: false,
+        verify_pending: false,
+        verify_started: None,
+        verify_gen: 0,
+        need_verify: false,
+        res_output: None,
+        failed: None,
+        ready_at: None,
+        last_data: None,
+        next_verify: None,
+        first: true,
+        acc: Vec::new(),
+        default_dirty: false,
+        default_pending: false,
+        default_gen: 0,
+        next_default_check: Instant::now() + DEFAULT_RECHECK,
+        switch_to: None,
+        waiters: Vec::new(),
+    }));
+
+    if default_mode {
+        // Ereignisse des Servers: jede Änderung am Server (auch eine andere Standardquelle) lässt die Standardquelle neu
+        // auflösen. Der Rückruf setzt nur das Zeichen, alles Weitere geschieht in der Schleife.
+        let c2 = core.clone();
+        ctx.set_subscribe_callback(Some(Box::new(move |_, _, _| c2.borrow_mut().default_dirty = true)));
+        let _ = ctx.subscribe(InterestMaskSet::SERVER, |_| {});
+    }
+
+    let bytes = (fragment_samples * 4) as u32;
+    let mut stream = open_stream(&mut ctx, &core, &sink, &stop, &expected_name, bytes, t0)?;
     tracing::debug!(target: "dictate_capture", stage = "stream_open");
 
-    let mut ops_info: Vec<InfoOp> = Vec::new();
-    let mut ops_out: Vec<OutputOp> = Vec::new();
+    let mut ops_info: OpList<InfoOp> = OpList(Vec::new());
+    let mut ops_out: OpList<OutputOp> = OpList(Vec::new());
 
     let result = loop {
         if stop.load(Ordering::SeqCst) {
             break Ok(());
+        }
+        // Anfragen des Tastendrucks übernehmen: jede verlangt eine frische Auflösung der Standardquelle
+        {
+            let mut r = requests.lock().unwrap_or_else(|e| e.into_inner());
+            if !r.is_empty() {
+                let mut c = core.borrow_mut();
+                c.waiters.append(&mut r);
+                c.default_dirty = true;
+            }
+        }
+        // Wechsel der Standardquelle: alten Stream bestätigt trennen, Ring zurücksetzen, auf der neuen öffnen
+        let switch = core.borrow_mut().switch_to.take();
+        if let Some((name, index)) = switch {
+            tracing::debug!(target: "dictate_capture", stage = "source_switch");
+            {
+                let mut c = core.borrow_mut();
+                c.verify_gen += 1;
+                c.default_gen += 1;
+                c.default_pending = false;
+                c.verified = false;
+                c.verify_pending = false;
+                c.verify_started = None;
+                c.need_verify = false;
+                c.res_output = None;
+                c.acc.clear();
+                c.ready_at = None;
+                c.last_data = None;
+                c.next_verify = None;
+                c.expected_name = name.clone();
+                c.expected_index = index;
+                // die neue Quelle gilt erst nach einer frischen Auflösung als die Standardquelle
+                c.default_dirty = true;
+            }
+            ops_out.cancel_all();
+            ops_info.cancel_all();
+            close_stream(&mut ml, &stream);
+            // ab hier kommt nichts mehr vom alten Stream; der Ring beginnt leer
+            (sink.borrow_mut())(Capture::SourceChanged);
+            if stop.load(Ordering::SeqCst) {
+                break Ok(());
+            }
+            stream = match open_stream(&mut ctx, &core, &sink, &stop, &name, bytes, t0) {
+                Ok(s) => s,
+                Err(e) => break Err(e),
+            };
+            continue;
         }
         {
             let mut c = core.borrow_mut();
@@ -367,6 +566,10 @@ fn run(source: &str, fragment_samples: usize, stop: Arc<AtomicBool>, mut wake_rx
                 _ => {}
             }
             let now = Instant::now();
+            // Eine Prüfung ohne Antwort ist ein Fehler, kein Dauerzustand
+            if c.verify_pending && c.verify_started.is_some_and(|t| now.duration_since(t) > SETUP_TIMEOUT) {
+                break Err("cannot verify the audio source".into());
+            }
             if c.need_verify || (c.verified && c.next_verify.is_some_and(|t| t <= now) && !c.verify_pending) {
                 let reset = c.need_verify;
                 c.need_verify = false;
@@ -375,9 +578,10 @@ fn run(source: &str, fragment_samples: usize, stop: Arc<AtomicBool>, mut wake_rx
                     c.acc.clear();
                 }
                 c.verify_pending = true;
+                c.verify_started = Some(now);
                 c.verify_gen += 1;
+                VERIFICATIONS.fetch_add(1, Ordering::Relaxed);
                 let gen = c.verify_gen;
-                c.res_default = None;
                 c.res_output = None;
                 let device = stream.borrow().get_device_name().map(|n| n.to_string());
                 let index = stream.borrow().get_index();
@@ -385,10 +589,10 @@ fn run(source: &str, fragment_samples: usize, stop: Arc<AtomicBool>, mut wake_rx
                     let msg = format!("the audio stream is not on the chosen source ('{}' instead of '{}')", device.unwrap_or_default(), c.expected_name);
                     c.fail(msg);
                 } else if let Some(index) = index {
+                    let expected = c.expected_index;
                     drop(c);
-                    let intro = ctx.introspect();
-                    let (core2, expected) = (core.clone(), core.borrow().expected_index);
-                    ops_out.push(intro.get_source_output_info(index, move |r| {
+                    let core2 = core.clone();
+                    ops_out.push(ctx.introspect().get_source_output_info(index, move |r| {
                         let mut c = core2.borrow_mut();
                         if c.verify_gen != gen {
                             return;
@@ -402,26 +606,43 @@ fn run(source: &str, fragment_samples: usize, stop: Arc<AtomicBool>, mut wake_rx
                             ListResult::End => {}
                         }
                     }));
-                    if !core.borrow().pinned {
-                        let core3 = core.clone();
-                        ops_info.push(intro.get_source_info_by_name(DEFAULT_SOURCE, move |r| {
-                            let mut c = core3.borrow_mut();
-                            if c.verify_gen != gen {
-                                return;
-                            }
-                            match r {
-                                ListResult::Item(i) => {
-                                    c.res_default = Some(i.index == c.expected_index);
-                                    c.settle();
-                                }
-                                ListResult::Error => c.fail("cannot verify the default audio source"),
-                                ListResult::End => {}
-                            }
-                        }));
-                    }
                 } else {
                     c.fail("cannot verify the audio source");
                 }
+            }
+        }
+        // Die Standardquelle neu auflösen (Ereignis, Anfrage des Tastendrucks, langsame Sicherheitsprüfung)
+        if default_mode {
+            core.borrow_mut().answer_waiters();
+            let mut c = core.borrow_mut();
+            if c.next_default_check <= Instant::now() {
+                c.default_dirty = true;
+            }
+            if c.default_dirty && !c.default_pending && c.switch_to.is_none() {
+                c.default_dirty = false;
+                c.default_pending = true;
+                c.default_gen += 1;
+                c.next_default_check = Instant::now() + DEFAULT_RECHECK;
+                let gen = c.default_gen;
+                drop(c);
+                let core3 = core.clone();
+                ops_info.push(ctx.introspect().get_source_info_by_name(DEFAULT_SOURCE, move |r| {
+                    let mut c = core3.borrow_mut();
+                    if c.default_gen != gen {
+                        return;
+                    }
+                    match r {
+                        ListResult::Item(i) => {
+                            c.default_pending = false;
+                            let name = i.name.as_deref().unwrap_or("").to_string();
+                            if i.index != c.expected_index || name != c.expected_name {
+                                c.switch_to = Some((name, i.index));
+                            }
+                        }
+                        ListResult::Error => c.fail("there is no default audio source"),
+                        ListResult::End => {}
+                    }
+                }));
             }
         }
         let c = core.borrow();
@@ -440,12 +661,23 @@ fn run(source: &str, fragment_samples: usize, stop: Arc<AtomicBool>, mut wake_rx
             if c.verified {
                 wait = wait.min(NO_DATA.saturating_sub(now.duration_since(since))).max(Duration::from_millis(5));
             }
-        } else if now.duration_since(t0) > SETUP_TIMEOUT + SETUP_TIMEOUT {
+        } else if c.switch_to.is_none() && now.duration_since(t0) > SETUP_TIMEOUT + SETUP_TIMEOUT && c.last_data.is_none() && c.first {
             drop(c);
             break Err("the audio stream does not open".into());
         }
-        if let Some(t) = c.next_verify.filter(|_| c.verified) {
-            wait = wait.min(t.saturating_duration_since(now)).max(Duration::from_millis(5));
+        // Die nächste Prüfung bestimmt die Wartezeit nur, solange keine läuft (eine laufende hat ihre eigene Frist)
+        if c.verified && !c.verify_pending {
+            if let Some(t) = c.next_verify {
+                wait = wait.min(t.saturating_duration_since(now)).max(Duration::from_millis(5));
+            }
+        }
+        if c.verify_pending {
+            if let Some(t) = c.verify_started {
+                wait = wait.min((t + SETUP_TIMEOUT).saturating_duration_since(now)).max(Duration::from_millis(5));
+            }
+        }
+        if c.default_mode {
+            wait = wait.min(c.next_default_check.saturating_duration_since(now)).max(Duration::from_millis(5));
         }
         drop(c);
         if let Err(e) = pump(&mut ml, wait) {
@@ -455,22 +687,50 @@ fn run(source: &str, fragment_samples: usize, stop: Arc<AtomicBool>, mut wake_rx
 
     // Abbau: Stream bestätigt trennen, Verbindung schließen
     core.borrow_mut().verify_gen += 1;
-    stream.borrow_mut().set_read_callback(None);
-    stream.borrow_mut().set_moved_callback(None);
-    for op in ops_info.iter_mut() {
-        op.cancel();
-    }
-    for op in ops_out.iter_mut() {
-        op.cancel();
-    }
-    let _ = stream.borrow_mut().disconnect();
-    let t = Instant::now();
-    while !matches!(stream.borrow().get_state(), StreamState::Terminated | StreamState::Failed | StreamState::Unconnected) && t.elapsed() < TEARDOWN {
-        if pump(&mut ml, Duration::from_millis(20)).is_err() {
-            break;
-        }
-    }
-    stream.borrow_mut().set_state_callback(None);
+    core.borrow_mut().default_gen += 1;
+    ctx.set_subscribe_callback(None);
+    ops_info.cancel_all();
+    ops_out.cancel_all();
+    close_stream(&mut ml, &stream);
     ctx.disconnect();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    struct Fake {
+        running: Rc<Cell<bool>>,
+        cancelled: Rc<Cell<bool>>,
+    }
+    impl Pending for Fake {
+        fn running(&self) -> bool {
+            self.running.get()
+        }
+        fn cancel_it(&mut self) {
+            self.cancelled.set(true);
+        }
+    }
+
+    /// Fertige Anfragen bleiben nicht liegen: nach tausend Prüfungen hält die Liste nur, was noch läuft (N2).
+    #[test]
+    fn finished_requests_are_dropped_before_the_next_is_added() {
+        let mut ops: OpList<Fake> = OpList(Vec::new());
+        let flags: Vec<Rc<Cell<bool>>> = (0..1000).map(|_| Rc::new(Cell::new(true))).collect();
+        for (i, f) in flags.iter().enumerate() {
+            ops.push(Fake { running: f.clone(), cancelled: Rc::default() });
+            // die Antwort kommt, bevor die nächste Prüfung beginnt
+            f.set(false);
+            assert!(ops.0.len() <= 2, "{} requests at check {i}", ops.0.len());
+        }
+        // eine, die noch läuft, bleibt, und der Abbau bricht sie ab
+        let (run, cancelled) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(false)));
+        ops.push(Fake { running: run, cancelled: cancelled.clone() });
+        ops.push(Fake { running: Rc::new(Cell::new(true)), cancelled: Rc::default() });
+        assert_eq!(ops.0.len(), 2);
+        ops.cancel_all();
+        assert!(cancelled.get() && ops.0.is_empty());
+    }
 }

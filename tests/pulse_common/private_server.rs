@@ -74,6 +74,16 @@ pub struct SourceOutput {
 
 impl PrivateServer {
     pub fn start() -> PrivateServer {
+        PrivateServer::start_with(false)
+    }
+
+    /// Wie `start`, aber WirePlumber verschiebt keinen Stream auf eine neue Standardquelle (`linking.follow-default-target`
+    /// aus): so wirkt ein Server, dessen Richtlinie Streams nicht mitnimmt oder dessen gemerktes Ziel für eine Anwendung gilt.
+    pub fn start_without_follow() -> PrivateServer {
+        PrivateServer::start_with(true)
+    }
+
+    fn start_with(no_follow: bool) -> PrivateServer {
         let guard = SERVERS.lock().unwrap_or_else(|e| e.into_inner());
         let root = crate::test_root::root().join(format!("pw-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst)));
         // Unix-Sockets fassen 107 Zeichen; `pulse/native` kommt dazu
@@ -81,6 +91,11 @@ impl PrivateServer {
         let _ = std::fs::remove_dir_all(&root);
         for d in ["cfg", "st", "ca", "da"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        if no_follow {
+            let d = root.join("cfg/wireplumber/wireplumber.conf.d");
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("90-no-follow.conf"), "wireplumber.settings = {\n  linking.follow-default-target = false\n}\n").unwrap();
         }
         let pulse = format!("unix:{}/pulse/native", root.display());
         // Bis der Server steht, führt die Umgebung ins Leere, nie zum Server des Users

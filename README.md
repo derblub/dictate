@@ -348,9 +348,11 @@ second goes in front of the recording without a gap, and the dictation continues
   unplugged (measured with PipeWire 1.6.12). If the chosen microphone is missing or the stream ends up elsewhere, the
   stream is closed and the lead-in is empty until the microphone is back: the daemon retries with a growing wait (1 s up to
   15 s) and no error is shown. The same holds for the stream that a key press opens when the always-open stream is not
-  available. With an empty `source` the stream follows the system default microphone; when the default changes, the stream
-  is reopened on the new one with an empty ring (noticed within five seconds: a key press in that window can still take up
-  to 500 ms of lead-in from the previous default microphone). If the audio server does not deliver anything for two seconds, the daemon
+  available. With an empty `source` the stream is pinned to whatever the system default microphone is, and the daemon
+  watches the server for changes of the default (the server reports them; a slow check once a minute backs that up). When
+  the default changes, the stream is reopened on the new microphone with an empty ring, and a key press asks the server once
+  more before it takes the lead-in. A dictation that is running at that moment continues on the new default microphone,
+  as it does with the lead-in off; it is not cancelled. If the audio server does not deliver anything for two seconds, the daemon
   gives up that stream and opens a new one without another key press.
 - **Turning it off or changing the microphone** takes effect as soon as the current dictation has stopped recording (not
   only after the recognition has finished). Changing the setting or the microphone in Settings takes effect when you apply

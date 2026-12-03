@@ -345,3 +345,112 @@ fn a_server_that_stops_answering_is_recovered_without_a_key_press() {
     assert_eq!(after.source, "dictate_pw_a.monitor");
     drop(d);
 }
+
+/// Zwei virtuelle Quellen `m1` und `m2` (nur echte Quellen können Standard sein), Standard `m1`.
+fn two_defaults(s: &PrivateServer) {
+    s.create_virtual_source("dictate_pw_m1");
+    s.create_virtual_source("dictate_pw_m2");
+    s.set_default_source("dictate_pw_m1");
+}
+
+#[test]
+#[ignore]
+fn the_default_source_stream_is_pinned_to_the_name_it_resolved() {
+    let server = PrivateServer::start();
+    two_defaults(&server);
+    let d = Daemon::start(&server, "");
+    wait("the always-open stream", 10, || only_output(&server).is_some());
+    let first = only_output(&server).unwrap();
+    assert_eq!(first.source, "dictate_pw_m1");
+    // wie bei einer gewählten Quelle: der Server verschiebt den Stream nicht
+    let moved = std::process::Command::new("pactl")
+        .args(["move-source-output", &first.index.to_string(), "dictate_pw_m2"])
+        .env("PULSE_SERVER", &server.pulse)
+        .status()
+        .unwrap();
+    assert!(!moved.success(), "the server moved the stream of the default source: it is not pinned");
+    drop(d);
+}
+
+#[test]
+#[ignore]
+fn a_default_change_the_server_does_not_follow_reopens_on_the_new_default_within_the_event_latency() {
+    // Richtlinie ohne Mitnahme: der Stream bliebe auf der alten Standardquelle, bis jemand es merkt (früher bis zu 5 s)
+    let server = PrivateServer::start_without_follow();
+    two_defaults(&server);
+    let d = Daemon::start(&server, "");
+    wait("the always-open stream", 10, || only_output(&server).is_some());
+    let first = only_output(&server).unwrap();
+    assert_eq!(first.source, "dictate_pw_m1");
+    let t = Instant::now();
+    server.set_default_source("dictate_pw_m2");
+    wait("the stream on the new default", 3, || only_output(&server).is_some_and(|o| o.source == "dictate_pw_m2"));
+    assert!(t.elapsed() < Duration::from_millis(2500), "the switch took {:?}", t.elapsed());
+    assert_ne!(only_output(&server).unwrap().index, first.index);
+    drop(d);
+}
+
+#[test]
+#[ignore]
+fn a_key_press_after_a_default_change_gets_nothing_from_the_old_source() {
+    let server = PrivateServer::start_without_follow();
+    two_defaults(&server);
+    let d = Daemon::start(&server, "");
+    wait("the always-open stream", 10, || only_output(&server).is_some());
+    sleep(800); // der Ring ist voll
+    server.set_default_source("dictate_pw_m2");
+    // der Server meldet den Wechsel kurz danach (Ereignis); die Prüfung beim Tastendruck deckt, was davor liegt
+    sleep(150);
+    let n = d.dictate_for(100);
+    // ohne den Wechsel käme der volle Vorlauf (8000 Proben) von der alten Quelle
+    assert!(n < 6500, "{n} samples: lead-in from the old source");
+    wait("the stream on the new default", 5, || only_output(&server).is_some_and(|o| o.source == "dictate_pw_m2"));
+    drop(d);
+}
+
+#[test]
+#[ignore]
+fn a_default_change_during_a_dictation_does_not_cancel_it() {
+    let server = PrivateServer::start();
+    two_defaults(&server);
+    let d = Daemon::start(&server, "");
+    wait("the always-open stream", 10, || only_output(&server).is_some());
+    let mut sub = Sub::connect(&d.sock);
+    sub.until(|e| matches!(e, Event::State { state: State::Idle }));
+    d.cmd("start");
+    sleep(700);
+    server.set_default_source("dictate_pw_m2");
+    wait("the stream on the new default", 10, || only_output(&server).is_some_and(|o| o.source == "dictate_pw_m2"));
+    sleep(700);
+    d.cmd("stop");
+    let events = sub.until(|e| matches!(e, Event::Final { .. } | Event::Error { .. }));
+    assert!(!events.iter().any(|e| matches!(e, Event::Error { .. })), "the dictation was cancelled by the default change: {events:?}");
+    let Some(Event::Final { text, .. }) = events.last() else { panic!("{events:?}") };
+    let n: usize = text.rsplit("samples=").next().unwrap().trim().parse().unwrap_or_else(|_| panic!("{text:?}"));
+    // 1,4 s Diktat plus Vorlauf, abzüglich der Lücke des Wechsels
+    assert!(n >= 16000, "{n} samples: the dictation lost its audio");
+    // und danach liegt der Dauerstream wieder auf der neuen Standardquelle
+    wait("the standing stream after the dictation", 10, || only_output(&server).is_some_and(|o| o.source == "dictate_pw_m2"));
+    drop(d);
+}
+
+#[test]
+#[ignore]
+fn the_pending_requests_stay_bounded_over_many_verifications() {
+    use dictate::pulse_capture::{OPS_PEAK, REVERIFY_MS, VERIFICATIONS};
+    let server = PrivateServer::start();
+    two_defaults(&server);
+    REVERIFY_MS.store(20, Ordering::SeqCst);
+    OPS_PEAK.store(0, Ordering::SeqCst);
+    let before = VERIFICATIONS.load(Ordering::SeqCst);
+    let d = Daemon::start(&server, "");
+    wait("the always-open stream", 10, || only_output(&server).is_some());
+    sleep(2500);
+    drop(d);
+    REVERIFY_MS.store(5000, Ordering::SeqCst);
+    let n = VERIFICATIONS.load(Ordering::SeqCst) - before;
+    let peak = OPS_PEAK.load(Ordering::SeqCst);
+    println!("verifications: {n}, peak of pending requests: {peak}");
+    assert!(n >= 40, "only {n} verifications: the test did not exercise the loop");
+    assert!(peak <= 4, "pending requests grew to {peak} over {n} verifications");
+}

@@ -802,6 +802,8 @@ impl Core {
             Capture::Failed(e) => {
                 let _ = tx.send(Msg::AudioFailed(gen, e));
             }
+            // Eine laufende Aufnahme geht auf der neuen Standardquelle weiter (wie ohne Vorlauf-Puffer); es gibt nichts zu tun
+            Capture::SourceChanged => {}
         });
         self.started = Some(Instant::now());
         // Mit Vorlauf-Puffer läuft der Dauerstream weiter: sein Ring geht vor die Aufnahme (hinter `Begin`), danach
@@ -1131,7 +1133,7 @@ impl Core {
             Capture::Failed(e) => {
                 let _ = tx.send(Msg::MeterFailed(gen, e));
             }
-            Capture::Opened(_) => {}
+            Capture::Opened(_) | Capture::SourceChanged => {}
         });
         m.rec = Some(self.audio.open(&self.cfg.source, sink));
     }

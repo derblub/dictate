@@ -318,13 +318,17 @@ Begründung für 500 ms: Tastendruck bis erster Block 52 bis 74 ms (PR #38), kal
      eine Quelle, die es nicht gibt, legt pipewire-pulse beim Öffnen still auf die Standardquelle, auch mit `DONT_MOVE`;
      verschwindet das Gerät unter einem Stream ohne `DONT_MOVE`, wird er verschoben (der Move-Rückruf und `get_device_name` nennen
      die neue Quelle, wahrheitsgemäß); mit `DONT_MOVE` endet er mit einem Fehler, und `move-source-output` wird verweigert
-     (`Invalid argument`); die Standardquelle zu wechseln, bewegt einen gepinnten Stream nicht und löst **kein** Server-Ereignis
-     aus, einen ungepinnten verschiebt sie sofort (Move-Rückruf). Darum `src/pulse_capture.rs` (asynchrones libpulse statt
+     (`Invalid argument`); die Standardquelle zu wechseln, bewegt einen gepinnten Stream nicht, einen ungepinnten verschiebt sie sofort (Move-Rückruf);
+     der Server meldet den Wechsel als Ereignis `SERVER` (Korrektur am 03.12. in Runde 2: die Fassung dieses Satzes behauptete das
+     Gegenteil). Darum `src/pulse_capture.rs` (asynchrones libpulse statt
      `pa_simple`, das weder `DONT_MOVE` setzen noch die Quelle abfragen kann): gewählte Quelle vorher auflösen (gibt es sie
      nicht, entsteht gar kein Stream) und pinnen; kein PCM vor der Bestätigung der Quelle (`get_device_name` und
      Introspektion des eigenen Source-Outputs, erneut alle 5 s); Abweichung = Fehler, der Ring wird geleert, der Daemon öffnet
-     nach der Wartezeit neu („wenn die gewählte Quelle zurückkommt“); ohne gewählte Quelle folgt der Stream der
-     Standardquelle, ein Wechsel (Move-Rückruf) beendet ihn, der Daemon öffnet auf der neuen. Auch der Rückfall beim Tastendruck
+     nach der Wartezeit neu („wenn die gewählte Quelle zurückkommt“); ohne gewählte Quelle wird `@DEFAULT_SOURCE@` aufgelöst und der Stream auf diesen Namen gepinnt (Runde 2, N3);
+     der Reader abonniert `SERVER`, löst bei jedem Ereignis neu auf und wechselt in derselben Verbindung auf die neue
+     Standardquelle (`Capture::SourceChanged` leert den Ring; eine laufende Aufnahme geht weiter, N4), und `go_live` fragt den
+     Server vorher noch einmal (`Confirmer`, 300 ms, ohne Antwort kein Vorlauf). Eine Anfrage je Minute sichert den Fall ab, dass
+     ein Ereignis ausbleibt. Auch der Rückfall beim Tastendruck
      öffnet so (`open_pinned`) und scheitert mit einem Fehler, statt auf ein anderes Mikrofon aufzunehmen. **Offen:** der
      gewöhnliche Weg bei „aus“ (`pa_simple`, wie auf `main`) hat dieselbe Eigenschaft; ihn umzustellen ändert das
      Verhalten von `main` und den Start (neue Messung) und ist nicht Teil dieses PR.
