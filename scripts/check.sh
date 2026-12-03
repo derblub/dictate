@@ -84,7 +84,7 @@ step_wayland() {
   need_nested || return 1
   python3 -c 'import gi; gi.require_version("Gtk", "4.0"); from gi.repository import Gtk' ||
     { echo "FAILED: python-gobject with GTK 4 is needed (test window)"; return 1; }
-  cargo build --release --bin dictate-ui &&
+  cargo build --release --bin dictate-ui --bin dictate-hotkey &&
     DICTATE_TEST_LOGS="$RUN/wayland" tests/wayland/run.sh
 }
 step_gui() {

@@ -89,6 +89,10 @@ package() {
   cd "dictate-$pkgver"
 
   install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate target/release/dictate-ui target/release/dictate-settings
+  # The currently pinned release predates the new recording binding client.
+  if [[ -f src/bin/dictate-hotkey.rs ]]; then
+    install -Dm755 target/release/dictate-hotkey "$pkgdir/usr/bin/dictate-hotkey"
+  fi
 
   # The unit files in the repository start the binaries from ~/.cargo/bin (cargo install)
   local unit

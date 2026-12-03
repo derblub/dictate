@@ -9,8 +9,8 @@
 // `dictate-panel`, ein Panel zur Zeit (ein anderes Kürzel schließt das offene).
 
 binds {
-    Mod+E repeat=false hotkey-overlay-title="dictate: hold to speak" { spawn "dictate-ui" "hold"; }
-    Mod+Shift+E repeat=false hotkey-overlay-title="dictate: hands-free on/off" { spawn "dictate-ui" "toggle"; }
+    Mod+E repeat=false hotkey-overlay-title="dictate: hold to speak" { spawn "dictate-hotkey" "hold"; }
+    Mod+Shift+E repeat=false hotkey-overlay-title="dictate: hands-free on/off" { spawn "dictate-hotkey" "toggle"; }
     Mod+Ctrl+E repeat=false hotkey-overlay-title="dictate: cancel" { spawn "dictate-ui" "cancel"; }
     Mod+Ctrl+Shift+E repeat=false hotkey-overlay-title="dictate: settings" { spawn "dictate-settings"; }
     Mod+I repeat=false hotkey-overlay-title="dictate: text actions on the selection" { spawn "dictate-ui" "actions"; }

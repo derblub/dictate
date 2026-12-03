@@ -201,12 +201,20 @@ fn capture_request(req: &Request) -> bool {
     matches!(req, Request::Cmd(Cmd::Start | Cmd::Toggle) | Request::Start { .. } | Request::Toggle { .. } | Request::PaletteVoice { .. })
 }
 
+#[derive(Default)]
+enum CaptureApp {
+    #[default]
+    Unknown,
+    Known(String),
+    Pending(Receiver<Option<String>>),
+}
+
 enum Work {
     Load,
     /// Beginn einer Aufnahmesitzung mit dieser Generation und dem App-Namen (`app_id`) für das Profil;
     /// Audio anderer Generationen wird verworfen. Das dritte Feld erlaubt Texte im Debug-Log (`DICTATE_DEBUG` und eine
     /// Aufnahme für ein Fenster; die Eingabe der Befehlspalette nie, W5 Durchsicht N1)
-    Begin(u64, Option<String>, bool),
+    Begin(u64, CaptureApp, bool),
     /// Neue Einstellungen (Reihenfolge zu `Load`/`Unload` wie im Kern gesendet)
     Config(Box<Config>),
     Audio(u64, Vec<f32>),
@@ -239,6 +247,11 @@ struct FinalMsg {
 enum Msg {
     /// Anfrage; die Verbindungs-Id nennt den Besitzer, wenn sie über eine Subscriber-Verbindung kam
     Req(Request, Option<u64>, Sender<Reply>),
+    WindowCapture {
+        toggle: bool,
+        focus: Receiver<Option<String>>,
+        reply: Sender<Reply>,
+    },
     Subscribe(u64, SyncSender<Arc<str>>),
     Unsub(u64),
     Level(u64, Level),
@@ -323,6 +336,12 @@ impl Worker {
                 self.last = None;
             }
             Work::Begin(g, app, log_text) => {
+                // Capture continues on its own thread. The queued blocks stay ordered behind Begin.
+                let app = match app {
+                    CaptureApp::Unknown => None,
+                    CaptureApp::Known(app) => Some(app),
+                    CaptureApp::Pending(focus) => focus.recv_timeout(Duration::from_secs(2)).ok().flatten(),
+                };
                 self.gen = Some(g);
                 self.log_text = log_text;
                 if let Some(s) = self.session.as_mut() {
@@ -560,7 +579,7 @@ struct Core {
     cancel_req: bool,
     pending_start: bool,
     /// App-Name für die nächste Sitzung (bei `start` während `finalizing`)
-    pending_app: Option<String>,
+    pending_app: CaptureApp,
     /// Die laufende Aufnahme gehört einem Fenster: ihr final kommt in den Verlauf und gilt als getippt. Aus für eine
     /// Aufnahme der Befehlspalette (`Request::PaletteVoice`): kein Eingabetext der Palette wird gespeichert.
     rec_window: bool,
@@ -725,7 +744,7 @@ impl Core {
     }
 
     /// `window`: die Aufnahme gehört einem Fenster (sonst der Befehlspalette, deren Text nie ins Log darf)
-    fn start_listening(&mut self, app: Option<String>, window: bool) -> std::result::Result<(), ModelMissing> {
+    fn start_listening(&mut self, app: CaptureApp, window: bool) -> std::result::Result<(), ModelMissing> {
         self.error = None;
         if self.model != Model::Ready && !self.backend.ready(&self.cfg) {
             return Err(ModelMissing("Speech model or Silero VAD is missing (opening Settings › Model)".into()));
@@ -773,13 +792,13 @@ impl Core {
         let _ = self.work.send(if cancel { Work::Cancel } else { Work::Finish });
     }
 
-    fn command(&mut self, cmd: Cmd, app: Option<String>) -> Reply {
+    fn command(&mut self, cmd: Cmd, app: CaptureApp) -> Reply {
         match cmd {
             Cmd::Status => Reply::ok(self.state()),
             Cmd::Shutdown => Reply::ok(self.state()),
             Cmd::Toggle => {
                 if self.recording.is_some() {
-                    self.command(Cmd::Stop, None)
+                    self.command(Cmd::Stop, CaptureApp::Unknown)
                 } else {
                     self.command(Cmd::Start, app)
                 }
@@ -801,6 +820,7 @@ impl Core {
             Cmd::Stop | Cmd::Cancel => {
                 let cancel = cmd == Cmd::Cancel;
                 self.pending_start = false;
+                self.pending_app = CaptureApp::Unknown;
                 if self.recording.is_some() {
                     self.end_listening(cancel);
                 } else if self.finalizing && cancel {
@@ -1046,12 +1066,12 @@ impl Core {
 
     fn request(&mut self, req: Request, owner: Option<u64>) -> Reply {
         match req {
-            Request::Cmd(c) => self.command(c, None),
-            Request::Start { app } => self.command(Cmd::Start, Some(app)),
-            Request::Toggle { app } => self.command(Cmd::Toggle, Some(app)),
+            Request::Cmd(c) => self.command(c, CaptureApp::Unknown),
+            Request::Start { app } => self.command(Cmd::Start, CaptureApp::Known(app)),
+            Request::Toggle { app } => self.command(Cmd::Toggle, CaptureApp::Known(app)),
             Request::PaletteVoice { toggle, app } => {
                 self.next_window = false;
-                let r = self.command(if toggle { Cmd::Toggle } else { Cmd::Start }, app);
+                let r = self.command(if toggle { Cmd::Toggle } else { Cmd::Start }, app.map_or(CaptureApp::Unknown, CaptureApp::Known));
                 self.next_window = true;
                 r
             }
@@ -1071,6 +1091,7 @@ impl Core {
             Request::Meter { on } => self.meter_request(on, owner),
             // Diese Anfragen beantwortet die Verbindung selbst, ohne den Kern
             Request::Subscribe
+            | Request::WindowCapture { .. }
             | Request::ListSources
             | Request::ListModels
             | Request::AiModels
@@ -1108,6 +1129,12 @@ impl Core {
             }
             Msg::ActCfg(tx) => {
                 let _ = tx.send(Box::new(self.desired().clone()));
+            }
+            Msg::WindowCapture { toggle, focus, reply } => {
+                debug!(target: "dictate_capture", stage = "daemon_dispatch");
+                let focus_pending = self.recording.is_none();
+                let r = self.command(if toggle { Cmd::Toggle } else { Cmd::Start }, CaptureApp::Pending(focus));
+                let _ = reply.send(r.with("focus_pending", json!(focus_pending)));
             }
             Msg::Req(req, owner, reply) => {
                 if capture_request(&req) {
@@ -1212,7 +1239,7 @@ impl Core {
                     self.apply(cfg);
                 }
                 if std::mem::take(&mut self.pending_start) {
-                    let app = self.pending_app.take();
+                    let app = std::mem::take(&mut self.pending_app);
                     if self.start_listening(app, self.pending_window).is_ok() {
                         self.rec_window = self.pending_window;
                     }
@@ -1403,6 +1430,7 @@ fn execute(
         | Request::DiagClear
         | Request::DiagBootHint => diag_request(req, core, diag, lines, peer),
         Request::Subscribe => Reply::err("already subscribed"),
+        Request::WindowCapture { .. } => Reply::err("window capture needs its own connection"),
         req => {
             let (rtx, rrx) = mpsc::channel();
             if capture_request(&req) {
@@ -1991,6 +2019,28 @@ fn ai_cfg(core: &Sender<Msg>) -> Result<crate::config::AiCfg, Reply> {
     rx.recv().map_err(|_| Reply::err("daemon is shutting down"))
 }
 
+/// Own connection: the opening reply precedes the app ID, so slow focus IPC cannot hold up Pulse.
+fn window_capture(toggle: bool, reader: &mut BufReader<UnixStream>, out: &mut UnixStream, core: &Sender<Msg>) {
+    debug!(target: "dictate_capture", stage = "daemon_ipc");
+    let (focus_tx, focus) = mpsc::channel();
+    let (reply, rx) = mpsc::channel();
+    if core.send(Msg::WindowCapture { toggle, focus, reply }).is_err() {
+        return;
+    }
+    let Ok(reply) = rx.recv() else { return };
+    if write_line(out, &reply.to_line()).is_err() || !reply.ok || reply.extra.get("focus_pending") != Some(&Value::Bool(true)) {
+        return;
+    }
+    // An abandoned or malformed connection resolves to the default profile.
+    if reader.get_ref().set_read_timeout(Some(Duration::from_secs(2))).is_ok() {
+        let mut line = String::new();
+        if reader.take(MAX_LINE as u64).read_line(&mut line).is_ok() && line.ends_with('\n') {
+            let app = serde_json::from_str::<Option<String>>(&line).ok().flatten();
+            let _ = focus_tx.send(app.map(|app| app.trim().to_owned()).filter(|app| !app.is_empty()));
+        }
+    }
+}
+
 fn handle_conn(stream: UnixStream, core: Sender<Msg>, ids: Arc<AtomicU64>, audio: Arc<dyn AudioSource>, acts: ActStore, palette: Palette, diag: Diagnose) {
     let Ok(mut out) = stream.try_clone() else { return };
     let _ = out.set_write_timeout(Some(Duration::from_secs(2)));
@@ -2015,6 +2065,10 @@ fn handle_conn(stream: UnixStream, core: Sender<Msg>, ids: Arc<AtomicU64>, audio
             Err(e) => Reply::err(e),
             Ok(_) if !fits => {
                 let _ = write_line(&mut out, &too_large());
+                return;
+            }
+            Ok(Request::WindowCapture { toggle }) => {
+                window_capture(toggle, &mut reader, &mut out, &core);
                 return;
             }
             Ok(Request::Subscribe) => {
@@ -2233,7 +2287,7 @@ pub fn run_at_path(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps:
         finalizing: false,
         cancel_req: false,
         pending_start: false,
-        pending_app: None,
+        pending_app: CaptureApp::Unknown,
         rec_window: true,
         pending_window: true,
         next_window: true,

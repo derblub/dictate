@@ -21,7 +21,7 @@
 # /dev/input: die Tasten des Injektors erscheinen dort nicht, uinput ist in Tests verboten. Abbau aller Prozesse per
 # PID/Prozessgruppe, auch bei Abbruch (trap).
 #
-# Aufruf: tests/wayland/run.sh (nach `cargo build --release --bin dictate-ui` und dem Bau des Injektors)
+# Aufruf: tests/wayland/run.sh (nach `cargo build --release --bin dictate-ui --bin dictate-hotkey` und dem Bau des Injektors)
 #   DICTATE_UI_UNDER_UNIT=1 dictate-ui unter der Härtung von systemd/dictate-ui.service (docs/systemd-hardening.md)
 #   DICTATE_TEST_LOGS=DIR   Logs dorthin kopieren (Vorgabe $DICTATE_TEST_ROOT/logs/wl-test, Testordner aus
 #                           scripts/test-root.sh)
@@ -30,7 +30,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 UI="$ROOT/target/release/dictate-ui"
-[[ -x $UI ]] || { echo "FAILED: $UI is not built"; exit 1; }
+[[ -x $UI && -x $ROOT/target/release/dictate-hotkey ]] || { echo "FAILED: dictate-ui or dictate-hotkey is not built"; exit 1; }
 [[ -x $HERE/nested/target/debug/nested-inject && -x $HERE/nested/target/debug/nested-clip ]] || { echo "FAILED: injector/clip not built (tests/wayland/nested)"; exit 1; }
 
 # shellcheck source=nested/harness.sh
@@ -221,6 +221,7 @@ check "warm-up: overlay hidden again before the first shortcut" nested_wait 5 ov
 echo 1 >"$KEYS"
 press alt+e
 check "hold: Mod+E starts listening" nested_wait 3 at_least start 1
+check "hold: window_start uses the focus handshake" nested_wait 3 grep -q ' window_start_focus dictate-test-target$' "$MOCK_LOG"
 check "overlay is mapped as layer surface" nested_wait 5 overlay_up
 check "overlay: layer Overlay, keyboard None" overlay_no_keyboard
 check "overlay: target window keeps the focus" target_focused
@@ -249,9 +250,13 @@ sed -e 's/#7aa2f7/#e0af68/' "$HERE/palette-tokyo.json" >"$XDG_STATE_HOME/dictate
 mv "$XDG_STATE_HOME/dictate/palette.json.tmp" "$XDG_STATE_HOME/dictate/palette.json"
 check "palette: reloaded after the file changed" nested_wait 3 grep -q 'palette from' "$UI_LOG"
 ACCENT=e0af68
+touch "$D/legacy_window_capture"
 echo 1 >"$KEYS"
 press alt+e
 check "hold again: start" nested_wait 3 at_least start 2
+check "hold: legacy daemon rejects window_start" grep -q ' legacy rejects window_start$' "$MOCK_LOG"
+check "hold: legacy fallback sends the app_id with start" nested_wait 3 grep -q ' app dictate-test-target$' "$MOCK_LOG"
+rm -f "$D/legacy_window_capture"
 check "overlay remapped" nested_wait 5 overlay_up
 check "overlay: drawn after remap in the new palette" nested_wait 5 overlay_drawn remap
 check "overlay: click passes through after remap" click_through
@@ -295,9 +300,10 @@ nested_wait 5 overlay_down
 press shift+alt+e
 check "toggle: Mod+Shift+E" nested_wait 3 at_least toggle 1
 nested_wait 3 overlay_up
+check "toggle: window_toggle uses the focus handshake" nested_wait 3 grep -q ' window_toggle_focus dictate-test-target$' "$MOCK_LOG"
 press shift+alt+e
 check "toggle: second Mod+Shift+E" nested_wait 3 at_least toggle 2
-check "toggle carries the app_id of the focused window" grep -q ' toggle_app dictate-test-target$' "$MOCK_LOG"
+check "toggle: both presses use window_toggle" test "$(count window_toggle)" -eq 2
 
 # --- 7. Beenden während einer Aufnahme bricht sie ab -----------------------------------------------------------
 nested_wait 5 overlay_down
@@ -316,6 +322,8 @@ check "no ui: dictate-ui cancel exits 0" test $? -eq 0
 check "no ui: cancel reached the daemon" nested_wait 3 at_least cancel 3
 "$UI" hold >"$D/hold-direct.log" 2>&1
 check "no ui: dictate-ui hold exits 2" test $? -eq 2
+"$ROOT/target/release/dictate-hotkey" hold >"$D/hotkey-direct.log" 2>&1
+check "no ui: dictate-hotkey hold exits 2" test $? -eq 2
 
 # --- 9. Zweite Instanz wird abgelehnt, ohne die erste zu stören ------------------------------------------------
 cp "$UI_LOG" "$D/ui-first.log"

@@ -25,6 +25,12 @@ name = "dictate-ui"
 path = "src/bin/dictate-ui/main.rs"
 required-features = ["ui"]
 
+# Short-lived client for niri recording bindings. Only uses std and the existing UI socket protocol.
+[[bin]]
+name = "dictate-hotkey"
+path = "src/bin/dictate-hotkey.rs"
+required-features = ["ui"]
+
 [features]
 default = ["gui", "ui", "cuda"]
 # whisper.cpp with the CUDA backend (E2, PLAN-features.md). On by default, so the standard build is unchanged. Without it

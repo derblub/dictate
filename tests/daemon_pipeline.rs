@@ -32,7 +32,11 @@ use daemon_common::*;
 use dictate::config::{Config, ProfileCfg};
 use dictate::protocol::{Event, State};
 use serde_json::json;
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 /// Ein Diktat: `finish` liefert `raw`; Ergebnis (text, keys, raw) aus dem `final`-Event.
 fn dictate(h: &Harness, s: &mut Sub, app: Option<&str>, raw: &str) -> (String, Vec<String>, String) {
@@ -130,6 +134,48 @@ fn profile_by_app_with_language_and_trailing_space() {
     let (text, _, _) = dictate(&h, &mut s, Some("kitty"), "Git status.");
     assert_eq!(text, "Git status. ");
     assert_eq!(*h.ctl.language.lock().unwrap(), Some(None));
+}
+
+#[test]
+fn window_capture_buffers_audio_until_focus_even_if_stopped_early() {
+    let mut cfg = quick_cfg();
+    cfg.profiles = vec![terminal()];
+    let (h, mut sub) = ready(cfg);
+
+    let stream = UnixStream::connect(&h.sock).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut conn = BufReader::new(stream);
+    writeln!(conn.get_mut(), r#"{{"cmd":"window_start"}}"#).unwrap();
+    let mut line = String::new();
+    conn.read_line(&mut line).unwrap();
+    let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["focus_pending"], true);
+    assert_eq!(h.ctl.live_recordings.load(Ordering::SeqCst), 1);
+
+    // Level events are produced by capture while the app ID is still pending.
+    let events = sub.until(|e| matches!(e, Event::Level { .. }));
+    assert!(!events.iter().any(|e| matches!(e, Event::Partial { .. })));
+    assert_eq!(*h.ctl.language.lock().unwrap(), None);
+    h.cmd("stop");
+    assert_eq!(h.ctl.live_recordings.load(Ordering::SeqCst), 0);
+    writeln!(conn.get_mut(), r#""Alacritty""#).unwrap();
+
+    let events = sub.until(|e| matches!(e, Event::Final { .. }));
+    assert!(matches!(events.last(), Some(Event::Final { cancelled: false, audio_ms, .. }) if *audio_ms >= 100));
+    assert_eq!(h.ctl.language.lock().unwrap().as_ref().and_then(Option::as_deref), Some("en"));
+    sub.until_state(State::Idle);
+
+    // Closing an unresolved connection is also safe after cancellation.
+    let mut abandoned = UnixStream::connect(&h.sock).unwrap();
+    writeln!(abandoned, r#"{{"cmd":"window_start"}}"#).unwrap();
+    let mut reader = BufReader::new(&abandoned);
+    line.clear();
+    reader.read_line(&mut line).unwrap();
+    h.cmd("cancel");
+    drop(abandoned);
+    let events = sub.until(|e| matches!(e, Event::Final { .. }));
+    assert!(matches!(events.last(), Some(Event::Final { cancelled: true, .. })));
+    assert_eq!(h.ctl.live_recordings.load(Ordering::SeqCst), 0);
 }
 
 #[test]

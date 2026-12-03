@@ -36,8 +36,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub const SAMPLE_RATE: u32 = 16000;
-/// 20 ms pro Block
-pub const BLOCK_SAMPLES: usize = 320;
+/// 10 ms pro Block
+pub const BLOCK_SAMPLES: usize = SAMPLE_RATE as usize / 100;
 
 /// Meldungen der Aufnahme an den Daemon.
 #[derive(Debug)]
@@ -216,7 +216,7 @@ impl Drop for Recording {
 fn record_loop(source: &str, stop: &AtomicBool, sink: &mut (dyn FnMut(Capture) + Send)) -> Result<(), String> {
     let spec = Spec { format: Format::F32le, channels: 1, rate: SAMPLE_RATE };
     let bytes = BLOCK_SAMPLES * 4;
-    // Kleines Fragment: Latenz ~20 ms; alles andere auf Server-Default
+    // Ein 10-ms-Fragment verkürzt den ersten Read; die restlichen Puffergrenzen bleiben beim Server.
     let attr = BufferAttr { maxlength: u32::MAX, tlength: u32::MAX, prebuf: u32::MAX, minreq: u32::MAX, fragsize: bytes as u32 };
     let dev = if source.is_empty() { None } else { Some(source) };
     let t0 = Instant::now();
@@ -228,8 +228,8 @@ fn record_loop(source: &str, stop: &AtomicBool, sink: &mut (dyn FnMut(Capture) +
     let mut first = true;
     let trace = tracing::enabled!(target: "dictate_capture", tracing::Level::DEBUG);
     let trace_levels = tracing::enabled!(target: "dictate_capture_levels", tracing::Level::DEBUG);
-    // 32 × 20 ms for aligning a fixed fixture to the captured prefix without recording audio.
-    const START_LEVEL_BLOCKS: usize = 32;
+    // 640 ms for aligning a fixed fixture to the captured prefix without recording audio.
+    const START_LEVEL_BLOCKS: usize = 64;
     let mut start_levels = Vec::new();
     let mut signal_seen = false;
     let mut offset = 0;
@@ -341,8 +341,7 @@ mod tests {
     fn meter_emits_at_most_10_hz() {
         let mut m = LevelMeter::default();
         let mut n = 0;
-        for _ in 0..50 {
-            // 50 Blöcke = 1 s
+        for _ in 0..(SAMPLE_RATE as usize / BLOCK_SAMPLES) {
             if m.push(&sine(0.1, BLOCK_SAMPLES)).is_some() {
                 n += 1;
             }
@@ -353,8 +352,9 @@ mod tests {
     #[test]
     fn speech_flag_with_hangover() {
         let mut m = LevelMeter::default();
-        let loud = |m: &mut LevelMeter| (0..5).filter_map(|_| m.push(&sine(0.1, BLOCK_SAMPLES))).last();
-        let quiet = |m: &mut LevelMeter| (0..5).filter_map(|_| m.push(&sine(0.0001, BLOCK_SAMPLES))).last();
+        let window = |m: &mut LevelMeter, amp| (0..WINDOW_SAMPLES / BLOCK_SAMPLES).filter_map(|_| m.push(&sine(amp, BLOCK_SAMPLES))).last();
+        let loud = |m: &mut LevelMeter| window(m, 0.1);
+        let quiet = |m: &mut LevelMeter| window(m, 0.0001);
         assert!(loud(&mut m).unwrap().speech);
         // Nachlauf: die ersten zwei leisen Fenster gelten noch als Sprache
         assert!(quiet(&mut m).unwrap().speech);
