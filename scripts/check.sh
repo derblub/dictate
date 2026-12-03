@@ -23,7 +23,7 @@
 #           tests/wayland/nested/harness.sh, Laufzeitordner unter $DICTATE_TEST_ROOT/wl-run)
 #   gui     Einstellungsfenster im verschachtelten niri gegen den Mock, jede Seite schwebend in voller Größe
 #           (tests/gui/smoke.sh), dazu die Bedienung der Seite Diagnose über den Injektor und die Antworten des Mocks
-#           (tests/gui/diagnose.sh), die Seite History mit Suche, Löschen und Aufbewahrung (tests/gui/history.sh), den Schalter für Medien (tests/gui/media.sh) und das Thema aus der Noctalia-Palette, dunkel und hell (tests/gui/theme.sh;
+#           (tests/gui/diagnose.sh), die Seite History mit Suche, Löschen und Aufbewahrung (tests/gui/history.sh), den Schalter für Medien (tests/gui/media.sh), den Schalter für den Vorlauf-Puffer (tests/gui/preroll.sh) und das Thema aus der Noctalia-Palette, dunkel und hell (tests/gui/theme.sh;
 #           gemeinsame Teile tests/gui/lib.sh, Harness wie bei wayland)
 #   speech  Vorlese-Testsatz über eine virtuelle Pulse-Quelle mit echtem Modell (tests/speech_testset.rs,
 #           Schwellen und Mehrheitsregel in tests/speech/thresholds.tsv); ohne Aufnahmen übersprungen (Aufnahmen unter
@@ -93,6 +93,7 @@ step_gui() {
     LOGS="$RUN/gui" tests/gui/diagnose.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/history.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/media.sh "$ROOT/target/release/dictate-settings" &&
+    LOGS="$RUN/gui" tests/gui/preroll.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/theme.sh "$ROOT/target/release/dictate-settings"
 }
 step_speech() {
@@ -108,7 +109,7 @@ step_gpu() {
   # Eigene Nullsenke als Quelle für daemon_audio_real (wird nach dem Schritt sicher wieder entladen)
   local sink="dictate_check_$$"
   pactl load-module module-null-sink "sink_name=$sink" sink_properties=device.description=dictate-check >/dev/null
-  DICTATE_TEST_SOURCE="$sink.monitor" cargo test --release --test engine_real --test stream_real --test daemon_pulse_real --test daemon_audio_real \
+  DICTATE_TEST_SOURCE="$sink.monitor" cargo test --release --test engine_real --test stream_real --test daemon_pulse_real --test daemon_audio_real --test daemon_preroll_pulse \
     -- --ignored --nocapture --test-threads=1 --skip bench_ &&
     cargo test --release --lib audio::tests::list_sources_real -- --ignored --exact
 }

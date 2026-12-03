@@ -38,6 +38,11 @@ use std::time::{Duration, Instant};
 pub const SAMPLE_RATE: u32 = 16000;
 /// 10 ms pro Block
 pub const BLOCK_SAMPLES: usize = SAMPLE_RATE as usize / 100;
+/// Blockgröße des Dauerstreams im Leerlauf (Vorlauf-Puffer). Gemessen auf dem Rechner des Autors (virtuelle Quelle, 30 s
+/// Leerlauf, Summe aus Daemon, pipewire und pipewire-pulse, Anteil eines Kerns): 10 ms 4,3 %, 25 ms 1,6 %, 50 ms 0,9 %,
+/// 100 ms 0,8 %. 50 ms ist die kleinste Größe am Knick; der Preis ist, dass beim Ende einer Aufnahme bis zu 50 ms des
+/// Gesprochenen noch nicht angekommen sein können (bei 10 ms: bis zu 10 ms), der Anfang verliert nichts.
+pub const STANDING_FRAGMENT_MS: usize = 50;
 
 /// Meldungen der Aufnahme an den Daemon.
 #[derive(Debug)]
@@ -51,6 +56,12 @@ pub enum Capture {
 /// Quelle von Audioblöcken; austauschbar für Tests. Der Rückgabewert beendet die Aufnahme beim Drop.
 pub trait AudioSource: Send + Sync + 'static {
     fn open(&self, source: &str, sink: Box<dyn FnMut(Capture) + Send>) -> Box<dyn Send>;
+
+    /// Wie `open`, aber für den dauerhaft offenen Stream des Vorlauf-Puffers ([`crate::preroll`]): er darf in größeren
+    /// Stücken liefern ([`STANDING_FRAGMENT_MS`]), weil im Leerlauf jedes Aufwachen Strom kostet. Standard: wie `open`.
+    fn open_standing(&self, source: &str, sink: Box<dyn FnMut(Capture) + Send>) -> Box<dyn Send> {
+        self.open(source, sink)
+    }
 
     /// Verfügbare Eingabequellen (ohne Monitore); Standard: keine.
     fn list_sources(&self) -> Result<Vec<SourceInfo>, String> {
@@ -74,6 +85,10 @@ pub struct PulseSource;
 impl AudioSource for PulseSource {
     fn open(&self, source: &str, sink: Box<dyn FnMut(Capture) + Send>) -> Box<dyn Send> {
         Box::new(Recording::start(source, sink))
+    }
+
+    fn open_standing(&self, source: &str, sink: Box<dyn FnMut(Capture) + Send>) -> Box<dyn Send> {
+        Box::new(Recording::start_with(source, STANDING_FRAGMENT_MS * BLOCK_SAMPLES / 10, sink))
     }
 
     fn list_sources(&self) -> Result<Vec<SourceInfo>, String> {
@@ -167,14 +182,19 @@ pub struct Recording {
 }
 
 impl Recording {
-    pub fn start(source: &str, mut sink: Box<dyn FnMut(Capture) + Send>) -> Recording {
+    pub fn start(source: &str, sink: Box<dyn FnMut(Capture) + Send>) -> Recording {
+        Recording::start_with(source, BLOCK_SAMPLES, sink)
+    }
+
+    /// Wie `start`, mit `block_samples` Proben je Fragment und Block (Standard: [`BLOCK_SAMPLES`]).
+    pub fn start_with(source: &str, block_samples: usize, mut sink: Box<dyn FnMut(Capture) + Send>) -> Recording {
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
         let source = source.to_string();
         let handle = std::thread::Builder::new()
             .name("dictate-audio".into())
             .spawn(move || {
-                if let Err(e) = record_loop(&source, &stop2, &mut sink) {
+                if let Err(e) = record_loop(&source, block_samples, &stop2, &mut sink) {
                     if !stop2.load(Ordering::Relaxed) {
                         sink(Capture::Failed(e));
                     }
@@ -213,9 +233,9 @@ impl Drop for Recording {
     }
 }
 
-fn record_loop(source: &str, stop: &AtomicBool, sink: &mut (dyn FnMut(Capture) + Send)) -> Result<(), String> {
+fn record_loop(source: &str, block_samples: usize, stop: &AtomicBool, sink: &mut (dyn FnMut(Capture) + Send)) -> Result<(), String> {
     let spec = Spec { format: Format::F32le, channels: 1, rate: SAMPLE_RATE };
-    let bytes = BLOCK_SAMPLES * 4;
+    let bytes = block_samples * 4;
     // Ein 10-ms-Fragment verkürzt den ersten Read; die restlichen Puffergrenzen bleiben beim Server.
     let attr = BufferAttr { maxlength: u32::MAX, tlength: u32::MAX, prebuf: u32::MAX, minreq: u32::MAX, fragsize: bytes as u32 };
     let dev = if source.is_empty() { None } else { Some(source) };
@@ -231,7 +251,7 @@ fn record_loop(source: &str, stop: &AtomicBool, sink: &mut (dyn FnMut(Capture) +
         simple.read(&mut buf).map_err(|e| format!("audio read failed: {e}"))?;
         if first {
             first = false;
-            tracer.first_read(BLOCK_SAMPLES);
+            tracer.first_read(block_samples);
             sink(Capture::Opened(t0.elapsed()));
         }
         let block: Vec<f32> = buf.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();

@@ -31,6 +31,11 @@
 //! Weiche im selben Lock um; der Audio-Thread wartet am selben Lock. Darum gibt es am Übergang weder eine Lücke noch ein
 //! doppeltes Sample.
 //!
+//! **Kosten:** im Leerlauf liest der Dauerstream in Blöcken von [`crate::audio::STANDING_FRAGMENT_MS`] (50 ms) statt 10 ms.
+//! Die Aufwachrate und damit die Last von Daemon, pipewire und pipewire-pulse sinkt auf etwa ein Fünftel (Messung bei
+//! `STANDING_FRAGMENT_MS`). Der Strom ist derselbe, der Anfang einer Aufnahme verliert nichts: was beim Tastendruck noch
+//! im Server steht, kommt gleich danach als Block der Sitzung.
+//!
 //! **Datenschutz:** der Ring wird nie auf Platte geschrieben, nie geloggt (die Messpunkte tragen nur Zahlen, siehe
 //! [`crate::audio::Tracer`]) und nur an die laufende Aufnahme übergeben. Am Ende einer Sitzung, beim Schließen und bei
 //! jeder Unterbrechung wird er geleert; nach einer Aufnahme bleibt nichts übrig.
@@ -211,7 +216,7 @@ impl Standing {
                 }
             }
         });
-        let rec = audio.open(source, sink);
+        let rec = audio.open_standing(source, sink);
         Standing { shared, source: source.to_string(), _rec: rec }
     }
 
