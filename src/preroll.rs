@@ -443,7 +443,16 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(30));
         let first: Arc<Mutex<Vec<f32>>> = Arc::default();
         let f2 = first.clone();
-        let guard = standing.go_live(|_| {}, Box::new(move |c| if let Capture::Block(b) = c { f2.lock().unwrap().extend(b) })).unwrap_or_else(|_| panic!());
+        let guard = standing
+            .go_live(
+                |_| {},
+                Box::new(move |c| {
+                    if let Capture::Block(b) = c {
+                        f2.lock().unwrap().extend(b)
+                    }
+                }),
+            )
+            .unwrap_or_else(|_| panic!());
         wait_for("session audio", || first.lock().unwrap().len() > 4_000);
         drop(guard);
         let last_of_first = *first.lock().unwrap().last().unwrap();
@@ -475,7 +484,16 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(15));
         let failed = Arc::new(AtomicBool::new(false));
         let f2 = failed.clone();
-        let _guard = standing.go_live(|_| {}, Box::new(move |c| if matches!(c, Capture::Failed(_)) { f2.store(true, Ordering::SeqCst) })).unwrap_or_else(|_| panic!());
+        let _guard = standing
+            .go_live(
+                |_| {},
+                Box::new(move |c| {
+                    if matches!(c, Capture::Failed(_)) {
+                        f2.store(true, Ordering::SeqCst)
+                    }
+                }),
+            )
+            .unwrap_or_else(|_| panic!());
         wait_for("failure in the session", || failed.load(Ordering::SeqCst));
     }
 }
