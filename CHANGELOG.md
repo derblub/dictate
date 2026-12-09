@@ -5,6 +5,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The **Download** list on the Model page no longer shows a model as **Installed** when this build cannot run it: a
+  Parakeet folder in a build without the Cargo feature `onnx` shows "Not available: this build has no ONNX support",
+  like the model picker and the **Installed** list above it.
+- A model or Silero VAD file whose checksum does not match the catalog is no longer shown as installed there. The row
+  says "Failed verification" and offers **Download again**, which takes the same path as a missing file: the new file
+  replaces the old one only after its SHA-256 check passes, and nothing is deleted before that. A model folder with
+  several files only gets the notice, because the download never replaces an existing folder.
+
 ## [0.3.1] - 2026-12-09
 
 ### Fixed

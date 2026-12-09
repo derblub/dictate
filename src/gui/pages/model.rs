@@ -137,21 +137,45 @@ fn use_chip(file: &str, active: bool, onnx: bool) -> UseChip {
 enum RowAction {
     Installed,
     Download,
-    /// Das Modell läuft in dieser Fassung nicht: kein Download
+    /// Die Datei ist da, passt aber nicht zur Prüfsumme des Katalogs: derselbe Download wie bei einer fehlenden Datei,
+    /// er ersetzt sie erst nach bestandener Prüfung (`downloads::download_file`: `.part`, dann umbenennen), gelöscht wird
+    /// nichts
+    Redownload,
+    /// Wie `Redownload`, aber der Download ersetzt nichts (ein Ordner aus mehreren Dateien, `downloads::download_bundle`
+    /// verweigert einen vorhandenen): kein Knopf, nur der Hinweis
+    FailedVerification,
+    /// Das Modell läuft in dieser Fassung nicht: kein Download, auch nicht „Installed“
     Unavailable(&'static str),
     /// Kein Knopf (keine Prüfsumme im Katalog)
     None,
 }
 
-fn row_action(item: &CatalogItem, have: bool, onnx: bool) -> RowAction {
-    if have {
-        RowAction::Installed
-    } else if let Some(reason) = item.spec.and_then(|entry| models::engine_unavailable(entry.engine, onnx)) {
+/// `status`: der Prüfstand der vorhandenen Datei (`verification_status`); nur bei `have` von Belang.
+fn row_action(item: &CatalogItem, have: bool, onnx: bool, status: &str) -> RowAction {
+    // Zuerst die Engine: ein vorhandenes Modell, das diese Fassung nicht ausführen kann, ist nicht „Installed“ (die Liste
+    // „Installed“ darüber sagt dasselbe)
+    if let Some(reason) = item.spec.and_then(|entry| models::engine_unavailable(entry.engine, onnx)) {
         RowAction::Unavailable(reason)
+    } else if have && status == CHECKSUM_MISMATCH {
+        if item.has_checksum() && item.spec.is_none_or(|entry| entry.files.len() == 1) {
+            RowAction::Redownload
+        } else {
+            RowAction::FailedVerification
+        }
+    } else if have {
+        RowAction::Installed
     } else if item.has_checksum() {
         RowAction::Download
     } else {
         RowAction::None
+    }
+}
+
+/// Hinweis unter einem Modell der Liste „Download“, dessen Dateien nicht zur Prüfsumme des Katalogs passen.
+fn failed_verification_note(action: &RowAction) -> &'static str {
+    match action {
+        RowAction::Redownload => "Failed verification: the file does not match the catalog checksum. Download it again to replace it; nothing is deleted before the new file is verified.",
+        _ => "Failed verification: the files do not match the catalog checksum. Move or remove the folder, then download again.",
     }
 }
 
@@ -365,6 +389,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         for c in &catalog {
             hairline(ui);
             let have = c.target_name().is_some_and(|target| app.installed.iter().any(|i| i.file == target));
+            let status = match c.target_name() {
+                Some(target) if have => verification_status(&downloads::models_dir().join(target), &app.verify),
+                _ => "Not installed",
+            };
+            let action = row_action(c, have, models::onnx_available(), status);
             ui.horizontal(|ui| {
                 let details_width = (ui.available_width() - 208.0).clamp(240.0, 570.0);
                 cell(ui, egui::vec2(details_width, 56.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
@@ -387,8 +416,17 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                             if !c.has_checksum() {
                                 ui.label(small("Unverified · no catalog checksum"));
                             }
-                            if let RowAction::Unavailable(reason) = row_action(c, have, models::onnx_available()) {
-                                ui.add(egui::Label::new(small(format!("Not available: {reason}"))).wrap());
+                            match &action {
+                                RowAction::Unavailable(reason) => {
+                                    ui.add(egui::Label::new(small(format!("Not available: {reason}"))).wrap());
+                                }
+                                RowAction::Redownload | RowAction::FailedVerification => {
+                                    ui.add(
+                                        egui::Label::new(text(failed_verification_note(&action), Size::Small, egui::FontFamily::Proportional, th().error))
+                                            .wrap(),
+                                    );
+                                }
+                                _ => {}
                             }
                         }
                     }
@@ -403,14 +441,20 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                                 cancel = Some(c.id.clone());
                             }
                         }
-                        _ => match row_action(c, have, models::onnx_available()) {
+                        _ => match action {
                             RowAction::Installed => {
                                 chip(ui, "Installed", true);
                             }
-                            RowAction::Download => {
-                                if secondary_button(ui, "Download").clicked() {
+                            RowAction::Download | RowAction::Redownload => {
+                                let label = if action == RowAction::Redownload { "Download again" } else { "Download" };
+                                let button = secondary_button(ui, label);
+                                layout_log::note(ui, || format!("model.download.{}", c.id), &button);
+                                if button.clicked() {
                                     start = Some(c.clone());
                                 }
+                            }
+                            RowAction::FailedVerification => {
+                                ui.label(text("Failed verification", Size::Small, egui::FontFamily::Proportional, th().error));
                             }
                             RowAction::Unavailable(_) => {
                                 ui.label(small("Not available"));
@@ -496,17 +540,44 @@ mod tests {
     fn parakeet_is_offered_only_in_a_build_that_can_run_it() {
         let parakeet = item("parakeet-tdt-0.6b-v3-int8");
         // Ohne ONNX: kein Download, auch wenn die Prüfsummen stimmen
-        assert_eq!(row_action(&parakeet, false, false), RowAction::Unavailable(models::NO_ONNX));
-        assert_eq!(row_action(&parakeet, false, true), RowAction::Download);
+        assert_eq!(row_action(&parakeet, false, false, "Not installed"), RowAction::Unavailable(models::NO_ONNX));
+        assert_eq!(row_action(&parakeet, false, true, "Not installed"), RowAction::Download);
         // Whisper und VAD hängen nie an ONNX
         for id in ["large-v3-turbo-q5_0", "silero-v5.1.2"] {
-            assert_eq!(row_action(&item(id), false, false), RowAction::Download, "{id}");
+            assert_eq!(row_action(&item(id), false, false, "Not installed"), RowAction::Download, "{id}");
         }
-        // Was schon da ist, bleibt „Installed“ (es zu löschen ist nicht Sache dieser Seite)
-        assert_eq!(row_action(&parakeet, true, false), RowAction::Installed);
+        // Mit ONNX bleibt, was schon da ist, „Installed“ (es zu löschen ist nicht Sache dieser Seite)
+        assert_eq!(row_action(&parakeet, true, true, "Verified"), RowAction::Installed);
+        // Ohne ONNX ist es nicht „Installed“, sondern nicht verfügbar, mit demselben Grund wie in der Liste darüber und in
+        // der Modellauswahl, auch wenn zugleich die Prüfsumme nicht stimmt
+        for status in ["Verified", "Unverified", "Verifying…", CHECKSUM_MISMATCH] {
+            assert_eq!(row_action(&parakeet, true, false, status), RowAction::Unavailable(models::NO_ONNX), "{status}");
+        }
         // Ohne Prüfsumme gibt es keinen Knopf
         let unchecked = CatalogItem { sha256: String::new(), spec: None, ..item("silero-v5.1.2") };
-        assert_eq!(row_action(&unchecked, false, true), RowAction::None);
+        assert_eq!(row_action(&unchecked, false, true, "Not installed"), RowAction::None);
+    }
+
+    #[test]
+    fn file_that_fails_verification_is_not_shown_as_installed_and_can_be_downloaded_again() {
+        let vad = item("silero-v5.1.2");
+        for onnx in [false, true] {
+            // Ein Nachweis oder eine laufende Prüfung ändert nichts an „Installed“
+            for status in ["Verified", "Unverified", "Verifying…"] {
+                assert_eq!(row_action(&vad, true, onnx, status), RowAction::Installed, "{status}");
+            }
+            // Eine Datei, die nicht zur Prüfsumme passt: derselbe Download wie bei einer fehlenden Datei
+            assert_eq!(row_action(&vad, true, onnx, CHECKSUM_MISMATCH), RowAction::Redownload);
+            assert_eq!(row_action(&item("large-v3-turbo-q5_0"), true, onnx, CHECKSUM_MISMATCH), RowAction::Redownload);
+        }
+        assert!(failed_verification_note(&RowAction::Redownload).starts_with("Failed verification"));
+        // Ein Ordner aus mehreren Dateien wird nicht ersetzt (der Download verweigert einen vorhandenen): nur der Hinweis
+        let parakeet = item("parakeet-tdt-0.6b-v3-int8");
+        assert_eq!(row_action(&parakeet, true, true, CHECKSUM_MISMATCH), RowAction::FailedVerification);
+        assert!(failed_verification_note(&RowAction::FailedVerification).contains("Move or remove the folder"));
+        // Ohne Prüfsumme im Katalog ließe sich nichts herunterladen
+        let unchecked = CatalogItem { sha256: String::new(), spec: None, ..item("silero-v5.1.2") };
+        assert_eq!(row_action(&unchecked, true, true, CHECKSUM_MISMATCH), RowAction::FailedVerification);
     }
 
     #[test]

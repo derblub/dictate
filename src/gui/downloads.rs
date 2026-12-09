@@ -455,6 +455,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Erneuter Download über eine Datei, die nicht zur Prüfsumme passt (Seite Model, „Download again“): scheitert er, bleibt
+    /// die vorhandene Datei, wie sie ist; gelingt er, ersetzt die geprüfte Datei sie samt Nachweis.
+    #[test]
+    fn download_over_a_file_that_fails_verification_replaces_it_only_after_the_check() {
+        let dir = std::env::temp_dir().join(format!("dictate-dl-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = vec![0u8; 5000];
+        std::fs::write(dir.join("m.bin"), &old).unwrap();
+        let cancel = AtomicBool::new(false);
+        let body = vec![3u8; 5000];
+
+        // Der Server liefert etwas anderes als die Prüfsumme: Fehler, die vorhandene Datei bleibt unangetastet
+        let port = serve(vec![4u8; 5000]);
+        let url = format!("http://127.0.0.1:{port}/m.bin");
+        assert!(matches!(download("fixture", &url, &sha(&body), 5000, &dir, &cancel, |_, _| {}), Err(DlError::Failed(m)) if m.contains("SHA-256")));
+        assert_eq!(std::fs::read(dir.join("m.bin")).unwrap(), old);
+        assert!(fs::read_dir(&dir).unwrap().all(|entry| !entry.unwrap().file_name().to_string_lossy().contains(".part-")));
+
+        // Passt die Antwort, ersetzt sie die Datei und der Nachweis stimmt
+        let port = serve(body.clone());
+        let url = format!("http://127.0.0.1:{port}/m.bin");
+        assert!(download("fixture", &url, &sha(&body), 5000, &dir, &cancel, |_, _| {}).is_ok());
+        assert_eq!(std::fs::read(dir.join("m.bin")).unwrap(), body);
+        assert!(dir.join(".m.bin.dictate-verified.json").is_file());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Server mit festen Kopfzeilen, zählt die Verbindungen.
     fn serve_raw(head: &'static str, body: Vec<u8>) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
         let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
