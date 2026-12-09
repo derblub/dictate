@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-09
+
 ### Fixed
 
 - A build without the Cargo feature `onnx` no longer offers Parakeet as if it could run it. The model page lists it as
@@ -143,7 +145,8 @@ The first public release of dictate. The history before it stays private; the re
 - Package for Arch Linux in the AUR (`dictate`), built from the release tag with CUDA from the system; the PKGBUILD is
   in `packaging/aur/`.
 
-[Unreleased]: https://github.com/derblub/dictate/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/derblub/dictate/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/derblub/dictate/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/derblub/dictate/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/derblub/dictate/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/derblub/dictate/compare/v0.1.0...v0.2.0
