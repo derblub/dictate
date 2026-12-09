@@ -133,6 +133,12 @@ pub fn load(cfg: &Config) -> Result<Box<dyn Engine>> {
     Ok(Box::new(whisper::WhisperEngine::load(cfg)?))
 }
 
+/// Ob ONNX Runtime in diesem Prozess nutzbar ist (Prototyp `onnx-dynamic`: die Bibliothek wird beim ersten Aufruf geladen).
+#[cfg(feature = "onnx")]
+pub fn onnx_runtime_status() -> std::result::Result<(), String> {
+    parakeet::runtime_status()
+}
+
 /// Prüft eine ausgewählte lokale Modelldatei vor dem Laden in die Engine.
 fn validate_model_file(path: &std::path::Path) -> Result<()> {
     let metadata = std::fs::metadata(path).map_err(|error| anyhow::anyhow!("reading model file {}: {error}", path.display()))?;

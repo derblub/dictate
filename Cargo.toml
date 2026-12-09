@@ -39,6 +39,9 @@ cuda = ["whisper-rs/cuda"]
 # ONNX Runtime engine for Parakeet TDT v3 (E3, PLAN-features.md). Off by default: it links the system library
 # `libonnxruntime` (Arch package `onnxruntime`), which the standard build neither needs nor requires. Orthogonal to `cuda`.
 onnx = ["dep:ort"]
+# PROTOTYPE: like `onnx`, but `libonnxruntime` is loaded at run time (`dlopen`, `ORT_DYLIB_PATH` or `libonnxruntime.so.1`)
+# instead of linked, so the build needs no onnxruntime package and a missing library is an error at the start, not a crash.
+onnx-dynamic = ["onnx", "ort/load-dynamic"]
 gui = ["dep:eframe", "dep:egui", "dep:sha2", "dep:image", "dep:skrifa"]
 ui = ["dep:gtk", "dep:gtk4-layer-shell", "dep:async-channel", "dep:niri-ipc", "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-misc"]
 

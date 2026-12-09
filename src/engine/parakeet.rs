@@ -294,7 +294,28 @@ impl Joint for OnnxJoint<'_> {
 /// wird sie einmal angelegt und nie freigegeben.
 fn environment() -> Result<ort::environment::Environment> {
     static ENV: std::sync::OnceLock<std::result::Result<ort::environment::Environment, String>> = std::sync::OnceLock::new();
-    ENV.get_or_init(|| ort::init().with_name("dictate").build().map_err(|e| format!("initializing ONNX Runtime: {e}"))).clone().map_err(|e| anyhow!(e))
+    ENV.get_or_init(|| builder().and_then(|b| b.with_name("dictate").build().map_err(|e| format!("initializing ONNX Runtime: {e}"))))
+        .clone()
+        .map_err(|e| anyhow!(e))
+}
+
+/// Der Aufbau der Umgebung. Mit `onnx-dynamic` lädt erst `init_from` die Bibliothek und gibt einen Fehler zurück; jeder
+/// andere Aufruf von `ort` vorher würde bei fehlender Bibliothek mit panic enden (`ort::api`).
+#[cfg(feature = "onnx-dynamic")]
+fn builder() -> std::result::Result<ort::environment::EnvironmentBuilder, String> {
+    let path = std::env::var("ORT_DYLIB_PATH").ok().filter(|p| !p.is_empty()).unwrap_or_else(|| "libonnxruntime.so.1".into());
+    ort::init_from(&path).map_err(|e| format!("loading ONNX Runtime ({path}): {e}"))
+}
+
+#[cfg(not(feature = "onnx-dynamic"))]
+fn builder() -> std::result::Result<ort::environment::EnvironmentBuilder, String> {
+    Ok(ort::init())
+}
+
+/// Ob ONNX Runtime in diesem Prozess nutzbar ist; ohne `onnx-dynamic` immer (der Lader hat die Bibliothek beim Start
+/// gebunden). Die Meldung nennt den Grund.
+pub fn runtime_status() -> std::result::Result<(), String> {
+    builder().map(|_| ())
 }
 
 pub struct ParakeetEngine {
