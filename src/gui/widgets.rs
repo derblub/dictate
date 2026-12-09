@@ -56,7 +56,7 @@ pub fn field<R>(ui: &mut Ui, label: &str, hint: Option<&str>, err: Option<&str>,
     }
     if let Some(e) = err {
         ui.add_space(0.0);
-        ui.label(text(e, Size::Small, FontFamily::Proportional, th().error));
+        ui.add(egui::Label::new(text(e, Size::Small, FontFamily::Proportional, th().error)).wrap());
     }
     ui.add_space(16.0);
     r

@@ -107,7 +107,8 @@ fn model_field_line(value: &str, default: &str, engine: bool, onnx: bool, verify
         Some(models::ModelProblem::EngineUnavailable(reason)) => Some(reason),
         _ => None,
     };
-    Some(field_status(verification_status(&path, verify), reason, path == expand_tilde(default)))
+    // Roher Vergleich: nur der Wert selbst ist der Standard, den `Config::render_toml` weglässt (kein Pfad, der ihm gleicht)
+    Some(field_status(verification_status(&path, verify), reason, value.trim() == default))
 }
 
 /// Was die Liste „Installed“ in der Spalte rechts zeigt.
@@ -553,6 +554,11 @@ mod tests {
         let line = model_field_line(&vad, &vad, false, false, &none).unwrap();
         assert!(line.starts_with("Verified") && line.contains("built-in default"), "{line}");
         assert!(!model_field_line(&vad, "/else", false, false, &none).unwrap().contains("built-in default"));
+        // Derselbe Pfad, anders geschrieben, steht ausdrücklich in der Datei: nicht „not set“
+        let tilde = std::path::Path::new(&vad).strip_prefix(dirs::home_dir().unwrap_or_default()).ok().map(|rel| format!("~/{}", rel.display()));
+        if let Some(tilde) = tilde {
+            assert!(!model_field_line(&tilde, &vad, false, false, &none).unwrap().contains("built-in default"));
+        }
         assert_eq!(model_field_line("  ", &vad, false, false, &none), None);
         let _ = std::fs::remove_dir_all(&dir);
     }

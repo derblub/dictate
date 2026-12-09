@@ -1240,10 +1240,7 @@ pub const fn onnx_available() -> bool {
 /// Meldung für ein Parakeet-Modell in einer Fassung ohne ONNX (Start des Daemons, Speichern der Einstellungen): nennt die
 /// Ursache und was zu tun ist, ohne Pfade.
 pub fn no_onnx_message() -> String {
-    format!(
-        "The configured speech model cannot run: {NO_ONNX}. Choose a Whisper model in Settings › Model, or install a build with ONNX support \
-         (the Arch packages dictate and dictate-cpu include it; from source: cargo install --path . --locked --features onnx, with the onnxruntime package)"
-    )
+    format!("The configured speech model cannot run: {NO_ONNX}. Choose a Whisper model, or install a build with ONNX support (the Arch packages dictate and dictate-cpu have it)")
 }
 
 /// Ob die Modellangabe ein Parakeet-Modell meint: ein Ordner (die vier ONNX-Dateien), auch ein noch nicht

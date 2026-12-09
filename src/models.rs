@@ -549,7 +549,7 @@ mod tests {
         assert_eq!(configured_problem(&dir.join("gone.bin"), &vad, false), Some(ModelProblem::Missing));
 
         let engine = ModelProblem::EngineUnavailable(NO_ONNX).message();
-        assert!(engine.contains("no ONNX support") && engine.contains("Whisper") && engine.contains("--features onnx"), "{engine}");
+        assert!(engine.contains("no ONNX support") && engine.contains("Whisper") && engine.contains("Arch packages"), "{engine}");
         assert!(!engine.contains("missing"), "{engine}");
         assert_eq!(ModelProblem::Missing.message(), "Speech model or Silero VAD is missing");
 
