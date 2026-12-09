@@ -1229,6 +1229,29 @@ pub const SILERO_VAD_ID: &str = "silero-v5.1.2";
 pub const PARAKEET_INT8_ID: &str = "parakeet-tdt-0.6b-v3-int8";
 pub const WHISPER_DEFAULT_ID: &str = "large-v3-turbo-q5_0";
 
+/// Kurzgrund, warum Parakeet in einer Fassung ohne ONNX nicht läuft (Zeile im Katalog, Hinweis am Feld).
+pub const NO_ONNX: &str = "this build has no ONNX support";
+
+/// Ob diese Fassung Modelle über ONNX Runtime (Parakeet) ausführen kann: heute das Cargo-Feature `onnx`.
+pub const fn onnx_available() -> bool {
+    cfg!(feature = "onnx")
+}
+
+/// Meldung für ein Parakeet-Modell in einer Fassung ohne ONNX (Start des Daemons, Speichern der Einstellungen): nennt die
+/// Ursache und was zu tun ist, ohne Pfade.
+pub fn no_onnx_message() -> String {
+    format!(
+        "The configured speech model cannot run: {NO_ONNX}. Choose a Whisper model in Settings › Model, or install a build with ONNX support \
+         (the Arch packages dictate and dictate-cpu include it; from source: cargo install --path . --locked --features onnx, with the onnxruntime package)"
+    )
+}
+
+/// Ob die Modellangabe ein Parakeet-Modell meint: ein Ordner (die vier ONNX-Dateien), auch ein noch nicht
+/// heruntergeladener Katalogordner. Alles andere ist eine Whisper-Datei.
+pub fn is_parakeet_path(model: &std::path::Path) -> bool {
+    model.is_dir() || model == parakeet_int8_path()
+}
+
 /// Katalog-ID des Standardmodells der gebauten Fassung.
 pub const fn default_model_id() -> &'static str {
     if cfg!(all(feature = "onnx", not(feature = "cuda"))) {
@@ -1629,6 +1652,11 @@ impl Config {
     /// Palette den Fehler beim Aufruf, die lokale Palette braucht keins). Ebenso `diagnose.model` bei eingeschalteter
     /// Diagnose.
     pub fn validate_new(&self) -> Result<(), ConfigError> {
+        // Ein Modell, das diese Fassung nicht ausführen kann (Parakeet ohne ONNX), soll am Feld scheitern, nicht erst
+        // beim Start; `validate` prüft das nicht, weil es auch beim Laden läuft und eine ältere Datei weiter laden muss.
+        if !onnx_available() && is_parakeet_path(&self.model_path()) {
+            return err("model", no_onnx_message());
+        }
         if self.palette.enabled {
             if let Err(m) = self.ai.check_model(&self.palette.model) {
                 return err("palette.model", m);
@@ -3318,5 +3346,25 @@ email = "e"
         assert!(!c("ollama", "ollama", "").serves_model("qwen2.5:7b-instruct"));
         // beim Laden kein Fehler: eine ältere Datei blockiert das Diktat nicht
         assert!(Config::from_toml(&format!("{anth}model = \"qwen2.5:7b-instruct\"")).is_ok());
+    }
+
+    #[test]
+    fn saving_rejects_a_parakeet_model_in_a_build_without_onnx() {
+        let dir = std::env::temp_dir().join(format!("dictate-config-onnx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = Config { model: dir.display().to_string(), ..Config::default() };
+        // Das Laden bleibt unberührt (eine ältere Datei lädt weiter), nur das Speichern prüft die Engine
+        assert!(c.validate().is_ok());
+        let verdict = c.validate_new();
+        assert_eq!(verdict.is_ok(), onnx_available());
+        if let Err(e) = verdict {
+            assert_eq!(e.field, "model");
+            assert!(e.to_string().contains("no ONNX support"), "{e}");
+        }
+        // Eine Whisper-Datei geht in jeder Fassung
+        c.model = dir.join("model.bin").display().to_string();
+        assert!(c.validate_new().is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

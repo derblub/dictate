@@ -24,17 +24,20 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Nachweis einer erfolgreichen SHA-256-Prüfung. Die Anzeige liest nur den Nachweis und Dateimetadaten.
+//! Nachweis einer erfolgreichen SHA-256-Prüfung. Die Anzeige liest nur den Nachweis und Dateimetadaten. Den Nachweis
+//! schreibt der Download, bei Dateien aus der Zeit davor (oder von Hand abgelegt) [`verify_installed_in`]: es hasht die
+//! vorhandenen Katalogdateien gegen die Prüfsumme des Katalogs und schreibt den Nachweis nur bei Übereinstimmung.
 
-use dictate::models::{self, CatalogEntry};
+use dictate::models::{self, CatalogEntry, CatalogFile};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::fs::{self, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-#[derive(Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct VerifiedFile {
     name: String,
     sha256: String,
@@ -105,7 +108,8 @@ pub fn is_verified(path: &Path) -> bool {
     models::CATALOG.iter().any(|entry| verified_against(path, entry))
 }
 
-fn verified_against(path: &Path, entry: &CatalogEntry) -> bool {
+/// Ob `path` (Datei oder Ordner des Eintrags) einen gültigen Nachweis für `entry` hat.
+pub fn verified_against(path: &Path, entry: &CatalogEntry) -> bool {
     let bundle = entry.files.len() > 1;
     let [first, ..] = entry.files else { return false };
     let expected_name = if bundle { entry.id } else { first.name };
@@ -129,6 +133,152 @@ fn verified_against(path: &Path, entry: &CatalogEntry) -> bool {
             let file = if bundle { path.join(expected.name) } else { path.to_owned() };
             file.symlink_metadata().is_ok_and(|meta| stored.matches(&meta))
         })
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Warum eine vorhandene Katalogdatei nicht als geprüft gilt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HashError {
+    Missing,
+    Open,
+    Inspect,
+    /// Keine reguläre Datei oder nicht die erwartete Größe
+    NotExpected,
+    Read,
+    /// Die Datei hat sich während des Hashens geändert (Größe, Zeitstempel, Inode)
+    Changed,
+    /// Anderer SHA-256 als im Katalog
+    Mismatch,
+    Cancelled,
+}
+
+impl HashError {
+    /// Zusatz hinter dem Dateinamen in einer Meldung („`vocab.txt` is missing“)
+    pub fn reason(self) -> &'static str {
+        match self {
+            HashError::Missing => "is missing",
+            HashError::Open => "cannot be opened for verification",
+            HashError::Inspect => "cannot be inspected",
+            HashError::NotExpected => "is not a regular file of the expected size",
+            HashError::Read => "cannot be read",
+            HashError::Changed => "changed while it was being verified",
+            HashError::Mismatch => "has a different SHA-256 checksum",
+            HashError::Cancelled => "was not verified (cancelled)",
+        }
+    }
+}
+
+/// Hasht die Datei `path` gegen `expected` und liefert den Nachweis aus den Metadaten desselben Deskriptors: kein
+/// Symlink (`O_NOFOLLOW`), keine Gerätedatei (`O_NONBLOCK`, nur reguläre Dateien), erwartete Größe, und Größe,
+/// Zeitstempel und Inode müssen nach dem Lesen unverändert sein, sonst wäre der Nachweis nicht an den gehashten Inhalt
+/// gebunden.
+pub fn hash_catalog_file(path: &Path, expected: &CatalogFile, cancel: &AtomicBool) -> Result<VerifiedFile, HashError> {
+    let mut input = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            HashError::Missing
+        } else {
+            HashError::Open
+        }
+    })?;
+    let before = input.metadata().map_err(|_| HashError::Inspect)?;
+    if !before.is_file() || before.len() != expected.size {
+        return Err(HashError::NotExpected);
+    }
+    let mut hash = Sha256::new();
+    let mut buf = [0; 64 * 1024];
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(HashError::Cancelled);
+        }
+        let n = input.read(&mut buf).map_err(|_| HashError::Read)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    let after = input.metadata().map_err(|_| HashError::Inspect)?;
+    if after.len() != before.len() || after.mtime() != before.mtime() || after.mtime_nsec() != before.mtime_nsec() || after.ino() != before.ino() {
+        return Err(HashError::Changed);
+    }
+    let got = hex(&hash.finalize());
+    if !got.eq_ignore_ascii_case(expected.sha256) {
+        return Err(HashError::Mismatch);
+    }
+    Ok(VerifiedFile::new(path, &got, &after))
+}
+
+/// Ergebnis der Prüfung eines Katalogeintrags durch [`verify_entry_in`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// Geprüft, Nachweis geschrieben
+    Verified,
+    /// Hatte schon einen gültigen Nachweis
+    Already,
+    /// Nicht (vollständig oder in erwarteter Größe) installiert
+    NotInstalled,
+    /// Eine Datei hat einen anderen SHA-256 als der Katalog; es gibt keinen Nachweis
+    Mismatch,
+    /// Nicht lesbar, während der Prüfung geändert oder Nachweis nicht schreibbar
+    Failed,
+    Cancelled,
+}
+
+/// Wohin der Katalogeintrag unter `dir` gehört: der Ordner mit seiner Kennung (mehrere Dateien) oder die Datei.
+pub fn entry_target(entry: &CatalogEntry, dir: &Path) -> Option<PathBuf> {
+    match entry.files {
+        [] => None,
+        [file] => Some(dir.join(file.name)),
+        _ => Some(dir.join(entry.id)),
+    }
+}
+
+/// Ob `entry` unter `dir` in erwarteter Größe liegt, aber noch keinen gültigen Nachweis hat (Kandidat für
+/// [`verify_entry_in`]); liest nur Metadaten und den Nachweis, hasht nichts.
+pub fn needs_verification(entry: &CatalogEntry, dir: &Path) -> bool {
+    entry_target(entry, dir).is_some_and(|target| models::is_entry_installed_in(entry, dir) && !verified_against(&target, entry))
+}
+
+/// Prüft einen vorhandenen Katalogeintrag unter `dir` gegen die Prüfsummen des Katalogs und schreibt bei
+/// Übereinstimmung aller Dateien den Nachweis. Ohne Treffer ändert es nichts (kein Nachweis, nichts gelöscht).
+pub fn verify_entry_in(entry: &CatalogEntry, dir: &Path, cancel: &AtomicBool) -> Verdict {
+    let Some(target) = entry_target(entry, dir) else { return Verdict::NotInstalled };
+    if verified_against(&target, entry) {
+        return Verdict::Already;
+    }
+    if !models::is_entry_installed_in(entry, dir) {
+        return Verdict::NotInstalled;
+    }
+    let mut records = Vec::with_capacity(entry.files.len());
+    for file in entry.files {
+        let path = if entry.files.len() > 1 { target.join(file.name) } else { target.clone() };
+        match hash_catalog_file(&path, file, cancel) {
+            Ok(record) => records.push(record),
+            Err(HashError::Mismatch) => return Verdict::Mismatch,
+            Err(HashError::Cancelled) => return Verdict::Cancelled,
+            Err(_) => return Verdict::Failed,
+        }
+    }
+    match write_receipt(&target, entry.id, records) {
+        Ok(()) => Verdict::Verified,
+        Err(_) => Verdict::Failed,
+    }
+}
+
+/// Wie [`verify_entry_in`] für jeden Eintrag aus `entries`, die kleinsten zuerst (die Silero-VAD ist sofort fertig,
+/// die großen Modelle folgen); `each` bekommt jedes Ergebnis, sobald es feststeht. Läuft im Hintergrund-Thread.
+pub fn verify_installed_in(entries: &[CatalogEntry], dir: &Path, cancel: &AtomicBool, mut each: impl FnMut(&CatalogEntry, Verdict)) {
+    let mut order: Vec<&CatalogEntry> = entries.iter().collect();
+    order.sort_by_key(|entry| entry.disk_bytes());
+    for entry in order {
+        let verdict = verify_entry_in(entry, dir, cancel);
+        each(entry, verdict);
+        if verdict == Verdict::Cancelled {
+            break;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -187,6 +337,130 @@ mod tests {
         assert!(is_verified(&path));
         fs::remove_file(path.join(entry.files.last().unwrap().name)).unwrap();
         assert!(!is_verified(&path));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Eintrag mit echter Prüfsumme über synthetische Inhalte (der Katalog selbst ist nicht nachzubauen)
+    fn synthetic(id: &'static str, files: &[(&'static str, &[u8])]) -> CatalogEntry {
+        let files: Vec<CatalogFile> = files
+            .iter()
+            .map(|(name, body)| CatalogFile {
+                name,
+                url: "https://huggingface.co/fixture",
+                sha256: Box::leak(hex(&Sha256::digest(body)).into_boxed_str()),
+                size: body.len() as u64,
+            })
+            .collect();
+        CatalogEntry { id, files: Box::leak(files.into_boxed_slice()), ..*models::find("silero-v5.1.2").unwrap() }
+    }
+
+    fn tmp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("dictate-selfcheck-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn existing_file_without_receipt_is_verified_by_its_checksum() {
+        let dir = tmp("single");
+        let entry = synthetic("fixture-single", &[("ggml-fixture.bin", b"silero fixture")]);
+        let path = dir.join("ggml-fixture.bin");
+        fs::write(&path, b"silero fixture").unwrap();
+        let cancel = AtomicBool::new(false);
+
+        // So liegt die Datei seit dem 22.10. da: richtige Größe und Inhalt, aber kein Nachweis
+        assert!(!verified_against(&path, &entry));
+        assert!(needs_verification(&entry, &dir));
+        assert_eq!(verify_entry_in(&entry, &dir, &cancel), Verdict::Verified);
+        assert!(verified_against(&path, &entry));
+        assert!(!needs_verification(&entry, &dir));
+        // Ein zweiter Lauf hasht nichts mehr
+        assert_eq!(verify_entry_in(&entry, &dir, &cancel), Verdict::Already);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn wrong_content_gets_no_receipt_and_leaves_the_file_alone() {
+        let dir = tmp("mismatch");
+        let entry = synthetic("fixture-mismatch", &[("ggml-fixture.bin", b"expected!")]);
+        let path = dir.join("ggml-fixture.bin");
+        fs::write(&path, b"different").unwrap(); // gleiche Größe, anderer Inhalt
+        let cancel = AtomicBool::new(false);
+        assert_eq!(verify_entry_in(&entry, &dir, &cancel), Verdict::Mismatch);
+        assert!(!verified_against(&path, &entry));
+        assert!(!receipt_path(&path, false).exists());
+        assert_eq!(fs::read(&path).unwrap(), b"different");
+        // Falsche Größe zählt gar nicht als installiert
+        fs::write(&path, b"short").unwrap();
+        assert_eq!(verify_entry_in(&entry, &dir, &cancel), Verdict::NotInstalled);
+        assert!(!needs_verification(&entry, &dir));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn symlinks_are_never_followed_or_stamped() {
+        let dir = tmp("symlink");
+        let entry = synthetic("fixture-link", &[("ggml-fixture.bin", b"content")]);
+        let elsewhere = dir.join("elsewhere.bin");
+        fs::write(&elsewhere, b"content").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, dir.join("ggml-fixture.bin")).unwrap();
+        let cancel = AtomicBool::new(false);
+        assert_eq!(verify_entry_in(&entry, &dir, &cancel), Verdict::NotInstalled);
+        assert!(!receipt_path(&dir.join("ggml-fixture.bin"), false).exists());
+        assert_eq!(hash_catalog_file(&dir.join("ggml-fixture.bin"), &entry.files[0], &cancel).err(), Some(HashError::Open));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bundle_is_verified_only_when_every_component_matches() {
+        let dir = tmp("bundle");
+        let entry = synthetic("fixture-bundle", &[("encoder.onnx", b"encoder"), ("vocab.txt", b"vocab")]);
+        let target = dir.join("fixture-bundle");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("encoder.onnx"), b"encoder").unwrap();
+        fs::write(target.join("vocab.txt"), b"VOCAB").unwrap();
+        let cancel = AtomicBool::new(false);
+        assert_eq!(verify_entry_in(&entry, &dir, &cancel), Verdict::Mismatch);
+        assert!(!target.join(".dictate-verified.json").exists());
+        fs::write(target.join("vocab.txt"), b"vocab").unwrap();
+        assert_eq!(verify_entry_in(&entry, &dir, &cancel), Verdict::Verified);
+        assert!(verified_against(&target, &entry));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn smallest_entries_come_first_and_cancel_stops_the_run() {
+        let dir = tmp("order");
+        let big = synthetic("fixture-big", &[("big.bin", &[7u8; 4096])]);
+        let small = synthetic("fixture-small", &[("small.bin", b"small")]);
+        fs::write(dir.join("big.bin"), [7u8; 4096]).unwrap();
+        fs::write(dir.join("small.bin"), b"small").unwrap();
+        let entries = [big, small];
+        let mut seen = Vec::new();
+        verify_installed_in(&entries, &dir, &AtomicBool::new(false), |entry, verdict| seen.push((entry.id, verdict)));
+        assert_eq!(seen, [("fixture-small", Verdict::Verified), ("fixture-big", Verdict::Verified)]);
+
+        // Schon geprüfte Einträge brauchen keinen Halt, ein abgebrochener Lauf endet beim ersten, der hashen müsste
+        let mut seen = Vec::new();
+        verify_installed_in(&entries, &dir, &AtomicBool::new(true), |entry, verdict| seen.push((entry.id, verdict)));
+        assert_eq!(seen, [("fixture-small", Verdict::Already), ("fixture-big", Verdict::Already)]);
+        for entry in &entries {
+            fs::remove_file(receipt_path(&dir.join(entry.files[0].name), false)).unwrap();
+        }
+        let mut seen = Vec::new();
+        verify_installed_in(&entries, &dir, &AtomicBool::new(true), |entry, verdict| seen.push((entry.id, verdict)));
+        assert_eq!(seen, [("fixture-small", Verdict::Cancelled)], "the run ends at the first cancelled entry");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cancelled_run_writes_nothing() {
+        let dir = tmp("cancel");
+        let entry = synthetic("fixture-cancel", &[("c.bin", b"cancel me")]);
+        fs::write(dir.join("c.bin"), b"cancel me").unwrap();
+        assert_eq!(verify_entry_in(&entry, &dir, &AtomicBool::new(true)), Verdict::Cancelled);
+        assert!(!receipt_path(&dir.join("c.bin"), false).exists());
         fs::remove_dir_all(dir).unwrap();
     }
 }

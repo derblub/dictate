@@ -438,6 +438,9 @@ fn missing_model_reports_not_ready_and_rejects_start_without_error_state() {
         let r = h.req(cmd);
         assert_eq!(r["ok"], false, "{r}");
         assert_eq!(r["model_missing"], true, "{r}");
+        // Der Daemon reicht die Ursache des Backends durch und verweist auf die Seite, die sie behebt
+        let error = r["error"].as_str().unwrap_or_default();
+        assert!(error.contains("Speech model or Silero VAD is missing") && error.contains("Settings › Model"), "{r}");
     }
     assert_eq!(h.state(), "idle");
     assert_eq!(h.ctl.opens.load(Ordering::SeqCst), 0);

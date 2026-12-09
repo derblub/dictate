@@ -97,9 +97,10 @@ pub trait Session: Send {
 /// Lädt das Modell und liefert eine Session.
 pub trait Backend: Send + Sync + 'static {
     fn load(&self, cfg: &Config) -> Result<Box<dyn Session>>;
-    /// Ob das konfigurierte Modell samt Silero-VAD lokal vorliegt (Attrappen liefern `true`).
-    fn ready(&self, _cfg: &Config) -> bool {
-        true
+    /// Was den Start mit dem konfigurierten Modell samt Silero-VAD verhindert, als Ursache für den User (fehlende
+    /// Dateien oder eine Engine, die diese Fassung nicht hat); `None` = bereit (Attrappen liefern `None`).
+    fn problem(&self, _cfg: &Config) -> Option<String> {
+        None
     }
 }
 
@@ -114,8 +115,8 @@ impl Backend for RealBackend {
     fn load(&self, cfg: &Config) -> Result<Box<dyn Session>> {
         session_with(crate::engine::load(cfg)?, cfg)
     }
-    fn ready(&self, cfg: &Config) -> bool {
-        crate::models::configured_models_present(cfg)
+    fn problem(&self, cfg: &Config) -> Option<String> {
+        crate::models::configured_models_problem(cfg).map(|problem| problem.message())
     }
 }
 
@@ -775,8 +776,10 @@ impl Core {
     /// `window`: die Aufnahme gehört einem Fenster (sonst der Befehlspalette, deren Text nie ins Log darf)
     fn start_listening(&mut self, app: CaptureApp, window: bool) -> std::result::Result<(), ModelMissing> {
         self.error = None;
-        if self.model != Model::Ready && !self.backend.ready(&self.cfg) {
-            return Err(ModelMissing("Speech model or Silero VAD is missing (opening Settings › Model)".into()));
+        if self.model != Model::Ready {
+            if let Some(problem) = self.backend.problem(&self.cfg) {
+                return Err(ModelMissing(format!("{problem} (opening Settings › Model)")));
+            }
         }
         if self.model == Model::Unloaded {
             self.request_load();
@@ -966,7 +969,7 @@ impl Core {
             "config": self.desired().to_json(),
             "path": self.config_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
             "schema": SCHEMA,
-            "model_ready": self.backend.ready(self.desired()),
+            "model_ready": self.backend.problem(self.desired()).is_none(),
         }))
     }
 
@@ -1072,7 +1075,7 @@ impl Core {
         if kind == ReloadKind::Model && self.model != Model::Unloaded {
             // Altes Modell zuerst freigeben (VRAM), dann bei Bedarf im Hintergrund neu laden
             let _ = self.work.send(Work::Unload);
-            if self.backend.ready(&self.cfg) {
+            if self.backend.problem(&self.cfg).is_none() {
                 self.request_load();
             } else {
                 self.model = Model::Unloaded;
@@ -2340,7 +2343,7 @@ pub fn run_at_path(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps:
         std::thread::Builder::new().name("dictate-engine".into()).spawn(move || worker_main(wrx, core_tx, backend, cfg, lt, ac))?
     };
     // Modell im Hintergrund vorladen, sobald Modell und Silero-VAD vorliegen
-    let preload = deps.backend.ready(&cfg);
+    let preload = deps.backend.problem(&cfg).is_none();
     if preload {
         let _ = wtx.send(Work::Load);
     }

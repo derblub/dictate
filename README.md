@@ -173,7 +173,9 @@ The optional Cargo feature `onnx` adds a second engine, NVIDIA Parakeet TDT 0.6B
 (`cargo install --path . --locked --no-default-features --features gui,ui,onnx` for a build without CUDA). It links the
 system library `libonnxruntime` (Arch package `onnxruntime`, provided by `onnxruntime-cpu` and `onnxruntime-cuda`); the
 build downloads no binaries. Without the feature nothing changes: the default build neither needs ONNX Runtime nor
-reads a model folder.
+reads a model folder. A build without it lists Parakeet as *not available* (no **Download**, no **Use**), rejects a
+Parakeet folder in `model` when you save the settings, and, for a configuration that already names one, reports
+"this build has no ONNX support" at the start instead of a missing model. The Arch packages above are built with it.
 
 The engine is chosen by `model` in the configuration: a file is a Whisper model (as before), a folder is a Parakeet
 model. A build with `onnx` and without `cuda` defaults to the Parakeet int8 catalog folder when `model` is omitted.
@@ -184,7 +186,10 @@ folder and set `model = "~/.local/share/dictate/models/parakeet-tdt-0.6b-v3-onnx
 model is still needed. dictate checks that the configured Whisper file or each required file in the Parakeet folder
 is a non-empty regular file before loading it. The catalog shows the engine, languages, storage, memory and license.
 The download checks every file against its SHA-256 checksum. Settings shows **Verified** when the files still match
-the recorded sizes and modification times. Local files without a matching verification record show **Unverified**. Model choice per profile is planned.
+the recorded sizes and modification times. Catalog files that are already there without such a record (downloaded by an
+older version or copied by hand) are checked against the catalog checksum in the background when the settings window
+opens, and show **Verified** afterwards; a file that does not match shows **Checksum mismatch**, and other local files show **Unverified**.
+A field whose value is the built-in default says so. Model choice per profile is planned.
 
 What differs from Whisper: Parakeet detects the language itself (a fixed `language` has no effect, and a one-word
 recording such as "Ja." may come back as "Yeah."), it takes no vocabulary hints (`vocabulary.terms` has no effect;

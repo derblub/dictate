@@ -121,10 +121,7 @@ pub fn load(cfg: &Config) -> Result<Box<dyn Engine>> {
         #[cfg(feature = "onnx")]
         return Ok(Box::new(parakeet::ParakeetEngine::load(cfg)?));
         #[cfg(not(feature = "onnx"))]
-        anyhow::bail!(
-            "{} is a folder (an ONNX model), but this build has no ONNX engine: build with `--features onnx` (needs the system package onnxruntime)",
-            cfg.model_path().display()
-        );
+        anyhow::bail!("{}", crate::config::no_onnx_message());
     }
     if cfg!(all(feature = "onnx", not(feature = "cuda"))) && path == crate::models::parakeet_int8_path() {
         anyhow::bail!(
@@ -257,5 +254,17 @@ mod tests {
         assert_eq!(e.prompts, [""]);
         assert_eq!(e.calls, ["final"]);
         assert_eq!(segs.len(), 1);
+    }
+
+    #[cfg(not(feature = "onnx"))]
+    #[test]
+    fn loading_a_parakeet_folder_without_onnx_names_the_cause() {
+        let dir = std::env::temp_dir().join(format!("dictate-engine-onnx-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = Config { model: dir.display().to_string(), ..Config::default() };
+        let error = load(&cfg).err().expect("a folder cannot load without the ONNX engine").to_string();
+        assert!(error.contains("no ONNX support") && error.contains("Whisper"), "{error}");
+        assert!(!error.contains("Silero VAD is missing"), "{error}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
