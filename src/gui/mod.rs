@@ -30,7 +30,7 @@ pub mod downloads;
 pub mod dto;
 pub mod fonts;
 pub mod layout_log;
-mod model_verification;
+pub mod model_verification;
 pub mod net;
 pub mod pages;
 pub mod store;
@@ -120,6 +120,14 @@ pub struct Source {
     pub name: String,
     pub description: String,
     pub is_default: bool,
+}
+
+/// Stand der Selbstprüfung eines Katalogeintrags
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verify {
+    /// Wird geprüft oder wartet darauf
+    Pending,
+    Done(model_verification::Verdict),
 }
 
 #[derive(Clone, Debug)]
@@ -247,6 +255,9 @@ pub struct App {
     meter_on: bool,
     meter_sent: Instant,
     pub downloads: HashMap<String, DlEntry>,
+    /// Selbstprüfung vorhandener Katalogdateien je Katalog-ID: nur Einträge, die beim Start installiert, aber ohne
+    /// Nachweis waren
+    pub verify: HashMap<&'static str, Verify>,
     pub ai_test: AiTest,
     pub profile_sel: usize,
     pub confirm_clear: bool,
@@ -262,9 +273,40 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, sock: PathBuf, start_page: Page) -> App {
-        let app = Self::with_context(cc.egui_ctx.clone(), sock, start_page);
+        let mut app = Self::with_context(cc.egui_ctx.clone(), sock, start_page);
         app.net.spawn_subscriber();
+        // Nur hier, nie in `with_context` (Tests): die Prüfung liest und beschreibt das echte Modellverzeichnis
+        app.start_verification_in(models::CATALOG, models::models_dir());
         app
+    }
+
+    /// Prüft vorhandene Katalogdateien ohne Nachweis im Hintergrund gegen die Prüfsummen des Katalogs und schreibt die
+    /// Nachweise (`model_verification::verify_installed_in`); die Silero-VAD (885 KB) ist sofort fertig. Läuft
+    /// einmal je Fenster: ein Fehlschlag (anderer SHA-256, nicht schreibbar) löst keine neue Prüfung aus.
+    pub fn start_verification_in(&mut self, entries: &'static [models::CatalogEntry], dir: PathBuf) {
+        let pending: Vec<&'static models::CatalogEntry> = entries.iter().filter(|entry| model_verification::needs_verification(entry, &dir)).collect();
+        if pending.is_empty() {
+            return;
+        }
+        for entry in &pending {
+            self.verify.insert(entry.id, Verify::Pending);
+        }
+        let (tx, ctx) = (self.net.sender(), self.ctx.clone());
+        let spawned = std::thread::Builder::new().name("dictate-verify".into()).spawn(move || {
+            // Im Hintergrund, ohne ein laufendes Diktat zu stören: nice 10 nur für diesen Thread (Linux: je Thread)
+            // SAFETY: setpriority mit `who` = 0 betrifft den aufrufenden Thread und hat keine Zeigerargumente.
+            unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            model_verification::verify_installed_in(entries, &dir, &cancel, |entry, verdict| {
+                if tx.send(Msg::Verified(entry.id, verdict)).is_ok() {
+                    ctx.request_repaint();
+                }
+            });
+        });
+        if spawned.is_err() {
+            // Ohne Thread bleibt es bei „Unverified“ statt ewig „Verifying…“
+            self.verify.clear();
+        }
     }
 
     pub fn with_context(ctx: egui::Context, sock: PathBuf, start_page: Page) -> App {
@@ -297,6 +339,7 @@ impl App {
             meter_on: false,
             meter_sent: Instant::now(),
             downloads: HashMap::new(),
+            verify: HashMap::new(),
             ai_test: AiTest::default(),
             profile_sel: 0,
             confirm_clear: false,
@@ -447,6 +490,9 @@ impl App {
             Msg::Event(v) => self.on_event(v),
             Msg::Reply { tag, res } => self.on_reply(tag, res),
             Msg::Download(p) => self.on_download(p),
+            Msg::Verified(id, verdict) => {
+                self.verify.insert(id, Verify::Done(verdict));
+            }
         }
     }
 
@@ -628,6 +674,17 @@ impl App {
     }
 
     pub fn start_download_in(&mut self, c: &CatalogItem, dir: PathBuf) {
+        // Wie die Seite „Model“: nichts herunterladen, was diese Fassung nicht ausführen kann
+        if let Some(reason) = c.spec.and_then(|entry| models::engine_unavailable_here(entry.engine)) {
+            self.downloads.insert(
+                c.id.clone(),
+                DlEntry {
+                    progress: Progress { id: c.id.clone(), done: 0, total: c.size, state: DlState::Failed(format!("Not available: {reason}")) },
+                    job: None,
+                },
+            );
+            return;
+        }
         let job = match c.spec {
             Some(entry) if entry.files.len() > 1 => downloads::start_entry(entry, dir, self.net.sender(), self.ctx.clone()),
             _ => downloads::start(c.id.clone(), c.url.clone(), c.sha256.clone(), c.size, dir, self.net.sender(), self.ctx.clone()),
@@ -1027,6 +1084,8 @@ mod tests {
                     size: 5,
                 },
             ])),
+            // Ein Ordner mit mehreren Dateien wie Parakeet, aber ohne dessen Engine: der Download läuft in jeder Fassung
+            engine: models::Engine::Whisper,
             ..*models::find(models::PARAKEET_INT8_ID).unwrap()
         }));
         let vad_entry: &'static models::CatalogEntry = Box::leak(Box::new(models::CatalogEntry {
@@ -1100,5 +1159,48 @@ mod tests {
         std::fs::write(&vad, b"vad").unwrap();
         assert_eq!(default_start_page(&cfg), Page::General);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_check_verifies_existing_files_and_reports_each_entry() {
+        use sha2::Digest as _;
+        let dir = std::env::temp_dir().join(format!("dictate-gui-selfcheck-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let body: &[u8] = b"a model that was downloaded before the receipts existed";
+        let file = models::CatalogFile {
+            name: "ggml-selfcheck.bin",
+            url: "https://huggingface.co/fixture",
+            sha256: Box::leak(model_verification::hex(&sha2::Sha256::digest(body)).into_boxed_str()),
+            size: body.len() as u64,
+        };
+        let entries: &'static [models::CatalogEntry] =
+            Box::leak(Box::new([models::CatalogEntry { id: "selfcheck", files: Box::leak(Box::new([file])), ..*models::find("silero-v5.1.2").unwrap() }]));
+        std::fs::write(dir.join(file.name), body).unwrap();
+
+        let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::Model);
+        app.start_verification_in(entries, dir.clone());
+        assert_eq!(app.verify.get("selfcheck"), Some(&Verify::Pending), "the label says Verifying until the thread reports");
+        let rx_msg = app.rx.recv_timeout(Duration::from_secs(10)).expect("the check reports back");
+        app.handle(rx_msg);
+        assert_eq!(app.verify.get("selfcheck"), Some(&Verify::Done(model_verification::Verdict::Verified)));
+        assert!(model_verification::verified_against(&dir.join(file.name), &entries[0]));
+
+        // Ein zweites Fenster (oder ein Neustart) hasht nichts mehr: kein Eintrag wartet
+        let mut again = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::Model);
+        again.start_verification_in(entries, dir.clone());
+        assert!(again.verify.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(feature = "onnx"))]
+    #[test]
+    fn parakeet_download_is_refused_without_onnx() {
+        let mut app = App::with_context(egui::Context::default(), PathBuf::from("/nonexistent/dictate.sock"), Page::Model);
+        let parakeet = CatalogItem::from_entry(models::find(models::PARAKEET_INT8_ID).unwrap());
+        app.start_download_in(&parakeet, std::env::temp_dir().join("dictate-never-created"));
+        let entry = &app.downloads[models::PARAKEET_INT8_ID];
+        assert!(entry.job.is_none());
+        assert!(matches!(&entry.progress.state, DlState::Failed(m) if m.contains("no ONNX support")));
     }
 }

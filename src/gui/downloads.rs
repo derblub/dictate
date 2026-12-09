@@ -26,13 +26,13 @@
 
 //! Modell-Downloads im Hintergrund-Thread: Fortschritt, SHA-256-Prüfung, erst in `.part`, dann umbenennen.
 
-use super::model_verification::{write_receipt, VerifiedFile};
+use super::model_verification::{hash_catalog_file, hex, write_receipt, HashError, VerifiedFile};
 use super::net::Msg;
 use dictate::{http, models};
 use sha2::{Digest, Sha256};
 use std::ffi::CString;
 use std::fs::{self, OpenOptions, TryLockError};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -344,32 +344,12 @@ fn existing_error(dir: &Path, reason: &str) -> DlError {
     DlError::Failed(format!("Existing model folder {}: {reason}. Move or remove the folder, then download again.", dir.display()))
 }
 
-fn verify_existing(dir: &Path, file: &models::CatalogFile, cancel: &AtomicBool) -> Result<(), DlError> {
+fn verify_existing(dir: &Path, file: &models::CatalogFile, cancel: &AtomicBool) -> Result<VerifiedFile, DlError> {
     check_cancel(cancel)?;
-    let error = |reason| existing_error(dir, &format!("{} {reason}", file.name));
-    let mut input = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(dir.join(file.name))
-        .map_err(|e| error(if e.kind() == io::ErrorKind::NotFound { "is missing" } else { "cannot be opened for verification" }))?;
-    let meta = input.metadata().map_err(|_| error("cannot be inspected"))?;
-    if !meta.is_file() || meta.len() != file.size {
-        return Err(error("is not a regular file of the expected size"));
-    }
-    let mut hash = Sha256::new();
-    let mut buf = [0; 64 * 1024];
-    loop {
-        check_cancel(cancel)?;
-        let n = input.read(&mut buf).map_err(|_| error("cannot be read"))?;
-        if n == 0 {
-            break;
-        }
-        hash.update(&buf[..n]);
-    }
-    if !hex(&hash.finalize()).eq_ignore_ascii_case(file.sha256) {
-        return Err(error("has a different SHA-256 checksum"));
-    }
-    Ok(())
+    hash_catalog_file(&dir.join(file.name), file, cancel).map_err(|error| match error {
+        HashError::Cancelled => DlError::Cancelled,
+        other => existing_error(dir, &format!("{} {}", file.name, other.reason())),
+    })
 }
 
 fn rename_bundle(stage: &Path, target: &Path) -> Result<(), DlError> {
@@ -387,13 +367,10 @@ fn rename_bundle(stage: &Path, target: &Path) -> Result<(), DlError> {
     Err(fail(error))
 }
 
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
 
     #[test]
     fn name_from_url() {

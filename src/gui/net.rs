@@ -57,8 +57,13 @@ pub enum Tag {
 pub enum Msg {
     Connected(bool),
     Event(Value),
-    Reply { tag: Tag, res: Result<Value, String> },
+    Reply {
+        tag: Tag,
+        res: Result<Value, String>,
+    },
     Download(super::downloads::Progress),
+    /// Ergebnis der Selbstprüfung eines vorhandenen Katalogeintrags (Katalog-ID)
+    Verified(&'static str, super::model_verification::Verdict),
 }
 
 #[derive(Clone)]

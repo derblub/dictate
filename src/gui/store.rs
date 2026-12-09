@@ -48,10 +48,14 @@ pub fn load(path: &Path) -> Result<Settings, String> {
     Settings::from_value(cfg.to_json())
 }
 
-/// Prüft mit der Validierung aus `config.rs` und schreibt die Datei.
+/// Prüft mit der Validierung aus `config.rs` (gegenüber der bisher gespeicherten Datei, siehe
+/// `Config::validate_save`) und schreibt die Datei.
 pub fn save(path: &Path, s: &Settings) -> Result<(), FieldError> {
-    let cfg = crate::config::Config::from_value(s.to_value())
-        .and_then(|c| c.validate_new().map(|()| c))
+    use crate::config::Config;
+    // Fehlt die Datei, gelten die Defaults; eine unlesbare Datei ist keine bekannte Konfiguration
+    let current = if path.exists() { Config::load(Some(path)).ok() } else { Some(Config::default()) };
+    let cfg = Config::from_value(s.to_value())
+        .and_then(|c| c.validate_save(current.as_ref()).map(|()| c))
         .map_err(|e| FieldError { field: (!e.field.is_empty()).then_some(e.field), msg: e.msg })?;
     cfg.save(path).map_err(|e| FieldError { field: None, msg: format!("{e:#}") })
 }
@@ -296,6 +300,33 @@ mod tests {
     fn missing_file_gives_defaults() {
         let p = tmp("none");
         assert_eq!(load(&p).unwrap(), Settings::default());
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
+    fn unchanged_unavailable_model_does_not_block_saving_other_settings() {
+        let p = tmp("unavailable-model");
+        let folder = p.parent().unwrap().join("parakeet");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(&p, format!("model = \"{}\"\n", folder.display())).unwrap();
+        let mut s = load(&p).unwrap();
+        s.language = "en".into();
+        // Das Modell steht schon so in der Datei: auch ohne ONNX geht das Speichern des Übrigen durch
+        save(&p, &s).unwrap();
+        assert!(std::fs::read_to_string(&p).unwrap().contains("language = \"en\""));
+
+        // Erst die Wahl eines solchen Modells scheitert, am Feld model, wenn die Fassung es nicht ausführen kann
+        let other = p.parent().unwrap().join("other-folder");
+        std::fs::create_dir_all(&other).unwrap();
+        s.model = other.display().to_string();
+        let verdict = save(&p, &s);
+        if cfg!(feature = "onnx") {
+            verdict.unwrap();
+        } else {
+            let e = verdict.unwrap_err();
+            assert_eq!(e.field.as_deref(), Some("model"));
+            assert!(e.msg.contains("no ONNX support"), "{}", e.msg);
+        }
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 }

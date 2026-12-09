@@ -107,8 +107,8 @@ impl Backend for MockBackend {
         Ok(Box::new(MockSession { ctl: self.0.clone(), samples: 0, since_tick: 0, ticks: 0 }))
     }
 
-    fn ready(&self, _cfg: &Config) -> bool {
-        !self.0.model_missing.load(Ordering::SeqCst)
+    fn problem(&self, _cfg: &Config) -> Option<String> {
+        self.0.model_missing.load(Ordering::SeqCst).then(|| "Speech model or Silero VAD is missing".into())
     }
 }
 

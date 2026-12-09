@@ -28,7 +28,10 @@
 //! (Fortschritt, SHA-256-Prüfung), der Daemon liefert hier nur die Daten für `list_models`.
 
 use crate::config::SILERO_VAD_FILE;
-pub use crate::config::{default_model_id, models_dir, parakeet_int8_path, PARAKEET_INT8_ID, SILERO_VAD_ID, WHISPER_DEFAULT_ID};
+pub use crate::config::{
+    default_model_id, is_parakeet_path, models_dir, no_onnx_message, onnx_available, parakeet_int8_path, NO_ONNX, PARAKEET_INT8_ID, SILERO_VAD_ID,
+    WHISPER_DEFAULT_ID,
+};
 use serde_json::{json, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -248,21 +251,73 @@ fn parakeet_folder_present(dir: &std::path::Path) -> bool {
         && non_empty_file(&dir.join("vocab.txt"))
 }
 
-/// Prüft ohne Hashing, ob Modellpfad und Silero-VAD lokal vorliegen.
+/// Warum `engine` mit `onnx` (siehe [`onnx_available`]) nicht läuft; `None` = sie läuft. Reine Funktion, damit beide
+/// Zweige in einer Fassung prüfbar sind.
+pub fn engine_unavailable(engine: Engine, onnx: bool) -> Option<&'static str> {
+    match engine {
+        Engine::Parakeet if !onnx => Some(NO_ONNX),
+        _ => None,
+    }
+}
+
+/// [`engine_unavailable`] für diese Fassung.
+pub fn engine_unavailable_here(engine: Engine) -> Option<&'static str> {
+    engine_unavailable(engine, onnx_available())
+}
+
+/// Was den Start mit dem konfigurierten Modell verhindert.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelProblem {
+    /// Das Modell braucht eine Engine, die diese Fassung nicht hat (Grund wie [`NO_ONNX`]); Herunterladen hilft nicht.
+    EngineUnavailable(&'static str),
+    /// Modell oder Silero-VAD liegt nicht (nichtleer) vor.
+    Missing,
+}
+
+impl ModelProblem {
+    /// Ursache für Meldungen an den User (englisch, ohne Pfade).
+    pub fn message(&self) -> String {
+        match self {
+            ModelProblem::EngineUnavailable(_) => no_onnx_message(),
+            ModelProblem::Missing => "Speech model or Silero VAD is missing".into(),
+        }
+    }
+}
+
+/// Ob das Modell unter `model` eine Engine braucht, die diese Fassung nicht hat (`onnx` wie bei [`engine_unavailable`]);
+/// ohne Blick auf die Dateien.
+pub fn model_engine_problem(model: &std::path::Path, onnx: bool) -> Option<ModelProblem> {
+    is_parakeet_path(model).then(|| engine_unavailable(Engine::Parakeet, onnx)).flatten().map(ModelProblem::EngineUnavailable)
+}
+
+/// Prüft ohne Hashing, ob das Modell unter `model` mit der Silero-VAD unter `vad` starten kann; `onnx` wie bei
+/// [`engine_unavailable`]. Eine fehlende Engine geht vor: Herunterladen würde daran nichts ändern.
+pub fn configured_problem(model: &std::path::Path, vad: &std::path::Path, onnx: bool) -> Option<ModelProblem> {
+    if let Some(problem) = model_engine_problem(model, onnx) {
+        return Some(problem);
+    }
+    let model_ok = if is_parakeet_path(model) { parakeet_folder_present(model) } else { non_empty_file(model) };
+    (!(model_ok && non_empty_file(vad))).then_some(ModelProblem::Missing)
+}
+
+/// [`configured_problem`] für diese Fassung.
+pub fn configured_paths_problem(model: &std::path::Path, vad: &std::path::Path) -> Option<ModelProblem> {
+    configured_problem(model, vad, onnx_available())
+}
+
+/// Prüft ohne Hashing, ob Modellpfad und Silero-VAD lokal vorliegen und das Modell in dieser Fassung läuft.
 pub fn configured_paths_present(model: &std::path::Path, vad: &std::path::Path) -> bool {
-    let model_ok = if model.is_dir() {
-        cfg!(feature = "onnx") && parakeet_folder_present(model)
-    } else if cfg!(all(feature = "onnx", not(feature = "cuda"))) && model == parakeet_int8_path() {
-        false
-    } else {
-        non_empty_file(model)
-    };
-    model_ok && non_empty_file(vad)
+    configured_paths_problem(model, vad).is_none()
+}
+
+/// Was den Start mit dem konfigurierten Erkennungsmodell samt Silero-VAD verhindert (`None` = bereit).
+pub fn configured_models_problem(cfg: &crate::config::Config) -> Option<ModelProblem> {
+    configured_paths_problem(&cfg.model_path(), &cfg.vad_model_path())
 }
 
 /// Prüft ohne Hashing, ob das konfigurierte Erkennungsmodell samt Silero-VAD lokal vorliegt.
 pub fn configured_models_present(cfg: &crate::config::Config) -> bool {
-    configured_paths_present(&cfg.model_path(), &cfg.vad_model_path())
+    configured_models_problem(cfg).is_none()
 }
 
 /// Eine installierte Modelldatei.
@@ -452,6 +507,58 @@ mod tests {
         }
         assert_eq!(configured_models_present(&cfg), cfg!(feature = "onnx"));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parakeet_needs_onnx_support_and_nothing_else_does() {
+        assert_eq!(engine_unavailable(Engine::Parakeet, false), Some(NO_ONNX));
+        assert_eq!(engine_unavailable(Engine::Parakeet, true), None);
+        for engine in [Engine::Whisper, Engine::SileroVad] {
+            assert_eq!(engine_unavailable(engine, false), None);
+            assert_eq!(engine_unavailable(engine, true), None);
+        }
+        assert_eq!(engine_unavailable_here(Engine::Parakeet).is_none(), cfg!(feature = "onnx"));
+    }
+
+    #[test]
+    fn startup_problem_names_the_real_cause() {
+        let dir = std::env::temp_dir().join(format!("dictate-problem-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let parakeet = dir.join("parakeet");
+        std::fs::create_dir_all(&parakeet).unwrap();
+        for name in ["nemo128.onnx", "encoder-model.int8.onnx", "decoder_joint-model.int8.onnx", "vocab.txt"] {
+            std::fs::write(parakeet.join(name), b"x").unwrap();
+        }
+        let vad = dir.join("vad.bin");
+        std::fs::write(&vad, b"vad").unwrap();
+        let whisper = dir.join("model.bin");
+        std::fs::write(&whisper, b"whisper").unwrap();
+
+        // Ein vollständiges Parakeet-Modell samt VAD: ohne ONNX ist die Engine die Ursache, nicht fehlende Dateien
+        assert_eq!(configured_problem(&parakeet, &vad, false), Some(ModelProblem::EngineUnavailable(NO_ONNX)));
+        assert_eq!(configured_problem(&parakeet, &vad, true), None);
+        // Auch ein noch leerer Ordner: Herunterladen würde ohne ONNX nichts ändern
+        let empty = dir.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert_eq!(configured_problem(&empty, &vad, false), Some(ModelProblem::EngineUnavailable(NO_ONNX)));
+        assert_eq!(configured_problem(&empty, &vad, true), Some(ModelProblem::Missing));
+        // Whisper hängt nie an ONNX
+        assert_eq!(configured_problem(&whisper, &vad, false), None);
+        assert_eq!(configured_problem(&whisper, &dir.join("gone.bin"), false), Some(ModelProblem::Missing));
+        assert_eq!(configured_problem(&dir.join("gone.bin"), &vad, false), Some(ModelProblem::Missing));
+
+        let engine = ModelProblem::EngineUnavailable(NO_ONNX).message();
+        assert!(engine.contains("no ONNX support") && engine.contains("Whisper") && engine.contains("Arch packages"), "{engine}");
+        assert!(!engine.contains("missing"), "{engine}");
+        assert_eq!(ModelProblem::Missing.message(), "Speech model or Silero VAD is missing");
+
+        // Der Weg über die Konfiguration, den der Daemon nimmt
+        let cfg = crate::config::Config { model: parakeet.display().to_string(), vad_model: vad.display().to_string(), ..Default::default() };
+        assert_eq!(configured_models_problem(&cfg).is_none(), cfg!(feature = "onnx"));
+        if !cfg!(feature = "onnx") {
+            assert_eq!(configured_models_problem(&cfg), Some(ModelProblem::EngineUnavailable(NO_ONNX)));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -24,11 +24,12 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-use crate::gui::{downloads, downloads::DlState, layout_log, theme::*, widgets::*, App, CatalogItem};
+use crate::gui::model_verification::Verdict;
+use crate::gui::{downloads, downloads::DlState, layout_log, theme::*, widgets::*, App, CatalogItem, Verify};
 use egui::Ui;
 
 use dictate::config::expand_tilde;
-use dictate::models::{CatalogEntry, Engine, Languages};
+use dictate::models::{self, CatalogEntry, Engine, Languages};
 
 fn metadata(entry: &CatalogEntry) -> [String; 3] {
     let engine = match entry.engine {
@@ -56,6 +57,101 @@ fn verification_label(path: &std::path::Path) -> &'static str {
         "Verified"
     } else {
         "Unverified"
+    }
+}
+
+/// Der Katalogeintrag zu einem Dateinamen im Modellordner: bei einer Datei ihr Name, bei einem Ordner die Kennung.
+fn catalog_entry_named(name: &str) -> Option<&'static CatalogEntry> {
+    models::CATALOG.iter().find(|entry| match entry.files {
+        [file] => file.name == name,
+        _ => entry.id == name,
+    })
+}
+
+/// Prüfstand einer Datei, die nicht zum Katalog passt
+const CHECKSUM_MISMATCH: &str = "Checksum mismatch";
+
+/// Prüfstand eines Modells einschließlich der Selbstprüfung: „Unverified“ heißt „wird geprüft“, solange sie läuft,
+/// und „Checksum mismatch“, wenn die Datei nicht zum Katalog passt.
+fn verification_status(path: &std::path::Path, verify: &std::collections::HashMap<&'static str, Verify>) -> &'static str {
+    let base = verification_label(path);
+    if base != "Unverified" {
+        return base;
+    }
+    match path.file_name().and_then(|name| name.to_str()).and_then(catalog_entry_named).and_then(|entry| verify.get(entry.id)) {
+        Some(Verify::Pending) => "Verifying…",
+        Some(Verify::Done(Verdict::Mismatch)) => CHECKSUM_MISMATCH,
+        _ => base,
+    }
+}
+
+/// Zeile unter einem Modellfeld. Läuft das Modell in dieser Fassung nicht (`engine_problem`), steht das statt
+/// „Verified“ da, eine Abweichung von der Prüfsumme bleibt daneben sichtbar; ein Wert gleich dem eingebauten Standard
+/// (`is_default`) steht nicht in der Config und wird so benannt.
+fn field_status(status: &str, engine_problem: Option<&str>, is_default: bool) -> String {
+    let mut line = match engine_problem {
+        Some(reason) if status == CHECKSUM_MISMATCH => format!("Not available: {reason}  ·  {status}"),
+        Some(reason) => format!("Not available: {reason}"),
+        None => status.to_string(),
+    };
+    if is_default {
+        line.push_str("  ·  built-in default (not set in the config)");
+    }
+    line
+}
+
+/// Die Zeile unter einem Modellfeld für den Wert `value` aus den Einstellungen; `None` bei leerem Wert. `engine`: das
+/// Feld nimmt ein Modell mit eigener Engine (Parakeet); `default` ist der eingebaute Standard des Felds.
+fn model_field_line(value: &str, default: &str, engine: bool, onnx: bool, verify: &std::collections::HashMap<&'static str, Verify>) -> Option<String> {
+    if value.trim().is_empty() {
+        return None;
+    }
+    let path = expand_tilde(value.trim());
+    let reason = match engine.then(|| models::model_engine_problem(&path, onnx)).flatten() {
+        Some(models::ModelProblem::EngineUnavailable(reason)) => Some(reason),
+        _ => None,
+    };
+    // Roher Vergleich: nur der Wert selbst ist der Standard, den `Config::render_toml` weglässt (kein Pfad, der ihm gleicht)
+    Some(field_status(verification_status(&path, verify), reason, value.trim() == default))
+}
+
+/// Was die Liste „Installed“ in der Spalte rechts zeigt.
+#[derive(Debug, PartialEq, Eq)]
+enum UseChip {
+    Use,
+    InUse,
+    /// Das Modell läuft in dieser Fassung nicht (Grund wie `models::NO_ONNX`): kein Knopf, der in einen Fehlstart führt
+    Unavailable(&'static str),
+}
+
+fn use_chip(file: &str, active: bool, onnx: bool) -> UseChip {
+    match catalog_entry_named(file).and_then(|entry| models::engine_unavailable(entry.engine, onnx)) {
+        Some(reason) => UseChip::Unavailable(reason),
+        None if active => UseChip::InUse,
+        None => UseChip::Use,
+    }
+}
+
+/// Was die Liste „Download“ in der Spalte rechts zeigt.
+#[derive(Debug, PartialEq, Eq)]
+enum RowAction {
+    Installed,
+    Download,
+    /// Das Modell läuft in dieser Fassung nicht: kein Download
+    Unavailable(&'static str),
+    /// Kein Knopf (keine Prüfsumme im Katalog)
+    None,
+}
+
+fn row_action(item: &CatalogItem, have: bool, onnx: bool) -> RowAction {
+    if have {
+        RowAction::Installed
+    } else if let Some(reason) = item.spec.and_then(|entry| models::engine_unavailable(entry.engine, onnx)) {
+        RowAction::Unavailable(reason)
+    } else if item.has_checksum() {
+        RowAction::Download
+    } else {
+        RowAction::None
     }
 }
 
@@ -180,13 +276,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
     group(ui, "Active model", |ui| {
         let s = &mut app.edited;
-        let local_status = |path: &str| (!path.trim().is_empty()).then(|| verification_label(&expand_tilde(path.trim())));
-        let model_status = local_status(&s.model);
-        let vad_status = local_status(&s.vad_model);
-        field(ui, "Model file or folder", model_status, errs[0].as_deref(), |ui, e| {
+        let onnx = models::onnx_available();
+        let model_status = model_field_line(&s.model, &dictate::config::default_model(), true, onnx, &app.verify);
+        let vad_status = model_field_line(&s.vad_model, &dictate::config::default_vad_model(), false, onnx, &app.verify);
+        field(ui, "Model file or folder", model_status.as_deref(), errs[0].as_deref(), |ui, e| {
             mono_edit(ui, &mut s.model, e, 520.0);
         });
-        field(ui, "Voice activity model", vad_status, errs[1].as_deref(), |ui, e| {
+        field(ui, "Voice activity model", vad_status.as_deref(), errs[1].as_deref(), |ui, e| {
             mono_edit(ui, &mut s.vad_model, e, 520.0);
         });
         field(ui, "CPU threads", None, errs[2].as_deref(), |ui, e| {
@@ -204,23 +300,52 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         for m in &app.installed {
             let voice_activity = is_voice_activity_model(&m.file);
             hairline(ui);
+            let state = {
+                let active = same_model_path(installed_model_field(&mut app.edited, voice_activity), &m.file);
+                use_chip(&m.file, active, models::onnx_available())
+            };
+            let status = verification_status(&downloads::models_dir().join(&m.file), &app.verify);
             ui.horizontal(|ui| {
+                // Immer zwei Zeilen links (Name und Art oder Grund), damit Größe, Prüfstand und Knopf auf der Mitte der Zeile
+                // liegen; der Grund steht hier und bricht um, statt über die Spalte hinauszuragen
                 cell(ui, egui::vec2(380.0, 40.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.vertical(|ui| {
                         ui.label(mono(&m.file));
-                        if voice_activity {
-                            ui.label(small("Voice activity model"));
+                        match &state {
+                            UseChip::Unavailable(reason) => {
+                                ui.add(egui::Label::new(small(format!("Not available: {reason}"))).wrap());
+                            }
+                            _ if voice_activity => {
+                                ui.label(small("Voice activity model"));
+                            }
+                            _ => {
+                                ui.label(small("Speech model"));
+                            }
                         }
                     });
                 });
                 cell(ui, egui::vec2(80.0, 40.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.label(small(human(m.size)));
                 });
-                ui.label(small(verification_label(&downloads::models_dir().join(&m.file))));
-                let field = installed_model_field(&mut app.edited, voice_activity);
-                let active = same_model_path(field, &m.file);
-                if chip(ui, if active { "In use" } else { "Use" }, active).clicked() && !active {
-                    *field = config_path_for(&m.file);
+                // Feste Breite mit Luft zum Knopf, damit dessen Zeilen auch bei „Checksum mismatch“ untereinander stehen;
+                // eine Abweichung von der Prüfsumme steht in der Fehlerfarbe, nicht wie „Verified“
+                cell(ui, egui::vec2(150.0, 40.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    if status == CHECKSUM_MISMATCH {
+                        ui.label(text(status, Size::Small, egui::FontFamily::Proportional, th().error));
+                    } else {
+                        ui.label(small(status));
+                    }
+                });
+                match state {
+                    UseChip::Unavailable(_) => {
+                        ui.label(small("Not available"));
+                    }
+                    state => {
+                        let active = state == UseChip::InUse;
+                        if chip(ui, if active { "In use" } else { "Use" }, active).clicked() && !active {
+                            *installed_model_field(&mut app.edited, voice_activity) = config_path_for(&m.file);
+                        }
+                    }
                 }
             });
         }
@@ -262,6 +387,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                             if !c.has_checksum() {
                                 ui.label(small("Unverified · no catalog checksum"));
                             }
+                            if let RowAction::Unavailable(reason) = row_action(c, have, models::onnx_available()) {
+                                ui.add(egui::Label::new(small(format!("Not available: {reason}"))).wrap());
+                            }
                         }
                     }
                 });
@@ -275,13 +403,20 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                                 cancel = Some(c.id.clone());
                             }
                         }
-                        _ => {
-                            if have {
+                        _ => match row_action(c, have, models::onnx_available()) {
+                            RowAction::Installed => {
                                 chip(ui, "Installed", true);
-                            } else if c.has_checksum() && secondary_button(ui, "Download").clicked() {
-                                start = Some(c.clone());
                             }
-                        }
+                            RowAction::Download => {
+                                if secondary_button(ui, "Download").clicked() {
+                                    start = Some(c.clone());
+                                }
+                            }
+                            RowAction::Unavailable(_) => {
+                                ui.label(small("Not available"));
+                            }
+                            RowAction::None => {}
+                        },
                     }
                 });
             });
@@ -350,6 +485,109 @@ mod tests {
         let stamp = crate::gui::model_verification::VerifiedFile::new(&path, file.sha256, &created.metadata().unwrap());
         crate::gui::model_verification::write_receipt(&path, entry.id, vec![stamp]).unwrap();
         assert_eq!(verification_label(&path), "Verified");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn item(id: &str) -> CatalogItem {
+        CatalogItem::from_entry(models::find(id).unwrap())
+    }
+
+    #[test]
+    fn parakeet_is_offered_only_in_a_build_that_can_run_it() {
+        let parakeet = item("parakeet-tdt-0.6b-v3-int8");
+        // Ohne ONNX: kein Download, auch wenn die Prüfsummen stimmen
+        assert_eq!(row_action(&parakeet, false, false), RowAction::Unavailable(models::NO_ONNX));
+        assert_eq!(row_action(&parakeet, false, true), RowAction::Download);
+        // Whisper und VAD hängen nie an ONNX
+        for id in ["large-v3-turbo-q5_0", "silero-v5.1.2"] {
+            assert_eq!(row_action(&item(id), false, false), RowAction::Download, "{id}");
+        }
+        // Was schon da ist, bleibt „Installed“ (es zu löschen ist nicht Sache dieser Seite)
+        assert_eq!(row_action(&parakeet, true, false), RowAction::Installed);
+        // Ohne Prüfsumme gibt es keinen Knopf
+        let unchecked = CatalogItem { sha256: String::new(), spec: None, ..item("silero-v5.1.2") };
+        assert_eq!(row_action(&unchecked, false, true), RowAction::None);
+    }
+
+    #[test]
+    fn installed_parakeet_gets_no_use_button_without_onnx() {
+        assert_eq!(use_chip("parakeet-tdt-0.6b-v3-int8", false, false), UseChip::Unavailable(models::NO_ONNX));
+        // Auch ein bereits gewähltes Parakeet-Modell ist nicht „In use“, wenn es nicht läuft
+        assert_eq!(use_chip("parakeet-tdt-0.6b-v3-int8", true, false), UseChip::Unavailable(models::NO_ONNX));
+        assert_eq!(use_chip("parakeet-tdt-0.6b-v3-int8", false, true), UseChip::Use);
+        assert_eq!(use_chip("parakeet-tdt-0.6b-v3-int8", true, true), UseChip::InUse);
+        for onnx in [false, true] {
+            assert_eq!(use_chip("ggml-small.bin", false, onnx), UseChip::Use);
+            assert_eq!(use_chip("ggml-silero-v5.1.2.bin", true, onnx), UseChip::InUse);
+            assert_eq!(use_chip("my-own.bin", false, onnx), UseChip::Use, "files outside the catalog are Whisper models");
+        }
+    }
+
+    #[test]
+    fn field_status_shows_the_engine_problem_instead_of_verified() {
+        assert_eq!(field_status("Verified", None, false), "Verified");
+        let line = field_status("Verified", Some(models::NO_ONNX), false);
+        assert!(line.starts_with("Not available:") && line.contains("no ONNX support") && !line.contains("Verified"), "{line}");
+        // Eine Abweichung von der Prüfsumme geht neben dem Grund nicht verloren
+        let line = field_status(CHECKSUM_MISMATCH, Some(models::NO_ONNX), false);
+        assert!(line.starts_with("Not available:") && line.ends_with("Checksum mismatch"), "{line}");
+        // Der eingebaute Standard steht nicht in der Config und wird so benannt
+        let line = field_status("Verified", None, true);
+        assert!(line.starts_with("Verified") && line.contains("built-in default") && line.contains("not set in the config"), "{line}");
+    }
+
+    #[test]
+    fn unverified_file_shows_the_state_of_the_self_check() {
+        let dir = std::env::temp_dir().join(format!("dictate-status-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let vad = dir.join("ggml-silero-v5.1.2.bin");
+        std::fs::File::create(&vad).unwrap().set_len(models::find("silero-v5.1.2").unwrap().files[0].size).unwrap();
+        let mut verify = std::collections::HashMap::new();
+        assert_eq!(verification_status(&vad, &verify), "Unverified");
+        verify.insert("silero-v5.1.2", Verify::Pending);
+        assert_eq!(verification_status(&vad, &verify), "Verifying…");
+        verify.insert("silero-v5.1.2", Verify::Done(Verdict::Mismatch));
+        assert_eq!(verification_status(&vad, &verify), "Checksum mismatch");
+        verify.insert("silero-v5.1.2", Verify::Done(Verdict::Failed));
+        assert_eq!(verification_status(&vad, &verify), "Unverified");
+        // Eine fehlende Datei bleibt „Not installed“, was der Stand auch sagt
+        verify.insert("silero-v5.1.2", Verify::Pending);
+        assert_eq!(verification_status(&dir.join("gone.bin"), &verify), "Not installed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn model_fields_show_the_real_state_of_the_configured_value() {
+        let dir = std::env::temp_dir().join(format!("dictate-field-line-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let parakeet = dir.join("parakeet-folder");
+        std::fs::create_dir_all(&parakeet).unwrap();
+        let vad = dir.join("ggml-silero-v5.1.2.bin");
+        let entry = models::find("silero-v5.1.2").unwrap();
+        let created = std::fs::File::create(&vad).unwrap();
+        created.set_len(entry.files[0].size).unwrap();
+        let stamp = crate::gui::model_verification::VerifiedFile::new(&vad, entry.files[0].sha256, &created.metadata().unwrap());
+        crate::gui::model_verification::write_receipt(&vad, entry.id, vec![stamp]).unwrap();
+        let none = std::collections::HashMap::new();
+        let (parakeet, vad) = (parakeet.display().to_string(), vad.display().to_string());
+
+        // Daniels Fall: Parakeet ist gewählt, die Fassung hat kein ONNX: nicht „Verified“, sondern der Grund
+        let line = model_field_line(&parakeet, "/else", true, false, &none).unwrap();
+        assert!(line.starts_with("Not available:") && line.contains("no ONNX support"), "{line}");
+        // Mit ONNX bleibt es bei der Prüfzeile; das VAD-Feld kennt keine Engine-Frage
+        assert!(!model_field_line(&parakeet, "/else", true, true, &none).unwrap().contains("Not available"));
+        assert!(!model_field_line(&parakeet, "/else", false, false, &none).unwrap().contains("Not available"));
+        // Das VAD aus dem Standard: geprüft und als eingebauter Standard benannt
+        let line = model_field_line(&vad, &vad, false, false, &none).unwrap();
+        assert!(line.starts_with("Verified") && line.contains("built-in default"), "{line}");
+        assert!(!model_field_line(&vad, "/else", false, false, &none).unwrap().contains("built-in default"));
+        // Derselbe Pfad, anders geschrieben, steht ausdrücklich in der Datei: nicht „not set“
+        let tilde = std::path::Path::new(&vad).strip_prefix(dirs::home_dir().unwrap_or_default()).ok().map(|rel| format!("~/{}", rel.display()));
+        if let Some(tilde) = tilde {
+            assert!(!model_field_line(&tilde, &vad, false, false, &none).unwrap().contains("built-in default"));
+        }
+        assert_eq!(model_field_line("  ", &vad, false, false, &none), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
