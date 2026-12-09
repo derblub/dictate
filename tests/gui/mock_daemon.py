@@ -313,6 +313,15 @@ def handle_cmd(conn, req):
         return {"ok": True, "sources": [
             {"name": "alsa_input.pci-0000_00_1f.3.analog-stereo", "description": "Built-in Audio Analog Stereo", "default": True},
             {"name": "alsa_input.usb-Blue_Snowball-00.mono-fallback", "description": "Blue Snowball Mono", "default": False}]}
+    if cmd == "list_models" and os.environ.get("MOCK_MODELS_REAL"):
+        # Katalogeintrag der Silero-VAD wie im Programm (Adresse und Prüfsumme aus src/models.rs), damit die Seite Model
+        # ihn zu einer vorhandenen Datei im Modellordner des Harness zuordnet (model.sh)
+        return {"ok": True,
+                "installed": [{"file": "ggml-silero-v5.1.2.bin", "size": 885098}],
+                "catalog": [
+                    {"id": "silero-v5.1.2", "url": "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin",
+                     "sha256": "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf", "size": 885098,
+                     "note": "Silero voice activity detection (needed next to every Whisper model)."}]}
     if cmd == "list_models":
         return {"ok": True,
                 "installed": [{"file": "ggml-large-v3-turbo-q5_0.bin", "size": 574041195}, {"file": "ggml-silero-v5.1.2.bin", "size": 885098}],
