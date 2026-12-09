@@ -54,7 +54,7 @@ install=dictate.install
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 # Updated by updpkgsums when tagging the release
-sha256sums=('SKIP')
+sha256sums=('0e509f6f3d755e0fa80a2d3b7a2207b70f7dc406e27a181da73999fc89fa4521')
 
 prepare() {
   cd "$pkgname-$pkgver"
