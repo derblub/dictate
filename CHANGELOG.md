@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-09
+
 ### Fixed
 
 - The **Download** list on the Model page no longer shows a model as **Installed** when this build cannot run it: a
@@ -155,7 +157,8 @@ The first public release of dictate. The history before it stays private; the re
 - Package for Arch Linux in the AUR (`dictate`), built from the release tag with CUDA from the system; the PKGBUILD is
   in `packaging/aur/`.
 
-[Unreleased]: https://github.com/derblub/dictate/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/derblub/dictate/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/derblub/dictate/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/derblub/dictate/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/derblub/dictate/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/derblub/dictate/compare/v0.2.0...v0.2.1
