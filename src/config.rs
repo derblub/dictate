@@ -1648,12 +1648,10 @@ impl Config {
     /// eingeschalteter Palette ebenso zum Server passen (leer folgt `ai.model`; ohne Modell meldet der KI-Pfad der
     /// Palette den Fehler beim Aufruf, die lokale Palette braucht keins). Ebenso `diagnose.model` bei eingeschalteter
     /// Diagnose.
+    ///
+    /// Das Speichern prüft [`Config::validate_save`], das zusätzlich die Wahl eines Modells ablehnt, das diese Fassung
+    /// nicht ausführen kann.
     pub fn validate_new(&self) -> Result<(), ConfigError> {
-        // Ein Modell, das diese Fassung nicht ausführen kann (Parakeet ohne ONNX), soll am Feld scheitern, nicht erst
-        // beim Start; `validate` prüft das nicht, weil es auch beim Laden läuft und eine ältere Datei weiter laden muss.
-        if !onnx_available() && is_parakeet_path(&self.model_path()) {
-            return err("model", no_onnx_message());
-        }
         if self.palette.enabled {
             if let Err(m) = self.ai.check_model(&self.palette.model) {
                 return err("palette.model", m);
@@ -1681,6 +1679,21 @@ impl Config {
         }
         if let Err(m) = ai.check_model(&self.actions.model) {
             return err("actions.model", m);
+        }
+        Ok(())
+    }
+
+    /// [`Config::validate_new`] für Einstellungen, die gespeichert werden sollen, gegenüber der bisher gespeicherten
+    /// Konfiguration `current` (`None` = unbekannt, etwa eine unlesbare Datei). Ein Modell, das diese Fassung nicht
+    /// ausführen kann (Parakeet ohne ONNX), scheitert am Feld, wenn die Einstellungen es erst wählen, nicht erst beim Start.
+    /// Steht es schon so in `current`, bleibt es, wie es ist: sonst ließe sich nichts Übriges mehr speichern, bis ein
+    /// anderes Modell gewählt ist. Den Grund zeigt das Einstellungsfenster am Modell und der Start meldet ihn.
+    /// `validate` prüft das nicht, weil es auch beim Laden läuft und eine ältere Datei weiter laden muss.
+    pub fn validate_save(&self, current: Option<&Config>) -> Result<(), ConfigError> {
+        self.validate_new()?;
+        let chosen = self.model_path();
+        if !onnx_available() && is_parakeet_path(&chosen) && current.is_none_or(|c| c.model_path() != chosen) {
+            return err("model", no_onnx_message());
         }
         Ok(())
     }
@@ -3346,22 +3359,38 @@ email = "e"
     }
 
     #[test]
-    fn saving_rejects_a_parakeet_model_in_a_build_without_onnx() {
+    fn saving_rejects_choosing_a_parakeet_model_in_a_build_without_onnx() {
         let dir = std::env::temp_dir().join(format!("dictate-config-onnx-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut c = Config { model: dir.display().to_string(), ..Config::default() };
+        let (parakeet, other) = (dir.join("parakeet"), dir.join("other"));
+        std::fs::create_dir_all(&parakeet).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let whisper = Config { model: dir.join("model.bin").display().to_string(), ..Config::default() };
+        let stored_parakeet = Config { model: parakeet.display().to_string(), ..Config::default() };
+
         // Das Laden bleibt unberührt (eine ältere Datei lädt weiter), nur das Speichern prüft die Engine
-        assert!(c.validate().is_ok());
-        let verdict = c.validate_new();
-        assert_eq!(verdict.is_ok(), onnx_available());
-        if let Err(e) = verdict {
-            assert_eq!(e.field, "model");
-            assert!(e.to_string().contains("no ONNX support"), "{e}");
+        assert!(stored_parakeet.validate().is_ok() && stored_parakeet.validate_new().is_ok());
+        // Die Wahl eines solchen Modells scheitert am Feld, von Whisper aus, von einem anderen Ordner aus und ohne bekannte Datei
+        for current in [Some(&whisper), Some(&Config { model: other.display().to_string(), ..Config::default() }), None] {
+            let verdict = stored_parakeet.validate_save(current);
+            assert_eq!(verdict.is_ok(), onnx_available());
+            if let Err(e) = verdict {
+                assert_eq!(e.field, "model");
+                assert!(e.to_string().contains("no ONNX support"), "{e}");
+            }
         }
-        // Eine Whisper-Datei geht in jeder Fassung
-        c.model = dir.join("model.bin").display().to_string();
-        assert!(c.validate_new().is_ok());
+        // Steht es schon so in der Datei, geht jede andere Änderung durch (auch der Pfad mit `~` oder anders geschrieben)
+        let changed = Config { threads: 2, ..stored_parakeet.clone() };
+        changed.validate_save(Some(&stored_parakeet)).unwrap();
+        // Die übrigen Prüfungen von `validate_new` gelten weiter, auch neben einem nicht ausführbaren Modell
+        let mut ai = stored_parakeet.clone();
+        ai.features.ai = true;
+        ai.ai.preset = "anthropic".into();
+        ai.ai.provider = "anthropic".into();
+        ai.ai.model = "qwen2.5:7b-instruct".into();
+        assert_eq!(ai.validate_save(Some(&stored_parakeet)).unwrap_err().field, "ai.model");
+        // Whisper geht in jeder Fassung, auch von einem nicht ausführbaren Modell weg
+        whisper.validate_save(Some(&stored_parakeet)).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

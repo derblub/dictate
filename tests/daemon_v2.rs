@@ -68,6 +68,36 @@ fn get_config_returns_everything_with_defaults() {
     assert_eq!(r["reload"], "live");
 }
 
+/// Ein Modellordner (Parakeet) in einer Fassung ohne ONNX: nur eine Änderung des Modells darauf scheitert, jede andere
+/// Einstellung lässt sich weiter speichern; mit ONNX gilt beides ohnehin.
+#[test]
+fn saving_another_setting_works_while_the_stored_model_is_unavailable() {
+    let unavailable = daemon_common::temp_dir();
+    let other = daemon_common::temp_dir();
+    for dir in [&unavailable, &other] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let h = Harness::start_with_file(Config { model: unavailable.display().to_string(), ..quick_cfg() });
+
+    // Das gespeicherte Modell bleibt, wie es ist: die übrigen Einstellungen gehen durch (und die Datei bekommt sie)
+    let r = h.req(r#"{"cmd":"set_config","config":{"overlay":{"position":"top"}}}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    let r = h.req(&json!({"cmd": "set_config", "config": {"model": unavailable.display().to_string(), "threads": 2}}).to_string());
+    assert_eq!(r["ok"], true, "{r}");
+
+    // Auf ein anderes Modell, das ebenfalls nicht läuft, umzustellen scheitert am Feld, solange die Fassung kein ONNX hat
+    let r = h.req(&json!({"cmd": "set_config", "config": {"model": other.display().to_string()}}).to_string());
+    if cfg!(feature = "onnx") {
+        assert_eq!(r["ok"], true, "{r}");
+    } else {
+        assert_eq!((r["ok"].clone(), r["field"].clone()), (json!(false), json!("model")), "{r}");
+        assert!(r["error"].as_str().unwrap_or_default().contains("no ONNX support"), "{r}");
+        // Zurück auf Whisper geht immer
+        let r = h.req(r#"{"cmd":"set_config","config":{"model":"/tmp/whisper-model.bin"}}"#);
+        assert_eq!(r["ok"], true, "{r}");
+    }
+}
+
 #[test]
 fn set_config_validates_writes_atomically_and_streams_overlay() {
     let h = Harness::start_with_file(quick_cfg());

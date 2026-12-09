@@ -174,8 +174,9 @@ The optional Cargo feature `onnx` adds a second engine, NVIDIA Parakeet TDT 0.6B
 system library `libonnxruntime` (Arch package `onnxruntime`, provided by `onnxruntime-cpu` and `onnxruntime-cuda`); the
 build downloads no binaries. Without the feature nothing changes: the default build neither needs ONNX Runtime nor
 reads a model folder. A build without it lists Parakeet as *not available* (no **Download**, no **Use**), rejects a
-Parakeet folder in `model` when you save the settings, and, for a configuration that already names one, reports
-"this build has no ONNX support" at the start instead of a missing model. The Arch packages above are built with it.
+change of `model` to a Parakeet folder when you save the settings, and, for a configuration that already names one,
+reports "this build has no ONNX support" at the start instead of a missing model (other settings still save, and the
+model page shows the model as not available with the reason). The Arch packages above are built with it.
 
 The engine is chosen by `model` in the configuration: a file is a Whisper model (as before), a folder is a Parakeet
 model. A build with `onnx` and without `cuda` defaults to the Parakeet int8 catalog folder when `model` is omitted.

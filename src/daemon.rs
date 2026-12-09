@@ -996,7 +996,7 @@ impl Core {
         if let (Some(v), Some(Value::Object(t))) = (legacy, obj.get_mut("typing")) {
             t.insert("trailing_space".into(), v);
         }
-        let new = match Config::from_value(base).and_then(|c| c.validate_new().map(|()| c)) {
+        let new = match Config::from_value(base).and_then(|c| c.validate_save(Some(self.desired())).map(|()| c)) {
             Ok(c) => c,
             Err(e) => return Reply::field_err(e.to_string(), e.field),
         };

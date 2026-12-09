@@ -68,6 +68,9 @@ fn catalog_entry_named(name: &str) -> Option<&'static CatalogEntry> {
     })
 }
 
+/// Prüfstand einer Datei, die nicht zum Katalog passt
+const CHECKSUM_MISMATCH: &str = "Checksum mismatch";
+
 /// Prüfstand eines Modells einschließlich der Selbstprüfung: „Unverified“ heißt „wird geprüft“, solange sie läuft,
 /// und „Checksum mismatch“, wenn die Datei nicht zum Katalog passt.
 fn verification_status(path: &std::path::Path, verify: &std::collections::HashMap<&'static str, Verify>) -> &'static str {
@@ -77,16 +80,17 @@ fn verification_status(path: &std::path::Path, verify: &std::collections::HashMa
     }
     match path.file_name().and_then(|name| name.to_str()).and_then(catalog_entry_named).and_then(|entry| verify.get(entry.id)) {
         Some(Verify::Pending) => "Verifying…",
-        Some(Verify::Done(Verdict::Mismatch)) => "Checksum mismatch",
+        Some(Verify::Done(Verdict::Mismatch)) => CHECKSUM_MISMATCH,
         _ => base,
     }
 }
 
 /// Zeile unter einem Modellfeld. Läuft das Modell in dieser Fassung nicht (`engine_problem`), steht das statt
-/// „Verified“ da; ein Wert gleich dem eingebauten Standard (`is_default`) steht nicht in der Config und wird so
-/// benannt.
+/// „Verified“ da, eine Abweichung von der Prüfsumme bleibt daneben sichtbar; ein Wert gleich dem eingebauten Standard
+/// (`is_default`) steht nicht in der Config und wird so benannt.
 fn field_status(status: &str, engine_problem: Option<&str>, is_default: bool) -> String {
     let mut line = match engine_problem {
+        Some(reason) if status == CHECKSUM_MISMATCH => format!("Not available: {reason}  ·  {status}"),
         Some(reason) => format!("Not available: {reason}"),
         None => status.to_string(),
     };
@@ -296,29 +300,50 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         for m in &app.installed {
             let voice_activity = is_voice_activity_model(&m.file);
             hairline(ui);
+            let state = {
+                let active = same_model_path(installed_model_field(&mut app.edited, voice_activity), &m.file);
+                use_chip(&m.file, active, models::onnx_available())
+            };
+            let status = verification_status(&downloads::models_dir().join(&m.file), &app.verify);
             ui.horizontal(|ui| {
+                // Immer zwei Zeilen links (Name und Art oder Grund), damit Größe, Prüfstand und Knopf auf der Mitte der Zeile
+                // liegen; der Grund steht hier und bricht um, statt über die Spalte hinauszuragen
                 cell(ui, egui::vec2(380.0, 40.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.vertical(|ui| {
                         ui.label(mono(&m.file));
-                        if voice_activity {
-                            ui.label(small("Voice activity model"));
+                        match &state {
+                            UseChip::Unavailable(reason) => {
+                                ui.add(egui::Label::new(small(format!("Not available: {reason}"))).wrap());
+                            }
+                            _ if voice_activity => {
+                                ui.label(small("Voice activity model"));
+                            }
+                            _ => {
+                                ui.label(small("Speech model"));
+                            }
                         }
                     });
                 });
                 cell(ui, egui::vec2(80.0, 40.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.label(small(human(m.size)));
                 });
-                ui.label(small(verification_status(&downloads::models_dir().join(&m.file), &app.verify)));
-                let field = installed_model_field(&mut app.edited, voice_activity);
-                let active = same_model_path(field, &m.file);
-                match use_chip(&m.file, active, models::onnx_available()) {
-                    UseChip::Unavailable(reason) => {
-                        ui.label(small(format!("Not available: {reason}")));
+                // Feste Breite mit Luft zum Knopf, damit dessen Zeilen auch bei „Checksum mismatch“ untereinander stehen;
+                // eine Abweichung von der Prüfsumme steht in der Fehlerfarbe, nicht wie „Verified“
+                cell(ui, egui::vec2(150.0, 40.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    if status == CHECKSUM_MISMATCH {
+                        ui.label(text(status, Size::Small, egui::FontFamily::Proportional, th().error));
+                    } else {
+                        ui.label(small(status));
+                    }
+                });
+                match state {
+                    UseChip::Unavailable(_) => {
+                        ui.label(small("Not available"));
                     }
                     state => {
                         let active = state == UseChip::InUse;
                         if chip(ui, if active { "In use" } else { "Use" }, active).clicked() && !active {
-                            *field = config_path_for(&m.file);
+                            *installed_model_field(&mut app.edited, voice_activity) = config_path_for(&m.file);
                         }
                     }
                 }
@@ -503,6 +528,9 @@ mod tests {
         assert_eq!(field_status("Verified", None, false), "Verified");
         let line = field_status("Verified", Some(models::NO_ONNX), false);
         assert!(line.starts_with("Not available:") && line.contains("no ONNX support") && !line.contains("Verified"), "{line}");
+        // Eine Abweichung von der Prüfsumme geht neben dem Grund nicht verloren
+        let line = field_status(CHECKSUM_MISMATCH, Some(models::NO_ONNX), false);
+        assert!(line.starts_with("Not available:") && line.ends_with("Checksum mismatch"), "{line}");
         // Der eingebaute Standard steht nicht in der Config und wird so benannt
         let line = field_status("Verified", None, true);
         assert!(line.starts_with("Verified") && line.contains("built-in default") && line.contains("not set in the config"), "{line}");

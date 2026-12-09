@@ -8,9 +8,10 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - A build without the Cargo feature `onnx` no longer offers Parakeet as if it could run it. The model page lists it as
-  not available ("this build has no ONNX support") without a **Download** or **Use** button, Settings refuses to save a
-  Parakeet folder as the model, and a configuration that already names one fails at the start with that cause instead
-  of "Speech model or Silero VAD is missing".
+  not available ("this build has no ONNX support") without a **Download** or **Use** button, Settings refuses to change
+  the model to a Parakeet folder, and a configuration that already names one fails at the start with that cause instead
+  of "Speech model or Silero VAD is missing". A model that is already configured and not available stays as it is when
+  you save other settings; the model page shows it as not available, with the reason.
 - Model and Silero VAD files that were downloaded before the verification records existed showed **Unverified** although
   their checksum matched. The settings window now checks existing catalog files against the catalog checksum in the
   background (the small Silero VAD at once), writes the record and shows **Verified**; a file that does not match
