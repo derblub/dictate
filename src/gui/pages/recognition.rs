@@ -24,6 +24,7 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
+use crate::gui::pages::model as model_page;
 use crate::gui::theme::*;
 use crate::gui::{widgets::*, App};
 use egui::Ui;
@@ -50,10 +51,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         });
     });
     group(ui, "Quality", |ui| {
-        field(ui, "Final pass beam size", Some("1 is fastest. Higher values are slower and slightly more exact."), errs[3].as_deref(), |ui, e| {
+        let beam_hint = model_page::beam_size_hint(&s.model);
+        let prompt_hint = model_page::initial_prompt_hint(&s.model);
+        field(ui, "Final pass beam size", Some(beam_hint), errs[3].as_deref(), |ui, e| {
             number(ui, &mut s.final_beam_size, 1, 8, "", e);
         });
-        field(ui, "Initial prompt", Some("A hint for the recognizer, for example names or jargon."), errs[5].as_deref(), |ui, e| {
+        field(ui, "Initial prompt", Some(prompt_hint), errs[5].as_deref(), |ui, e| {
             text_area(ui, &mut s.initial_prompt, 3, e, 520.0);
         });
     });

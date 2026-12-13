@@ -68,6 +68,7 @@ pub enum Msg {
         seq: u64,
         msg: String,
         model_missing: bool,
+        profile: Option<String>,
     },
     /// Ob das konfigurierte Modell samt Silero-VAD vorliegt (aus `get_config`)
     ModelReady(bool),
@@ -213,19 +214,21 @@ impl Commander {
                         (DaemonCmd::Start | DaemonCmd::Toggle, Target::Window) => window_capture(&sock, c),
                         _ => request(&sock, &daemon_request(c)),
                     };
-                    let (msg, model_missing) = match result {
+                    let (msg, model_missing, profile) = match result {
                         Ok(Some(r)) if r.ok => {
                             debug!("daemon {c:?}{}: ok in {} ms", if target == Target::Palette { " (palette)" } else { "" }, t.elapsed().as_millis());
                             continue;
                         }
-                        Ok(Some(r)) => {
-                            (r.error.unwrap_or_else(|| "command failed".into()), r.extra.get("model_missing").and_then(|v| v.as_bool()).unwrap_or(false))
-                        }
-                        Ok(None) => ("The dictate daemon is not running".into(), false),
-                        Err(e) => (format!("{e:#}"), false),
+                        Ok(Some(r)) => (
+                            r.error.unwrap_or_else(|| "command failed".into()),
+                            r.extra.get("model_missing").and_then(|v| v.as_bool()).unwrap_or(false),
+                            r.extra.get("profile").and_then(|v| v.as_str()).map(str::to_string),
+                        ),
+                        Ok(None) => ("The dictate daemon is not running".into(), false, None),
+                        Err(e) => (format!("{e:#}"), false, None),
                     };
                     warn!("daemon {c:?} failed: {msg}");
-                    if back.send_blocking(Msg::Failed { cmd: c, seq, msg, model_missing }).is_err() {
+                    if back.send_blocking(Msg::Failed { cmd: c, seq, msg, model_missing, profile }).is_err() {
                         return;
                     }
                 }

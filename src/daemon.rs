@@ -61,6 +61,8 @@ use crate::protocol::{self, Cmd, Event, Reply, Request, State};
 use crate::stream::{Partial, Streamer};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -101,6 +103,10 @@ pub trait Backend: Send + Sync + 'static {
     /// Dateien oder eine Engine, die diese Fassung nicht hat); `None` = bereit (Attrappen liefern `None`).
     fn problem(&self, _cfg: &Config) -> Option<String> {
         None
+    }
+    /// Whether this model uses GPU VRAM (enforces the single-GPU-engine cache limit).
+    fn uses_gpu(&self, cfg: &Config) -> bool {
+        crate::models::uses_gpu(&cfg.model_path())
     }
 }
 
@@ -214,6 +220,7 @@ enum CaptureApp {
 }
 
 enum Work {
+    /// Background preload/reload of the global model.
     Load,
     /// Beginn einer Aufnahmesitzung mit dieser Generation und dem App-Namen (`app_id`) für das Profil;
     /// Audio anderer Generationen wird verworfen. Das dritte Feld erlaubt Texte im Debug-Log (`DICTATE_DEBUG` und eine
@@ -224,13 +231,15 @@ enum Work {
     Audio(u64, Vec<f32>),
     Finish,
     Cancel,
+    /// Unload specific cached models whose idle timeout expired.
+    UnloadIdle(Vec<PathBuf>),
     Unload,
     Quit,
 }
 
 impl FinalMsg {
-    fn cancelled(audio_ms: u64, finalize_ms: u64) -> FinalMsg {
-        FinalMsg { text: String::new(), raw: String::new(), keys: Vec::new(), app: None, cancelled: true, audio_ms, finalize_ms }
+    fn cancelled(audio_ms: u64, finalize_ms: u64, model_path: Option<PathBuf>) -> FinalMsg {
+        FinalMsg { text: String::new(), raw: String::new(), keys: Vec::new(), app: None, model_path, cancelled: true, audio_ms, finalize_ms }
     }
 }
 
@@ -243,6 +252,8 @@ struct FinalMsg {
     keys: Vec<String>,
     /// `app_id` der Sitzung (für den Verlauf)
     app: Option<String>,
+    /// Resolved model path used by this session (for updating idle timestamps in Core)
+    model_path: Option<PathBuf>,
     cancelled: bool,
     audio_ms: u64,
     finalize_ms: u64,
@@ -267,7 +278,27 @@ enum Msg {
     /// Der dauerhaft offene Stream (`features.preroll`) hat seinen ersten Block gelesen / ist beendet; Generation des Streams
     StandingOpened(u64),
     StandingFailed(u64, String),
-    Loaded(Result<(), String>),
+    /// Result of background `Work::Load` (global preload/reload)
+    Loaded {
+        result: Result<PathBuf, String>,
+        cache: Vec<PathBuf>,
+    },
+    /// Worker began loading a model for session `gen`
+    SessionLoading(u64),
+    /// Worker prepared or activated the model for session `gen`
+    SessionReady {
+        gen: u64,
+        used: PathBuf,
+        cache: Vec<PathBuf>,
+    },
+    /// Worker failed to prepare the model for session `gen` (missing, unavailable, or load failure)
+    SessionModelFailed {
+        gen: u64,
+        msg: String,
+        model_missing: bool,
+        profile: Option<String>,
+        cache: Vec<PathBuf>,
+    },
     Partial(Partial),
     Final(FinalMsg),
     /// Nicht fatale Fehlermeldung (z. B. ein fehlgeschlagener Zwischen-Durchlauf)
@@ -285,10 +316,203 @@ enum Msg {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Multi-engine LRU cache (E5: RAM and VRAM limits)
+
+/// Maximum number of engines kept loaded in memory at the same time (RAM limit).
+pub const MAX_LOADED_ENGINES: usize = 2;
+/// Maximum number of GPU/CUDA engines kept loaded in VRAM at the same time (VRAM limit).
+pub const MAX_GPU_ENGINES: usize = 1;
+
+struct CachedEngine {
+    path: PathBuf,
+    uses_gpu: bool,
+    session: Box<dyn Session>,
+}
+
+/// LRU cache of loaded recognition sessions. Always evicts before loading a new engine so peak memory stays within
+/// [`MAX_LOADED_ENGINES`] and peak GPU residency stays within [`MAX_GPU_ENGINES`].
+struct EngineCache {
+    /// Ordered from least recently used (front) to most recently used (back).
+    entries: Vec<CachedEngine>,
+}
+
+impl EngineCache {
+    fn new() -> Self {
+        EngineCache { entries: Vec::new() }
+    }
+
+    fn paths(&self) -> Vec<PathBuf> {
+        self.entries.iter().map(|e| e.path.clone()).collect()
+    }
+
+    fn gpu_count(&self) -> usize {
+        self.entries.iter().filter(|e| e.uses_gpu).count()
+    }
+
+    /// Marks `path` as most recently used and returns its session if loaded.
+    fn touch(&mut self, path: &Path) -> Option<&mut (dyn Session + 'static)> {
+        let idx = self.entries.iter().position(|e| e.path == path)?;
+        let entry = self.entries.remove(idx);
+        self.entries.push(entry);
+        self.entries.last_mut().map(|e| &mut *e.session)
+    }
+
+    fn get_mut(&mut self, path: &Path) -> Option<&mut (dyn Session + 'static)> {
+        self.entries.iter_mut().find(|e| e.path == path).map(|e| &mut *e.session)
+    }
+
+    /// Drops entries before loading `path` so peak RAM and VRAM limits are never exceeded during load.
+    fn evict_before_load(&mut self, path: &Path, incoming_uses_gpu: bool) {
+        self.entries.retain(|e| e.path != path);
+        if incoming_uses_gpu {
+            while self.gpu_count() >= MAX_GPU_ENGINES {
+                if let Some(idx) = self.entries.iter().position(|e| e.uses_gpu) {
+                    self.entries.remove(idx);
+                } else {
+                    break;
+                }
+            }
+        }
+        while self.entries.len() >= MAX_LOADED_ENGINES {
+            self.entries.remove(0);
+        }
+    }
+
+    fn insert(&mut self, path: PathBuf, uses_gpu: bool, session: Box<dyn Session>) -> &mut dyn Session {
+        debug_assert!(self.entries.len() < MAX_LOADED_ENGINES);
+        debug_assert!(!uses_gpu || self.gpu_count() < MAX_GPU_ENGINES);
+        self.entries.push(CachedEngine { path, uses_gpu, session });
+        self.entries.last_mut().expect("just pushed").session.as_mut()
+    }
+
+    fn unload_paths(&mut self, paths: &[PathBuf]) {
+        self.entries.retain(|e| !paths.iter().any(|p| p == &e.path));
+    }
+
+    fn configure_all(&mut self, cfg: &Config) {
+        for e in &mut self.entries {
+            e.session.configure(cfg);
+        }
+    }
+
+    fn retain_referenced(&mut self, cfg: &Config) {
+        let keep = referenced_model_paths(cfg);
+        self.entries.retain(|e| keep.iter().any(|p| p == &e.path));
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+/// Canonical cache key for a model path so symlinks or `..` aliases share one engine entry.
+/// Falls back to the expanded path when the target does not exist on disk.
+fn model_cache_key(path: PathBuf) -> PathBuf {
+    std::fs::canonicalize(&path).unwrap_or(path)
+}
+
+/// All model paths referenced by the global config or (when profiles are enabled) by any profile.
+fn referenced_model_paths(cfg: &Config) -> Vec<PathBuf> {
+    let mut paths = vec![model_cache_key(cfg.model_path())];
+    if cfg.features.profiles {
+        for p in &cfg.profiles {
+            let raw = p.model.trim();
+            if !raw.is_empty() {
+                let path = model_cache_key(crate::config::expand_tilde(raw));
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+        }
+    }
+    paths
+}
+
+struct ModelTarget {
+    path: PathBuf,
+    raw: String,
+    profile: Option<String>,
+}
+
+impl ModelTarget {
+    fn for_app(cfg: &Config, app: Option<&str>) -> ModelTarget {
+        match crate::pipeline::profile::model(cfg, app) {
+            Some((name, raw)) => ModelTarget { path: model_cache_key(crate::config::expand_tilde(raw)), raw: raw.to_string(), profile: Some(name.to_string()) },
+            None => ModelTarget { path: model_cache_key(cfg.model_path()), raw: cfg.model.clone(), profile: None },
+        }
+    }
+
+    fn config(&self, cfg: &Config) -> Config {
+        if self.profile.is_some() {
+            cfg.with_model(&self.raw)
+        } else {
+            cfg.clone()
+        }
+    }
+
+    fn missing_message(&self, problem: &str) -> String {
+        let suffix = protocol::OPENING_MODEL_SETTINGS;
+        match &self.profile {
+            Some(name) => {
+                let label = crate::models::display_name(&self.raw);
+                format!("Profile \"{name}\" model \"{label}\": {problem}{suffix}")
+            }
+            None => format!("{problem}{suffix}"),
+        }
+    }
+
+    fn load_error_text(&self, detail: &str) -> String {
+        match &self.profile {
+            Some(name) => {
+                let label = crate::models::display_name(&self.raw);
+                format!("Profile \"{name}\" model \"{label}\": cannot load model: {detail}{}", protocol::OPENING_MODEL_SETTINGS)
+            }
+            None => format!("cannot load model: {detail}"),
+        }
+    }
+}
+
+/// Snapshot of a model path's on-disk identity (size + mtime of a file, or sorted immediate entries of a directory).
+/// Used so repeated attempts on an unchanged broken profile model fail immediately without evicting a working engine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ModelFingerprint {
+    File { len: u64, modified: Option<SystemTime> },
+    Dir(Vec<(OsString, u64, Option<SystemTime>)>),
+    Absent,
+}
+
+fn model_fingerprint(path: &Path) -> ModelFingerprint {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return ModelFingerprint::Absent;
+    };
+    if meta.is_file() {
+        return ModelFingerprint::File { len: meta.len(), modified: meta.modified().ok() };
+    }
+    if meta.is_dir() {
+        let mut entries = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(path) {
+            for entry in rd.flatten() {
+                if let Ok(m) = entry.metadata() {
+                    entries.push((entry.file_name(), m.len(), m.modified().ok()));
+                }
+            }
+        }
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        return ModelFingerprint::Dir(entries);
+    }
+    ModelFingerprint::Absent
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Engine-Thread
 
 struct Worker {
-    session: Option<Box<dyn Session>>,
+    cache: EngineCache,
+    /// Profile model paths that failed to load, keyed by path with their on-disk fingerprint and error text, so
+    /// repeated dictations in that profile fail immediately without evicting a working engine until the file or config changes.
+    failed_profile_models: HashMap<PathBuf, (ModelFingerprint, String)>,
+    /// Resolved path of the engine active for the current session; `None` outside a session or after a model load error
+    active: Option<PathBuf>,
     samples: u64,
     last: Option<Partial>,
     tick_failed: Option<Instant>,
@@ -314,33 +538,46 @@ impl Worker {
         self.samples / 16
     }
 
+    fn active_session(&mut self) -> Option<&mut (dyn Session + 'static)> {
+        let path = self.active.as_deref()?;
+        self.cache.get_mut(path)
+    }
+
     /// Verarbeitet einen Auftrag; `true` = beenden.
     fn handle(&mut self, w: Work, rx: &Receiver<Work>, next: &mut Option<Work>) -> bool {
         match w {
             Work::Quit => return true,
             Work::Load => {
+                let path = model_cache_key(self.cfg.model_path());
+                if self.cache.touch(&path).is_some() {
+                    let _ = self.core.send(Msg::Loaded { result: Ok(path), cache: self.cache.paths() });
+                    return false;
+                }
+                let uses_gpu = self.backend.uses_gpu(&self.cfg);
+                self.cache.evict_before_load(&path, uses_gpu);
                 let t = Instant::now();
-                let r = self.backend.load(&self.cfg);
-                match r {
+                match self.backend.load(&self.cfg) {
                     Ok(mut s) => {
                         info!("model loaded in {} ms", t.elapsed().as_millis());
-                        if self.gen.is_some() {
-                            // Sitzung hat vor dem Laden begonnen
-                            s.set_language(crate::pipeline::profile::language(&self.cfg, self.app.as_deref()).as_deref());
-                        }
-                        s.set_log_text(self.gen.is_some() && self.log_text);
-                        self.session = Some(s);
-                        let _ = self.core.send(Msg::Loaded(Ok(())));
+                        s.set_log_text(false);
+                        self.cache.insert(path.clone(), uses_gpu, s);
+                        let _ = self.core.send(Msg::Loaded { result: Ok(path), cache: self.cache.paths() });
                     }
                     Err(e) => {
-                        let _ = self.core.send(Msg::Loaded(Err(format!("cannot load model: {e:#}"))));
+                        let _ = self.core.send(Msg::Loaded { result: Err(format!("cannot load model: {e:#}")), cache: self.cache.paths() });
                     }
                 }
             }
             Work::Unload => {
-                self.session = None;
-                self.samples = 0;
-                self.last = None;
+                self.cache.clear();
+                self.failed_profile_models.clear();
+                self.active = None;
+                self.reset_counters();
+            }
+            Work::UnloadIdle(paths) => {
+                if self.gen.is_none() {
+                    self.cache.unload_paths(&paths);
+                }
             }
             Work::Begin(g, app, log_text) => {
                 // Capture continues on its own thread. The queued blocks stay ordered behind Begin.
@@ -349,18 +586,98 @@ impl Worker {
                     CaptureApp::Known(app) => Some(app),
                     CaptureApp::Pending(focus) => focus.recv_timeout(Duration::from_secs(2)).ok().flatten(),
                 };
+                self.reset_counters();
                 self.gen = Some(g);
                 self.log_text = log_text;
-                if let Some(s) = self.session.as_mut() {
-                    s.set_language(crate::pipeline::profile::language(&self.cfg, app.as_deref()).as_deref());
+                self.app = app.clone();
+                self.active = None;
+
+                let target = ModelTarget::for_app(&self.cfg, app.as_deref());
+                let lang = crate::pipeline::profile::language(&self.cfg, app.as_deref());
+                if let Some(s) = self.cache.touch(&target.path) {
+                    s.reset();
+                    s.set_language(lang.as_deref());
                     s.set_log_text(log_text);
+                    self.active = Some(target.path.clone());
+                    let _ = self.core.send(Msg::SessionReady { gen: g, used: target.path, cache: self.cache.paths() });
+                    return false;
                 }
-                self.app = app;
+
+                let target_cfg = target.config(&self.cfg);
+                if let Some(problem) = self.backend.problem(&target_cfg) {
+                    self.failed_profile_models.remove(&target.path);
+                    self.reset_counters();
+                    let _ = self.core.send(Msg::SessionModelFailed {
+                        gen: g,
+                        msg: target.missing_message(&problem),
+                        model_missing: true,
+                        profile: target.profile,
+                        cache: self.cache.paths(),
+                    });
+                    return false;
+                }
+
+                let profile_fp = if target.profile.is_some() {
+                    let fp = model_fingerprint(&target.path);
+                    if let Some((prev_fp, prev_err)) = self.failed_profile_models.get(&target.path) {
+                        if *prev_fp == fp {
+                            let msg = target.load_error_text(prev_err);
+                            self.reset_counters();
+                            let _ = self.core.send(Msg::SessionModelFailed {
+                                gen: g,
+                                msg,
+                                model_missing: true,
+                                profile: target.profile,
+                                cache: self.cache.paths(),
+                            });
+                            return false;
+                        }
+                        self.failed_profile_models.remove(&target.path);
+                    }
+                    Some(fp)
+                } else {
+                    None
+                };
+
+                let _ = self.core.send(Msg::SessionLoading(g));
+                let uses_gpu = self.backend.uses_gpu(&target_cfg);
+                self.cache.evict_before_load(&target.path, uses_gpu);
+                let t = Instant::now();
+                match self.backend.load(&target_cfg) {
+                    Ok(mut s) => {
+                        info!("model loaded in {} ms", t.elapsed().as_millis());
+                        if target.profile.is_some() {
+                            self.failed_profile_models.remove(&target.path);
+                        }
+                        s.reset();
+                        s.set_language(lang.as_deref());
+                        s.set_log_text(log_text);
+                        self.cache.insert(target.path.clone(), uses_gpu, s);
+                        self.active = Some(target.path.clone());
+                        let _ = self.core.send(Msg::SessionReady { gen: g, used: target.path, cache: self.cache.paths() });
+                    }
+                    Err(e) => {
+                        let detail = format!("{e:#}");
+                        let msg = target.load_error_text(&detail);
+                        let is_profile = target.profile.is_some();
+                        if let Some(fp) = profile_fp {
+                            self.failed_profile_models.insert(target.path.clone(), (fp, detail));
+                        }
+                        self.reset_counters();
+                        let _ = self.core.send(Msg::SessionModelFailed {
+                            gen: g,
+                            msg,
+                            model_missing: is_profile,
+                            profile: target.profile,
+                            cache: self.cache.paths(),
+                        });
+                    }
+                }
             }
             Work::Config(cfg) => {
-                if let Some(s) = self.session.as_mut() {
-                    s.configure(&cfg);
-                }
+                self.cache.configure_all(&cfg);
+                self.cache.retain_referenced(&cfg);
+                self.failed_profile_models.clear();
                 self.cfg = *cfg;
             }
             Work::Audio(g, mut block) => {
@@ -383,15 +700,21 @@ impl Worker {
                     }
                 }
                 if self.samples == 0 {
-                    debug!(target: "dictate_capture", stage = "engine_audio", gen = g, samples = block.len(), model_ready = self.session.is_some());
+                    debug!(target: "dictate_capture", stage = "engine_audio", gen = g, samples = block.len(), model_ready = self.active.is_some());
                 }
                 self.samples += block.len() as u64;
                 let mut fail: Option<String> = None;
-                if let Some(s) = self.session.as_mut() {
+                let backoff = self.tick_failed.is_some_and(|t| t.elapsed() < Duration::from_secs(1));
+                let tick_result = if let Some(s) = self.active_session() {
                     s.push(&block);
-                    let backoff = self.tick_failed.is_some_and(|t| t.elapsed() < Duration::from_secs(1));
-                    if !backoff && s.due() {
-                        match s.tick() {
+                    let r = if !backoff && s.due() { Some(s.tick()) } else { None };
+                    Some((r, s.overrun()))
+                } else {
+                    None
+                };
+                if let Some((tick_res, overrun)) = tick_result {
+                    if let Some(res) = tick_res {
+                        match res {
                             Ok(Some(p)) => {
                                 self.tick_fails = 0;
                                 if self.last.as_ref() != Some(&p) {
@@ -410,7 +733,7 @@ impl Worker {
                             }
                         }
                     }
-                    if s.overrun() {
+                    if overrun {
                         fail = Some("transcription cannot keep up, stopping".into());
                     }
                 }
@@ -421,7 +744,8 @@ impl Worker {
             Work::Finish => {
                 let audio_ms = self.audio_ms();
                 let t = Instant::now();
-                let finished = self.session.as_mut().map(|s| {
+                let model_path = self.active.take();
+                let finished = model_path.as_deref().and_then(|p| self.cache.get_mut(p)).map(|s| {
                     let r = s.finish();
                     s.reset();
                     r
@@ -433,24 +757,25 @@ impl Worker {
                         if let Some(e) = error {
                             let _ = self.core.send(Msg::Error(e));
                         }
-                        FinalMsg { text, raw, keys, app, cancelled: false, audio_ms, finalize_ms: t.elapsed().as_millis() as u64 }
+                        FinalMsg { text, raw, keys, app, model_path, cancelled: false, audio_ms, finalize_ms: t.elapsed().as_millis() as u64 }
                     }
                     Some(Err(e)) => {
                         let _ = self.core.send(Msg::Error(format!("transcription failed: {e:#}")));
-                        FinalMsg::cancelled(audio_ms, t.elapsed().as_millis() as u64)
+                        FinalMsg::cancelled(audio_ms, t.elapsed().as_millis() as u64, model_path)
                     }
-                    None => FinalMsg::cancelled(audio_ms, 0),
+                    None => FinalMsg::cancelled(audio_ms, 0, None),
                 };
                 self.reset_counters();
                 let _ = self.core.send(Msg::Final(msg));
             }
             Work::Cancel => {
                 let audio_ms = self.audio_ms();
-                if let Some(s) = self.session.as_mut() {
+                let model_path = self.active.take();
+                if let Some(s) = model_path.as_deref().and_then(|p| self.cache.get_mut(p)) {
                     s.reset();
                 }
                 self.reset_counters();
-                let _ = self.core.send(Msg::Final(FinalMsg::cancelled(audio_ms, 0)));
+                let _ = self.core.send(Msg::Final(FinalMsg::cancelled(audio_ms, 0, model_path)));
             }
         }
         false
@@ -495,7 +820,9 @@ fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
 
 fn worker_main(rx: Receiver<Work>, core: Sender<Msg>, backend: Arc<dyn Backend>, cfg: Config, last_typed: LastTyped, ai_cancel: CancelFlag) {
     let mut w = Worker {
-        session: None,
+        cache: EngineCache::new(),
+        failed_profile_models: HashMap::new(),
+        active: None,
         samples: 0,
         last: None,
         tick_failed: None,
@@ -525,29 +852,24 @@ fn worker_main(rx: Receiver<Work>, core: Sender<Msg>, backend: Arc<dyn Backend>,
             Ok(true) => break,
             Ok(false) => {}
             Err(p) => {
-                // Session verwerfen; ein wartender Finish/Cancel bekommt trotzdem sein final-Event
-                w.session = None;
+                // Drop cached sessions; a waiting Finish/Cancel still receives its final event.
+                w.cache.clear();
+                w.failed_profile_models.clear();
+                w.active = None;
                 let audio_ms = w.audio_ms();
                 w.reset_counters();
                 let _ = w.core.send(Msg::Panicked(format!("engine thread panicked: {}", panic_text(p.as_ref()))));
                 if ends_session {
-                    let _ = w.core.send(Msg::Final(FinalMsg::cancelled(audio_ms, 0)));
+                    let _ = w.core.send(Msg::Final(FinalMsg::cancelled(audio_ms, 0, None)));
                 }
             }
         }
     }
-    // Drop von `w.session` gibt das Modell frei
+    // Dropping `w.cache` releases all loaded engines.
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // Kern
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Model {
-    Unloaded,
-    Loading,
-    Ready,
-}
 
 /// Messaufnahme für `meter`: Mikrofon nur für den Pegel.
 struct Meter {
@@ -584,9 +906,12 @@ struct Core {
     backend: Arc<dyn Backend>,
     audio: Arc<dyn AudioSource>,
     subs: Vec<(u64, SyncSender<Arc<str>>)>,
-    model: Model,
-    /// Anzahl der an den Engine-Thread geschickten, noch nicht gemeldeten `Load`-Aufträge
+    /// Loaded models mirrored from the worker with their last-used timestamp (for per-model idle unload)
+    cached_models: Vec<(PathBuf, Instant)>,
+    /// Number of background `Work::Load` requests in flight
     loads_inflight: u32,
+    /// Recording generation whose model is currently loading inside `Work::Begin`
+    session_loading: Option<u64>,
     recording: Option<Box<dyn Send>>,
     /// Dauerstream mit Vorlauf-Puffer (`features.preroll`); `None` = aus oder gerade nicht offen
     standing: Option<Standing>,
@@ -611,7 +936,6 @@ struct Core {
     next_window: bool,
     error: Option<String>,
     last_state: State,
-    idle_since: Instant,
     started: Option<Instant>,
     meter: Option<Meter>,
     meter_gen: u64,
@@ -626,7 +950,10 @@ struct Core {
 
 use crate::debug_text;
 
-struct ModelMissing(String);
+struct ModelMissing {
+    msg: String,
+    profile: Option<String>,
+}
 
 impl Core {
     fn state(&self) -> State {
@@ -634,12 +961,35 @@ impl Core {
             State::Finalizing
         } else if self.error.is_some() {
             State::Error
-        } else if self.model == Model::Loading {
+        } else if self.loads_inflight > 0 || self.session_loading.is_some() {
             State::Loading
         } else if self.recording.is_some() {
             State::Listening
         } else {
             State::Idle
+        }
+    }
+
+    fn is_cached(&self, path: &Path) -> bool {
+        self.cached_models.iter().any(|(p, _)| p == path)
+    }
+
+    fn has_profile_models(&self) -> bool {
+        self.cfg.features.profiles && self.cfg.profiles.iter().any(|p| !p.model.trim().is_empty())
+    }
+
+    fn sync_cache(&mut self, paths: Vec<PathBuf>, touched: Option<&Path>, now: Instant) {
+        let mut next = Vec::with_capacity(paths.len());
+        for p in paths {
+            let ts = if touched == Some(p.as_path()) { now } else { self.cached_models.iter().find(|(old, _)| old == &p).map_or(now, |(_, t)| *t) };
+            next.push((p, ts));
+        }
+        self.cached_models = next;
+    }
+
+    fn touch_cached(&mut self, path: &Path, now: Instant) {
+        if let Some((_, ts)) = self.cached_models.iter_mut().find(|(p, _)| p == path) {
+            *ts = now;
         }
     }
 
@@ -678,10 +1028,11 @@ impl Core {
             let started = self.started?;
             return (self.cfg.max_listen_s > 0).then(|| started + Duration::from_secs(self.cfg.max_listen_s));
         }
-        if self.cfg.idle_unload_s == 0 || self.model != Model::Ready {
+        if self.cfg.idle_unload_s == 0 || self.loads_inflight > 0 || self.session_loading.is_some() {
             return None;
         }
-        Some(self.idle_since + Duration::from_secs(self.cfg.idle_unload_s))
+        let oldest = self.cached_models.iter().map(|(_, t)| *t).min()?;
+        Some(oldest + Duration::from_secs(self.cfg.idle_unload_s))
     }
 
     /// Nächste Frist des Kerns: die der Sitzung bzw. des Leerlaufs oder das Ende der Pegelmessung.
@@ -719,9 +1070,24 @@ impl Core {
                                 info!("listening for {} s, stopping automatically", self.cfg.max_listen_s);
                                 self.end_listening(false);
                             } else {
-                                info!("idle for {} s, unloading model", self.cfg.idle_unload_s);
-                                let _ = self.work.send(Work::Unload);
-                                self.model = Model::Unloaded;
+                                let max_idle = Duration::from_secs(self.cfg.idle_unload_s);
+                                let mut expired = Vec::new();
+                                self.cached_models.retain(|(p, t)| {
+                                    if now.saturating_duration_since(*t) >= max_idle {
+                                        expired.push(p.clone());
+                                        false
+                                    } else {
+                                        true
+                                    }
+                                });
+                                if !expired.is_empty() {
+                                    info!("idle for {} s, unloading {} model(s)", self.cfg.idle_unload_s, expired.len());
+                                    if self.cached_models.is_empty() {
+                                        let _ = self.work.send(Work::Unload);
+                                    } else {
+                                        let _ = self.work.send(Work::UnloadIdle(expired));
+                                    }
+                                }
                             }
                         }
                         self.publish_state();
@@ -770,22 +1136,63 @@ impl Core {
     fn request_load(&mut self) {
         let _ = self.work.send(Work::Load);
         self.loads_inflight += 1;
-        self.model = Model::Loading;
     }
 
     /// `window`: die Aufnahme gehört einem Fenster (sonst der Befehlspalette, deren Text nie ins Log darf)
     fn start_listening(&mut self, app: CaptureApp, window: bool) -> std::result::Result<(), ModelMissing> {
         self.error = None;
-        if self.model != Model::Ready {
-            if let Some(problem) = self.backend.problem(&self.cfg) {
-                return Err(ModelMissing(format!("{problem} (opening Settings › Model)")));
+        let next_gen = self.rec_gen + 1;
+        let mut loading_now = false;
+        if !self.has_profile_models() {
+            // Default path (same as `main`): validate and queue `Work::Load` before `Work::Begin` so a cold
+            // `window_start` starts loading immediately without waiting for the focus IPC reply.
+            let target = ModelTarget::for_app(&self.cfg, None);
+            if !self.is_cached(&target.path) {
+                if let Some(problem) = self.backend.problem(&self.cfg) {
+                    return Err(ModelMissing { msg: target.missing_message(&problem), profile: target.profile });
+                }
+                if self.loads_inflight == 0 {
+                    self.request_load();
+                }
+            }
+        } else {
+            match &app {
+                CaptureApp::Known(a) => {
+                    let target = ModelTarget::for_app(&self.cfg, Some(a.as_str()));
+                    if !self.is_cached(&target.path) {
+                        let target_cfg = target.config(&self.cfg);
+                        if let Some(problem) = self.backend.problem(&target_cfg) {
+                            return Err(ModelMissing { msg: target.missing_message(&problem), profile: target.profile });
+                        }
+                        if self.loads_inflight == 0 || target.profile.is_some() {
+                            loading_now = true;
+                        }
+                    }
+                }
+                CaptureApp::Unknown => {
+                    let target = ModelTarget::for_app(&self.cfg, None);
+                    if !self.is_cached(&target.path) {
+                        let target_cfg = target.config(&self.cfg);
+                        if let Some(problem) = self.backend.problem(&target_cfg) {
+                            return Err(ModelMissing { msg: target.missing_message(&problem), profile: target.profile });
+                        }
+                        if self.loads_inflight == 0 || target.profile.is_some() {
+                            loading_now = true;
+                        }
+                    }
+                }
+                CaptureApp::Pending(_) => {
+                    if self.cached_models.is_empty() && self.loads_inflight == 0 {
+                        loading_now = true;
+                    }
+                }
             }
         }
-        if self.model == Model::Unloaded {
-            self.request_load();
-        }
-        self.rec_gen += 1;
+        self.rec_gen = next_gen;
         let gen = self.rec_gen;
+        if loading_now {
+            self.session_loading = Some(gen);
+        }
         debug!(target: "dictate_capture", stage = "start_listening", gen);
         let tx = self.tx.clone();
         let work = self.work.clone();
@@ -930,8 +1337,12 @@ impl Core {
                     self.pending_app = app;
                     self.pending_window = self.next_window;
                 } else if self.recording.is_none() {
-                    if let Err(ModelMissing(msg)) = self.start_listening(app, self.next_window) {
-                        return Reply::err(msg).with("model_missing", json!(true));
+                    if let Err(ModelMissing { msg, profile }) = self.start_listening(app, self.next_window) {
+                        let mut r = Reply::err(msg).with("model_missing", json!(true));
+                        if let Some(p) = profile {
+                            r = r.with("profile", json!(p));
+                        }
+                        return r;
                     }
                     self.rec_window = self.next_window;
                 }
@@ -1072,14 +1483,18 @@ impl Core {
         let _ = self.work.send(Work::Config(Box::new(new)));
         // Vorlauf-Puffer ein-/ausschalten bzw. auf die neue Quelle umstellen (nie in einer Sitzung: `apply` läuft ohne)
         self.sync_standing();
-        if kind == ReloadKind::Model && self.model != Model::Unloaded {
-            // Altes Modell zuerst freigeben (VRAM), dann bei Bedarf im Hintergrund neu laden
-            let _ = self.work.send(Work::Unload);
-            if self.backend.problem(&self.cfg).is_none() {
-                self.request_load();
-            } else {
-                self.model = Model::Unloaded;
+        if kind == ReloadKind::Model {
+            if !self.cached_models.is_empty() || self.loads_inflight > 0 {
+                // Release cached models (RAM and VRAM) first, then reload the global model if runnable.
+                self.cached_models.clear();
+                let _ = self.work.send(Work::Unload);
+                if self.backend.problem(&self.cfg).is_none() {
+                    self.request_load();
+                }
             }
+        } else {
+            let keep = referenced_model_paths(&self.cfg);
+            self.cached_models.retain(|(p, _)| keep.iter().any(|k| k == p));
         }
         if source_changed {
             // Messaufnahme auf die neue Quelle umstellen
@@ -1160,7 +1575,7 @@ impl Core {
             if let Err(e) = self.history.append(app, raw, typed, self.history_policy(), SystemTime::now()) {
                 let msg = format!("cannot write history: {e:#}");
                 warn!("{msg}");
-                self.emit(&Event::Error { msg });
+                self.emit(&Event::Error { msg, model_missing: false, profile: None });
             }
         }
     }
@@ -1296,7 +1711,7 @@ impl Core {
             Msg::MeterFailed(gen, e) => {
                 if gen == self.meter_gen && self.meter.is_some() {
                     self.meter_off();
-                    self.emit(&Event::Error { msg: e });
+                    self.emit(&Event::Error { msg: e, model_missing: false, profile: None });
                 }
             }
             Msg::AudioOpened(gen, d) => {
@@ -1323,23 +1738,66 @@ impl Core {
                     let _ = self.work.send(Work::Cancel);
                     self.finalizing = true;
                     self.cancel_req = true;
-                    self.emit(&Event::Error { msg: e });
+                    self.emit(&Event::Error { msg: e, model_missing: false, profile: None });
                 }
             }
-            Msg::Loaded(Ok(())) => {
+            Msg::Loaded { result, cache } => {
                 self.loads_inflight = self.loads_inflight.saturating_sub(1);
-                if self.loads_inflight == 0 {
-                    self.model = Model::Ready;
-                    self.idle_since = Instant::now();
+                match result {
+                    Ok(path) => {
+                        self.sync_cache(cache, Some(&path), Instant::now());
+                    }
+                    Err(e) => {
+                        warn!("{e}");
+                        self.sync_cache(cache, None, Instant::now());
+                        if self.recording.is_some() {
+                            self.recording = None;
+                            self.session_loading = None;
+                            self.pending_start = false;
+                            self.pending_app = CaptureApp::Unknown;
+                            let _ = self.work.send(Work::Cancel);
+                            self.finalizing = true;
+                            self.cancel_req = true;
+                        }
+                        self.error = Some(e.clone());
+                        self.emit(&Event::Error { msg: e, model_missing: false, profile: None });
+                    }
                 }
             }
-            Msg::Loaded(Err(e)) => {
-                warn!("{e}");
-                self.loads_inflight = self.loads_inflight.saturating_sub(1);
-                self.model = Model::Unloaded;
-                self.recording = None;
-                self.error = Some(e.clone());
-                self.emit(&Event::Error { msg: e });
+            Msg::SessionLoading(gen) => {
+                if gen == self.rec_gen && self.recording.is_some() {
+                    self.session_loading = Some(gen);
+                }
+            }
+            Msg::SessionReady { gen, used, cache } => {
+                self.sync_cache(cache, Some(&used), Instant::now());
+                if self.session_loading == Some(gen) {
+                    self.session_loading = None;
+                }
+            }
+            Msg::SessionModelFailed { gen, msg, model_missing, profile, cache } => {
+                self.sync_cache(cache, None, Instant::now());
+                if self.session_loading == Some(gen) {
+                    self.session_loading = None;
+                }
+                if gen == self.rec_gen {
+                    warn!("{msg}");
+                    let suppress = self.cancel_req;
+                    if self.recording.is_some() {
+                        self.recording = None;
+                        self.pending_start = false;
+                        self.pending_app = CaptureApp::Unknown;
+                        let _ = self.work.send(Work::Cancel);
+                        self.finalizing = true;
+                        self.cancel_req = true;
+                    }
+                    if profile.is_none() && !model_missing && !suppress {
+                        self.error = Some(msg.clone());
+                    }
+                    if !suppress {
+                        self.emit(&Event::Error { msg, model_missing, profile });
+                    }
+                }
             }
             Msg::Partial(p) => {
                 if self.recording.is_some() && !self.finalizing {
@@ -1365,21 +1823,27 @@ impl Core {
                     info!("final belongs to the command palette: not in the history, not counted as typed");
                 }
                 self.emit(&Event::Final { text, cancelled, audio_ms: f.audio_ms, finalize_ms: f.finalize_ms, raw, keys });
-                self.idle_since = Instant::now();
+                if let Some(path) = f.model_path.as_deref() {
+                    self.touch_cached(path, Instant::now());
+                }
+                if self.session_loading == Some(self.rec_gen) {
+                    self.session_loading = None;
+                }
                 // Aufgeschobene Konfiguration gilt, bevor eine nahtlos folgende Sitzung startet
                 if let Some(cfg) = self.pending.take() {
                     self.apply(cfg);
                 }
                 if std::mem::take(&mut self.pending_start) {
                     let app = std::mem::take(&mut self.pending_app);
-                    if self.start_listening(app, self.pending_window).is_ok() {
-                        self.rec_window = self.pending_window;
+                    match self.start_listening(app, self.pending_window) {
+                        Ok(()) => self.rec_window = self.pending_window,
+                        Err(ModelMissing { msg, profile }) => self.emit(&Event::Error { msg, model_missing: true, profile }),
                     }
                 }
             }
             Msg::Error(e) => {
                 warn!("{e}");
-                self.emit(&Event::Error { msg: e });
+                self.emit(&Event::Error { msg: e, model_missing: false, profile: None });
             }
             Msg::EngineFailed(e) => {
                 if self.recording.is_some() {
@@ -1390,16 +1854,17 @@ impl Core {
                     let _ = self.work.send(Work::Cancel);
                     self.finalizing = true;
                     self.cancel_req = true;
-                    self.emit(&Event::Error { msg: e });
+                    self.emit(&Event::Error { msg: e, model_missing: false, profile: None });
                 }
             }
             Msg::Panicked(e) => {
                 warn!("{e}");
-                self.model = Model::Unloaded;
+                self.cached_models.clear();
                 self.loads_inflight = 0;
+                self.session_loading = None;
                 self.recording = None;
                 self.error = Some(e.clone());
-                self.emit(&Event::Error { msg: e });
+                self.emit(&Event::Error { msg: e, model_missing: false, profile: None });
             }
         }
         false
@@ -2412,8 +2877,9 @@ pub fn run_at_path(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps:
         backend: deps.backend,
         audio: deps.audio,
         subs: Vec::new(),
-        model: if preload { Model::Loading } else { Model::Unloaded },
+        cached_models: Vec::new(),
         loads_inflight: u32::from(preload),
+        session_loading: None,
         recording: None,
         standing: None,
         standing_gen: 0,
@@ -2430,7 +2896,6 @@ pub fn run_at_path(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps:
         next_window: true,
         error: None,
         last_state: if preload { State::Loading } else { State::Idle },
-        idle_since: Instant::now(),
         started: None,
         meter: None,
         meter_gen: 0,
@@ -2544,5 +3009,95 @@ mod tests {
         assert_eq!(s.warmups, 0);
         assert!(s.languages.is_empty());
         assert!(!s.prompts.is_empty() && s.prompts.iter().all(|p| p.is_empty()), "{:?}", s.prompts);
+    }
+
+    #[test]
+    fn engine_cache_enforces_memory_and_vram_limits_before_loading() {
+        use super::{EngineCache, Session, MAX_GPU_ENGINES, MAX_LOADED_ENGINES};
+        use std::path::PathBuf;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct TrackedSession {
+            gpu: bool,
+            live_total: Arc<AtomicUsize>,
+            live_gpu: Arc<AtomicUsize>,
+            drops: Arc<Mutex<Vec<PathBuf>>>,
+            path: PathBuf,
+        }
+        impl Drop for TrackedSession {
+            fn drop(&mut self) {
+                self.live_total.fetch_sub(1, Ordering::SeqCst);
+                if self.gpu {
+                    self.live_gpu.fetch_sub(1, Ordering::SeqCst);
+                }
+                self.drops.lock().unwrap().push(self.path.clone());
+            }
+        }
+        impl Session for TrackedSession {
+            fn push(&mut self, _: &[f32]) {}
+            fn due(&self) -> bool {
+                false
+            }
+            fn tick(&mut self) -> Result<Option<crate::stream::Partial>> {
+                Ok(None)
+            }
+            fn finish(&mut self) -> Result<String> {
+                Ok(String::new())
+            }
+            fn reset(&mut self) {}
+        }
+
+        let live_total = Arc::new(AtomicUsize::new(0));
+        let live_gpu = Arc::new(AtomicUsize::new(0));
+        let peak_total = Arc::new(AtomicUsize::new(0));
+        let peak_gpu = Arc::new(AtomicUsize::new(0));
+        let drops = Arc::new(Mutex::new(Vec::new()));
+        let mut cache = EngineCache::new();
+
+        let load_into = |cache: &mut EngineCache, name: &str, gpu: bool| {
+            let path = PathBuf::from(name);
+            cache.evict_before_load(&path, gpu);
+            // Assert invariants BEFORE allocating the new engine.
+            assert!(live_total.load(Ordering::SeqCst) < MAX_LOADED_ENGINES);
+            if gpu {
+                assert!(live_gpu.load(Ordering::SeqCst) < MAX_GPU_ENGINES);
+            }
+            let total = live_total.fetch_add(1, Ordering::SeqCst) + 1;
+            peak_total.fetch_max(total, Ordering::SeqCst);
+            if gpu {
+                let g = live_gpu.fetch_add(1, Ordering::SeqCst) + 1;
+                peak_gpu.fetch_max(g, Ordering::SeqCst);
+            }
+            cache.insert(
+                path.clone(),
+                gpu,
+                Box::new(TrackedSession { gpu, live_total: live_total.clone(), live_gpu: live_gpu.clone(), drops: drops.clone(), path }),
+            );
+        };
+
+        // 1. GPU + CPU stay resident together (2 total, 1 GPU).
+        load_into(&mut cache, "/m/whisper-a.bin", true);
+        load_into(&mut cache, "/m/parakeet-cpu", false);
+        assert_eq!(cache.paths(), vec![PathBuf::from("/m/whisper-a.bin"), PathBuf::from("/m/parakeet-cpu")]);
+        assert!(drops.lock().unwrap().is_empty());
+
+        // 2. Loading a second GPU model evicts the existing GPU model BEFORE load, keeping the CPU model resident.
+        load_into(&mut cache, "/m/whisper-b.bin", true);
+        assert_eq!(*drops.lock().unwrap(), vec![PathBuf::from("/m/whisper-a.bin")]);
+        assert_eq!(cache.paths(), vec![PathBuf::from("/m/parakeet-cpu"), PathBuf::from("/m/whisper-b.bin")]);
+
+        // 3. Touching parakeet-cpu makes it MRU, so loading another CPU model evicts whisper-b (LRU).
+        assert!(cache.touch(&PathBuf::from("/m/parakeet-cpu")).is_some());
+        load_into(&mut cache, "/m/parakeet-2", false);
+        assert_eq!(*drops.lock().unwrap(), vec![PathBuf::from("/m/whisper-a.bin"), PathBuf::from("/m/whisper-b.bin")]);
+        assert_eq!(cache.paths(), vec![PathBuf::from("/m/parakeet-cpu"), PathBuf::from("/m/parakeet-2")]);
+
+        // 4. Peak counts never exceeded limits at any point (including during load).
+        assert_eq!(peak_total.load(Ordering::SeqCst), MAX_LOADED_ENGINES);
+        assert_eq!(peak_gpu.load(Ordering::SeqCst), MAX_GPU_ENGINES);
+
+        cache.clear();
+        assert_eq!(live_total.load(Ordering::SeqCst), 0);
+        assert_eq!(live_gpu.load(Ordering::SeqCst), 0);
     }
 }

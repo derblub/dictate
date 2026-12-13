@@ -440,7 +440,7 @@ impl App {
         match self.page {
             Page::History => self.request_history(),
             Page::Ai | Page::Actions | Page::Palette | Page::Diagnose => self.net.request(Tag::AiModels, json!({"cmd":"ai_models"})),
-            Page::Model => self.net.request(Tag::Models, json!({"cmd":"list_models"})),
+            Page::Model | Page::Profiles => self.net.request(Tag::Models, json!({"cmd":"list_models"})),
             Page::Commands => self.net.request(Tag::Commands, json!({"cmd":"commands"})),
             _ => {}
         }

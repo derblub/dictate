@@ -5,6 +5,25 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Per-profile speech model choice (`[[profiles]]` `model`, Settings › Profiles › Recognition; `E5`). Leave empty to use
+  the global model (default unchanged; `config.toml` stores only overrides). Profile models load on first use while
+  buffering audio so window switches do not lose a dictation. The daemon keeps at most two engines in memory (LRU) and
+  at most one GPU/CUDA engine in VRAM at a time, always evicting before loading and unloading idle models after
+  `idle_unload_s`. If a profile's model is missing or cannot load, dictate does not fall back silently to the global
+  model: that dictation fails with an error naming the profile and model and opens Settings › Model directly, leaving
+  other profiles unaffected (and repeated attempts on an unchanged broken profile model fail directly without evicting
+  the working engine). When at least one profile sets its own `model`, a missing global model on `window_start` is
+  reported after focus resolution via `Event::Error { model_missing: true }` plus a cancelled `Final` rather than
+  synchronously in the `window_start` reply, so windows with a working profile model keep working (`dictate-ui` opens
+  Settings › Model in both cases). Note for downgrades: once a profile saves a non-empty `model`, `config.toml`
+  contains the new `model` key under `[[profiles]]`, which `dictate` ≤ 0.3.2 rejects (`deny_unknown_fields`); removing
+  that line restores compatibility.
+- Settings shows the selected speech engine's capabilities on the **Model**, **Profiles**, **General**, **Vocabulary**
+  and **Recognition** pages (including "detected automatically" for fixed language and "not used by this model" for
+  vocabulary/prompt hints on Parakeet).
+
 ## [0.3.2] - 2026-12-09
 
 ### Fixed

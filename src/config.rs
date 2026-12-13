@@ -195,8 +195,10 @@ pub struct ProfileCfg {
     pub trailing_space: bool,
     /// Leer = keine KI; sonst Name aus `ai.modes`
     pub ai_mode: String,
-    /// Leer = globale Sprache
+    /// Empty = global language
     pub language: String,
+    /// Empty = global model (`Config::model`); file = Whisper, folder = Parakeet
+    pub model: String,
 }
 
 impl Default for ProfileCfg {
@@ -209,6 +211,7 @@ impl Default for ProfileCfg {
             trailing_space: true,
             ai_mode: String::new(),
             language: String::new(),
+            model: String::new(),
         }
     }
 }
@@ -1636,6 +1639,12 @@ impl Config {
             if !p.ai_mode.is_empty() && !self.ai.modes.contains_key(&p.ai_mode) {
                 return err(at("ai_mode"), format!("unknown mode \"{}\" (see [ai.modes])", p.ai_mode));
             }
+            if p.model.chars().any(char::is_control) {
+                return err(at("model"), "must not contain control characters");
+            }
+            if !p.model.is_empty() && p.model.trim().is_empty() {
+                return err(at("model"), "must be empty or a model path");
+            }
         }
         Ok(())
     }
@@ -1695,6 +1704,22 @@ impl Config {
         if !onnx_available() && is_parakeet_path(&chosen) && current.is_none_or(|c| c.model_path() != chosen) {
             return err("model", no_onnx_message());
         }
+        for (i, p) in self.profiles.iter().enumerate() {
+            let raw = p.model.trim();
+            if raw.is_empty() {
+                continue;
+            }
+            let chosen = expand_tilde(raw);
+            let unchanged = current.is_some_and(|c| {
+                c.profiles
+                    .iter()
+                    .find(|old| old.name.eq_ignore_ascii_case(&p.name))
+                    .is_some_and(|old| !old.model.trim().is_empty() && expand_tilde(old.model.trim()) == chosen)
+            });
+            if !onnx_available() && is_parakeet_path(&chosen) && !unchanged {
+                return err(format!("profiles[{i}].model"), no_onnx_message());
+            }
+        }
         Ok(())
     }
 
@@ -1708,6 +1733,11 @@ impl Config {
 
     pub fn model_path(&self) -> PathBuf {
         expand_tilde(&self.model)
+    }
+
+    /// Clone of this config pointing at `model` (used for per-profile model loading and checks).
+    pub fn with_model(&self, model: &str) -> Config {
+        Config { model: model.trim().to_string(), ..self.clone() }
     }
 
     pub fn vad_model_path(&self) -> PathBuf {
@@ -3391,6 +3421,75 @@ email = "e"
         assert_eq!(ai.validate_save(Some(&stored_parakeet)).unwrap_err().field, "ai.model");
         // Whisper geht in jeder Fassung, auch von einem nicht ausführbaren Modell weg
         whisper.validate_save(Some(&stored_parakeet)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn profile_model_defaults_validation_and_overrides_only_toml() {
+        // Default profile model is empty and omitted when saving TOML.
+        let cfg = Config {
+            profiles: vec![
+                ProfileCfg { name: "plain".into(), match_class: vec!["kitty".into()], ..ProfileCfg::default() },
+                ProfileCfg { name: "custom".into(), match_class: vec!["firefox".into()], model: "~/models/ggml-small.bin".into(), ..ProfileCfg::default() },
+            ],
+            ..Config::default()
+        };
+        assert!(cfg.profiles[0].model.is_empty());
+        let toml = cfg.render_toml("").unwrap();
+        let blocks: Vec<&str> = toml.split("[[profiles]]").skip(1).collect();
+        assert_eq!(blocks.len(), 2, "{toml}");
+        assert!(!blocks[0].contains("model"), "default empty model must not be written: {}", blocks[0]);
+        assert!(blocks[1].contains("model = \"~/models/ggml-small.bin\""), "override must be written: {}", blocks[1]);
+        let roundtrip = Config::from_toml(&toml).unwrap();
+        assert_eq!(roundtrip.profiles, cfg.profiles);
+
+        // Control characters and whitespace-only paths are rejected at profiles[i].model.
+        let mut bad = Config { profiles: vec![ProfileCfg { name: "a".into(), model: "   ".into(), ..ProfileCfg::default() }], ..Config::default() };
+        assert_eq!(bad.validate().unwrap_err().field, "profiles[0].model");
+        bad.profiles[0].model = "bad\npath".into();
+        assert_eq!(bad.validate().unwrap_err().field, "profiles[0].model");
+    }
+
+    #[test]
+    fn saving_rejects_choosing_a_parakeet_profile_model_without_onnx() {
+        let dir = std::env::temp_dir().join(format!("dictate-config-prof-onnx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (parakeet, other) = (dir.join("parakeet"), dir.join("other"));
+        std::fs::create_dir_all(&parakeet).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let plain = Config {
+            profiles: vec![ProfileCfg { name: "mail".into(), match_class: vec!["thunderbird".into()], ..ProfileCfg::default() }],
+            ..Config::default()
+        };
+        let with_parakeet = Config {
+            profiles: vec![ProfileCfg {
+                name: "mail".into(),
+                match_class: vec!["thunderbird".into()],
+                model: parakeet.display().to_string(),
+                ..ProfileCfg::default()
+            }],
+            ..Config::default()
+        };
+
+        // Loading an existing config stays permissive; saving checks engine availability.
+        assert!(with_parakeet.validate().is_ok());
+        for current in [Some(&plain), None] {
+            let verdict = with_parakeet.validate_save(current);
+            assert_eq!(verdict.is_ok(), onnx_available());
+            if let Err(e) = verdict {
+                assert_eq!(e.field, "profiles[0].model");
+                assert!(e.to_string().contains("no ONNX support"), "{e}");
+            }
+        }
+        // Unchanged existing profile model does not block saving other settings.
+        let other_change = Config { threads: 2, ..with_parakeet.clone() };
+        other_change.validate_save(Some(&with_parakeet)).unwrap();
+        // Changing to a different Parakeet folder is rejected without ONNX.
+        let mut switched = with_parakeet.clone();
+        switched.profiles[0].model = other.display().to_string();
+        assert_eq!(switched.validate_save(Some(&with_parakeet)).is_ok(), onnx_available());
+        // Clearing back to the global model is always accepted.
+        plain.validate_save(Some(&with_parakeet)).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

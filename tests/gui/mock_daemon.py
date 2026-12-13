@@ -287,6 +287,11 @@ def validate(c):
     for i, p in enumerate(c["profiles"]):
         if not p["name"].strip():
             return "profile name must not be empty", f"profiles[{i}].name"
+        model = p.get("model", "")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in model):
+            return f"profiles[{i}].model: must not contain control characters", f"profiles[{i}].model"
+        if model and not model.strip():
+            return f"profiles[{i}].model: must be empty or a model path", f"profiles[{i}].model"
     return None
 
 

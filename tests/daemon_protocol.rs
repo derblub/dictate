@@ -326,7 +326,7 @@ fn audio_open_failure_reports_error() {
     s.until_state(State::Idle);
     h.cmd("start");
     let ev = s.until(|e| matches!(e, Event::Error { .. }));
-    assert!(matches!(ev.last().unwrap(), Event::Error { msg } if msg.contains("audio source")));
+    assert!(matches!(ev.last().unwrap(), Event::Error { msg, .. } if msg.contains("audio source")));
     s.until(is_final); // aufgeräumt: final(cancelled)
     h.wait_state("error");
     ctl.audio_fail.store(false, Ordering::SeqCst);
@@ -344,7 +344,7 @@ fn engine_panic_is_contained() {
     let mut s = h.subscribe();
     h.cmd("start");
     let ev = s.until(|e| matches!(e, Event::Error { .. }));
-    assert!(matches!(ev.last().unwrap(), Event::Error { msg } if msg.contains("panicked")));
+    assert!(matches!(ev.last().unwrap(), Event::Error { msg, .. } if msg.contains("panicked")));
     h.wait_state("error");
     h.cmd("stop"); // keine Aufnahme mehr: idempotent
     ctl.tick_panic.store(false, Ordering::SeqCst);
@@ -500,8 +500,8 @@ fn repeated_tick_failures_end_the_recording_with_an_error() {
     let mut s = h.subscribe();
     s.until_state(State::Idle);
     h.cmd("start");
-    let ev = s.until(|e| matches!(e, Event::Error { msg } if msg.contains("in a row")));
-    assert!(ev.iter().any(|e| matches!(e, Event::Error { msg } if msg.contains("transcription failed:"))));
+    let ev = s.until(|e| matches!(e, Event::Error { msg, .. } if msg.contains("in a row")));
+    assert!(ev.iter().any(|e| matches!(e, Event::Error { msg, .. } if msg.contains("transcription failed:"))));
     s.until(is_final);
     h.wait_state("error");
     assert_eq!(h.ctl.live_recordings.load(Ordering::SeqCst), 0, "microphone closed");

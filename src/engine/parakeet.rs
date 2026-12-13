@@ -55,8 +55,7 @@ use std::time::Duration;
 /// (`PLAN-features.md` 3.1); der Takt ist 250 ms
 pub(super) const PREVIEW_WINDOW: Duration = Duration::from_secs(2);
 
-pub(super) const CAPABILITIES: Capabilities =
-    Capabilities { vocabulary_prompt: false, language_hint: false, preview_window: Some(PREVIEW_WINDOW), warmup: true };
+pub(super) const CAPABILITIES: Capabilities = super::PARAKEET_CAPABILITIES;
 
 /// Dauer eines Encoder-Frames (Faktor 8 über 10-ms-Merkmalen)
 const FRAME_MS: i64 = 80;

@@ -24,8 +24,10 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
+use crate::gui::pages::model as model_page;
 use crate::gui::theme::*;
 use crate::gui::{layout_log, widgets::*, App};
+use dictate::models::Engine;
 use egui::Ui;
 
 /// Sprachen zur Auswahl (Code, englischer Name); auch für die Antwortsprache der Textaktionen.
@@ -63,6 +65,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let (e_lang, e_delay, e_support) = (app.err("language"), app.err("typing.delay_ms"), app.err("support_url"));
     let (e_output, e_kb) = (app.err("typing.output"), app.err_under("typing.keyboard_only_app_ids"));
     let bad_kb = app.err_index("typing.keyboard_only_app_ids");
+    let profile_uses_whisper = model_page::any_profile_uses_engine(&app.edited, Engine::Whisper);
     let s = &mut app.edited;
 
     group(ui, "Language", |ui| {
@@ -70,7 +73,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         if !opts.iter().any(|(c, _)| *c == s.language) {
             opts.push((s.language.clone(), s.language.clone()));
         }
-        field(ui, "Spoken language", Some("Used by the recognizer. A profile can override it per app."), e_lang.as_deref(), |ui, e| {
+        let lang_hint = model_page::global_language_hint(&s.model, profile_uses_whisper);
+        field(ui, "Spoken language", Some(lang_hint), e_lang.as_deref(), |ui, e| {
             combo(ui, "lang", &mut s.language, &opts, 360.0, e);
         });
     });

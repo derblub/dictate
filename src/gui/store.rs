@@ -329,4 +329,25 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
+
+    #[test]
+    fn profile_model_saves_only_overrides_and_roundtrips() {
+        let p = tmp("profile-model");
+        let mut s = Settings::default();
+        s.profiles.push(crate::gui::dto::Profile { name: "term".into(), match_class: vec!["kitty".into()], ..Default::default() });
+        s.profiles.push(crate::gui::dto::Profile {
+            name: "mail".into(),
+            match_class: vec!["thunderbird".into()],
+            model: "~/models/ggml-small.bin".into(),
+            ..Default::default()
+        });
+        save(&p, &s).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        let blocks: Vec<&str> = text.split("[[profiles]]").skip(1).collect();
+        assert_eq!(blocks.len(), 2, "{text}");
+        assert!(!blocks[0].contains("model"), "default empty profile model must not be saved: {}", blocks[0]);
+        assert!(blocks[1].contains("model = \"~/models/ggml-small.bin\""), "override must be saved: {}", blocks[1]);
+        assert_eq!(load(&p).unwrap(), s);
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
 }

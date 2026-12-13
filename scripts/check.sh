@@ -95,6 +95,7 @@ step_gui() {
     LOGS="$RUN/gui" tests/gui/media.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/model.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/preroll.sh "$ROOT/target/release/dictate-settings" &&
+    LOGS="$RUN/gui" tests/gui/profiles.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/theme.sh "$ROOT/target/release/dictate-settings"
 }
 step_speech() {
