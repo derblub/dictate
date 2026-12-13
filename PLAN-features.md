@@ -1,8 +1,8 @@
 # Plan: kleine Funktionen und freie Modellwahl (Bausteine 7 und 8)
 
-Stand 02.12.2026: **v0.2.1 ist veröffentlicht**, **F1 bis F4 sind umgesetzt** (F2: PR #17), **E0 ist gemessen und
-entschieden, E1, E2, E3, E3a und E4 sind umgesetzt** (E2: PR #19, E3: PR #20, E3a: Vorgabemodell, geführter
-Erststart PR #29, treiberlose Abnahme PR #30, AUR-Rezepte `dictate`/`dictate-cpu`). F5: Messung und früher Start (PR #37, #38) sind gemergt, **Schritt 3 (Vorlauf-Puffer) ist gebaut** (PR #40, Entwurf, Stand 03.12.2026); Schritt 2 (WirePlumber-Regel) bleibt zurückgestellt.
+Stand 13.12.2026: **v0.3.2 ist veröffentlicht**, **F1 bis F5 (ohne WirePlumber-Regel) sind umgesetzt**, **E0 ist gemessen und
+entschieden, E1, E2, E3, E3a, E4 und E5 sind umgesetzt** (E2: PR #19, E3: PR #20, E3a: Vorgabemodell, geführter
+Erststart PR #29, treiberlose Abnahme PR #30, AUR-Rezepte `dictate`/`dictate-cpu`, E5: PR #50). F5 Schritt 2 (WirePlumber-Regel) bleibt zurückgestellt.
 Die fünf offenen Entscheidungen aus Abschnitt 3.4 hat Daniel am 26.11.2026 getroffen; sie stehen dort und sind in den
 betroffenen Schritten nachgezogen. Dieser Plan gehört zu `ROADMAP.md`
 (Bausteine 7 und 8). Er hält fest, was Daniel am 25./26.11. wünschte: das GlobalShortcuts-Portal prüfen (Ergebnis: Abschnitt 1), vier kleine
@@ -613,13 +613,19 @@ weiterhin dieselbe Größe und Änderungszeit haben. Ohne gültigen Nachweis ste
 Hintergrundprüfung für Altbestände ohne Nachweis ist offen.
 E3a folgt nach E4.
 
-**E5 Wahl je Profil und in den Einstellungen.**
+**E5 Wahl je Profil und in den Einstellungen. Umgesetzt (13.12.2026, PR #50).**
 `ProfileCfg` bekommt `model` (leer = globales Modell, wie bei `language`); der Daemon lädt beim ersten Gebrauch und hält
 höchstens zwei Engines im Speicher (Vorschlag; ein Wechsel kostet das Laden: 0,36 s Whisper-CUDA, 1,3 s Parakeet, bei
 kaltem Cache mehr). Die Einstellungen zeigen die Fähigkeiten der gewählten Engine (Vokabular-Hinweis „not used by this
 model“, feste Sprache „detected automatically“).
 *Abnahme:* Profil mit eigenem Modell schaltet beim Fensterwechsel sauber um, ohne ein Diktat zu verlieren; Speicher- und
 VRAM-Grenzen eingehalten (Test mit Attrappe); Einstellungsseite im Schritt `gui` (Lage-Log); Datei speichert nur Abweichungen. **Aufwand:** 2 bis 3 Tage.
+
+*Umsetzung und festgelegte Regeln (13.12.2026, mit nox abgestimmt):*
+- **Konfiguration:** `ProfileCfg::model` (`src/config.rs`, `src/gui/dto.rs`, Vorgabe leer = globales Modell; `Config::render_toml` schreibt nur Abweichungen). `Config::validate` prüft Steuerzeichen und reine Leerzeichen; `Config::validate_save` lehnt die Neuwahl eines Parakeet-Ordners je Profil in einer Fassung ohne `onnx` ab (`profiles[i].model`), lässt bereits gespeicherte unverändert bestehen. `pipeline::profile::model` löst das Profilmodell nur bei eingeschaltetem `features.profiles` auf; Profile ohne eigenes Modell laufen den unveränderten Standardweg.
+- **Engine-Cache (Speicher- und VRAM-Grenze):** `EngineCache` in `src/daemon.rs` hält **höchstens zwei Engines insgesamt im Speicher** (`MAX_LOADED_ENGINES = 2`, LRU) **und höchstens eine GPU/CUDA-Engine zugleich im VRAM** (`MAX_GPU_ENGINES = 1`). Verdrängt wird immer **vor** dem Laden, sodass Spitzenwerte weder im RAM noch im VRAM überschritten werden: Whisper-CUDA und Parakeet-CPU bleiben zusammen im Speicher (sofortiger Wechsel), zwei CUDA-Modelle lösen einander sauber ab. `idle_unload_s` entlädt ungenutzte Engines je Modell; Live-Änderungen an `profiles` verwerfen nicht mehr referenzierte Profilmodelle ohne das globale Modell neu zu laden. Audio während Fokusabfrage und Erstladung wird gepuffert, sodass beim Fensterwechsel kein Diktat verloren geht.
+- **Fehlendes oder nicht ladbares Profilmodell:** **kein stillschweigender Rückfall auf das globale Modell.** Das betroffene Diktat scheitert mit einer klaren Meldung, die Profil und Modell nennt, und folgt direkt dem bestehenden E3a-Weg für fehlende Modelle (`model_missing: true` in Antwort und `Event::Error` öffnet in `dictate-ui` direkt `dictate-settings --page model`, keine neue UI). Alle übrigen Profile und das globale Diktat bleiben unberührt.
+- **Einstellungen und Tests:** `dictate-settings` zeigt auf der Seite **Profiles** (Gruppe „Recognition“) das optionale Feld **Speech model** (Pfadfeld, Auswahl installierter Modelle, „Use global“, Prüfstand und Fähigkeiten), aktualisiert die Hinweise auf **Model**, **Profiles**, **General**, **Vocabulary** und **Recognition** anhand von `engine::capabilities_for_path` („detected automatically“, „not used by this model“), und speichert nur Abweichungen. Tests: `config::tests`, `models::tests`, `engine::tests`, `pipeline::profile::tests`, `daemon::tests::engine_cache_enforces_memory_and_vram_limits_before_loading`, `tests/daemon_profile_models.rs`, `gui::pages::model::tests::capability_hints_reflect_whisper_and_parakeet`, `gui::store::tests::profile_model_saves_only_overrides_and_roundtrips`, sowie `tests/gui/profiles.sh` im Schritt `gui` (Lage-Log).
 
 **E6 Automatischer Rückfall ohne CUDA.**
 Mit der Entscheidung vom 26.11.2026 ist **Parakeet in `dictate-cpu` von Anfang an die Vorgabe** (E3a); dort wird keine

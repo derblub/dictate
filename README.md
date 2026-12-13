@@ -190,7 +190,19 @@ The download checks every file against its SHA-256 checksum. Settings shows **Ve
 the recorded sizes and modification times. Catalog files that are already there without such a record (downloaded by an
 older version or copied by hand) are checked against the catalog checksum in the background when the settings window
 opens, and show **Verified** afterwards; a file that does not match shows **Checksum mismatch**, and other local files show **Unverified**.
-A field whose value is the built-in default says so. Model choice per profile is planned.
+A field whose value is the built-in default says so.
+
+**Model per profile (`[[profiles]]`, Settings › Profiles › Recognition):** each profile can optionally set its own
+`model` (a Whisper file or a Parakeet folder; leave empty to use the global model, only deviations are written to
+`config.toml`). Profile models are loaded on first use. To stay within RAM and VRAM limits, the daemon keeps at most
+**two engines** in memory (LRU, evicting before loading) and at most **one GPU/CUDA engine** in VRAM at a time: Whisper
+on CUDA and Parakeet on the CPU can stay loaded side by side for instant switching between windows, while switching
+between two CUDA models unloads the first before loading the second; unused engines also unload after `idle_unload_s`.
+Audio spoken while a profile model loads is buffered so no dictation is lost. Settings shows the chosen engine's
+capabilities on the **Model**, **Profiles**, **General**, **Vocabulary** and **Recognition** pages (for Parakeet:
+language is detected automatically and vocabulary/prompt hints are not used by this model). If a profile's model is
+missing or cannot be loaded, dictate never falls back silently to the global model: that dictation fails with an error
+naming the profile and the model and opens **Settings › Model** directly, while other profiles keep working.
 
 What differs from Whisper: Parakeet detects the language itself (a fixed `language` has no effect, and a one-word
 recording such as "Ja." may come back as "Yeah."), it takes no vocabulary hints (`vocabulary.terms` has no effect;
@@ -598,7 +610,8 @@ Settings live in `~/.config/dictate/config.toml` and are easiest to change in th
 values that differ from the defaults. Every key is optional, unknown keys are an error; the full list with defaults is
 in `src/config.rs`. The most important ones: `language` (`de`), `source` (Pulse source, empty = default),
 `max_gain_db` (default 30, 0 to 40, 0 = off), `commit_silence_ms` (700), `idle_unload_s` (600), `max_listen_s` (120,
-0 = unlimited), `initial_prompt` (terms as a hint for Whisper), `blocklist`, `trailing_space`. History:
+0 = unlimited), `initial_prompt` (terms as a hint for Whisper), `blocklist`, `trailing_space`, and `[[profiles]]`
+(`match_class`, `punctuation`, `capitalize_first`, `trailing_space`, `language`, optional `model` override, `ai_mode`). History:
 `features.history` (default `false`), `history.retention_days` (7) and `history.max_entries` (200), see
 [History](#history). Media: `features.pause_media` (default `true`), see
 [Pause media while you dictate](#pause-media-while-you-dictate). Lead-in: `features.preroll` (default `false`), see
