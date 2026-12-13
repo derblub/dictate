@@ -220,12 +220,19 @@ enum CaptureApp {
 }
 
 enum Work {
-    /// Background preload/reload of the global model.
-    Load,
+    /// Background preload/reload of the global model, tagged with Core's monotonic load sequence number.
+    Load(u64),
     /// Beginn einer Aufnahmesitzung mit dieser Generation und dem App-Namen (`app_id`) für das Profil;
-    /// Audio anderer Generationen wird verworfen. Das dritte Feld erlaubt Texte im Debug-Log (`DICTATE_DEBUG` und eine
-    /// Aufnahme für ein Fenster; die Eingabe der Befehlspalette nie, W5 Durchsicht N1)
-    Begin(u64, CaptureApp, bool),
+    /// Audio anderer Generationen wird verworfen. `log_text` erlaubt Texte im Debug-Log (`DICTATE_DEBUG` und eine
+    /// Aufnahme für ein Fenster; die Eingabe der Befehlspalette nie, W5 Durchsicht N1). `pending_load` carries the
+    /// sequence number of any in-flight `Work::Load` queued ahead of this session so a failed global load is not run
+    /// a second time inside `Begin`.
+    Begin {
+        gen: u64,
+        app: CaptureApp,
+        log_text: bool,
+        pending_load: Option<u64>,
+    },
     /// Neue Einstellungen (Reihenfolge zu `Load`/`Unload` wie im Kern gesendet)
     Config(Box<Config>),
     Audio(u64, Vec<f32>),
@@ -508,9 +515,14 @@ fn model_fingerprint(path: &Path) -> ModelFingerprint {
 
 struct Worker {
     cache: EngineCache,
-    /// Profile model paths that failed to load, keyed by path with their on-disk fingerprint and error text, so
-    /// repeated dictations in that profile fail immediately without evicting a working engine until the file or config changes.
+    /// Profile model paths that failed to load due to the model file itself, keyed by path with their on-disk
+    /// fingerprint and error text, so repeated dictations in that profile fail immediately without evicting a working
+    /// engine until the file or config changes. External/runtime failures (CUDA OOM, driver, ONNX Runtime, VAD) are
+    /// never stored here.
     failed_profile_models: HashMap<PathBuf, (ModelFingerprint, String)>,
+    /// Most recent failed `Work::Load(seq)` (sequence number, canonical path, error detail), used so a `Work::Begin`
+    /// queued against that exact load does not attempt to load the same broken global model a second time.
+    last_failed_load: Option<(u64, PathBuf, String)>,
     /// Resolved path of the engine active for the current session; `None` outside a session or after a model load error
     active: Option<PathBuf>,
     samples: u64,
@@ -543,13 +555,23 @@ impl Worker {
         self.cache.get_mut(path)
     }
 
+    fn has_profile_models(&self) -> bool {
+        self.cfg.features.profiles && self.cfg.profiles.iter().any(|p| !p.model.trim().is_empty())
+    }
+
+    fn failed_load_detail(&self, pending_load: Option<u64>, path: &Path) -> Option<String> {
+        let seq = pending_load?;
+        self.last_failed_load.as_ref().filter(|(s, p, _)| *s == seq && p == path).map(|(_, _, detail)| detail.clone())
+    }
+
     /// Verarbeitet einen Auftrag; `true` = beenden.
     fn handle(&mut self, w: Work, rx: &Receiver<Work>, next: &mut Option<Work>) -> bool {
         match w {
             Work::Quit => return true,
-            Work::Load => {
+            Work::Load(seq) => {
                 let path = model_cache_key(self.cfg.model_path());
                 if self.cache.touch(&path).is_some() {
+                    self.last_failed_load = None;
                     let _ = self.core.send(Msg::Loaded { result: Ok(path), cache: self.cache.paths() });
                     return false;
                 }
@@ -559,18 +581,22 @@ impl Worker {
                 match self.backend.load(&self.cfg) {
                     Ok(mut s) => {
                         info!("model loaded in {} ms", t.elapsed().as_millis());
+                        self.last_failed_load = None;
                         s.set_log_text(false);
                         self.cache.insert(path.clone(), uses_gpu, s);
                         let _ = self.core.send(Msg::Loaded { result: Ok(path), cache: self.cache.paths() });
                     }
                     Err(e) => {
-                        let _ = self.core.send(Msg::Loaded { result: Err(format!("cannot load model: {e:#}")), cache: self.cache.paths() });
+                        let detail = format!("{e:#}");
+                        self.last_failed_load = Some((seq, path, detail.clone()));
+                        let _ = self.core.send(Msg::Loaded { result: Err(format!("cannot load model: {detail}")), cache: self.cache.paths() });
                     }
                 }
             }
             Work::Unload => {
                 self.cache.clear();
                 self.failed_profile_models.clear();
+                self.last_failed_load = None;
                 self.active = None;
                 self.reset_counters();
             }
@@ -579,7 +605,23 @@ impl Worker {
                     self.cache.unload_paths(&paths);
                 }
             }
-            Work::Begin(g, app, log_text) => {
+            Work::Begin { gen: g, app, log_text, pending_load } => {
+                // On the default path (no profile models), if the queued `Work::Load` for this session already failed,
+                // skip waiting for focus IPC and skip a duplicate load.
+                if !self.has_profile_models() {
+                    let global_path = model_cache_key(self.cfg.model_path());
+                    if let Some(detail) = self.failed_load_detail(pending_load, &global_path) {
+                        self.reset_counters();
+                        let _ = self.core.send(Msg::SessionModelFailed {
+                            gen: g,
+                            msg: format!("cannot load model: {detail}"),
+                            model_missing: false,
+                            profile: None,
+                            cache: self.cache.paths(),
+                        });
+                        return false;
+                    }
+                }
                 // Capture continues on its own thread. The queued blocks stay ordered behind Begin.
                 let app = match app {
                     CaptureApp::Unknown => None,
@@ -601,6 +643,20 @@ impl Worker {
                     self.active = Some(target.path.clone());
                     let _ = self.core.send(Msg::SessionReady { gen: g, used: target.path, cache: self.cache.paths() });
                     return false;
+                }
+
+                if target.profile.is_none() {
+                    if let Some(detail) = self.failed_load_detail(pending_load, &target.path) {
+                        self.reset_counters();
+                        let _ = self.core.send(Msg::SessionModelFailed {
+                            gen: g,
+                            msg: target.load_error_text(&detail),
+                            model_missing: false,
+                            profile: None,
+                            cache: self.cache.paths(),
+                        });
+                        return false;
+                    }
                 }
 
                 let target_cfg = target.config(&self.cfg);
@@ -660,7 +716,7 @@ impl Worker {
                         let detail = format!("{e:#}");
                         let msg = target.load_error_text(&detail);
                         let is_profile = target.profile.is_some();
-                        if let Some(fp) = profile_fp {
+                        if let Some(fp) = profile_fp.filter(|fp| *fp != ModelFingerprint::Absent && crate::engine::is_model_file_error(&e)) {
                             self.failed_profile_models.insert(target.path.clone(), (fp, detail));
                         }
                         self.reset_counters();
@@ -678,6 +734,7 @@ impl Worker {
                 self.cache.configure_all(&cfg);
                 self.cache.retain_referenced(&cfg);
                 self.failed_profile_models.clear();
+                self.last_failed_load = None;
                 self.cfg = *cfg;
             }
             Work::Audio(g, mut block) => {
@@ -822,6 +879,7 @@ fn worker_main(rx: Receiver<Work>, core: Sender<Msg>, backend: Arc<dyn Backend>,
     let mut w = Worker {
         cache: EngineCache::new(),
         failed_profile_models: HashMap::new(),
+        last_failed_load: None,
         active: None,
         samples: 0,
         last: None,
@@ -855,6 +913,7 @@ fn worker_main(rx: Receiver<Work>, core: Sender<Msg>, backend: Arc<dyn Backend>,
                 // Drop cached sessions; a waiting Finish/Cancel still receives its final event.
                 w.cache.clear();
                 w.failed_profile_models.clear();
+                w.last_failed_load = None;
                 w.active = None;
                 let audio_ms = w.audio_ms();
                 w.reset_counters();
@@ -889,6 +948,14 @@ const PREROLL_RETRY_MAX_MS: u64 = 15_000;
 /// Lebte ein Dauerstream so lange (ms), beginnt die Wartezeit nach einem Fehler wieder bei der ersten Stufe.
 const PREROLL_HEALTHY_MS: u64 = 5_000;
 
+/// Whether the active dictation session targets the global model, a profile-specific model, or a pending focus lookup.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecModel {
+    Global,
+    Profile,
+    Pending,
+}
+
 struct Core {
     /// Laufende Konfiguration (so, wie sie Modell und Engine-Thread gerade verwenden)
     cfg: Config,
@@ -910,8 +977,14 @@ struct Core {
     cached_models: Vec<(PathBuf, Instant)>,
     /// Number of background `Work::Load` requests in flight
     loads_inflight: u32,
+    /// Monotonic sequence number of the latest `Work::Load` queued to the worker
+    load_seq: u64,
     /// Recording generation whose model is currently loading inside `Work::Begin`
     session_loading: Option<u64>,
+    /// Model target kind of the active session (prevents a global `Loaded(Err)` from cancelling a profile dictation)
+    rec_model: RecModel,
+    /// Global `Loaded(Err)` message deferred while a `RecModel::Pending` session awaits focus resolution
+    pending_global_load_err: Option<String>,
     recording: Option<Box<dyn Send>>,
     /// Dauerstream mit Vorlauf-Puffer (`features.preroll`); `None` = aus oder gerade nicht offen
     standing: Option<Standing>,
@@ -1134,7 +1207,8 @@ impl Core {
 
     /// Schickt einen `Load`-Auftrag an den Engine-Thread.
     fn request_load(&mut self) {
-        let _ = self.work.send(Work::Load);
+        self.load_seq += 1;
+        let _ = self.work.send(Work::Load(self.load_seq));
         self.loads_inflight += 1;
     }
 
@@ -1143,9 +1217,11 @@ impl Core {
         self.error = None;
         let next_gen = self.rec_gen + 1;
         let mut loading_now = false;
+        let rec_model;
         if !self.has_profile_models() {
             // Default path (same as `main`): validate and queue `Work::Load` before `Work::Begin` so a cold
             // `window_start` starts loading immediately without waiting for the focus IPC reply.
+            rec_model = RecModel::Global;
             let target = ModelTarget::for_app(&self.cfg, None);
             if !self.is_cached(&target.path) {
                 if let Some(problem) = self.backend.problem(&self.cfg) {
@@ -1159,6 +1235,7 @@ impl Core {
             match &app {
                 CaptureApp::Known(a) => {
                     let target = ModelTarget::for_app(&self.cfg, Some(a.as_str()));
+                    rec_model = if target.profile.is_some() { RecModel::Profile } else { RecModel::Global };
                     if !self.is_cached(&target.path) {
                         let target_cfg = target.config(&self.cfg);
                         if let Some(problem) = self.backend.problem(&target_cfg) {
@@ -1170,6 +1247,7 @@ impl Core {
                     }
                 }
                 CaptureApp::Unknown => {
+                    rec_model = RecModel::Global;
                     let target = ModelTarget::for_app(&self.cfg, None);
                     if !self.is_cached(&target.path) {
                         let target_cfg = target.config(&self.cfg);
@@ -1182,6 +1260,7 @@ impl Core {
                     }
                 }
                 CaptureApp::Pending(_) => {
+                    rec_model = RecModel::Pending;
                     if self.cached_models.is_empty() && self.loads_inflight == 0 {
                         loading_now = true;
                     }
@@ -1189,6 +1268,8 @@ impl Core {
             }
         }
         self.rec_gen = next_gen;
+        self.rec_model = rec_model;
+        self.pending_global_load_err = None;
         let gen = self.rec_gen;
         if loading_now {
             self.session_loading = Some(gen);
@@ -1197,7 +1278,8 @@ impl Core {
         let tx = self.tx.clone();
         let work = self.work.clone();
         let mut meter = LevelMeter::default();
-        let _ = self.work.send(Work::Begin(gen, app, debug_text() && window));
+        let pending_load = (self.loads_inflight > 0).then_some(self.load_seq);
+        let _ = self.work.send(Work::Begin { gen, app, log_text: debug_text() && window, pending_load });
         let head = work.clone();
         let sink: crate::audio::Sink = Box::new(move |c: Capture| match c {
             Capture::Block(b) => {
@@ -1750,17 +1832,36 @@ impl Core {
                     Err(e) => {
                         warn!("{e}");
                         self.sync_cache(cache, None, Instant::now());
-                        if self.recording.is_some() {
-                            self.recording = None;
-                            self.session_loading = None;
-                            self.pending_start = false;
-                            self.pending_app = CaptureApp::Unknown;
-                            let _ = self.work.send(Work::Cancel);
-                            self.finalizing = true;
-                            self.cancel_req = true;
+                        if self.busy() {
+                            match self.rec_model {
+                                RecModel::Global => {
+                                    if self.recording.is_some() {
+                                        self.recording = None;
+                                        self.session_loading = None;
+                                        self.pending_start = false;
+                                        self.pending_app = CaptureApp::Unknown;
+                                        let _ = self.work.send(Work::Cancel);
+                                        self.finalizing = true;
+                                        self.cancel_req = true;
+                                    } else if self.finalizing {
+                                        self.cancel_req = true;
+                                    }
+                                    self.error = Some(e.clone());
+                                    self.emit(&Event::Error { msg: e, model_missing: false, profile: None });
+                                }
+                                RecModel::Profile => {
+                                    // Keep the running profile dictation alive; surface the failed global load without entering State::Error.
+                                    self.emit(&Event::Error { msg: e, model_missing: false, profile: None });
+                                }
+                                RecModel::Pending => {
+                                    // Focus has not resolved yet: defer until SessionReady (profile) or SessionModelFailed (global).
+                                    self.pending_global_load_err = Some(e);
+                                }
+                            }
+                        } else {
+                            self.error = Some(e.clone());
+                            self.emit(&Event::Error { msg: e, model_missing: false, profile: None });
                         }
-                        self.error = Some(e.clone());
-                        self.emit(&Event::Error { msg: e, model_missing: false, profile: None });
                     }
                 }
             }
@@ -1774,6 +1875,12 @@ impl Core {
                 if self.session_loading == Some(gen) {
                     self.session_loading = None;
                 }
+                if gen == self.rec_gen {
+                    if let Some(err) = self.pending_global_load_err.take() {
+                        // Session resolved to a working profile model; report the global load failure without interrupting it.
+                        self.emit(&Event::Error { msg: err, model_missing: false, profile: None });
+                    }
+                }
             }
             Msg::SessionModelFailed { gen, msg, model_missing, profile, cache } => {
                 self.sync_cache(cache, None, Instant::now());
@@ -1781,14 +1888,19 @@ impl Core {
                     self.session_loading = None;
                 }
                 if gen == self.rec_gen {
-                    warn!("{msg}");
+                    self.pending_global_load_err = None;
                     let suppress = self.cancel_req;
+                    if !suppress {
+                        warn!("{msg}");
+                    }
                     if self.recording.is_some() {
                         self.recording = None;
                         self.pending_start = false;
                         self.pending_app = CaptureApp::Unknown;
                         let _ = self.work.send(Work::Cancel);
                         self.finalizing = true;
+                        self.cancel_req = true;
+                    } else if self.finalizing {
                         self.cancel_req = true;
                     }
                     if profile.is_none() && !model_missing && !suppress {
@@ -1810,6 +1922,8 @@ impl Core {
             }
             Msg::Final(f) => {
                 self.finalizing = false;
+                self.rec_model = RecModel::Global;
+                self.pending_global_load_err = None;
                 let cancelled = f.cancelled || self.cancel_req;
                 self.cancel_req = false;
                 let (text, raw, keys) = if cancelled { (String::new(), String::new(), Vec::new()) } else { (f.text, f.raw, f.keys) };
@@ -1862,6 +1976,8 @@ impl Core {
                 self.cached_models.clear();
                 self.loads_inflight = 0;
                 self.session_loading = None;
+                self.rec_model = RecModel::Global;
+                self.pending_global_load_err = None;
                 self.recording = None;
                 self.error = Some(e.clone());
                 self.emit(&Event::Error { msg: e, model_missing: false, profile: None });
@@ -2810,7 +2926,7 @@ pub fn run_at_path(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps:
     // Modell im Hintergrund vorladen, sobald Modell und Silero-VAD vorliegen
     let preload = deps.backend.problem(&cfg).is_none();
     if preload {
-        let _ = wtx.send(Work::Load);
+        let _ = wtx.send(Work::Load(1));
     }
 
     if handle_signals {
@@ -2879,7 +2995,10 @@ pub fn run_at_path(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps:
         subs: Vec::new(),
         cached_models: Vec::new(),
         loads_inflight: u32::from(preload),
+        load_seq: u64::from(preload),
         session_loading: None,
+        rec_model: RecModel::Global,
+        pending_global_load_err: None,
         recording: None,
         standing: None,
         standing_gen: 0,

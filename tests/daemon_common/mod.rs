@@ -51,6 +51,8 @@ pub struct Ctl {
     pub partial_bytes: AtomicUsize,
     pub audio_fail: AtomicBool,
     pub loads: AtomicUsize,
+    /// Total `Backend::load` invocations (including failed ones)
+    pub load_attempts: AtomicUsize,
     pub unloads: AtomicUsize,
     pub opens: AtomicUsize,
     /// Wie viele `open` über `open_pinned` kamen (geprüfte Quelle, Rückfall mit Vorlauf-Puffer)
@@ -100,8 +102,10 @@ pub struct Ctl {
     pub gpu_models: Mutex<Option<Vec<PathBuf>>>,
     /// Specific model paths that report missing in `Backend::problem`
     pub missing_models: Mutex<Vec<PathBuf>>,
-    /// Specific model paths that fail in `Backend::load`
+    /// Specific model paths that fail in `Backend::load` with a [`dictate::engine::ModelFileError`]
     pub fail_load_models: Mutex<Vec<PathBuf>>,
+    /// Specific model paths that fail in `Backend::load` for a reason outside the file (e.g. CUDA OOM / runtime)
+    pub fail_runtime_models: Mutex<Vec<PathBuf>>,
 }
 
 pub struct MockBackend(pub Arc<Ctl>);
@@ -117,10 +121,17 @@ struct MockSession {
 
 impl Backend for MockBackend {
     fn load(&self, cfg: &Config) -> Result<Box<dyn Session>> {
+        self.0.load_attempts.fetch_add(1, Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(self.0.load_delay_ms.load(Ordering::SeqCst)));
         let path = cfg.model_path();
-        if self.0.load_fail.load(Ordering::SeqCst) || self.0.fail_load_models.lock().unwrap().contains(&path) {
+        if self.0.load_fail.load(Ordering::SeqCst) {
             anyhow::bail!("mock load failure");
+        }
+        if self.0.fail_load_models.lock().unwrap().contains(&path) {
+            return Err(anyhow::Error::new(dictate::engine::ModelFileError("mock corrupt model file".into())));
+        }
+        if self.0.fail_runtime_models.lock().unwrap().contains(&path) {
+            anyhow::bail!("CUDA out of memory");
         }
         let gpu = self.uses_gpu(cfg);
         let total = self.0.live_sessions.fetch_add(1, Ordering::SeqCst) + 1;
