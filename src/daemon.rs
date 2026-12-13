@@ -61,6 +61,8 @@ use crate::protocol::{self, Cmd, Event, Reply, Request, State};
 use crate::stream::{Partial, Streamer};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -452,15 +454,46 @@ impl ModelTarget {
         }
     }
 
-    fn load_error_message(&self, err: &anyhow::Error) -> String {
+    fn load_error_text(&self, detail: &str) -> String {
         match &self.profile {
             Some(name) => {
                 let label = crate::models::display_name(&self.raw);
-                format!("Profile \"{name}\" model \"{label}\": cannot load model: {err:#} (opening Settings › Model)")
+                format!("Profile \"{name}\" model \"{label}\": cannot load model: {detail} (opening Settings › Model)")
             }
-            None => format!("cannot load model: {err:#}"),
+            None => format!("cannot load model: {detail}"),
         }
     }
+}
+
+/// Snapshot of a model path's on-disk identity (size + mtime of a file, or sorted immediate entries of a directory).
+/// Used so repeated attempts on an unchanged broken profile model fail immediately without evicting a working engine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ModelFingerprint {
+    File { len: u64, modified: Option<SystemTime> },
+    Dir(Vec<(OsString, u64, Option<SystemTime>)>),
+    Absent,
+}
+
+fn model_fingerprint(path: &Path) -> ModelFingerprint {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return ModelFingerprint::Absent;
+    };
+    if meta.is_file() {
+        return ModelFingerprint::File { len: meta.len(), modified: meta.modified().ok() };
+    }
+    if meta.is_dir() {
+        let mut entries = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(path) {
+            for entry in rd.flatten() {
+                if let Ok(m) = entry.metadata() {
+                    entries.push((entry.file_name(), m.len(), m.modified().ok()));
+                }
+            }
+        }
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        return ModelFingerprint::Dir(entries);
+    }
+    ModelFingerprint::Absent
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -468,6 +501,9 @@ impl ModelTarget {
 
 struct Worker {
     cache: EngineCache,
+    /// Profile model paths that failed to load, keyed by path with their on-disk fingerprint and error text, so
+    /// repeated dictations in that profile fail immediately without evicting a working engine until the file or config changes.
+    failed_profile_models: HashMap<PathBuf, (ModelFingerprint, String)>,
     /// Resolved path of the engine active for the current session; `None` outside a session or after a model load error
     active: Option<PathBuf>,
     samples: u64,
@@ -527,6 +563,7 @@ impl Worker {
             }
             Work::Unload => {
                 self.cache.clear();
+                self.failed_profile_models.clear();
                 self.active = None;
                 self.reset_counters();
             }
@@ -561,6 +598,7 @@ impl Worker {
 
                 let target_cfg = target.config(&self.cfg);
                 if let Some(problem) = self.backend.problem(&target_cfg) {
+                    self.failed_profile_models.remove(&target.path);
                     self.reset_counters();
                     let _ = self.core.send(Msg::SessionModelFailed {
                         gen: g,
@@ -572,6 +610,22 @@ impl Worker {
                     return false;
                 }
 
+                let profile_fp = if target.profile.is_some() {
+                    let fp = model_fingerprint(&target.path);
+                    if let Some((prev_fp, prev_err)) = self.failed_profile_models.get(&target.path) {
+                        if *prev_fp == fp {
+                            let msg = target.load_error_text(prev_err);
+                            self.reset_counters();
+                            let _ = self.core.send(Msg::SessionModelFailed { gen: g, msg, model_missing: true, is_profile: true, cache: self.cache.paths() });
+                            return false;
+                        }
+                        self.failed_profile_models.remove(&target.path);
+                    }
+                    Some(fp)
+                } else {
+                    None
+                };
+
                 let _ = self.core.send(Msg::SessionLoading(g));
                 let uses_gpu = self.backend.uses_gpu(&target_cfg);
                 self.cache.evict_before_load(&target.path, uses_gpu);
@@ -579,6 +633,9 @@ impl Worker {
                 match self.backend.load(&target_cfg) {
                     Ok(mut s) => {
                         info!("model loaded in {} ms", t.elapsed().as_millis());
+                        if target.profile.is_some() {
+                            self.failed_profile_models.remove(&target.path);
+                        }
                         s.reset();
                         s.set_language(lang.as_deref());
                         s.set_log_text(log_text);
@@ -587,11 +644,15 @@ impl Worker {
                         let _ = self.core.send(Msg::SessionReady { gen: g, used: target.path, cache: self.cache.paths() });
                     }
                     Err(e) => {
-                        self.reset_counters();
+                        let detail = format!("{e:#}");
                         let is_profile = target.profile.is_some();
+                        if let Some(fp) = profile_fp {
+                            self.failed_profile_models.insert(target.path.clone(), (fp, detail.clone()));
+                        }
+                        self.reset_counters();
                         let _ = self.core.send(Msg::SessionModelFailed {
                             gen: g,
-                            msg: target.load_error_message(&e),
+                            msg: target.load_error_text(&detail),
                             model_missing: is_profile,
                             is_profile,
                             cache: self.cache.paths(),
@@ -602,6 +663,7 @@ impl Worker {
             Work::Config(cfg) => {
                 self.cache.configure_all(&cfg);
                 self.cache.retain_referenced(&cfg);
+                self.failed_profile_models.clear();
                 self.cfg = *cfg;
             }
             Work::Audio(g, mut block) => {
@@ -745,6 +807,7 @@ fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
 fn worker_main(rx: Receiver<Work>, core: Sender<Msg>, backend: Arc<dyn Backend>, cfg: Config, last_typed: LastTyped, ai_cancel: CancelFlag) {
     let mut w = Worker {
         cache: EngineCache::new(),
+        failed_profile_models: HashMap::new(),
         active: None,
         samples: 0,
         last: None,
@@ -777,6 +840,7 @@ fn worker_main(rx: Receiver<Work>, core: Sender<Msg>, backend: Arc<dyn Backend>,
             Err(p) => {
                 // Drop cached sessions; a waiting Finish/Cancel still receives its final event.
                 w.cache.clear();
+                w.failed_profile_models.clear();
                 w.active = None;
                 let audio_ms = w.audio_ms();
                 w.reset_counters();

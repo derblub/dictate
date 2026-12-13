@@ -198,16 +198,19 @@ fn memory_and_vram_limits_evict_before_loading() {
 #[test]
 fn missing_or_unloadable_profile_model_fails_without_fallback_and_leaves_others_working() {
     let ctl = Arc::new(Ctl::default());
+    let tmp = temp_dir();
     let global = PathBuf::from("/models/whisper-global.bin");
     let missing = PathBuf::from("/models/missing-parakeet");
-    let broken = PathBuf::from("/models/broken.bin");
+    let broken = tmp.join("broken.bin");
+    let broken_str = broken.display().to_string();
+    std::fs::write(&broken, b"corrupt").unwrap();
     *ctl.gpu_models.lock().unwrap() = Some(vec![global.clone(), broken.clone()]);
     *ctl.missing_models.lock().unwrap() = vec![missing.clone()];
     *ctl.fail_load_models.lock().unwrap() = vec![broken.clone()];
 
     let mut cfg = quick_cfg();
     cfg.model = global.display().to_string();
-    cfg.profiles = vec![profile("mail", "thunderbird", &missing.display().to_string()), profile("chat", "signal", &broken.display().to_string())];
+    cfg.profiles = vec![profile("mail", "thunderbird", &missing.display().to_string()), profile("chat", "signal", &broken_str)];
     let h = Harness::start_with(cfg, ctl.clone());
     h.wait_state("idle");
     let mut s = h.subscribe();
@@ -243,7 +246,7 @@ fn missing_or_unloadable_profile_model_fails_without_fallback_and_leaves_others_
     let r = h.req(r#"{"cmd":"start","app":"signal"}"#);
     assert_eq!(r["ok"], true, "{r}");
     let ev = s.until(|e| matches!(e, Event::Final { .. }));
-    assert!(ev.iter().any(|e| matches!(e, Event::Error { msg, model_missing: true } if msg.contains("chat") && msg.contains("/models/broken.bin"))), "{ev:?}");
+    assert!(ev.iter().any(|e| matches!(e, Event::Error { msg, model_missing: true } if msg.contains("chat") && msg.contains(&broken_str))), "{ev:?}");
     assert!(matches!(ev.last(), Some(Event::Final { cancelled: true, .. })));
     s.until_state(State::Idle);
     assert_eq!(*ctl.unloaded_models.lock().unwrap(), vec![global.clone()], "GPU load attempt evicts cached GPU global first");
@@ -251,8 +254,30 @@ fn missing_or_unloadable_profile_model_fails_without_fallback_and_leaves_others_
     // 4. Other profiles and global dictation remain completely unaffected: global reloads cleanly on the next dictation.
     assert_eq!(dictate_app(&h, &mut s, Some("firefox"), "Still works."), "Still works. ");
     assert_eq!(ctl.loads.load(Ordering::SeqCst), 2, "global reloaded once after GPU eviction");
-    assert_eq!(*ctl.finished_models.lock().unwrap(), vec![global]);
+    assert_eq!(*ctl.finished_models.lock().unwrap(), vec![global.clone()]);
     assert!(ctl.peak_gpu_sessions.load(Ordering::SeqCst) <= MAX_GPU_ENGINES);
+
+    // 5. Retrying the same unchanged broken profile model fails immediately WITHOUT evicting the cached global engine (M2).
+    let r = h.req(r#"{"cmd":"start","app":"signal"}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    let ev = s.until(|e| matches!(e, Event::Final { .. }));
+    assert!(ev.iter().any(|e| matches!(e, Event::Error { msg, model_missing: true } if msg.contains("chat") && msg.contains(&broken_str))), "{ev:?}");
+    assert!(matches!(ev.last(), Some(Event::Final { cancelled: true, .. })));
+    s.until_state(State::Idle);
+    assert_eq!(ctl.unloads.load(Ordering::SeqCst), 1, "unchanged broken profile model must not evict global again");
+    assert_eq!(ctl.live_sessions.load(Ordering::SeqCst), 1);
+    assert_eq!(dictate_app(&h, &mut s, Some("firefox"), "Still cached."), "Still cached. ");
+    assert_eq!(ctl.loads.load(Ordering::SeqCst), 2, "global remained cached across broken profile retry");
+
+    // 6. Replacing the broken file on disk invalidates the remembered failure and lets the profile model load again.
+    std::fs::write(&broken, b"repaired-model-bytes").unwrap();
+    ctl.fail_load_models.lock().unwrap().clear();
+    assert_eq!(dictate_app(&h, &mut s, Some("signal"), "Repaired."), "Repaired. ");
+    assert_eq!(ctl.loads.load(Ordering::SeqCst), 3);
+    assert_eq!(*ctl.finished_models.lock().unwrap(), vec![global.clone(), global, broken]);
+    assert!(ctl.peak_gpu_sessions.load(Ordering::SeqCst) <= MAX_GPU_ENGINES);
+
+    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// Live profile changes evict removed/replaced profile models without reloading the global model, and per-model idle
