@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-13
+
 ### Added
 
 - Per-profile speech model choice (`[[profiles]]` `model`, Settings › Profiles › Recognition; `E5`). Leave empty to use
@@ -49,6 +51,14 @@ All notable changes to this project are documented here. The format follows
   explains how to prepare a folder of 3 to 5 own sentences (`<id>.wav` and `<id>.txt`; no bundled samples or synthetic
   audio). Outputs a formatted table by default or versioned JSON (`"schema": 1`) with `--json` on stdout, and never
   writes clip wordings or transcripts to logs or output.
+
+### Changed
+
+- Updated dependencies (#58). Symphonia 0.6.1 improves handling of malformed audio files and fixes MP3 silence
+  and Xing/VBRI checksum issues. egui/eframe 0.38 centers single-line text vertically and smooths scrollbar highlighting.
+  `toml` 1.2.1 and `toml_edit` 0.25.17 accept TOML 1.1 syntax in `config.toml`, including multi-line inline tables.
+  For HTTPS downloads, rustls 0.23.48 now prefers P-384 for classical key exchange and webpki-roots 1.0.12
+  removes distrusted and email-only roots.
 
 ## [0.3.2] - 2026-12-09
 
@@ -202,7 +212,8 @@ The first public release of dictate. The history before it stays private; the re
 - Package for Arch Linux in the AUR (`dictate`), built from the release tag with CUDA from the system; the PKGBUILD is
   in `packaging/aur/`.
 
-[Unreleased]: https://github.com/derblub/dictate/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/derblub/dictate/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/derblub/dictate/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/derblub/dictate/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/derblub/dictate/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/derblub/dictate/compare/v0.2.1...v0.3.0
