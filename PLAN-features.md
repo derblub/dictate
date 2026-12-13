@@ -1,8 +1,8 @@
 # Plan: kleine Funktionen und freie Modellwahl (Bausteine 7 und 8)
 
 Stand 13.12.2026: **v0.3.2 ist veröffentlicht**, **F1 bis F5 (ohne WirePlumber-Regel) sind umgesetzt**, **E0 ist gemessen und
-entschieden, E1, E2, E3, E3a, E4, E5 und E6 sind umgesetzt** (E2: PR #19, E3: PR #20, E3a: Vorgabemodell, geführter
-Erststart PR #29, treiberlose Abnahme PR #30, AUR-Rezepte `dictate`/`dictate-cpu`, E5: PR #50, E6: CUDA-Rückfall). F5 Schritt 2 (WirePlumber-Regel) bleibt zurückgestellt.
+entschieden, E1, E2, E3, E3a, E4, E5, E6 und E7 sind umgesetzt** (E2: PR #19, E3: PR #20, E3a: Vorgabemodell, geführter
+Erststart PR #29, treiberlose Abnahme PR #30, AUR-Rezepte `dictate`/`dictate-cpu`, E5: PR #50, E6: PR #52, E7: `dictate bench`). F5 Schritt 2 (WirePlumber-Regel) bleibt zurückgestellt.
 Die fünf offenen Entscheidungen aus Abschnitt 3.4 hat Daniel am 26.11.2026 getroffen; sie stehen dort und sind in den
 betroffenen Schritten nachgezogen. Dieser Plan gehört zu `ROADMAP.md`
 (Bausteine 7 und 8). Er hält fest, was Daniel am 25./26.11. wünschte: das GlobalShortcuts-Portal prüfen (Ergebnis: Abschnitt 1), vier kleine
@@ -644,13 +644,41 @@ ohne weitere Wahl. **Aufwand:** 1 bis 2 Tage.
 - **Overlay-Hinweis, unveränderte `config.toml` und Einstellungen (mit nox abgestimmt):** Fehlt CUDA ohne nutzbaren Parakeet-Rückfall, liefert `get_config` `model_ready: false` samt `model_hint`; `dictate-ui` zeigt den E6-Hinweis einmalig beim Start über den vorhandenen anklickbaren E3a-Hinweisweg und öffnet die Einstellungen erst auf einen Diktatversuch hin (ein gescheiterter Hintergrund-Preload sendet `model_missing: false`). Bei jedem Diktatversuch wird der volle E6-Text gezeigt. `config.toml` bleibt unberührt; nach dem Herunterladen von `parakeet-tdt-0.6b-v3-int8` greift der Rückfall ohne Neustart. `get_config` meldet die aktive Engine samt Grund (`engine`), **Settings › Model** zeigt sie unter „Active engine“ (bei Rückfall oder fehlender CUDA-GPU als gut sichtbaren Hinweis und mit Parakeet-Download-Banner bei vorhandenem ONNX), und der Daemon loggt Wahl und Grund ohne Diktatinhalte.
 - **Tests:** `engine::tests::plan_global_covers_cuda_fallback_dictate_cpu_and_errors`, `engine::whisper::tests::{whisper_structural_check_classifies_broken_files_vs_external_errors, whisper_log_hook_detects_cpu_fallback_and_model_file_errors}`, `tests/daemon_cuda_fallback.rs` (Rückfall ohne GPU, Rückfall nach GPU-Ladefehler samt Ablauf/Wiederherstellung nach 60 s sowie ohne Parakeet, Preload-Fehler öffnet keine Settings, Cache-Hit nach gelöschter Datei, `DICTATE_NO_FALLBACK`, klare Meldung ohne Parakeet/ONNX und automatische Erholung nach Installation, explizites Whisper-Profil abgelehnt, unveränderter GPU-Weg und `dictate-cpu`, sowie echter Subprozess-Test mit `CUDA_VISIBLE_DEVICES=` für `dictate transcribe` und `dictate daemon`), `tests/daemon_profile_models.rs` (51-M2/51-M3), `dictate-ui` `app::tests::model_missing_notice_keeps_short_e3a_copy_and_preserves_specific_e5_and_e6_messages`, `dictate-settings` `gui::pages::model::tests::runtime_engine_display_and_banner_follow_cuda_fallback`.
 
-**E7 `dictate bench <Modell>`.**
+**E7 `dictate bench <Modell>`. Umgesetzt (13.12.2026).**
 Ein Befehl misst ein Modell auf den **eigenen Testsätzen** des Nutzers (Ordner mit `<id>.wav` und `<id>.txt`, wie
 `tests/speech/testset.tsv`; sonst nur Latenz): Endlauf je Datei, Live-Vorschau mit wachsender Phrase (250-ms-Takt),
 CER und WER (Normalisierung offengelegt), RAM- und VRAM-Spitze, Ladezeit und Aufwärmen; Ausgabe als Tabelle und JSON,
 die Wortlaute der Dateien nie im Log. Damit vergleichen Nutzer Modelle auf ihrer Maschine.
 *Abnahme:* ein Lauf je Modell ohne zweite Ladung, Zahlen innerhalb 10 % der Handmessung, `--list` zeigt die
 Katalogmodelle, ohne Testsätze läuft nur die Latenz; ein Test mit Attrappe-Engine. **Aufwand:** 2 bis 3 Tage.
+
+*Umsetzung (Stand 13.12.2026):* `src/bench.rs` und Unterbefehl `dictate bench` (`src/main.rs`). `--list` (Tabelle oder
+`--json`) listet die Katalog-Sprachmodelle samt Engine, Installations- und Verfügbarkeitsstatus, Platten-, RAM- und
+VRAM-Richtwerten sowie dem Silero-VAD-Status. `dictate bench <Modell> --dir <Ordner>` akzeptiert eine Katalog-ID oder
+einen lokalen Modellpfad (Whisper-Datei oder Parakeet-Ordner), lädt die Engine **genau einmal** ohne stillen
+CUDA-Rückfall (`allow_fallback = false`), misst Lade- und Aufwärmzeit (`engine::warm_up`), RAM-Spitze (`VmHWM` aus
+`/proc/self/status`) und VRAM-Spitze (eigene PID über `nvidia-smi`, `0 MiB` für CPU-Engines), den Endlauf je Datei
+(Mittel, Median, p95, Max, RTF) sowie die Live-Vorschau auf einer wachsenden Phrase (250-ms-Takt, 1 bis 15 s in den
+Bereichen `1-2 s`, `2-4 s`, `4-8 s`, `8-15 s` und gesamt samt Anteil `<= 250 ms`). Standardmäßig beachtet die
+Live-Vorschau `Capabilities::preview_window` (bei Parakeet 2,0 s, in der Ausgabe genannt); `--no-preview-cap` misst
+das ungedeckelte wachsende Präfix (zum Vergleich mit der Handmessung aus Abschnitt 3.1). Liegen passende `<id>.txt`
+vor, werden CER und WER (gesamt und je Datei) mit offengelegter sprachunabhängiger Normalisierung berechnet
+(Kleinschreibung, Bindestriche/Gedankenstriche als Leerzeichen, übrige Satzzeichen entfernt, Leerraum zusammengefasst);
+ohne `.txt` läuft nur die Latenzmessung. Tabelle auf stdout als Vorgabe, `--json` für JSON; Wortlaute der Dateien und
+Transkripte landen weder in Logs (auf Stufe `TRACE` geprüft) noch in Tabelle oder JSON. Tests: `bench::tests`
+(Attrappe-Engine: einmaliges Laden, `preview_window` vs. `--no-preview-cap`, Latenz-only ohne `.txt`, Normalisierung,
+`VmHWM`/`nvidia-smi`-Parser, Katalog) und `tests/bench.rs` (`TRACE`-Log-Mitschnitt, CLI `--list`/`--list --json`).
+*Gemessen am 13.12.2026 (ein Lauf je Modell mit `--config /dev/null --dir /home/data/stt-test/audio/testset --no-preview-cap`, 18 Aufnahmen, 110,1 s Audio, i7-7700K, RTX 3060, ORT 1.29.0, 4 Threads):*
+- **Whisper `large-v3-turbo-q5_0` (CUDA):** Laden 1,82 s (kalter Seiten-Cache), Aufwärmen 0,45 s, RAM 661 MiB, VRAM
+  1152 MiB, Endlauf Mittel/Median/p95 355/348/391 ms (RTF 0,058), WER 6,8 % (15/221), CER 8,7 % (127/1464), Live-Vorschau
+  1–2/2–4/4–8/8–15 s Median 60/78/108/217 ms (gesamt 142 ms, 93 % `<= 250 ms`). Gegen Handmessung 26.11.: WER (6,8 %),
+  RTF (0,058), VRAM (1152 MiB) und Live-Gesamtmedian (142 ms) identisch; RAM (661 vs. 674 MiB) und Endlauf-Mittel auf
+  t01–t18 (355 vs. 389 ms) innerhalb 10 %.
+- **Parakeet `parakeet-tdt-0.6b-v3-int8` (CPU, `--no-preview-cap`):** Laden 3,49 s, Aufwärmen 0,32 s, RAM 1804 MiB
+  (1541 MiB nach Laden), VRAM 0 MiB, Endlauf Mittel/Median/p95 426/364/779 ms (t18 1280 ms, RTF 0,070), WER 9,0 %
+  (20/221), CER 8,9 % (130/1464), Live-Vorschau ungedeckelt 1–2/2–4/4–8/8–15 s Median 188/261/421/755 ms (gesamt 533 ms).
+  Gegen Handmessung 26.11.: WER (9,0 %), VRAM (0 MiB), RTF (0,070 vs. 0,069), t18 (1280 vs. 1256 ms) und t01–t18-Mittel
+  (426 vs. 411 ms) innerhalb 4 %.
 
 *Testgrundlage für mehr Sprecher (vorgemerkt am 30.11.2026, Daniel 26.11.):* das Polyschnack-Benchmark
 (<https://github.com/tilllt/polyschnack-benchmark>, MIT): 207 Proben, etwa 20 Minuten, Telefon, Lärm, Akzente und Zahlen,
