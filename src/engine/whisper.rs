@@ -33,10 +33,50 @@
 use super::{Capabilities, DecodeOpts, Engine, Segment};
 use crate::config::Config;
 use anyhow::{anyhow, bail, Context, Result};
+use std::io::Read;
 use std::ops::Range;
+use std::path::Path;
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState, WhisperVadContext, WhisperVadContextParams, WhisperVadParams,
 };
+
+/// GGML binary magic checked first by whisper.cpp (`GGML_FILE_MAGIC` in `ggml.h`).
+const GGML_FILE_MAGIC: u32 = 0x6767_6d6c;
+/// Magic (`u32`) plus the 11 `i32` header hyperparameters read by `whisper_model_load`.
+const WHISPER_HEADER_BYTES: usize = 4 + 11 * 4;
+
+/// Verifies the GGML magic and hyperparameter header before invoking whisper.cpp so corrupt or wrong-format files fail
+/// cleanly as a [`super::ModelFileError`] without risking C-side asserts or blaming GPU/runtime failures on the file.
+fn validate_whisper_header(path: &Path) -> Result<()> {
+    let mut file = std::fs::File::open(path).map_err(|e| super::model_file_err(format!("reading model file {}: {e}", path.display())))?;
+    let mut buf = [0u8; WHISPER_HEADER_BYTES];
+    file.read_exact(&mut buf).map_err(|_| super::model_file_err(format!("invalid Whisper model file (truncated header): {}", path.display())))?;
+    let magic = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+    if magic != GGML_FILE_MAGIC {
+        return Err(super::model_file_err(format!("invalid Whisper model file (bad GGML magic): {}", path.display())));
+    }
+    let hparam = |idx: usize| -> i32 {
+        let off = 4 + idx * 4;
+        i32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+    };
+    let (n_vocab, n_audio_ctx, n_audio_state, n_audio_head, n_audio_layer) = (hparam(0), hparam(1), hparam(2), hparam(3), hparam(4));
+    let (n_text_ctx, n_text_state, n_text_head, n_text_layer, n_mels, ftype) = (hparam(5), hparam(6), hparam(7), hparam(8), hparam(9), hparam(10));
+    if n_vocab <= 0
+        || n_audio_ctx <= 0
+        || n_audio_state <= 0
+        || n_audio_head <= 0
+        || n_audio_layer <= 0
+        || n_text_ctx <= 0
+        || n_text_state != n_audio_state
+        || n_text_head <= 0
+        || n_text_layer <= 0
+        || n_mels <= 0
+        || ftype < 0
+    {
+        return Err(super::model_file_err(format!("invalid Whisper model file (corrupt header): {}", path.display())));
+    }
+    Ok(())
+}
 
 pub(super) const CAPABILITIES: Capabilities = super::WHISPER_CAPABILITIES;
 
@@ -106,6 +146,7 @@ impl WhisperEngine {
         whisper_rs::install_logging_hooks();
         let model = cfg.model_path();
         super::validate_model_file(&model)?;
+        validate_whisper_header(&model)?;
         // Fehlt das VAD-Modell, meldet das vor dem Laden des (großen) Whisper-Modells
         if !cfg.vad_model_path().is_file() {
             bail!("VAD model not found: {}", cfg.vad_model_path().display());
@@ -186,5 +227,47 @@ impl Engine for WhisperEngine {
 
     fn set_language(&mut self, lang: Option<&str>) {
         self.session_language = lang.map(str::to_string);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_header() -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(WHISPER_HEADER_BYTES);
+        bytes.extend_from_slice(&GGML_FILE_MAGIC.to_le_bytes());
+        for v in [51866i32, 1500, 1280, 20, 32, 448, 1280, 20, 4, 128, 8] {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn whisper_header_check_classifies_file_vs_external_errors() {
+        let dir = std::env::temp_dir().join(format!("dictate-whisper-hdr-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let model = dir.join("model.bin");
+
+        // Corrupt/non-GGML file -> ModelFileError.
+        std::fs::write(&model, b"not a ggml file at all, just text padded past 48 bytes......").unwrap();
+        let err = validate_whisper_header(&model).unwrap_err();
+        assert!(super::super::is_model_file_error(&err), "{err:#}");
+
+        // Truncated header -> ModelFileError.
+        std::fs::write(&model, GGML_FILE_MAGIC.to_le_bytes()).unwrap();
+        let err = validate_whisper_header(&model).unwrap_err();
+        assert!(super::super::is_model_file_error(&err), "{err:#}");
+
+        // Valid header passes header validation; missing VAD fails as an external (non-model-file) error.
+        std::fs::write(&model, valid_header()).unwrap();
+        validate_whisper_header(&model).unwrap();
+        let cfg = Config { model: model.display().to_string(), vad_model: dir.join("missing-vad.bin").display().to_string(), ..Config::default() };
+        let err = WhisperEngine::load(&cfg).err().expect("missing VAD must fail");
+        assert!(err.to_string().contains("VAD model not found"), "{err:#}");
+        assert!(!super::super::is_model_file_error(&err), "missing VAD is outside the model file");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

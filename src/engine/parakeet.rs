@@ -76,11 +76,17 @@ const VOCAB: &str = "vocab.txt";
 /// Dateien eines Modellordners: Merkmalsnetz, Encoder, Decoder/Joiner, Vokabular; int8 hat Vorrang.
 fn model_files(dir: &Path) -> Result<[PathBuf; 4]> {
     let pick = |int8: &str, fp32: &str| -> Result<PathBuf> {
-        [int8, fp32].iter().map(|f| dir.join(f)).find(|p| p.is_file()).ok_or_else(|| anyhow!("{} (or {fp32}) not found in {}", int8, dir.display()))
+        [int8, fp32]
+            .iter()
+            .map(|f| dir.join(f))
+            .find(|p| p.is_file())
+            .ok_or_else(|| super::model_file_err(format!("{int8} (or {fp32}) not found in {}", dir.display())))
     };
     let need = |f: &str| -> Result<PathBuf> {
         let p = dir.join(f);
-        ensure!(p.is_file(), "{f} not found in {}", dir.display());
+        if !p.is_file() {
+            return Err(super::model_file_err(format!("{f} not found in {}", dir.display())));
+        }
         Ok(p)
     };
     let files = [
@@ -93,6 +99,11 @@ fn model_files(dir: &Path) -> Result<[PathBuf; 4]> {
         super::validate_model_file(file)?;
     }
     Ok(files)
+}
+
+/// Whether an ONNX Runtime error code indicates a broken/missing model file rather than a runtime/EP/OOM failure.
+fn is_ort_model_file_error(code: ort::ErrorCode) -> bool {
+    matches!(code, ort::ErrorCode::InvalidProtobuf | ort::ErrorCode::InvalidGraph | ort::ErrorCode::NoModel | ort::ErrorCode::NoSuchFile)
 }
 
 /// Vokabular aus `vocab.txt` (`<Stück> <id>` je Zeile; `▁` steht für ein Leerzeichen am Wortanfang).
@@ -311,15 +322,25 @@ impl ParakeetEngine {
     /// (ORT plant je Eingabelänge neu, [`Engine::warmup`] nimmt den ersten langsamen Lauf vorweg).
     pub fn load(cfg: &Config) -> Result<ParakeetEngine> {
         let dir = cfg.model_path();
-        ensure!(dir.is_dir(), "Parakeet model folder not found: {}", dir.display());
+        if !dir.is_dir() {
+            return Err(super::model_file_err(format!("Parakeet model folder not found: {}", dir.display())));
+        }
         let [pre_f, enc_f, dec_f, vocab_f] = model_files(&dir)?;
-        let vocab = Vocab::parse(&std::fs::read_to_string(&vocab_f).with_context(|| format!("reading {}", vocab_f.display()))?)?;
+        let vocab_text = std::fs::read_to_string(&vocab_f).map_err(|e| super::model_file_err(format!("reading {}: {e}", vocab_f.display())))?;
+        let vocab = Vocab::parse(&vocab_text).map_err(|e| super::model_file_err(format!("{e:#}")))?;
         let vad = SileroVad::load(cfg)?;
         let env = environment()?;
         let threads = cfg.threads.max(1);
         let session = |f: &Path| -> Result<Session> {
             let build = || -> ort::Result<Session> { Session::builder(&env)?.with_intra_threads(threads)?.with_inter_threads(1)?.commit_from_file(f) };
-            build().map_err(|e| anyhow!("loading {}: {e}", f.display()))
+            build().map_err(|e| {
+                let msg = format!("loading {}: {e}", f.display());
+                if is_ort_model_file_error(e.code()) {
+                    super::model_file_err(msg)
+                } else {
+                    anyhow!("{msg}")
+                }
+            })
         };
         Ok(ParakeetEngine { pre: session(&pre_f)?, enc: session(&enc_f)?, dec: session(&dec_f)?, _env: env, vocab, vad })
     }
@@ -531,5 +552,21 @@ mod tests {
     fn capabilities_match_the_plan() {
         assert_eq!(CAPABILITIES, Capabilities { vocabulary_prompt: false, language_hint: false, preview_window: Some(Duration::from_secs(2)), warmup: true });
         assert_eq!(CAPABILITIES.preview_window, Some(Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn ort_error_classification_only_marks_model_file_errors() {
+        for code in [ort::ErrorCode::InvalidProtobuf, ort::ErrorCode::InvalidGraph, ort::ErrorCode::NoModel, ort::ErrorCode::NoSuchFile] {
+            assert!(is_ort_model_file_error(code), "{code:?}");
+        }
+        for code in [
+            ort::ErrorCode::ExecutionProviderFailure,
+            ort::ErrorCode::RuntimeException,
+            ort::ErrorCode::EngineError,
+            ort::ErrorCode::GenericFailure,
+            ort::ErrorCode::DeviceReset,
+        ] {
+            assert!(!is_ort_model_file_error(code), "{code:?}");
+        }
     }
 }

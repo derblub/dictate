@@ -328,15 +328,14 @@ fn live_profile_edit_evicts_unused_model_and_idle_unload_frees_cached_engines() 
     assert_eq!(ctl.unloads.load(Ordering::SeqCst), 2);
 }
 
-/// Regression (S1): a failed global model reload overlapping a profile dictation must not leak the aborted dictation's
-/// audio or counters into the next cache-hit dictation in that profile.
+/// Regression (S1): a cache hit in `Work::Begin` must reset session and counters after an aborted dictation so
+/// leftover audio cannot leak into the next dictation in that profile.
 #[test]
 fn cache_hit_resets_session_and_counters_after_aborted_dictation() {
     let ctl = Arc::new(Ctl::default());
     let global = PathBuf::from("/models/whisper-global.bin");
-    let global_bad = PathBuf::from("/models/whisper-bad.bin");
     let parakeet = PathBuf::from("/models/parakeet-cpu");
-    *ctl.gpu_models.lock().unwrap() = Some(vec![global.clone(), global_bad.clone()]);
+    *ctl.gpu_models.lock().unwrap() = Some(vec![global.clone()]);
 
     let mut cfg = quick_cfg();
     cfg.model = global.display().to_string();
@@ -346,21 +345,18 @@ fn cache_hit_resets_session_and_counters_after_aborted_dictation() {
     let mut s = h.subscribe();
     s.until_state(State::Idle);
 
-    // Queue a failing global model reload and immediately start a profile dictation while the load is in flight.
-    *ctl.fail_load_models.lock().unwrap() = vec![global_bad.clone()];
-    ctl.load_delay_ms.store(120, Ordering::SeqCst);
-    let r = h.req(&json!({"cmd": "set_config", "config": {"model": global_bad.display().to_string()}}).to_string());
-    assert_eq!(r["ok"], true, "{r}");
+    // Start a profile dictation, let audio reach the profile engine, then abort it mid-dictation.
     let r = h.req(r#"{"cmd":"start","app":"obsidian"}"#);
     assert_eq!(r["ok"], true, "{r}");
-
-    // Wait for the global load failure to abort the overlapping dictation and settle in Error.
-    s.until_state(State::Error);
+    s.until(|e| matches!(e, Event::Level { .. }));
+    h.cmd("cancel");
+    let ev = s.until(|e| matches!(e, Event::Final { .. }));
+    assert!(matches!(ev.last(), Some(Event::Final { cancelled: true, .. })));
+    s.until_state(State::Idle);
     assert_eq!(ctl.sent_samples.lock().unwrap().len(), 1);
     assert!(ctl.sent_samples.lock().unwrap()[0] > 0, "first dictation must have emitted audio");
 
     // Second dictation in the same profile hits the cache: it must reset session and counters so only its own samples appear.
-    ctl.load_delay_ms.store(0, Ordering::SeqCst);
     *ctl.finish_text.lock().unwrap() = None;
     let resets_before = ctl.resets.load(Ordering::SeqCst);
     let r = h.req(r#"{"cmd":"start","app":"obsidian"}"#);
@@ -386,6 +382,153 @@ fn cache_hit_resets_session_and_counters_after_aborted_dictation() {
     }
     // Cache hit in Work::Begin resets before the session starts (+1) and Finish resets after (+1).
     assert_eq!(ctl.resets.load(Ordering::SeqCst) - resets_before, 2, "cache hit in Begin must reset the session");
+}
+
+/// Regression (R2-1): a profile model load failure caused by an external/runtime issue (e.g. CUDA OOM, ONNX Runtime,
+/// driver) must NOT be pinned to the file fingerprint; retrying on the unchanged file must load as soon as the cause clears.
+#[test]
+fn external_profile_load_failure_is_not_blocked_by_fingerprint() {
+    let ctl = Arc::new(Ctl::default());
+    let tmp = temp_dir();
+    let global = PathBuf::from("/models/whisper-global.bin");
+    let profile_gpu = tmp.join("profile-whisper.bin");
+    let profile_gpu_str = profile_gpu.display().to_string();
+    std::fs::write(&profile_gpu, b"valid-model-bytes").unwrap();
+    *ctl.gpu_models.lock().unwrap() = Some(vec![global.clone(), profile_gpu.clone()]);
+    *ctl.fail_runtime_models.lock().unwrap() = vec![profile_gpu.clone()];
+
+    let mut cfg = quick_cfg();
+    cfg.model = global.display().to_string();
+    cfg.profiles = vec![profile("chat", "signal", &profile_gpu_str)];
+    let h = Harness::start_with(cfg, ctl.clone());
+    h.wait_state("idle");
+    let mut s = h.subscribe();
+    s.until_state(State::Idle);
+    assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 1);
+
+    // 1. External/runtime load failure (CUDA OOM) fails the profile dictation without pinning the unchanged file.
+    let r = h.req(r#"{"cmd":"start","app":"signal"}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    let ev = s.until(|e| matches!(e, Event::Final { .. }));
+    assert!(ev.iter().any(|e| matches!(e, Event::Error { msg, profile: Some(p), .. } if p == "chat" && msg.contains("CUDA out of memory"))), "{ev:?}");
+    assert!(matches!(ev.last(), Some(Event::Final { cancelled: true, .. })));
+    s.until_state(State::Idle);
+    assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 2);
+
+    // 2. Transient condition clears without touching the file, config, unloading, or restarting: retry succeeds at once.
+    ctl.fail_runtime_models.lock().unwrap().clear();
+    assert_eq!(dictate_app(&h, &mut s, Some("signal"), "Recovered."), "Recovered. ");
+    assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 3, "retry must attempt loading instead of hitting a blocked fingerprint");
+    assert_eq!(*ctl.finished_models.lock().unwrap(), vec![profile_gpu]);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Regression (R2-2): on the default path (no profile models), a failed global load must run once in `Work::Load` and
+/// must not run a second time in the queued `Work::Begin`.
+#[test]
+fn default_path_failed_global_load_runs_once() {
+    let ctl = Arc::new(Ctl::default());
+    ctl.model_missing.store(true, Ordering::SeqCst);
+
+    let cfg = quick_cfg();
+    let h = Harness::start_with(cfg, ctl.clone());
+    h.wait_state("idle");
+    let mut s = h.subscribe();
+    s.until_state(State::Idle);
+    assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 0);
+
+    // Make the model appear present, but fail the load.
+    ctl.model_missing.store(false, Ordering::SeqCst);
+    ctl.load_fail.store(true, Ordering::SeqCst);
+
+    // 1. Direct `start` on the default path: Load fails once, Begin does NOT reload.
+    let r = h.req(r#"{"cmd":"start"}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    let ev = s.until(|e| matches!(e, Event::Final { .. }));
+    assert!(matches!(ev.last(), Some(Event::Final { cancelled: true, .. })));
+    s.until_state(State::Error);
+    assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 1, "failed global load must not run twice (Load + Begin)");
+    assert_eq!(ev.iter().filter(|e| matches!(e, Event::Error { .. })).count(), 1, "error must be emitted once: {ev:?}");
+
+    // 2. `window_start` on the default path: also attempts load exactly once.
+    let stream = UnixStream::connect(&h.sock).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut conn = BufReader::new(stream);
+    writeln!(conn.get_mut(), r#"{{"cmd":"window_start"}}"#).unwrap();
+    let mut line = String::new();
+    conn.read_line(&mut line).unwrap();
+    let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    writeln!(conn.get_mut(), r#""kitty""#).unwrap();
+    let ev = s.until(|e| matches!(e, Event::Final { .. }));
+    assert!(matches!(ev.last(), Some(Event::Final { cancelled: true, .. })));
+    s.until_state(State::Error);
+    assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 2, "window_start failed global load must also run once");
+
+    // 3. Once the failure clears, the next dictation loads and succeeds normally.
+    ctl.load_fail.store(false, Ordering::SeqCst);
+    assert_eq!(dictate_app(&h, &mut s, None, "Back online."), "Back online. ");
+    assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 3);
+}
+
+/// Regression (R2-3): `Loaded(Err)` of the global model must not cancel an overlapping profile dictation whose own
+/// model works (both for direct `start` with a known app and for `window_start` with pending focus).
+#[test]
+fn global_load_failure_does_not_cancel_working_profile_dictation() {
+    let ctl = Arc::new(Ctl::default());
+    let global = PathBuf::from("/models/whisper-global.bin");
+    let global_bad = PathBuf::from("/models/whisper-bad.bin");
+    let global_bad_2 = PathBuf::from("/models/whisper-bad-2.bin");
+    let parakeet = PathBuf::from("/models/parakeet-cpu");
+    *ctl.gpu_models.lock().unwrap() = Some(vec![global.clone(), global_bad.clone(), global_bad_2.clone()]);
+
+    let mut cfg = quick_cfg();
+    cfg.model = global.display().to_string();
+    cfg.profiles = vec![profile("notes", "obsidian", &parakeet.display().to_string())];
+    let h = Harness::start_with_file_ctl(cfg, ctl.clone());
+    h.wait_state("idle");
+    let mut s = h.subscribe();
+    s.until_state(State::Idle);
+
+    // 1. Direct `start` with known profile app while a failing global reload is in flight.
+    *ctl.fail_load_models.lock().unwrap() = vec![global_bad.clone(), global_bad_2.clone()];
+    ctl.load_delay_ms.store(120, Ordering::SeqCst);
+    *ctl.finish_text.lock().unwrap() = None;
+    let r = h.req(&json!({"cmd": "set_config", "config": {"model": global_bad.display().to_string()}}).to_string());
+    assert_eq!(r["ok"], true, "{r}");
+    let r = h.req(r#"{"cmd":"start","app":"obsidian"}"#);
+    assert_eq!(r["ok"], true, "{r}");
+
+    // Wait until the global load error arrives and the profile session is actively listening, then finish.
+    let pre_ev = s.until(|e| matches!(e, Event::State { state: State::Listening }));
+    assert!(
+        pre_ev.iter().any(|e| matches!(e, Event::Error { msg, model_missing: false, profile: None } if msg.contains("cannot load model"))),
+        "global load failure should still be reported: {pre_ev:?}"
+    );
+    s.until(|e| matches!(e, Event::Level { .. }));
+    h.cmd("stop");
+    let ev = s.until(|e| matches!(e, Event::Final { .. }));
+    s.until_state(State::Idle);
+    let sent_first = *ctl.sent_samples.lock().unwrap().last().unwrap();
+    assert!(sent_first > 0);
+    match ev.last().unwrap().clone() {
+        Event::Final { text, raw, cancelled: false, .. } => {
+            assert_eq!(raw, format!("Grüße samples={sent_first}"));
+            assert_eq!(text, format!("Grüße samples={sent_first} "));
+        }
+        e => panic!("profile dictation must succeed despite global load error, got {e:?}"),
+    }
+
+    // 2. `window_start` (pending focus) resolving to the profile app while a failing global reload is in flight.
+    let r = h.req(&json!({"cmd": "set_config", "config": {"model": global_bad_2.display().to_string()}}).to_string());
+    assert_eq!(r["ok"], true, "{r}");
+    let (text, raw, _) = window_dictate(&h, &mut s, Some("obsidian"), None, false);
+    let sent_second = *ctl.sent_samples.lock().unwrap().last().unwrap();
+    assert!(sent_second > 0);
+    assert_eq!(raw, format!("Grüße samples={sent_second}"));
+    assert_eq!(text, format!("Grüße samples={sent_second} "));
+    assert_eq!(*ctl.finished_models.lock().unwrap(), vec![parakeet.clone(), parakeet]);
 }
 
 /// Regression (M1): on the default path (no profile models), a cold `window_start` must begin loading the global model

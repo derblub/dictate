@@ -40,6 +40,29 @@ use anyhow::Result;
 use std::ops::Range;
 use std::time::Duration;
 
+/// Failure caused by the speech model file or folder itself (missing, empty, unreadable, invalid header/format/vocab).
+/// Only errors carrying this cause are remembered by the daemon's fingerprint cache; external or transient failures
+/// (CUDA out of memory, driver, ONNX Runtime, VAD, warmup) are never pinned to the model file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelFileError(pub String);
+
+impl std::fmt::Display for ModelFileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ModelFileError {}
+
+/// Whether `err` was caused by the speech model file or folder itself rather than an external/runtime failure.
+pub fn is_model_file_error(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| cause.is::<ModelFileError>())
+}
+
+pub(super) fn model_file_err(msg: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::new(ModelFileError(msg.into()))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Segment {
     pub text: String,
@@ -144,20 +167,24 @@ pub fn load(cfg: &Config) -> Result<Box<dyn Engine>> {
         anyhow::bail!("{}", crate::config::no_onnx_message());
     }
     if cfg!(all(feature = "onnx", not(feature = "cuda"))) && path == crate::models::parakeet_int8_path() {
-        anyhow::bail!(
+        return Err(model_file_err(format!(
             "Parakeet model folder not found: {}. Download {} on the Model page in dictate-settings.",
             path.display(),
             crate::models::PARAKEET_INT8_ID
-        );
+        )));
     }
     Ok(Box::new(whisper::WhisperEngine::load(cfg)?))
 }
 
 /// Prüft eine ausgewählte lokale Modelldatei vor dem Laden in die Engine.
 fn validate_model_file(path: &std::path::Path) -> Result<()> {
-    let metadata = std::fs::metadata(path).map_err(|error| anyhow::anyhow!("reading model file {}: {error}", path.display()))?;
-    anyhow::ensure!(metadata.is_file(), "not a regular model file: {}", path.display());
-    anyhow::ensure!(metadata.len() > 0, "empty model file: {}", path.display());
+    let metadata = std::fs::metadata(path).map_err(|error| model_file_err(format!("reading model file {}: {error}", path.display())))?;
+    if !metadata.is_file() {
+        return Err(model_file_err(format!("not a regular model file: {}", path.display())));
+    }
+    if metadata.len() == 0 {
+        return Err(model_file_err(format!("empty model file: {}", path.display())));
+    }
     Ok(())
 }
 
@@ -184,12 +211,16 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dictate-model-file-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let file = dir.join("custom.bin");
-        assert!(super::validate_model_file(&file).is_err());
-        assert!(super::validate_model_file(&dir).unwrap_err().to_string().contains("not a regular model file"));
+        let missing = super::validate_model_file(&file).unwrap_err();
+        assert!(super::is_model_file_error(&missing));
+        let not_file = super::validate_model_file(&dir).unwrap_err();
+        assert!(not_file.to_string().contains("not a regular model file") && super::is_model_file_error(&not_file));
         std::fs::write(&file, []).unwrap();
-        assert!(super::validate_model_file(&file).unwrap_err().to_string().contains("empty model file"));
+        let empty = super::validate_model_file(&file).unwrap_err();
+        assert!(empty.to_string().contains("empty model file") && super::is_model_file_error(&empty));
         std::fs::write(&file, b"fixture").unwrap();
         super::validate_model_file(&file).unwrap();
+        assert!(!super::is_model_file_error(&anyhow::anyhow!("CUDA out of memory")));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
