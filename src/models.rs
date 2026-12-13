@@ -221,6 +221,19 @@ pub fn default_vad_entry() -> &'static CatalogEntry {
     find(SILERO_VAD_ID).expect("Silero VAD model must exist in catalog")
 }
 
+/// Target file or folder path for a catalog entry under `dir`.
+pub fn entry_path_in(entry: &CatalogEntry, dir: &std::path::Path) -> std::path::PathBuf {
+    match entry.files {
+        [file] => dir.join(file.name),
+        _ => dir.join(entry.id),
+    }
+}
+
+/// Target file or folder path for a catalog entry under [`models_dir`].
+pub fn entry_path(entry: &CatalogEntry) -> std::path::PathBuf {
+    entry_path_in(entry, &models_dir())
+}
+
 /// Prüft, ob alle Komponenten eines Katalogeintrags in erwarteter Größe unter `dir` liegen.
 pub fn is_entry_installed_in(entry: &CatalogEntry, dir: &std::path::Path) -> bool {
     let has_file =
