@@ -36,8 +36,8 @@
 
 ---
 
-An overlay shows your words while you talk, and when you let go of the key, the final text in Whisper quality lands
-reliably in the focused field. Speech recognition runs entirely on your own machine and no audio ever leaves it:
+An overlay shows your words while you talk, and when you let go of the key, the final text lands reliably in the
+focused field. Speech recognition runs entirely on your own machine and no audio ever leaves it:
 Whisper on an NVIDIA GPU, or NVIDIA Parakeet on the CPU if you have no NVIDIA card. On top of dictation, dictate brings
 text actions on the selection, a command palette and a read-only Linux diagnosis, each optional.
 
@@ -170,7 +170,7 @@ the architecture before building, for example `CMAKE_CUDA_ARCHITECTURES=86` for 
 ### From source
 
 ```bash
-cargo install --path . --locked --features onnx   # installs dictate, dictate-ui, dictate-hotkey and dictate-settings to ~/.cargo/bin
+cargo install --path . --locked   # installs dictate, dictate-ui, dictate-hotkey and dictate-settings to ~/.cargo/bin
 
 cp systemd/dictate.service systemd/dictate-ui.service ~/.config/systemd/user/
 systemctl --user enable --now dictate.service dictate-ui.service
@@ -179,9 +179,8 @@ cp niri/dictate-binds.kdl ~/.config/niri/
 # then add to ~/.config/niri/config.kdl:  include "dictate-binds.kdl"
 ```
 
-`--features onnx` adds Parakeet next to Whisper, like the AUR package `dictate`; it needs the system library ONNX Runtime
-(see [Models and engines](#models-and-engines)). Without it the build has Whisper on CUDA only and needs no ONNX Runtime.
-The shortcuts start `dictate-hotkey` and `dictate-ui` by name, so `~/.cargo/bin` must be in the `PATH` of your niri
+This build has Whisper on CUDA only. Add `--features onnx` to build Parakeet in as well, like the AUR package `dictate`;
+that needs the system library ONNX Runtime (see [Models and engines](#parakeet-on-the-cpu)). The shortcuts start `dictate-hotkey` and `dictate-ui` by name, so `~/.cargo/bin` must be in the `PATH` of your niri
 session.
 
 The first CUDA build takes several minutes. It compiles whisper.cpp for the GPU in the machine that builds it (CMake
@@ -290,7 +289,7 @@ apply to one dictation:
 | "hyphen" or "dash" ("Bindestrich") | `-` without spaces around it |
 | "delete last word" ("letztes Wort löschen") | removes the last word of this dictation |
 | "scratch that" or "delete everything" ("alles löschen") | discards this dictation so far |
-| "undo that" or "undo" ("rückgängig") | said on its own: deletes the previous dictation with Backspace, only in the same application and within 30 s; otherwise it is typed as the word |
+| "undo that" or "undo" ("rückgängig") | said on its own: deletes the previous dictation with Backspace, only in the same application and within 30 s (in another application or later it is typed as the word; without a previous dictation dictate reports "Nothing to undo") |
 | "literally" ("wörtlich") | types the next word as spoken, such as "literally comma" |
 
 Settings › Voice commands lists the exact phrases. After the commands, the text passes the vocabulary, the profile and
@@ -304,7 +303,7 @@ the case. Parakeet takes no hints (`vocabulary.terms` has no effect there), but 
 first profile whose `match_class` contains the `app_id` of the focused window (exact, case does not matter) wins. A
 profile can set punctuation (`keep` or `strip`), capitalization of the first letter, the trailing space, the language,
 an AI mode (`ai_mode`, a name from `[ai.modes]`) and, since the next release, its own speech
-[model](#model-per-profile-since-the-next-release).
+[model](#model-per-profile).
 
 ### Pause media while you dictate
 
@@ -634,6 +633,8 @@ To install a model by hand, put the Whisper file (`ggml-large-v3-turbo-q5_0.bin`
 `encoder-model.int8.onnx`, `decoder_joint-model.int8.onnx`, `vocab.txt`, together 671 MB) into one folder, and set
 `model = "~/.local/share/dictate/models/parakeet-tdt-0.6b-v3-onnx"` in `config.toml`.
 
+<a id="parakeet-on-the-cpu-optional-onnx-feature"></a>
+
 ### Parakeet on the CPU
 
 Parakeet runs through the optional Cargo feature `onnx`, which links the system library `libonnxruntime` (Arch package
@@ -648,20 +649,19 @@ A build with `onnx` and without `cuda` defaults to the Parakeet int8 catalog fol
 Parakeet in the CUDA build, open **Model**, download `parakeet-tdt-0.6b-v3-int8`, select it under **Installed** with
 **Use** and apply the change.
 
-What differs from Whisper: Parakeet detects the language itself (a fixed `language` has no effect, and a one-word
-recording such as "Ja." may come back as "Yeah."), it takes no vocabulary hints (`vocabulary.terms` has no effect;
-`vocabulary.replacements` still apply after recognition), and it has no streaming mode, so the live preview re-decodes
-only the last two seconds and keeps the earlier words fixed. The final pass over a phrase always sees all of it. On an
-Intel i7-7700K with four threads a 20 s recording takes 1.3 to 1.5 s and the engine needs about 1.7 GB of RAM; a preview
+Two more differences from Whisper: a fixed `language` has no effect, because Parakeet detects the language itself, and a
+one-word recording such as "Ja." may come back as "Yeah."; and Parakeet has no streaming mode, so the live preview
+re-decodes only the last two seconds and keeps the earlier words fixed. The final pass over a phrase always sees all of
+it. On an Intel i7-7700K with four threads a 20 s recording takes 1.3 to 1.5 s and the engine needs about 1.7 GB of RAM; a preview
 pass over the two-second window takes about 0.2 s (measured with ONNX Runtime 1.29, newer versions are faster).
 
 [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) is © NVIDIA and licensed under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The ONNX export and int8 quantization are by istupakov.
 dictate does not ship the model.
 
-### Model per profile (since the next release)
+### Model per profile
 
-Each profile (`[[profiles]]`, Settings › Profiles › Recognition) can optionally set its own `model`, a Whisper file or a
+*Since the next release.* Each profile (`[[profiles]]`, Settings › Profiles › Recognition) can optionally set its own `model`, a Whisper file or a
 Parakeet folder. Leave it empty to use the global model; only deviations are written to `config.toml`. Profile models
 are loaded on first use, and audio spoken while one loads is buffered, so no dictation is lost.
 
@@ -673,13 +673,12 @@ first before loading the second. Unused engines also unload after `idle_unload_s
 If a profile's model is missing or cannot be loaded, dictate never falls back silently to the global model: that
 dictation fails with an error naming the profile and the model and opens **Settings › Model**, while other profiles keep
 working. Settings shows what the chosen engine can do on the **Model**, **Profiles**, **General**, **Vocabulary** and
-**Recognition** pages (for Parakeet: the language is detected automatically, and vocabulary and prompt hints are not
-used). A profile with a `model` makes `config.toml` unreadable for dictate 0.3.2 and older, which reject the key (see
+**Recognition** pages. A profile with a `model` makes `config.toml` unreadable for dictate 0.3.2 and older, which reject the key (see
 [Troubleshooting](#troubleshooting)).
 
-### Automatic fallback without CUDA (since the next release)
+### Automatic fallback without CUDA
 
-`dictate-cpu` starts directly with Parakeet on the CPU and does not look for a GPU. In the CUDA build (`dictate`),
+*Since the next release.* `dictate-cpu` starts directly with Parakeet on the CPU and does not look for a GPU. In the CUDA build (`dictate`),
 dictate never silently runs Whisper on the CPU, because `large-v3-turbo` is too slow for live dictation there. If
 startup finds no CUDA GPU (for example with `CUDA_VISIBLE_DEVICES=` or a missing driver) or loading Whisper on the GPU
 fails, the daemon and `dictate transcribe` switch to Parakeet on the CPU instead, provided ONNX support is compiled in
@@ -728,17 +727,16 @@ The most important keys:
 - **Output:** `[typing]` with `output` (`paste`, see [Output](#output)), `delay_ms` (12, the pause after each typed
   keystroke), `trailing_space` (`true`) and `keyboard_only_app_ids`.
 - **Switches:** `[features]` with `voice_commands` (`true`), `vocabulary` (`true`), `profiles` (`true`), `ai` (`false`),
-  `actions` (`false`), `history` (`false`), `pause_media` (`true`) and `preroll` (`false`).
+  `actions` (`false`), `history` (`false`, see [History](#history)), `pause_media` (`true`, see
+  [Pause media while you dictate](#pause-media-while-you-dictate)) and `preroll` (`false`, see
+  [Lead-in](#lead-in-keep-the-microphone-open)).
 - **Per application:** `[[profiles]]` with `name`, `match_class`, `punctuation`, `capitalize_first`, `trailing_space`,
   `language`, `ai_mode` and, since the next release, `model`; see
   [Voice commands, vocabulary and profiles](#voice-commands-vocabulary-and-profiles).
 - **AI post-processing:** `[ai]` with `preset`, `endpoint`, `model`, `api_key_file` (a file with your key, mode 0600;
   the key never goes into `config.toml`), `timeout_ms` (4000), `default_mode`, `formality` and `[ai.mode_models]`; see
   [AI post-processing](#ai-post-processing).
-- **History:** `features.history` (default `false`), `history.retention_days` (7) and `history.max_entries` (200), see
-  [History](#history). **Media:** `features.pause_media` (default `true`), see
-  [Pause media while you dictate](#pause-media-while-you-dictate). **Lead-in:** `features.preroll` (default `false`),
-  see [Lead-in](#lead-in-keep-the-microphone-open).
+- **History:** `history.retention_days` (7) and `history.max_entries` (200).
 
 **Quiet microphones:** Silero VAD depends on the level and recognizes speech around −40 dBFS only in fragments. dictate
 therefore raises the speech level of each recording to about −20 dBFS before VAD and Whisper, by at most
@@ -816,7 +814,7 @@ Environment variables:
 |---|---|
 | `DICTATE_DEBUG` | debug logging; transcripts appear in the log only with it (see [Troubleshooting](#troubleshooting)) |
 | `DICTATE_LOG` | log filter in `tracing` syntax (for example `debug`), replaces the default level |
-| `DICTATE_NO_FALLBACK=1` | no automatic switch to Parakeet when CUDA is missing (since the next release, see [Models and engines](#automatic-fallback-without-cuda-since-the-next-release)) |
+| `DICTATE_NO_FALLBACK=1` | no automatic switch to Parakeet when CUDA is missing (since the next release, see [Models and engines](#automatic-fallback-without-cuda)) |
 | `DICTATE_SOCKET` | path of the daemon's control socket instead of `$XDG_RUNTIME_DIR/dictate/control.sock` |
 
 ### Transcribing audio files
@@ -833,8 +831,8 @@ network and the text is not logged.
   as a dictation would produce them; `--realtime` (with `--stream`) paces the input in real time instead of a virtual
   clock.
 - `--audio-ctx N` (batch mode only) overrides the encoder context in frames (1500 = the full 30 s).
-- `--no-fallback` fails instead of switching to Parakeet when CUDA is unavailable (since the next release, like
-  `DICTATE_NO_FALLBACK=1`).
+- `--no-fallback` fails instead of switching to Parakeet when CUDA is unavailable (since the next release, see
+  [Automatic fallback](#automatic-fallback-without-cuda)).
 
 ## Troubleshooting
 
@@ -846,27 +844,31 @@ AI answers never appear in a log (see [Privacy and security](#privacy-and-securi
 - **Nothing happens when I press `Mod+E`.** Check that both services run (`systemctl --user status dictate.service
   dictate-ui.service`; `dictate-ui.service` needs a Wayland session), that your niri configuration includes
   `dictate-binds.kdl`, and, if you installed with cargo, that `dictate-hotkey` and `dictate-ui` are in the `PATH` of your
-  niri session. Holding the key needs read access to the input devices: your user must be in the group `input`, and the
-  change applies after you log in again. Hands-free mode (`Mod+Shift+E`) does not need to know when you let go.
+  niri session.
+- **Recording goes on after I let go of `Mod+E`.** `dictate-ui` sees that you released the key by reading the state of
+  the keyboards, which needs read access to `/dev/input/event*` (group `input`, applied after you log in again). When
+  it cannot read a keyboard, or the shortcut comes from a remote session, `Mod+E` works as a switch instead: the overlay
+  says so, and the next press stops the recording (so does `max_listen_s`).
 - **Settings opens on "Model", or dictation says the model is missing.** The speech model or the Silero VAD file is not
   where `model` and `vad_model` point. Download them on that page (see [Models and engines](#models-and-engines)).
 - **The first syllable is missing.** A USB or Bluetooth microphone needs a moment to wake up. Turn on the
   [lead-in](#lead-in-keep-the-microphone-open).
 - **Nothing is recognized, or only parts.** Pick the right microphone under Settings › Audio. A quiet microphone is
   boosted up to `max_gain_db` (default 30 dB); raise it, or the level of the microphone in your system.
-- **Invented sentences in pauses ("Vielen Dank.", "Thanks for watching!").** Whisper does this when Silero VAD is not
-  running. Check that the VAD model is installed (Settings › Model); `blocklist` drops the phrases that slip through.
+- **Invented sentences in pauses ("Vielen Dank.", "Thanks for watching!").** Whisper tends to write such phrases for
+  silence; Silero VAD keeps most of them out. `blocklist` (Settings › Recognition) drops the ones that slip through, and
+  you can add your own.
 - **CUDA is not available (no NVIDIA driver, a missing CUDA runtime, `CUDA_VISIBLE_DEVICES` empty).** The package
   `dictate` is made for the GPU; Whisper `large-v3-turbo` is too slow on the CPU for live dictation. Install
   `dictate-cpu`, or select the Parakeet model in Settings › Model, which works in the `dictate` package too. Since the
   next release, `dictate` never runs Whisper on the CPU silently and switches to Parakeet by itself when it is
-  installed (see [Models and engines](#automatic-fallback-without-cuda-since-the-next-release)).
+  installed (see [Models and engines](#automatic-fallback-without-cuda)).
 - **The text lands in the wrong place, twice or not at all.** See [Output](#output): the text goes through the input
   method, the clipboard (never in terminals) or the virtual keyboard. `Mod+Alt+E` pastes it again where the focus is now.
   With `typing.output = "type"` dictate always types; `typing.delay_ms` (Settings › General) helps when an application
   drops characters.
-- **Parakeet writes "Yeah." for "Ja.", or in the wrong language.** Parakeet detects the language itself, and a one-word
-  recording gives it little to go on; Whisper takes `language` from your configuration.
+- **Parakeet writes "Yeah." for "Ja.", or in the wrong language.** It detects the language itself and ignores
+  `language` (see [Parakeet on the CPU](#parakeet-on-the-cpu)); Whisper takes it from your configuration.
 - **My music stays paused.** If `dictate-ui` crashes in the middle of a recording, press play. Turn the feature off
   with `features.pause_media = false` (see [Pause media while you dictate](#pause-media-while-you-dictate)).
 - **`config.toml` is rejected after a downgrade** ("unknown field"). A newer version wrote a key the older one does not
@@ -882,8 +884,9 @@ package and version you run (`dictate --version`).
 
 - Speech recognition is local with both engines, Whisper and Parakeet. By default the microphone is open only while dictate is listening. The optional
   [lead-in](#lead-in-keep-the-microphone-open) (`features.preroll`, off by default) keeps it open all the time.
-- dictate itself uses the network only for features you turn on: requests to the AI server you configure, and the model
-  downloads you start in Settings (from Hugging Face). There is no telemetry and no update check.
+- dictate itself uses the network only for things you set up: requests to the AI server you configure, the model
+  downloads you start in Settings (from Hugging Face) and the ping targets you list for the diagnosis. There is no
+  telemetry and no update check.
 - The default AI server is a local Ollama; a cloud provider is used only if you choose one, with your own key.
   Dictation post-processing (`features.ai`), text actions and the diagnosis are off by default; the command palette is
   on, and asks the configured model only on request.
@@ -920,7 +923,7 @@ leaving about 120 MB of CUDA context and about 0.2 % CPU from the CUDA driver th
   lead-in) and streams events over `$XDG_RUNTIME_DIR/dictate/control.sock`. It has no connection to the display.
   Streaming re-decodes the current phrase about every 250 ms (small `audio_ctx`, greedy) and confirms words with
   LocalAgreement-2; at pauses the phrase is committed, and the final pass starts 150 ms after speech ends. Since the
-  next release it can keep up to two engines loaded for [profiles with their own model](#model-per-profile-since-the-next-release).
+  next release it can keep up to two engines loaded for [profiles with their own model](#model-per-profile).
 - `dictate-ui` (user service, Wayland session only; GTK 4 and gtk4-layer-shell, links neither Whisper nor CUDA) draws
   the overlay as a layer surface without focus that lets clicks through, detects holding the key from the keyboards'
   key state, writes the text and hosts the panels for text actions, diagnosis and the command palette.
@@ -941,7 +944,8 @@ The `wayland` and `gui` steps run `dictate-ui` and the settings window in a nest
 in your session. `speech` and `gpu` need the real models, a GPU and test recordings that are not in the repository.
 Logs, runtime folders and test audio live in `DICTATE_TEST_ROOT` (default `~/.cache/dictate-test`); details in
 `CONTRIBUTING.md`. The CI on GitHub runs `fmt`, `licenses`, `clippy` and `unit` in an Arch Linux container without a
-GPU (`.github/workflows/ci.yml`, packages in `scripts/ci-setup-arch.sh`).
+GPU, plus two jobs that build and test without CUDA, one of them with the `onnx` feature (`.github/workflows/ci.yml`,
+packages in `scripts/ci-setup-arch.sh`).
 
 Internal notes, plans and code comments are in German; user-facing texts and this README are in English.
 
