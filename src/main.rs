@@ -61,6 +61,9 @@ enum Sub {
         /// Batch mode only: override the encoder context in frames (1500 = full 30 s)
         #[arg(long, value_name = "N", conflicts_with = "stream")]
         audio_ctx: Option<i32>,
+        /// Fail instead of automatically falling back to Parakeet (CPU) when CUDA is unavailable (same as DICTATE_NO_FALLBACK=1)
+        #[arg(long)]
+        no_fallback: bool,
     },
 }
 
@@ -70,10 +73,10 @@ fn init_tracing() {
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
 }
 
-fn transcribe_batch(cfg: &Config, file: &std::path::Path, audio_ctx: Option<i32>) -> Result<()> {
+fn transcribe_batch(cfg: &Config, file: &std::path::Path, audio_ctx: Option<i32>, allow_fallback: bool) -> Result<()> {
     let pcm = decode::read_16k_mono_any(file)?;
     let t_load = Instant::now();
-    let mut loaded = dictate::engine::load_with_fallback(cfg)?;
+    let mut loaded = dictate::engine::load_with_fallback_opts(cfg, allow_fallback)?;
     if loaded.status.fallback {
         eprintln!("dictate: {}", loaded.status.reason);
     }
@@ -94,11 +97,11 @@ fn run(cli: Cli) -> Result<i32> {
             daemon::run(cfg, Some(cli.config.unwrap_or_else(Config::default_path)))?;
             0
         }
-        Sub::Transcribe { file, stream, realtime, audio_ctx } => {
+        Sub::Transcribe { file, stream, realtime, audio_ctx, no_fallback } => {
             if stream {
-                simulate::run(&cfg, &file, realtime)?;
+                simulate::run_with_fallback(&cfg, &file, realtime, !no_fallback)?;
             } else {
-                transcribe_batch(&cfg, &file, audio_ctx)?;
+                transcribe_batch(&cfg, &file, audio_ctx, !no_fallback)?;
             }
             0
         }

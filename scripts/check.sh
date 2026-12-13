@@ -104,16 +104,16 @@ step_speech() {
     return $SKIP
   fi
   need pactl && need paplay &&
-    DICTATE_SPEECH_OUT="$RUN/speech.tsv" cargo test --release --test speech_testset testset_over_pulse -- --ignored --nocapture --test-threads=1
+    DICTATE_NO_FALLBACK=1 DICTATE_SPEECH_OUT="$RUN/speech.tsv" cargo test --release --test speech_testset testset_over_pulse -- --ignored --nocapture --test-threads=1
 }
 step_gpu() {
   need pactl && need paplay && need sox && need pipewire && need wireplumber && need pipewire-pulse && need pw-cli || return 1
   # Eigene Nullsenke als Quelle für daemon_audio_real (wird nach dem Schritt sicher wieder entladen)
   local sink="dictate_check_$$"
   pactl load-module module-null-sink "sink_name=$sink" sink_properties=device.description=dictate-check >/dev/null
-  DICTATE_TEST_SOURCE="$sink.monitor" cargo test --release --test engine_real --test stream_real --test daemon_pulse_real --test daemon_audio_real --test daemon_preroll_pulse \
+  DICTATE_NO_FALLBACK=1 DICTATE_TEST_SOURCE="$sink.monitor" cargo test --release --test engine_real --test stream_real --test daemon_pulse_real --test daemon_audio_real --test daemon_preroll_pulse \
     -- --ignored --nocapture --test-threads=1 --skip bench_ &&
-    cargo test --release --lib audio::tests::list_sources_real -- --ignored --exact
+    DICTATE_NO_FALLBACK=1 cargo test --release --lib audio::tests::list_sources_real -- --ignored --exact
 }
 
 # name, in der Reihenfolge, in der sie laufen (billig zuerst)

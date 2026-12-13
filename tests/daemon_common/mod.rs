@@ -110,6 +110,8 @@ pub struct Ctl {
     pub fail_cuda_models: Mutex<Vec<PathBuf>>,
     /// Optional E6 CUDA/ONNX environment override (`None` keeps legacy mock behavior untouched)
     pub cuda_fallback_env: Mutex<Option<dictate::engine::CudaFallbackEnv>>,
+    /// Optional override for the 60 s transient CUDA failure retry cooldown (52-S2)
+    pub gpu_retry_after: Mutex<Option<Duration>>,
 }
 
 pub struct MockBackend(pub Arc<Ctl>);
@@ -169,6 +171,10 @@ impl Backend for MockBackend {
 
     fn cuda_fallback_env(&self) -> Option<dictate::engine::CudaFallbackEnv> {
         self.0.cuda_fallback_env.lock().unwrap().clone()
+    }
+
+    fn gpu_retry_after(&self) -> Duration {
+        self.0.gpu_retry_after.lock().unwrap().unwrap_or(Duration::from_secs(60))
     }
 }
 

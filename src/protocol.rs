@@ -786,6 +786,10 @@ fn is_false(b: &bool) -> bool {
 /// Suffix appended to model-missing daemon messages so CLI and UI stay in sync without duplicating wording.
 pub const OPENING_MODEL_SETTINGS: &str = " (opening Settings › Model)";
 
+/// Prefix used when a background global model load fails while a profile dictation continues using its own model
+/// (51-M2), so `dictate-ui` shows an informative notice instead of "Dictation error: …".
+pub const GLOBAL_LOAD_PROFILE_ACTIVE_PREFIX: &str = "Global model failed to load · this dictation uses the profile model";
+
 /// Events an Subscriber.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "lowercase")]

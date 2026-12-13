@@ -503,8 +503,12 @@ fn global_load_failure_does_not_cancel_working_profile_dictation() {
     // Wait until the global load error arrives and the profile session is actively listening, then finish.
     let pre_ev = s.until(|e| matches!(e, Event::State { state: State::Listening }));
     assert!(
-        pre_ev.iter().any(|e| matches!(e, Event::Error { msg, model_missing: false, profile: None } if msg.contains("cannot load model"))),
-        "global load failure should still be reported: {pre_ev:?}"
+        pre_ev.iter().any(|e| matches!(
+            e,
+            Event::Error { msg, model_missing: false, profile: None }
+                if msg.starts_with(dictate::protocol::GLOBAL_LOAD_PROFILE_ACTIVE_PREFIX) && msg.contains("cannot load model")
+        )),
+        "global load failure should use distinct non-blocking profile notice (51-M2): {pre_ev:?}"
     );
     s.until(|e| matches!(e, Event::Level { .. }));
     h.cmd("stop");
@@ -529,6 +533,58 @@ fn global_load_failure_does_not_cancel_working_profile_dictation() {
     assert_eq!(raw, format!("Grüße samples={sent_second}"));
     assert_eq!(text, format!("Grüße samples={sent_second} "));
     assert_eq!(*ctl.finished_models.lock().unwrap(), vec![parakeet.clone(), parakeet]);
+}
+
+/// Regression (51-M3): with `window_start` (`RecModel::Pending`), if a deferred global load failure arrives and the
+/// resolved profile model also fails, both the profile error and the deferred global error must be emitted.
+#[test]
+fn pending_global_load_error_is_emitted_when_profile_model_also_fails() {
+    let ctl = Arc::new(Ctl::default());
+    let global = PathBuf::from("/models/whisper-global.bin");
+    let global_bad = PathBuf::from("/models/whisper-bad.bin");
+    let profile_missing = PathBuf::from("/models/profile-missing.bin");
+    *ctl.gpu_models.lock().unwrap() = Some(vec![global.clone(), global_bad.clone()]);
+
+    let mut cfg = quick_cfg();
+    cfg.model = global.display().to_string();
+    cfg.profiles = vec![profile("notes", "obsidian", &profile_missing.display().to_string())];
+    let h = Harness::start_with_file_ctl(cfg, ctl.clone());
+    h.wait_state("idle");
+    let mut s = h.subscribe();
+    s.until_state(State::Idle);
+
+    *ctl.fail_load_models.lock().unwrap() = vec![global_bad.clone()];
+    *ctl.missing_models.lock().unwrap() = vec![profile_missing];
+    ctl.load_delay_ms.store(100, Ordering::SeqCst);
+
+    let r = h.req(&json!({"cmd": "set_config", "config": {"model": global_bad.display().to_string()}}).to_string());
+    assert_eq!(r["ok"], true, "{r}");
+
+    let stream = UnixStream::connect(&h.sock).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut conn = BufReader::new(stream);
+    writeln!(conn.get_mut(), r#"{{"cmd":"window_start"}}"#).unwrap();
+    let mut line = String::new();
+    conn.read_line(&mut line).unwrap();
+    let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["focus_pending"], true, "{reply}");
+
+    // Hold focus slightly longer than `load_delay_ms` so the global `Loaded(Err)` arrives while `RecModel::Pending`.
+    std::thread::sleep(Duration::from_millis(160));
+    writeln!(conn.get_mut(), r#""obsidian""#).unwrap();
+
+    let ev = s.until(|e| matches!(e, Event::Final { .. }));
+    assert!(
+        ev.iter().any(|e| matches!(e, Event::Error { model_missing: true, profile: Some(p), .. } if p == "notes")),
+        "profile failure must be emitted: {ev:?}"
+    );
+    assert!(
+        ev.iter().any(|e| matches!(e, Event::Error { msg, model_missing: false, profile: None } if msg.contains("cannot load model"))),
+        "deferred global load failure must also be emitted (51-M3): {ev:?}"
+    );
+    assert!(matches!(ev.last(), Some(Event::Final { cancelled: true, .. })));
+    s.until_state(State::Error);
 }
 
 /// Regression (M1): on the default path (no profile models), a cold `window_start` must begin loading the global model

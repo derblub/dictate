@@ -117,6 +117,16 @@ pub fn cuda_device_present() -> bool {
     }
 }
 
+/// Whether automatic CUDA-to-Parakeet fallback is disabled via `DICTATE_NO_FALLBACK` (any non-empty value except
+/// `"0"` or `"false"`, case-insensitive). Set by measurement harnesses (`scripts/check.sh` `speech` / `gpu`) so
+/// Whisper benchmarks never silently run on Parakeet (52-M6).
+pub fn no_fallback_env() -> bool {
+    std::env::var("DICTATE_NO_FALLBACK").ok().is_some_and(|v| {
+        let t = v.trim();
+        !t.is_empty() && t != "0" && !t.eq_ignore_ascii_case("false")
+    })
+}
+
 /// Build capabilities and runtime GPU visibility used by E6 fallback planning (injectable in tests).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CudaFallbackEnv {
@@ -124,6 +134,8 @@ pub struct CudaFallbackEnv {
     pub onnx_build: bool,
     pub cuda_available: bool,
     pub parakeet_path: PathBuf,
+    /// When `false` (`DICTATE_NO_FALLBACK` or `--no-fallback`), refuse automatic Parakeet fallback and fail clearly.
+    pub allow_fallback: bool,
 }
 
 impl CudaFallbackEnv {
@@ -132,7 +144,13 @@ impl CudaFallbackEnv {
     pub fn real() -> Self {
         let cuda_build = cfg!(feature = "cuda");
         let cuda_available = if cuda_build { cuda_device_present() } else { false };
-        CudaFallbackEnv { cuda_build, onnx_build: cfg!(feature = "onnx"), cuda_available, parakeet_path: crate::models::parakeet_int8_path() }
+        CudaFallbackEnv {
+            cuda_build,
+            onnx_build: cfg!(feature = "onnx"),
+            cuda_available,
+            parakeet_path: crate::models::parakeet_int8_path(),
+            allow_fallback: !no_fallback_env(),
+        }
     }
 }
 
@@ -219,10 +237,13 @@ pub fn plan_global(cfg: &Config, env: &CudaFallbackEnv, runtime_gpu_failure: Opt
         };
     }
 
-    let cuda_cause =
-        if !env.cuda_available { Some("No CUDA GPU found".to_string()) } else { runtime_gpu_failure.map(|detail| format!("CUDA GPU load failed ({detail})")) };
+    let cuda_cause = if !env.cuda_available {
+        Some(("No CUDA GPU found".to_string(), true))
+    } else {
+        runtime_gpu_failure.map(|detail| (format!("CUDA GPU load failed ({detail})"), false))
+    };
 
-    let Some(cause) = cuda_cause else {
+    let Some((cause, is_no_device)) = cuda_cause else {
         if let Some(problem) = crate::models::configured_problem(&configured_path, &vad_path, env.onnx_build) {
             let msg = problem.message();
             return GlobalPlan::Unavailable {
@@ -242,14 +263,32 @@ pub fn plan_global(cfg: &Config, env: &CudaFallbackEnv, runtime_gpu_failure: Opt
         };
     };
 
+    let restart_hint = if is_no_device { " Restart dictate after fixing the driver." } else { "" };
+
+    if !env.allow_fallback {
+        let problem = format!(
+            "{cause} (Whisper will not run on the CPU, and automatic Parakeet fallback is disabled via DICTATE_NO_FALLBACK / --no-fallback).{restart_hint}"
+        );
+        return GlobalPlan::Unavailable {
+            problem: problem.clone(),
+            overlay_hint: Some(format!("{cause} · Automatic fallback disabled")),
+            status: EngineStatus { engine: "Unavailable".into(), fallback: false, cuda_unavailable: true, reason: problem, model: configured_str },
+        };
+    }
+
     if env.onnx_build && crate::models::configured_problem(&env.parakeet_path, &vad_path, true).is_none() {
+        let reason = if is_no_device {
+            format!("{cause}; fell back to Parakeet (CPU). Restart dictate after fixing the driver to resume CUDA.")
+        } else {
+            format!("{cause}; fell back to Parakeet (CPU) temporarily (CUDA will be retried automatically).")
+        };
         return GlobalPlan::FallbackParakeet {
             path: env.parakeet_path.clone(),
             status: EngineStatus {
                 engine: "Parakeet (CPU)".into(),
                 fallback: true,
                 cuda_unavailable: true,
-                reason: format!("{cause}; fell back to Parakeet (CPU)."),
+                reason,
                 model: env.parakeet_path.display().to_string(),
             },
         };
@@ -262,19 +301,24 @@ pub fn plan_global(cfg: &Config, env: &CudaFallbackEnv, runtime_gpu_failure: Opt
                 crate::models::PARAKEET_INT8_ID
             ),
             format!("{cause} · Install dictate-cpu (Parakeet CPU) or open Settings › Model"),
-            format!("{cause} (Whisper will not run on the CPU) and this build has no ONNX support. Install dictate-cpu or a build with ONNX support."),
+            format!(
+                "{cause} (Whisper will not run on the CPU) and this build has no ONNX support. Install dictate-cpu or a build with ONNX support.{restart_hint}"
+            ),
         )
     } else if crate::models::parakeet_folder_present(&env.parakeet_path) {
         (
             format!("{cause} (Whisper will not run on the CPU); Parakeet fallback needs Silero VAD. Download it in Settings › Model or install dictate-cpu"),
             format!("{cause} · Click or press Mod+E to download Silero VAD for Parakeet (CPU)"),
-            format!("{cause}; Parakeet fallback needs Silero VAD. Download it on this page or install dictate-cpu."),
+            format!("{cause}; Parakeet fallback needs Silero VAD. Download it on this page or install dictate-cpu.{restart_hint}"),
         )
     } else {
         (
             format!("{cause} (Whisper will not run on the CPU). Download {} in Settings › Model, or install dictate-cpu", crate::models::PARAKEET_INT8_ID),
             format!("{cause} · Click or press Mod+E to download Parakeet (CPU) or install dictate-cpu"),
-            format!("{cause} (Whisper will not run on the CPU). Download {} on this page, or install dictate-cpu.", crate::models::PARAKEET_INT8_ID),
+            format!(
+                "{cause} (Whisper will not run on the CPU). Download {} on this page, or install dictate-cpu.{restart_hint}",
+                crate::models::PARAKEET_INT8_ID
+            ),
         )
     };
 
@@ -416,7 +460,13 @@ pub struct LoadedEngine {
 
 /// Loads the configured global engine using the E6 CUDA fallback policy (used by CLI `transcribe` / `--stream`).
 pub fn load_with_fallback(cfg: &Config) -> Result<LoadedEngine> {
-    let env = CudaFallbackEnv::real();
+    load_with_fallback_opts(cfg, !no_fallback_env())
+}
+
+/// Like [`load_with_fallback`], with an explicit `allow_fallback` switch (`--no-fallback` / `DICTATE_NO_FALLBACK`, 52-M6).
+pub fn load_with_fallback_opts(cfg: &Config, allow_fallback: bool) -> Result<LoadedEngine> {
+    let mut env = CudaFallbackEnv::real();
+    env.allow_fallback = allow_fallback && !no_fallback_env();
     match plan_global(cfg, &env, None) {
         GlobalPlan::Unavailable { problem, status, .. } => {
             if status.cuda_unavailable || crate::models::model_engine_problem(&cfg.model_path(), env.onnx_build).is_some() {
@@ -628,7 +678,7 @@ mod tests {
         let cfg_whisper = Config { model: whisper.display().to_string(), vad_model: vad.display().to_string(), ..Config::default() };
 
         // 1. CUDA build with GPU available: Whisper (CUDA) unchanged.
-        let env_gpu = CudaFallbackEnv { cuda_build: true, onnx_build: true, cuda_available: true, parakeet_path: parakeet.clone() };
+        let env_gpu = CudaFallbackEnv { cuda_build: true, onnx_build: true, cuda_available: true, parakeet_path: parakeet.clone(), allow_fallback: true };
         match plan_global(&cfg_whisper, &env_gpu, None) {
             GlobalPlan::Configured { status } => {
                 assert_eq!(status.engine, "Whisper (CUDA)");
@@ -637,8 +687,8 @@ mod tests {
             other => panic!("expected Configured, got {other:?}"),
         }
 
-        // 2. CUDA build, no GPU, ONNX enabled, Parakeet NOT installed: clear message naming dictate-cpu and model.
-        let env_no_gpu = CudaFallbackEnv { cuda_build: true, onnx_build: true, cuda_available: false, parakeet_path: parakeet.clone() };
+        // 2. CUDA build, no GPU, ONNX enabled, Parakeet NOT installed: clear message naming dictate-cpu, model, and restart.
+        let env_no_gpu = CudaFallbackEnv { cuda_build: true, onnx_build: true, cuda_available: false, parakeet_path: parakeet.clone(), allow_fallback: true };
         match plan_global(&cfg_whisper, &env_no_gpu, None) {
             GlobalPlan::Unavailable { problem, overlay_hint, status } => {
                 assert!(
@@ -648,12 +698,13 @@ mod tests {
                 assert!(overlay_hint.as_deref().is_some_and(|h| h.contains("No CUDA GPU found") && h.contains("dictate-cpu")));
                 assert_eq!(status.engine, "Unavailable");
                 assert!(status.cuda_unavailable && !status.fallback);
+                assert!(status.reason.contains("Restart dictate after fixing the driver"), "{}", status.reason);
             }
             other => panic!("expected Unavailable, got {other:?}"),
         }
 
         // 3. CUDA build, no GPU, ONNX disabled: clear message naming dictate-cpu and no ONNX support.
-        let env_no_onnx = CudaFallbackEnv { cuda_build: true, onnx_build: false, cuda_available: false, parakeet_path: parakeet.clone() };
+        let env_no_onnx = CudaFallbackEnv { cuda_build: true, onnx_build: false, cuda_available: false, parakeet_path: parakeet.clone(), allow_fallback: true };
         match plan_global(&cfg_whisper, &env_no_onnx, None) {
             GlobalPlan::Unavailable { problem, overlay_hint, status } => {
                 assert!(problem.contains("No CUDA GPU found") && problem.contains("no ONNX support") && problem.contains("dictate-cpu"), "{problem}");
@@ -671,17 +722,30 @@ mod tests {
                 assert_eq!(status.engine, "Parakeet (CPU)");
                 assert!(status.fallback && status.cuda_unavailable);
                 assert!(status.reason.contains("No CUDA GPU found"), "{}", status.reason);
+                assert!(status.reason.contains("Restart dictate after fixing the driver"), "{}", status.reason);
             }
             other => panic!("expected FallbackParakeet, got {other:?}"),
         }
 
-        // 5. CUDA build, GPU present but GPU load failed: falls back to Parakeet (CPU) too.
+        // 4b. With `allow_fallback == false` (`DICTATE_NO_FALLBACK` / `--no-fallback`), refuse silent Parakeet fallback (52-M6).
+        let env_no_fb = CudaFallbackEnv { allow_fallback: false, ..env_no_gpu.clone() };
+        match plan_global(&cfg_whisper, &env_no_fb, None) {
+            GlobalPlan::Unavailable { problem, status, .. } => {
+                assert!(problem.contains("DICTATE_NO_FALLBACK"), "{problem}");
+                assert_eq!(status.engine, "Unavailable");
+                assert!(status.cuda_unavailable && !status.fallback);
+            }
+            other => panic!("expected Unavailable when fallback disabled, got {other:?}"),
+        }
+
+        // 5. CUDA build, GPU present but GPU load failed: falls back to Parakeet (CPU) temporarily.
         match plan_global(&cfg_whisper, &env_gpu, Some("CUDA out of memory")) {
             GlobalPlan::FallbackParakeet { path, status } => {
                 assert_eq!(path, parakeet);
                 assert_eq!(status.engine, "Parakeet (CPU)");
                 assert!(status.fallback && status.cuda_unavailable);
                 assert!(status.reason.contains("CUDA out of memory"), "{}", status.reason);
+                assert!(status.reason.contains("retried automatically"), "{}", status.reason);
             }
             other => panic!("expected FallbackParakeet on GPU load failure, got {other:?}"),
         }
@@ -692,7 +756,7 @@ mod tests {
         assert!(check_profile_cuda(&whisper, &env_gpu).is_none());
 
         // 7. `dictate-cpu` (ONNX without CUDA): starts with Parakeet directly, never falls back or flags cuda_unavailable.
-        let env_cpu_pkg = CudaFallbackEnv { cuda_build: false, onnx_build: true, cuda_available: false, parakeet_path: parakeet.clone() };
+        let env_cpu_pkg = CudaFallbackEnv { cuda_build: false, onnx_build: true, cuda_available: false, parakeet_path: parakeet.clone(), allow_fallback: true };
         let cfg_parakeet = Config { model: parakeet.display().to_string(), vad_model: vad.display().to_string(), ..Config::default() };
         match plan_global(&cfg_parakeet, &env_cpu_pkg, None) {
             GlobalPlan::Configured { status } => {

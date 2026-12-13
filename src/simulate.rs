@@ -247,6 +247,10 @@ pub fn apply_tune_env(tun: &mut Tuning, spec: &str) -> Result<()> {
 }
 
 pub fn run(cfg: &Config, file: &Path, realtime: bool) -> Result<()> {
+    run_with_fallback(cfg, file, realtime, true)
+}
+
+pub fn run_with_fallback(cfg: &Config, file: &Path, realtime: bool, allow_fallback: bool) -> Result<()> {
     let mut pcm = crate::decode::read_16k_mono_any(file)?;
     // Messhilfe: Stille anhängen, als ließe der Nutzer die Taste erst so spät nach dem letzten Wort los
     if let Some(ms) = std::env::var("DICTATE_SIM_TAIL_MS").ok().and_then(|v| v.parse::<usize>().ok()) {
@@ -256,7 +260,7 @@ pub fn run(cfg: &Config, file: &Path, realtime: bool) -> Result<()> {
     if let Ok(s) = std::env::var("DICTATE_TUNE") {
         apply_tune_env(&mut tun, &s)?;
     }
-    let mut loaded = crate::engine::load_with_fallback(cfg)?;
+    let mut loaded = crate::engine::load_with_fallback_opts(cfg, allow_fallback)?;
     if loaded.status.fallback {
         eprintln!("dictate: {}", loaded.status.reason);
     }

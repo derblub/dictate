@@ -90,7 +90,7 @@ fn cuda_missing_falls_back_to_parakeet_cpu_without_modifying_config() {
 
     let ctl = Arc::new(Ctl::default());
     *ctl.cuda_fallback_env.lock().unwrap() =
-        Some(CudaFallbackEnv { cuda_build: true, onnx_build: true, cuda_available: false, parakeet_path: parakeet.clone() });
+        Some(CudaFallbackEnv { cuda_build: true, onnx_build: true, cuda_available: false, parakeet_path: parakeet.clone(), allow_fallback: true });
 
     let mut cfg = quick_cfg();
     cfg.model = whisper.display().to_string();
@@ -143,7 +143,7 @@ fn cuda_gpu_load_failure_falls_back_to_parakeet_cpu() {
 
     let ctl = Arc::new(Ctl::default());
     *ctl.cuda_fallback_env.lock().unwrap() =
-        Some(CudaFallbackEnv { cuda_build: true, onnx_build: true, cuda_available: true, parakeet_path: parakeet.clone() });
+        Some(CudaFallbackEnv { cuda_build: true, onnx_build: true, cuda_available: true, parakeet_path: parakeet.clone(), allow_fallback: true });
     *ctl.fail_cuda_models.lock().unwrap() = vec![whisper.clone()];
 
     let mut cfg = quick_cfg();
@@ -189,7 +189,7 @@ fn cuda_missing_without_fallback_reports_clear_guidance_and_recovers_after_insta
     // Case A: ONNX built in, Parakeet int8 NOT installed yet.
     let ctl = Arc::new(Ctl::default());
     *ctl.cuda_fallback_env.lock().unwrap() =
-        Some(CudaFallbackEnv { cuda_build: true, onnx_build: true, cuda_available: false, parakeet_path: parakeet.clone() });
+        Some(CudaFallbackEnv { cuda_build: true, onnx_build: true, cuda_available: false, parakeet_path: parakeet.clone(), allow_fallback: true });
 
     let mut cfg = quick_cfg();
     cfg.model = whisper.display().to_string();
@@ -231,7 +231,7 @@ fn cuda_missing_without_fallback_reports_clear_guidance_and_recovers_after_insta
     // Case B: ONNX NOT built in (even when Parakeet files exist on disk).
     let ctl_no_onnx = Arc::new(Ctl::default());
     *ctl_no_onnx.cuda_fallback_env.lock().unwrap() =
-        Some(CudaFallbackEnv { cuda_build: true, onnx_build: false, cuda_available: false, parakeet_path: parakeet });
+        Some(CudaFallbackEnv { cuda_build: true, onnx_build: false, cuda_available: false, parakeet_path: parakeet, allow_fallback: true });
     let h2 = Harness::start_with(cfg, ctl_no_onnx.clone());
     h2.wait_state("idle");
     let gc2 = h2.req(r#"{"cmd":"get_config"}"#);
@@ -264,7 +264,7 @@ fn explicit_whisper_profile_fails_without_cuda_while_global_uses_parakeet() {
 
     let ctl = Arc::new(Ctl::default());
     *ctl.cuda_fallback_env.lock().unwrap() =
-        Some(CudaFallbackEnv { cuda_build: true, onnx_build: true, cuda_available: false, parakeet_path: parakeet.clone() });
+        Some(CudaFallbackEnv { cuda_build: true, onnx_build: true, cuda_available: false, parakeet_path: parakeet.clone(), allow_fallback: true });
 
     let mut cfg = quick_cfg();
     cfg.model = whisper_global.display().to_string();
@@ -335,7 +335,7 @@ fn cuda_available_keeps_whisper_gpu_and_dictate_cpu_starts_with_parakeet() {
     // 1. CUDA available -> Whisper (CUDA) unchanged.
     let ctl_gpu = Arc::new(Ctl::default());
     *ctl_gpu.cuda_fallback_env.lock().unwrap() =
-        Some(CudaFallbackEnv { cuda_build: true, onnx_build: true, cuda_available: true, parakeet_path: parakeet.clone() });
+        Some(CudaFallbackEnv { cuda_build: true, onnx_build: true, cuda_available: true, parakeet_path: parakeet.clone(), allow_fallback: true });
     let mut cfg = quick_cfg();
     cfg.model = whisper.display().to_string();
     cfg.vad_model = vad.display().to_string();
@@ -357,7 +357,7 @@ fn cuda_available_keeps_whisper_gpu_and_dictate_cpu_starts_with_parakeet() {
     // 2. `dictate-cpu` (ONNX without CUDA) -> Parakeet starts directly without fallback.
     let ctl_cpu = Arc::new(Ctl::default());
     *ctl_cpu.cuda_fallback_env.lock().unwrap() =
-        Some(CudaFallbackEnv { cuda_build: false, onnx_build: true, cuda_available: false, parakeet_path: parakeet.clone() });
+        Some(CudaFallbackEnv { cuda_build: false, onnx_build: true, cuda_available: false, parakeet_path: parakeet.clone(), allow_fallback: true });
     let mut cfg_cpu = quick_cfg();
     cfg_cpu.model = parakeet.display().to_string();
     cfg_cpu.vad_model = vad.display().to_string();
@@ -373,6 +373,189 @@ fn cuda_available_keeps_whisper_gpu_and_dictate_cpu_starts_with_parakeet() {
     assert!(gc2["engine"]["reason"].as_str().unwrap_or_default().contains("dictate-cpu"), "{gc2}");
     assert_eq!(dictate_app(&h2, &mut s2, None, "CPU ok."), "CPU ok. ");
     assert_eq!(*ctl_cpu.finished_models.lock().unwrap(), vec![parakeet]);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Regression (52-S2 scenario A + 52-M1): when a CUDA GPU load fails without a usable Parakeet fallback:
+/// - A failed preload outside a session emits `Event::Error { model_missing: false }` (Settings does not open on its own).
+/// - The runtime GPU failure is NOT pinned, so after the GPU recovers the next `start` retries and loads Whisper (CUDA).
+#[test]
+fn transient_cuda_failure_without_parakeet_retries_and_preload_does_not_open_settings() {
+    let tmp = temp_dir();
+    let whisper = tmp.join("ggml-large-v3-turbo-q5_0.bin");
+    let vad = tmp.join("ggml-silero-v5.1.2.bin");
+    let parakeet = tmp.join("parakeet-tdt-0.6b-v3-int8");
+    create_whisper_file(&whisper);
+    std::fs::write(&vad, b"vad").unwrap();
+
+    let ctl = Arc::new(Ctl::default());
+    *ctl.cuda_fallback_env.lock().unwrap() =
+        Some(CudaFallbackEnv { cuda_build: true, onnx_build: true, cuda_available: true, parakeet_path: parakeet, allow_fallback: true });
+    *ctl.fail_cuda_models.lock().unwrap() = vec![whisper.clone()];
+    ctl.load_delay_ms.store(80, Ordering::SeqCst);
+
+    let mut cfg = quick_cfg();
+    cfg.model = whisper.display().to_string();
+    cfg.vad_model = vad.display().to_string();
+    let h = Harness::start_with(cfg, ctl.clone());
+    let mut s = h.subscribe();
+
+    // 52-M1: preload fails outside any dictation -> notice (`model_missing: false`), must NOT open Settings.
+    let preload_ev = s.until(|e| matches!(e, Event::Error { .. }));
+    assert!(
+        preload_ev.iter().any(|e| matches!(
+            e,
+            Event::Error { msg, model_missing: false, profile: None }
+                if msg.contains("CUDA out of memory") && msg.contains("dictate-cpu") && !msg.contains("opening Settings")
+        )),
+        "preload error outside a session must send model_missing: false: {preload_ev:?}"
+    );
+    s.until_state(State::Idle);
+    assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 1);
+
+    // A dictation attempt while the GPU still fails opens Settings (`model_missing: true`).
+    ctl.load_delay_ms.store(0, Ordering::SeqCst);
+    let r = h.req(r#"{"cmd":"start"}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    let ev = s.until(|e| matches!(e, Event::Final { .. }));
+    assert!(
+        ev.iter().any(|e| matches!(e, Event::Error { msg, model_missing: true, profile: None } if msg.contains("CUDA out of memory"))),
+        "dictation attempt failure should open Settings: {ev:?}"
+    );
+    assert!(matches!(ev.last(), Some(Event::Final { cancelled: true, .. })));
+    s.until_state(State::Idle);
+    assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 2, "must retry load on each attempt (not stuck)");
+
+    // 52-S2: once the transient GPU failure clears, the very next `start` loads Whisper (CUDA) cleanly.
+    ctl.fail_cuda_models.lock().unwrap().clear();
+    assert_eq!(dictate_app(&h, &mut s, None, "GPU back."), "GPU back. ");
+    assert_eq!(*ctl.finished_models.lock().unwrap(), vec![whisper]);
+    assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 3);
+    let gc = h.req(r#"{"cmd":"get_config"}"#);
+    assert_eq!(gc["engine"]["engine"], "Whisper (CUDA)", "{gc}");
+    assert_eq!(gc["engine"]["fallback"], false, "{gc}");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Regression (52-S2 scenario B): with Parakeet installed, a transient CUDA GPU load failure falls back to Parakeet
+/// temporarily, then retries CUDA automatically after the expiry window (`gpu_retry_after`, 60 s in production).
+#[test]
+fn transient_cuda_failure_with_parakeet_retries_cuda_after_expiry() {
+    use std::time::Duration;
+
+    let tmp = temp_dir();
+    let whisper = tmp.join("ggml-large-v3-turbo-q5_0.bin");
+    let vad = tmp.join("ggml-silero-v5.1.2.bin");
+    let parakeet = tmp.join("parakeet-tdt-0.6b-v3-int8");
+    create_whisper_file(&whisper);
+    std::fs::write(&vad, b"vad").unwrap();
+    create_parakeet_dir(&parakeet);
+
+    let ctl = Arc::new(Ctl::default());
+    *ctl.cuda_fallback_env.lock().unwrap() =
+        Some(CudaFallbackEnv { cuda_build: true, onnx_build: true, cuda_available: true, parakeet_path: parakeet.clone(), allow_fallback: true });
+    *ctl.fail_cuda_models.lock().unwrap() = vec![whisper.clone()];
+    *ctl.gpu_retry_after.lock().unwrap() = Some(Duration::from_millis(120));
+
+    let mut cfg = quick_cfg();
+    cfg.model = whisper.display().to_string();
+    cfg.vad_model = vad.display().to_string();
+    let h = Harness::start_with(cfg, ctl.clone());
+    h.wait_state("idle");
+    let mut s = h.subscribe();
+    s.until_state(State::Idle);
+
+    // Preload fell back to Parakeet.
+    assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(*ctl.loaded_models.lock().unwrap(), vec![parakeet.clone()]);
+
+    // Clear the GPU failure: before expiry, dictation still reuses cached Parakeet without probing GPU yet.
+    ctl.fail_cuda_models.lock().unwrap().clear();
+    assert_eq!(dictate_app(&h, &mut s, None, "Still fallback."), "Still fallback. ");
+    assert_eq!(*ctl.finished_models.lock().unwrap(), vec![parakeet.clone()]);
+    assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 2);
+
+    // After the retry window expires, the next dictation retries CUDA and switches back to Whisper (CUDA).
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(dictate_app(&h, &mut s, None, "Back on CUDA."), "Back on CUDA. ");
+    assert_eq!(*ctl.finished_models.lock().unwrap(), vec![parakeet, whisper.clone()]);
+    assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 3);
+    assert_eq!(ctl.live_gpu_sessions.load(Ordering::SeqCst), 1);
+    let gc = h.req(r#"{"cmd":"get_config"}"#);
+    assert_eq!(gc["engine"]["engine"], "Whisper (CUDA)", "{gc}");
+    assert_eq!(gc["engine"]["fallback"], false, "{gc}");
+    assert_eq!(gc["engine"]["cuda_unavailable"], false, "{gc}");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Regression (52-M4): `Begin` checks the engine cache before `problem`, so an already-loaded global engine keeps
+/// working even if its model file disappears on disk until the next unload (matching Core and `main`).
+#[test]
+fn cached_global_engine_keeps_working_after_model_file_deleted() {
+    let tmp = temp_dir();
+    let whisper = tmp.join("ggml-large-v3-turbo-q5_0.bin");
+    let vad = tmp.join("ggml-silero-v5.1.2.bin");
+    let parakeet = tmp.join("parakeet-tdt-0.6b-v3-int8");
+    create_whisper_file(&whisper);
+    std::fs::write(&vad, b"vad").unwrap();
+
+    let ctl = Arc::new(Ctl::default());
+    *ctl.cuda_fallback_env.lock().unwrap() =
+        Some(CudaFallbackEnv { cuda_build: true, onnx_build: true, cuda_available: true, parakeet_path: parakeet, allow_fallback: true });
+
+    let mut cfg = quick_cfg();
+    cfg.model = whisper.display().to_string();
+    cfg.vad_model = vad.display().to_string();
+    let h = Harness::start_with(cfg, ctl.clone());
+    h.wait_state("idle");
+    let mut s = h.subscribe();
+    s.until_state(State::Idle);
+    assert_eq!(ctl.loads.load(Ordering::SeqCst), 1);
+
+    // Delete the model file on disk while the engine is cached.
+    std::fs::remove_file(&whisper).unwrap();
+    assert_eq!(dictate_app(&h, &mut s, None, "Still cached."), "Still cached. ");
+    assert_eq!(ctl.loads.load(Ordering::SeqCst), 1, "must hit cache without reloading");
+    assert_eq!(*ctl.finished_models.lock().unwrap(), vec![whisper]);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Regression (52-M6): when `allow_fallback` is false (`DICTATE_NO_FALLBACK=1` / `--no-fallback`), the daemon never
+/// switches silently to Parakeet even when Parakeet is installed.
+#[test]
+fn no_fallback_disables_automatic_parakeet_switch() {
+    let tmp = temp_dir();
+    let whisper = tmp.join("ggml-large-v3-turbo-q5_0.bin");
+    let vad = tmp.join("ggml-silero-v5.1.2.bin");
+    let parakeet = tmp.join("parakeet-tdt-0.6b-v3-int8");
+    create_whisper_file(&whisper);
+    std::fs::write(&vad, b"vad").unwrap();
+    create_parakeet_dir(&parakeet);
+
+    let ctl = Arc::new(Ctl::default());
+    *ctl.cuda_fallback_env.lock().unwrap() =
+        Some(CudaFallbackEnv { cuda_build: true, onnx_build: true, cuda_available: false, parakeet_path: parakeet, allow_fallback: false });
+
+    let mut cfg = quick_cfg();
+    cfg.model = whisper.display().to_string();
+    cfg.vad_model = vad.display().to_string();
+    let h = Harness::start_with(cfg, ctl.clone());
+    h.wait_state("idle");
+    assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 0, "must not load Parakeet when fallback is disabled");
+
+    let gc = h.req(r#"{"cmd":"get_config"}"#);
+    assert_eq!(gc["model_ready"], false, "{gc}");
+    assert_eq!(gc["engine"]["engine"], "Unavailable", "{gc}");
+    assert_eq!(gc["engine"]["fallback"], false, "{gc}");
+    assert!(gc["engine"]["reason"].as_str().unwrap_or_default().contains("DICTATE_NO_FALLBACK"), "{gc}");
+
+    let r = h.req(r#"{"cmd":"start"}"#);
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap_or_default().contains("DICTATE_NO_FALLBACK"), "{r}");
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -423,6 +606,24 @@ fn real_binary_with_hidden_cuda_gpu_never_runs_whisper_on_cpu() {
     assert!(out.status.code().is_some(), "process must exit cleanly, not crash by signal");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("No CUDA GPU found") && stderr.contains("dictate-cpu"), "stderr was: {stderr}");
+
+    // 1b. `dictate transcribe --no-fallback` and `DICTATE_NO_FALLBACK=1` refuse automatic fallback even with Parakeet present (52-M6).
+    create_parakeet_dir(&models.join(dictate::models::PARAKEET_INT8_ID));
+    let out_nf = std::process::Command::new(env!("CARGO_BIN_EXE_dictate"))
+        .arg("--config")
+        .arg(&cfg_path)
+        .arg("transcribe")
+        .arg("--no-fallback")
+        .arg(&wav)
+        .env("CUDA_VISIBLE_DEVICES", "")
+        .env("XDG_DATA_HOME", &data)
+        .env("XDG_STATE_HOME", &state)
+        .output()
+        .unwrap();
+    assert!(!out_nf.status.success(), "--no-fallback must fail without CUDA");
+    let stderr_nf = String::from_utf8_lossy(&out_nf.stderr);
+    assert!(stderr_nf.contains("DICTATE_NO_FALLBACK"), "stderr was: {stderr_nf}");
+    let _ = std::fs::remove_dir_all(models.join(dictate::models::PARAKEET_INT8_ID));
 
     // 2. `dictate daemon` with `CUDA_VISIBLE_DEVICES=` starts cleanly, reports E6 status/hint, and never crashes.
     let sock = tmp.join("run/control.sock");

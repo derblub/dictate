@@ -625,6 +625,14 @@ fn format_model_missing_notice(msg: String, profile: Option<&str>, opened: bool)
     }
 }
 
+fn format_error_notice(msg: String) -> String {
+    if msg.starts_with(protocol::GLOBAL_LOAD_PROFILE_ACTIVE_PREFIX) {
+        msg
+    } else {
+        format!("Dictation error: {msg}")
+    }
+}
+
 fn show_model_missing(this: &Shared, msg: String, profile: Option<String>, opened: bool) {
     let text = format_model_missing_notice(msg, profile.as_deref(), opened);
     notice(this, text, if opened { NoticeKind::Info } else { NoticeKind::Error });
@@ -794,7 +802,7 @@ fn event(this: &Shared, ev: Event) {
                 };
                 show_model_missing(this, msg, profile, opened);
             } else {
-                notice(this, format!("Dictation error: {msg}"), NoticeKind::Error);
+                notice(this, format_error_notice(msg), NoticeKind::Error);
             }
         }
         Event::Overlay { overlay } => {
@@ -1943,8 +1951,8 @@ fn schedule_pal(this: &Shared) {
 
 #[cfg(test)]
 mod tests {
-    use super::format_model_missing_notice;
-    use crate::protocol::OPENING_MODEL_SETTINGS;
+    use super::{format_error_notice, format_model_missing_notice};
+    use crate::protocol::{GLOBAL_LOAD_PROFILE_ACTIVE_PREFIX, OPENING_MODEL_SETTINGS};
 
     #[test]
     fn model_missing_notice_keeps_short_e3a_copy_and_preserves_specific_e5_and_e6_messages() {
@@ -1967,5 +1975,10 @@ mod tests {
         // E5 profile message stays intact.
         let e5 = format!("Profile \"mail\" model \"ggml-small.bin\": No CUDA GPU found{OPENING_MODEL_SETTINGS}");
         assert_eq!(format_model_missing_notice(e5.clone(), Some("mail"), true), e5);
+
+        // 51-M2: global load failure during a running profile dictation must not prefix "Dictation error: ".
+        let prof_active = format!("{GLOBAL_LOAD_PROFILE_ACTIVE_PREFIX} (cannot load model: boom)");
+        assert_eq!(format_error_notice(prof_active.clone()), prof_active);
+        assert_eq!(format_error_notice("audio failed".into()), "Dictation error: audio failed");
     }
 }
