@@ -27,8 +27,11 @@ All notable changes to this project are documented here. The format follows
   `CUDA_VISIBLE_DEVICES=` or a missing driver) or Whisper fails to load on the GPU, dictate never silently falls back to
   Whisper on the CPU. When ONNX support is compiled in and `parakeet-tdt-0.6b-v3-int8` (plus Silero VAD) is installed,
   the daemon and `dictate transcribe` automatically switch to Parakeet (CPU) while leaving `config.toml` untouched
-  (transient GPU load failures retry CUDA automatically after 60 s, or on every start when Parakeet is not installed;
-  `DICTATE_NO_FALLBACK=1` / `--no-fallback` disables automatic fallback for benchmarks). Otherwise the overlay shows a
+  (transient GPU load failures retry CUDA in the background on a separate probe thread while idle, starting after 60 s
+  and backing off to 10 min without blocking dictations or evicting cached profile engines, and immediately unload
+  Parakeet from RAM once CUDA recovers; free GPU VRAM is checked via `cudaMemGetInfo` before Whisper loads on CUDA;
+  without Parakeet installed, every dictation retries directly; `DICTATE_NO_FALLBACK=1` / `--no-fallback` disables
+  automatic fallback for benchmarks). Otherwise the overlay shows a
   one-time clickable startup notice (via the E3a hint path) and each dictate attempt shows a clear message pointing to
   `dictate-cpu` and **Settings › Model** (which offers to download Parakeet when ONNX support is present). Profiles that explicitly set a Whisper model override fail clearly
   naming the profile and model instead of silently substituting Parakeet; global dictations and profiles without an

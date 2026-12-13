@@ -55,12 +55,16 @@ const GGML_TYPE_COUNT: i32 = 40;
 /// Upper bound on a single Whisper tensor name or vocab token read during structural validation.
 const MAX_TENSOR_NAME_LEN: i32 = 1024;
 const MAX_VOCAB_ENTRIES: i32 = 1_000_000;
+/// Free VRAM headroom required above the model file size (KV cache, compute buffers, CUDA context; 55-S2).
+const CUDA_VRAM_COMPUTE_MARGIN_BYTES: u64 = 512 * 1024 * 1024;
 
 extern "C" {
     fn ggml_blck_size(t: std::ffi::c_int) -> i64;
     fn ggml_type_size(t: std::ffi::c_int) -> usize;
     #[cfg(feature = "cuda")]
     fn ggml_backend_cuda_get_device_count() -> std::ffi::c_int;
+    #[cfg(feature = "cuda")]
+    fn cudaMemGetInfo(free: *mut usize, total: *mut usize) -> std::ffi::c_int;
 }
 
 static WHISPER_LOG_INIT: Once = Once::new();
@@ -122,6 +126,37 @@ pub(super) fn cuda_device_count() -> usize {
     // `cudaGetDeviceCount`, returning 0 cleanly on any CUDA initialization error (`ggml-cuda.cu`).
     let n = unsafe { ggml_backend_cuda_get_device_count() };
     n.max(0) as usize
+}
+
+/// Queries free VRAM on the current CUDA device via `libcudart::cudaMemGetInfo`, returning an error code instead of
+/// aborting on failure (unlike `ggml_backend_cuda_get_device_memory`, which calls `CUDA_CHECK`; 55-S2).
+#[cfg(feature = "cuda")]
+fn cuda_free_vram_bytes() -> std::result::Result<u64, i32> {
+    let mut free: usize = 0;
+    let mut total: usize = 0;
+    // SAFETY: valid pointers to stack `usize` (`size_t`) variables; `cudaMemGetInfo` returns 0 on success.
+    let err = unsafe { cudaMemGetInfo(&mut free, &mut total) };
+    if err == 0 {
+        Ok(free as u64)
+    } else {
+        Err(err)
+    }
+}
+
+/// Checks whether the GPU has enough free VRAM for `model_bytes` plus [`CUDA_VRAM_COMPUTE_MARGIN_BYTES`] (55-S2).
+/// Prevents whisper.cpp from hitting `GGML_ASSERT` / SIGABRT when weight allocation fails on low VRAM.
+#[cfg_attr(not(feature = "cuda"), allow(dead_code))]
+fn check_cuda_vram(model_bytes: u64, free_bytes: std::result::Result<u64, i32>) -> Result<()> {
+    let free = free_bytes.map_err(|code| super::cuda_load_err(super::CudaFailure::LoadFailed(format!("CUDA memory query failed (error {code})"))))?;
+    let required = model_bytes.saturating_add(CUDA_VRAM_COMPUTE_MARGIN_BYTES);
+    if free < required {
+        return Err(super::cuda_load_err(super::CudaFailure::LoadFailed(format!(
+            "insufficient free GPU VRAM ({} MiB free, need at least {} MiB)",
+            free / (1024 * 1024),
+            required.div_ceil(1024 * 1024),
+        ))));
+    }
+    Ok(())
 }
 
 fn read_exact_pos<R: Read>(r: &mut R, pos: &mut u64, buf: &mut [u8], path: &Path, what: &str) -> Result<()> {
@@ -432,10 +467,15 @@ impl WhisperEngine {
         if !cfg.vad_model_path().is_file() {
             bail!("VAD model not found: {}", cfg.vad_model_path().display());
         }
-        // E6: in a CUDA build, never let whisper.cpp silently fall back to CPU Whisper (RTF 4.3).
+        // E6: in a CUDA build, never let whisper.cpp silently fall back to CPU Whisper (RTF 4.3), and gate on free
+        // VRAM before touching whisper.cpp so weight allocation OOM cannot abort via GGML_ASSERT (55-S2).
         #[cfg(feature = "cuda")]
-        if cuda_device_count() == 0 {
-            return Err(super::cuda_load_err(super::CudaFailure::NoDevice));
+        {
+            if cuda_device_count() == 0 {
+                return Err(super::cuda_load_err(super::CudaFailure::NoDevice));
+            }
+            let model_bytes = std::fs::metadata(&model).map(|m| m.len()).unwrap_or(0);
+            check_cuda_vram(model_bytes, cuda_free_vram_bytes())?;
         }
         let (ctx, state) = init_whisper_with_watch(
             &model,
@@ -651,5 +691,21 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    #[test]
+    fn cuda_vram_gate_rejects_short_vram_and_query_errors() {
+        let model_bytes = 574 * 1024 * 1024; // ~574 MiB (large-v3-turbo-q5_0)
+                                             // Below model + 512 MiB compute margin -> CudaFailure::LoadFailed (never reaches whisper.cpp).
+        let low = check_cuda_vram(model_bytes, Ok(900 * 1024 * 1024)).unwrap_err();
+        assert!(
+            matches!(super::super::cuda_failure(&low), Some(super::super::CudaFailure::LoadFailed(m)) if m.contains("insufficient free GPU VRAM")),
+            "{low:#}"
+        );
+        // CUDA runtime error -> CudaFailure::LoadFailed (no abort).
+        let qerr = check_cuda_vram(model_bytes, Err(2)).unwrap_err();
+        assert!(matches!(super::super::cuda_failure(&qerr), Some(super::super::CudaFailure::LoadFailed(m)) if m.contains("error 2")), "{qerr:#}");
+        // Sufficient free VRAM -> passes.
+        check_cuda_vram(model_bytes, Ok(1200 * 1024 * 1024)).unwrap();
     }
 }

@@ -484,18 +484,27 @@ fn transient_cuda_failure_with_parakeet_retries_cuda_after_expiry() {
     assert_eq!(*ctl.finished_models.lock().unwrap(), vec![parakeet.clone()]);
     assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 2);
 
-    // Once idle reaches the retry deadline, CUDA recovers in the background and drops Parakeet from RAM immediately (R2-M4).
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while ctl.live_gpu_sessions.load(Ordering::SeqCst) == 0 {
-        assert!(Instant::now() < deadline, "background CUDA retry did not recover Whisper");
+    // Once idle reaches the retry deadline, CUDA recovers on the background probe thread and drops Parakeet from RAM immediately (R2-M4).
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while ctl.live_gpu_sessions.load(Ordering::SeqCst) == 0 || ctl.live_sessions.load(Ordering::SeqCst) > 1 {
+        assert!(Instant::now() < deadline, "background CUDA retry did not recover Whisper and unload Parakeet");
         std::thread::sleep(Duration::from_millis(15));
     }
+    // Wait briefly for Core to receive `CudaRecoveryInstalled` and update `get_config`.
+    let gc_deadline = Instant::now() + Duration::from_secs(5);
+    let gc = loop {
+        let gc = h.req(r#"{"cmd":"get_config"}"#);
+        if gc["engine"]["engine"] == "Whisper (CUDA)" {
+            break gc;
+        }
+        assert!(Instant::now() < gc_deadline, "get_config did not switch back to Whisper (CUDA): {gc}");
+        std::thread::sleep(Duration::from_millis(10));
+    };
     assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 3);
     assert_eq!(ctl.live_gpu_sessions.load(Ordering::SeqCst), 1);
     assert_eq!(ctl.live_sessions.load(Ordering::SeqCst), 1, "Parakeet fallback must leave RAM immediately after CUDA recovery (R2-M4)");
     assert_eq!(*ctl.unloaded_models.lock().unwrap(), vec![parakeet.clone()]);
 
-    let gc = h.req(r#"{"cmd":"get_config"}"#);
     assert_eq!(gc["engine"]["engine"], "Whisper (CUDA)", "{gc}");
     assert_eq!(gc["engine"]["fallback"], false, "{gc}");
     assert_eq!(gc["engine"]["cuda_unavailable"], false, "{gc}");
@@ -540,7 +549,7 @@ fn broken_cuda_backs_off_in_background_without_stalling_dictation() {
     assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 2);
 
     // Wait for the first background retry (at ~100 ms) to fail; next backoff becomes 200 ms.
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(5);
     while ctl.load_attempts.load(Ordering::SeqCst) < 3 {
         assert!(Instant::now() < deadline, "first background CUDA retry did not run");
         std::thread::sleep(Duration::from_millis(10));
@@ -556,7 +565,7 @@ fn broken_cuda_backs_off_in_background_without_stalling_dictation() {
     assert_eq!(*ctl.finished_models.lock().unwrap(), vec![parakeet.clone()]);
 
     // Wait for the second background retry and verify backoff grew beyond the 100 ms base interval.
-    let deadline2 = Instant::now() + Duration::from_secs(2);
+    let deadline2 = Instant::now() + Duration::from_secs(5);
     while ctl.load_attempts.load(Ordering::SeqCst) < 4 {
         assert!(Instant::now() < deadline2, "second background CUDA retry did not run");
         std::thread::sleep(Duration::from_millis(10));
@@ -565,6 +574,92 @@ fn broken_cuda_backs_off_in_background_without_stalling_dictation() {
     assert!(elapsed_between_retries >= Duration::from_millis(150), "expected backed-off second retry (~200 ms > 100 ms base), got {elapsed_between_retries:?}");
     assert_eq!(ctl.unloads.load(Ordering::SeqCst), 0);
     assert_eq!(ctl.live_sessions.load(Ordering::SeqCst), 1);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Regression (55-S1, 55-S3, 55-M3):
+/// - A dictation started while a failing CUDA retry blocks for 500 ms on its own probe thread completes immediately
+///   without waiting for that load (55-S1).
+/// - A cached profile engine survives failed background CUDA retries without being evicted (`unloads == 0`, 55-S3).
+/// - A non-CUDA load failure during retry (e.g. corrupt `ModelFileError`) stops silent retries and surfaces the error (55-M3).
+#[test]
+fn off_worker_cuda_retry_does_not_block_dictation_evict_profiles_or_hide_file_errors() {
+    use std::time::{Duration, Instant};
+
+    let tmp = temp_dir();
+    let whisper = tmp.join("ggml-large-v3-turbo-q5_0.bin");
+    let vad = tmp.join("ggml-silero-v5.1.2.bin");
+    let parakeet = tmp.join("parakeet-tdt-0.6b-v3-int8");
+    let profile_parakeet = tmp.join("parakeet-profile");
+    create_whisper_file(&whisper);
+    std::fs::write(&vad, b"vad").unwrap();
+    create_parakeet_dir(&parakeet);
+    create_parakeet_dir(&profile_parakeet);
+
+    let ctl = Arc::new(Ctl::default());
+    *ctl.cuda_fallback_env.lock().unwrap() =
+        Some(CudaFallbackEnv { cuda_build: true, onnx_build: true, cuda_available: true, parakeet_path: parakeet.clone(), allow_fallback: true });
+    *ctl.fail_cuda_models.lock().unwrap() = vec![whisper.clone()];
+    *ctl.gpu_retry_after.lock().unwrap() = Some(Duration::from_millis(120));
+
+    let mut cfg = quick_cfg();
+    cfg.idle_unload_s = 600;
+    cfg.model = whisper.display().to_string();
+    cfg.vad_model = vad.display().to_string();
+    cfg.profiles = vec![profile("notes", "obsidian", &profile_parakeet.display().to_string())];
+    let h = Harness::start_with(cfg, ctl.clone());
+    h.wait_state("idle");
+    let mut s = h.subscribe();
+    s.until_state(State::Idle);
+    assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 2);
+
+    // Load the profile model into the second cache slot: cache now holds [Parakeet fallback, profile_parakeet].
+    assert_eq!(dictate_app(&h, &mut s, Some("obsidian"), "Profile cached."), "Profile cached. ");
+    assert_eq!(ctl.loads.load(Ordering::SeqCst), 2);
+    assert_eq!(ctl.live_sessions.load(Ordering::SeqCst), 2);
+    assert_eq!(ctl.unloads.load(Ordering::SeqCst), 0);
+
+    // Make the next background CUDA probe block for 500 ms before failing.
+    ctl.load_delay_ms.store(500, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while ctl.load_attempts.load(Ordering::SeqCst) < 4 {
+        assert!(Instant::now() < deadline, "background CUDA retry did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // 55-S1: dictate RIGHT WHILE the 500 ms probe is blocked on the probe thread -> must NOT wait 500 ms.
+    let t_dictate = Instant::now();
+    assert_eq!(dictate_app(&h, &mut s, None, "No stall during probe."), "No stall during probe. ");
+    let dictate_elapsed = t_dictate.elapsed();
+    assert!(dictate_elapsed < Duration::from_millis(300), "dictation must not wait behind a 500 ms background CUDA probe (55-S1), took {dictate_elapsed:?}");
+
+    // Wait for the 500 ms probe to finish failing; both Parakeet and the profile model must still be cached (55-S3).
+    std::thread::sleep(Duration::from_millis(550));
+    assert_eq!(ctl.unloads.load(Ordering::SeqCst), 0, "failed background retry must not evict cached profile engine (55-S3)");
+    assert_eq!(ctl.live_sessions.load(Ordering::SeqCst), 2);
+    assert_eq!(dictate_app(&h, &mut s, Some("obsidian"), "Profile still cached."), "Profile still cached. ");
+    assert_eq!(ctl.loads.load(Ordering::SeqCst), 2, "profile dictation must hit cache without reloading");
+
+    // 55-M3: turn the Whisper failure into a non-CUDA `ModelFileError`; the next retry stops backing off and surfaces it.
+    ctl.load_delay_ms.store(0, Ordering::SeqCst);
+    ctl.fail_cuda_models.lock().unwrap().clear();
+    *ctl.fail_load_models.lock().unwrap() = vec![whisper];
+
+    let stop_deadline = Instant::now() + Duration::from_secs(5);
+    let gc = loop {
+        let gc = h.req(r#"{"cmd":"get_config"}"#);
+        if gc["engine"]["engine"] == "Unavailable" {
+            break gc;
+        }
+        assert!(Instant::now() < stop_deadline, "non-CUDA retry failure did not surface Unavailable status (55-M3): {gc}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(gc["engine"]["reason"].as_str().unwrap_or_default().contains("mock corrupt model file"), "{gc}");
+    let attempts_after_stop = ctl.load_attempts.load(Ordering::SeqCst);
+    // Confirm retries stopped (no further attempts after waiting well past the retry window).
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), attempts_after_stop, "retries must stop after a non-CUDA failure (55-M3)");
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
