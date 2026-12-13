@@ -25,7 +25,7 @@
 // Program grant you additional permission to convey the resulting work.
 
 use crate::gui::model_verification::Verdict;
-use crate::gui::{downloads, downloads::DlState, layout_log, theme::*, widgets::*, App, CatalogItem, Verify};
+use crate::gui::{downloads, downloads::DlState, layout_log, theme::*, widgets::*, App, CatalogItem, DaemonEngine, Verify};
 use egui::Ui;
 
 use dictate::config::expand_tilde;
@@ -294,12 +294,71 @@ pub(crate) fn config_path_for(file: &str) -> String {
     }
 }
 
+/// Formatted summary line for Settings › Model › Active engine (E6).
+pub(crate) fn runtime_engine_line(engine: &DaemonEngine) -> String {
+    if engine.reason.trim().is_empty() {
+        engine.engine.clone()
+    } else {
+        format!("{}  ·  {}", engine.engine, engine.reason)
+    }
+}
+
+/// Which primary model entry the top banner should offer to download.
+/// When CUDA is unavailable in a CUDA build (`cuda_unavailable == true`), never suggest downloading Whisper: offer
+/// Parakeet int8 (CPU) if this build has ONNX support, or hide the banner when ONNX is unavailable (the E6 status card
+/// already points to `dictate-cpu`).
+pub(crate) fn banner_default_entry(daemon_engine: Option<&DaemonEngine>, onnx: bool) -> Option<&'static CatalogEntry> {
+    if daemon_engine.is_some_and(|e| e.cuda_unavailable) {
+        if onnx {
+            models::find(models::PARAKEET_INT8_ID)
+        } else {
+            None
+        }
+    } else {
+        Some(models::default_entry())
+    }
+}
+
+fn cuda_status_banner(engine: &DaemonEngine, ui: &mut Ui) {
+    if !engine.fallback && !engine.cuda_unavailable {
+        return;
+    }
+    let (heading, is_error) = if engine.fallback {
+        (format!("Running on {} (automatic CUDA fallback)", engine.engine), false)
+    } else {
+        ("CUDA unavailable — Whisper will not run on the CPU".to_string(), true)
+    };
+    egui::Frame::new().fill(th().raised).corner_radius(CONTROL).inner_margin(egui::Margin::symmetric(20, 16)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.vertical(|ui| {
+            let color = if is_error { th().error } else { th().text };
+            ui.add(egui::Label::new(text(heading, Size::Body, egui::FontFamily::Proportional, color)).wrap());
+            if !engine.reason.is_empty() {
+                ui.add_space(4.0);
+                ui.add(egui::Label::new(small(&engine.reason)).wrap());
+            }
+            if engine.fallback {
+                ui.add_space(4.0);
+                ui.add(egui::Label::new(small("Your configured Whisper model stays in config.toml and will be used again when CUDA is available.")).wrap());
+                if !engine.model.is_empty() {
+                    ui.add(egui::Label::new(small(capabilities_summary(&engine.model))).wrap());
+                }
+            }
+        });
+    });
+    ui.add_space(24.0);
+}
+
 fn default_model_banner(app: &mut App, ui: &mut Ui) {
+    let onnx = models::onnx_available();
+    let Some(default) = banner_default_entry(app.daemon_engine.as_ref(), onnx) else {
+        return;
+    };
     let dir = downloads::models_dir();
-    let default = dictate::models::default_entry();
     let vad = dictate::models::default_vad_entry();
     let defaults = [default, vad];
-    let missing = dictate::models::missing_default_entries_in(&dir);
+    let missing: Vec<&'static CatalogEntry> = defaults.into_iter().filter(|entry| !models::is_entry_installed_in(entry, &dir)).collect();
+    let is_cuda_parakeet = app.daemon_engine.as_ref().is_some_and(|e| e.cuda_unavailable);
 
     let running = defaults.iter().any(|e| app.downloads.get(e.id).is_some_and(|d| d.job.is_some()));
     let failed = (!running)
@@ -334,7 +393,13 @@ fn default_model_banner(app: &mut App, ui: &mut Ui) {
             let text_w = (ui.available_width() - 220.0).max(240.0);
             ui.vertical(|ui| {
                 ui.set_max_width(text_w);
-                ui.label(body(if running { "Downloading default model…" } else { "Default model required for dictation" }));
+                let title = match (running, is_cuda_parakeet) {
+                    (true, true) => "Downloading Parakeet (CPU)…",
+                    (true, false) => "Downloading default model…",
+                    (false, true) => "Download Parakeet (CPU) for CUDA fallback",
+                    (false, false) => "Default model required for dictation",
+                };
+                ui.label(body(title));
                 let summary = if running {
                     format!("{} and {} · verified with SHA-256.", default.id, vad.id)
                 } else {
@@ -361,10 +426,15 @@ fn default_model_banner(app: &mut App, ui: &mut Ui) {
                     ui.label(small(format!("{:.0}%", frac * 100.0)));
                     pixel_meter(ui, frac);
                 } else {
-                    let btn = primary_button(ui, "Download default model", true);
+                    let label = if is_cuda_parakeet { "Download Parakeet (CPU)" } else { "Download default model" };
+                    let btn = primary_button(ui, label, true);
                     layout_log::note(ui, || "model.download_default".into(), &btn);
                     if btn.clicked() {
-                        app.start_default_downloads();
+                        if is_cuda_parakeet {
+                            app.start_entries_in(&missing, &dir);
+                        } else {
+                            app.start_default_downloads();
+                        }
                     }
                 }
             });
@@ -375,12 +445,23 @@ fn default_model_banner(app: &mut App, ui: &mut Ui) {
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     page_header(ui, "Model", "Which recognition model runs, and how long it stays in memory.");
+    if let Some(engine) = app.daemon_engine.clone() {
+        cuda_status_banner(&engine, ui);
+    }
     default_model_banner(app, ui);
     let errs: Vec<Option<String>> = ["model", "vad_model", "threads", "idle_unload_s"].iter().map(|k| app.err(k)).collect();
 
     group(ui, "Active model", |ui| {
+        let daemon_engine = app.daemon_engine.clone();
         let s = &mut app.edited;
         let onnx = models::onnx_available();
+        if let Some(engine) = &daemon_engine {
+            let line = runtime_engine_line(engine);
+            field(ui, "Active engine", None, None, |ui, _| {
+                let color = if engine.cuda_unavailable && !engine.fallback { th().error } else { th().text };
+                ui.add(egui::Label::new(text(line, Size::Body, egui::FontFamily::Proportional, color)).wrap());
+            });
+        }
         let model_status = model_field_line(&s.model, &dictate::config::default_model(), true, onnx, &app.verify);
         let vad_status = model_field_line(&s.vad_model, &dictate::config::default_vad_model(), false, onnx, &app.verify);
         let caps_line = capabilities_summary(&s.model);
@@ -782,5 +863,40 @@ mod tests {
         assert!(beam_size_hint(&p).to_ascii_lowercase().contains("not used by this model"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn runtime_engine_display_and_banner_follow_cuda_fallback() {
+        let normal = DaemonEngine {
+            engine: "Whisper (CUDA)".into(),
+            fallback: false,
+            cuda_unavailable: false,
+            reason: "Configured Whisper model on CUDA.".into(),
+            model: "/models/ggml-large-v3-turbo-q5_0.bin".into(),
+        };
+        assert_eq!(runtime_engine_line(&normal), "Whisper (CUDA)  ·  Configured Whisper model on CUDA.");
+        assert_eq!(banner_default_entry(Some(&normal), false).map(|e| e.id), Some(models::default_model_id()));
+        assert_eq!(banner_default_entry(None, false).map(|e| e.id), Some(models::default_model_id()));
+
+        let no_cuda = DaemonEngine {
+            engine: "Unavailable".into(),
+            fallback: false,
+            cuda_unavailable: true,
+            reason: "No CUDA GPU found (Whisper will not run on the CPU). Download parakeet-tdt-0.6b-v3-int8 on this page, or install dictate-cpu.".into(),
+            model: "/models/ggml-large-v3-turbo-q5_0.bin".into(),
+        };
+        assert!(runtime_engine_line(&no_cuda).contains("Unavailable") && runtime_engine_line(&no_cuda).contains("No CUDA GPU found"));
+        // With ONNX, suggest Parakeet int8 instead of Whisper; without ONNX, hide the Whisper download banner.
+        assert_eq!(banner_default_entry(Some(&no_cuda), true).map(|e| e.id), Some(models::PARAKEET_INT8_ID));
+        assert_eq!(banner_default_entry(Some(&no_cuda), false), None);
+
+        let fallback = DaemonEngine {
+            engine: "Parakeet (CPU)".into(),
+            fallback: true,
+            cuda_unavailable: true,
+            reason: "No CUDA GPU found; fell back to Parakeet (CPU).".into(),
+            model: "/models/parakeet-tdt-0.6b-v3-int8".into(),
+        };
+        assert_eq!(runtime_engine_line(&fallback), "Parakeet (CPU)  ·  No CUDA GPU found; fell back to Parakeet (CPU).");
     }
 }
