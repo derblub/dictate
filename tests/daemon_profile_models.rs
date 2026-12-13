@@ -351,3 +351,43 @@ fn cache_hit_resets_session_and_counters_after_aborted_dictation() {
     // Cache hit in Work::Begin resets before the session starts (+1) and Finish resets after (+1).
     assert_eq!(ctl.resets.load(Ordering::SeqCst) - resets_before, 2, "cache hit in Begin must reset the session");
 }
+
+/// Regression (M1): on the default path (no profile models), a cold `window_start` must begin loading the global model
+/// immediately without waiting for the focus IPC reply.
+#[test]
+fn cold_window_start_without_profile_models_loads_before_focus() {
+    let ctl = Arc::new(Ctl::default());
+    ctl.model_missing.store(true, Ordering::SeqCst);
+
+    let mut cfg = quick_cfg();
+    cfg.profiles = vec![profile("plain", "kitty", "")];
+    let h = Harness::start_with(cfg, ctl.clone());
+    h.wait_state("idle");
+    let mut s = h.subscribe();
+    s.until_state(State::Idle);
+    assert_eq!(ctl.loads.load(Ordering::SeqCst), 0);
+
+    ctl.model_missing.store(false, Ordering::SeqCst);
+    let stream = UnixStream::connect(&h.sock).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut conn = BufReader::new(stream);
+    let t0 = Instant::now();
+    writeln!(conn.get_mut(), r#"{{"cmd":"window_start"}}"#).unwrap();
+    let mut line = String::new();
+    conn.read_line(&mut line).unwrap();
+    let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["focus_pending"], true, "{reply}");
+
+    // Do not send the focus line yet: `Work::Load` must finish well before the 2 s focus timeout.
+    h.wait_until("global model loads before focus arrives", || ctl.loads.load(Ordering::SeqCst) == 1);
+    assert!(t0.elapsed() < Duration::from_millis(800), "load waited for focus reply ({:?})", t0.elapsed());
+
+    writeln!(conn.get_mut(), r#""kitty""#).unwrap();
+    s.until(|e| matches!(e, Event::Level { .. }));
+    h.cmd("stop");
+    let ev = s.until(|e| matches!(e, Event::Final { .. }));
+    assert!(matches!(ev.last(), Some(Event::Final { cancelled: false, .. })));
+    s.until_state(State::Idle);
+    assert_eq!(ctl.loads.load(Ordering::SeqCst), 1, "Begin must reuse the preloaded global engine");
+}

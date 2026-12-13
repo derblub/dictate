@@ -1062,44 +1062,48 @@ impl Core {
         self.error = None;
         let next_gen = self.rec_gen + 1;
         let mut loading_now = false;
-        match &app {
-            CaptureApp::Known(a) => {
-                let target = ModelTarget::for_app(&self.cfg, Some(a.as_str()));
-                if !self.is_cached(&target.path) {
-                    let target_cfg = target.config(&self.cfg);
-                    if let Some(problem) = self.backend.problem(&target_cfg) {
-                        return Err(ModelMissing(target.missing_message(&problem)));
-                    }
-                    if self.loads_inflight == 0 || target.profile.is_some() {
-                        loading_now = true;
-                    }
+        if !self.has_profile_models() {
+            // Default path (same as `main`): validate and queue `Work::Load` before `Work::Begin` so a cold
+            // `window_start` starts loading immediately without waiting for the focus IPC reply.
+            let target = ModelTarget::for_app(&self.cfg, None);
+            if !self.is_cached(&target.path) {
+                if let Some(problem) = self.backend.problem(&self.cfg) {
+                    return Err(ModelMissing(target.missing_message(&problem)));
+                }
+                if self.loads_inflight == 0 {
+                    self.request_load();
                 }
             }
-            CaptureApp::Unknown => {
-                let target = ModelTarget::for_app(&self.cfg, None);
-                if !self.is_cached(&target.path) {
-                    let target_cfg = target.config(&self.cfg);
-                    if let Some(problem) = self.backend.problem(&target_cfg) {
-                        return Err(ModelMissing(target.missing_message(&problem)));
-                    }
-                    if self.loads_inflight == 0 || target.profile.is_some() {
-                        loading_now = true;
-                    }
-                }
-            }
-            CaptureApp::Pending(_) => {
-                if !self.has_profile_models() {
-                    let target = ModelTarget::for_app(&self.cfg, None);
+        } else {
+            match &app {
+                CaptureApp::Known(a) => {
+                    let target = ModelTarget::for_app(&self.cfg, Some(a.as_str()));
                     if !self.is_cached(&target.path) {
-                        if let Some(problem) = self.backend.problem(&self.cfg) {
+                        let target_cfg = target.config(&self.cfg);
+                        if let Some(problem) = self.backend.problem(&target_cfg) {
                             return Err(ModelMissing(target.missing_message(&problem)));
                         }
-                        if self.loads_inflight == 0 {
+                        if self.loads_inflight == 0 || target.profile.is_some() {
                             loading_now = true;
                         }
                     }
-                } else if self.cached_models.is_empty() && self.loads_inflight == 0 {
-                    loading_now = true;
+                }
+                CaptureApp::Unknown => {
+                    let target = ModelTarget::for_app(&self.cfg, None);
+                    if !self.is_cached(&target.path) {
+                        let target_cfg = target.config(&self.cfg);
+                        if let Some(problem) = self.backend.problem(&target_cfg) {
+                            return Err(ModelMissing(target.missing_message(&problem)));
+                        }
+                        if self.loads_inflight == 0 || target.profile.is_some() {
+                            loading_now = true;
+                        }
+                    }
+                }
+                CaptureApp::Pending(_) => {
+                    if self.cached_models.is_empty() && self.loads_inflight == 0 {
+                        loading_now = true;
+                    }
                 }
             }
         }
