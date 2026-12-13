@@ -29,7 +29,81 @@ use crate::gui::{downloads, downloads::DlState, layout_log, theme::*, widgets::*
 use egui::Ui;
 
 use dictate::config::expand_tilde;
+use dictate::engine;
 use dictate::models::{self, CatalogEntry, Engine, Languages};
+
+/// One-line summary of the speech engine and its capabilities for a configured model path.
+pub(crate) fn capabilities_summary(raw_model: &str) -> String {
+    let path = expand_tilde(raw_model.trim());
+    let engine_kind = models::engine_for_path(&path);
+    let caps = engine::capabilities_for_engine(engine_kind);
+    let engine_label = match engine_kind {
+        Engine::Parakeet => "Parakeet (CPU)",
+        Engine::Whisper | Engine::SileroVad => "Whisper",
+    };
+    let lang = if caps.language_hint { "fixed or auto" } else { "detected automatically" };
+    let vocab = if caps.vocabulary_prompt { "supported" } else { "not used by this model" };
+    format!("{engine_label}  ·  Language: {lang}  ·  Vocabulary hints: {vocab}")
+}
+
+/// Whether any profile (when profiles are enabled) overrides its model to one backed by `engine_kind`.
+pub(crate) fn any_profile_uses_engine(settings: &super::super::dto::Settings, engine_kind: Engine) -> bool {
+    settings.features.profiles
+        && settings.profiles.iter().any(|p| !p.model.trim().is_empty() && models::engine_for_path(&expand_tilde(p.model.trim())) == engine_kind)
+}
+
+/// Hint for General › Language, reflecting whether the global model uses a fixed language hint.
+pub(crate) fn global_language_hint(global_model: &str, profile_uses_whisper: bool) -> &'static str {
+    if engine::capabilities_for_path(&expand_tilde(global_model.trim())).language_hint {
+        "Used by the recognizer. A profile can override it per app."
+    } else if profile_uses_whisper {
+        "Detected automatically by this model. Applies only to profiles using Whisper."
+    } else {
+        "Detected automatically by this model."
+    }
+}
+
+/// Hint for Profiles › Language, reflecting the profile's effective model (profile override or global).
+pub(crate) fn profile_language_hint(effective_model: &str) -> &'static str {
+    if engine::capabilities_for_path(&expand_tilde(effective_model.trim())).language_hint {
+        "Empty uses the global language."
+    } else {
+        "Detected automatically by this model. Language override has no effect."
+    }
+}
+
+/// Hint for Vocabulary › Terms, reflecting whether vocabulary prompts are used by the selected model(s).
+pub(crate) fn vocabulary_terms_hint(global_model: &str, profile_uses_whisper: bool, profile_uses_parakeet: bool) -> &'static str {
+    if engine::capabilities_for_path(&expand_tilde(global_model.trim())).vocabulary_prompt {
+        if profile_uses_parakeet {
+            "Names and jargon. They go to the recognizer as a hint (not used by profiles with Parakeet)."
+        } else {
+            "Names and jargon. They go to the recognizer as a hint."
+        }
+    } else if profile_uses_whisper {
+        "Not used by this model (applies only to profiles using Whisper). Replacements below still apply."
+    } else {
+        "Not used by this model. Replacements below still apply."
+    }
+}
+
+/// Hint for Recognition › Quality › Initial prompt.
+pub(crate) fn initial_prompt_hint(global_model: &str) -> &'static str {
+    if engine::capabilities_for_path(&expand_tilde(global_model.trim())).vocabulary_prompt {
+        "A hint for the recognizer, for example names or jargon."
+    } else {
+        "A hint for the recognizer, for example names or jargon. Not used by this model."
+    }
+}
+
+/// Hint for Recognition › Quality › Final pass beam size.
+pub(crate) fn beam_size_hint(global_model: &str) -> &'static str {
+    if engine::capabilities_for_path(&expand_tilde(global_model.trim())).vocabulary_prompt {
+        "1 is fastest. Higher values are slower and slightly more exact."
+    } else {
+        "1 is fastest. Higher values are slower and slightly more exact. Not used by this model."
+    }
+}
 
 fn metadata(entry: &CatalogEntry) -> [String; 3] {
     let engine = match entry.engine {
@@ -102,7 +176,13 @@ fn field_status(status: &str, engine_problem: Option<&str>, is_default: bool) ->
 
 /// Die Zeile unter einem Modellfeld für den Wert `value` aus den Einstellungen; `None` bei leerem Wert. `engine`: das
 /// Feld nimmt ein Modell mit eigener Engine (Parakeet); `default` ist der eingebaute Standard des Felds.
-fn model_field_line(value: &str, default: &str, engine: bool, onnx: bool, verify: &std::collections::HashMap<&'static str, Verify>) -> Option<String> {
+pub(crate) fn model_field_line(
+    value: &str,
+    default: &str,
+    engine: bool,
+    onnx: bool,
+    verify: &std::collections::HashMap<&'static str, Verify>,
+) -> Option<String> {
     if value.trim().is_empty() {
         return None;
     }
@@ -183,7 +263,7 @@ fn same_model_path(configured: &str, installed: &str) -> bool {
     expand_tilde(configured) == downloads::models_dir().join(installed)
 }
 
-fn is_voice_activity_model(file: &str) -> bool {
+pub(crate) fn is_voice_activity_model(file: &str) -> bool {
     dictate::models::CATALOG.iter().any(|entry| entry.engine == Engine::SileroVad && entry.files.iter().any(|component| component.name == file))
 }
 
@@ -206,7 +286,7 @@ fn human(n: u64) -> String {
 }
 
 /// Pfad eines Modells in der Config: `~/...` wenn es im Home liegt.
-fn config_path_for(file: &str) -> String {
+pub(crate) fn config_path_for(file: &str) -> String {
     let p = downloads::models_dir().join(file);
     match dirs::home_dir().and_then(|h| p.strip_prefix(h).ok().map(|r| r.to_path_buf())) {
         Some(rel) => format!("~/{}", rel.display()),
@@ -303,8 +383,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         let onnx = models::onnx_available();
         let model_status = model_field_line(&s.model, &dictate::config::default_model(), true, onnx, &app.verify);
         let vad_status = model_field_line(&s.vad_model, &dictate::config::default_vad_model(), false, onnx, &app.verify);
+        let caps_line = capabilities_summary(&s.model);
         field(ui, "Model file or folder", model_status.as_deref(), errs[0].as_deref(), |ui, e| {
             mono_edit(ui, &mut s.model, e, 520.0);
+            ui.add(egui::Label::new(small(&caps_line)).wrap());
         });
         field(ui, "Voice activity model", vad_status.as_deref(), errs[1].as_deref(), |ui, e| {
             mono_edit(ui, &mut s.vad_model, e, 520.0);
@@ -312,9 +394,15 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         field(ui, "CPU threads", None, errs[2].as_deref(), |ui, e| {
             number(ui, &mut s.threads, 1, 64, "", e);
         });
-        field(ui, "Unload when idle", Some("Frees GPU memory after this long without use. 0 keeps it loaded."), errs[3].as_deref(), |ui, e| {
-            number(ui, &mut s.idle_unload_s, 0, 86400, " s", e);
-        });
+        field(
+            ui,
+            "Unload when idle",
+            Some("Frees model memory (RAM and VRAM) after this long without use. 0 keeps it loaded."),
+            errs[3].as_deref(),
+            |ui, e| {
+                number(ui, &mut s.idle_unload_s, 0, 86400, " s", e);
+            },
+        );
     });
 
     group(ui, "Installed", |ui| {
@@ -659,6 +747,40 @@ mod tests {
             assert!(!model_field_line(&tilde, &vad, false, false, &none).unwrap().contains("built-in default"));
         }
         assert_eq!(model_field_line("  ", &vad, false, false, &none), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn capability_hints_reflect_whisper_and_parakeet() {
+        let dir = std::env::temp_dir().join(format!("dictate-caps-ui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let parakeet = dir.join("parakeet-folder");
+        std::fs::create_dir_all(&parakeet).unwrap();
+        let whisper = dir.join("ggml-large-v3-turbo-q5_0.bin");
+        std::fs::write(&whisper, b"w").unwrap();
+        let (w, p) = (whisper.display().to_string(), parakeet.display().to_string());
+
+        // Whisper: full support, default hints unchanged.
+        let ws = capabilities_summary(&w);
+        assert!(ws.contains("Whisper") && ws.contains("fixed or auto") && ws.contains("supported"), "{ws}");
+        assert_eq!(global_language_hint(&w, false), "Used by the recognizer. A profile can override it per app.");
+        assert_eq!(profile_language_hint(&w), "Empty uses the global language.");
+        assert_eq!(vocabulary_terms_hint(&w, false, false), "Names and jargon. They go to the recognizer as a hint.");
+        assert!(vocabulary_terms_hint(&w, false, true).contains("not used by profiles with Parakeet"));
+        assert!(!initial_prompt_hint(&w).contains("Not used"));
+        assert!(!beam_size_hint(&w).contains("Not used"));
+
+        // Parakeet: surfaces "detected automatically" and "not used by this model".
+        let ps = capabilities_summary(&p);
+        assert!(ps.contains("Parakeet") && ps.contains("detected automatically") && ps.contains("not used by this model"), "{ps}");
+        assert!(global_language_hint(&p, false).to_ascii_lowercase().contains("detected automatically"));
+        assert!(global_language_hint(&p, true).contains("Whisper"));
+        assert!(profile_language_hint(&p).to_ascii_lowercase().contains("detected automatically"));
+        assert!(vocabulary_terms_hint(&p, false, false).to_ascii_lowercase().contains("not used by this model"));
+        assert!(vocabulary_terms_hint(&p, true, false).contains("Whisper"));
+        assert!(initial_prompt_hint(&p).to_ascii_lowercase().contains("not used by this model"));
+        assert!(beam_size_hint(&p).to_ascii_lowercase().contains("not used by this model"));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

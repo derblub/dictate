@@ -24,16 +24,21 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
+use crate::gui::pages::model as model_page;
 use crate::gui::theme::*;
 use crate::gui::{widgets::*, App};
+use dictate::models::Engine;
 use egui::Ui;
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     page_header(ui, "Vocabulary", "Teach it your words and fix what it keeps getting wrong.");
+    let profile_whisper = model_page::any_profile_uses_engine(&app.edited, Engine::Whisper);
+    let profile_parakeet = model_page::any_profile_uses_engine(&app.edited, Engine::Parakeet);
+    let terms_hint = model_page::vocabulary_terms_hint(&app.edited.model, profile_whisper, profile_parakeet);
     let s = &mut app.edited;
     feature_switch(ui, &mut s.features.vocabulary, "Enabled", "Disabled");
     group(ui, "Terms", |ui| {
-        ui.add(egui::Label::new(secondary("Names and jargon. They go to the recognizer as a hint.")).wrap());
+        ui.add(egui::Label::new(secondary(terms_hint)).wrap());
         ui.add_space(8.0);
         string_list(ui, &mut s.vocabulary.terms, "Add term", "Remove", false, 360.0);
     });

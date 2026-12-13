@@ -150,6 +150,7 @@ pub struct Profile {
     pub trailing_space: bool,
     pub ai_mode: String,
     pub language: String,
+    pub model: String,
 }
 
 impl Default for Profile {
@@ -162,6 +163,7 @@ impl Default for Profile {
             trailing_space: true,
             ai_mode: String::new(),
             language: String::new(),
+            model: String::new(),
         }
     }
 }
