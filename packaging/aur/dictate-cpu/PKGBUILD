@@ -50,7 +50,7 @@ install=dictate-cpu.install
 options=('!lto')
 source=("dictate-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 # Updated by updpkgsums when tagging the release
-sha256sums=('SKIP')
+sha256sums=('7e4ccf8b6517100e7efdbf383dfc21e4c8b18e1231d72fcb3dae4bfdeaf5256d')
 
 prepare() {
   cd "dictate-$pkgver"

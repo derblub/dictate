@@ -36,6 +36,6 @@ pkgbase = dictate
 	conflicts = dictate-cpu
 	options = !lto
 	source = dictate-0.4.0.tar.gz::https://github.com/derblub/dictate/archive/refs/tags/v0.4.0.tar.gz
-	sha256sums = SKIP
+	sha256sums = 7e4ccf8b6517100e7efdbf383dfc21e4c8b18e1231d72fcb3dae4bfdeaf5256d
 
 pkgname = dictate
