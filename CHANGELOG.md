@@ -35,14 +35,17 @@ All notable changes to this project are documented here. The format follows
   override use the Parakeet fallback. **Settings › Model** and the daemon log (without content) show the active engine
   and reason. `dictate-cpu` continues to start directly with Parakeet without probing for a GPU.
 - Local model benchmarking (`dictate bench <model>`, `E7`): `dictate bench --list` lists catalog speech models and their
-  install/build status; `dictate bench <model> --dir <folder>` loads a catalog ID or local Whisper/Parakeet model once
-  (with automatic CUDA fallback disabled) and reports load and warm-up time, peak RAM (`VmHWM`) and peak VRAM (own PID
-  via `nvidia-smi`), final-pass latency and RTF per file, live-preview latency on a growing phrase (250 ms step,
-  respecting `Capabilities::preview_window` by default with `--no-preview-cap` for the uncapped prefix), and pooled /
-  per-clip CER and WER whenever `<id>.txt` references exist (latency-only otherwise) with the normalization rule stated.
-  Without `--dir`, it exits with code 2 and explains how to prepare a folder of 3 to 5 own sentences (`<id>.wav` and
-  `<id>.txt`; no bundled samples or synthetic audio). Outputs a formatted table by default or `--json` on stdout, and
-  never writes clip wordings or transcripts to logs or output.
+  install/build status; `dictate bench <model> --dir <folder>` validates the catalog ID or local Whisper/Parakeet path
+  first, loads its own copy once (with automatic CUDA fallback disabled, noting on stderr when a GPU benchmark runs next
+  to a running daemon), and reports load and warm-up time, process RAM (`VmHWM` peak, pre-load `VmRSS` baseline, peak
+  delta, and post-load `VmRSS`) and peak VRAM (own PID via `nvidia-smi`), final-pass latency and RTF per file (matching
+  `dictate transcribe`), live-preview latency on a growing phrase (250 ms step, approximating the live streamer,
+  respecting `Capabilities::preview_window` by default with `--no-preview-cap` for the uncapped prefix, `n/a` under
+  1 s), and pooled / per-clip CER and WER whenever `<id>.txt` references exist (latency-only otherwise; orphaned `.txt`
+  files are counted without logging names) with the normalization rule stated. Without `--dir`, it exits with code 2 and
+  explains how to prepare a folder of 3 to 5 own sentences (`<id>.wav` and `<id>.txt`; no bundled samples or synthetic
+  audio). Outputs a formatted table by default or versioned JSON (`"schema": 1`) with `--json` on stdout, and never
+  writes clip wordings or transcripts to logs or output.
 
 ## [0.3.2] - 2026-12-09
 

@@ -654,23 +654,30 @@ Katalogmodelle, ohne Testsätze läuft nur die Latenz; ein Test mit Attrappe-Eng
 
 *Umsetzung (Stand 13.12.2026):* `src/bench.rs` und Unterbefehl `dictate bench` (`src/main.rs`). `--list` (Tabelle oder
 `--json`) listet die Katalog-Sprachmodelle samt Engine, Installations- und Verfügbarkeitsstatus, Platten-, RAM- und
-VRAM-Richtwerten sowie dem Silero-VAD-Status. `dictate bench <Modell> --dir <Ordner>` akzeptiert eine Katalog-ID oder
-einen lokalen Modellpfad (Whisper-Datei oder Parakeet-Ordner), lädt die Engine **genau einmal** ohne stillen
-CUDA-Rückfall (`allow_fallback = false`), misst Lade- und Aufwärmzeit (`engine::warm_up`), RAM-Spitze (`VmHWM` aus
-`/proc/self/status`) und VRAM-Spitze (eigene PID über `nvidia-smi`, `0 MiB` für CPU-Engines), den Endlauf je Datei
-(Mittel, Median, p95, Max, RTF) sowie die Live-Vorschau auf einer wachsenden Phrase (250-ms-Takt, 1 bis 15 s in den
-Bereichen `1-2 s`, `2-4 s`, `4-8 s`, `8-15 s` und gesamt samt Anteil `<= 250 ms`). Standardmäßig beachtet die
-Live-Vorschau `Capabilities::preview_window` (bei Parakeet 2,0 s, in der Ausgabe genannt); `--no-preview-cap` misst
-das ungedeckelte wachsende Präfix (zum Vergleich mit der Handmessung aus Abschnitt 3.1). Liegen passende `<id>.txt`
-vor, werden CER und WER (gesamt und je Datei) mit offengelegter sprachunabhängiger Normalisierung berechnet
-(Kleinschreibung, Bindestriche/Gedankenstriche als Leerzeichen, übrige Satzzeichen entfernt, Leerraum zusammengefasst);
-ohne `.txt` läuft nur die Latenzmessung. Ohne `--dir` misst der Befehl nichts (keine synthetischen oder mitgelieferten
-Proben, Entscheidung Daniel 13.12.2026), sondern beendet sich mit Exit-Code 2 und einer kurzen Anleitung zum Anlegen
-des Ordners (3 bis 5 eigene Sätze als `<id>.wav` mit `<id>.txt`, dann `dictate bench <Modell> --dir <Ordner>`, auch in
-`--help` und README dokumentiert). Tabelle auf stdout als Vorgabe, `--json` für JSON; Wortlaute der Dateien und
-Transkripte landen weder in Logs (auf Stufe `TRACE` geprüft) noch in Tabelle oder JSON. Tests: `bench::tests`
-(Attrappe-Engine: einmaliges Laden, `preview_window` vs. `--no-preview-cap`, Latenz-only ohne `.txt`, Normalisierung,
-`VmHWM`/`nvidia-smi`-Parser, Katalog) und `tests/bench.rs` (`TRACE`-Log-Mitschnitt, CLI `--list`/`--list --json`).
+VRAM-Richtwerten sowie dem Silero-VAD-Status. `dictate bench <Modell> --dir <Ordner>` prüft zunächst das Modell
+(Katalog-ID oder vorhandener lokaler Pfad; Tippfehler scheitern vor der `--dir`-Prüfung), lädt eine eigene Kopie der
+Engine **genau einmal** ohne stillen CUDA-Rückfall (`allow_fallback = false`; bei GPU-Modellen und aktivem Daemon-Socket
+erscheint ein kurzer stderr-Hinweis auf den zweiten VRAM-Beleg), misst Lade- und Aufwärmzeit (`engine::warm_up`),
+RAM-Spitze (`VmHWM` inkl. decodiertem Audio sowie `VmRSS`-Basislinie vor dem Laden, Delta `Spitze - Basis` und `VmRSS`
+direkt nach dem Laden) und VRAM-Spitze (eigene PID über `nvidia-smi` im 1-s-Takt plus feste Messpunkte, `0 MiB` für
+CPU-Engines), den Endlauf je Datei (wie `dictate transcribe` über `decode_batch`, ohne Eingangsverstärkung oder
+Pausenschnitt des Daemons; Mittel, Median, p95, Max, RTF) sowie die Live-Vorschau auf einer wachsenden Phrase
+(250-ms-Takt, 1 bis 15 s in den Bereichen `1-2 s`, `2-4 s`, `4-8 s`, `8-15 s` und gesamt samt Anteil `<= 250 ms`, oder
+`n/a` bei weniger als 1 s Audio; sie nähert den Live-Streamer an: festes Nachlauffenster, kein Prompt-Schwanz aus
+bestätigtem Text, keine Eingangsverstärkung). Standardmäßig beachtet die Live-Vorschau `Capabilities::preview_window`
+(bei Parakeet 2,0 s, in der Ausgabe genannt); `--no-preview-cap` misst das ungedeckelte wachsende Präfix (zum Vergleich
+mit der Handmessung aus Abschnitt 3.1). Liegen passende `<id>.txt` vor, werden CER und WER (gesamt und je Datei) mit
+offengelegter sprachunabhängiger Normalisierung berechnet (Kleinschreibung, Bindestriche/Gedankenstriche als
+Leerzeichen, übrige Satzzeichen entfernt, Leerraum zusammengefasst); ohne `.txt` läuft nur die Latenzmessung, verwaiste
+`.txt` ohne passendes Audio werden gezählt (ohne Dateinamen auszugeben). Ohne `--dir` misst der Befehl nichts (keine
+synthetischen oder mitgelieferten Proben, Entscheidung Daniel 13.12.2026), sondern beendet sich mit Exit-Code 2 und
+einer kurzen Anleitung zum Anlegen des Ordners (3 bis 5 eigene Sätze als `<id>.wav` mit `<id>.txt`, dann
+`dictate bench <Modell> --dir <Ordner>`, auch in `--help` und README dokumentiert). Tabelle auf stdout als Vorgabe,
+`--json` für JSON mit festem Top-Level-Feld `"schema": 1`; Wortlaute der Dateien und Transkripte landen weder in Logs
+(auf Stufe `TRACE` geprüft) noch in Tabelle oder JSON. Tests: `bench::tests` (Attrappe-Engine: einmaliges Laden,
+`preview_window` vs. `--no-preview-cap`, `< 1 s`-Audio mit `n/a`, Latenz-only ohne `.txt`, Normalisierung,
+`VmHWM`/`VmRSS`/`nvidia-smi`-Parser, Modellprüfung, Daemon-Socket-Probe, Katalog) und `tests/bench.rs`
+(`TRACE`-Log-Mitschnitt inkl. verwaistem `.txt`, CLI `--list`/`--list --json`, unbekanntes Modell vor `--dir`).
 *Gemessen am 13.12.2026 (ein Lauf je Modell mit `--config /dev/null --dir /home/data/stt-test/audio/testset --no-preview-cap`, 18 Aufnahmen, 110,1 s Audio, i7-7700K, RTX 3060, ORT 1.29.0, 4 Threads):*
 - **Whisper `large-v3-turbo-q5_0` (CUDA):** Laden 1,82 s (kalter Seiten-Cache), Aufwärmen 0,45 s, RAM 661 MiB, VRAM
   1152 MiB, Endlauf Mittel/Median/p95 355/348/391 ms (RTF 0,058), WER 6,8 % (15/221), CER 8,7 % (127/1464), Live-Vorschau
