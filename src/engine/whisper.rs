@@ -492,16 +492,10 @@ impl Engine for WhisperEngine {
     fn warmup(&mut self) -> Result<()> {
         let warm = vec![0.0f32; 16_000];
         // Only Whisper's GPU decode pass counts as a CUDA load failure; Silero VAD runs on the CPU (52-S1).
-        self.decode_partial(&warm, &DecodeOpts { audio_ctx: None, beam_size: 1, prompt: "" }).map_err(|e| {
-            #[cfg(feature = "cuda")]
-            {
-                super::cuda_load_err(super::CudaFailure::LoadFailed(format!("warming up Whisper on GPU: {e:#}")))
-            }
-            #[cfg(not(feature = "cuda"))]
-            {
-                e
-            }
-        })?;
+        let res = self.decode_partial(&warm, &DecodeOpts { audio_ctx: None, beam_size: 1, prompt: "" });
+        #[cfg(feature = "cuda")]
+        let res = res.map_err(|e| super::cuda_load_err(super::CudaFailure::LoadFailed(format!("warming up Whisper on GPU: {e:#}"))));
+        res?;
         self.speech_ranges(&warm)?;
         Ok(())
     }
