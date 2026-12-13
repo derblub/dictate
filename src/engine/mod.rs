@@ -418,7 +418,14 @@ pub struct LoadedEngine {
 pub fn load_with_fallback(cfg: &Config) -> Result<LoadedEngine> {
     let env = CudaFallbackEnv::real();
     match plan_global(cfg, &env, None) {
-        GlobalPlan::Unavailable { problem, .. } => anyhow::bail!("{problem}"),
+        GlobalPlan::Unavailable { problem, status, .. } => {
+            if status.cuda_unavailable || crate::models::model_engine_problem(&cfg.model_path(), env.onnx_build).is_some() {
+                anyhow::bail!("{problem}");
+            }
+            // Keep the detailed path-specific CLI errors from `load` (e.g. missing Parakeet folder or VAD path).
+            let engine = load(cfg)?;
+            Ok(LoadedEngine { engine, status })
+        }
         GlobalPlan::FallbackParakeet { path, status } => {
             tracing::warn!("speech engine: {} ({})", status.engine, status.reason);
             let engine = load(&cfg.with_model(&path.display().to_string()))?;
