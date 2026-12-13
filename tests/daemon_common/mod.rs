@@ -90,6 +90,8 @@ pub struct Ctl {
     pub loaded_models: Mutex<Vec<PathBuf>>,
     pub unloaded_models: Mutex<Vec<PathBuf>>,
     pub finished_models: Mutex<Vec<PathBuf>>,
+    /// Total PCM samples emitted by each completed `MockAudio` recording (recorded on Drop after join)
+    pub sent_samples: Mutex<Vec<usize>>,
     pub live_sessions: AtomicUsize,
     pub peak_sessions: AtomicUsize,
     pub live_gpu_sessions: AtomicUsize,
@@ -208,6 +210,7 @@ pub struct MockAudio(pub Arc<Ctl>);
 struct MockRec {
     stop: Arc<AtomicBool>,
     h: Option<JoinHandle<()>>,
+    sent: Arc<AtomicUsize>,
     ctl: Arc<Ctl>,
 }
 
@@ -218,6 +221,7 @@ impl Drop for MockRec {
             // wie die echte Aufnahme: höchstens kurz warten, dann abkoppeln
             dictate::audio::join_with_timeout(h, dictate::audio::JOIN_TIMEOUT);
         }
+        self.ctl.sent_samples.lock().unwrap().push(self.sent.load(Ordering::SeqCst));
         self.ctl.live_recordings.fetch_sub(1, Ordering::SeqCst);
     }
 }
@@ -242,6 +246,8 @@ impl AudioSource for MockAudio {
         ctl.live_recordings.fetch_add(1, Ordering::SeqCst);
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
+        let sent = Arc::new(AtomicUsize::new(0));
+        let sent2 = sent.clone();
         let fail = ctl.audio_fail.load(Ordering::SeqCst);
         let ctl2 = ctl.clone();
         let h = std::thread::spawn(move || {
@@ -257,17 +263,19 @@ impl AudioSource for MockAudio {
                         std::thread::sleep(Duration::from_millis(5));
                     }
                     // veralteter Block einer früheren Sitzung
+                    sent2.fetch_add(1_000_000, Ordering::SeqCst);
                     sink(Capture::Block(vec![0.1; 1_000_000]));
                     return;
                 }
                 let (n, pause) = if ctl2.realtime_audio.load(Ordering::SeqCst) { (160, 10) } else { (320, 2) };
                 let b: Vec<f32> = (0..n).map(|k| 0.1 * ((i + k) as f32 * 0.3).sin()).collect();
                 i += n;
+                sent2.fetch_add(n, Ordering::SeqCst);
                 sink(Capture::Block(b));
                 std::thread::sleep(Duration::from_millis(pause));
             }
         });
-        Box::new(MockRec { stop, h: Some(h), ctl })
+        Box::new(MockRec { stop, h: Some(h), sent, ctl })
     }
 }
 

@@ -283,3 +283,63 @@ fn live_profile_edit_evicts_unused_model_and_idle_unload_frees_cached_engines() 
     }
     assert_eq!(ctl.unloads.load(Ordering::SeqCst), 2);
 }
+
+/// Regression (S1): a failed global model reload overlapping a profile dictation must not leak the aborted dictation's
+/// audio or counters into the next cache-hit dictation in that profile.
+#[test]
+fn cache_hit_resets_session_and_counters_after_aborted_dictation() {
+    let ctl = Arc::new(Ctl::default());
+    let global = PathBuf::from("/models/whisper-global.bin");
+    let global_bad = PathBuf::from("/models/whisper-bad.bin");
+    let parakeet = PathBuf::from("/models/parakeet-cpu");
+    *ctl.gpu_models.lock().unwrap() = Some(vec![global.clone(), global_bad.clone()]);
+
+    let mut cfg = quick_cfg();
+    cfg.model = global.display().to_string();
+    cfg.profiles = vec![profile("notes", "obsidian", &parakeet.display().to_string())];
+    let h = Harness::start_with_file_ctl(cfg, ctl.clone());
+    h.wait_state("idle");
+    let mut s = h.subscribe();
+    s.until_state(State::Idle);
+
+    // Queue a failing global model reload and immediately start a profile dictation while the load is in flight.
+    *ctl.fail_load_models.lock().unwrap() = vec![global_bad.clone()];
+    ctl.load_delay_ms.store(120, Ordering::SeqCst);
+    let r = h.req(&json!({"cmd": "set_config", "config": {"model": global_bad.display().to_string()}}).to_string());
+    assert_eq!(r["ok"], true, "{r}");
+    let r = h.req(r#"{"cmd":"start","app":"obsidian"}"#);
+    assert_eq!(r["ok"], true, "{r}");
+
+    // Wait for the global load failure to abort the overlapping dictation and settle in Error.
+    s.until_state(State::Error);
+    assert_eq!(ctl.sent_samples.lock().unwrap().len(), 1);
+    assert!(ctl.sent_samples.lock().unwrap()[0] > 0, "first dictation must have emitted audio");
+
+    // Second dictation in the same profile hits the cache: it must reset session and counters so only its own samples appear.
+    ctl.load_delay_ms.store(0, Ordering::SeqCst);
+    *ctl.finish_text.lock().unwrap() = None;
+    let resets_before = ctl.resets.load(Ordering::SeqCst);
+    let r = h.req(r#"{"cmd":"start","app":"obsidian"}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    s.until(|e| matches!(e, Event::Level { .. }));
+    h.cmd("stop");
+    let ev = s.until(|e| matches!(e, Event::Final { .. }));
+    s.until_state(State::Idle);
+
+    let sent_second = {
+        let samples = ctl.sent_samples.lock().unwrap();
+        assert_eq!(samples.len(), 2);
+        samples[1]
+    };
+    assert!(sent_second > 0);
+    match ev.last().unwrap().clone() {
+        Event::Final { text, raw, cancelled: false, audio_ms, .. } => {
+            assert_eq!(raw, format!("Grüße samples={sent_second}"), "leftover audio leaked from aborted dictation");
+            assert_eq!(text, format!("Grüße samples={sent_second} "));
+            assert_eq!(audio_ms, (sent_second as u64) / 16, "audio_ms must reflect only the second dictation");
+        }
+        e => panic!("unexpected {e:?}"),
+    }
+    // Cache hit in Work::Begin resets before the session starts (+1) and Finish resets after (+1).
+    assert_eq!(ctl.resets.load(Ordering::SeqCst) - resets_before, 2, "cache hit in Begin must reset the session");
+}

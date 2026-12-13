@@ -528,8 +528,7 @@ impl Worker {
             Work::Unload => {
                 self.cache.clear();
                 self.active = None;
-                self.samples = 0;
-                self.last = None;
+                self.reset_counters();
             }
             Work::UnloadIdle(paths) => {
                 if self.gen.is_none() {
@@ -543,6 +542,7 @@ impl Worker {
                     CaptureApp::Known(app) => Some(app),
                     CaptureApp::Pending(focus) => focus.recv_timeout(Duration::from_secs(2)).ok().flatten(),
                 };
+                self.reset_counters();
                 self.gen = Some(g);
                 self.log_text = log_text;
                 self.app = app.clone();
@@ -551,6 +551,7 @@ impl Worker {
                 let target = ModelTarget::for_app(&self.cfg, app.as_deref());
                 let lang = crate::pipeline::profile::language(&self.cfg, app.as_deref());
                 if let Some(s) = self.cache.touch(&target.path) {
+                    s.reset();
                     s.set_language(lang.as_deref());
                     s.set_log_text(log_text);
                     self.active = Some(target.path.clone());
@@ -560,6 +561,7 @@ impl Worker {
 
                 let target_cfg = target.config(&self.cfg);
                 if let Some(problem) = self.backend.problem(&target_cfg) {
+                    self.reset_counters();
                     let _ = self.core.send(Msg::SessionModelFailed {
                         gen: g,
                         msg: target.missing_message(&problem),
@@ -577,6 +579,7 @@ impl Worker {
                 match self.backend.load(&target_cfg) {
                     Ok(mut s) => {
                         info!("model loaded in {} ms", t.elapsed().as_millis());
+                        s.reset();
                         s.set_language(lang.as_deref());
                         s.set_log_text(log_text);
                         self.cache.insert(target.path.clone(), uses_gpu, s);
@@ -584,6 +587,7 @@ impl Worker {
                         let _ = self.core.send(Msg::SessionReady { gen: g, used: target.path, cache: self.cache.paths() });
                     }
                     Err(e) => {
+                        self.reset_counters();
                         let is_profile = target.profile.is_some();
                         let _ = self.core.send(Msg::SessionModelFailed {
                             gen: g,
@@ -1657,7 +1661,15 @@ impl Core {
                     Err(e) => {
                         warn!("{e}");
                         self.sync_cache(cache, None, Instant::now());
-                        self.recording = None;
+                        if self.recording.is_some() {
+                            self.recording = None;
+                            self.session_loading = None;
+                            self.pending_start = false;
+                            self.pending_app = CaptureApp::Unknown;
+                            let _ = self.work.send(Work::Cancel);
+                            self.finalizing = true;
+                            self.cancel_req = true;
+                        }
                         self.error = Some(e.clone());
                         self.emit(&Event::Error { msg: e, model_missing: false });
                     }
