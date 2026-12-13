@@ -42,9 +42,15 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+/// Top-level JSON format version for `dictate bench` (`--json` and `--list --json`).
+pub const BENCH_SCHEMA_VERSION: u32 = 1;
+
+/// Polling interval for per-PID `nvidia-smi` VRAM sampling (fixed checkpoints still run after load, warm-up, final pass, and finish).
+const VRAM_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Step size of the growing-phrase live-preview simulation (dictate's live tick interval).
 pub const LIVE_STEP_MS: u64 = 250;
@@ -113,9 +119,30 @@ pub struct CatalogRow {
     pub note: String,
 }
 
+/// Validates a `<model>` argument before checking `--dir` or decoding audio: accepts known speech catalog IDs
+/// (even if not yet downloaded) and existing local paths; rejects empty specs, Silero VAD, and unknown non-existent names.
+pub fn validate_model_spec_in(spec: &str, models_dir: &Path) -> Result<ResolvedModel> {
+    let resolved = resolve_model_in(spec, models_dir)?;
+    if resolved.catalog_id.is_none() && !resolved.path.exists() {
+        bail!(
+            "unknown model '{}' (not a catalog ID and '{}' does not exist); run `dictate bench --list` to see catalog models",
+            resolved.spec,
+            resolved.path.display()
+        );
+    }
+    Ok(resolved)
+}
+
+/// Returns `true` if a dictate daemon is actively listening on `sock` (opens and immediately closes the connection
+/// without sending any request).
+pub fn daemon_socket_active(sock: &Path) -> bool {
+    std::os::unix::net::UnixStream::connect(sock).is_ok()
+}
+
 /// Output of `dictate bench --list`.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct CatalogListing {
+    pub schema: u32,
     pub models_dir: String,
     pub silero_vad_installed: bool,
     pub models: Vec<CatalogRow>,
@@ -143,7 +170,7 @@ pub fn list_catalog_in(models_dir: &Path, onnx: bool, cuda: bool) -> CatalogList
     let vad = models::default_vad_entry();
     let silero_vad_installed = models::is_entry_installed_in(vad, models_dir);
     let models = models::CATALOG.iter().filter(|e| e.engine != CatalogEngine::SileroVad).map(|entry| catalog_row(entry, models_dir, onnx, cuda)).collect();
-    CatalogListing { models_dir: models_dir.display().to_string(), silero_vad_installed, models }
+    CatalogListing { schema: BENCH_SCHEMA_VERSION, models_dir: models_dir.display().to_string(), silero_vad_installed, models }
 }
 
 fn catalog_row(entry: &CatalogEntry, models_dir: &Path, onnx: bool, cuda: bool) -> CatalogRow {
@@ -216,8 +243,14 @@ fn audio_ext_rank(path: &Path) -> Option<usize> {
     AUDIO_EXTENSIONS.iter().position(|candidate| ext.eq_ignore_ascii_case(candidate))
 }
 
+/// Decoded clips loaded from a benchmark folder, plus count of `<id>.txt` files without a matching audio file.
+pub struct LoadedClips {
+    pub clips: Vec<BenchClip>,
+    pub unmatched_txt: usize,
+}
+
 /// Loads all audio clips (`<id>.wav` or other supported formats) and optional `<id>.txt` references from `dir`.
-pub fn load_clips_from_dir(dir: &Path) -> Result<Vec<BenchClip>> {
+pub fn load_clips_from_dir(dir: &Path) -> Result<LoadedClips> {
     if !dir.exists() {
         bail!("benchmark directory does not exist: {}", dir.display());
     }
@@ -225,14 +258,25 @@ pub fn load_clips_from_dir(dir: &Path) -> Result<Vec<BenchClip>> {
         bail!("benchmark path is not a directory: {}", dir.display());
     }
     let mut by_id: BTreeMap<String, (usize, PathBuf)> = BTreeMap::new();
+    let mut txt_by_id: BTreeMap<String, PathBuf> = BTreeMap::new();
     for entry in std::fs::read_dir(dir).with_context(|| format!("reading directory {}", dir.display()))? {
         let entry = entry.with_context(|| format!("reading entry in {}", dir.display()))?;
         let path = entry.path();
         if !path.is_file() {
             continue;
         }
-        let Some(rank) = audio_ext_rank(&path) else { continue };
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            if ext.eq_ignore_ascii_case("txt") {
+                // Prefer exact lowercase `.txt` if both `.txt` and `.TXT` exist on a case-sensitive filesystem.
+                let prefer = ext == "txt" || !txt_by_id.contains_key(stem);
+                if prefer {
+                    txt_by_id.insert(stem.to_string(), path);
+                }
+                continue;
+            }
+        }
+        let Some(rank) = audio_ext_rank(&path) else { continue };
         let replace = by_id.get(stem).is_none_or(|(prev_rank, _)| rank < *prev_rank);
         if replace {
             by_id.insert(stem.to_string(), (rank, path));
@@ -241,21 +285,21 @@ pub fn load_clips_from_dir(dir: &Path) -> Result<Vec<BenchClip>> {
     if by_id.is_empty() {
         bail!("no audio files found in {} (expected <id>.wav files and optional <id>.txt references)", dir.display());
     }
+    let unmatched_txt = txt_by_id.keys().filter(|stem| !by_id.contains_key(*stem)).count();
     let mut clips = Vec::with_capacity(by_id.len());
     for (id, (_, audio_path)) in by_id {
         let pcm = crate::decode::read_16k_mono_any(&audio_path).with_context(|| format!("decoding {}", audio_path.display()))?;
         if pcm.is_empty() {
             bail!("audio file is empty: {}", audio_path.display());
         }
-        let txt_path = dir.join(format!("{id}.txt"));
-        let reference = if txt_path.is_file() {
-            Some(std::fs::read_to_string(&txt_path).with_context(|| format!("reading reference {}", txt_path.display()))?)
+        let reference = if let Some(txt_path) = txt_by_id.get(&id) {
+            Some(std::fs::read_to_string(txt_path).with_context(|| format!("reading reference {}", txt_path.display()))?)
         } else {
             None
         };
         clips.push(BenchClip::new(id, pcm, reference));
     }
-    Ok(clips)
+    Ok(LoadedClips { clips, unmatched_txt })
 }
 
 /// Normalizes text for CER/WER comparison: lowercase, hyphens/dashes to spaces, drop all other punctuation (preserving
@@ -328,10 +372,9 @@ pub fn percentile_linear(values: &[f64], p: f64) -> f64 {
     s[lo] + (s[hi] - s[lo]) * (pos - lo as f64)
 }
 
-/// Parses `VmHWM:` (in KiB) from `/proc/self/status` text into MiB.
-pub fn parse_vm_hwm_mib(status: &str) -> Option<f64> {
+fn parse_proc_status_mib(status: &str, field: &str) -> Option<f64> {
     for line in status.lines() {
-        if let Some(rest) = line.strip_prefix("VmHWM:") {
+        if let Some(rest) = line.strip_prefix(field) {
             let kib: f64 = rest.trim().trim_end_matches("kB").trim().parse().ok()?;
             return Some(kib / 1024.0);
         }
@@ -339,9 +382,24 @@ pub fn parse_vm_hwm_mib(status: &str) -> Option<f64> {
     None
 }
 
+/// Parses `VmHWM:` (in KiB) from `/proc/self/status` text into MiB.
+pub fn parse_vm_hwm_mib(status: &str) -> Option<f64> {
+    parse_proc_status_mib(status, "VmHWM:")
+}
+
+/// Parses `VmRSS:` (in KiB) from `/proc/self/status` text into MiB.
+pub fn parse_vm_rss_mib(status: &str) -> Option<f64> {
+    parse_proc_status_mib(status, "VmRSS:")
+}
+
 fn read_vm_hwm_mib() -> Option<f64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     parse_vm_hwm_mib(&status)
+}
+
+fn read_vm_rss_mib() -> Option<f64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    parse_vm_rss_mib(&status)
 }
 
 /// Parses `nvidia-smi --query-compute-apps=pid,used_gpu_memory --format=csv,noheader,nounits` output for `pid`.
@@ -393,41 +451,45 @@ pub trait MemoryProbe {
     fn finish(self: Box<Self>) -> MemorySummary;
 }
 
-/// Linux `/proc/self/status` (`VmHWM`) plus optional per-PID `nvidia-smi` VRAM polling for GPU engines.
+/// Linux `/proc/self/status` (`VmRSS` baseline / after-load, `VmHWM` peak) plus optional per-PID `nvidia-smi` VRAM polling for GPU engines.
 pub struct ProcessMemoryProbe {
     uses_gpu: bool,
     pid: u32,
+    ram_baseline_mib: Option<f64>,
     ram_after_load_mib: Option<f64>,
     vram_peak: Arc<AtomicU64>,
     vram_seen: Arc<AtomicBool>,
-    stop: Arc<AtomicBool>,
+    stop_tx: Option<mpsc::Sender<()>>,
     sampler: Option<JoinHandle<()>>,
 }
 
 impl ProcessMemoryProbe {
     pub fn start(uses_gpu: bool) -> Self {
         let pid = std::process::id();
+        let ram_baseline_mib = read_vm_rss_mib();
         let vram_peak = Arc::new(AtomicU64::new(0));
         let vram_seen = Arc::new(AtomicBool::new(false));
-        let stop = Arc::new(AtomicBool::new(false));
-        let sampler = if uses_gpu {
-            let (vp, vs, st) = (vram_peak.clone(), vram_seen.clone(), stop.clone());
-            std::thread::Builder::new()
+        let (stop_tx, sampler) = if uses_gpu {
+            let (tx, rx) = mpsc::channel::<()>();
+            let (vp, vs) = (vram_peak.clone(), vram_seen.clone());
+            let h = std::thread::Builder::new()
                 .name("dictate-bench-vram".into())
-                .spawn(move || {
-                    while !st.load(Ordering::Relaxed) {
-                        if let Some(mib) = query_nvidia_smi_pid_mib(pid) {
-                            vp.fetch_max(mib, Ordering::Relaxed);
-                            vs.store(true, Ordering::Relaxed);
-                        }
-                        std::thread::sleep(Duration::from_millis(250));
+                .spawn(move || loop {
+                    if let Some(mib) = query_nvidia_smi_pid_mib(pid) {
+                        vp.fetch_max(mib, Ordering::Relaxed);
+                        vs.store(true, Ordering::Relaxed);
+                    }
+                    match rx.recv_timeout(VRAM_POLL_INTERVAL) {
+                        Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
                     }
                 })
-                .ok()
+                .ok();
+            (Some(tx), h)
         } else {
-            None
+            (None, None)
         };
-        Self { uses_gpu, pid, ram_after_load_mib: None, vram_peak, vram_seen, stop, sampler }
+        Self { uses_gpu, pid, ram_baseline_mib, ram_after_load_mib: None, vram_peak, vram_seen, stop_tx, sampler }
     }
 
     fn poll_vram_now(&self) {
@@ -442,7 +504,8 @@ impl ProcessMemoryProbe {
 
 impl MemoryProbe for ProcessMemoryProbe {
     fn sample_after_load(&mut self) {
-        self.ram_after_load_mib = read_vm_hwm_mib();
+        // 56-M1: record resident set (VmRSS) right after load, rather than cumulative peak (VmHWM).
+        self.ram_after_load_mib = read_vm_rss_mib();
         self.poll_vram_now();
     }
 
@@ -452,11 +515,17 @@ impl MemoryProbe for ProcessMemoryProbe {
 
     fn finish(mut self: Box<Self>) -> MemorySummary {
         self.poll_vram_now();
-        self.stop.store(true, Ordering::Relaxed);
+        if let Some(tx) = self.stop_tx.take() {
+            let _ = tx.send(());
+        }
         if let Some(h) = self.sampler.take() {
             let _ = h.join();
         }
         let ram_peak_mib = read_vm_hwm_mib();
+        let ram_delta_mib = match (ram_peak_mib, self.ram_baseline_mib) {
+            (Some(peak), Some(base)) => Some((peak - base).max(0.0)),
+            _ => None,
+        };
         let vram_peak_mib = if !self.uses_gpu {
             Some(0)
         } else if self.vram_seen.load(Ordering::Relaxed) {
@@ -464,7 +533,7 @@ impl MemoryProbe for ProcessMemoryProbe {
         } else {
             None
         };
-        MemorySummary { ram_after_load_mib: self.ram_after_load_mib, ram_peak_mib, vram_peak_mib }
+        MemorySummary { ram_baseline_mib: self.ram_baseline_mib, ram_after_load_mib: self.ram_after_load_mib, ram_peak_mib, ram_delta_mib, vram_peak_mib }
     }
 }
 
@@ -496,8 +565,10 @@ pub struct TimingSummary {
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct MemorySummary {
+    pub ram_baseline_mib: Option<f64>,
     pub ram_after_load_mib: Option<f64>,
     pub ram_peak_mib: Option<f64>,
+    pub ram_delta_mib: Option<f64>,
     pub vram_peak_mib: Option<u64>,
 }
 
@@ -519,10 +590,10 @@ pub struct FinalSummary {
 pub struct PreviewBand {
     pub label: String,
     pub passes: usize,
-    pub median_ms: f64,
-    pub p95_ms: f64,
-    pub max_ms: f64,
-    pub within_250ms_pct: f64,
+    pub median_ms: Option<f64>,
+    pub p95_ms: Option<f64>,
+    pub max_ms: Option<f64>,
+    pub within_250ms_pct: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -564,6 +635,7 @@ pub struct ClipResult {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BenchReport {
+    pub schema: u32,
     pub model: ModelInfo,
     pub config: BenchConfigSummary,
     pub timing: TimingSummary,
@@ -572,6 +644,7 @@ pub struct BenchReport {
     pub live_preview: LivePreviewSummary,
     pub accuracy: Option<AccuracySummary>,
     pub normalization: &'static str,
+    pub unmatched_txt: usize,
     pub clips: Vec<ClipResult>,
 }
 
@@ -580,6 +653,7 @@ pub struct BenchReport {
 pub struct BenchRunOpts {
     pub no_preview_cap: bool,
     pub source_dir: Option<PathBuf>,
+    pub unmatched_txt: usize,
 }
 
 /// Builds the growing-phrase audio buffer (up to 15 s): prefers the longest single clip when it reaches 15 s,
@@ -603,14 +677,17 @@ fn build_live_phrase(clips: &[BenchClip]) -> Vec<f32> {
 
 fn summarize_band(label: &str, ms: &[f64]) -> PreviewBand {
     let passes = ms.len();
-    let within = if passes == 0 { 0.0 } else { 100.0 * ms.iter().filter(|&&v| v <= LIVE_STEP_MS as f64).count() as f64 / passes as f64 };
+    if passes == 0 {
+        return PreviewBand { label: label.into(), passes: 0, median_ms: None, p95_ms: None, max_ms: None, within_250ms_pct: None };
+    }
+    let within = 100.0 * ms.iter().filter(|&&v| v <= LIVE_STEP_MS as f64).count() as f64 / passes as f64;
     PreviewBand {
         label: label.into(),
         passes,
-        median_ms: percentile_linear(ms, 50.0),
-        p95_ms: percentile_linear(ms, 95.0),
-        max_ms: ms.iter().copied().fold(0.0_f64, f64::max),
-        within_250ms_pct: within,
+        median_ms: Some(percentile_linear(ms, 50.0)),
+        p95_ms: Some(percentile_linear(ms, 95.0)),
+        max_ms: Some(ms.iter().copied().fold(0.0_f64, f64::max)),
+        within_250ms_pct: Some(within),
     }
 }
 
@@ -796,6 +873,7 @@ where
     );
 
     Ok(BenchReport {
+        schema: BENCH_SCHEMA_VERSION,
         model,
         config,
         timing: TimingSummary { load_ms, warmup_ms },
@@ -804,6 +882,7 @@ where
         live_preview,
         accuracy,
         normalization: NORMALIZATION_DESC,
+        unmatched_txt: opts.unmatched_txt,
         clips: clip_results,
     })
 }
@@ -820,16 +899,21 @@ pub fn missing_dir_help(model_spec: &str) -> String {
 
 /// Runs `dictate bench <model>` against the real speech engine (loads once, automatic CUDA fallback always off).
 pub fn run(cfg: &Config, model_spec: &str, dir: &Path, no_preview_cap: bool) -> Result<BenchReport> {
-    let resolved = resolve_model_in(model_spec, &models::models_dir())?;
-    let clips = load_clips_from_dir(dir)?;
+    let resolved = validate_model_spec_in(model_spec, &models::models_dir())?;
+    let loaded_clips = load_clips_from_dir(dir)?;
     let bench_cfg = cfg.with_model(&resolved.path.display().to_string());
     let uses_gpu = models::uses_gpu(&resolved.path);
+    if uses_gpu && daemon_socket_active(&crate::protocol::socket_path()) {
+        eprintln!(
+            "dictate bench: note: the dictate daemon is running; bench loads its own copy of the model into VRAM (with large models and little free VRAM, stop the daemon or let it unload first)."
+        );
+    }
     let probe = Box::new(ProcessMemoryProbe::start(uses_gpu));
     let disk_bytes = disk_bytes_on_disk(&resolved.path);
 
     // Load once without silent CUDA->Parakeet fallback so bench always measures the requested model.
     let loader_cfg = bench_cfg.clone();
-    let opts = BenchRunOpts { no_preview_cap, source_dir: Some(dir.to_path_buf()) };
+    let opts = BenchRunOpts { no_preview_cap, source_dir: Some(dir.to_path_buf()), unmatched_txt: loaded_clips.unmatched_txt };
     let model = ModelInfo {
         spec: resolved.spec,
         catalog_id: resolved.catalog_id,
@@ -845,7 +929,7 @@ pub fn run(cfg: &Config, model_spec: &str, dir: &Path, no_preview_cap: bool) -> 
         },
         &bench_cfg,
         model,
-        &clips,
+        &loaded_clips.clips,
         &opts,
         probe,
     )
@@ -865,20 +949,25 @@ pub fn format_table(r: &BenchReport) -> String {
     };
     let _ = writeln!(out, "Config:  threads={}, language={}, final_beam={}, live_preview={}", r.config.threads, lang, r.config.final_beam_size, preview_mode);
     let scored = r.accuracy.as_ref().map_or(0, |a| a.scored_clips);
-    let _ = writeln!(out, "Clips:   {} total ({} with .txt references), {:.1} s audio", r.final_pass.clips, scored, r.final_pass.audio_total_s);
+    let unmatched_note = if r.unmatched_txt > 0 { format!(", {} .txt without matching audio skipped", r.unmatched_txt) } else { String::new() };
+    let _ =
+        writeln!(out, "Clips:   {} total ({} with .txt references{}), {:.1} s audio", r.final_pass.clips, scored, unmatched_note, r.final_pass.audio_total_s);
     let _ = writeln!(out);
 
     let _ = writeln!(out, "Summary");
     let _ = writeln!(out, "{}", "-".repeat(74));
     let _ = writeln!(out, "{:<24} {:.0} ms ({:.2} s)", "Load time", r.timing.load_ms, r.timing.load_ms / 1000.0);
     let _ = writeln!(out, "{:<24} {:.0} ms ({:.2} s)", "Warm-up time", r.timing.warmup_ms, r.timing.warmup_ms / 1000.0);
-    let ram_str = match (r.memory.ram_peak_mib, r.memory.ram_after_load_mib) {
-        (Some(peak), Some(after)) => format!("{peak:.0} MiB peak ({after:.0} MiB after load)"),
-        (Some(peak), None) => format!("{peak:.0} MiB peak"),
+    let ram_str = match (r.memory.ram_peak_mib, r.memory.ram_delta_mib, r.memory.ram_baseline_mib, r.memory.ram_after_load_mib) {
+        (Some(peak), Some(delta), Some(base), Some(after)) => {
+            format!("{peak:.0} MiB peak (+{delta:.0} MiB over {base:.0} MiB baseline, {after:.0} MiB RSS after load)")
+        }
+        (Some(peak), _, _, Some(after)) => format!("{peak:.0} MiB peak ({after:.0} MiB RSS after load)"),
+        (Some(peak), _, _, None) => format!("{peak:.0} MiB peak"),
         _ => "n/a".into(),
     };
     let vram_str = r.memory.vram_peak_mib.map_or_else(|| "n/a".into(), |v| format!("{v} MiB peak"));
-    let _ = writeln!(out, "{:<24} {}", "RAM (VmHWM)", ram_str);
+    let _ = writeln!(out, "{:<24} {}", "RAM (VmHWM / VmRSS)", ram_str);
     let _ = writeln!(out, "{:<24} {}", "VRAM (own PID)", vram_str);
     let _ = writeln!(
         out,
@@ -906,8 +995,18 @@ pub fn format_table(r: &BenchReport) -> String {
         if b.passes == 0 && b.label != "all" {
             continue;
         }
-        let _ =
-            writeln!(out, "{:<10} {:>7} {:>7.0} ms {:>7.0} ms {:>7.0} ms {:>8.0} %", b.label, b.passes, b.median_ms, b.p95_ms, b.max_ms, b.within_250ms_pct);
+        let fmt_ms = |v: Option<f64>| v.map_or_else(|| "n/a".into(), |x| format!("{x:.0} ms"));
+        let fmt_pct = |v: Option<f64>| v.map_or_else(|| "n/a".into(), |x| format!("{x:.0} %"));
+        let _ = writeln!(
+            out,
+            "{:<10} {:>7} {:>10} {:>10} {:>10} {:>10}",
+            b.label,
+            b.passes,
+            fmt_ms(b.median_ms),
+            fmt_ms(b.p95_ms),
+            fmt_ms(b.max_ms),
+            fmt_pct(b.within_250ms_pct)
+        );
     }
 
     let _ = writeln!(out);
@@ -986,9 +1085,11 @@ mod tests {
 
     #[test]
     fn parsers_handle_proc_status_and_nvidia_smi() {
-        let status = "Name:\tdictate\nVmPeak:\t2048000 kB\nVmHWM:\t723968 kB\nVmRSS:\t700000 kB\n";
+        let status = "Name:\tdictate\nVmPeak:\t2048000 kB\nVmHWM:\t723968 kB\nVmRSS:\t700416 kB\n";
         assert!((parse_vm_hwm_mib(status).unwrap() - 707.0).abs() < 0.01);
+        assert!((parse_vm_rss_mib(status).unwrap() - 684.0).abs() < 0.01);
         assert_eq!(parse_vm_hwm_mib("Name:\tdictate\n"), None);
+        assert_eq!(parse_vm_rss_mib("Name:\tdictate\n"), None);
 
         let smi = "2748, 8\n12345, 1152\n99999, 500\n";
         assert_eq!(parse_nvidia_smi_pid_mib(smi, 12345), Some(1152));
@@ -1001,22 +1102,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        let r = resolve_model_in("large-v3-turbo-q5_0", &dir).unwrap();
+        let r = validate_model_spec_in("large-v3-turbo-q5_0", &dir).unwrap();
         assert_eq!(r.catalog_id.as_deref(), Some("large-v3-turbo-q5_0"));
         assert_eq!(r.path, dir.join("ggml-large-v3-turbo-q5_0.bin"));
 
-        let p = resolve_model_in(models::PARAKEET_INT8_ID, &dir).unwrap();
+        let p = validate_model_spec_in(models::PARAKEET_INT8_ID, &dir).unwrap();
         assert_eq!(p.catalog_id.as_deref(), Some(models::PARAKEET_INT8_ID));
         assert_eq!(p.path, dir.join(models::PARAKEET_INT8_ID));
 
-        assert!(resolve_model_in(models::SILERO_VAD_ID, &dir).is_err());
+        // 56-M6(1): Silero VAD and unknown non-existent model names fail validation before `--dir` check.
+        assert!(validate_model_spec_in(models::SILERO_VAD_ID, &dir).is_err());
+        let err = validate_model_spec_in("nonexistent-typo", &dir).unwrap_err().to_string();
+        assert!(err.contains("unknown model"), "unexpected error: {err}");
+
+        // Existing local model file passes validation even when not in catalog.
+        let local = dir.join("custom.bin");
+        std::fs::write(&local, b"x").unwrap();
+        assert!(validate_model_spec_in(local.to_str().unwrap(), &dir).is_ok());
 
         let listing = list_catalog_in(&dir, true, true);
+        assert_eq!(listing.schema, BENCH_SCHEMA_VERSION);
         assert!(listing.models.iter().any(|m| m.id == "large-v3-turbo-q5_0"));
         assert!(listing.models.iter().any(|m| m.id == models::PARAKEET_INT8_ID));
         assert!(!listing.models.iter().any(|m| m.id == models::SILERO_VAD_ID));
         let table = format_catalog_table(&listing);
         assert!(table.contains("large-v3-turbo-q5_0") && table.contains(models::PARAKEET_INT8_ID));
+
+        // 56-M4: daemon socket probe detects an active listener cleanly without sending commands.
+        let sock = dir.join("control.sock");
+        assert!(!daemon_socket_active(&sock));
+        let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        assert!(daemon_socket_active(&sock));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1062,16 +1178,25 @@ mod tests {
             &cfg,
             model.clone(),
             &clips,
-            &BenchRunOpts { no_preview_cap: false, source_dir: None },
-            Box::new(FakeProbe(MemorySummary { ram_after_load_mib: Some(400.0), ram_peak_mib: Some(512.0), vram_peak_mib: Some(0) })),
+            &BenchRunOpts { no_preview_cap: false, source_dir: None, unmatched_txt: 2 },
+            Box::new(FakeProbe(MemorySummary {
+                ram_baseline_mib: Some(100.0),
+                ram_after_load_mib: Some(400.0),
+                ram_peak_mib: Some(512.0),
+                ram_delta_mib: Some(412.0),
+                vram_peak_mib: Some(0),
+            })),
         )
         .unwrap();
 
+        assert_eq!(rep_capped.schema, BENCH_SCHEMA_VERSION);
+        assert_eq!(rep_capped.unmatched_txt, 2);
         assert_eq!(loads.load(Ordering::SeqCst), 1, "engine must load exactly once");
         assert_eq!(warmups.load(Ordering::SeqCst), 1);
         assert_eq!(rep_capped.live_preview.passes, 57); // 1.00 ..= 15.00 s in 250 ms steps
         assert!(rep_capped.live_preview.cap_applied);
         assert_eq!(rep_capped.live_preview.window_ms, Some(2000));
+        assert!(rep_capped.live_preview.all.median_ms.is_some());
         assert_eq!(*partial_lens.lock().unwrap().iter().max().unwrap(), RATE * 2);
 
         let acc = rep_capped.accuracy.as_ref().unwrap();
@@ -1089,6 +1214,11 @@ mod tests {
         }
         assert!(table.contains("capped at 2.0 s"), "{table}");
         assert!(table.contains(NORMALIZATION_DESC), "{table}");
+        assert!(table.contains("+412 MiB over 100 MiB baseline, 400 MiB RSS after load"), "{table}");
+        assert!(table.contains("2 .txt without matching audio skipped"), "{table}");
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["schema"], BENCH_SCHEMA_VERSION);
+        assert_eq!(parsed["unmatched_txt"], 2);
 
         // 2. --no-preview-cap passes the uncapped growing prefix up to 15 s (240_000 samples).
         let uncapped_lens = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -1106,15 +1236,55 @@ mod tests {
                 ))
             },
             &cfg,
-            model,
+            model.clone(),
             &[BenchClip::new("a", vec![0.0; RATE * 16], None)],
-            &BenchRunOpts { no_preview_cap: true, source_dir: None },
-            Box::new(FakeProbe(MemorySummary { ram_after_load_mib: Some(400.0), ram_peak_mib: Some(500.0), vram_peak_mib: Some(0) })),
+            &BenchRunOpts { no_preview_cap: true, source_dir: None, unmatched_txt: 0 },
+            Box::new(FakeProbe(MemorySummary {
+                ram_baseline_mib: Some(80.0),
+                ram_after_load_mib: Some(400.0),
+                ram_peak_mib: Some(500.0),
+                ram_delta_mib: Some(420.0),
+                vram_peak_mib: Some(0),
+            })),
         )
         .unwrap();
         assert!(!rep_uncapped.live_preview.cap_applied);
         assert_eq!(rep_uncapped.live_preview.window_ms, None);
         assert!(rep_uncapped.accuracy.is_none(), "clips without .txt must be latency-only");
         assert_eq!(*uncapped_lens.lock().unwrap().iter().max().unwrap(), RATE * 15);
+
+        // 3. 56-M6(4): total audio < 1 s produces 0 live-preview passes and prints `n/a` (not `0 ms 0 %`).
+        let rep_short = run_with_loader(
+            || {
+                Ok((
+                    Box::new(DummyEngine {
+                        caps: Capabilities { vocabulary_prompt: false, language_hint: false, preview_window: None, warmup: false },
+                        responses: vec!["ok".into()],
+                        final_idx: 0,
+                        partial_lens: Arc::new(std::sync::Mutex::new(Vec::new())),
+                        warmups: Arc::new(AtomicUsize::new(0)),
+                    }),
+                    "Dummy (CPU)".into(),
+                ))
+            },
+            &cfg,
+            model,
+            &[BenchClip::new("short", vec![0.0; RATE / 2], None)],
+            &BenchRunOpts::default(),
+            Box::new(FakeProbe(MemorySummary {
+                ram_baseline_mib: Some(50.0),
+                ram_after_load_mib: Some(100.0),
+                ram_peak_mib: Some(120.0),
+                ram_delta_mib: Some(70.0),
+                vram_peak_mib: Some(0),
+            })),
+        )
+        .unwrap();
+        assert_eq!(rep_short.live_preview.passes, 0);
+        assert!(rep_short.live_preview.all.median_ms.is_none());
+        assert!(rep_short.live_preview.all.within_250ms_pct.is_none());
+        let short_table = format_table(&rep_short);
+        let all_line = short_table.lines().find(|l| l.starts_with("all ")).expect("all band line");
+        assert!(all_line.contains("n/a") && !all_line.contains("0 ms") && !all_line.contains("0 %"), "unexpected line: {all_line}");
     }
 }

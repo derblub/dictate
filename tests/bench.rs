@@ -74,7 +74,13 @@ impl MemoryProbe for StubProbe {
     fn sample_after_load(&mut self) {}
     fn sample_checkpoint(&mut self) {}
     fn finish(self: Box<Self>) -> MemorySummary {
-        MemorySummary { ram_after_load_mib: Some(256.0), ram_peak_mib: Some(300.0), vram_peak_mib: Some(0) }
+        MemorySummary {
+            ram_baseline_mib: Some(40.0),
+            ram_after_load_mib: Some(256.0),
+            ram_peak_mib: Some(300.0),
+            ram_delta_mib: Some(260.0),
+            vram_peak_mib: Some(0),
+        }
     }
 }
 
@@ -108,12 +114,15 @@ fn bench_from_dir_never_logs_file_wording_at_trace_level() {
     write_wav(&dir.join("s01.wav"), 2);
     std::fs::write(dir.join("s01.txt"), "qqRefAlpha qqRefBeta.\n").unwrap();
     write_wav(&dir.join("s02.wav"), 3);
+    // Orphaned .txt without matching audio must be counted (56-M6) without leaking its filename or content.
+    std::fs::write(dir.join("qqOrphanStem.txt"), "qqOrphanContent\n").unwrap();
     // s02 intentionally has no .txt -> latency-only for this clip while s01 is scored.
 
-    let clips = bench::load_clips_from_dir(&dir).unwrap();
-    assert_eq!(clips.len(), 2);
-    assert!(clips[0].has_reference());
-    assert!(!clips[1].has_reference());
+    let loaded = bench::load_clips_from_dir(&dir).unwrap();
+    assert_eq!(loaded.clips.len(), 2);
+    assert_eq!(loaded.unmatched_txt, 1);
+    assert!(loaded.clips[0].has_reference());
+    assert!(!loaded.clips[1].has_reference());
 
     let sink = LogSink::default();
     let sink_writer = sink.clone();
@@ -136,13 +145,15 @@ fn bench_from_dir_never_logs_file_wording_at_trace_level() {
                 disk_bytes: 123_456,
                 preview_window_ms: None,
             },
-            &clips,
-            &BenchRunOpts { no_preview_cap: false, source_dir: Some(dir.clone()) },
+            &loaded.clips,
+            &BenchRunOpts { no_preview_cap: false, source_dir: Some(dir.clone()), unmatched_txt: loaded.unmatched_txt },
             Box::new(StubProbe),
         )
     })
     .unwrap();
 
+    assert_eq!(report.schema, bench::BENCH_SCHEMA_VERSION);
+    assert_eq!(report.unmatched_txt, 1);
     assert_eq!(loads.load(Ordering::SeqCst), 1, "model must be loaded once");
     assert_eq!(report.clips.len(), 2);
     let acc = report.accuracy.as_ref().unwrap();
@@ -157,7 +168,8 @@ fn bench_from_dir_never_logs_file_wording_at_trace_level() {
     let json = serde_json::to_string_pretty(&report).unwrap();
 
     assert!(logs.contains("bench final pass"), "expected structured bench log lines, got: {logs}");
-    for marker in ["qqRefAlpha", "qqRefBeta", "qqHypWrong", "qqUnscoredTranscript", "qqPartialMarkerText"] {
+    assert!(table.contains("1 .txt without matching audio skipped"), "{table}");
+    for marker in ["qqRefAlpha", "qqRefBeta", "qqHypWrong", "qqUnscoredTranscript", "qqPartialMarkerText", "qqOrphanStem", "qqOrphanContent"] {
         assert!(!logs.contains(marker), "TRACE log leaked {marker}: {logs}");
         assert!(!table.contains(marker), "table leaked {marker}: {table}");
         assert!(!json.contains(marker), "JSON leaked {marker}: {json}");
@@ -192,10 +204,21 @@ fn cli_bench_list_and_validation() {
         .unwrap();
     assert!(out_json.status.success(), "stderr: {}", String::from_utf8_lossy(&out_json.stderr));
     let v: serde_json::Value = serde_json::from_slice(&out_json.stdout).unwrap();
+    assert_eq!(v["schema"], bench::BENCH_SCHEMA_VERSION, "expected top-level schema version: {v}");
     let models = v["models"].as_array().unwrap();
     assert!(models.iter().any(|m| m["id"] == "large-v3-turbo-q5_0"), "{v}");
     assert!(models.iter().any(|m| m["id"] == dictate::models::PARAKEET_INT8_ID), "{v}");
     assert!(!models.iter().any(|m| m["id"] == dictate::models::SILERO_VAD_ID), "{v}");
+
+    // 2b. `dictate bench typo` fails with exit code 1 ("unknown model") before checking missing `--dir` (56-M6).
+    let out_typo = Command::new(env!("CARGO_BIN_EXE_dictate"))
+        .args(["--config", cfg_path.to_str().unwrap(), "bench", "typo-model"])
+        .env("XDG_DATA_HOME", &data)
+        .output()
+        .unwrap();
+    assert_eq!(out_typo.status.code(), Some(1), "expected exit code 1 for unknown model, got {:?}", out_typo.status);
+    let typo_err = String::from_utf8_lossy(&out_typo.stderr);
+    assert!(typo_err.contains("unknown model") && !typo_err.contains("Record 3 to 5"), "unexpected stderr: {typo_err}");
 
     // 3. `dictate bench <model>` without `--dir` exits with code 2 and prints short folder setup instructions.
     let out_nodir = Command::new(env!("CARGO_BIN_EXE_dictate"))
@@ -223,9 +246,10 @@ fn cli_bench_list_and_validation() {
     let wav_dir = tmp.join("wavs");
     std::fs::create_dir_all(&wav_dir).unwrap();
     write_wav(&wav_dir.join("clip1.wav"), 1);
-    let clips = bench::load_clips_from_dir(&wav_dir).unwrap();
-    assert_eq!(clips.len(), 1);
-    assert!(!clips[0].has_reference());
+    let loaded = bench::load_clips_from_dir(&wav_dir).unwrap();
+    assert_eq!(loaded.clips.len(), 1);
+    assert_eq!(loaded.unmatched_txt, 0);
+    assert!(!loaded.clips[0].has_reference());
 
     // Keep Duration imported cleanly if needed later.
     let _ = Duration::from_millis(0);

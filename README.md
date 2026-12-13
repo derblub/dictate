@@ -850,21 +850,29 @@ exits with code 2 and prints short instructions for preparing a folder — recor
 - `dictate bench --list` lists the speech models in the catalog with their engine, install/availability status, disk
   size, memory estimates and license (plus whether Silero VAD is installed). Add `--json` for machine-readable output.
 - `dictate bench MODEL --dir DIR` accepts a catalog model ID (such as `large-v3-turbo-q5_0` or
-  `parakeet-tdt-0.6b-v3-int8`) or a local Whisper file / Parakeet folder path. It loads the model **once** with
-  automatic CUDA fallback disabled and measures:
+  `parakeet-tdt-0.6b-v3-int8`) or a local Whisper file / Parakeet folder path (unknown model names fail before checking
+  `--dir`). It loads its own copy of the model **once** with automatic CUDA fallback disabled — with large GPU models
+  and little free VRAM, stop the running daemon or let it unload first (`bench` also prints a short stderr note when a
+  GPU model is benchmarked while the daemon socket is active) — and measures:
   - load time and warm-up time,
-  - peak RAM (`VmHWM` from `/proc/self/status`) and peak VRAM (own PID via `nvidia-smi`, `0 MiB` for CPU engines),
+  - process peak RAM (`VmHWM` from `/proc/self/status`, which includes decoded test audio) alongside the pre-load
+    `VmRSS` baseline, peak delta (`peak - baseline`), and `VmRSS` right after load, plus peak VRAM (own PID via
+    `nvidia-smi`, `0 MiB` for CPU engines),
   - final-pass latency (mean, median, p95, max) and real-time factor (RTF) across all `<id>.wav` (or other supported
-    audio) files in `DIR`,
+    audio) files in `DIR`; the final pass runs `decode_batch` like `dictate transcribe`, without the daemon's input gain
+    or silence span cutting,
   - live-preview latency on a growing phrase (250 ms step, 1–15 s, broken down into `1-2 s`, `2-4 s`, `4-8 s`, `8-15 s`
-    and overall with the share `<= 250 ms`); by default it applies the engine's `preview_window` cap (for example 2 s on
-    Parakeet, matching live dictation) and prints that cap, while `--no-preview-cap` passes the uncapped growing prefix,
+    and overall with the share `<= 250 ms`, or `n/a` if total audio is under 1 s); this approximates the live streamer
+    (fixed trailing window, no committed-text prompt tail, no input gain). By default it applies the engine's
+    `preview_window` cap (for example 2 s on Parakeet, matching live dictation) and prints that cap, while
+    `--no-preview-cap` passes the uncapped growing prefix,
   - pooled and per-clip WER and CER whenever matching `<id>.txt` reference files sit next to the recordings (files
-    without `.txt` measure latency only). Normalization is stated in the output: lowercase, hyphens/dashes to spaces,
-    other punctuation stripped (Unicode letters and digits kept), whitespace collapsed; WER on words, CER on normalized
-    characters.
-- Output is an aligned table on stdout by default, or structured JSON with `--json`. Reference texts and recognized
-  wordings are never logged (not even with `DICTATE_DEBUG`) and never printed in the table or JSON output.
+    without `.txt` measure latency only; orphaned `.txt` files without matching audio are counted in the summary without
+    printing their names). Normalization is stated in the output: lowercase, hyphens/dashes to spaces, other punctuation
+    stripped (Unicode letters and digits kept), whitespace collapsed; WER on words, CER on normalized characters.
+- Output is an aligned table on stdout by default, or structured JSON with `--json` carrying a stable top-level
+  `"schema": 1` format version (also on `--list --json`). Reference texts and recognized wordings are never logged (not
+  even with `DICTATE_DEBUG`) and never printed in the table or JSON output.
 
 ## Troubleshooting
 

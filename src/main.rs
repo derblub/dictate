@@ -137,6 +137,8 @@ fn run(cli: Cli) -> Result<i32> {
                 return Ok(0);
             }
             let spec = model.as_deref().unwrap_or("");
+            // 56-M6(1): validate `<model>` before reporting missing `--dir` so typos fail clearly as unknown models.
+            bench::validate_model_spec_in(spec, &models::models_dir())?;
             let Some(dir) = dir.as_deref() else {
                 eprintln!("{}", bench::missing_dir_help(spec));
                 return Ok(2);
