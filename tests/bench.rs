@@ -197,15 +197,27 @@ fn cli_bench_list_and_validation() {
     assert!(models.iter().any(|m| m["id"] == dictate::models::PARAKEET_INT8_ID), "{v}");
     assert!(!models.iter().any(|m| m["id"] == dictate::models::SILERO_VAD_ID), "{v}");
 
-    // 3. `dictate bench <model>` without `--dir` currently reports that a folder is needed.
+    // 3. `dictate bench <model>` without `--dir` exits with code 2 and prints short folder setup instructions.
     let out_nodir = Command::new(env!("CARGO_BIN_EXE_dictate"))
         .args(["--config", cfg_path.to_str().unwrap(), "bench", "large-v3-turbo-q5_0"])
         .env("XDG_DATA_HOME", &data)
         .output()
         .unwrap();
-    assert!(!out_nodir.status.success());
+    assert_eq!(out_nodir.status.code(), Some(2), "expected exit code 2 without --dir, got {:?}", out_nodir.status);
     let stderr = String::from_utf8_lossy(&out_nodir.stderr);
-    assert!(stderr.contains("--dir"), "expected --dir guidance, got: {stderr}");
+    assert!(
+        stderr.contains("3 to 5")
+            && stderr.contains("<id>.wav")
+            && stderr.contains("<id>.txt")
+            && stderr.contains("dictate bench large-v3-turbo-q5_0 --dir <folder>"),
+        "unexpected missing --dir guidance: {stderr}"
+    );
+
+    // 3b. `dictate bench --help` documents how to prepare the recordings folder.
+    let out_help = Command::new(env!("CARGO_BIN_EXE_dictate")).args(["bench", "--help"]).output().unwrap();
+    assert!(out_help.status.success());
+    let help = String::from_utf8_lossy(&out_help.stdout);
+    assert!(help.contains("3 to 5") && help.contains("<id>.wav") && help.contains("<id>.txt"), "help missing folder guidance: {help}");
 
     // 4. Latency-only folder (`<id>.wav` without `<id>.txt`) loads cleanly via `load_clips_from_dir`.
     let wav_dir = tmp.join("wavs");

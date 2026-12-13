@@ -808,11 +808,18 @@ where
     })
 }
 
+/// Short help text printed when `dictate bench <model>` is invoked without `--dir` (exits with code 2).
+pub fn missing_dir_help(model_spec: &str) -> String {
+    let model = if model_spec.trim().is_empty() { "<model>" } else { model_spec.trim() };
+    format!(
+        "dictate bench needs a folder of your own recordings (--dir <folder>).\n\
+         Record 3 to 5 of your own sentences as <id>.wav with the spoken text in <id>.txt (optional; without .txt, only latency is measured), then run:\n\
+         \x20 dictate bench {model} --dir <folder>"
+    )
+}
+
 /// Runs `dictate bench <model>` against the real speech engine (loads once, automatic CUDA fallback always off).
-pub fn run(cfg: &Config, model_spec: &str, dir: Option<&Path>, no_preview_cap: bool) -> Result<BenchReport> {
-    let Some(dir) = dir else {
-        bail!("pass --dir <folder> containing <id>.wav recordings (and optional <id>.txt references) to benchmark");
-    };
+pub fn run(cfg: &Config, model_spec: &str, dir: &Path, no_preview_cap: bool) -> Result<BenchReport> {
     let resolved = resolve_model_in(model_spec, &models::models_dir())?;
     let clips = load_clips_from_dir(dir)?;
     let bench_cfg = cfg.with_model(&resolved.path.display().to_string());

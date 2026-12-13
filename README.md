@@ -840,7 +840,10 @@ network and the text is not logged.
 ### Benchmarking models
 
 *Since the next release.* `dictate bench` measures how a speech model behaves on your own hardware and recordings so you
-can compare Whisper and Parakeet models locally.
+can compare Whisper and Parakeet models locally. It does not bundle samples or synthesize audio: without `--dir`, it
+exits with code 2 and prints short instructions for preparing a folder — record 3 to 5 of your own sentences as
+`<id>.wav` with the spoken text in `<id>.txt` (optional; without `.txt`, only latency is measured), then run
+`dictate bench MODEL --dir DIR`.
 
 - `dictate bench --list` lists the speech models in the catalog with their engine, install/availability status, disk
   size, memory estimates and license (plus whether Silero VAD is installed). Add `--json` for machine-readable output.

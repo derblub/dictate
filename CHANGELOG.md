@@ -40,8 +40,9 @@ All notable changes to this project are documented here. The format follows
   via `nvidia-smi`), final-pass latency and RTF per file, live-preview latency on a growing phrase (250 ms step,
   respecting `Capabilities::preview_window` by default with `--no-preview-cap` for the uncapped prefix), and pooled /
   per-clip CER and WER whenever `<id>.txt` references exist (latency-only otherwise) with the normalization rule stated.
-  Outputs a formatted table by default or `--json` on stdout, and never writes clip wordings or transcripts to logs or
-  output.
+  Without `--dir`, it exits with code 2 and explains how to prepare a folder of 3 to 5 own sentences (`<id>.wav` and
+  `<id>.txt`; no bundled samples or synthetic audio). Outputs a formatted table by default or `--json` on stdout, and
+  never writes clip wordings or transcripts to logs or output.
 
 ## [0.3.2] - 2026-12-09
 

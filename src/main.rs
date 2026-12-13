@@ -66,6 +66,9 @@ enum Sub {
         no_fallback: bool,
     },
     /// Benchmark a speech model on your own test recordings (latency, live preview, CER/WER, memory)
+    #[command(
+        after_help = "How to prepare the recordings folder:\n  Record 3 to 5 of your own sentences as <id>.wav with the spoken text in <id>.txt\n  (optional; without .txt files, bench measures latency only), then run:\n    dictate bench <model> --dir <folder>\n\nNo bundled samples or synthetic audio are used; without --dir, bench exits with code 2."
+    )]
     Bench {
         /// Catalog model ID (see --list) or path to a local Whisper file / Parakeet folder
         #[arg(required_unless_present = "list", value_name = "MODEL")]
@@ -73,7 +76,7 @@ enum Sub {
         /// List available catalog models and exit
         #[arg(long)]
         list: bool,
-        /// Folder with <id>.wav recordings and optional <id>.txt reference texts
+        /// Folder with <id>.wav recordings and optional <id>.txt reference texts (required unless --list)
         #[arg(long, value_name = "DIR")]
         dir: Option<PathBuf>,
         /// Output benchmark results (or --list) as JSON on stdout
@@ -134,7 +137,11 @@ fn run(cli: Cli) -> Result<i32> {
                 return Ok(0);
             }
             let spec = model.as_deref().unwrap_or("");
-            let report = bench::run(&cfg, spec, dir.as_deref(), no_preview_cap)?;
+            let Some(dir) = dir.as_deref() else {
+                eprintln!("{}", bench::missing_dir_help(spec));
+                return Ok(2);
+            };
+            let report = bench::run(&cfg, spec, dir, no_preview_cap)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {

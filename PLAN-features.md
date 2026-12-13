@@ -664,7 +664,10 @@ Live-Vorschau `Capabilities::preview_window` (bei Parakeet 2,0 s, in der Ausgabe
 das ungedeckelte wachsende Präfix (zum Vergleich mit der Handmessung aus Abschnitt 3.1). Liegen passende `<id>.txt`
 vor, werden CER und WER (gesamt und je Datei) mit offengelegter sprachunabhängiger Normalisierung berechnet
 (Kleinschreibung, Bindestriche/Gedankenstriche als Leerzeichen, übrige Satzzeichen entfernt, Leerraum zusammengefasst);
-ohne `.txt` läuft nur die Latenzmessung. Tabelle auf stdout als Vorgabe, `--json` für JSON; Wortlaute der Dateien und
+ohne `.txt` läuft nur die Latenzmessung. Ohne `--dir` misst der Befehl nichts (keine synthetischen oder mitgelieferten
+Proben, Entscheidung Daniel 13.12.2026), sondern beendet sich mit Exit-Code 2 und einer kurzen Anleitung zum Anlegen
+des Ordners (3 bis 5 eigene Sätze als `<id>.wav` mit `<id>.txt`, dann `dictate bench <Modell> --dir <Ordner>`, auch in
+`--help` und README dokumentiert). Tabelle auf stdout als Vorgabe, `--json` für JSON; Wortlaute der Dateien und
 Transkripte landen weder in Logs (auf Stufe `TRACE` geprüft) noch in Tabelle oder JSON. Tests: `bench::tests`
 (Attrappe-Engine: einmaliges Laden, `preview_window` vs. `--no-preview-cap`, Latenz-only ohne `.txt`, Normalisierung,
 `VmHWM`/`nvidia-smi`-Parser, Katalog) und `tests/bench.rs` (`TRACE`-Log-Mitschnitt, CLI `--list`/`--list --json`).
