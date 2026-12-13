@@ -482,7 +482,7 @@ fn when_no_source_remains_the_dictation_fails_cleanly_and_the_microphone_closes(
     // kein Fehler sofort (Wechsel im Gang), aber nach SETUP_TIMEOUT (3 s) und nicht stecken geblieben
     let events = sub.until(|e| matches!(e, Event::Final { .. } | Event::Error { .. } | Event::State { state: State::Error }));
     assert!(!events.iter().any(|e| matches!(e, Event::Final { .. })), "{events:?}");
-    if let Some(Event::Error { msg }) = events.iter().find(|e| matches!(e, Event::Error { .. })) {
+    if let Some(Event::Error { msg, .. }) = events.iter().find(|e| matches!(e, Event::Error { .. })) {
         assert!(msg.contains("no default audio source"), "{msg}");
     }
     assert!(t.elapsed() >= Duration::from_millis(2500), "failed after {:?}: not given the time to find a new default", t.elapsed());

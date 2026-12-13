@@ -86,35 +86,74 @@ pub struct Ctl {
     pub diag: Mutex<Option<dictate::diagnose::service::DiagDeps>>,
     /// Dateien im Zustandsordner (`state/dictate/<Name>`, neben `history.jsonl`), angelegt vor dem Start des Daemons
     pub state_files: Mutex<Vec<(String, String)>>,
+    /// Per-model tracking for E5 multi-engine cache tests
+    pub loaded_models: Mutex<Vec<PathBuf>>,
+    pub unloaded_models: Mutex<Vec<PathBuf>>,
+    pub finished_models: Mutex<Vec<PathBuf>>,
+    pub live_sessions: AtomicUsize,
+    pub peak_sessions: AtomicUsize,
+    pub live_gpu_sessions: AtomicUsize,
+    pub peak_gpu_sessions: AtomicUsize,
+    /// If set, only paths in this list report `uses_gpu = true` (independent of build features)
+    pub gpu_models: Mutex<Option<Vec<PathBuf>>>,
+    /// Specific model paths that report missing in `Backend::problem`
+    pub missing_models: Mutex<Vec<PathBuf>>,
+    /// Specific model paths that fail in `Backend::load`
+    pub fail_load_models: Mutex<Vec<PathBuf>>,
 }
 
 pub struct MockBackend(pub Arc<Ctl>);
 
 struct MockSession {
     ctl: Arc<Ctl>,
+    model_path: PathBuf,
+    gpu: bool,
     samples: usize,
     since_tick: usize,
     ticks: usize,
 }
 
 impl Backend for MockBackend {
-    fn load(&self, _cfg: &Config) -> Result<Box<dyn Session>> {
+    fn load(&self, cfg: &Config) -> Result<Box<dyn Session>> {
         std::thread::sleep(Duration::from_millis(self.0.load_delay_ms.load(Ordering::SeqCst)));
-        if self.0.load_fail.load(Ordering::SeqCst) {
+        let path = cfg.model_path();
+        if self.0.load_fail.load(Ordering::SeqCst) || self.0.fail_load_models.lock().unwrap().contains(&path) {
             anyhow::bail!("mock load failure");
         }
+        let gpu = self.uses_gpu(cfg);
+        let total = self.0.live_sessions.fetch_add(1, Ordering::SeqCst) + 1;
+        self.0.peak_sessions.fetch_max(total, Ordering::SeqCst);
+        if gpu {
+            let g = self.0.live_gpu_sessions.fetch_add(1, Ordering::SeqCst) + 1;
+            self.0.peak_gpu_sessions.fetch_max(g, Ordering::SeqCst);
+        }
         self.0.loads.fetch_add(1, Ordering::SeqCst);
-        Ok(Box::new(MockSession { ctl: self.0.clone(), samples: 0, since_tick: 0, ticks: 0 }))
+        self.0.loaded_models.lock().unwrap().push(path.clone());
+        Ok(Box::new(MockSession { ctl: self.0.clone(), model_path: path, gpu, samples: 0, since_tick: 0, ticks: 0 }))
     }
 
-    fn problem(&self, _cfg: &Config) -> Option<String> {
-        self.0.model_missing.load(Ordering::SeqCst).then(|| "Speech model or Silero VAD is missing".into())
+    fn problem(&self, cfg: &Config) -> Option<String> {
+        let missing = self.0.model_missing.load(Ordering::SeqCst) || self.0.missing_models.lock().unwrap().contains(&cfg.model_path());
+        missing.then(|| "Speech model or Silero VAD is missing".into())
+    }
+
+    fn uses_gpu(&self, cfg: &Config) -> bool {
+        if let Some(list) = self.0.gpu_models.lock().unwrap().as_ref() {
+            list.contains(&cfg.model_path())
+        } else {
+            dictate::models::uses_gpu(&cfg.model_path())
+        }
     }
 }
 
 impl Drop for MockSession {
     fn drop(&mut self) {
         self.ctl.unloads.fetch_add(1, Ordering::SeqCst);
+        self.ctl.live_sessions.fetch_sub(1, Ordering::SeqCst);
+        if self.gpu {
+            self.ctl.live_gpu_sessions.fetch_sub(1, Ordering::SeqCst);
+        }
+        self.ctl.unloaded_models.lock().unwrap().push(self.model_path.clone());
     }
 }
 
@@ -143,6 +182,7 @@ impl Session for MockSession {
     }
     fn finish(&mut self) -> Result<String> {
         std::thread::sleep(Duration::from_millis(self.ctl.finish_delay_ms.load(Ordering::SeqCst)));
+        self.ctl.finished_models.lock().unwrap().push(self.model_path.clone());
         match self.ctl.finish_text.lock().unwrap().clone() {
             Some(t) => Ok(t),
             None => Ok(format!("Grüße samples={}", self.samples)),

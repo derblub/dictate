@@ -69,7 +69,7 @@ fn final_text(ev: &[Event]) -> String {
 }
 
 fn errors(ev: &[Event]) -> Vec<String> {
-    ev.iter().filter_map(|e| if let Event::Error { msg } = e { Some(msg.clone()) } else { None }).collect()
+    ev.iter().filter_map(|e| if let Event::Error { msg, .. } = e { Some(msg.clone()) } else { None }).collect()
 }
 
 #[test]

@@ -331,7 +331,7 @@ fn undo_only_works_in_the_same_app_and_without_history_it_reports() {
     h.cmd("stop");
     let ev = s.until(|e| matches!(e, Event::Final { .. }));
     s.until_state(State::Idle);
-    assert!(ev.iter().any(|e| matches!(e, Event::Error { msg } if msg == "Nothing to undo")), "{ev:?}");
+    assert!(ev.iter().any(|e| matches!(e, Event::Error { msg, .. } if msg == "Nothing to undo")), "{ev:?}");
     match ev.last().unwrap() {
         Event::Final { text, keys, .. } => assert!(text.is_empty() && keys.is_empty()),
         e => panic!("{e:?}"),

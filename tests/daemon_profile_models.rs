@@ -1,0 +1,285 @@
+// Copyright (C) 2026 Daniel Kurdoghlian
+// Pushing Pixels, Vienna <https://pushingpixels.at>
+//
+// This program is free software; you can redistribute it and/or modify it
+// under the terms of the GNU General Public License as published by the Free
+// Software Foundation; either version 3 of the License, or (at your option)
+// any later version.
+//
+// This program is distributed in the hope that it will be useful, but
+// WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+// or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+// for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, see <https://www.gnu.org/licenses>.
+//
+// Additional permission under GNU GPL version 3 section 7
+//
+// If you modify this Program, or any covered work, by linking or combining
+// it with NVIDIA CUDA (the libraries of the NVIDIA CUDA Toolkit, such as
+// libcudart, libcublas and libcublasLt, and the CUDA driver library libcuda
+// of the NVIDIA driver) (or a modified version of that library), containing
+// parts covered by the terms of the NVIDIA CUDA Toolkit End User License
+// Agreement or the NVIDIA Driver License Agreement, the licensors of this
+// Program grant you additional permission to convey the resulting work.
+
+//! E5: Per-profile speech model choice, LRU engine cache (RAM and VRAM limits), window switching without losing
+//! dictations, and E3a missing/unloadable profile model handling.
+mod daemon_common;
+
+use daemon_common::*;
+use dictate::config::{Config, ProfileCfg};
+use dictate::daemon::{MAX_GPU_ENGINES, MAX_LOADED_ENGINES};
+use dictate::protocol::{Event, State};
+use serde_json::json;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+fn dictate_app(h: &Harness, s: &mut Sub, app: Option<&str>, raw: &str) -> String {
+    *h.ctl.finish_text.lock().unwrap() = Some(raw.to_string());
+    let r = match app {
+        Some(a) => h.req(&json!({"cmd": "start", "app": a}).to_string()),
+        None => h.req(r#"{"cmd":"start"}"#),
+    };
+    assert_eq!(r["ok"], true, "{r}");
+    h.cmd("stop");
+    let ev = s.until(|e| matches!(e, Event::Final { .. }));
+    s.until_state(State::Idle);
+    match ev.last().unwrap().clone() {
+        Event::Final { text, cancelled: false, .. } => text,
+        e => panic!("unexpected {e:?}"),
+    }
+}
+
+fn window_dictate(h: &Harness, s: &mut Sub, app: Option<&str>, raw: &str, stop_before_focus: bool) -> (String, u64) {
+    *h.ctl.finish_text.lock().unwrap() = Some(raw.to_string());
+    let stream = UnixStream::connect(&h.sock).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut conn = BufReader::new(stream);
+    writeln!(conn.get_mut(), r#"{{"cmd":"window_start"}}"#).unwrap();
+    let mut line = String::new();
+    conn.read_line(&mut line).unwrap();
+    let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["focus_pending"], true, "{reply}");
+
+    s.until(|e| matches!(e, Event::Level { .. }));
+    if stop_before_focus {
+        h.cmd("stop");
+        writeln!(conn.get_mut(), "{}", serde_json::to_string(&app).unwrap()).unwrap();
+    } else {
+        writeln!(conn.get_mut(), "{}", serde_json::to_string(&app).unwrap()).unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        h.cmd("stop");
+    }
+
+    let ev = s.until(|e| matches!(e, Event::Final { .. }));
+    s.until_state(State::Idle);
+    match ev.last().unwrap().clone() {
+        Event::Final { text, cancelled: false, audio_ms, .. } => (text, audio_ms),
+        e => panic!("unexpected {e:?}"),
+    }
+}
+
+fn profile(name: &str, app: &str, model: &str) -> ProfileCfg {
+    ProfileCfg { name: name.into(), match_class: vec![app.into()], capitalize_first: true, model: model.into(), ..ProfileCfg::default() }
+}
+
+/// Switching windows between a GPU global model (Whisper CUDA) and a CPU profile model (Parakeet CPU) lazy-loads on
+/// first use, keeps both resident for instant switching, and never loses a dictation (even when stopping while loading
+/// or during pending focus IPC).
+#[test]
+fn profile_model_switches_cleanly_across_windows_without_losing_dictation() {
+    let ctl = Arc::new(Ctl::default());
+    let global = PathBuf::from("/models/whisper-global.bin");
+    let parakeet = PathBuf::from("/models/parakeet-cpu");
+    *ctl.gpu_models.lock().unwrap() = Some(vec![global.clone()]);
+
+    let mut cfg = quick_cfg();
+    cfg.model = global.display().to_string();
+    cfg.profiles = vec![profile("notes", "obsidian", &parakeet.display().to_string()), profile("plain", "kitty", "")];
+    let h = Harness::start_with(cfg, ctl.clone());
+    h.wait_state("idle");
+    let mut s = h.subscribe();
+    s.until_state(State::Idle);
+
+    // Startup preloaded only the global model, not the profile's model.
+    assert_eq!(*ctl.loaded_models.lock().unwrap(), vec![global.clone()]);
+
+    // Profile without its own model uses the global model (no extra load).
+    assert_eq!(dictate_app(&h, &mut s, Some("kitty"), "Global one."), "Global one. ");
+    assert_eq!(ctl.loads.load(Ordering::SeqCst), 1);
+
+    // First use of the profile with a custom model lazy-loads it, even when stop arrives during a slow load + pending focus.
+    ctl.load_delay_ms.store(200, Ordering::SeqCst);
+    let (text, audio_ms) = window_dictate(&h, &mut s, Some("obsidian"), "Parakeet first.", true);
+    assert_eq!(text, "Parakeet first. ");
+    assert!(audio_ms > 0, "buffered audio must not be lost during model switch");
+    assert_eq!(*ctl.loaded_models.lock().unwrap(), vec![global.clone(), parakeet.clone()]);
+    assert_eq!(ctl.unloads.load(Ordering::SeqCst), 0, "1 GPU + 1 CPU stay resident together");
+
+    // Switching back and forth between windows hits the cache with zero reloads.
+    ctl.load_delay_ms.store(0, Ordering::SeqCst);
+    let (text, _) = window_dictate(&h, &mut s, Some("firefox"), "Back to global.", false);
+    assert_eq!(text, "Back to global. ");
+    let (text, _) = window_dictate(&h, &mut s, Some("obsidian"), "Back to parakeet.", false);
+    assert_eq!(text, "Back to parakeet. ");
+    assert_eq!(ctl.loads.load(Ordering::SeqCst), 2);
+    assert_eq!(ctl.unloads.load(Ordering::SeqCst), 0);
+    assert_eq!(*ctl.finished_models.lock().unwrap(), vec![global.clone(), parakeet.clone(), global, parakeet]);
+    assert_eq!(ctl.peak_sessions.load(Ordering::SeqCst), MAX_LOADED_ENGINES);
+    assert_eq!(ctl.peak_gpu_sessions.load(Ordering::SeqCst), MAX_GPU_ENGINES);
+}
+
+/// Memory (at most 2 engines) and VRAM (at most 1 GPU engine) limits are enforced before every load.
+#[test]
+fn memory_and_vram_limits_evict_before_loading() {
+    let ctl = Arc::new(Ctl::default());
+    let gpu_a = PathBuf::from("/models/whisper-a.bin");
+    let gpu_b = PathBuf::from("/models/whisper-b.bin");
+    let cpu_a = PathBuf::from("/models/parakeet-a");
+    let cpu_b = PathBuf::from("/models/parakeet-b");
+    let cpu_c = PathBuf::from("/models/parakeet-c");
+    *ctl.gpu_models.lock().unwrap() = Some(vec![gpu_a.clone(), gpu_b.clone()]);
+
+    let mut cfg = quick_cfg();
+    cfg.model = gpu_a.display().to_string();
+    cfg.profiles = vec![
+        profile("p_gpu_b", "app-gpu-b", &gpu_b.display().to_string()),
+        profile("p_cpu_a", "app-cpu-a", &cpu_a.display().to_string()),
+        profile("p_cpu_b", "app-cpu-b", &cpu_b.display().to_string()),
+        profile("p_cpu_c", "app-cpu-c", &cpu_c.display().to_string()),
+    ];
+    let h = Harness::start_with(cfg, ctl.clone());
+    h.wait_state("idle");
+    let mut s = h.subscribe();
+    s.until_state(State::Idle);
+
+    // 1. Load CPU A alongside GPU A: both stay loaded (2 total, 1 GPU).
+    dictate_app(&h, &mut s, Some("app-cpu-a"), "cpu a");
+    assert_eq!(ctl.live_sessions.load(Ordering::SeqCst), 2);
+    assert_eq!(ctl.live_gpu_sessions.load(Ordering::SeqCst), 1);
+
+    // 2. Switch to GPU B: evicts GPU A BEFORE loading GPU B, keeping CPU A resident.
+    dictate_app(&h, &mut s, Some("app-gpu-b"), "gpu b");
+    assert_eq!(*ctl.unloaded_models.lock().unwrap(), vec![gpu_a.clone()]);
+    assert_eq!(ctl.live_sessions.load(Ordering::SeqCst), 2);
+    assert_eq!(ctl.live_gpu_sessions.load(Ordering::SeqCst), 1);
+
+    // 3. CPU A is still cached (no reload), then CPU B evicts LRU (GPU B).
+    dictate_app(&h, &mut s, Some("app-cpu-a"), "cpu a hit");
+    assert_eq!(ctl.loads.load(Ordering::SeqCst), 3);
+    dictate_app(&h, &mut s, Some("app-cpu-b"), "cpu b");
+    assert_eq!(*ctl.unloaded_models.lock().unwrap(), vec![gpu_a, gpu_b]);
+    assert_eq!(ctl.live_gpu_sessions.load(Ordering::SeqCst), 0);
+
+    // 4. Third CPU model evicts LRU (CPU A) before loading CPU C.
+    dictate_app(&h, &mut s, Some("app-cpu-c"), "cpu c");
+    assert_eq!(ctl.unloaded_models.lock().unwrap().last(), Some(&cpu_a));
+    assert_eq!(ctl.live_sessions.load(Ordering::SeqCst), 2);
+
+    // Peak counts never exceeded limits at any moment (including during load).
+    assert!(ctl.peak_sessions.load(Ordering::SeqCst) <= MAX_LOADED_ENGINES);
+    assert!(ctl.peak_gpu_sessions.load(Ordering::SeqCst) <= MAX_GPU_ENGINES);
+}
+
+/// Missing or unloadable profile models never silently fall back to the global model: they fail that dictation with a
+/// clear error naming profile and model and trigger E3a's `model_missing` path while leaving other profiles intact.
+#[test]
+fn missing_or_unloadable_profile_model_fails_without_fallback_and_leaves_others_working() {
+    let ctl = Arc::new(Ctl::default());
+    let global = PathBuf::from("/models/whisper-global.bin");
+    let missing = PathBuf::from("/models/missing-parakeet");
+    let broken = PathBuf::from("/models/broken.bin");
+    *ctl.missing_models.lock().unwrap() = vec![missing.clone()];
+    *ctl.fail_load_models.lock().unwrap() = vec![broken.clone()];
+
+    let mut cfg = quick_cfg();
+    cfg.model = global.display().to_string();
+    cfg.profiles = vec![profile("mail", "thunderbird", &missing.display().to_string()), profile("chat", "signal", &broken.display().to_string())];
+    let h = Harness::start_with(cfg, ctl.clone());
+    h.wait_state("idle");
+    let mut s = h.subscribe();
+    s.until_state(State::Idle);
+
+    // 1. Direct `start` with known app + missing profile model: synchronous E3a error naming profile and model.
+    let r = h.req(r#"{"cmd":"start","app":"thunderbird"}"#);
+    assert_eq!(r["ok"], false, "{r}");
+    assert_eq!(r["model_missing"], true, "{r}");
+    let err = r["error"].as_str().unwrap_or_default();
+    assert!(err.contains("mail") && err.contains("/models/missing-parakeet") && err.contains("Settings › Model"), "{err}");
+    assert_eq!(h.state(), "idle");
+    assert_eq!(ctl.opens.load(Ordering::SeqCst), 0);
+
+    // 2. `window_start` (pending focus) + missing profile model: async Error event with `model_missing: true` + cancelled Final.
+    let stream = UnixStream::connect(&h.sock).unwrap();
+    let mut conn = BufReader::new(stream);
+    writeln!(conn.get_mut(), r#"{{"cmd":"window_start"}}"#).unwrap();
+    let mut line = String::new();
+    conn.read_line(&mut line).unwrap();
+    writeln!(conn.get_mut(), r#""thunderbird""#).unwrap();
+    let ev = s.until(|e| matches!(e, Event::Final { .. }));
+    assert!(
+        ev.iter().any(|e| matches!(e, Event::Error { msg, model_missing: true } if msg.contains("mail") && msg.contains("/models/missing-parakeet"))),
+        "{ev:?}"
+    );
+    assert!(matches!(ev.last(), Some(Event::Final { cancelled: true, .. })));
+    s.until_state(State::Idle);
+    assert_eq!(ctl.unloads.load(Ordering::SeqCst), 0, "missing profile model check must not evict cached global model");
+
+    // 3. Unloadable profile model (`load` fails): clear error naming profile and model + `model_missing: true`, no fallback.
+    let r = h.req(r#"{"cmd":"start","app":"signal"}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    let ev = s.until(|e| matches!(e, Event::Final { .. }));
+    assert!(ev.iter().any(|e| matches!(e, Event::Error { msg, model_missing: true } if msg.contains("chat") && msg.contains("/models/broken.bin"))), "{ev:?}");
+    assert!(matches!(ev.last(), Some(Event::Final { cancelled: true, .. })));
+    s.until_state(State::Idle);
+
+    // 4. Other profiles and global dictation remain completely unaffected (even if a GPU load failure evicted global
+    // before attempting the load, global reloads cleanly on the next dictation).
+    assert_eq!(dictate_app(&h, &mut s, Some("firefox"), "Still works."), "Still works. ");
+    assert_eq!(*ctl.finished_models.lock().unwrap(), vec![global]);
+    assert!(ctl.peak_gpu_sessions.load(Ordering::SeqCst) <= MAX_GPU_ENGINES);
+}
+
+/// Live profile changes evict removed/replaced profile models without reloading the global model, and per-model idle
+/// unload drops idle engines when `idle_unload_s` elapses.
+#[test]
+fn live_profile_edit_evicts_unused_model_and_idle_unload_frees_cached_engines() {
+    let ctl = Arc::new(Ctl::default());
+    let global = PathBuf::from("/models/whisper-global.bin");
+    let custom = PathBuf::from("/models/parakeet-cpu");
+    *ctl.gpu_models.lock().unwrap() = Some(vec![global.clone()]);
+
+    let mut cfg = Config { idle_unload_s: 1, model: global.display().to_string(), ..Config::default() };
+    cfg.profiles = vec![profile("notes", "obsidian", &custom.display().to_string())];
+    let h = Harness::start_with_file_ctl(cfg, ctl.clone());
+    h.wait_state("idle");
+    let mut s = h.subscribe();
+    s.until_state(State::Idle);
+
+    // Load custom profile model alongside global.
+    dictate_app(&h, &mut s, Some("obsidian"), "hello");
+    assert_eq!(ctl.live_sessions.load(Ordering::SeqCst), 2);
+
+    // Removing the profile model via live `set_config` drops it without reloading global.
+    let r = h.req(r#"{"cmd":"set_config","config":{"profiles":[]}}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["reload"], "live");
+    h.wait_until("orphaned profile model evicted", || ctl.live_sessions.load(Ordering::SeqCst) == 1);
+    assert_eq!(*ctl.unloaded_models.lock().unwrap(), vec![custom]);
+    assert_eq!(ctl.loads.load(Ordering::SeqCst), 2, "global model was not reloaded");
+
+    // Idle unload frees the remaining global model after `idle_unload_s`.
+    let t = Instant::now();
+    while ctl.live_sessions.load(Ordering::SeqCst) > 0 {
+        assert!(t.elapsed() < Duration::from_secs(4), "global model not unloaded on idle");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(ctl.unloads.load(Ordering::SeqCst), 2);
+}

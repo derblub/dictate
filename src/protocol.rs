@@ -779,6 +779,10 @@ impl Reply {
     }
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 /// Events an Subscriber.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "lowercase")]
@@ -809,6 +813,9 @@ pub enum Event {
     },
     Error {
         msg: String,
+        /// True when a missing or unavailable model prevented dictation (triggers Settings › Model like E3a).
+        #[serde(default, skip_serializing_if = "is_false")]
+        model_missing: bool,
     },
     /// Overlay-Einstellungen für `dictate-ui`; direkt nach dem State-Event beim Subscribe und nach jeder Änderung
     Overlay {
@@ -1212,5 +1219,11 @@ mod tests {
         assert_eq!(serde_json::from_str::<Event>(&o.to_json()).unwrap(), o);
         let t = Event::Terminals { classes: vec!["Alacritty".into(), "my\tterm".into()] };
         assert_eq!(t.to_json(), r#"{"event":"terminals","classes":["Alacritty","my\tterm"]}"#);
+        let err = Event::Error { msg: "boom".into(), model_missing: false };
+        assert_eq!(err.to_json(), r#"{"event":"error","msg":"boom"}"#);
+        assert_eq!(serde_json::from_str::<Event>(&err.to_json()).unwrap(), err);
+        let missing = Event::Error { msg: "Profile \"mail\" model \"m.bin\": missing".into(), model_missing: true };
+        assert!(missing.to_json().contains(r#""model_missing":true"#));
+        assert_eq!(serde_json::from_str::<Event>(&missing.to_json()).unwrap(), missing);
     }
 }

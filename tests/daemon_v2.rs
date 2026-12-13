@@ -425,7 +425,7 @@ fn meter_reports_a_failing_microphone() {
     h.ctl.audio_fail.store(true, Ordering::SeqCst);
     assert_eq!(h.req(r#"{"cmd":"meter","on":true}"#)["ok"], true);
     let ev = sub.until(|e| matches!(e, Event::Error { .. }));
-    let Event::Error { msg } = ev.last().unwrap() else { panic!() };
+    let Event::Error { msg, .. } = ev.last().unwrap() else { panic!() };
     assert!(msg.contains("cannot open audio source"), "{msg}");
     h.wait_until("meter off", || h.ctl.live_recordings.load(Ordering::SeqCst) == 0);
     assert_eq!(h.state(), "idle", "a failing meter is not an error state");

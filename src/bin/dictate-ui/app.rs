@@ -590,12 +590,26 @@ fn handle_msg(this: &Shared, msg: Msg) {
             };
             apply(this, outs);
             match opened {
-                Some(true) => notice(this, "Speech model missing · Opening Model settings".into(), NoticeKind::Info),
-                Some(false) => notice(this, "Speech model missing · Open dictate-settings › Model".into(), NoticeKind::Error),
+                Some(ok) => show_model_missing(this, msg, ok),
                 None => notice(this, msg, NoticeKind::Error),
             }
         }
     }
+}
+
+fn show_model_missing(this: &Shared, msg: String, opened: bool) {
+    let text = if msg.starts_with("Profile ") {
+        if opened {
+            msg
+        } else {
+            format!("{} · Open dictate-settings › Model", msg.trim_end_matches(" (opening Settings › Model)"))
+        }
+    } else if opened {
+        "Speech model missing · Opening Model settings".into()
+    } else {
+        "Speech model missing · Open dictate-settings › Model".into()
+    };
+    notice(this, text, if opened { NoticeKind::Info } else { NoticeKind::Error });
 }
 
 fn event(this: &Shared, ev: Event) {
@@ -753,7 +767,18 @@ fn event(this: &Shared, ev: Event) {
             apply_pal(this, effects);
             render(this);
         }
-        Event::Error { msg } => notice(this, format!("Dictation error: {msg}"), NoticeKind::Error),
+        Event::Error { msg, model_missing } => {
+            if model_missing {
+                let opened = {
+                    let mut a = this.borrow_mut();
+                    a.model_hint.hint.end();
+                    open_settings(a.pal_io.programs(), "model")
+                };
+                show_model_missing(this, msg, opened);
+            } else {
+                notice(this, format!("Dictation error: {msg}"), NoticeKind::Error);
+            }
+        }
         Event::Overlay { overlay } => {
             this.borrow_mut().overlay.apply_cfg(overlay);
             render(this);
