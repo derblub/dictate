@@ -102,7 +102,7 @@ unsafe extern "C" fn whisper_log_trampoline(level: u32, text: *const c_char, _us
 }
 
 /// Routes whisper.cpp and GGML logs through `tracing` (never to stderr) and monitors GPU backend fallback and model
-/// file errors during `WhisperContext::new_with_params` (52-S1, 52-M2).
+/// file errors during `WhisperContext::new_with_params` and `WhisperContext::create_state` (52-S1, 52-M2, R2-M2).
 fn install_logging_hooks() {
     WHISPER_LOG_INIT.call_once(|| {
         whisper_rs::install_logging_hooks();
@@ -351,6 +351,76 @@ pub struct WhisperEngine {
     threads: i32,
 }
 
+/// Runs `load_ctx` and `create_state` under `WHISPER_LOAD_LOCK` while monitoring whisper.cpp log output for silent
+/// GPU-to-CPU backend fallback (52-M2, R2-M2) and model-file errors (52-S1).
+fn init_whisper_with_watch<C, S, E1, E2>(
+    model: &Path,
+    cuda_build: bool,
+    load_ctx: impl FnOnce() -> std::result::Result<C, E1>,
+    create_state: impl FnOnce(&C) -> std::result::Result<S, E2>,
+) -> Result<(C, S)>
+where
+    E1: std::fmt::Display,
+    E2: std::fmt::Display,
+{
+    struct WatchReset;
+    impl Drop for WatchReset {
+        fn drop(&mut self) {
+            WHISPER_WATCHING.store(false, Ordering::Release);
+        }
+    }
+    enum InitErr {
+        Ctx(String),
+        State(String),
+        GpuFallback,
+    }
+
+    let _guard = WHISPER_LOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    WHISPER_GPU_FALLBACK_SEEN.store(false, Ordering::Release);
+    WHISPER_FILE_ERR_SEEN.store(false, Ordering::Release);
+    WHISPER_WATCHING.store(true, Ordering::Release);
+    let reset = WatchReset;
+
+    let res = (|| {
+        let ctx = load_ctx().map_err(|e| InitErr::Ctx(format!("loading model {}: {e}", model.display())))?;
+        if cuda_build && WHISPER_GPU_FALLBACK_SEEN.load(Ordering::Acquire) {
+            drop(ctx);
+            return Err(InitErr::GpuFallback);
+        }
+        let state = create_state(&ctx).map_err(|e| InitErr::State(format!("creating whisper state: {e}")))?;
+        if cuda_build && WHISPER_GPU_FALLBACK_SEEN.load(Ordering::Acquire) {
+            drop(state);
+            drop(ctx);
+            return Err(InitErr::GpuFallback);
+        }
+        Ok((ctx, state))
+    })();
+
+    drop(reset);
+    let file_err_seen = WHISPER_FILE_ERR_SEEN.load(Ordering::Acquire);
+    drop(_guard);
+
+    match res {
+        Ok(pair) => Ok(pair),
+        Err(InitErr::GpuFallback) => Err(super::cuda_load_err(super::CudaFailure::LoadFailed("whisper.cpp GPU backend failed to initialize".into()))),
+        Err(InitErr::Ctx(msg)) => {
+            if file_err_seen {
+                return Err(super::model_file_err(msg));
+            }
+            if cuda_build {
+                return Err(super::cuda_load_err(super::CudaFailure::LoadFailed(msg)));
+            }
+            Err(anyhow!("{msg}"))
+        }
+        Err(InitErr::State(msg)) => {
+            if cuda_build {
+                return Err(super::cuda_load_err(super::CudaFailure::LoadFailed(msg)));
+            }
+            Err(anyhow!("{msg}"))
+        }
+    }
+}
+
 impl WhisperEngine {
     pub fn load(cfg: &Config) -> Result<WhisperEngine> {
         // whisper.cpp/ggml-Logs über tracing (target whisper_rs::*), nicht auf stderr
@@ -367,53 +437,12 @@ impl WhisperEngine {
         if cuda_device_count() == 0 {
             return Err(super::cuda_load_err(super::CudaFailure::NoDevice));
         }
-        let ctx = {
-            let _guard = WHISPER_LOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            WHISPER_GPU_FALLBACK_SEEN.store(false, Ordering::Release);
-            WHISPER_FILE_ERR_SEEN.store(false, Ordering::Release);
-            WHISPER_WATCHING.store(true, Ordering::Release);
-            let res = WhisperContext::new_with_params(&model, WhisperContextParameters::default());
-            WHISPER_WATCHING.store(false, Ordering::Release);
-            let gpu_fallback_seen = WHISPER_GPU_FALLBACK_SEEN.load(Ordering::Acquire);
-            let file_err_seen = WHISPER_FILE_ERR_SEEN.load(Ordering::Acquire);
-            match res {
-                Ok(ctx) => {
-                    #[cfg(feature = "cuda")]
-                    if gpu_fallback_seen {
-                        drop(ctx);
-                        return Err(super::cuda_load_err(super::CudaFailure::LoadFailed("whisper.cpp GPU backend failed to initialize".into())));
-                    }
-                    #[cfg(not(feature = "cuda"))]
-                    let _ = gpu_fallback_seen;
-                    ctx
-                }
-                Err(e) => {
-                    let msg = format!("loading model {}: {e}", model.display());
-                    if file_err_seen {
-                        return Err(super::model_file_err(msg));
-                    }
-                    #[cfg(feature = "cuda")]
-                    {
-                        return Err(super::cuda_load_err(super::CudaFailure::LoadFailed(msg)));
-                    }
-                    #[cfg(not(feature = "cuda"))]
-                    {
-                        return Err(anyhow!("{msg}"));
-                    }
-                }
-            }
-        };
-        let state = ctx.create_state().map_err(|e| {
-            let msg = format!("creating whisper state: {e}");
-            #[cfg(feature = "cuda")]
-            {
-                super::cuda_load_err(super::CudaFailure::LoadFailed(msg))
-            }
-            #[cfg(not(feature = "cuda"))]
-            {
-                anyhow!("{msg}")
-            }
-        })?;
+        let (ctx, state) = init_whisper_with_watch(
+            &model,
+            cfg!(feature = "cuda"),
+            || WhisperContext::new_with_params(&model, WhisperContextParameters::default()),
+            |ctx| ctx.create_state(),
+        )?;
         let vad = SileroVad::load(cfg)?;
         Ok(WhisperEngine { state, vad, _ctx: ctx, language: cfg.language.clone(), session_language: None, threads: cfg.threads.max(1) as i32 })
     }
@@ -590,5 +619,37 @@ mod tests {
         assert!(whisper_model_file_error_logged("whisper_model_load: ERROR not all tensors loaded from model file"));
         assert!(whisper_model_file_error_logged("whisper_model_load: invalid model (bad ftype value 99)"));
         assert!(!whisper_model_file_error_logged("ggml_backend_cuda_buffer_type_alloc_buffer: failed to allocate"));
+    }
+
+    #[test]
+    fn whisper_log_watch_catches_cpu_fallback_during_create_state() {
+        let model = Path::new("/tmp/model.bin");
+        // Context init succeeds on GPU, then `whisper_init_state` logs a silent GPU->CPU fallback (R2-M2).
+        let err = init_whisper_with_watch(
+            model,
+            true,
+            || Ok::<_, &str>(()),
+            |_| {
+                let line = c"whisper_backend_init_gpu: failed to initialize CUDA0 backend\n";
+                unsafe { whisper_log_trampoline(4, line.as_ptr(), std::ptr::null_mut()) };
+                Ok::<_, &str>(())
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(super::super::cuda_failure(&err), Some(super::super::CudaFailure::LoadFailed(_))), "expected CudaFailure::LoadFailed, got {err:#}");
+        assert!(!WHISPER_WATCHING.load(Ordering::Acquire), "watch must turn off after init");
+
+        // In a non-CUDA build, the same log line during `create_state` is accepted.
+        init_whisper_with_watch(
+            model,
+            false,
+            || Ok::<_, &str>(()),
+            |_| {
+                let line = c"whisper_backend_init_gpu: no GPU found\n";
+                unsafe { whisper_log_trampoline(2, line.as_ptr(), std::ptr::null_mut()) };
+                Ok::<_, &str>(())
+            },
+        )
+        .unwrap();
     }
 }

@@ -626,7 +626,7 @@ fn format_model_missing_notice(msg: String, profile: Option<&str>, opened: bool)
 }
 
 fn format_error_notice(msg: String) -> String {
-    if msg.starts_with(protocol::GLOBAL_LOAD_PROFILE_ACTIVE_PREFIX) {
+    if msg.starts_with(protocol::GLOBAL_LOAD_PROFILE_ACTIVE_PREFIX) || msg.starts_with(protocol::BACKGROUND_LOAD_ERROR_PREFIX) {
         msg
     } else {
         format!("Dictation error: {msg}")
@@ -1952,7 +1952,7 @@ fn schedule_pal(this: &Shared) {
 #[cfg(test)]
 mod tests {
     use super::{format_error_notice, format_model_missing_notice};
-    use crate::protocol::{GLOBAL_LOAD_PROFILE_ACTIVE_PREFIX, OPENING_MODEL_SETTINGS};
+    use crate::protocol::{BACKGROUND_LOAD_ERROR_PREFIX, GLOBAL_LOAD_PROFILE_ACTIVE_PREFIX, OPENING_MODEL_SETTINGS};
 
     #[test]
     fn model_missing_notice_keeps_short_e3a_copy_and_preserves_specific_e5_and_e6_messages() {
@@ -1979,6 +1979,9 @@ mod tests {
         // 51-M2: global load failure during a running profile dictation must not prefix "Dictation error: ".
         let prof_active = format!("{GLOBAL_LOAD_PROFILE_ACTIVE_PREFIX} (cannot load model: boom)");
         assert_eq!(format_error_notice(prof_active.clone()), prof_active);
+        // R2-M3: background load failure outside any dictation must not prefix "Dictation error: ".
+        let bg_load = format!("{BACKGROUND_LOAD_ERROR_PREFIX}: CUDA GPU load failed (OOM)");
+        assert_eq!(format_error_notice(bg_load.clone()), bg_load);
         assert_eq!(format_error_notice("audio failed".into()), "Dictation error: audio failed");
     }
 }

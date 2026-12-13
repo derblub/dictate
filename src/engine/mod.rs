@@ -100,7 +100,6 @@ pub fn cuda_failure(err: &anyhow::Error) -> Option<&CudaFailure> {
     err.chain().find_map(|cause| cause.downcast_ref::<CudaLoadError>().map(|e| &e.0))
 }
 
-#[cfg(feature = "cuda")]
 pub(super) fn cuda_load_err(failure: CudaFailure) -> anyhow::Error {
     anyhow::Error::new(CudaLoadError(failure))
 }

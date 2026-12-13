@@ -401,15 +401,19 @@ fn transient_cuda_failure_without_parakeet_retries_and_preload_does_not_open_set
     let h = Harness::start_with(cfg, ctl.clone());
     let mut s = h.subscribe();
 
-    // 52-M1: preload fails outside any dictation -> notice (`model_missing: false`), must NOT open Settings.
+    // 52-M1 / R2-M3: preload fails outside any dictation -> notice (`model_missing: false`) with a non-dictation
+    // prefix (so dictate-ui never shows "Dictation error: …") and must NOT open Settings.
     let preload_ev = s.until(|e| matches!(e, Event::Error { .. }));
     assert!(
         preload_ev.iter().any(|e| matches!(
             e,
             Event::Error { msg, model_missing: false, profile: None }
-                if msg.contains("CUDA out of memory") && msg.contains("dictate-cpu") && !msg.contains("opening Settings")
+                if msg.starts_with(dictate::protocol::BACKGROUND_LOAD_ERROR_PREFIX)
+                    && msg.contains("CUDA out of memory")
+                    && msg.contains("dictate-cpu")
+                    && !msg.contains("opening Settings")
         )),
-        "preload error outside a session must send model_missing: false: {preload_ev:?}"
+        "preload error outside a session must send model_missing: false with background prefix: {preload_ev:?}"
     );
     s.until_state(State::Idle);
     assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 1);
@@ -439,11 +443,12 @@ fn transient_cuda_failure_without_parakeet_retries_and_preload_does_not_open_set
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// Regression (52-S2 scenario B): with Parakeet installed, a transient CUDA GPU load failure falls back to Parakeet
-/// temporarily, then retries CUDA automatically after the expiry window (`gpu_retry_after`, 60 s in production).
+/// Regression (52-S2 scenario B, R2-M1, R2-M4): with Parakeet installed, a transient CUDA GPU load failure falls back
+/// to Parakeet, retries CUDA in the background while idle after `gpu_retry_after`, and immediately drops the
+/// unreferenced Parakeet fallback from RAM once Whisper (CUDA) recovers (without waiting for `idle_unload_s`).
 #[test]
 fn transient_cuda_failure_with_parakeet_retries_cuda_after_expiry() {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     let tmp = temp_dir();
     let whisper = tmp.join("ggml-large-v3-turbo-q5_0.bin");
@@ -460,6 +465,7 @@ fn transient_cuda_failure_with_parakeet_retries_cuda_after_expiry() {
     *ctl.gpu_retry_after.lock().unwrap() = Some(Duration::from_millis(120));
 
     let mut cfg = quick_cfg();
+    cfg.idle_unload_s = 600;
     cfg.model = whisper.display().to_string();
     cfg.vad_model = vad.display().to_string();
     let h = Harness::start_with(cfg, ctl.clone());
@@ -470,23 +476,95 @@ fn transient_cuda_failure_with_parakeet_retries_cuda_after_expiry() {
     // Preload fell back to Parakeet.
     assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 2);
     assert_eq!(*ctl.loaded_models.lock().unwrap(), vec![parakeet.clone()]);
+    assert_eq!(ctl.live_sessions.load(Ordering::SeqCst), 1);
 
-    // Clear the GPU failure: before expiry, dictation still reuses cached Parakeet without probing GPU yet.
+    // Clear the GPU failure: before the retry timer fires, dictation still reuses cached Parakeet without probing GPU yet.
     ctl.fail_cuda_models.lock().unwrap().clear();
     assert_eq!(dictate_app(&h, &mut s, None, "Still fallback."), "Still fallback. ");
     assert_eq!(*ctl.finished_models.lock().unwrap(), vec![parakeet.clone()]);
     assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 2);
 
-    // After the retry window expires, the next dictation retries CUDA and switches back to Whisper (CUDA).
-    std::thread::sleep(Duration::from_millis(150));
-    assert_eq!(dictate_app(&h, &mut s, None, "Back on CUDA."), "Back on CUDA. ");
-    assert_eq!(*ctl.finished_models.lock().unwrap(), vec![parakeet, whisper.clone()]);
+    // Once idle reaches the retry deadline, CUDA recovers in the background and drops Parakeet from RAM immediately (R2-M4).
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while ctl.live_gpu_sessions.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "background CUDA retry did not recover Whisper");
+        std::thread::sleep(Duration::from_millis(15));
+    }
     assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 3);
     assert_eq!(ctl.live_gpu_sessions.load(Ordering::SeqCst), 1);
+    assert_eq!(ctl.live_sessions.load(Ordering::SeqCst), 1, "Parakeet fallback must leave RAM immediately after CUDA recovery (R2-M4)");
+    assert_eq!(*ctl.unloaded_models.lock().unwrap(), vec![parakeet.clone()]);
+
     let gc = h.req(r#"{"cmd":"get_config"}"#);
     assert_eq!(gc["engine"]["engine"], "Whisper (CUDA)", "{gc}");
     assert_eq!(gc["engine"]["fallback"], false, "{gc}");
     assert_eq!(gc["engine"]["cuda_unavailable"], false, "{gc}");
+
+    // Next dictation uses the already-loaded Whisper (CUDA) without another load.
+    assert_eq!(dictate_app(&h, &mut s, None, "Back on CUDA."), "Back on CUDA. ");
+    assert_eq!(*ctl.finished_models.lock().unwrap(), vec![parakeet, whisper.clone()]);
+    assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 3);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Regression (R2-M1): while the GPU stays broken, CUDA retries run in the background with exponential backoff (never
+/// stalling dictations, never flashing `State::Loading`, and never evicting the active Parakeet fallback).
+#[test]
+fn broken_cuda_backs_off_in_background_without_stalling_dictation() {
+    use std::time::{Duration, Instant};
+
+    let tmp = temp_dir();
+    let whisper = tmp.join("ggml-large-v3-turbo-q5_0.bin");
+    let vad = tmp.join("ggml-silero-v5.1.2.bin");
+    let parakeet = tmp.join("parakeet-tdt-0.6b-v3-int8");
+    create_whisper_file(&whisper);
+    std::fs::write(&vad, b"vad").unwrap();
+    create_parakeet_dir(&parakeet);
+
+    let ctl = Arc::new(Ctl::default());
+    *ctl.cuda_fallback_env.lock().unwrap() =
+        Some(CudaFallbackEnv { cuda_build: true, onnx_build: true, cuda_available: true, parakeet_path: parakeet.clone(), allow_fallback: true });
+    *ctl.fail_cuda_models.lock().unwrap() = vec![whisper.clone()];
+    // Short base cooldown (100 ms -> 200 ms -> 400 ms) so exponential backoff is observable quickly.
+    *ctl.gpu_retry_after.lock().unwrap() = Some(Duration::from_millis(100));
+
+    let mut cfg = quick_cfg();
+    cfg.idle_unload_s = 600;
+    cfg.model = whisper.display().to_string();
+    cfg.vad_model = vad.display().to_string();
+    let h = Harness::start_with(cfg, ctl.clone());
+    h.wait_state("idle");
+    let mut s = h.subscribe();
+    s.until_state(State::Idle);
+    assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 2);
+
+    // Wait for the first background retry (at ~100 ms) to fail; next backoff becomes 200 ms.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while ctl.load_attempts.load(Ordering::SeqCst) < 3 {
+        assert!(Instant::now() < deadline, "first background CUDA retry did not run");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let after_first_retry = Instant::now();
+    // Parakeet remained loaded throughout (never evicted/reloaded).
+    assert_eq!(ctl.unloads.load(Ordering::SeqCst), 0);
+    assert_eq!(ctl.live_sessions.load(Ordering::SeqCst), 1);
+
+    // Dictate right away: hits cached Parakeet with zero Whisper load attempts and no Loading state from the retry.
+    assert_eq!(dictate_app(&h, &mut s, None, "Fast fallback."), "Fast fallback. ");
+    assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 3, "dictation must not trigger a failing Whisper load");
+    assert_eq!(*ctl.finished_models.lock().unwrap(), vec![parakeet.clone()]);
+
+    // Wait for the second background retry and verify backoff grew beyond the 100 ms base interval.
+    let deadline2 = Instant::now() + Duration::from_secs(2);
+    while ctl.load_attempts.load(Ordering::SeqCst) < 4 {
+        assert!(Instant::now() < deadline2, "second background CUDA retry did not run");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let elapsed_between_retries = after_first_retry.elapsed();
+    assert!(elapsed_between_retries >= Duration::from_millis(150), "expected backed-off second retry (~200 ms > 100 ms base), got {elapsed_between_retries:?}");
+    assert_eq!(ctl.unloads.load(Ordering::SeqCst), 0);
+    assert_eq!(ctl.live_sessions.load(Ordering::SeqCst), 1);
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

@@ -118,23 +118,39 @@ pub trait Backend: Send + Sync + 'static {
     }
 }
 
-/// Default cooldown before retrying CUDA after a transient GPU load failure with Parakeet installed (52-S2).
+/// Initial cooldown before retrying CUDA in the background after a transient GPU load failure with Parakeet installed
+/// (52-S2, R2-M1). Consecutive failures double the wait up to `GPU_RETRY_MAX_FACTOR` times this base (60 s → 10 min).
 const GPU_RETRY_AFTER: Duration = Duration::from_secs(60);
+const GPU_RETRY_MAX_FACTOR: u32 = 10;
 
-/// Transient runtime CUDA load failure kept only while a usable Parakeet fallback is active (52-S2).
+fn gpu_retry_delay(base: Duration, failures: u32) -> Duration {
+    let shift = failures.saturating_sub(1).min(16);
+    let factor = 1u32.checked_shl(shift).unwrap_or(u32::MAX).min(GPU_RETRY_MAX_FACTOR);
+    base.saturating_mul(factor)
+}
+
+/// Transient runtime CUDA load failure kept while a usable Parakeet fallback is active (52-S2, R2-M1).
+/// Dictations stay on the active fallback; CUDA recovery is retried in the background while idle with backoff.
 #[derive(Clone, Debug)]
 struct RuntimeGpuFailure {
     detail: String,
-    expires_at: Instant,
+    next_retry_at: Instant,
+    failures: u32,
 }
 
-fn active_gpu_failure(slot: &Option<RuntimeGpuFailure>, now: Instant) -> Option<&str> {
-    slot.as_ref().filter(|f| now < f.expires_at).map(|f| f.detail.as_str())
+fn active_gpu_failure(slot: &Option<RuntimeGpuFailure>) -> Option<&str> {
+    slot.as_ref().map(|f| f.detail.as_str())
 }
 
 fn format_global_load_during_profile(err: &str) -> String {
     let base = err.trim_end_matches(protocol::OPENING_MODEL_SETTINGS);
     format!("{} ({base})", protocol::GLOBAL_LOAD_PROFILE_ACTIVE_PREFIX)
+}
+
+fn format_background_load_error(err: &str) -> String {
+    let base = err.trim_end_matches(protocol::OPENING_MODEL_SETTINGS);
+    let detail = base.strip_prefix("cannot load model: ").unwrap_or(base);
+    format!("{}: {detail}", protocol::BACKGROUND_LOAD_ERROR_PREFIX)
 }
 
 pub struct RealBackend;
@@ -253,6 +269,9 @@ enum CaptureApp {
 enum Work {
     /// Background preload/reload of the global model, tagged with Core's monotonic load sequence number.
     Load(u64),
+    /// Background CUDA recovery probe queued while idle after a transient GPU load failure (R2-M1), tagged with Core's
+    /// monotonic retry generation so stale results after a model change/unload are ignored.
+    RetryCuda(u64),
     /// Beginn einer Aufnahmesitzung mit dieser Generation und dem App-Namen (`app_id`) für das Profil;
     /// Audio anderer Generationen wird verworfen. `log_text` erlaubt Texte im Debug-Log (`DICTATE_DEBUG` und eine
     /// Aufnahme für ein Fenster; die Eingabe der Befehlspalette nie, W5 Durchsicht N1). `pending_load` carries the
@@ -322,6 +341,14 @@ enum Msg {
         cache: Vec<PathBuf>,
         engine_status: Option<crate::engine::EngineStatus>,
         runtime_gpu_failure: Option<Option<RuntimeGpuFailure>>,
+    },
+    /// Result of an idle background CUDA recovery probe (`Work::RetryCuda`, R2-M1)
+    CudaRetryDone {
+        gen: u64,
+        recovered: Option<PathBuf>,
+        cache: Vec<PathBuf>,
+        engine_status: Option<crate::engine::EngineStatus>,
+        runtime_gpu_failure: Option<RuntimeGpuFailure>,
     },
     /// Worker began loading a model for session `gen`
     SessionLoading(u64),
@@ -716,11 +743,7 @@ impl Worker {
 
     /// Loads or reuses the effective global model under E6's CUDA fallback policy.
     fn load_global_engine(&mut self) -> GlobalLoad {
-        let now = Instant::now();
-        if active_gpu_failure(&self.runtime_gpu_failure, now).is_none() {
-            self.runtime_gpu_failure = None;
-        }
-        let res = resolve_global(self.backend.as_ref(), &self.cfg, active_gpu_failure(&self.runtime_gpu_failure, now));
+        let res = resolve_global(self.backend.as_ref(), &self.cfg, active_gpu_failure(&self.runtime_gpu_failure));
         if self.cache.touch(&res.path).is_some() {
             let status = res.problem.is_none().then_some(res.status).flatten();
             return GlobalLoad::Loaded { path: res.path, status };
@@ -737,7 +760,8 @@ impl Worker {
         let t = Instant::now();
         match self.backend.load(&res.cfg) {
             Ok(mut s) => {
-                if !res.status.as_ref().is_some_and(|st| st.fallback) {
+                let is_fallback = res.status.as_ref().is_some_and(|st| st.fallback);
+                if !is_fallback {
                     self.runtime_gpu_failure = None;
                 }
                 match &res.status {
@@ -747,6 +771,10 @@ impl Worker {
                 }
                 s.set_log_text(false);
                 self.cache.insert(res.path.clone(), res.uses_gpu, s);
+                if !is_fallback {
+                    // R2-M4: release any unreferenced Parakeet fallback engine from RAM immediately once CUDA is back.
+                    self.cache.retain_referenced(&self.cfg, None);
+                }
                 GlobalLoad::Loaded { path: res.path, status: res.status }
             }
             Err(e) => {
@@ -755,7 +783,8 @@ impl Worker {
                         let detail = failure.to_string();
                         let fb = resolve_global(self.backend.as_ref(), &self.cfg, Some(&detail));
                         if fb.problem.is_none() && fb.status.as_ref().is_some_and(|st| st.fallback) {
-                            let record = RuntimeGpuFailure { detail: detail.clone(), expires_at: Instant::now() + self.backend.gpu_retry_after() };
+                            let delay = gpu_retry_delay(self.backend.gpu_retry_after(), 1);
+                            let record = RuntimeGpuFailure { detail: detail.clone(), next_retry_at: Instant::now() + delay, failures: 1 };
                             if self.cache.touch(&fb.path).is_some() {
                                 self.runtime_gpu_failure = Some(record);
                                 return GlobalLoad::Loaded { path: fb.path, status: fb.status };
@@ -809,6 +838,87 @@ impl Worker {
         }
     }
 
+    /// Probes CUDA in the background while the daemon is idle (R2-M1). Never blocks the dictation path; keeps the
+    /// active Parakeet fallback in cache with exponential backoff while CUDA remains broken, and drops Parakeet from
+    /// RAM immediately once CUDA recovers (R2-M4).
+    fn retry_cuda_in_background(&mut self, gen: u64) {
+        let Some(prev) = self.runtime_gpu_failure.clone() else {
+            let _ = self.core.send(Msg::CudaRetryDone { gen, recovered: None, cache: self.cache.paths(), engine_status: None, runtime_gpu_failure: None });
+            return;
+        };
+        let res = resolve_global(self.backend.as_ref(), &self.cfg, None);
+        if res.status.as_ref().is_some_and(|st| st.fallback) {
+            self.runtime_gpu_failure = None;
+            let _ =
+                self.core.send(Msg::CudaRetryDone { gen, recovered: None, cache: self.cache.paths(), engine_status: res.status, runtime_gpu_failure: None });
+            return;
+        }
+        if self.cache.touch(&res.path).is_some() {
+            self.runtime_gpu_failure = None;
+            self.cache.retain_referenced(&self.cfg, None);
+            let _ = self.core.send(Msg::CudaRetryDone {
+                gen,
+                recovered: Some(res.path),
+                cache: self.cache.paths(),
+                engine_status: res.problem.is_none().then_some(res.status).flatten(),
+                runtime_gpu_failure: None,
+            });
+            return;
+        }
+        if res.problem.is_some() {
+            let failures = prev.failures.saturating_add(1);
+            let delay = gpu_retry_delay(self.backend.gpu_retry_after(), failures);
+            let record = RuntimeGpuFailure { detail: prev.detail, next_retry_at: Instant::now() + delay, failures };
+            self.runtime_gpu_failure = Some(record.clone());
+            let _ =
+                self.core.send(Msg::CudaRetryDone { gen, recovered: None, cache: self.cache.paths(), engine_status: None, runtime_gpu_failure: Some(record) });
+            return;
+        }
+        // Prefer keeping the active fallback engine warm across a failed probe when another entry can be evicted first,
+        // while still enforcing MAX_LOADED_ENGINES and MAX_GPU_ENGINES before load.
+        let fb_path = resolve_global(self.backend.as_ref(), &self.cfg, Some(&prev.detail)).path;
+        if fb_path != res.path {
+            self.cache.touch(&fb_path);
+        }
+        self.cache.evict_before_load(&res.path, res.uses_gpu);
+        let t = Instant::now();
+        match self.backend.load(&res.cfg) {
+            Ok(mut s) => {
+                self.runtime_gpu_failure = None;
+                match &res.status {
+                    Some(st) => info!("speech engine: {} (CUDA recovered, loaded in {} ms)", st.engine, t.elapsed().as_millis()),
+                    None => info!("model loaded in {} ms (CUDA recovered)", t.elapsed().as_millis()),
+                }
+                s.set_log_text(false);
+                self.cache.insert(res.path.clone(), res.uses_gpu, s);
+                // R2-M4: release any unreferenced Parakeet fallback engine from RAM immediately once CUDA is back.
+                self.cache.retain_referenced(&self.cfg, None);
+                let _ = self.core.send(Msg::CudaRetryDone {
+                    gen,
+                    recovered: Some(res.path),
+                    cache: self.cache.paths(),
+                    engine_status: res.status,
+                    runtime_gpu_failure: None,
+                });
+            }
+            Err(e) => {
+                let failures = prev.failures.saturating_add(1);
+                let delay = gpu_retry_delay(self.backend.gpu_retry_after(), failures);
+                let detail = crate::engine::cuda_failure(&e).map_or_else(|| prev.detail, |f| f.to_string());
+                debug!("speech engine: background CUDA retry #{failures} failed (next retry in {} ms): {e:#}", delay.as_millis());
+                let record = RuntimeGpuFailure { detail, next_retry_at: Instant::now() + delay, failures };
+                self.runtime_gpu_failure = Some(record.clone());
+                let _ = self.core.send(Msg::CudaRetryDone {
+                    gen,
+                    recovered: None,
+                    cache: self.cache.paths(),
+                    engine_status: None,
+                    runtime_gpu_failure: Some(record),
+                });
+            }
+        }
+    }
+
     /// Verarbeitet einen Auftrag; `true` = beenden.
     fn handle(&mut self, w: Work, rx: &Receiver<Work>, next: &mut Option<Work>) -> bool {
         match w {
@@ -835,6 +945,9 @@ impl Worker {
                         });
                     }
                 }
+            }
+            Work::RetryCuda(gen) => {
+                self.retry_cuda_in_background(gen);
             }
             Work::Unload => {
                 self.cache.clear();
@@ -885,11 +998,7 @@ impl Worker {
 
                 // Global target (including profiles without their own `model` override): use E6 CUDA fallback policy.
                 if target.profile.is_none() {
-                    let now = Instant::now();
-                    if active_gpu_failure(&self.runtime_gpu_failure, now).is_none() {
-                        self.runtime_gpu_failure = None;
-                    }
-                    let res = resolve_global(self.backend.as_ref(), &self.cfg, active_gpu_failure(&self.runtime_gpu_failure, now));
+                    let res = resolve_global(self.backend.as_ref(), &self.cfg, active_gpu_failure(&self.runtime_gpu_failure));
                     // 52-M4: try the cached engine before checking `problem` so a loaded engine keeps working even if
                     // its file disappears on disk, matching `Core::start_listening`.
                     if let Some(s) = self.cache.touch(&res.path) {
@@ -1073,7 +1182,7 @@ impl Worker {
                 if reload_kind(&self.cfg, &cfg) == ReloadKind::Model {
                     self.runtime_gpu_failure = None;
                 }
-                let active_fail = active_gpu_failure(&self.runtime_gpu_failure, Instant::now());
+                let active_fail = active_gpu_failure(&self.runtime_gpu_failure);
                 let effective_global = resolve_global(self.backend.as_ref(), &cfg, active_fail).path;
                 self.cache.configure_all(&cfg);
                 self.cache.retain_referenced(&cfg, Some(&effective_global));
@@ -1331,8 +1440,12 @@ struct Core {
     rec_model: RecModel,
     /// Global `Loaded(Err)` message deferred while a `RecModel::Pending` session awaits focus resolution
     pending_global_load_err: Option<(String, bool)>,
-    /// Transient runtime GPU load failure kept while a usable Parakeet fallback is active (expires after `gpu_retry_after`, 52-S2)
+    /// Transient runtime GPU load failure kept while a usable Parakeet fallback is active (retried in background, R2-M1)
     runtime_gpu_failure: Option<RuntimeGpuFailure>,
+    /// Monotonic generation for background CUDA recovery probes; bumped when `runtime_gpu_failure` is reset
+    cuda_retry_gen: u64,
+    /// Whether a background `Work::RetryCuda` probe is currently in flight on the worker thread
+    cuda_retry_inflight: bool,
     /// Latest runtime engine choice and reason reported by the worker (E6, exposed in `get_config`)
     runtime_engine_status: Option<crate::engine::EngineStatus>,
     recording: Option<Box<dyn Send>>,
@@ -1451,11 +1564,19 @@ impl Core {
             let started = self.started?;
             return (self.cfg.max_listen_s > 0).then(|| started + Duration::from_secs(self.cfg.max_listen_s));
         }
-        if self.cfg.idle_unload_s == 0 || self.loads_inflight > 0 || self.session_loading.is_some() {
+        if self.cfg.idle_unload_s == 0 || self.loads_inflight > 0 || self.session_loading.is_some() || self.cuda_retry_inflight {
             return None;
         }
         let oldest = self.cached_models.iter().map(|(_, t)| *t).min()?;
         Some(oldest + Duration::from_secs(self.cfg.idle_unload_s))
+    }
+
+    /// Next time to probe CUDA recovery in the background while idle (R2-M1).
+    fn cuda_retry_deadline(&self) -> Option<Instant> {
+        if self.busy() || self.loads_inflight > 0 || self.session_loading.is_some() || self.cuda_retry_inflight {
+            return None;
+        }
+        self.runtime_gpu_failure.as_ref().map(|f| f.next_retry_at)
     }
 
     /// Nächste Frist des Kerns: die der Sitzung bzw. des Leerlaufs oder das Ende der Pegelmessung.
@@ -1465,6 +1586,10 @@ impl Core {
             (a, b) => a.or(b),
         };
         let a = match (a, self.standing_retry.filter(|_| self.cfg.features.preroll && !self.busy())) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let a = match (a, self.cuda_retry_deadline()) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
@@ -1508,12 +1633,18 @@ impl Core {
                                     if self.cached_models.is_empty() {
                                         self.runtime_gpu_failure = None;
                                         self.runtime_engine_status = None;
+                                        self.cuda_retry_gen += 1;
+                                        self.cuda_retry_inflight = false;
                                         let _ = self.work.send(Work::Unload);
                                     } else {
                                         let _ = self.work.send(Work::UnloadIdle(expired));
                                     }
                                 }
                             }
+                        }
+                        if self.cuda_retry_deadline().is_some_and(|d| d <= now) {
+                            self.cuda_retry_inflight = true;
+                            let _ = self.work.send(Work::RetryCuda(self.cuda_retry_gen));
                         }
                         self.publish_state();
                         continue;
@@ -1565,7 +1696,7 @@ impl Core {
     }
 
     fn global_resolution(&self) -> GlobalResolution {
-        resolve_global(self.backend.as_ref(), &self.cfg, active_gpu_failure(&self.runtime_gpu_failure, Instant::now()))
+        resolve_global(self.backend.as_ref(), &self.cfg, active_gpu_failure(&self.runtime_gpu_failure))
     }
 
     /// `window`: die Aufnahme gehört einem Fenster (sonst der Befehlspalette, deren Text nie ins Log darf)
@@ -1825,7 +1956,7 @@ impl Core {
 
     fn get_config(&self) -> Reply {
         let desired = self.desired();
-        let gpu_fail = (desired == &self.cfg).then(|| active_gpu_failure(&self.runtime_gpu_failure, Instant::now())).flatten();
+        let gpu_fail = (desired == &self.cfg).then(|| active_gpu_failure(&self.runtime_gpu_failure)).flatten();
         let res = resolve_global(self.backend.as_ref(), desired, gpu_fail);
         let engine_status = if desired == &self.cfg {
             match (&self.runtime_engine_status, &res.status) {
@@ -1953,6 +2084,8 @@ impl Core {
         if kind == ReloadKind::Model {
             self.runtime_gpu_failure = None;
             self.runtime_engine_status = None;
+            self.cuda_retry_gen += 1;
+            self.cuda_retry_inflight = false;
             if !self.cached_models.is_empty() || self.loads_inflight > 0 {
                 // Release cached models (RAM and VRAM) first, then reload the effective global model if runnable.
                 self.cached_models.clear();
@@ -2255,10 +2388,10 @@ impl Core {
                                 }
                             }
                         } else {
-                            // 52-M1: outside a dictation session (startup preload / background reload), send
-                            // `model_missing: false` so Settings does not open on its own; `get_config["model_hint"]`
-                            // handles the startup notice and Settings opens on the next dictation attempt.
-                            let notice_msg = e.trim_end_matches(protocol::OPENING_MODEL_SETTINGS).to_string();
+                            // 52-M1 / R2-M3: outside a dictation session (startup preload / background reload), send
+                            // `model_missing: false` with a distinct non-dictation prefix so Settings does not open
+                            // on its own and the overlay never displays "Dictation error: …".
+                            let notice_msg = format_background_load_error(&e);
                             if !model_missing {
                                 self.error = Some(notice_msg.clone());
                             }
@@ -2266,6 +2399,17 @@ impl Core {
                         }
                     }
                 }
+            }
+            Msg::CudaRetryDone { gen, recovered, cache, engine_status, runtime_gpu_failure } => {
+                if gen != self.cuda_retry_gen {
+                    return false;
+                }
+                self.cuda_retry_inflight = false;
+                self.sync_cache(cache, recovered.as_deref(), Instant::now());
+                if let Some(st) = engine_status {
+                    self.runtime_engine_status = Some(st);
+                }
+                self.runtime_gpu_failure = runtime_gpu_failure;
             }
             Msg::SessionLoading(gen) => {
                 if gen == self.rec_gen && self.recording.is_some() {
@@ -2406,6 +2550,8 @@ impl Core {
                 self.pending_global_load_err = None;
                 self.runtime_gpu_failure = None;
                 self.runtime_engine_status = None;
+                self.cuda_retry_gen += 1;
+                self.cuda_retry_inflight = false;
                 self.recording = None;
                 self.error = Some(e.clone());
                 self.emit(&Event::Error { msg: e, model_missing: false, profile: None });
@@ -3436,6 +3582,8 @@ pub fn run_at_path(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps:
         rec_model: RecModel::Global,
         pending_global_load_err: None,
         runtime_gpu_failure: None,
+        cuda_retry_gen: 0,
+        cuda_retry_inflight: false,
         runtime_engine_status: initial.status,
         recording: None,
         standing: None,
@@ -3656,5 +3804,17 @@ mod tests {
         cache.clear();
         assert_eq!(live_total.load(Ordering::SeqCst), 0);
         assert_eq!(live_gpu.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn gpu_retry_delay_backs_off_exponentially_and_caps() {
+        use std::time::Duration;
+        let base = Duration::from_secs(60);
+        assert_eq!(super::gpu_retry_delay(base, 1), Duration::from_secs(60));
+        assert_eq!(super::gpu_retry_delay(base, 2), Duration::from_secs(120));
+        assert_eq!(super::gpu_retry_delay(base, 3), Duration::from_secs(240));
+        assert_eq!(super::gpu_retry_delay(base, 4), Duration::from_secs(480));
+        assert_eq!(super::gpu_retry_delay(base, 5), Duration::from_secs(600));
+        assert_eq!(super::gpu_retry_delay(base, 20), Duration::from_secs(600));
     }
 }
