@@ -95,6 +95,8 @@ Features marked *since the next release* are on the `main` branch but not in the
   addresses, shows you the exact report, and only then lets an AI suggest causes and further read-only checks.
 - **[Offline transcription of audio files](#transcribing-audio-files)** with `dictate transcribe`: WAV, FLAC, MP3, Ogg
   Vorbis, M4A/AAC and WebM, no ffmpeg needed.
+- **[Model benchmarking](#benchmarking-models)** with `dictate bench`: measure latency, live preview timing, CER/WER
+  and peak RAM/VRAM on your own recordings (since the next release).
 - **Settings window** (`dictate-settings`) for everything, including model downloads.
 
 <p align="center">
@@ -693,7 +695,7 @@ with the profile and model name instead of silently using Parakeet. **Settings �
 the reason, and the daemon log records them (never with dictated content).
 
 Set `DICTATE_NO_FALLBACK=1` (or pass `--no-fallback` to `dictate transcribe`) to fail instead of switching, for example
-when measuring Whisper.
+when measuring Whisper (`dictate bench` always disables automatic fallback so it benchmarks the requested model).
 
 ## Configuration
 
@@ -801,6 +803,7 @@ background with `opacity`, default 0.8; `false`: opaque).
 |---|---|
 | `dictate daemon` | the speech daemon (the user service `dictate.service`); `--config FILE` works with every `dictate` command and reads another configuration file |
 | `dictate transcribe FILE` | transcribes an audio file offline, see [below](#transcribing-audio-files) |
+| `dictate bench MODEL` | benchmarks a model on your own recordings (`--list` shows catalog models), see [below](#benchmarking-models) |
 | `dictate-ui run` | the overlay and the panels (the user service `dictate-ui.service`, Wayland session only) |
 | `dictate-ui hold`, `toggle`, `cancel` | what `Mod+E`, `Mod+Shift+E` and `Mod+Ctrl+E` do; `cancel` also works without a running `dictate-ui` and goes straight to the daemon |
 | `dictate-ui actions`, `diagnose`, `palette` | open or close the text actions panel, the diagnosis and the command palette |
@@ -833,6 +836,33 @@ network and the text is not logged.
 - `--audio-ctx N` (batch mode only) overrides the encoder context in frames (1500 = the full 30 s).
 - `--no-fallback` fails instead of switching to Parakeet when CUDA is unavailable (since the next release, see
   [Automatic fallback](#automatic-fallback-without-cuda)).
+
+### Benchmarking models
+
+*Since the next release.* `dictate bench` measures how a speech model behaves on your own hardware and recordings so you
+can compare Whisper and Parakeet models locally. It does not bundle samples or synthesize audio: without `--dir`, it
+exits with code 2 and prints short instructions for preparing a folder — record 3 to 5 of your own sentences as
+`<id>.wav` with the spoken text in `<id>.txt` (optional; without `.txt`, only latency is measured), then run
+`dictate bench MODEL --dir DIR`.
+
+- `dictate bench --list` lists the speech models in the catalog with their engine, install/availability status, disk
+  size, memory estimates and license (plus whether Silero VAD is installed). Add `--json` for machine-readable output.
+- `dictate bench MODEL --dir DIR` accepts a catalog model ID (such as `large-v3-turbo-q5_0` or
+  `parakeet-tdt-0.6b-v3-int8`) or a local Whisper file / Parakeet folder path. It loads the model **once** with
+  automatic CUDA fallback disabled and measures:
+  - load time and warm-up time,
+  - peak RAM (`VmHWM` from `/proc/self/status`) and peak VRAM (own PID via `nvidia-smi`, `0 MiB` for CPU engines),
+  - final-pass latency (mean, median, p95, max) and real-time factor (RTF) across all `<id>.wav` (or other supported
+    audio) files in `DIR`,
+  - live-preview latency on a growing phrase (250 ms step, 1–15 s, broken down into `1-2 s`, `2-4 s`, `4-8 s`, `8-15 s`
+    and overall with the share `<= 250 ms`); by default it applies the engine's `preview_window` cap (for example 2 s on
+    Parakeet, matching live dictation) and prints that cap, while `--no-preview-cap` passes the uncapped growing prefix,
+  - pooled and per-clip WER and CER whenever matching `<id>.txt` reference files sit next to the recordings (files
+    without `.txt` measure latency only). Normalization is stated in the output: lowercase, hyphens/dashes to spaces,
+    other punctuation stripped (Unicode letters and digits kept), whitespace collapsed; WER on words, CER on normalized
+    characters.
+- Output is an aligned table on stdout by default, or structured JSON with `--json`. Reference texts and recognized
+  wordings are never logged (not even with `DICTATE_DEBUG`) and never printed in the table or JSON output.
 
 ## Troubleshooting
 

@@ -27,7 +27,7 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use dictate::config::Config;
-use dictate::{daemon, decode, simulate};
+use dictate::{bench, daemon, decode, models, simulate};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -64,6 +64,27 @@ enum Sub {
         /// Fail instead of automatically falling back to Parakeet (CPU) when CUDA is unavailable (same as DICTATE_NO_FALLBACK=1)
         #[arg(long)]
         no_fallback: bool,
+    },
+    /// Benchmark a speech model on your own test recordings (latency, live preview, CER/WER, memory)
+    #[command(
+        after_help = "How to prepare the recordings folder:\n  Record 3 to 5 of your own sentences as <id>.wav with the spoken text in <id>.txt\n  (optional; without .txt files, bench measures latency only), then run:\n    dictate bench <model> --dir <folder>\n\nNo bundled samples or synthetic audio are used; without --dir, bench exits with code 2."
+    )]
+    Bench {
+        /// Catalog model ID (see --list) or path to a local Whisper file / Parakeet folder
+        #[arg(required_unless_present = "list", value_name = "MODEL")]
+        model: Option<String>,
+        /// List available catalog models and exit
+        #[arg(long)]
+        list: bool,
+        /// Folder with <id>.wav recordings and optional <id>.txt reference texts (required unless --list)
+        #[arg(long, value_name = "DIR")]
+        dir: Option<PathBuf>,
+        /// Output benchmark results (or --list) as JSON on stdout
+        #[arg(long)]
+        json: bool,
+        /// Live preview: pass the uncapped growing prefix (1-15 s) instead of applying the engine's preview_window cap
+        #[arg(long)]
+        no_preview_cap: bool,
     },
 }
 
@@ -102,6 +123,29 @@ fn run(cli: Cli) -> Result<i32> {
                 simulate::run_with_fallback(&cfg, &file, realtime, !no_fallback)?;
             } else {
                 transcribe_batch(&cfg, &file, audio_ctx, !no_fallback)?;
+            }
+            0
+        }
+        Sub::Bench { model, list, dir, json, no_preview_cap } => {
+            if list {
+                let listing = bench::list_catalog_in(&models::models_dir(), cfg!(feature = "onnx"), cfg!(feature = "cuda"));
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&listing)?);
+                } else {
+                    print!("{}", bench::format_catalog_table(&listing));
+                }
+                return Ok(0);
+            }
+            let spec = model.as_deref().unwrap_or("");
+            let Some(dir) = dir.as_deref() else {
+                eprintln!("{}", bench::missing_dir_help(spec));
+                return Ok(2);
+            };
+            let report = bench::run(&cfg, spec, dir, no_preview_cap)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", bench::format_table(&report));
             }
             0
         }

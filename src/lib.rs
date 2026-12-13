@@ -28,6 +28,7 @@
 
 pub mod actions;
 pub mod audio;
+pub mod bench;
 pub mod config;
 pub mod daemon;
 pub mod decode;

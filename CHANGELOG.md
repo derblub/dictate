@@ -34,6 +34,15 @@ All notable changes to this project are documented here. The format follows
   naming the profile and model instead of silently substituting Parakeet; global dictations and profiles without an
   override use the Parakeet fallback. **Settings › Model** and the daemon log (without content) show the active engine
   and reason. `dictate-cpu` continues to start directly with Parakeet without probing for a GPU.
+- Local model benchmarking (`dictate bench <model>`, `E7`): `dictate bench --list` lists catalog speech models and their
+  install/build status; `dictate bench <model> --dir <folder>` loads a catalog ID or local Whisper/Parakeet model once
+  (with automatic CUDA fallback disabled) and reports load and warm-up time, peak RAM (`VmHWM`) and peak VRAM (own PID
+  via `nvidia-smi`), final-pass latency and RTF per file, live-preview latency on a growing phrase (250 ms step,
+  respecting `Capabilities::preview_window` by default with `--no-preview-cap` for the uncapped prefix), and pooled /
+  per-clip CER and WER whenever `<id>.txt` references exist (latency-only otherwise) with the normalization rule stated.
+  Without `--dir`, it exits with code 2 and explains how to prepare a folder of 3 to 5 own sentences (`<id>.wav` and
+  `<id>.txt`; no bundled samples or synthetic audio). Outputs a formatted table by default or `--json` on stdout, and
+  never writes clip wordings or transcripts to logs or output.
 
 ## [0.3.2] - 2026-12-09
 
