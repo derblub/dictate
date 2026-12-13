@@ -570,7 +570,7 @@ fn handle_msg(this: &Shared, msg: Msg) {
             }
         }
         Msg::OutputNotice(text, kind) => notice(this, text, kind),
-        Msg::Failed { cmd, seq, msg, model_missing } => {
+        Msg::Failed { cmd, seq, msg, model_missing, profile } => {
             // Start gescheitert (Daemon fehlt, Fehler): kein Halten ohne Aufnahme; nur das Halten, das dieses `start`
             // ausgelöst hat (eine späte Antwort setzt kein neueres zurück)
             let (outs, opened) = {
@@ -590,19 +590,19 @@ fn handle_msg(this: &Shared, msg: Msg) {
             };
             apply(this, outs);
             match opened {
-                Some(ok) => show_model_missing(this, msg, ok),
+                Some(ok) => show_model_missing(this, msg, profile, ok),
                 None => notice(this, msg, NoticeKind::Error),
             }
         }
     }
 }
 
-fn show_model_missing(this: &Shared, msg: String, opened: bool) {
-    let text = if msg.starts_with("Profile ") {
+fn show_model_missing(this: &Shared, msg: String, profile: Option<String>, opened: bool) {
+    let text = if profile.is_some() {
         if opened {
             msg
         } else {
-            format!("{} · Open dictate-settings › Model", msg.trim_end_matches(" (opening Settings › Model)"))
+            format!("{} · Open dictate-settings › Model", msg.trim_end_matches(dictate::protocol::OPENING_MODEL_SETTINGS))
         }
     } else if opened {
         "Speech model missing · Opening Model settings".into()
@@ -767,14 +767,14 @@ fn event(this: &Shared, ev: Event) {
             apply_pal(this, effects);
             render(this);
         }
-        Event::Error { msg, model_missing } => {
+        Event::Error { msg, model_missing, profile } => {
             if model_missing {
                 let opened = {
                     let mut a = this.borrow_mut();
                     a.model_hint.hint.end();
                     open_settings(a.pal_io.programs(), "model")
                 };
-                show_model_missing(this, msg, opened);
+                show_model_missing(this, msg, profile, opened);
             } else {
                 notice(this, format!("Dictation error: {msg}"), NoticeKind::Error);
             }

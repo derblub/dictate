@@ -783,6 +783,9 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+/// Suffix appended to model-missing daemon messages so CLI and UI stay in sync without duplicating wording.
+pub const OPENING_MODEL_SETTINGS: &str = " (opening Settings › Model)";
+
 /// Events an Subscriber.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "lowercase")]
@@ -816,6 +819,9 @@ pub enum Event {
         /// True when a missing or unavailable model prevented dictation (triggers Settings › Model like E3a).
         #[serde(default, skip_serializing_if = "is_false")]
         model_missing: bool,
+        /// Profile name when a per-profile model error prevented dictation (omitted for global or non-profile errors).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
     },
     /// Overlay-Einstellungen für `dictate-ui`; direkt nach dem State-Event beim Subscribe und nach jeder Änderung
     Overlay {
@@ -1219,11 +1225,12 @@ mod tests {
         assert_eq!(serde_json::from_str::<Event>(&o.to_json()).unwrap(), o);
         let t = Event::Terminals { classes: vec!["Alacritty".into(), "my\tterm".into()] };
         assert_eq!(t.to_json(), r#"{"event":"terminals","classes":["Alacritty","my\tterm"]}"#);
-        let err = Event::Error { msg: "boom".into(), model_missing: false };
+        let err = Event::Error { msg: "boom".into(), model_missing: false, profile: None };
         assert_eq!(err.to_json(), r#"{"event":"error","msg":"boom"}"#);
         assert_eq!(serde_json::from_str::<Event>(&err.to_json()).unwrap(), err);
-        let missing = Event::Error { msg: "Profile \"mail\" model \"m.bin\": missing".into(), model_missing: true };
-        assert!(missing.to_json().contains(r#""model_missing":true"#));
-        assert_eq!(serde_json::from_str::<Event>(&missing.to_json()).unwrap(), missing);
+        let missing = Event::Error { msg: "Profile \"mail\" model \"m.bin\": missing".into(), model_missing: true, profile: Some("mail".into()) };
+        let j = missing.to_json();
+        assert!(j.contains(r#""model_missing":true"#) && j.contains(r#""profile":"mail""#), "{j}");
+        assert_eq!(serde_json::from_str::<Event>(&j).unwrap(), missing);
     }
 }

@@ -296,7 +296,7 @@ enum Msg {
         gen: u64,
         msg: String,
         model_missing: bool,
-        is_profile: bool,
+        profile: Option<String>,
         cache: Vec<PathBuf>,
     },
     Partial(Partial),
@@ -405,14 +405,20 @@ impl EngineCache {
     }
 }
 
+/// Canonical cache key for a model path so symlinks or `..` aliases share one engine entry.
+/// Falls back to the expanded path when the target does not exist on disk.
+fn model_cache_key(path: PathBuf) -> PathBuf {
+    std::fs::canonicalize(&path).unwrap_or(path)
+}
+
 /// All model paths referenced by the global config or (when profiles are enabled) by any profile.
 fn referenced_model_paths(cfg: &Config) -> Vec<PathBuf> {
-    let mut paths = vec![cfg.model_path()];
+    let mut paths = vec![model_cache_key(cfg.model_path())];
     if cfg.features.profiles {
         for p in &cfg.profiles {
             let raw = p.model.trim();
             if !raw.is_empty() {
-                let path = crate::config::expand_tilde(raw);
+                let path = model_cache_key(crate::config::expand_tilde(raw));
                 if !paths.contains(&path) {
                     paths.push(path);
                 }
@@ -431,8 +437,8 @@ struct ModelTarget {
 impl ModelTarget {
     fn for_app(cfg: &Config, app: Option<&str>) -> ModelTarget {
         match crate::pipeline::profile::model(cfg, app) {
-            Some((name, raw)) => ModelTarget { path: crate::config::expand_tilde(raw), raw: raw.to_string(), profile: Some(name.to_string()) },
-            None => ModelTarget { path: cfg.model_path(), raw: cfg.model.clone(), profile: None },
+            Some((name, raw)) => ModelTarget { path: model_cache_key(crate::config::expand_tilde(raw)), raw: raw.to_string(), profile: Some(name.to_string()) },
+            None => ModelTarget { path: model_cache_key(cfg.model_path()), raw: cfg.model.clone(), profile: None },
         }
     }
 
@@ -445,12 +451,13 @@ impl ModelTarget {
     }
 
     fn missing_message(&self, problem: &str) -> String {
+        let suffix = protocol::OPENING_MODEL_SETTINGS;
         match &self.profile {
             Some(name) => {
                 let label = crate::models::display_name(&self.raw);
-                format!("Profile \"{name}\" model \"{label}\": {problem} (opening Settings › Model)")
+                format!("Profile \"{name}\" model \"{label}\": {problem}{suffix}")
             }
-            None => format!("{problem} (opening Settings › Model)"),
+            None => format!("{problem}{suffix}"),
         }
     }
 
@@ -458,7 +465,7 @@ impl ModelTarget {
         match &self.profile {
             Some(name) => {
                 let label = crate::models::display_name(&self.raw);
-                format!("Profile \"{name}\" model \"{label}\": cannot load model: {detail} (opening Settings › Model)")
+                format!("Profile \"{name}\" model \"{label}\": cannot load model: {detail}{}", protocol::OPENING_MODEL_SETTINGS)
             }
             None => format!("cannot load model: {detail}"),
         }
@@ -541,7 +548,7 @@ impl Worker {
         match w {
             Work::Quit => return true,
             Work::Load => {
-                let path = self.cfg.model_path();
+                let path = model_cache_key(self.cfg.model_path());
                 if self.cache.touch(&path).is_some() {
                     let _ = self.core.send(Msg::Loaded { result: Ok(path), cache: self.cache.paths() });
                     return false;
@@ -604,7 +611,7 @@ impl Worker {
                         gen: g,
                         msg: target.missing_message(&problem),
                         model_missing: true,
-                        is_profile: target.profile.is_some(),
+                        profile: target.profile,
                         cache: self.cache.paths(),
                     });
                     return false;
@@ -616,7 +623,13 @@ impl Worker {
                         if *prev_fp == fp {
                             let msg = target.load_error_text(prev_err);
                             self.reset_counters();
-                            let _ = self.core.send(Msg::SessionModelFailed { gen: g, msg, model_missing: true, is_profile: true, cache: self.cache.paths() });
+                            let _ = self.core.send(Msg::SessionModelFailed {
+                                gen: g,
+                                msg,
+                                model_missing: true,
+                                profile: target.profile,
+                                cache: self.cache.paths(),
+                            });
                             return false;
                         }
                         self.failed_profile_models.remove(&target.path);
@@ -645,16 +658,17 @@ impl Worker {
                     }
                     Err(e) => {
                         let detail = format!("{e:#}");
+                        let msg = target.load_error_text(&detail);
                         let is_profile = target.profile.is_some();
                         if let Some(fp) = profile_fp {
-                            self.failed_profile_models.insert(target.path.clone(), (fp, detail.clone()));
+                            self.failed_profile_models.insert(target.path.clone(), (fp, detail));
                         }
                         self.reset_counters();
                         let _ = self.core.send(Msg::SessionModelFailed {
                             gen: g,
-                            msg: target.load_error_text(&detail),
+                            msg,
                             model_missing: is_profile,
-                            is_profile,
+                            profile: target.profile,
                             cache: self.cache.paths(),
                         });
                     }
@@ -936,7 +950,10 @@ struct Core {
 
 use crate::debug_text;
 
-struct ModelMissing(String);
+struct ModelMissing {
+    msg: String,
+    profile: Option<String>,
+}
 
 impl Core {
     fn state(&self) -> State {
@@ -1132,7 +1149,7 @@ impl Core {
             let target = ModelTarget::for_app(&self.cfg, None);
             if !self.is_cached(&target.path) {
                 if let Some(problem) = self.backend.problem(&self.cfg) {
-                    return Err(ModelMissing(target.missing_message(&problem)));
+                    return Err(ModelMissing { msg: target.missing_message(&problem), profile: target.profile });
                 }
                 if self.loads_inflight == 0 {
                     self.request_load();
@@ -1145,7 +1162,7 @@ impl Core {
                     if !self.is_cached(&target.path) {
                         let target_cfg = target.config(&self.cfg);
                         if let Some(problem) = self.backend.problem(&target_cfg) {
-                            return Err(ModelMissing(target.missing_message(&problem)));
+                            return Err(ModelMissing { msg: target.missing_message(&problem), profile: target.profile });
                         }
                         if self.loads_inflight == 0 || target.profile.is_some() {
                             loading_now = true;
@@ -1157,7 +1174,7 @@ impl Core {
                     if !self.is_cached(&target.path) {
                         let target_cfg = target.config(&self.cfg);
                         if let Some(problem) = self.backend.problem(&target_cfg) {
-                            return Err(ModelMissing(target.missing_message(&problem)));
+                            return Err(ModelMissing { msg: target.missing_message(&problem), profile: target.profile });
                         }
                         if self.loads_inflight == 0 || target.profile.is_some() {
                             loading_now = true;
@@ -1320,8 +1337,12 @@ impl Core {
                     self.pending_app = app;
                     self.pending_window = self.next_window;
                 } else if self.recording.is_none() {
-                    if let Err(ModelMissing(msg)) = self.start_listening(app, self.next_window) {
-                        return Reply::err(msg).with("model_missing", json!(true));
+                    if let Err(ModelMissing { msg, profile }) = self.start_listening(app, self.next_window) {
+                        let mut r = Reply::err(msg).with("model_missing", json!(true));
+                        if let Some(p) = profile {
+                            r = r.with("profile", json!(p));
+                        }
+                        return r;
                     }
                     self.rec_window = self.next_window;
                 }
@@ -1554,7 +1575,7 @@ impl Core {
             if let Err(e) = self.history.append(app, raw, typed, self.history_policy(), SystemTime::now()) {
                 let msg = format!("cannot write history: {e:#}");
                 warn!("{msg}");
-                self.emit(&Event::Error { msg, model_missing: false });
+                self.emit(&Event::Error { msg, model_missing: false, profile: None });
             }
         }
     }
@@ -1690,7 +1711,7 @@ impl Core {
             Msg::MeterFailed(gen, e) => {
                 if gen == self.meter_gen && self.meter.is_some() {
                     self.meter_off();
-                    self.emit(&Event::Error { msg: e, model_missing: false });
+                    self.emit(&Event::Error { msg: e, model_missing: false, profile: None });
                 }
             }
             Msg::AudioOpened(gen, d) => {
@@ -1717,7 +1738,7 @@ impl Core {
                     let _ = self.work.send(Work::Cancel);
                     self.finalizing = true;
                     self.cancel_req = true;
-                    self.emit(&Event::Error { msg: e, model_missing: false });
+                    self.emit(&Event::Error { msg: e, model_missing: false, profile: None });
                 }
             }
             Msg::Loaded { result, cache } => {
@@ -1739,7 +1760,7 @@ impl Core {
                             self.cancel_req = true;
                         }
                         self.error = Some(e.clone());
-                        self.emit(&Event::Error { msg: e, model_missing: false });
+                        self.emit(&Event::Error { msg: e, model_missing: false, profile: None });
                     }
                 }
             }
@@ -1754,7 +1775,7 @@ impl Core {
                     self.session_loading = None;
                 }
             }
-            Msg::SessionModelFailed { gen, msg, model_missing, is_profile, cache } => {
+            Msg::SessionModelFailed { gen, msg, model_missing, profile, cache } => {
                 self.sync_cache(cache, None, Instant::now());
                 if self.session_loading == Some(gen) {
                     self.session_loading = None;
@@ -1770,11 +1791,11 @@ impl Core {
                         self.finalizing = true;
                         self.cancel_req = true;
                     }
-                    if !is_profile && !model_missing && !suppress {
+                    if profile.is_none() && !model_missing && !suppress {
                         self.error = Some(msg.clone());
                     }
                     if !suppress {
-                        self.emit(&Event::Error { msg, model_missing });
+                        self.emit(&Event::Error { msg, model_missing, profile });
                     }
                 }
             }
@@ -1816,13 +1837,13 @@ impl Core {
                     let app = std::mem::take(&mut self.pending_app);
                     match self.start_listening(app, self.pending_window) {
                         Ok(()) => self.rec_window = self.pending_window,
-                        Err(ModelMissing(msg)) => self.emit(&Event::Error { msg, model_missing: true }),
+                        Err(ModelMissing { msg, profile }) => self.emit(&Event::Error { msg, model_missing: true, profile }),
                     }
                 }
             }
             Msg::Error(e) => {
                 warn!("{e}");
-                self.emit(&Event::Error { msg: e, model_missing: false });
+                self.emit(&Event::Error { msg: e, model_missing: false, profile: None });
             }
             Msg::EngineFailed(e) => {
                 if self.recording.is_some() {
@@ -1833,7 +1854,7 @@ impl Core {
                     let _ = self.work.send(Work::Cancel);
                     self.finalizing = true;
                     self.cancel_req = true;
-                    self.emit(&Event::Error { msg: e, model_missing: false });
+                    self.emit(&Event::Error { msg: e, model_missing: false, profile: None });
                 }
             }
             Msg::Panicked(e) => {
@@ -1843,7 +1864,7 @@ impl Core {
                 self.session_loading = None;
                 self.recording = None;
                 self.error = Some(e.clone());
-                self.emit(&Event::Error { msg: e, model_missing: false });
+                self.emit(&Event::Error { msg: e, model_missing: false, profile: None });
             }
         }
         false

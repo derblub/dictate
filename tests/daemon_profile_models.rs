@@ -220,6 +220,7 @@ fn missing_or_unloadable_profile_model_fails_without_fallback_and_leaves_others_
     let r = h.req(r#"{"cmd":"start","app":"thunderbird"}"#);
     assert_eq!(r["ok"], false, "{r}");
     assert_eq!(r["model_missing"], true, "{r}");
+    assert_eq!(r["profile"], "mail", "{r}");
     let err = r["error"].as_str().unwrap_or_default();
     assert!(err.contains("mail") && err.contains("/models/missing-parakeet") && err.contains("Settings › Model"), "{err}");
     assert_eq!(h.state(), "idle");
@@ -234,7 +235,7 @@ fn missing_or_unloadable_profile_model_fails_without_fallback_and_leaves_others_
     writeln!(conn.get_mut(), r#""thunderbird""#).unwrap();
     let ev = s.until(|e| matches!(e, Event::Final { .. }));
     assert!(
-        ev.iter().any(|e| matches!(e, Event::Error { msg, model_missing: true } if msg.contains("mail") && msg.contains("/models/missing-parakeet"))),
+        ev.iter().any(|e| matches!(e, Event::Error { msg, model_missing: true, profile: Some(p) } if p == "mail" && msg.contains("mail") && msg.contains("/models/missing-parakeet"))),
         "{ev:?}"
     );
     assert!(matches!(ev.last(), Some(Event::Final { cancelled: true, .. })));
@@ -246,7 +247,12 @@ fn missing_or_unloadable_profile_model_fails_without_fallback_and_leaves_others_
     let r = h.req(r#"{"cmd":"start","app":"signal"}"#);
     assert_eq!(r["ok"], true, "{r}");
     let ev = s.until(|e| matches!(e, Event::Final { .. }));
-    assert!(ev.iter().any(|e| matches!(e, Event::Error { msg, model_missing: true } if msg.contains("chat") && msg.contains(&broken_str))), "{ev:?}");
+    assert!(
+        ev.iter().any(
+            |e| matches!(e, Event::Error { msg, model_missing: true, profile: Some(p) } if p == "chat" && msg.contains("chat") && msg.contains(&broken_str))
+        ),
+        "{ev:?}"
+    );
     assert!(matches!(ev.last(), Some(Event::Final { cancelled: true, .. })));
     s.until_state(State::Idle);
     assert_eq!(*ctl.unloaded_models.lock().unwrap(), vec![global.clone()], "GPU load attempt evicts cached GPU global first");
@@ -261,7 +267,12 @@ fn missing_or_unloadable_profile_model_fails_without_fallback_and_leaves_others_
     let r = h.req(r#"{"cmd":"start","app":"signal"}"#);
     assert_eq!(r["ok"], true, "{r}");
     let ev = s.until(|e| matches!(e, Event::Final { .. }));
-    assert!(ev.iter().any(|e| matches!(e, Event::Error { msg, model_missing: true } if msg.contains("chat") && msg.contains(&broken_str))), "{ev:?}");
+    assert!(
+        ev.iter().any(
+            |e| matches!(e, Event::Error { msg, model_missing: true, profile: Some(p) } if p == "chat" && msg.contains("chat") && msg.contains(&broken_str))
+        ),
+        "{ev:?}"
+    );
     assert!(matches!(ev.last(), Some(Event::Final { cancelled: true, .. })));
     s.until_state(State::Idle);
     assert_eq!(ctl.unloads.load(Ordering::SeqCst), 1, "unchanged broken profile model must not evict global again");
