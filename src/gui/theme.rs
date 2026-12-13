@@ -451,7 +451,7 @@ fn style(t: &Theme) -> Style {
     v.extreme_bg_color = t.field;
     v.text_edit_bg_color = Some(t.field);
     v.faint_bg_color = t.raised;
-    v.code_bg_color = t.field;
+    v.code.bg_color = t.field;
     v.hyperlink_color = t.accent;
     v.warn_fg_color = t.text;
     v.error_fg_color = t.error;

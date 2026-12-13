@@ -38,13 +38,13 @@ use rubato::{Fft, FixedSync, Resampler};
 use std::fs::File;
 use std::io::ErrorKind;
 use std::path::Path;
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
+use symphonia::core::codecs::audio::{AudioDecoderOptions, CODEC_ID_NULL_AUDIO};
+use symphonia::core::codecs::CodecParameters;
 use symphonia::core::errors::Error as SymError;
+use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::FormatOptions;
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
 
 pub const TARGET_RATE: u32 = 16_000;
 
@@ -170,28 +170,33 @@ fn decode(path: &Path, limits: &Limits) -> Result<Vec<f32>> {
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
     }
-    let probed = symphonia::default::get_probe()
-        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+    let mut format = symphonia::default::get_probe()
+        .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
         .map_err(|e| anyhow!("{shown}: not a supported audio file ({e}); supported: WAV, FLAC, MP3, Ogg Vorbis, M4A/AAC, WebM/MKV (convert others with: ffmpeg -i in.x -ar 16000 -ac 1 out.wav)"))?;
-    let mut format = probed.format;
-    let track = format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL).ok_or_else(|| {
-        anyhow!("{shown}: no audio track in a supported codec (Opus and other unsupported codecs: convert with ffmpeg -i in.x -ar 16000 -ac 1 out.wav)")
-    })?;
-    let id = track.id;
-    let declared_frames = track.codec_params.n_frames;
+    let (id, audio_params, declared_frames) = format
+        .tracks()
+        .iter()
+        .find_map(|t| match &t.codec_params {
+            Some(CodecParameters::Audio(p)) if p.codec != CODEC_ID_NULL_AUDIO => Some((t.id, p.clone(), t.num_frames)),
+            _ => None,
+        })
+        .ok_or_else(|| {
+            anyhow!("{shown}: no audio track in a supported codec (Opus and other unsupported codecs: convert with ffmpeg -i in.x -ar 16000 -ac 1 out.wav)")
+        })?;
     let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
+        .make_audio_decoder(&audio_params, &AudioDecoderOptions::default())
         .map_err(|e| anyhow!("{shown}: unsupported audio codec ({e}); convert with: ffmpeg -i in.x -ar 16000 -ac 1 out.wav"))?;
 
     let mut conv: Option<To16k> = None;
-    let mut sbuf: Option<SampleBuffer<f32>> = None;
+    let mut interleaved: Vec<f32> = Vec::new();
     let mut mono: Vec<f32> = Vec::new();
     let mut errors = 0u32;
     let mut decoded_frames = 0u64;
     loop {
         let packet = match format.next_packet() {
-            Ok(p) => p,
-            // symphonia reports the end of the stream as UnexpectedEof; truncation is caught by the frame count below
+            Ok(Some(p)) => p,
+            // symphonia 0.6 signals end-of-stream with Ok(None); truncation is caught by the frame count below
+            Ok(None) => break,
             Err(SymError::IoError(e)) if e.kind() == ErrorKind::UnexpectedEof => break,
             Err(SymError::ResetRequired) => break,
             Err(SymError::DecodeError(_)) => {
@@ -203,7 +208,7 @@ fn decode(path: &Path, limits: &Limits) -> Result<Vec<f32>> {
             }
             Err(e) => bail!("{shown}: read error: {e}"),
         };
-        if packet.track_id() != id {
+        if packet.track_id != id {
             continue;
         }
         let buf = match decoder.decode(&packet) {
@@ -217,28 +222,25 @@ fn decode(path: &Path, limits: &Limits) -> Result<Vec<f32>> {
             }
             Err(e) => bail!("{shown}: decode error: {e}"),
         };
-        let spec = *buf.spec();
-        let ch = spec.channels.count();
-        if ch == 0 || spec.rate == 0 {
+        let spec = buf.spec();
+        let ch = spec.channels().count();
+        let rate = spec.rate();
+        if ch == 0 || rate == 0 {
             bail!("{shown}: invalid audio parameters");
         }
         let c = match conv.as_mut() {
-            Some(c) if c.rate == spec.rate => c,
+            Some(c) if c.rate == rate => c,
             Some(_) => bail!("{shown}: the sample rate changes inside the file, which is not supported"),
-            None => conv.insert(To16k::new(spec.rate)?),
+            None => conv.insert(To16k::new(rate)?),
         };
-        if sbuf.as_ref().is_none_or(|s| s.capacity() < buf.capacity() * ch) {
-            sbuf = Some(SampleBuffer::<f32>::new(buf.capacity() as u64, spec));
-        }
-        let sb = sbuf.as_mut().expect("just set");
-        sb.copy_interleaved_ref(buf);
-        let frames = sb.samples().len() / ch;
+        buf.copy_to_vec_interleaved(&mut interleaved);
+        let frames = interleaved.len() / ch;
         decoded_frames += frames as u64;
-        if decoded_frames > limits.max_seconds.saturating_mul(spec.rate as u64) {
+        if decoded_frames > limits.max_seconds.saturating_mul(rate as u64) {
             bail!("{shown}: longer than {} minutes, the limit for one file", limits.max_seconds / 60);
         }
         mono.clear();
-        mono.extend(sb.samples().chunks_exact(ch).map(|f| f.iter().sum::<f32>() / ch as f32));
+        mono.extend(interleaved.chunks_exact(ch).map(|f| f.iter().sum::<f32>() / ch as f32));
         c.push(&mono)?;
     }
     let Some(conv) = conv else {
