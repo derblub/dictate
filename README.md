@@ -685,8 +685,10 @@ dictate never silently runs Whisper on the CPU, because `large-v3-turbo` is too 
 startup finds no CUDA GPU (for example with `CUDA_VISIBLE_DEVICES=` or a missing driver) or loading Whisper on the GPU
 fails, the daemon and `dictate transcribe` switch to Parakeet on the CPU instead, provided ONNX support is compiled in
 and `parakeet-tdt-0.6b-v3-int8` (plus Silero VAD) is installed. `config.toml` stays untouched, so Whisper comes back
-as soon as CUDA works: a transient GPU load failure retries CUDA after 60 s (or on every start when Parakeet is not
-installed); if no CUDA device was visible at startup, restart `dictate` after fixing the driver.
+as soon as CUDA works: a transient GPU load failure retries CUDA in the background while idle, starting after 60 s and
+backing off to 10 min (without blocking dictations or evicting cached profile engines), and unloads Parakeet from RAM
+as soon as CUDA is back (without Parakeet installed, every dictation retries directly); if no CUDA device was visible at
+startup, restart `dictate` after fixing the driver.
 
 If ONNX support or Parakeet is missing, the overlay shows a one-time clickable startup notice, and every dictation
 attempt reports a clear message that points to `dictate-cpu` and **Settings › Model**, which offers to download

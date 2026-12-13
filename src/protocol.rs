@@ -790,6 +790,10 @@ pub const OPENING_MODEL_SETTINGS: &str = " (opening Settings › Model)";
 /// (51-M2), so `dictate-ui` shows an informative notice instead of "Dictation error: …".
 pub const GLOBAL_LOAD_PROFILE_ACTIVE_PREFIX: &str = "Global model failed to load · this dictation uses the profile model";
 
+/// Prefix used when a background global model load fails outside any dictation session (R2-M3), so `dictate-ui`
+/// shows a load notice instead of "Dictation error: …".
+pub const BACKGROUND_LOAD_ERROR_PREFIX: &str = "Speech model could not be loaded";
+
 /// Events an Subscriber.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "lowercase")]
