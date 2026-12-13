@@ -99,14 +99,14 @@ into the dictate binary.
 4. Rust crates
 --------------
 
-343 packages. "Used under" names the license dictate elects where a
+338 packages. "Used under" names the license dictate elects where a
 package offers a choice; otherwise the package is used under its license
 expression as stated. Every license file a package ships is reproduced in
 section 5, also for licenses not elected. Packages under MPL-2.0 are used
 unmodified; their source code is available from the listed repository and
 from crates.io.
 
-  accesskit 0.25.1
+  accesskit 0.25.2
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/AccessKit/accesskit
@@ -138,7 +138,7 @@ from crates.io.
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/rust-cli/anstyle.git
-  anyhow 1.0.104
+  anyhow 1.0.105
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/dtolnay/anyhow
@@ -178,15 +178,11 @@ from crates.io.
     License: Apache-2.0 OR MIT
     Used under: MIT
     Source: https://github.com/contain-rs/bit-vec
-  bitflags 1.3.2
-    License: MIT/Apache-2.0
-    Used under: MIT
-    Source: https://github.com/bitflags/bitflags
   bitflags 2.13.2
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/bitflags/bitflags
-  block-buffer 0.10.4
+  block-buffer 0.12.2
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/RustCrypto/utils
@@ -224,15 +220,15 @@ from crates.io.
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/rust-lang/cfg-if
-  clap 4.6.7
+  clap 4.6.10
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/clap-rs/clap
-  clap_builder 4.6.7
+  clap_builder 4.6.10
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/clap-rs/clap
-  clap_derive 4.6.7
+  clap_derive 4.6.9
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/clap-rs/clap
@@ -255,11 +251,11 @@ from crates.io.
     License: Apache-2.0 OR MIT
     Used under: MIT
     Source: https://github.com/smol-rs/concurrent-queue
-  core_detect 1.0.0
-    License: MIT/Apache-2.0
+  const-oid 0.10.3
+    License: Apache-2.0 OR MIT
     Used under: MIT
-    Source: https://github.com/thomcc/core_detect
-  cpufeatures 0.2.17
+    Source: https://github.com/RustCrypto/formats
+  cpufeatures 0.3.1
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/RustCrypto/utils
@@ -271,7 +267,7 @@ from crates.io.
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/crossbeam-rs/crossbeam
-  crypto-common 0.1.7
+  crypto-common 0.2.2
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/RustCrypto/traits
@@ -279,15 +275,15 @@ from crates.io.
     License: MIT OR Apache-2.0 OR Zlib
     Used under: MIT
     Source: https://github.com/rust-windowing/cursor-icon
-  digest 0.10.7
+  digest 0.11.3
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/RustCrypto/traits
-  dirs 5.0.1
+  dirs 7.0.0
     License: MIT OR Apache-2.0
     Used under: MIT
-    Source: https://github.com/soc/dirs-rs
-  dirs-sys 0.4.1
+    Source: https://codeberg.org/dirs/dirs-rs
+  dirs-sys 0.5.0
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/dirs-dev/dirs-sys-rs
@@ -309,27 +305,27 @@ from crates.io.
   dpi 0.1.2
     License: Apache-2.0 AND MIT
     Source: https://github.com/rust-windowing/winit
-  ecolor 0.37.0
+  ecolor 0.38.0
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/emilk/egui
-  eframe 0.37.0
+  eframe 0.38.0
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/emilk/egui/tree/main/crates/eframe
-  egui 0.37.0
+  egui 0.38.0
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/emilk/egui
-  egui-wgpu 0.37.0
+  egui-wgpu 0.38.0
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/emilk/egui/tree/main/crates/egui-wgpu
-  egui-winit 0.37.0
+  egui-winit 0.38.0
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/emilk/egui/tree/main/crates/egui-winit
-  egui_glow 0.37.0
+  egui_glow 0.38.0
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/emilk/egui/tree/main/crates/egui_glow
@@ -337,14 +333,11 @@ from crates.io.
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/rayon-rs/either
-  emath 0.37.0
+  emath 0.38.0
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/emilk/egui/tree/main/crates/emath
-  encoding_rs 0.8.44
-    License: (Apache-2.0 OR MIT) AND BSD-3-Clause
-    Source: https://github.com/hsivonen/encoding_rs
-  epaint 0.37.0
+  epaint 0.38.0
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/emilk/egui/tree/main/crates/epaint
@@ -378,7 +371,11 @@ from crates.io.
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/image-rs/fdeflate
-  fearless_simd 0.4.1
+  fearless_simd 1.3.0
+    License: Apache-2.0 OR MIT
+    Used under: MIT
+    Source: https://github.com/linebender/fearless_simd
+  fearless_simd_macros 0.1.0
     License: Apache-2.0 OR MIT
     Used under: MIT
     Source: https://github.com/linebender/fearless_simd
@@ -404,7 +401,7 @@ from crates.io.
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/googlefonts/fontations
-  form_urlencoded 1.2.2
+  form_urlencoded 1.2.3
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/servo/rust-url
@@ -448,9 +445,6 @@ from crates.io.
   gdk4-sys 0.11.5
     License: MIT
     Source: https://github.com/gtk-rs/gtk4-rs
-  generic-array 0.14.7
-    License: MIT
-    Source: https://github.com/fizyk20/generic-array.git
   gethostname 1.1.0
     License: Apache-2.0
     Source: https://codeberg.org/swsnr/gethostname.rs.git
@@ -480,7 +474,7 @@ from crates.io.
   glib-sys 0.22.11
     License: MIT
     Source: https://github.com/gtk-rs/gtk-rs-core
-  glifo 0.3.0
+  glifo 0.5.0
     License: Apache-2.0 OR MIT
     Used under: MIT
     Source: https://github.com/linebender/vello
@@ -515,10 +509,10 @@ from crates.io.
   gtk4 0.11.5
     License: MIT
     Source: https://github.com/gtk-rs/gtk4-rs
-  gtk4-layer-shell 0.8.1
+  gtk4-layer-shell 0.9.0
     License: MIT
     Source: https://github.com/pentamassiv/gtk4-layer-shell-gir/tree/main/gtk4-layer-shell
-  gtk4-layer-shell-sys 0.6.1
+  gtk4-layer-shell-sys 0.7.0
     License: MIT
     Source: https://github.com/pentamassiv/gtk4-layer-shell-gir/tree/main/gtk4-layer-shell-sys
   gtk4-macros 0.11.5
@@ -535,7 +529,7 @@ from crates.io.
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/VoidStarKat/half-rs
-  harfrust 0.12.0
+  harfrust 0.15.0
     License: MIT
     Source: https://github.com/harfbuzz/harfrust
   hashbrown 0.15.5
@@ -557,6 +551,10 @@ from crates.io.
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/seanmonstar/httparse
+  hybrid-array 0.4.15
+    License: MIT OR Apache-2.0
+    Used under: MIT
+    Source: https://github.com/RustCrypto/hybrid-array
   icu_collections 2.4.0
     License: Unicode-3.0
     Source: https://github.com/unicode-org/icu4x
@@ -663,7 +661,7 @@ from crates.io.
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/Amanieu/parking_lot
-  log 0.4.34
+  log 0.4.35
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/rust-lang/log
@@ -697,10 +695,6 @@ from crates.io.
     License: BSD-3-Clause OR Apache-2.0
     Used under: Apache-2.0
     Source: https://github.com/awxkee/moxcms.git
-  multiversion_no_op 1.0.0
-    License: Apache-2.0 OR MIT
-    Used under: MIT
-    Source: https://github.com/hsivonen/multiversion_no_op
   naga 30.0.1
     License: MIT OR Apache-2.0
     Used under: MIT
@@ -849,7 +843,7 @@ from crates.io.
     License: MIT/Apache-2.0
     Used under: MIT
     Source: https://github.com/bluss/rawpointer/
-  read-fonts 0.41.0
+  read-fonts 0.46.0
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/googlefonts/fontations
@@ -857,6 +851,10 @@ from crates.io.
     License: MIT
     Source: https://github.com/HEnquist/realfft
   regex-automata 0.4.18
+    License: MIT OR Apache-2.0
+    Used under: MIT
+    Source: https://github.com/rust-lang/regex
+  regex-lite 0.1.9
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/rust-lang/regex
@@ -895,7 +893,7 @@ from crates.io.
     License: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
     Used under: MIT
     Source: https://github.com/bytecodealliance/rustix
-  rustls 0.23.46
+  rustls 0.23.48
     License: Apache-2.0 OR ISC OR MIT
     Used under: MIT
     Source: https://github.com/rustls/rustls
@@ -938,19 +936,19 @@ from crates.io.
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/dtolnay/path-to-error
-  serde_spanned 0.6.9
+  serde_spanned 1.1.3
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/toml-rs/toml
-  sha2 0.10.9
+  sha2 0.11.3
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/RustCrypto/hashes
   sharded-slab 0.1.7
     License: MIT
     Source: https://github.com/hawkw/sharded-slab
-  signal-hook 0.3.18
-    License: Apache-2.0/MIT
+  signal-hook 0.4.6
+    License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/vorner/signal-hook
   signal-hook-registry 1.4.8
@@ -960,11 +958,7 @@ from crates.io.
   simd-adler32 0.3.10
     License: MIT
     Source: https://github.com/mcountryman/simd-adler32
-  simdutf8 0.1.5
-    License: MIT OR Apache-2.0
-    Used under: MIT
-    Source: https://github.com/rusticstuff/simdutf8
-  skrifa 0.44.0
+  skrifa 0.49.0
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/googlefonts/fontations
@@ -1010,50 +1004,50 @@ from crates.io.
   subtle 2.6.1
     License: BSD-3-Clause
     Source: https://github.com/dalek-cryptography/subtle
-  symphonia 0.5.5
+  symphonia 0.6.1
     License: MPL-2.0
     Source: https://github.com/pdeljanov/Symphonia
-  symphonia-bundle-flac 0.5.5
+  symphonia-bundle-flac 0.6.1
     License: MPL-2.0
     Source: https://github.com/pdeljanov/Symphonia
-  symphonia-bundle-mp3 0.5.5
+  symphonia-bundle-mp3 0.6.1
     License: MPL-2.0
     Source: https://github.com/pdeljanov/Symphonia
-  symphonia-codec-aac 0.5.5
+  symphonia-codec-aac 0.6.1
     License: MPL-2.0
     Source: https://github.com/pdeljanov/Symphonia
-  symphonia-codec-pcm 0.5.5
+  symphonia-codec-pcm 0.6.1
     License: MPL-2.0
     Source: https://github.com/pdeljanov/Symphonia
-  symphonia-codec-vorbis 0.5.5
+  symphonia-codec-vorbis 0.6.1
     License: MPL-2.0
     Source: https://github.com/pdeljanov/Symphonia
-  symphonia-core 0.5.5
+  symphonia-common 0.6.1
     License: MPL-2.0
     Source: https://github.com/pdeljanov/Symphonia
-  symphonia-format-isomp4 0.5.5
+  symphonia-core 0.6.1
     License: MPL-2.0
     Source: https://github.com/pdeljanov/Symphonia
-  symphonia-format-mkv 0.5.5
+  symphonia-format-isomp4 0.6.1
     License: MPL-2.0
     Source: https://github.com/pdeljanov/Symphonia
-  symphonia-format-ogg 0.5.5
+  symphonia-format-mkv 0.6.1
     License: MPL-2.0
     Source: https://github.com/pdeljanov/Symphonia
-  symphonia-format-riff 0.5.5
+  symphonia-format-ogg 0.6.1
     License: MPL-2.0
     Source: https://github.com/pdeljanov/Symphonia
-  symphonia-metadata 0.5.5
+  symphonia-format-riff 0.6.1
     License: MPL-2.0
     Source: https://github.com/pdeljanov/Symphonia
-  symphonia-utils-xiph 0.5.5
+  symphonia-metadata 0.6.1
     License: MPL-2.0
     Source: https://github.com/pdeljanov/Symphonia
   syn 2.0.119
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/dtolnay/syn
-  syn 3.0.9
+  syn 3.0.10
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/dtolnay/syn
@@ -1086,19 +1080,11 @@ from crates.io.
   tinystr 0.8.5
     License: Unicode-3.0
     Source: https://github.com/unicode-org/icu4x
-  toml 0.8.23
-    License: MIT OR Apache-2.0
-    Used under: MIT
-    Source: https://github.com/toml-rs/toml
-  toml_datetime 0.6.11
+  toml 1.2.1+spec-1.1.0
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/toml-rs/toml
   toml_datetime 1.1.3+spec-1.1.0
-    License: MIT OR Apache-2.0
-    Used under: MIT
-    Source: https://github.com/toml-rs/toml
-  toml_edit 0.22.27
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/toml-rs/toml
@@ -1110,7 +1096,7 @@ from crates.io.
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/toml-rs/toml
-  toml_write 0.1.2
+  toml_writer 1.2.0+spec-1.1.0
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/toml-rs/toml
@@ -1150,9 +1136,8 @@ from crates.io.
   unicode-ident 1.0.27
     License: (MIT OR Apache-2.0) AND Unicode-3.0
     Source: https://github.com/dtolnay/unicode-ident
-  unicode-properties 0.1.4
-    License: MIT/Apache-2.0
-    Used under: MIT
+  unicode-properties 0.1.5
+    License: (MIT OR Apache-2.0) AND Unicode-3.0
     Source: https://github.com/unicode-rs/unicode-properties
   unicode-segmentation 1.13.3
     License: MIT OR Apache-2.0
@@ -1165,7 +1150,7 @@ from crates.io.
   untrusted 0.9.0
     License: ISC
     Source: https://github.com/briansmith/untrusted
-  url 2.5.8
+  url 2.5.9
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/servo/rust-url
@@ -1181,11 +1166,11 @@ from crates.io.
     License: Apache-2.0 OR MIT
     Used under: MIT
     Source: https://github.com/uuid-rs/uuid
-  vello_common 0.2.0
+  vello_common 0.4.0
     License: Apache-2.0 OR MIT
     Used under: MIT
     Source: https://github.com/linebender/vello
-  vello_cpu 0.2.0
+  vello_cpu 0.4.0
     License: Apache-2.0 OR MIT
     Used under: MIT
     Source: https://github.com/linebender/vello
@@ -1230,7 +1215,7 @@ from crates.io.
     License: MIT OR Apache-2.0
     Used under: MIT
     Source: https://github.com/daxpedda/web-time
-  webpki-roots 1.0.10
+  webpki-roots 1.0.12
     License: CDLA-Permissive-2.0
     Source: https://github.com/rustls/webpki-roots
     Note: contains data derived from the Common CA Database (CCADB),
@@ -1277,9 +1262,6 @@ from crates.io.
   winit 0.30.13
     License: Apache-2.0
     Source: https://github.com/rust-windowing/winit
-  winnow 0.7.15
-    License: MIT
-    Source: https://github.com/winnow-rs/winnow
   winnow 1.0.4
     License: MIT
     Source: https://github.com/winnow-rs/winnow
@@ -1360,14 +1342,14 @@ from crates.io.
 5. License texts
 ----------------
 
-209 distinct texts. Each text is preceded by the packages and files it comes from.
+207 distinct texts. Each text is preceded by the packages and files it comes from.
 
 -------------------------------------------------------------------------------
 Used by:
-  accesskit 0.25.1: LICENSE-APACHE (upstream, see licenses/upstream/SOURCES.md)
-  anyhow 1.0.104: LICENSE-APACHE
+  accesskit 0.25.2: LICENSE-APACHE (upstream, see licenses/upstream/SOURCES.md)
+  anyhow 1.0.105: LICENSE-APACHE
   audio-codec-algorithms 0.8.1: LICENSE-APACHE
-  glifo 0.3.0: LICENSE-APACHE
+  glifo 0.5.0: LICENSE-APACHE
   itoa 1.0.18: LICENSE-APACHE
   libc 0.2.191: LICENSE-APACHE
   litrs 1.0.1: LICENSE-APACHE
@@ -1380,7 +1362,7 @@ Used by:
   serde_json 1.0.154: LICENSE-APACHE
   serde_path_to_error 0.1.20: LICENSE-APACHE
   syn 2.0.119: LICENSE-APACHE
-  syn 3.0.9: LICENSE-APACHE
+  syn 3.0.10: LICENSE-APACHE
   thiserror 1.0.69: LICENSE-APACHE
   thiserror 2.0.21: LICENSE-APACHE
   thiserror-impl 1.0.69: LICENSE-APACHE
@@ -1568,9 +1550,9 @@ END OF TERMS AND CONDITIONS
 
 -------------------------------------------------------------------------------
 Used by:
-  accesskit 0.25.1: LICENSE-MIT (upstream, see licenses/upstream/SOURCES.md)
+  accesskit 0.25.2: LICENSE-MIT (upstream, see licenses/upstream/SOURCES.md)
   adler2 2.0.1: LICENSE-MIT
-  anyhow 1.0.104: LICENSE-MIT
+  anyhow 1.0.105: LICENSE-MIT
   async-channel 2.5.0: LICENSE-MIT
   concurrent-queue 2.5.0: LICENSE-MIT
   displaydoc 0.2.7: LICENSE-MIT
@@ -1599,7 +1581,7 @@ Used by:
   serde_path_to_error 0.1.20: LICENSE-MIT
   smol_str 0.2.2: LICENSE-MIT
   syn 2.0.119: LICENSE-MIT
-  syn 3.0.9: LICENSE-MIT
+  syn 3.0.10: LICENSE-MIT
   thiserror 1.0.69: LICENSE-MIT
   thiserror 2.0.21: LICENSE-MIT
   thiserror-impl 1.0.69: LICENSE-MIT
@@ -1634,7 +1616,7 @@ DEALINGS IN THE SOFTWARE.
 
 -------------------------------------------------------------------------------
 Used by:
-  accesskit 0.25.1: LICENSE.chromium (upstream, see licenses/upstream/SOURCES.md)
+  accesskit 0.25.2: LICENSE.chromium (upstream, see licenses/upstream/SOURCES.md)
 -------------------------------------------------------------------------------
 
 // Copyright 2015 The Chromium Authors. All rights reserved.
@@ -1896,11 +1878,9 @@ Used by:
   ahash 0.8.12: LICENSE-APACHE
   arrayvec 0.7.8: LICENSE-APACHE
   async-channel 2.5.0: LICENSE-APACHE
-  bitflags 1.3.2: LICENSE-APACHE
   bitflags 2.13.2: LICENSE-APACHE
   cfg-if 1.0.5: LICENSE-APACHE
   concurrent-queue 2.5.0: LICENSE-APACHE
-  core_detect 1.0.0: LICENSE-APACHE
   crossbeam-utils 0.8.23: LICENSE-APACHE
   displaydoc 0.2.7: LICENSE-APACHE
   either 1.19.0: LICENSE-APACHE
@@ -1911,7 +1891,7 @@ Used by:
   event-listener-strategy 0.5.4: LICENSE-APACHE
   fixedbitset 0.5.7: LICENSE-APACHE
   flate2 1.1.10: LICENSE-APACHE
-  form_urlencoded 1.2.2: LICENSE-APACHE
+  form_urlencoded 1.2.3: LICENSE-APACHE
   gethostname 1.1.0: LICENSE
   glow 0.17.0: LICENSE-APACHE
   hashbrown 0.15.5: LICENSE-APACHE
@@ -1930,7 +1910,7 @@ Used by:
   linux-raw-sys 0.12.1: LICENSE-APACHE
   linux-raw-sys 0.4.15: LICENSE-APACHE
   lock_api 0.4.14: LICENSE-APACHE
-  log 0.4.34: LICENSE-APACHE
+  log 0.4.35: LICENSE-APACHE
   matrixmultiply 0.3.11: LICENSE-APACHE
   ndarray 0.17.2: LICENSE-APACHE
   num-complex 0.4.6: LICENSE-APACHE
@@ -1948,26 +1928,27 @@ Used by:
   primal-check 0.3.4: LICENSE-APACHE
   rawpointer 0.2.1: LICENSE-APACHE
   regex-automata 0.4.18: LICENSE-APACHE
+  regex-lite 0.1.9: LICENSE-APACHE
   regex-syntax 0.8.11: LICENSE-APACHE
   renderdoc-sys 1.1.0: LICENSE-APACHE
   ring 0.17.14: src/polyfill/once_cell/LICENSE-APACHE
   rustc-hash 1.1.0: LICENSE-APACHE
   rustix 0.38.44: LICENSE-APACHE
   rustix 1.1.5: LICENSE-APACHE
-  rustls 0.23.46: LICENSE-APACHE
+  rustls 0.23.48: LICENSE-APACHE
   scoped-tls 1.0.1: LICENSE-APACHE
   scopeguard 1.2.0: LICENSE-APACHE
-  signal-hook 0.3.18: LICENSE-APACHE
+  signal-hook 0.4.6: LICENSE-APACHE
   signal-hook-registry 1.4.8: LICENSE-APACHE
   smallvec 1.16.3: LICENSE-APACHE
   smol_str 0.2.2: LICENSE-APACHE
   socket2 0.6.5: LICENSE-APACHE
   stable_deref_trait 1.2.1: LICENSE-APACHE
   thread_local 1.1.10: LICENSE-APACHE
-  unicode-properties 0.1.4: LICENSE-APACHE
+  unicode-properties 0.1.5: LICENSE-APACHE
   unicode-segmentation 1.13.3: LICENSE-APACHE
   unicode-width 0.2.2: LICENSE-APACHE
-  url 2.5.8: LICENSE-APACHE
+  url 2.5.9: LICENSE-APACHE
   uuid 1.28.0: LICENSE-APACHE
   weezl 0.1.12: LICENSE-APACHE
   wl-clipboard-rs 0.9.4: LICENSE-APACHE
@@ -2288,12 +2269,7 @@ Used by:
   is_terminal_polyfill 1.70.2: LICENSE-APACHE
   quick-error 2.0.1: LICENSE-APACHE
   rustfft 6.4.1: LICENSE-APACHE
-  serde_spanned 0.6.9: LICENSE-APACHE
   strength_reduce 0.2.4: LICENSE-APACHE
-  toml 0.8.23: LICENSE-APACHE
-  toml_datetime 0.6.11: LICENSE-APACHE
-  toml_edit 0.22.27: LICENSE-APACHE
-  toml_write 0.1.2: LICENSE-APACHE
   unicode-general-category 1.1.0: LICENSE
 -------------------------------------------------------------------------------
 
@@ -2505,20 +2481,18 @@ Used by:
   anstyle 1.0.14: LICENSE-MIT
   anstyle-parse 1.0.0: LICENSE-MIT
   anstyle-query 1.1.5: LICENSE-MIT
-  clap 4.6.7: LICENSE-MIT
-  clap_builder 4.6.7: LICENSE-MIT
-  clap_derive 4.6.7: LICENSE-MIT
+  clap 4.6.10: LICENSE-MIT
+  clap_builder 4.6.10: LICENSE-MIT
+  clap_derive 4.6.9: LICENSE-MIT
   clap_lex 1.1.1: LICENSE-MIT
   colorchoice 1.0.5: LICENSE-MIT
   is_terminal_polyfill 1.70.2: LICENSE-MIT
-  serde_spanned 0.6.9: LICENSE-MIT
-  toml 0.8.23: LICENSE-MIT
-  toml_datetime 0.6.11: LICENSE-MIT
+  serde_spanned 1.1.3: LICENSE-MIT
+  toml 1.2.1+spec-1.1.0: LICENSE-MIT
   toml_datetime 1.1.3+spec-1.1.0: LICENSE-MIT
-  toml_edit 0.22.27: LICENSE-MIT
   toml_edit 0.25.17+spec-1.1.0: LICENSE-MIT
   toml_parser 1.1.5+spec-1.1.0: LICENSE-MIT
-  toml_write 0.1.2: LICENSE-MIT
+  toml_writer 1.2.0+spec-1.1.0: LICENSE-MIT
 -------------------------------------------------------------------------------
 
 Copyright (c) Individual contributors
@@ -2546,7 +2520,8 @@ Used by:
   arboard 3.7.0: LICENSE-APACHE.txt
   color 0.3.3: LICENSE-APACHE
   fdeflate 0.3.7: LICENSE-APACHE
-  fearless_simd 0.4.1: LICENSE-APACHE
+  fearless_simd 1.3.0: LICENSE-APACHE
+  fearless_simd_macros 0.1.0: LICENSE-APACHE
   field-offset 0.3.6: LICENSE-APACHE
   half 2.7.1: LICENSE-APACHE
   image 0.25.10: LICENSE-APACHE
@@ -2557,9 +2532,8 @@ Used by:
   naga-types 30.0.1: LICENSE.APACHE
   pin-project-lite 0.2.17: LICENSE-APACHE
   raw-window-handle 0.6.2: LICENSE-APACHE.md
-  simdutf8 0.1.5: LICENSE-Apache
-  vello_common 0.2.0: LICENSE-APACHE
-  vello_cpu 0.2.0: LICENSE-APACHE
+  vello_common 0.4.0: LICENSE-APACHE
+  vello_cpu 0.4.0: LICENSE-APACHE
   wgpu 30.0.1: LICENSE.APACHE
   wgpu-core 30.0.1: LICENSE.APACHE
   wgpu-core-deps-windows-linux-android 30.0.1: LICENSE.APACHE
@@ -2829,11 +2803,9 @@ Used by:
   audioadapter-buffers 5.2.0: LICENSE-APACHE
   audioadapter-sample 5.2.0: LICENSE-APACHE
   codespan-reporting 0.13.1: LICENSE
-  encoding_rs 0.8.44: LICENSE-APACHE
   gl 0.14.0: LICENSE (upstream, see licenses/upstream/SOURCES.md)
   hound 3.5.1: license
   kurbo 0.13.1: LICENSE-APACHE
-  multiversion_no_op 1.0.0: LICENSE-APACHE
   nohash-hasher 0.2.0: LICENSE-APACHE
   ort 2.0.0-rc.15: LICENSE-APACHE
   ort-sys 2.0.0-rc.15: LICENSE-APACHE
@@ -3097,14 +3069,14 @@ Used by:
   bit-set 0.10.0: LICENSE-APACHE
   bit-vec 0.9.1: LICENSE-APACHE
   downcast-rs 1.2.1: LICENSE-APACHE
-  ecolor 0.37.0: LICENSE-APACHE (upstream, see licenses/upstream/SOURCES.md)
-  eframe 0.37.0: LICENSE-APACHE (upstream, see licenses/upstream/SOURCES.md)
-  egui 0.37.0: LICENSE-APACHE (upstream, see licenses/upstream/SOURCES.md)
-  egui-wgpu 0.37.0: LICENSE-APACHE (upstream, see licenses/upstream/SOURCES.md)
-  egui-winit 0.37.0: LICENSE-APACHE (upstream, see licenses/upstream/SOURCES.md)
-  egui_glow 0.37.0: LICENSE-APACHE (upstream, see licenses/upstream/SOURCES.md)
-  emath 0.37.0: LICENSE-APACHE (upstream, see licenses/upstream/SOURCES.md)
-  epaint 0.37.0: LICENSE-APACHE (upstream, see licenses/upstream/SOURCES.md)
+  ecolor 0.38.0: LICENSE-APACHE (upstream, see licenses/upstream/SOURCES.md)
+  eframe 0.38.0: LICENSE-APACHE (upstream, see licenses/upstream/SOURCES.md)
+  egui 0.38.0: LICENSE-APACHE (upstream, see licenses/upstream/SOURCES.md)
+  egui-wgpu 0.38.0: LICENSE-APACHE (upstream, see licenses/upstream/SOURCES.md)
+  egui-winit 0.38.0: LICENSE-APACHE (upstream, see licenses/upstream/SOURCES.md)
+  egui_glow 0.38.0: LICENSE-APACHE (upstream, see licenses/upstream/SOURCES.md)
+  emath 0.38.0: LICENSE-APACHE (upstream, see licenses/upstream/SOURCES.md)
+  epaint 0.38.0: LICENSE-APACHE (upstream, see licenses/upstream/SOURCES.md)
 -------------------------------------------------------------------------------
 
                               Apache License
@@ -3373,14 +3345,14 @@ DEALINGS IN THE SOFTWARE.
 
 -------------------------------------------------------------------------------
 Used by:
-  bitflags 1.3.2: LICENSE-MIT
   bitflags 2.13.2: LICENSE-MIT
-  log 0.4.34: LICENSE-MIT
+  log 0.4.35: LICENSE-MIT
   num-complex 0.4.6: LICENSE-MIT
   num-derive 0.4.2: LICENSE-MIT
   num-integer 0.1.47: LICENSE-MIT
   num-traits 0.2.19: LICENSE-MIT
   regex-automata 0.4.18: LICENSE-MIT
+  regex-lite 0.1.9: LICENSE-MIT
   regex-syntax 0.8.11: LICENSE-MIT
 -------------------------------------------------------------------------------
 
@@ -3412,11 +3384,13 @@ DEALINGS IN THE SOFTWARE.
 
 -------------------------------------------------------------------------------
 Used by:
-  block-buffer 0.10.4: LICENSE-APACHE
-  cpufeatures 0.2.17: LICENSE-APACHE
-  crypto-common 0.1.7: LICENSE-APACHE
-  digest 0.10.7: LICENSE-APACHE
-  sha2 0.10.9: LICENSE-APACHE
+  block-buffer 0.12.2: LICENSE-APACHE
+  const-oid 0.10.3: LICENSE-APACHE
+  cpufeatures 0.3.1: LICENSE-APACHE
+  crypto-common 0.2.2: LICENSE-APACHE
+  digest 0.11.3: LICENSE-APACHE
+  hybrid-array 0.4.15: LICENSE-APACHE
+  sha2 0.11.3: LICENSE-APACHE
 -------------------------------------------------------------------------------
 
                               Apache License
@@ -3623,10 +3597,10 @@ limitations under the License.
 
 -------------------------------------------------------------------------------
 Used by:
-  block-buffer 0.10.4: LICENSE-MIT
+  block-buffer 0.12.2: LICENSE-MIT
 -------------------------------------------------------------------------------
 
-Copyright (c) 2018-2019 The RustCrypto Project Developers
+Copyright (c) 2018-2025 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -3916,13 +3890,16 @@ DEALINGS IN THE SOFTWARE.
 
 -------------------------------------------------------------------------------
 Used by:
-  clap 4.6.7: LICENSE-APACHE
-  clap_builder 4.6.7: LICENSE-APACHE
-  clap_derive 4.6.7: LICENSE-APACHE
+  clap 4.6.10: LICENSE-APACHE
+  clap_builder 4.6.10: LICENSE-APACHE
+  clap_derive 4.6.9: LICENSE-APACHE
   clap_lex 1.1.1: LICENSE-APACHE
+  serde_spanned 1.1.3: LICENSE-APACHE
+  toml 1.2.1+spec-1.1.0: LICENSE-APACHE
   toml_datetime 1.1.3+spec-1.1.0: LICENSE-APACHE
   toml_edit 0.25.17+spec-1.1.0: LICENSE-APACHE
   toml_parser 1.1.5+spec-1.1.0: LICENSE-APACHE
+  toml_writer 1.2.0+spec-1.1.0: LICENSE-APACHE
 -------------------------------------------------------------------------------
 
                                  Apache License
@@ -4132,7 +4109,6 @@ Used by:
   color 0.3.3: LICENSE-MIT
   half 2.7.1: LICENSE-MIT
   linebender_resource_handle 0.1.1: LICENSE-MIT
-  simdutf8 0.1.5: LICENSE-MIT
 -------------------------------------------------------------------------------
 
 MIT License
@@ -4157,41 +4133,11 @@ SOFTWARE.
 
 -------------------------------------------------------------------------------
 Used by:
-  core_detect 1.0.0: LICENSE-MIT
+  const-oid 0.10.3: LICENSE-MIT
+  cpufeatures 0.3.1: LICENSE-MIT
 -------------------------------------------------------------------------------
 
-Copyright (c) 2017-2020 The Rust Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
--------------------------------------------------------------------------------
-Used by:
-  cpufeatures 0.2.17: LICENSE-MIT
--------------------------------------------------------------------------------
-
-Copyright (c) 2020-2025 The RustCrypto Project Developers
+Copyright (c) 2020-2026 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -4279,10 +4225,10 @@ DEALINGS IN THE SOFTWARE.
 
 -------------------------------------------------------------------------------
 Used by:
-  crypto-common 0.1.7: LICENSE-MIT
+  crypto-common 0.2.2: LICENSE-MIT
 -------------------------------------------------------------------------------
 
-Copyright (c) 2021 RustCrypto Developers
+Copyright (c) 2021-2026 RustCrypto Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -4560,9 +4506,10 @@ Permission is granted to anyone to use this software for any purpose, including 
 
 -------------------------------------------------------------------------------
 Used by:
-  digest 0.10.7: LICENSE-MIT
+  digest 0.11.3: LICENSE-MIT
 -------------------------------------------------------------------------------
 
+Copyright (c) 2017-2025 RustCrypto Developers
 Copyright (c) 2017 Artyom Pavlov
 
 Permission is hereby granted, free of charge, to any
@@ -4591,8 +4538,8 @@ DEALINGS IN THE SOFTWARE.
 
 -------------------------------------------------------------------------------
 Used by:
-  dirs 5.0.1: LICENSE-APACHE
-  dirs-sys 0.4.1: LICENSE-APACHE
+  dirs 7.0.0: LICENSE-APACHE
+  dirs-sys 0.5.0: LICENSE-APACHE
 -------------------------------------------------------------------------------
 
                               Apache License
@@ -4772,8 +4719,8 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
 -------------------------------------------------------------------------------
 Used by:
-  dirs 5.0.1: LICENSE-MIT
-  dirs-sys 0.4.1: LICENSE-MIT
+  dirs 7.0.0: LICENSE-MIT
+  dirs-sys 0.5.0: LICENSE-MIT
 -------------------------------------------------------------------------------
 
 Copyright (c) 2018-2019 dirs-rs contributors
@@ -5223,14 +5170,14 @@ have been licensed under extremely permissive terms.
 
 -------------------------------------------------------------------------------
 Used by:
-  ecolor 0.37.0: LICENSE-MIT (upstream, see licenses/upstream/SOURCES.md)
-  eframe 0.37.0: LICENSE-MIT (upstream, see licenses/upstream/SOURCES.md)
-  egui 0.37.0: LICENSE-MIT (upstream, see licenses/upstream/SOURCES.md)
-  egui-wgpu 0.37.0: LICENSE-MIT (upstream, see licenses/upstream/SOURCES.md)
-  egui-winit 0.37.0: LICENSE-MIT (upstream, see licenses/upstream/SOURCES.md)
-  egui_glow 0.37.0: LICENSE-MIT (upstream, see licenses/upstream/SOURCES.md)
-  emath 0.37.0: LICENSE-MIT (upstream, see licenses/upstream/SOURCES.md)
-  epaint 0.37.0: LICENSE-MIT (upstream, see licenses/upstream/SOURCES.md)
+  ecolor 0.38.0: LICENSE-MIT (upstream, see licenses/upstream/SOURCES.md)
+  eframe 0.38.0: LICENSE-MIT (upstream, see licenses/upstream/SOURCES.md)
+  egui 0.38.0: LICENSE-MIT (upstream, see licenses/upstream/SOURCES.md)
+  egui-wgpu 0.38.0: LICENSE-MIT (upstream, see licenses/upstream/SOURCES.md)
+  egui-winit 0.38.0: LICENSE-MIT (upstream, see licenses/upstream/SOURCES.md)
+  egui_glow 0.38.0: LICENSE-MIT (upstream, see licenses/upstream/SOURCES.md)
+  emath 0.38.0: LICENSE-MIT (upstream, see licenses/upstream/SOURCES.md)
+  epaint 0.38.0: LICENSE-MIT (upstream, see licenses/upstream/SOURCES.md)
 -------------------------------------------------------------------------------
 
 Copyright (c) 2018-2021 Emil Ernerfeldt <emil.ernerfeldt@gmail.com>
@@ -5292,94 +5239,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-
--------------------------------------------------------------------------------
-Used by:
-  encoding_rs 0.8.44: COPYRIGHT
--------------------------------------------------------------------------------
-
-encoding_rs is copyright Mozilla Foundation.
-
-Licensed under the Apache License, Version 2.0
-<LICENSE-APACHE or
-https://www.apache.org/licenses/LICENSE-2.0> or the MIT
-license <LICENSE-MIT or https://opensource.org/licenses/MIT>,
-at your option. All files in the project carrying such
-notice may not be copied, modified, or distributed except
-according to those terms.
-
-This crate includes data derived from the data files supplied
-with the WHATWG Encoding Standard, which, when incorporated into
-source code, are licensed under the BSD 3-Clause License
-<LICENSE-WHATWG>.
-
-Test code within encoding_rs is dedicated to the Public Domain when so
-designated (see the individual files for PD/CC0-dedicated sections).
-
--------------------------------------------------------------------------------
-Used by:
-  encoding_rs 0.8.44: LICENSE-MIT
-  multiversion_no_op 1.0.0: LICENSE-MIT
-  utf8_iter 1.0.4: LICENSE-MIT
--------------------------------------------------------------------------------
-
-Copyright Mozilla Foundation
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
--------------------------------------------------------------------------------
-Used by:
-  encoding_rs 0.8.44: LICENSE-WHATWG
--------------------------------------------------------------------------------
-
-Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are met:
-
-1. Redistributions of source code must retain the above copyright notice, this
-   list of conditions and the following disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright notice,
-   this list of conditions and the following disclaimer in the documentation
-   and/or other materials provided with the distribution.
-
-3. Neither the name of the copyright holder nor the names of its
-   contributors may be used to endorse or promote products derived from
-   this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
-FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
-SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
-CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
-OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 -------------------------------------------------------------------------------
 Used by:
@@ -5557,13 +5416,44 @@ DEALINGS IN THE SOFTWARE.
 
 -------------------------------------------------------------------------------
 Used by:
-  fearless_simd 0.4.1: LICENSE-MIT
+  fearless_simd 1.3.0: LICENSE-MIT
   kurbo 0.13.1: LICENSE-MIT
   peniko 0.6.1: LICENSE-MIT
   polycool 0.4.0: LICENSE-MIT
 -------------------------------------------------------------------------------
 
 Copyright (c) 2018 Raph Levien
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+-------------------------------------------------------------------------------
+Used by:
+  fearless_simd_macros 0.1.0: LICENSE-MIT
+-------------------------------------------------------------------------------
+
+Copyright (c) 2026 The Fearless SIMD authors
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -5707,8 +5597,8 @@ the following restrictions:
 -------------------------------------------------------------------------------
 Used by:
   font-types 0.12.7: LICENSE-APACHE
-  read-fonts 0.41.0: LICENSE-APACHE
-  skrifa 0.44.0: LICENSE-APACHE
+  read-fonts 0.46.0: LICENSE-APACHE
+  skrifa 0.49.0: LICENSE-APACHE
 -------------------------------------------------------------------------------
 
 Apache License
@@ -5782,8 +5672,8 @@ limitations under the License.
 -------------------------------------------------------------------------------
 Used by:
   font-types 0.12.7: LICENSE-MIT
-  read-fonts 0.41.0: LICENSE-MIT
-  skrifa 0.44.0: LICENSE-MIT
+  read-fonts 0.46.0: LICENSE-MIT
+  skrifa 0.49.0: LICENSE-MIT
 -------------------------------------------------------------------------------
 
 Copyright (c) 2019 Fontations Developers
@@ -5814,7 +5704,7 @@ DEALINGS IN THE SOFTWARE.
 
 -------------------------------------------------------------------------------
 Used by:
-  form_urlencoded 1.2.2: LICENSE-MIT
+  form_urlencoded 1.2.3: LICENSE-MIT
 -------------------------------------------------------------------------------
 
 Copyright (c) 2013-2016 The rust-url developers
@@ -6097,33 +5987,6 @@ DEALINGS IN THE SOFTWARE.
 
 -------------------------------------------------------------------------------
 Used by:
-  generic-array 0.14.7: LICENSE
--------------------------------------------------------------------------------
-
-The MIT License (MIT)
-
-Copyright (c) 2015 Bartłomiej Kamiński
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
--------------------------------------------------------------------------------
-Used by:
   getrandom 0.2.17: LICENSE-APACHE
   getrandom 0.3.4: LICENSE-APACHE
 -------------------------------------------------------------------------------
@@ -6396,7 +6259,7 @@ DEALINGS IN THE SOFTWARE.
 
 -------------------------------------------------------------------------------
 Used by:
-  glifo 0.3.0: LICENSE-MIT
+  glifo 0.5.0: LICENSE-MIT
 -------------------------------------------------------------------------------
 
 Copyright 2025 the Vello Authors
@@ -6681,8 +6544,8 @@ SOFTWARE.
 
 -------------------------------------------------------------------------------
 Used by:
-  gtk4-layer-shell 0.8.1: LICENSE (upstream, see licenses/upstream/SOURCES.md)
-  gtk4-layer-shell-sys 0.6.1: LICENSE (upstream, see licenses/upstream/SOURCES.md)
+  gtk4-layer-shell 0.9.0: LICENSE (upstream, see licenses/upstream/SOURCES.md)
+  gtk4-layer-shell-sys 0.7.0: LICENSE (upstream, see licenses/upstream/SOURCES.md)
 -------------------------------------------------------------------------------
 
 MIT License
@@ -6754,7 +6617,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 -------------------------------------------------------------------------------
 Used by:
-  harfrust 0.12.0: LICENSE
+  harfrust 0.15.0: LICENSE
 -------------------------------------------------------------------------------
 
 The MIT License (MIT)
@@ -6815,7 +6678,7 @@ DEALINGS IN THE SOFTWARE.
 -------------------------------------------------------------------------------
 Used by:
   heck 0.5.0: LICENSE-MIT
-  unicode-properties 0.1.4: LICENSE-MIT
+  unicode-properties 0.1.5: LICENSE-MIT
   unicode-segmentation 1.13.3: LICENSE-MIT
   unicode-width 0.2.2: LICENSE-MIT
 -------------------------------------------------------------------------------
@@ -6870,6 +6733,37 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+-------------------------------------------------------------------------------
+Used by:
+  hybrid-array 0.4.15: LICENSE-MIT
+-------------------------------------------------------------------------------
+
+Copyright (c) 2022-2026 The RustCrypto Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
 -------------------------------------------------------------------------------
 Used by:
@@ -6944,7 +6838,7 @@ ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation a
 Used by:
   idna 1.1.0: LICENSE-MIT
   percent-encoding 2.3.2: LICENSE-MIT
-  url 2.5.8: LICENSE-MIT
+  url 2.5.9: LICENSE-MIT
 -------------------------------------------------------------------------------
 
 Copyright (c) 2013-2025 The rust-url developers
@@ -8350,27 +8244,6 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
--------------------------------------------------------------------------------
-Used by:
-  multiversion_no_op 1.0.0: COPYRIGHT
--------------------------------------------------------------------------------
-
-Copyright Mozilla Foundation
-
-Licensed under the Apache License (Version 2.0), or the MIT license,
-(the "Licenses") at your option. You may not use this file except in
-compliance with one of the Licenses. You may obtain copies of the
-Licenses at:
-
-   https://www.apache.org/licenses/LICENSE-2.0
-   https://opensource.org/licenses/MIT
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the Licenses is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the Licenses for the specific language governing permissions and
-limitations under the Licenses.
 
 -------------------------------------------------------------------------------
 Used by:
@@ -10149,7 +10022,7 @@ at your option.
 
 -------------------------------------------------------------------------------
 Used by:
-  rustls 0.23.46: LICENSE-ISC
+  rustls 0.23.48: LICENSE-ISC
 -------------------------------------------------------------------------------
 
 ISC License (ISC)
@@ -10170,7 +10043,7 @@ THIS SOFTWARE.
 
 -------------------------------------------------------------------------------
 Used by:
-  rustls 0.23.46: LICENSE-MIT
+  rustls 0.23.48: LICENSE-MIT
 -------------------------------------------------------------------------------
 
 Copyright (c) 2016 Joseph Birr-Pixton <jpixton@gmail.com>
@@ -10840,12 +10713,13 @@ Public License instead of this License.
 
 -------------------------------------------------------------------------------
 Used by:
-  sha2 0.10.9: LICENSE-MIT
+  sha2 0.11.3: LICENSE-MIT
 -------------------------------------------------------------------------------
 
-Copyright (c) 2006-2009 Graydon Hoare
-Copyright (c) 2009-2013 Mozilla Foundation
+Copyright (c) 2016-2026 The RustCrypto Project Developers
 Copyright (c) 2016 Artyom Pavlov
+Copyright (c) 2009-2013 Mozilla Foundation
+Copyright (c) 2006-2009 Graydon Hoare
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -10898,7 +10772,7 @@ THE SOFTWARE.
 
 -------------------------------------------------------------------------------
 Used by:
-  signal-hook 0.3.18: LICENSE-MIT
+  signal-hook 0.4.6: LICENSE-MIT
   signal-hook-registry 1.4.8: LICENSE-MIT
 -------------------------------------------------------------------------------
 
@@ -11166,19 +11040,19 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 -------------------------------------------------------------------------------
 Used by:
-  symphonia 0.5.5: LICENSE (upstream, see licenses/upstream/SOURCES.md)
-  symphonia-bundle-flac 0.5.5: LICENSE (upstream, see licenses/upstream/SOURCES.md)
-  symphonia-bundle-mp3 0.5.5: LICENSE (upstream, see licenses/upstream/SOURCES.md)
-  symphonia-codec-aac 0.5.5: LICENSE (upstream, see licenses/upstream/SOURCES.md)
-  symphonia-codec-pcm 0.5.5: LICENSE (upstream, see licenses/upstream/SOURCES.md)
-  symphonia-codec-vorbis 0.5.5: LICENSE (upstream, see licenses/upstream/SOURCES.md)
-  symphonia-core 0.5.5: LICENSE (upstream, see licenses/upstream/SOURCES.md)
-  symphonia-format-isomp4 0.5.5: LICENSE (upstream, see licenses/upstream/SOURCES.md)
-  symphonia-format-mkv 0.5.5: LICENSE (upstream, see licenses/upstream/SOURCES.md)
-  symphonia-format-ogg 0.5.5: LICENSE (upstream, see licenses/upstream/SOURCES.md)
-  symphonia-format-riff 0.5.5: LICENSE (upstream, see licenses/upstream/SOURCES.md)
-  symphonia-metadata 0.5.5: LICENSE (upstream, see licenses/upstream/SOURCES.md)
-  symphonia-utils-xiph 0.5.5: LICENSE (upstream, see licenses/upstream/SOURCES.md)
+  symphonia 0.6.1: LICENSE
+  symphonia-bundle-flac 0.6.1: LICENSE
+  symphonia-bundle-mp3 0.6.1: LICENSE
+  symphonia-codec-aac 0.6.1: LICENSE
+  symphonia-codec-pcm 0.6.1: LICENSE
+  symphonia-codec-vorbis 0.6.1: LICENSE
+  symphonia-common 0.6.1: LICENSE
+  symphonia-core 0.6.1: LICENSE
+  symphonia-format-isomp4 0.6.1: LICENSE
+  symphonia-format-mkv 0.6.1: LICENSE
+  symphonia-format-ogg 0.6.1: LICENSE
+  symphonia-format-riff 0.6.1: LICENSE
+  symphonia-metadata 0.6.1: LICENSE
 -------------------------------------------------------------------------------
 
 Mozilla Public License Version 2.0
@@ -12706,7 +12580,7 @@ authorization of the copyright holder.
 
 -------------------------------------------------------------------------------
 Used by:
-  unicode-properties 0.1.4: COPYRIGHT
+  unicode-properties 0.1.5: COPYRIGHT
   unicode-segmentation 1.13.3: COPYRIGHT
   unicode-width 0.2.2: COPYRIGHT
 -------------------------------------------------------------------------------
@@ -12718,6 +12592,51 @@ license <LICENSE-MIT or http://opensource.org/licenses/MIT>,
 at your option. All files in the project carrying such
 notice may not be copied, modified, or distributed except
 according to those terms.
+
+-------------------------------------------------------------------------------
+Used by:
+  unicode-properties 0.1.5: LICENSE-UNICODE
+-------------------------------------------------------------------------------
+
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2026 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
 
 -------------------------------------------------------------------------------
 Used by:
@@ -12788,6 +12707,37 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 
 -------------------------------------------------------------------------------
 Used by:
+  utf8_iter 1.0.4: LICENSE-MIT
+-------------------------------------------------------------------------------
+
+Copyright Mozilla Foundation
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+-------------------------------------------------------------------------------
+Used by:
   utf8parse 0.2.2: LICENSE-MIT
 -------------------------------------------------------------------------------
 
@@ -12851,8 +12801,8 @@ DEALINGS IN THE SOFTWARE.
 
 -------------------------------------------------------------------------------
 Used by:
-  vello_common 0.2.0: LICENSE-MIT
-  vello_cpu 0.2.0: LICENSE-MIT
+  vello_common 0.4.0: LICENSE-MIT
+  vello_cpu 0.4.0: LICENSE-MIT
 -------------------------------------------------------------------------------
 
 Copyright 2020 the Vello Authors
@@ -13969,7 +13919,7 @@ SOFTWARE.
 
 -------------------------------------------------------------------------------
 Used by:
-  webpki-roots 1.0.10: LICENSE
+  webpki-roots 1.0.12: LICENSE
 -------------------------------------------------------------------------------
 
 # Community Data License Agreement - Permissive - Version 2.0
@@ -14146,7 +14096,6 @@ SOFTWARE.
 
 -------------------------------------------------------------------------------
 Used by:
-  winnow 0.7.15: LICENSE-MIT
   winnow 1.0.4: LICENSE-MIT
 -------------------------------------------------------------------------------
 

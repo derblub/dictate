@@ -519,7 +519,7 @@ fn leaf(pki: &Pki, names: &[&str], expired: bool) -> Leaf {
 
 /// TLS-Server für eine Verbindung; `script` bekommt die Serververbindung und den Socket
 fn tls_serve(leaf: Leaf, script: impl FnOnce(&mut rustls::ServerConnection, &mut TcpStream) + Send + 'static) -> u16 {
-    let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    let cfg = rustls::ServerConfig::builder_with_provider(ring_provider())
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_no_client_auth()
@@ -627,7 +627,7 @@ fn tls_end_without_close_notify_is_a_cut_off_body() {
 /// TLS-Server für beliebig viele Verbindungen: `answer` bekommt den Anfragekopf und liefert die Antwort; die
 /// Anfrageköpfe werden gesammelt
 fn tls_serve_each(leaf: Leaf, answer: impl Fn(&str) -> String + Send + 'static) -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
-    let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    let cfg = rustls::ServerConfig::builder_with_provider(ring_provider())
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_no_client_auth()

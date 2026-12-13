@@ -176,8 +176,16 @@ fn tls_err(e: rustls::Error) -> Error {
 // ---------------------------------------------------------------------------------------------------------------
 // TLS-Konfiguration
 
+/// Returns the `*ring*` TLS crypto provider. `rustls` 0.23.48 deprecated `ring::default_provider` because `*ring*`
+/// lacks post-quantum key exchange; keep `*ring*` until switching providers (e.g. `aws-lc-rs`, with its build/license
+/// implications) is decided deliberately.
+#[allow(deprecated)]
+fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 fn client_config(roots: rustls::RootCertStore) -> Arc<rustls::ClientConfig> {
-    let cfg = rustls::ClientConfig::builder_with_provider(rustls::crypto::ring::default_provider().into())
+    let cfg = rustls::ClientConfig::builder_with_provider(ring_provider())
         .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])
         .expect("ring supports TLS 1.2 and 1.3")
         .with_root_certificates(roots)
