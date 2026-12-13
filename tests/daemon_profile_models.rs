@@ -56,8 +56,8 @@ fn dictate_app(h: &Harness, s: &mut Sub, app: Option<&str>, raw: &str) -> String
     }
 }
 
-fn window_dictate(h: &Harness, s: &mut Sub, app: Option<&str>, raw: &str, stop_before_focus: bool) -> (String, u64) {
-    *h.ctl.finish_text.lock().unwrap() = Some(raw.to_string());
+fn window_dictate(h: &Harness, s: &mut Sub, app: Option<&str>, finish_text: Option<&str>, stop_before_focus: bool) -> (String, String, u64) {
+    *h.ctl.finish_text.lock().unwrap() = finish_text.map(str::to_string);
     let stream = UnixStream::connect(&h.sock).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let mut conn = BufReader::new(stream);
@@ -81,7 +81,7 @@ fn window_dictate(h: &Harness, s: &mut Sub, app: Option<&str>, raw: &str, stop_b
     let ev = s.until(|e| matches!(e, Event::Final { .. }));
     s.until_state(State::Idle);
     match ev.last().unwrap().clone() {
-        Event::Final { text, cancelled: false, audio_ms, .. } => (text, audio_ms),
+        Event::Final { text, raw, cancelled: false, audio_ms, .. } => (text, raw, audio_ms),
         e => panic!("unexpected {e:?}"),
     }
 }
@@ -116,18 +116,23 @@ fn profile_model_switches_cleanly_across_windows_without_losing_dictation() {
     assert_eq!(ctl.loads.load(Ordering::SeqCst), 1);
 
     // First use of the profile with a custom model lazy-loads it, even when stop arrives during a slow load + pending focus.
+    // Leave `finish_text` unset so the engine returns its actual received sample count (`Grüße samples=N`) and dropping any
+    // buffered audio block fails this test.
     ctl.load_delay_ms.store(200, Ordering::SeqCst);
-    let (text, audio_ms) = window_dictate(&h, &mut s, Some("obsidian"), "Parakeet first.", true);
-    assert_eq!(text, "Parakeet first. ");
-    assert!(audio_ms > 0, "buffered audio must not be lost during model switch");
+    let (text, raw, audio_ms) = window_dictate(&h, &mut s, Some("obsidian"), None, true);
+    let sent = *ctl.sent_samples.lock().unwrap().last().unwrap();
+    assert!(sent > 0, "recording must have emitted audio");
+    assert_eq!(raw, format!("Grüße samples={sent}"), "all buffered audio must reach the newly loaded profile engine");
+    assert_eq!(text, format!("Grüße samples={sent} "));
+    assert_eq!(audio_ms, (sent as u64) / 16);
     assert_eq!(*ctl.loaded_models.lock().unwrap(), vec![global.clone(), parakeet.clone()]);
     assert_eq!(ctl.unloads.load(Ordering::SeqCst), 0, "1 GPU + 1 CPU stay resident together");
 
     // Switching back and forth between windows hits the cache with zero reloads.
     ctl.load_delay_ms.store(0, Ordering::SeqCst);
-    let (text, _) = window_dictate(&h, &mut s, Some("firefox"), "Back to global.", false);
+    let (text, _, _) = window_dictate(&h, &mut s, Some("firefox"), Some("Back to global."), false);
     assert_eq!(text, "Back to global. ");
-    let (text, _) = window_dictate(&h, &mut s, Some("obsidian"), "Back to parakeet.", false);
+    let (text, _, _) = window_dictate(&h, &mut s, Some("obsidian"), Some("Back to parakeet."), false);
     assert_eq!(text, "Back to parakeet. ");
     assert_eq!(ctl.loads.load(Ordering::SeqCst), 2);
     assert_eq!(ctl.unloads.load(Ordering::SeqCst), 0);
@@ -196,6 +201,7 @@ fn missing_or_unloadable_profile_model_fails_without_fallback_and_leaves_others_
     let global = PathBuf::from("/models/whisper-global.bin");
     let missing = PathBuf::from("/models/missing-parakeet");
     let broken = PathBuf::from("/models/broken.bin");
+    *ctl.gpu_models.lock().unwrap() = Some(vec![global.clone(), broken.clone()]);
     *ctl.missing_models.lock().unwrap() = vec![missing.clone()];
     *ctl.fail_load_models.lock().unwrap() = vec![broken.clone()];
 
@@ -232,17 +238,19 @@ fn missing_or_unloadable_profile_model_fails_without_fallback_and_leaves_others_
     s.until_state(State::Idle);
     assert_eq!(ctl.unloads.load(Ordering::SeqCst), 0, "missing profile model check must not evict cached global model");
 
-    // 3. Unloadable profile model (`load` fails): clear error naming profile and model + `model_missing: true`, no fallback.
+    // 3. Unloadable GPU profile model (`load` fails): evicts GPU global before attempting load, then returns clear error
+    // naming profile and model + `model_missing: true`, no fallback.
     let r = h.req(r#"{"cmd":"start","app":"signal"}"#);
     assert_eq!(r["ok"], true, "{r}");
     let ev = s.until(|e| matches!(e, Event::Final { .. }));
     assert!(ev.iter().any(|e| matches!(e, Event::Error { msg, model_missing: true } if msg.contains("chat") && msg.contains("/models/broken.bin"))), "{ev:?}");
     assert!(matches!(ev.last(), Some(Event::Final { cancelled: true, .. })));
     s.until_state(State::Idle);
+    assert_eq!(*ctl.unloaded_models.lock().unwrap(), vec![global.clone()], "GPU load attempt evicts cached GPU global first");
 
-    // 4. Other profiles and global dictation remain completely unaffected (even if a GPU load failure evicted global
-    // before attempting the load, global reloads cleanly on the next dictation).
+    // 4. Other profiles and global dictation remain completely unaffected: global reloads cleanly on the next dictation.
     assert_eq!(dictate_app(&h, &mut s, Some("firefox"), "Still works."), "Still works. ");
+    assert_eq!(ctl.loads.load(Ordering::SeqCst), 2, "global reloaded once after GPU eviction");
     assert_eq!(*ctl.finished_models.lock().unwrap(), vec![global]);
     assert!(ctl.peak_gpu_sessions.load(Ordering::SeqCst) <= MAX_GPU_ENGINES);
 }
