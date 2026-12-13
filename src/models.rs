@@ -251,6 +251,40 @@ fn parakeet_folder_present(dir: &std::path::Path) -> bool {
         && non_empty_file(&dir.join("vocab.txt"))
 }
 
+/// Engine implied by a configured model path (directory or catalog Parakeet folder = Parakeet; file = Whisper).
+pub fn engine_for_path(model: &std::path::Path) -> Engine {
+    if is_parakeet_path(model) {
+        Engine::Parakeet
+    } else {
+        Engine::Whisper
+    }
+}
+
+/// Whether `model` uses GPU VRAM when CUDA support is `cuda`.
+pub fn uses_gpu_for(model: &std::path::Path, cuda: bool) -> bool {
+    cuda && engine_for_path(model) == Engine::Whisper
+}
+
+/// Whether `model` uses GPU VRAM in this build.
+pub fn uses_gpu(model: &std::path::Path) -> bool {
+    uses_gpu_for(model, cfg!(feature = "cuda"))
+}
+
+/// Short display name for a configured model path (strips the default models directory when under it).
+pub fn display_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let path = crate::config::expand_tilde(trimmed);
+    if let Ok(rel) = path.strip_prefix(models_dir()) {
+        if !rel.as_os_str().is_empty() {
+            return rel.display().to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
 /// Warum `engine` mit `onnx` (siehe [`onnx_available`]) nicht läuft; `None` = sie läuft. Reine Funktion, damit beide
 /// Zweige in einer Fassung prüfbar sind.
 pub fn engine_unavailable(engine: Engine, onnx: bool) -> Option<&'static str> {
@@ -559,6 +593,33 @@ mod tests {
         if !cfg!(feature = "onnx") {
             assert_eq!(configured_models_problem(&cfg), Some(ModelProblem::EngineUnavailable(NO_ONNX)));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn engine_gpu_and_display_name_for_paths() {
+        let dir = std::env::temp_dir().join(format!("dictate-engine-path-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let parakeet = dir.join("parakeet-custom");
+        std::fs::create_dir_all(&parakeet).unwrap();
+        let whisper = dir.join("ggml-small.bin");
+        std::fs::write(&whisper, b"w").unwrap();
+
+        assert_eq!(engine_for_path(&whisper), Engine::Whisper);
+        assert_eq!(engine_for_path(&parakeet), Engine::Parakeet);
+        assert_eq!(engine_for_path(&parakeet_int8_path()), Engine::Parakeet);
+
+        assert!(uses_gpu_for(&whisper, true));
+        assert!(!uses_gpu_for(&whisper, false));
+        assert!(!uses_gpu_for(&parakeet, true));
+        assert!(!uses_gpu_for(&parakeet, false));
+        assert_eq!(uses_gpu(&whisper), cfg!(feature = "cuda"));
+        assert!(!uses_gpu(&parakeet));
+
+        let in_dir = models_dir().join("ggml-small.bin");
+        assert_eq!(display_name(&in_dir.display().to_string()), "ggml-small.bin");
+        assert_eq!(display_name("/opt/models/custom.bin"), "/opt/models/custom.bin");
+        assert_eq!(display_name("   "), "");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

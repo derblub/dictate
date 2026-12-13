@@ -43,6 +43,11 @@ pub fn language(cfg: &Config, app: Option<&str>) -> Option<String> {
     active(cfg, app).map(|p| p.language.trim()).filter(|l| !l.is_empty()).map(str::to_string)
 }
 
+/// Custom speech model for this session if the active profile sets one: `(profile_name, raw_model)`.
+pub fn model<'a>(cfg: &'a Config, app: Option<&str>) -> Option<(&'a str, &'a str)> {
+    active(cfg, app).map(|p| (p.name.as_str(), p.model.trim())).filter(|(_, m)| !m.is_empty())
+}
+
 /// Leerzeichen nach dem Diktat: das Profil hat Vorrang vor `typing.trailing_space`.
 pub fn trailing_space(cfg: &Config, profile: Option<&ProfileCfg>) -> bool {
     profile.map(|p| p.trailing_space).unwrap_or(cfg.typing.trailing_space)
@@ -160,5 +165,21 @@ mod tests {
         c.features.profiles = true;
         c.profiles = vec![d];
         assert!(active(&c, Some("firefox")).is_none());
+    }
+
+    #[test]
+    fn model_override_follows_profile_selection() {
+        let mut c = Config::default();
+        let mut term = terminal();
+        term.model = "~/models/parakeet".into();
+        let def = ProfileCfg { name: "default".into(), ..ProfileCfg::default() };
+        c.profiles = vec![term, def];
+
+        assert_eq!(model(&c, Some("Alacritty")), Some(("terminal", "~/models/parakeet")));
+        assert_eq!(model(&c, Some("firefox")), None);
+        assert_eq!(model(&c, None), None);
+
+        c.features.profiles = false;
+        assert_eq!(model(&c, Some("Alacritty")), None);
     }
 }

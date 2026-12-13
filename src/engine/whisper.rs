@@ -38,7 +38,7 @@ use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState, WhisperVadContext, WhisperVadContextParams, WhisperVadParams,
 };
 
-pub(super) const CAPABILITIES: Capabilities = Capabilities { vocabulary_prompt: true, language_hint: true, preview_window: None, warmup: true };
+pub(super) const CAPABILITIES: Capabilities = super::WHISPER_CAPABILITIES;
 
 /// Silero-VAD über whisper.cpp (CPU, 1 Thread). Eigene Struktur, damit auch Engines ohne Whisper (Parakeet, E3) dieselbe
 /// Sprachabgrenzung bekommen; `whisper_rs` bleibt in diesem Modul.

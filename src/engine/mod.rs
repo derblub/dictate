@@ -87,6 +87,26 @@ impl Capabilities {
     }
 }
 
+/// Capabilities of the Whisper engine.
+pub const WHISPER_CAPABILITIES: Capabilities = Capabilities { vocabulary_prompt: true, language_hint: true, preview_window: None, warmup: true };
+
+/// Capabilities of the Parakeet ONNX engine (CPU, automatic language detection, no prompt hint, 2 s preview window).
+pub const PARAKEET_CAPABILITIES: Capabilities =
+    Capabilities { vocabulary_prompt: false, language_hint: false, preview_window: Some(Duration::from_secs(2)), warmup: true };
+
+/// Capabilities for a catalog/runtime engine kind.
+pub const fn capabilities_for_engine(engine: crate::models::Engine) -> Capabilities {
+    match engine {
+        crate::models::Engine::Parakeet => PARAKEET_CAPABILITIES,
+        crate::models::Engine::Whisper | crate::models::Engine::SileroVad => WHISPER_CAPABILITIES,
+    }
+}
+
+/// Capabilities inferred from a model path without loading the engine (used by Settings and daemon checks).
+pub fn capabilities_for_path(path: &std::path::Path) -> Capabilities {
+    capabilities_for_engine(crate::models::engine_for_path(path))
+}
+
 /// Eine Erkennungs-Engine. Aufrufe brauchen `&mut self`; es läuft höchstens ein Durchlauf gleichzeitig. Drop gibt
 /// Modell und Speicher (bei CUDA den VRAM) frei.
 pub trait Engine: Send {
@@ -224,7 +244,14 @@ mod tests {
     fn whisper_capabilities() {
         // Whisper wertet Prompt und Sprache aus, hat keine Vorschau-Grenze und einen langsamen ersten Lauf
         assert_eq!(whisper::CAPABILITIES, caps(true, true, true));
+        assert_eq!(whisper::CAPABILITIES, WHISPER_CAPABILITIES);
         assert_eq!(whisper::CAPABILITIES.preview_window, None);
+        assert_eq!(capabilities_for_engine(crate::models::Engine::Whisper), WHISPER_CAPABILITIES);
+        assert_eq!(capabilities_for_engine(crate::models::Engine::Parakeet), PARAKEET_CAPABILITIES);
+        assert!(!PARAKEET_CAPABILITIES.vocabulary_prompt && !PARAKEET_CAPABILITIES.language_hint);
+        assert_eq!(PARAKEET_CAPABILITIES.preview_window, Some(Duration::from_secs(2)));
+        #[cfg(feature = "onnx")]
+        assert_eq!(parakeet::CAPABILITIES, PARAKEET_CAPABILITIES);
     }
 
     #[test]
