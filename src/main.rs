@@ -73,10 +73,13 @@ fn init_tracing() {
 fn transcribe_batch(cfg: &Config, file: &std::path::Path, audio_ctx: Option<i32>) -> Result<()> {
     let pcm = decode::read_16k_mono_any(file)?;
     let t_load = Instant::now();
-    let mut engine = dictate::engine::load(cfg)?;
+    let mut loaded = dictate::engine::load_with_fallback(cfg)?;
+    if loaded.status.fallback {
+        eprintln!("dictate: {}", loaded.status.reason);
+    }
     let load = t_load.elapsed();
     let t_run = Instant::now();
-    let segs = dictate::engine::decode_batch(engine.as_mut(), cfg, &pcm, audio_ctx)?;
+    let segs = dictate::engine::decode_batch(loaded.engine.as_mut(), cfg, &pcm, audio_ctx)?;
     let run = t_run.elapsed();
     let text = segs.iter().map(|s| s.text.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
     println!("{text}");

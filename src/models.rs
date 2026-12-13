@@ -244,7 +244,7 @@ fn non_empty_file(path: &std::path::Path) -> bool {
     path.metadata().is_ok_and(|meta| meta.is_file() && meta.len() > 0)
 }
 
-fn parakeet_folder_present(dir: &std::path::Path) -> bool {
+pub fn parakeet_folder_present(dir: &std::path::Path) -> bool {
     non_empty_file(&dir.join("nemo128.onnx"))
         && (non_empty_file(&dir.join("encoder-model.int8.onnx")) || non_empty_file(&dir.join("encoder-model.onnx")))
         && (non_empty_file(&dir.join("decoder_joint-model.int8.onnx")) || non_empty_file(&dir.join("decoder_joint-model.onnx")))

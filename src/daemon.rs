@@ -108,6 +108,10 @@ pub trait Backend: Send + Sync + 'static {
     fn uses_gpu(&self, cfg: &Config) -> bool {
         crate::models::uses_gpu(&cfg.model_path())
     }
+    /// Runtime CUDA/ONNX environment for E6 automatic fallback (`None` in existing unit-test mocks).
+    fn cuda_fallback_env(&self) -> Option<crate::engine::CudaFallbackEnv> {
+        None
+    }
 }
 
 pub struct RealBackend;
@@ -119,10 +123,21 @@ struct RealSession {
 
 impl Backend for RealBackend {
     fn load(&self, cfg: &Config) -> Result<Box<dyn Session>> {
-        session_with(crate::engine::load(cfg)?, cfg)
+        let engine = crate::engine::load(cfg)?;
+        let is_cuda_whisper = cfg!(feature = "cuda") && !crate::models::is_parakeet_path(&cfg.model_path());
+        session_with(engine, cfg).map_err(|e| {
+            if is_cuda_whisper && crate::engine::cuda_failure(&e).is_none() && !crate::engine::is_model_file_error(&e) {
+                anyhow::Error::new(crate::engine::CudaLoadError(crate::engine::CudaFailure::LoadFailed(format!("warming up model: {e:#}"))))
+            } else {
+                e
+            }
+        })
     }
     fn problem(&self, cfg: &Config) -> Option<String> {
         crate::models::configured_models_problem(cfg).map(|problem| problem.message())
+    }
+    fn cuda_fallback_env(&self) -> Option<crate::engine::CudaFallbackEnv> {
+        Some(crate::engine::CudaFallbackEnv::real())
     }
 }
 
@@ -287,8 +302,10 @@ enum Msg {
     StandingFailed(u64, String),
     /// Result of background `Work::Load` (global preload/reload)
     Loaded {
-        result: Result<PathBuf, String>,
+        result: Result<PathBuf, (String, bool)>,
         cache: Vec<PathBuf>,
+        engine_status: Option<crate::engine::EngineStatus>,
+        runtime_gpu_failure: Option<String>,
     },
     /// Worker began loading a model for session `gen`
     SessionLoading(u64),
@@ -297,6 +314,8 @@ enum Msg {
         gen: u64,
         used: PathBuf,
         cache: Vec<PathBuf>,
+        engine_status: Option<crate::engine::EngineStatus>,
+        runtime_gpu_failure: Option<String>,
     },
     /// Worker failed to prepare the model for session `gen` (missing, unavailable, or load failure)
     SessionModelFailed {
@@ -305,6 +324,8 @@ enum Msg {
         model_missing: bool,
         profile: Option<String>,
         cache: Vec<PathBuf>,
+        engine_status: Option<crate::engine::EngineStatus>,
+        runtime_gpu_failure: Option<String>,
     },
     Partial(Partial),
     Final(FinalMsg),
@@ -402,8 +423,8 @@ impl EngineCache {
         }
     }
 
-    fn retain_referenced(&mut self, cfg: &Config) {
-        let keep = referenced_model_paths(cfg);
+    fn retain_referenced(&mut self, cfg: &Config, extra_global: Option<&Path>) {
+        let keep = referenced_model_paths(cfg, extra_global);
         self.entries.retain(|e| keep.iter().any(|p| p == &e.path));
     }
 
@@ -418,9 +439,15 @@ fn model_cache_key(path: PathBuf) -> PathBuf {
     std::fs::canonicalize(&path).unwrap_or(path)
 }
 
-/// All model paths referenced by the global config or (when profiles are enabled) by any profile.
-fn referenced_model_paths(cfg: &Config) -> Vec<PathBuf> {
+/// All model paths referenced by the global config, an active global fallback model, or (when profiles are enabled) any profile.
+fn referenced_model_paths(cfg: &Config, extra_global: Option<&Path>) -> Vec<PathBuf> {
     let mut paths = vec![model_cache_key(cfg.model_path())];
+    if let Some(extra) = extra_global {
+        let extra = extra.to_path_buf();
+        if !paths.contains(&extra) {
+            paths.push(extra);
+        }
+    }
     if cfg.features.profiles {
         for p in &cfg.profiles {
             let raw = p.model.trim();
@@ -433,6 +460,96 @@ fn referenced_model_paths(cfg: &Config) -> Vec<PathBuf> {
         }
     }
     paths
+}
+
+/// Effective resolution of the global model under E6's CUDA fallback policy.
+struct GlobalResolution {
+    path: PathBuf,
+    cfg: Config,
+    uses_gpu: bool,
+    problem: Option<String>,
+    overlay_hint: Option<String>,
+    status: Option<crate::engine::EngineStatus>,
+}
+
+fn resolve_global(backend: &dyn Backend, cfg: &Config, runtime_gpu_failure: Option<&str>) -> GlobalResolution {
+    match backend.cuda_fallback_env() {
+        Some(env) => match crate::engine::plan_global(cfg, &env, runtime_gpu_failure) {
+            crate::engine::GlobalPlan::Configured { status } => {
+                if let Some(problem) = backend.problem(cfg) {
+                    return GlobalResolution {
+                        path: model_cache_key(cfg.model_path()),
+                        cfg: cfg.clone(),
+                        uses_gpu: backend.uses_gpu(cfg),
+                        problem: Some(problem.clone()),
+                        overlay_hint: None,
+                        status: Some(crate::engine::EngineStatus {
+                            engine: "Unavailable".into(),
+                            fallback: false,
+                            cuda_unavailable: false,
+                            reason: problem,
+                            model: cfg.model_path().display().to_string(),
+                        }),
+                    };
+                }
+                GlobalResolution {
+                    path: model_cache_key(cfg.model_path()),
+                    cfg: cfg.clone(),
+                    uses_gpu: backend.uses_gpu(cfg),
+                    problem: None,
+                    overlay_hint: None,
+                    status: Some(status),
+                }
+            }
+            crate::engine::GlobalPlan::FallbackParakeet { path, status } => {
+                let fb_cfg = cfg.with_model(&path.display().to_string());
+                if let Some(problem) = backend.problem(&fb_cfg) {
+                    return GlobalResolution {
+                        path: model_cache_key(path.clone()),
+                        cfg: fb_cfg,
+                        uses_gpu: false,
+                        problem: Some(problem.clone()),
+                        overlay_hint: None,
+                        status: Some(crate::engine::EngineStatus {
+                            engine: "Unavailable".into(),
+                            fallback: false,
+                            cuda_unavailable: true,
+                            reason: problem,
+                            model: path.display().to_string(),
+                        }),
+                    };
+                }
+                GlobalResolution { path: model_cache_key(path), cfg: fb_cfg, uses_gpu: false, problem: None, overlay_hint: None, status: Some(status) }
+            }
+            crate::engine::GlobalPlan::Unavailable { problem, overlay_hint, status } => GlobalResolution {
+                path: model_cache_key(cfg.model_path()),
+                cfg: cfg.clone(),
+                uses_gpu: backend.uses_gpu(cfg),
+                problem: Some(problem),
+                overlay_hint,
+                status: Some(status),
+            },
+        },
+        None => GlobalResolution {
+            path: model_cache_key(cfg.model_path()),
+            cfg: cfg.clone(),
+            uses_gpu: backend.uses_gpu(cfg),
+            problem: backend.problem(cfg),
+            overlay_hint: None,
+            status: None,
+        },
+    }
+}
+
+/// Checks whether an explicit profile model override is runnable, applying the E5 + E6 rule that an explicit Whisper
+/// profile model fails clearly without CUDA instead of silently falling back.
+fn resolve_profile_problem(backend: &dyn Backend, target_cfg: &Config) -> Option<String> {
+    if let Some(env) = backend.cuda_fallback_env() {
+        if let Some(no_cuda) = crate::engine::check_profile_cuda(&target_cfg.model_path(), &env) {
+            return Some(no_cuda);
+        }
+    }
+    backend.problem(target_cfg)
 }
 
 struct ModelTarget {
@@ -520,9 +637,12 @@ struct Worker {
     /// engine until the file or config changes. External/runtime failures (CUDA OOM, driver, ONNX Runtime, VAD) are
     /// never stored here.
     failed_profile_models: HashMap<PathBuf, (ModelFingerprint, String)>,
-    /// Most recent failed `Work::Load(seq)` (sequence number, canonical path, error detail), used so a `Work::Begin`
-    /// queued against that exact load does not attempt to load the same broken global model a second time.
-    last_failed_load: Option<(u64, PathBuf, String)>,
+    /// Most recent failed `Work::Load(seq)` (sequence number, canonical configured global path, formatted error message,
+    /// `model_missing` flag), used so a `Work::Begin` queued against that exact load does not attempt to load the same
+    /// broken global model a second time.
+    last_failed_load: Option<(u64, PathBuf, String, bool)>,
+    /// Runtime GPU load failure observed while loading the global Whisper model (triggers E6 fallback until config/unload).
+    runtime_gpu_failure: Option<String>,
     /// Resolved path of the engine active for the current session; `None` outside a session or after a model load error
     active: Option<PathBuf>,
     samples: u64,
@@ -545,6 +665,12 @@ struct Worker {
     ai_cancel: CancelFlag,
 }
 
+/// Outcome of [`Worker::load_global_engine`].
+enum GlobalLoad {
+    Loaded { path: PathBuf, status: Option<crate::engine::EngineStatus> },
+    Failed { msg: String, model_missing: bool, status: Option<crate::engine::EngineStatus> },
+}
+
 impl Worker {
     fn audio_ms(&self) -> u64 {
         self.samples / 16
@@ -559,9 +685,90 @@ impl Worker {
         self.cfg.features.profiles && self.cfg.profiles.iter().any(|p| !p.model.trim().is_empty())
     }
 
-    fn failed_load_detail(&self, pending_load: Option<u64>, path: &Path) -> Option<String> {
+    fn failed_load_info(&self, pending_load: Option<u64>, path: &Path) -> Option<(String, bool)> {
         let seq = pending_load?;
-        self.last_failed_load.as_ref().filter(|(s, p, _)| *s == seq && p == path).map(|(_, _, detail)| detail.clone())
+        self.last_failed_load.as_ref().filter(|(s, p, _, _)| *s == seq && p == path).map(|(_, _, msg, mm)| (msg.clone(), *mm))
+    }
+
+    /// Loads or reuses the effective global model under E6's CUDA fallback policy.
+    fn load_global_engine(&mut self) -> GlobalLoad {
+        let res = resolve_global(self.backend.as_ref(), &self.cfg, self.runtime_gpu_failure.as_deref());
+        if let Some(problem) = res.problem {
+            if let Some(st) = &res.status {
+                if st.cuda_unavailable {
+                    warn!("speech engine: {} ({})", st.engine, st.reason);
+                }
+            }
+            return GlobalLoad::Failed { msg: format!("{problem}{}", protocol::OPENING_MODEL_SETTINGS), model_missing: true, status: res.status };
+        }
+        if self.cache.touch(&res.path).is_some() {
+            return GlobalLoad::Loaded { path: res.path, status: res.status };
+        }
+        self.cache.evict_before_load(&res.path, res.uses_gpu);
+        let t = Instant::now();
+        match self.backend.load(&res.cfg) {
+            Ok(mut s) => {
+                match &res.status {
+                    Some(st) if st.fallback => warn!("speech engine: {} ({}, loaded in {} ms)", st.engine, st.reason, t.elapsed().as_millis()),
+                    Some(st) => info!("speech engine: {} ({}, loaded in {} ms)", st.engine, st.reason, t.elapsed().as_millis()),
+                    None => info!("model loaded in {} ms", t.elapsed().as_millis()),
+                }
+                s.set_log_text(false);
+                self.cache.insert(res.path.clone(), res.uses_gpu, s);
+                GlobalLoad::Loaded { path: res.path, status: res.status }
+            }
+            Err(e) => {
+                if let Some(failure) = crate::engine::cuda_failure(&e) {
+                    if self.backend.cuda_fallback_env().is_some() {
+                        let detail = failure.to_string();
+                        self.runtime_gpu_failure = Some(detail.clone());
+                        let fb = resolve_global(self.backend.as_ref(), &self.cfg, Some(&detail));
+                        if fb.problem.is_none() && fb.status.as_ref().is_some_and(|st| st.fallback) {
+                            if self.cache.touch(&fb.path).is_some() {
+                                return GlobalLoad::Loaded { path: fb.path, status: fb.status };
+                            }
+                            self.cache.evict_before_load(&fb.path, false);
+                            let t2 = Instant::now();
+                            match self.backend.load(&fb.cfg) {
+                                Ok(mut s) => {
+                                    if let Some(st) = &fb.status {
+                                        warn!("speech engine: {} ({}, loaded in {} ms)", st.engine, st.reason, t2.elapsed().as_millis());
+                                    }
+                                    s.set_log_text(false);
+                                    self.cache.insert(fb.path.clone(), false, s);
+                                    return GlobalLoad::Loaded { path: fb.path, status: fb.status };
+                                }
+                                Err(fb_err) => {
+                                    let reason = format!("{detail}; Parakeet fallback failed: {fb_err:#}");
+                                    warn!("speech engine: Unavailable ({reason})");
+                                    return GlobalLoad::Failed {
+                                        msg: format!("cannot load model: {reason}"),
+                                        model_missing: false,
+                                        status: Some(crate::engine::EngineStatus {
+                                            engine: "Unavailable".into(),
+                                            fallback: false,
+                                            cuda_unavailable: true,
+                                            reason,
+                                            model: fb.path.display().to_string(),
+                                        }),
+                                    };
+                                }
+                            }
+                        } else if let Some(problem) = fb.problem {
+                            if let Some(st) = &fb.status {
+                                warn!("speech engine: {} ({})", st.engine, st.reason);
+                            }
+                            return GlobalLoad::Failed {
+                                msg: format!("{problem}{}", protocol::OPENING_MODEL_SETTINGS),
+                                model_missing: true,
+                                status: fb.status,
+                            };
+                        }
+                    }
+                }
+                GlobalLoad::Failed { msg: format!("cannot load model: {e:#}"), model_missing: false, status: None }
+            }
+        }
     }
 
     /// Verarbeitet einen Auftrag; `true` = beenden.
@@ -569,27 +776,25 @@ impl Worker {
         match w {
             Work::Quit => return true,
             Work::Load(seq) => {
-                let path = model_cache_key(self.cfg.model_path());
-                if self.cache.touch(&path).is_some() {
-                    self.last_failed_load = None;
-                    let _ = self.core.send(Msg::Loaded { result: Ok(path), cache: self.cache.paths() });
-                    return false;
-                }
-                let uses_gpu = self.backend.uses_gpu(&self.cfg);
-                self.cache.evict_before_load(&path, uses_gpu);
-                let t = Instant::now();
-                match self.backend.load(&self.cfg) {
-                    Ok(mut s) => {
-                        info!("model loaded in {} ms", t.elapsed().as_millis());
+                let configured_path = model_cache_key(self.cfg.model_path());
+                match self.load_global_engine() {
+                    GlobalLoad::Loaded { path, status: engine_status } => {
                         self.last_failed_load = None;
-                        s.set_log_text(false);
-                        self.cache.insert(path.clone(), uses_gpu, s);
-                        let _ = self.core.send(Msg::Loaded { result: Ok(path), cache: self.cache.paths() });
+                        let _ = self.core.send(Msg::Loaded {
+                            result: Ok(path),
+                            cache: self.cache.paths(),
+                            engine_status,
+                            runtime_gpu_failure: self.runtime_gpu_failure.clone(),
+                        });
                     }
-                    Err(e) => {
-                        let detail = format!("{e:#}");
-                        self.last_failed_load = Some((seq, path, detail.clone()));
-                        let _ = self.core.send(Msg::Loaded { result: Err(format!("cannot load model: {detail}")), cache: self.cache.paths() });
+                    GlobalLoad::Failed { msg, model_missing, status: engine_status } => {
+                        self.last_failed_load = Some((seq, configured_path, msg.clone(), model_missing));
+                        let _ = self.core.send(Msg::Loaded {
+                            result: Err((msg, model_missing)),
+                            cache: self.cache.paths(),
+                            engine_status,
+                            runtime_gpu_failure: self.runtime_gpu_failure.clone(),
+                        });
                     }
                 }
             }
@@ -597,6 +802,7 @@ impl Worker {
                 self.cache.clear();
                 self.failed_profile_models.clear();
                 self.last_failed_load = None;
+                self.runtime_gpu_failure = None;
                 self.active = None;
                 self.reset_counters();
             }
@@ -610,14 +816,16 @@ impl Worker {
                 // skip waiting for focus IPC and skip a duplicate load.
                 if !self.has_profile_models() {
                     let global_path = model_cache_key(self.cfg.model_path());
-                    if let Some(detail) = self.failed_load_detail(pending_load, &global_path) {
+                    if let Some((msg, model_missing)) = self.failed_load_info(pending_load, &global_path) {
                         self.reset_counters();
                         let _ = self.core.send(Msg::SessionModelFailed {
                             gen: g,
-                            msg: format!("cannot load model: {detail}"),
-                            model_missing: false,
+                            msg,
+                            model_missing,
                             profile: None,
                             cache: self.cache.paths(),
+                            engine_status: None,
+                            runtime_gpu_failure: self.runtime_gpu_failure.clone(),
                         });
                         return false;
                     }
@@ -636,31 +844,108 @@ impl Worker {
 
                 let target = ModelTarget::for_app(&self.cfg, app.as_deref());
                 let lang = crate::pipeline::profile::language(&self.cfg, app.as_deref());
+
+                // Global target (including profiles without their own `model` override): use E6 CUDA fallback policy.
+                if target.profile.is_none() {
+                    let res = resolve_global(self.backend.as_ref(), &self.cfg, self.runtime_gpu_failure.as_deref());
+                    if res.problem.is_none() {
+                        if let Some(s) = self.cache.touch(&res.path) {
+                            s.reset();
+                            s.set_language(lang.as_deref());
+                            s.set_log_text(log_text);
+                            self.active = Some(res.path.clone());
+                            let _ = self.core.send(Msg::SessionReady {
+                                gen: g,
+                                used: res.path,
+                                cache: self.cache.paths(),
+                                engine_status: res.status,
+                                runtime_gpu_failure: self.runtime_gpu_failure.clone(),
+                            });
+                            return false;
+                        }
+                    }
+                    if let Some((msg, model_missing)) = self.failed_load_info(pending_load, &target.path) {
+                        self.reset_counters();
+                        let _ = self.core.send(Msg::SessionModelFailed {
+                            gen: g,
+                            msg,
+                            model_missing,
+                            profile: None,
+                            cache: self.cache.paths(),
+                            engine_status: None,
+                            runtime_gpu_failure: self.runtime_gpu_failure.clone(),
+                        });
+                        return false;
+                    }
+                    if let Some(problem) = res.problem {
+                        if let Some(st) = &res.status {
+                            if st.cuda_unavailable {
+                                warn!("speech engine: {} ({})", st.engine, st.reason);
+                            }
+                        }
+                        self.reset_counters();
+                        let _ = self.core.send(Msg::SessionModelFailed {
+                            gen: g,
+                            msg: target.missing_message(&problem),
+                            model_missing: true,
+                            profile: None,
+                            cache: self.cache.paths(),
+                            engine_status: res.status,
+                            runtime_gpu_failure: self.runtime_gpu_failure.clone(),
+                        });
+                        return false;
+                    }
+                    let _ = self.core.send(Msg::SessionLoading(g));
+                    match self.load_global_engine() {
+                        GlobalLoad::Loaded { path, status: engine_status } => {
+                            if let Some(s) = self.cache.get_mut(&path) {
+                                s.reset();
+                                s.set_language(lang.as_deref());
+                                s.set_log_text(log_text);
+                            }
+                            self.active = Some(path.clone());
+                            let _ = self.core.send(Msg::SessionReady {
+                                gen: g,
+                                used: path,
+                                cache: self.cache.paths(),
+                                engine_status,
+                                runtime_gpu_failure: self.runtime_gpu_failure.clone(),
+                            });
+                        }
+                        GlobalLoad::Failed { msg, model_missing, status: engine_status } => {
+                            self.reset_counters();
+                            let _ = self.core.send(Msg::SessionModelFailed {
+                                gen: g,
+                                msg,
+                                model_missing,
+                                profile: None,
+                                cache: self.cache.paths(),
+                                engine_status,
+                                runtime_gpu_failure: self.runtime_gpu_failure.clone(),
+                            });
+                        }
+                    }
+                    return false;
+                }
+
+                // Explicit profile model override (E5 + E6): never silently substitute another model.
                 if let Some(s) = self.cache.touch(&target.path) {
                     s.reset();
                     s.set_language(lang.as_deref());
                     s.set_log_text(log_text);
                     self.active = Some(target.path.clone());
-                    let _ = self.core.send(Msg::SessionReady { gen: g, used: target.path, cache: self.cache.paths() });
+                    let _ = self.core.send(Msg::SessionReady {
+                        gen: g,
+                        used: target.path,
+                        cache: self.cache.paths(),
+                        engine_status: None,
+                        runtime_gpu_failure: None,
+                    });
                     return false;
                 }
 
-                if target.profile.is_none() {
-                    if let Some(detail) = self.failed_load_detail(pending_load, &target.path) {
-                        self.reset_counters();
-                        let _ = self.core.send(Msg::SessionModelFailed {
-                            gen: g,
-                            msg: target.load_error_text(&detail),
-                            model_missing: false,
-                            profile: None,
-                            cache: self.cache.paths(),
-                        });
-                        return false;
-                    }
-                }
-
                 let target_cfg = target.config(&self.cfg);
-                if let Some(problem) = self.backend.problem(&target_cfg) {
+                if let Some(problem) = resolve_profile_problem(self.backend.as_ref(), &target_cfg) {
                     self.failed_profile_models.remove(&target.path);
                     self.reset_counters();
                     let _ = self.core.send(Msg::SessionModelFailed {
@@ -669,11 +954,13 @@ impl Worker {
                         model_missing: true,
                         profile: target.profile,
                         cache: self.cache.paths(),
+                        engine_status: None,
+                        runtime_gpu_failure: None,
                     });
                     return false;
                 }
 
-                let profile_fp = if target.profile.is_some() {
+                let profile_fp = {
                     let fp = model_fingerprint(&target.path);
                     if let Some((prev_fp, prev_err)) = self.failed_profile_models.get(&target.path) {
                         if *prev_fp == fp {
@@ -685,14 +972,14 @@ impl Worker {
                                 model_missing: true,
                                 profile: target.profile,
                                 cache: self.cache.paths(),
+                                engine_status: None,
+                                runtime_gpu_failure: None,
                             });
                             return false;
                         }
                         self.failed_profile_models.remove(&target.path);
                     }
-                    Some(fp)
-                } else {
-                    None
+                    fp
                 };
 
                 let _ = self.core.send(Msg::SessionLoading(g));
@@ -702,37 +989,50 @@ impl Worker {
                 match self.backend.load(&target_cfg) {
                     Ok(mut s) => {
                         info!("model loaded in {} ms", t.elapsed().as_millis());
-                        if target.profile.is_some() {
-                            self.failed_profile_models.remove(&target.path);
-                        }
+                        self.failed_profile_models.remove(&target.path);
                         s.reset();
                         s.set_language(lang.as_deref());
                         s.set_log_text(log_text);
                         self.cache.insert(target.path.clone(), uses_gpu, s);
                         self.active = Some(target.path.clone());
-                        let _ = self.core.send(Msg::SessionReady { gen: g, used: target.path, cache: self.cache.paths() });
+                        let _ = self.core.send(Msg::SessionReady {
+                            gen: g,
+                            used: target.path,
+                            cache: self.cache.paths(),
+                            engine_status: None,
+                            runtime_gpu_failure: None,
+                        });
                     }
                     Err(e) => {
-                        let detail = format!("{e:#}");
+                        let detail = if let Some(failure) = crate::engine::cuda_failure(&e) {
+                            format!("{failure} (Whisper will not run on the CPU). Choose a Parakeet model or install dictate-cpu")
+                        } else {
+                            format!("{e:#}")
+                        };
                         let msg = target.load_error_text(&detail);
-                        let is_profile = target.profile.is_some();
-                        if let Some(fp) = profile_fp.filter(|fp| *fp != ModelFingerprint::Absent && crate::engine::is_model_file_error(&e)) {
-                            self.failed_profile_models.insert(target.path.clone(), (fp, detail));
+                        if profile_fp != ModelFingerprint::Absent && crate::engine::is_model_file_error(&e) {
+                            self.failed_profile_models.insert(target.path.clone(), (profile_fp, detail));
                         }
                         self.reset_counters();
                         let _ = self.core.send(Msg::SessionModelFailed {
                             gen: g,
                             msg,
-                            model_missing: is_profile,
+                            model_missing: true,
                             profile: target.profile,
                             cache: self.cache.paths(),
+                            engine_status: None,
+                            runtime_gpu_failure: None,
                         });
                     }
                 }
             }
             Work::Config(cfg) => {
+                if reload_kind(&self.cfg, &cfg) == ReloadKind::Model {
+                    self.runtime_gpu_failure = None;
+                }
+                let effective_global = resolve_global(self.backend.as_ref(), &cfg, self.runtime_gpu_failure.as_deref()).path;
                 self.cache.configure_all(&cfg);
-                self.cache.retain_referenced(&cfg);
+                self.cache.retain_referenced(&cfg, Some(&effective_global));
                 self.failed_profile_models.clear();
                 self.last_failed_load = None;
                 self.cfg = *cfg;
@@ -880,6 +1180,7 @@ fn worker_main(rx: Receiver<Work>, core: Sender<Msg>, backend: Arc<dyn Backend>,
         cache: EngineCache::new(),
         failed_profile_models: HashMap::new(),
         last_failed_load: None,
+        runtime_gpu_failure: None,
         active: None,
         samples: 0,
         last: None,
@@ -914,6 +1215,7 @@ fn worker_main(rx: Receiver<Work>, core: Sender<Msg>, backend: Arc<dyn Backend>,
                 w.cache.clear();
                 w.failed_profile_models.clear();
                 w.last_failed_load = None;
+                w.runtime_gpu_failure = None;
                 w.active = None;
                 let audio_ms = w.audio_ms();
                 w.reset_counters();
@@ -984,7 +1286,11 @@ struct Core {
     /// Model target kind of the active session (prevents a global `Loaded(Err)` from cancelling a profile dictation)
     rec_model: RecModel,
     /// Global `Loaded(Err)` message deferred while a `RecModel::Pending` session awaits focus resolution
-    pending_global_load_err: Option<String>,
+    pending_global_load_err: Option<(String, bool)>,
+    /// Runtime GPU load failure observed by the worker for the current global model (E6)
+    runtime_gpu_failure: Option<String>,
+    /// Latest runtime engine choice and reason reported by the worker (E6, exposed in `get_config`)
+    runtime_engine_status: Option<crate::engine::EngineStatus>,
     recording: Option<Box<dyn Send>>,
     /// Dauerstream mit Vorlauf-Puffer (`features.preroll`); `None` = aus oder gerade nicht offen
     standing: Option<Standing>,
@@ -1156,6 +1462,8 @@ impl Core {
                                 if !expired.is_empty() {
                                     info!("idle for {} s, unloading {} model(s)", self.cfg.idle_unload_s, expired.len());
                                     if self.cached_models.is_empty() {
+                                        self.runtime_gpu_failure = None;
+                                        self.runtime_engine_status = None;
                                         let _ = self.work.send(Work::Unload);
                                     } else {
                                         let _ = self.work.send(Work::UnloadIdle(expired));
@@ -1212,6 +1520,10 @@ impl Core {
         self.loads_inflight += 1;
     }
 
+    fn global_resolution(&self) -> GlobalResolution {
+        resolve_global(self.backend.as_ref(), &self.cfg, self.runtime_gpu_failure.as_deref())
+    }
+
     /// `window`: die Aufnahme gehört einem Fenster (sonst der Befehlspalette, deren Text nie ins Log darf)
     fn start_listening(&mut self, app: CaptureApp, window: bool) -> std::result::Result<(), ModelMissing> {
         self.error = None;
@@ -1222,10 +1534,10 @@ impl Core {
             // Default path (same as `main`): validate and queue `Work::Load` before `Work::Begin` so a cold
             // `window_start` starts loading immediately without waiting for the focus IPC reply.
             rec_model = RecModel::Global;
-            let target = ModelTarget::for_app(&self.cfg, None);
-            if !self.is_cached(&target.path) {
-                if let Some(problem) = self.backend.problem(&self.cfg) {
-                    return Err(ModelMissing { msg: target.missing_message(&problem), profile: target.profile });
+            let global = self.global_resolution();
+            if !self.is_cached(&global.path) {
+                if let Some(problem) = global.problem {
+                    return Err(ModelMissing { msg: format!("{problem}{}", protocol::OPENING_MODEL_SETTINGS), profile: None });
                 }
                 if self.loads_inflight == 0 {
                     self.request_load();
@@ -1235,26 +1547,36 @@ impl Core {
             match &app {
                 CaptureApp::Known(a) => {
                     let target = ModelTarget::for_app(&self.cfg, Some(a.as_str()));
-                    rec_model = if target.profile.is_some() { RecModel::Profile } else { RecModel::Global };
-                    if !self.is_cached(&target.path) {
-                        let target_cfg = target.config(&self.cfg);
-                        if let Some(problem) = self.backend.problem(&target_cfg) {
-                            return Err(ModelMissing { msg: target.missing_message(&problem), profile: target.profile });
-                        }
-                        if self.loads_inflight == 0 || target.profile.is_some() {
+                    if target.profile.is_some() {
+                        rec_model = RecModel::Profile;
+                        if !self.is_cached(&target.path) {
+                            let target_cfg = target.config(&self.cfg);
+                            if let Some(problem) = resolve_profile_problem(self.backend.as_ref(), &target_cfg) {
+                                return Err(ModelMissing { msg: target.missing_message(&problem), profile: target.profile });
+                            }
                             loading_now = true;
+                        }
+                    } else {
+                        rec_model = RecModel::Global;
+                        let global = self.global_resolution();
+                        if !self.is_cached(&global.path) {
+                            if let Some(problem) = global.problem {
+                                return Err(ModelMissing { msg: format!("{problem}{}", protocol::OPENING_MODEL_SETTINGS), profile: None });
+                            }
+                            if self.loads_inflight == 0 {
+                                loading_now = true;
+                            }
                         }
                     }
                 }
                 CaptureApp::Unknown => {
                     rec_model = RecModel::Global;
-                    let target = ModelTarget::for_app(&self.cfg, None);
-                    if !self.is_cached(&target.path) {
-                        let target_cfg = target.config(&self.cfg);
-                        if let Some(problem) = self.backend.problem(&target_cfg) {
-                            return Err(ModelMissing { msg: target.missing_message(&problem), profile: target.profile });
+                    let global = self.global_resolution();
+                    if !self.is_cached(&global.path) {
+                        if let Some(problem) = global.problem {
+                            return Err(ModelMissing { msg: format!("{problem}{}", protocol::OPENING_MODEL_SETTINGS), profile: None });
                         }
-                        if self.loads_inflight == 0 || target.profile.is_some() {
+                        if self.loads_inflight == 0 {
                             loading_now = true;
                         }
                     }
@@ -1458,12 +1780,31 @@ impl Core {
     }
 
     fn get_config(&self) -> Reply {
-        Reply::data(json!({
-            "config": self.desired().to_json(),
+        let desired = self.desired();
+        let gpu_fail = (desired == &self.cfg).then_some(self.runtime_gpu_failure.as_deref()).flatten();
+        let res = resolve_global(self.backend.as_ref(), desired, gpu_fail);
+        let engine_status = if desired == &self.cfg {
+            match (&self.runtime_engine_status, &res.status) {
+                (Some(rt), Some(live)) if rt.engine == "Unavailable" && live.engine != "Unavailable" => Some(live.clone()),
+                (Some(rt), _) => Some(rt.clone()),
+                (None, live) => live.clone(),
+            }
+        } else {
+            res.status.clone()
+        };
+        let mut data = json!({
+            "config": desired.to_json(),
             "path": self.config_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
             "schema": SCHEMA,
-            "model_ready": self.backend.problem(self.desired()).is_none(),
-        }))
+            "model_ready": res.problem.is_none(),
+        });
+        if let Some(hint) = res.overlay_hint {
+            data["model_hint"] = json!(hint);
+        }
+        if let Some(status) = engine_status {
+            data["engine"] = json!(status);
+        }
+        Reply::data(data)
     }
 
     fn config_error(e: &anyhow::Error) -> Reply {
@@ -1566,16 +1907,19 @@ impl Core {
         // Vorlauf-Puffer ein-/ausschalten bzw. auf die neue Quelle umstellen (nie in einer Sitzung: `apply` läuft ohne)
         self.sync_standing();
         if kind == ReloadKind::Model {
+            self.runtime_gpu_failure = None;
+            self.runtime_engine_status = None;
             if !self.cached_models.is_empty() || self.loads_inflight > 0 {
-                // Release cached models (RAM and VRAM) first, then reload the global model if runnable.
+                // Release cached models (RAM and VRAM) first, then reload the effective global model if runnable.
                 self.cached_models.clear();
                 let _ = self.work.send(Work::Unload);
-                if self.backend.problem(&self.cfg).is_none() {
+                if self.global_resolution().problem.is_none() {
                     self.request_load();
                 }
             }
         } else {
-            let keep = referenced_model_paths(&self.cfg);
+            let effective_global = self.global_resolution().path;
+            let keep = referenced_model_paths(&self.cfg, Some(&effective_global));
             self.cached_models.retain(|(p, _)| keep.iter().any(|k| k == p));
         }
         if source_changed {
@@ -1823,13 +2167,19 @@ impl Core {
                     self.emit(&Event::Error { msg: e, model_missing: false, profile: None });
                 }
             }
-            Msg::Loaded { result, cache } => {
+            Msg::Loaded { result, cache, engine_status, runtime_gpu_failure } => {
                 self.loads_inflight = self.loads_inflight.saturating_sub(1);
+                if let Some(st) = engine_status {
+                    self.runtime_engine_status = Some(st);
+                }
+                if runtime_gpu_failure.is_some() {
+                    self.runtime_gpu_failure = runtime_gpu_failure;
+                }
                 match result {
                     Ok(path) => {
                         self.sync_cache(cache, Some(&path), Instant::now());
                     }
-                    Err(e) => {
+                    Err((e, model_missing)) => {
                         warn!("{e}");
                         self.sync_cache(cache, None, Instant::now());
                         if self.busy() {
@@ -1846,21 +2196,25 @@ impl Core {
                                     } else if self.finalizing {
                                         self.cancel_req = true;
                                     }
-                                    self.error = Some(e.clone());
-                                    self.emit(&Event::Error { msg: e, model_missing: false, profile: None });
+                                    if !model_missing {
+                                        self.error = Some(e.clone());
+                                    }
+                                    self.emit(&Event::Error { msg: e, model_missing, profile: None });
                                 }
                                 RecModel::Profile => {
                                     // Keep the running profile dictation alive; surface the failed global load without entering State::Error.
-                                    self.emit(&Event::Error { msg: e, model_missing: false, profile: None });
+                                    self.emit(&Event::Error { msg: e, model_missing, profile: None });
                                 }
                                 RecModel::Pending => {
                                     // Focus has not resolved yet: defer until SessionReady (profile) or SessionModelFailed (global).
-                                    self.pending_global_load_err = Some(e);
+                                    self.pending_global_load_err = Some((e, model_missing));
                                 }
                             }
                         } else {
-                            self.error = Some(e.clone());
-                            self.emit(&Event::Error { msg: e, model_missing: false, profile: None });
+                            if !model_missing {
+                                self.error = Some(e.clone());
+                            }
+                            self.emit(&Event::Error { msg: e, model_missing, profile: None });
                         }
                     }
                 }
@@ -1870,20 +2224,32 @@ impl Core {
                     self.session_loading = Some(gen);
                 }
             }
-            Msg::SessionReady { gen, used, cache } => {
+            Msg::SessionReady { gen, used, cache, engine_status, runtime_gpu_failure } => {
                 self.sync_cache(cache, Some(&used), Instant::now());
+                if let Some(st) = engine_status {
+                    self.runtime_engine_status = Some(st);
+                }
+                if runtime_gpu_failure.is_some() {
+                    self.runtime_gpu_failure = runtime_gpu_failure;
+                }
                 if self.session_loading == Some(gen) {
                     self.session_loading = None;
                 }
                 if gen == self.rec_gen {
-                    if let Some(err) = self.pending_global_load_err.take() {
+                    if let Some((err, model_missing)) = self.pending_global_load_err.take() {
                         // Session resolved to a working profile model; report the global load failure without interrupting it.
-                        self.emit(&Event::Error { msg: err, model_missing: false, profile: None });
+                        self.emit(&Event::Error { msg: err, model_missing, profile: None });
                     }
                 }
             }
-            Msg::SessionModelFailed { gen, msg, model_missing, profile, cache } => {
+            Msg::SessionModelFailed { gen, msg, model_missing, profile, cache, engine_status, runtime_gpu_failure } => {
                 self.sync_cache(cache, None, Instant::now());
+                if let Some(st) = engine_status {
+                    self.runtime_engine_status = Some(st);
+                }
+                if runtime_gpu_failure.is_some() {
+                    self.runtime_gpu_failure = runtime_gpu_failure;
+                }
                 if self.session_loading == Some(gen) {
                     self.session_loading = None;
                 }
@@ -1978,6 +2344,8 @@ impl Core {
                 self.session_loading = None;
                 self.rec_model = RecModel::Global;
                 self.pending_global_load_err = None;
+                self.runtime_gpu_failure = None;
+                self.runtime_engine_status = None;
                 self.recording = None;
                 self.error = Some(e.clone());
                 self.emit(&Event::Error { msg: e, model_missing: false, profile: None });
@@ -2923,8 +3291,16 @@ pub fn run_at_path(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps:
         let (core_tx, backend, cfg, lt, ac) = (tx.clone(), deps.backend.clone(), cfg.clone(), last_typed.clone(), ai_cancel.clone());
         std::thread::Builder::new().name("dictate-engine".into()).spawn(move || worker_main(wrx, core_tx, backend, cfg, lt, ac))?
     };
-    // Modell im Hintergrund vorladen, sobald Modell und Silero-VAD vorliegen
-    let preload = deps.backend.problem(&cfg).is_none();
+    // Modell im Hintergrund vorladen, sobald Modell (bzw. E6-Parakeet-Rückfall) und Silero-VAD vorliegen
+    let initial = resolve_global(deps.backend.as_ref(), &cfg, None);
+    let preload = initial.problem.is_none();
+    if let Some(status) = &initial.status {
+        if status.fallback || status.cuda_unavailable {
+            warn!("startup: {} ({})", status.engine, status.reason);
+        } else {
+            info!("startup: {} ({})", status.engine, status.reason);
+        }
+    }
     if preload {
         let _ = wtx.send(Work::Load(1));
     }
@@ -2999,6 +3375,8 @@ pub fn run_at_path(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps:
         session_loading: None,
         rec_model: RecModel::Global,
         pending_global_load_err: None,
+        runtime_gpu_failure: None,
+        runtime_engine_status: initial.status,
         recording: None,
         standing: None,
         standing_gen: 0,

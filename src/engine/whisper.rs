@@ -45,6 +45,22 @@ const GGML_FILE_MAGIC: u32 = 0x6767_6d6c;
 /// Magic (`u32`) plus the 11 `i32` header hyperparameters read by `whisper_model_load`.
 const WHISPER_HEADER_BYTES: usize = 4 + 11 * 4;
 
+#[cfg(feature = "cuda")]
+extern "C" {
+    fn ggml_backend_cuda_get_device_count() -> std::ffi::c_int;
+}
+
+/// Number of usable CUDA devices reported by whisper.cpp's ggml-cuda backend (`0` when no GPU is visible, e.g. with
+/// `CUDA_VISIBLE_DEVICES=`, a missing driver, or the CI stub library).
+#[cfg(feature = "cuda")]
+pub(super) fn cuda_device_count() -> usize {
+    whisper_rs::install_logging_hooks();
+    // SAFETY: `ggml_backend_cuda_get_device_count` takes no pointers and initializes a C++ static via
+    // `cudaGetDeviceCount`, returning 0 cleanly on any CUDA initialization error (`ggml-cuda.cu`).
+    let n = unsafe { ggml_backend_cuda_get_device_count() };
+    n.max(0) as usize
+}
+
 /// Verifies the GGML magic and hyperparameter header before invoking whisper.cpp so corrupt or wrong-format files fail
 /// cleanly as a [`super::ModelFileError`] without risking C-side asserts or blaming GPU/runtime failures on the file.
 fn validate_whisper_header(path: &Path) -> Result<()> {
@@ -151,9 +167,33 @@ impl WhisperEngine {
         if !cfg.vad_model_path().is_file() {
             bail!("VAD model not found: {}", cfg.vad_model_path().display());
         }
-        let ctx =
-            WhisperContext::new_with_params(&model, WhisperContextParameters::default()).map_err(|e| anyhow!("loading model {}: {e}", model.display()))?;
-        let state = ctx.create_state().map_err(|e| anyhow!("creating whisper state: {e}"))?;
+        // E6: in a CUDA build, never let whisper.cpp silently fall back to CPU Whisper (RTF 4.3).
+        #[cfg(feature = "cuda")]
+        if cuda_device_count() == 0 {
+            return Err(super::cuda_load_err(super::CudaFailure::NoDevice));
+        }
+        let ctx = WhisperContext::new_with_params(&model, WhisperContextParameters::default()).map_err(|e| {
+            let msg = format!("loading model {}: {e}", model.display());
+            #[cfg(feature = "cuda")]
+            {
+                super::cuda_load_err(super::CudaFailure::LoadFailed(msg))
+            }
+            #[cfg(not(feature = "cuda"))]
+            {
+                anyhow!("{msg}")
+            }
+        })?;
+        let state = ctx.create_state().map_err(|e| {
+            let msg = format!("creating whisper state: {e}");
+            #[cfg(feature = "cuda")]
+            {
+                super::cuda_load_err(super::CudaFailure::LoadFailed(msg))
+            }
+            #[cfg(not(feature = "cuda"))]
+            {
+                anyhow!("{msg}")
+            }
+        })?;
         let vad = SileroVad::load(cfg)?;
         Ok(WhisperEngine { state, vad, _ctx: ctx, language: cfg.language.clone(), session_language: None, threads: cfg.threads.max(1) as i32 })
     }

@@ -113,10 +113,13 @@ impl TimedHint {
     }
 }
 
-/// Erststart-Hinweis im Overlay (einmal je Start von `dictate-ui`, wenn Modell oder Silero-VAD fehlen)
+/// Erststart-Hinweis im Overlay (einmal je Start von `dictate-ui`, wenn Modell oder Silero-VAD fehlen oder CUDA
+/// ohne Parakeet-Rückfall fehlt)
 #[derive(Default)]
 struct ModelHint {
     offered: bool,
+    /// Optional daemon-supplied hint text (e.g. E6 no-CUDA message); `None` uses [`MODEL_HINT_TEXT`]
+    text: Option<String>,
     hint: TimedHint,
 }
 
@@ -402,16 +405,25 @@ fn handle_msg(this: &Shared, msg: Msg) {
             this.borrow_mut().pal_io.set_ask_timeout_ms(ms);
         }
         Msg::BootHint(ans) => boot_answer(this, ans),
-        Msg::ModelReady(ready) => {
+        Msg::ModelReady { ready, hint } => {
             let mut changed = false;
             {
                 let mut a = this.borrow_mut();
                 if ready {
+                    a.model_hint.text = None;
                     changed = a.model_hint.hint.end();
-                } else if !a.model_hint.offered {
-                    a.model_hint.offered = true;
-                    a.model_hint.hint.pending = true;
-                    changed = true;
+                } else {
+                    if a.model_hint.text != hint {
+                        a.model_hint.text = hint;
+                        if a.model_hint.hint.shown {
+                            changed = true;
+                        }
+                    }
+                    if !a.model_hint.offered {
+                        a.model_hint.offered = true;
+                        a.model_hint.hint.pending = true;
+                        changed = true;
+                    }
                 }
             }
             if changed {
@@ -597,18 +609,24 @@ fn handle_msg(this: &Shared, msg: Msg) {
     }
 }
 
-fn show_model_missing(this: &Shared, msg: String, profile: Option<String>, opened: bool) {
-    let text = if profile.is_some() {
+fn format_model_missing_notice(msg: String, profile: Option<&str>, opened: bool) -> String {
+    let base = msg.trim_end_matches(protocol::OPENING_MODEL_SETTINGS);
+    let generic_missing = profile.is_none() && matches!(base, "Speech model missing" | "Speech model or Silero VAD is missing");
+    if generic_missing {
         if opened {
-            msg
+            "Speech model missing · Opening Model settings".into()
         } else {
-            format!("{} · Open dictate-settings › Model", msg.trim_end_matches(dictate::protocol::OPENING_MODEL_SETTINGS))
+            "Speech model missing · Open dictate-settings › Model".into()
         }
     } else if opened {
-        "Speech model missing · Opening Model settings".into()
+        msg
     } else {
-        "Speech model missing · Open dictate-settings › Model".into()
-    };
+        format!("{base} · Open dictate-settings › Model")
+    }
+}
+
+fn show_model_missing(this: &Shared, msg: String, profile: Option<String>, opened: bool) {
+    let text = format_model_missing_notice(msg, profile.as_deref(), opened);
     notice(this, text, if opened { NoticeKind::Info } else { NoticeKind::Error });
 }
 
@@ -971,11 +989,12 @@ fn render(this: &Shared) {
     }
     let show_boot = !show_model && free && a.boot.hint.until.is_some();
     a.boot.hint.shown = show_boot;
+    let model_text = a.model_hint.text.as_deref().unwrap_or(MODEL_HINT_TEXT);
     let notice = a
         .notice
         .as_ref()
         .map(|n| (n.text.as_str(), n.kind))
-        .or(show_model.then_some((MODEL_HINT_TEXT, NoticeKind::Info)))
+        .or(show_model.then_some((model_text, NoticeKind::Info)))
         .or(show_boot.then_some((boot_hint::TEXT, NoticeKind::Info)));
     // eine Aufnahme der Palette zeigt sich nur im Panel; im Overlay stehen dann nur Hinweise und Fehler
     let state = if a.voice.hides_overlay() { State::Idle } else { a.state };
@@ -1920,4 +1939,33 @@ fn schedule_pal(this: &Shared) {
         let effects = this.borrow_mut().cmdpal.tick(Instant::now());
         apply_pal(&this, effects);
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_model_missing_notice;
+    use crate::protocol::OPENING_MODEL_SETTINGS;
+
+    #[test]
+    fn model_missing_notice_keeps_short_e3a_copy_and_preserves_specific_e5_and_e6_messages() {
+        // Generic E3a missing model keeps the concise wording.
+        assert_eq!(
+            format_model_missing_notice(format!("Speech model or Silero VAD is missing{OPENING_MODEL_SETTINGS}"), None, true),
+            "Speech model missing · Opening Model settings"
+        );
+        assert_eq!(format_model_missing_notice("Speech model missing".into(), None, false), "Speech model missing · Open dictate-settings › Model");
+
+        // E6 no-CUDA message is preserved verbatim (never collapsed into "Speech model missing").
+        let e6 = format!("No CUDA GPU found (Whisper will not run on the CPU). Install dictate-cpu{OPENING_MODEL_SETTINGS}");
+        assert_eq!(format_model_missing_notice(e6.clone(), None, true), e6);
+        let fallback = format_model_missing_notice(e6, None, false);
+        assert!(
+            fallback.contains("No CUDA GPU found") && fallback.contains("dictate-cpu") && fallback.ends_with("Open dictate-settings › Model"),
+            "{fallback}"
+        );
+
+        // E5 profile message stays intact.
+        let e5 = format!("Profile \"mail\" model \"ggml-small.bin\": No CUDA GPU found{OPENING_MODEL_SETTINGS}");
+        assert_eq!(format_model_missing_notice(e5.clone(), Some("mail"), true), e5);
+    }
 }

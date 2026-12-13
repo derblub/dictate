@@ -23,6 +23,16 @@ All notable changes to this project are documented here. The format follows
 - Settings shows the selected speech engine's capabilities on the **Model**, **Profiles**, **General**, **Vocabulary**
   and **Recognition** pages (including "detected automatically" for fixed language and "not used by this model" for
   vocabulary/prompt hints on Parakeet).
+- Automatic fallback without CUDA in the CUDA build (`dictate`, `E6`): if no CUDA GPU is found (for example with
+  `CUDA_VISIBLE_DEVICES=` or a missing driver) or Whisper fails to load on the GPU, dictate never silently falls back to
+  Whisper on the CPU. When ONNX support is compiled in and `parakeet-tdt-0.6b-v3-int8` (plus Silero VAD) is installed,
+  the daemon and `dictate transcribe` automatically switch to Parakeet (CPU) while leaving `config.toml` untouched so
+  CUDA resumes when available. Otherwise the overlay shows a one-time clickable startup notice (via the E3a hint path)
+  and each dictate attempt shows a clear message pointing to `dictate-cpu` and **Settings › Model** (which offers to
+  download Parakeet when ONNX support is present). Profiles that explicitly set a Whisper model override fail clearly
+  naming the profile and model instead of silently substituting Parakeet; global dictations and profiles without an
+  override use the Parakeet fallback. **Settings › Model** and the daemon log (without content) show the active engine
+  and reason. `dictate-cpu` continues to start directly with Parakeet without probing for a GPU.
 
 ## [0.3.2] - 2026-12-09
 

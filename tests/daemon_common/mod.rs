@@ -106,6 +106,10 @@ pub struct Ctl {
     pub fail_load_models: Mutex<Vec<PathBuf>>,
     /// Specific model paths that fail in `Backend::load` for a reason outside the file (e.g. CUDA OOM / runtime)
     pub fail_runtime_models: Mutex<Vec<PathBuf>>,
+    /// Specific model paths that fail in `Backend::load` with a [`dictate::engine::CudaLoadError`] (E6 GPU load failure)
+    pub fail_cuda_models: Mutex<Vec<PathBuf>>,
+    /// Optional E6 CUDA/ONNX environment override (`None` keeps legacy mock behavior untouched)
+    pub cuda_fallback_env: Mutex<Option<dictate::engine::CudaFallbackEnv>>,
 }
 
 pub struct MockBackend(pub Arc<Ctl>);
@@ -133,6 +137,9 @@ impl Backend for MockBackend {
         if self.0.fail_runtime_models.lock().unwrap().contains(&path) {
             anyhow::bail!("CUDA out of memory");
         }
+        if self.0.fail_cuda_models.lock().unwrap().contains(&path) {
+            return Err(anyhow::Error::new(dictate::engine::CudaLoadError(dictate::engine::CudaFailure::LoadFailed("CUDA out of memory".into()))));
+        }
         let gpu = self.uses_gpu(cfg);
         let total = self.0.live_sessions.fetch_add(1, Ordering::SeqCst) + 1;
         self.0.peak_sessions.fetch_max(total, Ordering::SeqCst);
@@ -153,9 +160,15 @@ impl Backend for MockBackend {
     fn uses_gpu(&self, cfg: &Config) -> bool {
         if let Some(list) = self.0.gpu_models.lock().unwrap().as_ref() {
             list.contains(&cfg.model_path())
+        } else if let Some(env) = self.0.cuda_fallback_env.lock().unwrap().as_ref() {
+            dictate::models::uses_gpu_for(&cfg.model_path(), env.cuda_build)
         } else {
             dictate::models::uses_gpu(&cfg.model_path())
         }
+    }
+
+    fn cuda_fallback_env(&self) -> Option<dictate::engine::CudaFallbackEnv> {
+        self.0.cuda_fallback_env.lock().unwrap().clone()
     }
 }
 

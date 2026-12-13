@@ -256,9 +256,12 @@ pub fn run(cfg: &Config, file: &Path, realtime: bool) -> Result<()> {
     if let Ok(s) = std::env::var("DICTATE_TUNE") {
         apply_tune_env(&mut tun, &s)?;
     }
-    let mut engine = crate::engine::load(cfg)?;
+    let mut loaded = crate::engine::load_with_fallback(cfg)?;
+    if loaded.status.fallback {
+        eprintln!("dictate: {}", loaded.status.reason);
+    }
     // Aufwärmen: der erste CUDA-Durchlauf ist deutlich langsamer (der Daemon sollte das nach dem Laden auch tun)
-    crate::engine::warm_up(engine.as_mut())?;
+    crate::engine::warm_up(loaded.engine.as_mut())?;
 
     let mut streamer = Streamer::with_tuning(cfg, tun);
     let stdout = std::io::stdout();
@@ -267,7 +270,7 @@ pub fn run(cfg: &Config, file: &Path, realtime: bool) -> Result<()> {
         let _ = writeln!(out, "{v}");
         let _ = out.flush();
     };
-    let rep = simulate(engine.as_mut(), &mut streamer, &pcm, realtime, &mut emit)?;
+    let rep = simulate(loaded.engine.as_mut(), &mut streamer, &pcm, realtime, &mut emit)?;
     print_report(&rep, streamer.tuning());
     Ok(())
 }

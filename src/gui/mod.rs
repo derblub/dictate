@@ -115,6 +115,31 @@ impl Page {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DaemonEngine {
+    pub engine: String,
+    pub fallback: bool,
+    pub cuda_unavailable: bool,
+    pub reason: String,
+    pub model: String,
+}
+
+impl DaemonEngine {
+    pub fn from_value(v: &Value) -> Option<Self> {
+        let engine = v.get("engine").and_then(Value::as_str)?.trim();
+        if engine.is_empty() {
+            return None;
+        }
+        Some(DaemonEngine {
+            engine: engine.to_string(),
+            fallback: v.get("fallback").and_then(Value::as_bool).unwrap_or(false),
+            cuda_unavailable: v.get("cuda_unavailable").and_then(Value::as_bool).unwrap_or(false),
+            reason: v.get("reason").and_then(Value::as_str).unwrap_or_default().to_string(),
+            model: v.get("model").and_then(Value::as_str).unwrap_or_default().to_string(),
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Source {
     pub name: String,
@@ -238,6 +263,8 @@ pub struct App {
     pub online: bool,
     pub applying: bool,
     pub daemon_state: String,
+    /// Runtime speech engine choice and reason reported by the daemon in `get_config` (E6)
+    pub daemon_engine: Option<DaemonEngine>,
     pub errors: HashMap<String, String>,
     pub status: Status,
     pub config_path: PathBuf,
@@ -324,6 +351,7 @@ impl App {
             online: false,
             applying: false,
             daemon_state: String::new(),
+            daemon_engine: None,
             errors: HashMap::new(),
             status: Status::None,
             config_path: store::config_path(),
@@ -416,6 +444,7 @@ impl App {
             self.enter_page();
         } else {
             self.daemon_state.clear();
+            self.daemon_engine = None;
             if was || !self.loaded {
                 self.load_offline();
             }
@@ -499,7 +528,12 @@ impl App {
     fn on_event(&mut self, v: Value) {
         match v.get("event").and_then(Value::as_str) {
             Some("state") => {
-                self.daemon_state = v.get("state").and_then(Value::as_str).unwrap_or("").to_string();
+                let next = v.get("state").and_then(Value::as_str).unwrap_or("").to_string();
+                let settled = self.daemon_state == "loading" && matches!(next.as_str(), "idle" | "error");
+                self.daemon_state = next;
+                if settled && self.online {
+                    self.net.request(Tag::GetConfig, json!({"cmd":"get_config"}));
+                }
             }
             Some("level") => {
                 self.level_db = v.get("db").and_then(Value::as_f64).unwrap_or(-80.0) as f32;
@@ -542,6 +576,7 @@ impl App {
                         if let Some(p) = v.get("path").and_then(Value::as_str) {
                             self.config_path = PathBuf::from(p);
                         }
+                        self.daemon_engine = v.get("engine").and_then(DaemonEngine::from_value);
                         self.set_loaded(s);
                     }
                     Err(e) => self.status = Status::Err(format!("bad config from daemon: {e}")),
@@ -663,6 +698,7 @@ impl App {
         if done {
             if self.online {
                 self.net.request(Tag::Models, json!({"cmd":"list_models"}));
+                self.net.request(Tag::GetConfig, json!({"cmd":"get_config"}));
             } else {
                 self.scan_models_dir();
             }

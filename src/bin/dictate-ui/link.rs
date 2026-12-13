@@ -70,8 +70,12 @@ pub enum Msg {
         model_missing: bool,
         profile: Option<String>,
     },
-    /// Ob das konfigurierte Modell samt Silero-VAD vorliegt (aus `get_config`)
-    ModelReady(bool),
+    /// Ob das konfigurierte Modell (bzw. der E6-Parakeet-Rückfall) samt Silero-VAD vorliegt (aus `get_config`),
+    /// mit optionalem spezifischem Overlay-Hinweis (z. B. fehlende CUDA-GPU)
+    ModelReady {
+        ready: bool,
+        hint: Option<String>,
+    },
     /// SIGTERM, SIGINT oder SIGHUP: geordnet beenden
     Quit,
     /// Textaktionen: Antworten des Daemons und gemerkter Fokus (`act.rs`)
@@ -329,7 +333,8 @@ fn send_config(sock: &Path, tx: &async_channel::Sender<Msg>) {
                 let _ = tx.send_blocking(Msg::PalAskTimeout(ms));
             }
             if let Some(ready) = r.extra.get("model_ready").and_then(|v| v.as_bool()) {
-                let _ = tx.send_blocking(Msg::ModelReady(ready));
+                let hint = r.extra.get("model_hint").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string);
+                let _ = tx.send_blocking(Msg::ModelReady { ready, hint });
             }
         }
         Ok(None) => {}
