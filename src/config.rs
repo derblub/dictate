@@ -3427,11 +3427,13 @@ email = "e"
     #[test]
     fn profile_model_defaults_validation_and_overrides_only_toml() {
         // Default profile model is empty and omitted when saving TOML.
-        let mut cfg = Config::default();
-        cfg.profiles = vec![
-            ProfileCfg { name: "plain".into(), match_class: vec!["kitty".into()], ..ProfileCfg::default() },
-            ProfileCfg { name: "custom".into(), match_class: vec!["firefox".into()], model: "~/models/ggml-small.bin".into(), ..ProfileCfg::default() },
-        ];
+        let cfg = Config {
+            profiles: vec![
+                ProfileCfg { name: "plain".into(), match_class: vec!["kitty".into()], ..ProfileCfg::default() },
+                ProfileCfg { name: "custom".into(), match_class: vec!["firefox".into()], model: "~/models/ggml-small.bin".into(), ..ProfileCfg::default() },
+            ],
+            ..Config::default()
+        };
         assert!(cfg.profiles[0].model.is_empty());
         let toml = cfg.render_toml("").unwrap();
         let blocks: Vec<&str> = toml.split("[[profiles]]").skip(1).collect();
@@ -3442,8 +3444,7 @@ email = "e"
         assert_eq!(roundtrip.profiles, cfg.profiles);
 
         // Control characters and whitespace-only paths are rejected at profiles[i].model.
-        let mut bad = Config::default();
-        bad.profiles = vec![ProfileCfg { name: "a".into(), model: "   ".into(), ..ProfileCfg::default() }];
+        let mut bad = Config { profiles: vec![ProfileCfg { name: "a".into(), model: "   ".into(), ..ProfileCfg::default() }], ..Config::default() };
         assert_eq!(bad.validate().unwrap_err().field, "profiles[0].model");
         bad.profiles[0].model = "bad\npath".into();
         assert_eq!(bad.validate().unwrap_err().field, "profiles[0].model");

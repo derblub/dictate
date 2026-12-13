@@ -248,8 +248,10 @@ mod tests {
         assert_eq!(whisper::CAPABILITIES.preview_window, None);
         assert_eq!(capabilities_for_engine(crate::models::Engine::Whisper), WHISPER_CAPABILITIES);
         assert_eq!(capabilities_for_engine(crate::models::Engine::Parakeet), PARAKEET_CAPABILITIES);
-        assert!(!PARAKEET_CAPABILITIES.vocabulary_prompt && !PARAKEET_CAPABILITIES.language_hint);
-        assert_eq!(PARAKEET_CAPABILITIES.preview_window, Some(Duration::from_secs(2)));
+        assert_eq!(
+            PARAKEET_CAPABILITIES,
+            Capabilities { vocabulary_prompt: false, language_hint: false, preview_window: Some(Duration::from_secs(2)), warmup: true }
+        );
         #[cfg(feature = "onnx")]
         assert_eq!(parakeet::CAPABILITIES, PARAKEET_CAPABILITIES);
     }
