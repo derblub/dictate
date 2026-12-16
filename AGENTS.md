@@ -7,7 +7,7 @@ Doku deutsch, sichtbare Texte des Tools und `README.md` nur Englisch.
 ## Harte Regeln
 
 - **Testisolation:** Wayland- und GUI-Tests nur im verschachtelten niri, nie gegen die echte Sitzung, nie `niri msg`
-  an das echte niri, keine uinput-Geräte. System-Bus privat mit falschem logind, echte Pulse-Tests nur gegen den
+  an das echte niri, keine uinput-Geräte. System- und Session-Bus privat, logind gefälscht, echte Pulse-Tests nur gegen den
   privaten Server, Proben nur gegen Fakes, Test-Daemons mit eigenem `DICTATE_SOCKET` und `--config`. Echte Sitzung und Dienste `dictate`,
   `dictate-ui` nur bewusst anfassen; Prozesse nur per PID beenden, nie `pkill -f`.
 - **Keine Inhalte loggen** (auch nicht mit `DICTATE_DEBUG`): Diktat, Markierung, Zwischenablage, Palette,
@@ -15,8 +15,8 @@ Doku deutsch, sichtbare Texte des Tools und `README.md` nur Englisch.
   CLIPBOARD (Ausnahmen in [privacy-ai-diagnose](docs/agents/privacy-ai-diagnose.md)), und senden nie ohne Vorschau.
 - **Keine Shell, keine freien Befehle:** nur argv, nie `sh -c`, nie `sudo`; der Katalog der Diagnose ist die einzige
   Schranke, ändernde Aktionen gibt es nicht. Docker nur über den lokalen Socket mit eigenem leerem `DOCKER_CONFIG`.
-- **Netz:** alle Aufrufe über `src/http.rs`; nie „Zertifikat ignorieren“. Vor jedem Prompt steht `INPUT_GUARD`; an
-  Anthropic kein `temperature`.
+- **Netz:** alle Aufrufe über `src/http.rs`; nie „Zertifikat ignorieren“. Vor jedem Modus- und Aktions-Prompt steht `INPUT_GUARD`
+  (einzige Ausnahme: `ask` mit `ASK_FRAME`); an Anthropic kein `temperature`.
 - **Geheimnisse:** Schlüssel nie ausgeben oder loggen; `~/.config/dictate/config.toml` nie selbst ändern. Das Repo ist
   öffentlich: keine Geheimnisse, fremden Namen oder Geschäftliches.
 - **Nur mit Daniels Freigabe:** Tag, Release, AUR, chezmoi-Dateien, Units installieren, `cargo clean -p whisper-rs-sys`.

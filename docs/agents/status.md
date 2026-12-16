@@ -2,6 +2,8 @@
 
 Aus der früheren `CLAUDE.md` (Abschnitte Kopf, „Stand“, „Offen“), unverändert verschoben. Der Stand ist vom 26.11.2026;
 neuere Fassungen stehen in `CHANGELOG.md` und im Git-Verlauf.
+Die früheren Abschnitte „Fallen“ und „Arbeitsweise mit Agenten“ sind nach Thema auf die Dateien in diesem Ordner verteilt
+(Index in [AGENTS.md](../../AGENTS.md), „Wann was lesen“).
 
 Lokales Live-Diktat für niri (Wayland), entwickelt auf dem Rechner des Autors (Arch Linux, RTX 3060); Agenten laufen
 auf diesem Rechner, „auf dem Rechner des Autors“ meint also die eigene Umgebung. Antworten an den User auf Deutsch,

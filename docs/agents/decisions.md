@@ -2,6 +2,8 @@
 
 Aus der früheren `CLAUDE.md`, unverändert verschoben. Lesen vor Änderungen an KI-Prompts, Modellen, Fehlermeldungen der KI,
 dem Claude-Schlüssel, pstore oder dem Diagnose-Symptom.
+Die früheren Abschnitte „Fallen“ und „Arbeitsweise mit Agenten“ sind nach Thema auf die Dateien in diesem Ordner verteilt
+(Index in [AGENTS.md](../../AGENTS.md), „Wann was lesen“).
 
 ## Entscheidungen, die weiter gelten
 
