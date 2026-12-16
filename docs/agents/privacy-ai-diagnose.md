@@ -14,6 +14,13 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
   Modi/Prompts, in der Datei nur Abweichungen (`Config::from_toml`/`render_toml`). `ai.model` leer = Vorgabemodell des Anbieters (`AiCfg::effective_model`);
   Modellprüfung nur beim Speichern (`Config::validate_new`), nie beim Laden.
 
+- **Diktat nie loggen** (auch nicht mit `DICTATE_DEBUG`): weder Rohtext noch korrigierten oder eingefügten Text, weder
+  Zwischenstände noch Antworten der KI-Korrektur; im Log nur Zeichen- und Wortzahlen, Zeiten, Engine, Fensterklasse.
+  Einen Schalter dafür gibt es nicht mehr (`debug_text()` und `log_text` sind entfernt). Auch Panic-Meldungen tragen
+  keinen Text: `panic_report` (Hook in `dictate`, `dictate-ui`, `dictate-settings`) zeigt Ort und nur feste Meldungen,
+  eine zur Laufzeit gebaute (`format!`, `unwrap` auf `Err(text)`, `assert_eq!`) bleibt weg; der Daemon gibt dasselbe an
+  Log und Clients weiter (`panic_text`). Test `tests/privacy_log.rs` (Marker `DICTATE-PRIVACY-MARKER-7f3a` durch Daemon,
+  Streamer, KI-Client, Fehlerpfade).
 - Textaktionen: Markierung und Antworten nie loggen (auch nicht mit `DICTATE_DEBUG`), nie in `history.rs`. Nur PRIMARY,
   nie CLIPBOARD lesen. Zwei Ausnahmen: (1) das Einfügen von `dictate-ui` (`src/bin/dictate-ui/clip.rs`) sichert
   CLIPBOARD, um sie nach dem Einfügen unverändert zurückzulegen; Inhalt nur im Speicher dieses Prozesses, nie loggen,

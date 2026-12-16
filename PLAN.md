@@ -39,7 +39,7 @@ fokussierte Fenster getippt. Komplett lokal (RTX 3060, CUDA), Deutsch mit englis
 - Alle sichtbaren Texte (Overlay, CLI-Meldungen, Unit-Beschreibung) **Englisch**; Code-Kommentare Deutsch oder Englisch,
   README Deutsch.
 - Harte Regeln aus dem System: in Awesome **nie** synchron warten (kein `io.popen`, kein `awful.spawn` mit Shell-Schleife,
-  kein Polling). Nie `pkill -f` mit Mustern verwenden. Keine Transkripte ins Log, außer mit `DICTATE_DEBUG=1`.
+  kein Polling). Nie `pkill -f` mit Mustern verwenden. Keine Transkripte ins Log, auch nicht mit `DICTATE_DEBUG`.
 
 ## Architektur
 

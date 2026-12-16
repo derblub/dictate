@@ -45,8 +45,9 @@ Aus der früheren `CLAUDE.md` (Abschnitt „Arbeitsweise mit Agenten“ und Fall
   `CallErr` und `pal::Origin` ohne `Debug`. Jeder Auftrag an eine Bahn in `pal.rs` antwortet genau einmal. In `app.rs`
   nie `match this.borrow()…` mit `borrow_mut` im Rumpf. Eingabe, Kontext, Kandidaten, Ziel-IDs, Antworten,
   CLIPBOARD, Frage und Suchbegriffe nie loggen (Log-Prüfung in `run.sh` mit den Wörtern `qq…` des Mocks); auch die
-  gesprochene Eingabe nicht mit `DICTATE_DEBUG`: der Daemon reicht `log_text` (nur Fensterdiktat) über `Work::Begin` an
-  Streamer und `pipeline::process` (Test `tests/daemon_voice_log.rs`, eigenes Binary). Aus der Durchsicht
+  gesprochene Eingabe nicht mit `DICTATE_DEBUG`; seit dem 16.12.2026 gilt das auch für das Fensterdiktat: kein Text
+  kommt in ein Log, `DICTATE_DEBUG` zeigt nur Längen, Zeiten und Zahlen (Tests `tests/daemon_voice_log.rs` und
+  `tests/privacy_log.rs`, je eigenes Binary). Aus der Durchsicht
   (Entscheidung 18): `text_action` aus der Palette zeigt die Vorschau und sendet erst auf Return (wie
   `explain_clipboard`); eine offene Bestätigung nimmt nur Return oder „Confirm“, kein zweiter Klick auf die Zeile.
   **Abgang vor Screenshots** (`full`/`area`, Entscheidung 17): Deckkraft 1/255 (bei 0 übergibt GTK 4.24 keinen

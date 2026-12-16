@@ -271,8 +271,8 @@ Reihenfolge, jeder Schritt nur bei eingeschaltetem Feature bzw. wenn das Profil 
    `/v1/chat/completions`. System-Prompt = Schutzrahmen + Modus-Text (bei `to_de` mit Anrede-Zeile), User = Text, Modell aus
    `ai.mode_models` bzw. `ai.model`. Antwort höchstens dreifach so lang wie die Eingabe und ohne neue Zeilen, außer
    bei `email` (Zeilen) und `prompt` (Zeilen, 5×, Zeitgrenze mindestens 20 s; `Shape` in `ai.rs`). Timeout `timeout_ms` → Rohtext + `error`-Event
-   „AI timeout, raw text typed“. Während der KI-Anfrage bleibt der Zustand `finalizing`. Kein Logging von Text außer
-   mit `DICTATE_DEBUG=1`.
+   „AI timeout, raw text typed“. Während der KI-Anfrage bleibt der Zustand `finalizing`. Kein Logging von Text, auch
+   nicht mit `DICTATE_DEBUG`.
 5. **Verlauf** (`history.rs`): bei `features.history` jede nicht abgebrochene Sitzung als JSON-Zeile
    (`ts`, `app`, `raw`, `text`) an `history.jsonl` anhängen, auf `max_entries` kürzen.
 

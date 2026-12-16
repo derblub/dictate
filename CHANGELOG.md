@@ -5,6 +5,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Dictated text no longer reaches a log, with or without `DICTATE_DEBUG`. Before, the debug log of the daemon, the
+  speech streamer and the AI correction contained partial results, the final text, the raw speech and the AI input and
+  output of window dictations. `DICTATE_DEBUG` now adds only timings and character and word counts. A panic message that
+  was built at run time (it can quote the text a slice or `unwrap` failed on) is withheld from the log and from the error
+  event of an engine panic; the source location stays. No setting changes, nothing to do after the update.
+
 ## [0.4.0] - 2026-12-13
 
 ### Added

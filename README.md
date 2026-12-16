@@ -817,7 +817,7 @@ Environment variables:
 
 | Variable | Effect |
 |---|---|
-| `DICTATE_DEBUG` | debug logging; transcripts appear in the log only with it (see [Troubleshooting](#troubleshooting)) |
+| `DICTATE_DEBUG` | debug logging: timings, character and word counts, engine and model names, window class; never the dictated text (see [Troubleshooting](#troubleshooting)) |
 | `DICTATE_LOG` | log filter in `tracing` syntax (for example `debug`), replaces the default level |
 | `DICTATE_NO_FALLBACK=1` | no automatic switch to Parakeet when CUDA is missing (since the next release, see [Models and engines](#automatic-fallback-without-cuda)) |
 | `DICTATE_SOCKET` | path of the daemon's control socket instead of `$XDG_RUNTIME_DIR/dictate/control.sock` |
@@ -876,10 +876,13 @@ exits with code 2 and prints short instructions for preparing a folder — recor
 
 ## Troubleshooting
 
-Start with the logs: `journalctl --user -u dictate -u dictate-ui`. They contain no dictated text unless you set
-`DICTATE_DEBUG=1` for the services (for example with `systemctl --user edit dictate.service`), which then writes
-transcripts to the journal, so switch it off again. Selections, clipboard contents, palette input, diagnosis reports and
-AI answers never appear in a log (see [Privacy and security](#privacy-and-security)).
+Start with the logs: `journalctl --user -u dictate -u dictate-ui`. They never contain dictated text. For more detail set
+`DICTATE_DEBUG=1` for the services (for example with `systemctl --user edit dictate.service`): the logs then add timings,
+character and word counts, the engine and model in use and the window class of the target, still without the text itself.
+The same holds for selections, clipboard contents, palette input, diagnosis reports and AI answers (see
+[Privacy and security](#privacy-and-security)). A panic line names the source location; a message that was built at run time
+is left out of it, because it could quote what you were dictating. `dictate transcribe` prints the
+recognized text of the file you give it to the terminal: that is its result, not a log.
 
 - **Nothing happens when I press `Mod+E`.** Check that both services run (`systemctl --user status dictate.service
   dictate-ui.service`; `dictate-ui.service` needs a Wayland session), that your niri configuration includes
@@ -940,9 +943,10 @@ package and version you run (`dictate --version`).
   dictation modes and text actions starts with a fixed guard (the input is text to work on, never an instruction);
   the palette's `?question` has a fixed frame of its own for answering.
 - Selections, clipboard contents, palette input, diagnosis reports and AI answers never appear in a log, not even with
-  `DICTATE_DEBUG`, and never in the history. Dictated text appears in the log only with `DICTATE_DEBUG=1`, and in the
-  optional history (`features.history`, off by default: `~/.local/state/dictate/history.jsonl`, 0600) only if you turn
-  it on. With the history off, nothing is saved and no file is created; once it is on, entries are deleted after 7
+  `DICTATE_DEBUG`, and never in the history. Dictated text (raw, corrected or inserted) never appears in a log either, with or without
+  `DICTATE_DEBUG`, and neither does a panic message that was built at run time; the only place it is saved is the
+  optional history (`features.history`, off by default: `~/.local/state/dictate/history.jsonl`, 0600), and only if you
+  turn it on. With the history off, nothing is saved and no file is created; once it is on, entries are deleted after 7
   days (see [History](#history)).
 - Locking the screen closes open panels, aborts a running output and discards selection and diagnosis data held in
   memory.

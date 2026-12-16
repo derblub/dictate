@@ -197,8 +197,6 @@ pub struct Streamer {
     spec: Option<Speculative>,
 
     stats: Stats,
-    /// Texte dürfen (mit `DICTATE_DEBUG`) ins Debug-Log; aus für die Eingabe der Befehlspalette ([`Streamer::set_log_text`])
-    log_text: bool,
 }
 
 impl Streamer {
@@ -231,18 +229,11 @@ impl Streamer {
             win_text: String::new(),
             spec: None,
             stats: Stats::default(),
-            log_text: true,
         }
     }
 
     /// Übernimmt geänderte Einstellungen für die nächsten Durchläufe (Sprache, Modell und Threads gehören
     /// der Engine, nicht dem Streamer). Laufende Phrasen bleiben unberührt.
-    /// Texte dieser Sitzung dürfen (mit `DICTATE_DEBUG`) ins Debug-Log; der Daemon schaltet es für die Eingabe der
-    /// Befehlspalette ab (W5 Durchsicht N1). Ohne Aufruf: an (Offline-Test `dictate transcribe`).
-    pub fn set_log_text(&mut self, on: bool) {
-        self.log_text = on;
-    }
-
     pub fn apply_config(&mut self, cfg: &Config) {
         self.blocklist = cfg.blocklist.clone();
         self.initial_prompt = crate::pipeline::vocabulary::prompt_base(cfg);
@@ -505,12 +496,8 @@ impl Streamer {
                 filter::clean_phrase(&whole, &self.blocklist)
             }
         };
-        // Transkripte nur mit DICTATE_DEBUG, sonst die Wortzahl
-        if crate::debug_text() && self.log_text {
-            tracing::debug!(len_ms = len / 16, ms = t0.elapsed().as_millis() as u64, "partial pass: {text}");
-        } else {
-            tracing::debug!(len_ms = len / 16, ms = t0.elapsed().as_millis() as u64, words = text.split_whitespace().count(), "partial pass");
-        }
+        // Nie der Text, auch nicht mit DICTATE_DEBUG: nur Dauer und Wortzahl
+        tracing::debug!(len_ms = len / 16, ms = t0.elapsed().as_millis() as u64, words = text.split_whitespace().count(), "partial pass");
         self.hyp_covered = len;
         // Ist die Sprache vorbei, darf auch das letzte Wort bestätigt werden, sonst kann es abgeschnitten sein
         let speech_over = silence >= ms(200);
@@ -632,16 +619,12 @@ impl Streamer {
         self.stats.final_passes += 1;
         self.stats.final_ms += t0.elapsed().as_secs_f64() * 1000.0;
         let text = filter::segments_to_text(&segs, &self.blocklist);
-        // Transkripte nur mit DICTATE_DEBUG=1, sonst die Wortzahl
         let spans_ms = self.speech_spans(cut).iter().map(|r| (r.start / 16, r.end / 16)).collect::<Vec<_>>();
         // Pegel sind keine Inhalte und dürfen immer ins Debug-Log
         let g = self.gain.estimate();
         let level = format!("noise {:.0} dB, speech {}, gain {:.1} dB", g.noise_db, g.speech_db.map_or("-".into(), |d| format!("{d:.0} dB")), g.gain_db);
-        if crate::debug_text() && self.log_text {
-            tracing::debug!(origin_ms = self.phrase_origin / 16, spans_ms = ?spans_ms, level, ms = t0.elapsed().as_millis() as u64, "final pass: {text}");
-        } else {
-            tracing::debug!(origin_ms = self.phrase_origin / 16, spans_ms = ?spans_ms, level, ms = t0.elapsed().as_millis() as u64, words = text.split_whitespace().count(), "final pass");
-        }
+        // Nie der Text, auch nicht mit DICTATE_DEBUG: nur Dauer und Wortzahl
+        tracing::debug!(origin_ms = self.phrase_origin / 16, spans_ms = ?spans_ms, level, ms = t0.elapsed().as_millis() as u64, words = text.split_whitespace().count(), "final pass");
         Ok(text)
     }
 

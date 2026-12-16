@@ -144,6 +144,7 @@ fn fake_programs_dir(dir: &Path) -> Result<ui::pal_exec::Programs, String> {
 }
 
 fn main() -> ExitCode {
+    dictate::panic_report::install();
     // Argumente vor allem anderen: die kurzen Aufrufe berühren GTK und das Display nie
     let cli = Cli::parse();
     match cli.command {
