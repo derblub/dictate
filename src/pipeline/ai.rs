@@ -25,7 +25,7 @@
 // Program grant you additional permission to convey the resulting work.
 
 //! KI-Nachbearbeitung (Schritt 4 der Pipeline): ein Chat-Aufruf an Ollama, einen OpenAI-kompatiblen Server oder
-//! die Claude API. Blockierend über den eigenen Client [`crate::http`] (abbrechbar, ohne Hilfsthread), keine Async-Runtime. Texte werden nie geloggt (außer mit `debug_text()`),
+//! die Claude API. Blockierend über den eigenen Client [`crate::http`] (abbrechbar, ohne Hilfsthread), keine Async-Runtime. Texte werden nie geloggt (auch nicht mit `DICTATE_DEBUG`),
 //! der API-Schlüssel kommt nur aus `api_key_file` und taucht in keiner Fehlermeldung auf.
 
 pub use crate::config::{ai_preset as preset, with_guard, AiPreset as Preset, AI_PRESETS as PRESETS, INPUT_GUARD};
@@ -112,15 +112,16 @@ pub enum AiError {
     /// Vom User abgebrochen (`cancel`); kein Fehler für die Anzeige
     Cancelled,
     /// Fehlerstatus des Servers. `message` ist Servertext (`error.message`, höchstens 300 Zeichen, kann leer sein, bei
-    /// 401/403 immer leer): er darf in Logs und Anzeigen des Einstellungsfensters stehen, aber nicht in Antworten, die
-    /// an einen Client gehen, weil ein Server darin die Eingabe zitieren könnte ([`AiError::client_text`]). Die
-    /// Lernlogik für Denk- und Werkzeug-Einstellungen liest ihn weiter.
+    /// 401/403 immer leer): er darf in Anzeigen des Einstellungsfensters (`ai_test`) stehen, aber in kein Log und in keine
+    /// Antwort oder kein Ereignis, die an einen Client gehen, weil ein Server darin die Eingabe zitieren könnte
+    /// ([`AiError::client_text`], [`AiError::event_message`]). Die Lernlogik für Denk- und Werkzeug-Einstellungen liest ihn
+    /// weiter.
     Http {
         code: u16,
         message: String,
     },
-    /// Fehler mitten im gestreamten Antworttext; der Inhalt ist Servertext (wie `message` bei [`AiError::Http`]): in Logs
-    /// und Anzeigen des Einstellungsfensters ja, in Antworten an einen Client nie ([`AiError::client_text`]).
+    /// Fehler mitten im gestreamten Antworttext; der Inhalt ist Servertext (wie `message` bei [`AiError::Http`]): in
+    /// Anzeigen des Einstellungsfensters ja, in Logs und Antworten an einen Client nie ([`AiError::client_text`]).
     Stream(String),
     Other(String),
 }
@@ -130,12 +131,14 @@ impl AiError {
         AiError::Other(m.into())
     }
 
-    /// Text für das `error`-Event des Daemons (der Rohtext wird trotzdem getippt)
+    /// Text für das `error`-Event des Daemons (der Rohtext wird trotzdem getippt). Er geht auch ins Log des Daemons und
+    /// trägt darum nie Servertext ([`AiError::client_text`]): ein Server kann in seiner Fehlermeldung den diktierten Text
+    /// zitieren. Die volle Meldung zeigt der Test im Einstellungsfenster (`ai_test`).
     pub fn event_message(&self) -> String {
         match self {
             AiError::Timeout(_) => "AI timeout, raw text typed".to_string(),
             AiError::Cancelled => "AI cancelled".to_string(),
-            other => format!("AI error: {other}"),
+            other => format!("AI error: {}", other.client_text()),
         }
     }
 
@@ -993,26 +996,19 @@ pub fn rewrite(cfg: &AiCfg, mode: &str, text: &str) -> Result<String, AiError> {
 }
 
 /// Wie [`rewrite`]; ein gesetztes `cancel` beendet den Aufruf nach spätestens ~50 ms mit [`AiError::Cancelled`].
-/// Modell: `ai.mode_models[mode]`, sonst `ai.model`.
+/// Modell: `ai.mode_models[mode]`, sonst `ai.model`. Loggt nie Text, auch nicht mit `DICTATE_DEBUG`, nur Zeichenzahlen.
 pub fn rewrite_with(cfg: &AiCfg, mode: &str, text: &str, cancel: Option<&CancelFlag>) -> Result<String, AiError> {
-    rewrite_impl(cfg, cfg.model_for(mode), mode, text, cancel, crate::debug_text())
-}
-
-/// Wie [`rewrite_with`]; Texte kommen nur mit `log_text` (und `DICTATE_DEBUG`) ins Debug-Log. Für die Pipeline des
-/// Diktats, die auch die Eingabe der Befehlspalette verarbeitet (dort `log_text = false`).
-pub fn rewrite_logged(cfg: &AiCfg, mode: &str, text: &str, cancel: Option<&CancelFlag>, log_text: bool) -> Result<String, AiError> {
-    rewrite_impl(cfg, cfg.model_for(mode), mode, text, cancel, log_text && crate::debug_text())
+    rewrite_impl(cfg, cfg.model_for(mode), mode, text, cancel)
 }
 
 /// Wie [`rewrite_with`] mit ausdrücklichem Modell (Textaktionen `mode:<name>`, siehe `ActionsCfg::model_for`). Für
-/// die Markierung gedacht: loggt nie Text, auch nicht mit `DICTATE_DEBUG`, nur Zeichenzahlen. Zeitgrenze ist
-/// `cfg.timeout_ms` (Textaktionen setzen dort `actions.timeout_ms` ein).
+/// die Markierung gedacht. Zeitgrenze ist `cfg.timeout_ms` (Textaktionen setzen dort `actions.timeout_ms` ein).
 pub fn rewrite_as(cfg: &AiCfg, model: &str, mode: &str, text: &str, cancel: Option<&CancelFlag>) -> Result<String, AiError> {
-    rewrite_impl(cfg, model, mode, text, cancel, false)
+    rewrite_impl(cfg, model, mode, text, cancel)
 }
 
-/// Gemeinsamer Teil von [`rewrite_with`] und [`rewrite_as`]; `log_text` erlaubt Texte im Debug-Log (nur Diktat).
-fn rewrite_impl(cfg: &AiCfg, model: &str, mode: &str, text: &str, cancel: Option<&CancelFlag>, log_text: bool) -> Result<String, AiError> {
+/// Gemeinsamer Teil von [`rewrite_with`] und [`rewrite_as`]; Texte kommen in keine Logzeile, nur Zeichenzahlen.
+fn rewrite_impl(cfg: &AiCfg, model: &str, mode: &str, text: &str, cancel: Option<&CancelFlag>) -> Result<String, AiError> {
     let system = cfg.mode_prompt(mode).ok_or_else(|| AiError::other(format!("unknown mode \"{mode}\"")))?;
     let shape = shape(mode);
     let len = text.chars().count().max(1);
@@ -1046,11 +1042,7 @@ fn rewrite_impl(cfg: &AiCfg, model: &str, mode: &str, text: &str, cancel: Option
     // Ein Zeilenumbruch am Ende (Sprachbefehl „neue Zeile“) bleibt erhalten
     let trailing = text.len() - text.trim_end_matches('\n').len();
     out.push_str(&"\n".repeat(trailing));
-    if log_text {
-        tracing::debug!("ai {mode}: {text:?} -> {out:?}");
-    } else {
-        tracing::debug!("ai {mode}: {} -> {} chars", text.chars().count(), out.chars().count());
-    }
+    tracing::debug!("ai {mode}: {} -> {} chars", text.chars().count(), out.chars().count());
     Ok(out)
 }
 
@@ -1940,9 +1932,11 @@ data: {\"type\":\"message_stop\"}\n\ndata: {\"type\":\"content_block_delta\",\"d
     #[test]
     fn client_text_never_carries_server_text() {
         let quoted = AiError::Http { code: 400, message: "bad input: quoted-marker".into() };
-        // Anzeige im Einstellungsfenster und Log: mit der Meldung des Servers wie bisher
+        // Anzeige im Einstellungsfenster (`ai_test`): mit der Meldung des Servers
         assert_eq!(quoted.to_string(), "HTTP 400: bad input: quoted-marker");
-        assert_eq!(quoted.event_message(), "AI error: HTTP 400: bad input: quoted-marker");
+        // `error`-Event und Log des Daemons wie jede Antwort an einen Client: Code und feste Meldung
+        assert_eq!(quoted.event_message(), "AI error: HTTP 400 (the server rejected the request)");
+        assert_eq!(AiError::Stream("quoted-marker".into()).event_message(), format!("AI error: {STREAM_ERROR}"));
         // Antwort an einen Client: Code und feste Meldung
         assert_eq!(quoted.client_text(), "HTTP 400 (the server rejected the request)");
         for (code, want) in [

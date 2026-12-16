@@ -112,9 +112,8 @@ pub struct Output {
 }
 
 /// Verarbeitet den Rohtext. `app` ist die `app_id` aus `start`, `last_typed` das zuletzt getippte Diktat (für
-/// „rückgängig“), `cancel` bricht einen laufenden KI-Aufruf ab, `log_text` erlaubt Texte im Debug-Log der KI (nur
-/// `DICTATE_DEBUG` und ein Diktat ins Fenster, nie die Eingabe der Befehlspalette).
-pub fn process(cfg: &Config, raw: &str, app: Option<&str>, last_typed: Option<&Typed>, cancel: Option<&ai::CancelFlag>, log_text: bool) -> Output {
+/// „rückgängig“), `cancel` bricht einen laufenden KI-Aufruf ab. Kein Text kommt in ein Log, auch nicht mit `DICTATE_DEBUG`.
+pub fn process(cfg: &Config, raw: &str, app: Option<&str>, last_typed: Option<&Typed>, cancel: Option<&ai::CancelFlag>) -> Output {
     let prof = profile::active(cfg, app);
     let mut out = Output {
         profile: prof.map(|p| p.name.clone()),
@@ -159,7 +158,7 @@ pub fn process(cfg: &Config, raw: &str, app: Option<&str>, last_typed: Option<&T
     // 4. KI: bei Fehler oder Timeout bleibt der Text wie er ist und `error` meldet es
     if let Some(mode) = out.ai_mode.as_deref().filter(|_| cfg.features.ai) {
         if !text.trim().is_empty() {
-            match ai::rewrite_logged(&cfg.ai, mode, &text, cancel, log_text) {
+            match ai::rewrite_with(&cfg.ai, mode, &text, cancel) {
                 Ok(t) => text = t,
                 Err(ai::AiError::Cancelled) => {}
                 Err(e) => out.error = Some(e.event_message()),
@@ -186,7 +185,7 @@ mod tests {
     use crate::config::ProfileCfg;
 
     fn p(c: &Config, raw: &str, app: Option<&str>, last: Option<&Typed>) -> Output {
-        process(c, raw, app, last, None, false)
+        process(c, raw, app, last, None)
     }
 
     fn typed(n: usize, app: Option<&str>) -> Typed {

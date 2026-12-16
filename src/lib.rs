@@ -39,6 +39,7 @@ pub mod gain;
 pub mod http;
 pub mod models;
 pub mod palette;
+pub mod panic_report;
 pub mod pipeline;
 pub mod preroll;
 pub mod protocol;
@@ -47,8 +48,3 @@ pub mod simulate;
 pub mod stream;
 pub mod ui;
 pub mod wav;
-
-/// Transkripttexte dürfen nur mit `DICTATE_DEBUG` ins Log.
-pub fn debug_text() -> bool {
-    std::env::var_os("DICTATE_DEBUG").is_some()
-}

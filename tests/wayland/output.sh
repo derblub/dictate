@@ -110,10 +110,10 @@ focus "$T3APP" || bad "focus $T3APP"
 n=$(routes input-method)
 d0=$(done_count)
 send_final "$TEXT
-Zweite Zeile"
+Zweite Zeile DICTATE-PRIVACY-MARKER-7f3a"
 check "T3: route input method" wait_route input-method "$n"
 check "T3: GTK field gets the exact text with a newline" nested_wait 5 text_is t3 "$TEXT
-Zweite Zeile"
+Zweite Zeile DICTATE-PRIVACY-MARKER-7f3a"
 wait_done "$d0"
 check "T3: input method destroyed after the output" nested_wait 3 bash -c "grep -q 'input method destroyed' '$UI_LOG'"
 grep -o 'settled after .* niri [0-9]* ms)' "$UI_LOG" | head -n 2 | sed 's/^/info T3 /'
@@ -271,10 +271,10 @@ before=$(text_of kb)
 n=$(routes paste)
 d0=$(done_count)
 send_final "Eingefügt $TEXT
-zweite Zeile"
+zweite Zeile DICTATE-PRIVACY-MARKER-7f3a"
 check "paste: route paste" wait_route paste "$n"
 check "paste: GTK field gets the text (with the newline)" nested_wait 8 text_is kb "${before}Eingefügt $TEXT
-zweite Zeile"
+zweite Zeile DICTATE-PRIVACY-MARKER-7f3a"
 wait_done "$d0"
 check "paste: confirmed" bash -c "grep -E 'output job [0-9]+: .*keys: Written' '$UI_LOG' | tail -n 1 | grep -q Written"
 check "paste: owner lost the selection while pasting" grep -q cancelled "$NESTED_DIR/offer.log"

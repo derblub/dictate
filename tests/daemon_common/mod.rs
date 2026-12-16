@@ -75,8 +75,8 @@ pub struct Ctl {
     pub finish_text: Mutex<Option<String>>,
     /// Bestätigter Text jedes Zwischenstands (Standard: „WortN“ bzw. `partial_bytes`)
     pub partial_text: Mutex<Option<String>>,
-    /// Zuletzt per `set_log_text` gesetzt (`None` = nie aufgerufen)
-    pub log_text: Mutex<Option<bool>>,
+    /// `finish` stürzt mit dieser Meldung ab (zur Laufzeit gebaut, wie `panic!("… {text}")`)
+    pub finish_panic: Mutex<Option<String>>,
     /// Zuletzt per `set_language` gesetzte Sprache (`Some(None)` = Konfiguration)
     pub language: Mutex<Option<Option<String>>>,
     /// Lebensdauer der Markierung (Textaktionen) in ms; 0 = `actions::store::TTL`
@@ -215,6 +215,11 @@ impl Session for MockSession {
     fn finish(&mut self) -> Result<String> {
         std::thread::sleep(Duration::from_millis(self.ctl.finish_delay_ms.load(Ordering::SeqCst)));
         self.ctl.finished_models.lock().unwrap().push(self.model_path.clone());
+        // erst die Sperre freigeben, dann abstürzen: sonst ist sie danach vergiftet
+        let crash = self.ctl.finish_panic.lock().unwrap().clone();
+        if let Some(why) = crash {
+            panic!("mock finish failed on {why}");
+        }
         match self.ctl.finish_text.lock().unwrap().clone() {
             Some(t) => Ok(t),
             None => Ok(format!("Grüße samples={}", self.samples)),
@@ -222,9 +227,6 @@ impl Session for MockSession {
     }
     fn set_language(&mut self, lang: Option<&str>) {
         *self.ctl.language.lock().unwrap() = Some(lang.map(str::to_string));
-    }
-    fn set_log_text(&mut self, on: bool) {
-        *self.ctl.log_text.lock().unwrap() = Some(on);
     }
     fn reset(&mut self) {
         self.ctl.resets.fetch_add(1, Ordering::SeqCst);

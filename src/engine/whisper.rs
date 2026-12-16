@@ -95,13 +95,18 @@ unsafe extern "C" fn whisper_log_trampoline(level: u32, text: *const c_char, _us
             WHISPER_FILE_ERR_SEEN.store(true, Ordering::Release);
         }
     }
+    // GGML_LOG_LEVEL_NONE = 0, DEBUG = 1, INFO = 2, WARN = 3, ERROR = 4, CONT = 5.
+    // Only INFO, WARN and ERROR reach the log. whisper.cpp prints dictated text at DEBUG level: with `WHISPER_DEBUG`, which
+    // whisper-rs-sys defines in every build with debug assertions, it logs the prompt tokens (the end of the text committed
+    // so far, "prompt[3] = …") and each decoded token ("… result_len = 4 'word'", "beam search: … token = …"), and
+    // `DICTATE_DEBUG` or `DICTATE_LOG=debug` would write them to the journal. Levels 0 and 5 (no level, continuation of the
+    // previous line) are dropped with them, because a continuation can belong to such a line. The watchers above have seen
+    // every line already.
     match level {
-        // GGML_LOG_LEVEL_NONE = 0, DEBUG = 1, INFO = 2, WARN = 3, ERROR = 4, CONT = 5
         4 => tracing::error!(target: "whisper_rs::whisper_logging_hook", "{trimmed}"),
         3 => tracing::warn!(target: "whisper_rs::whisper_logging_hook", "{trimmed}"),
         2 => tracing::info!(target: "whisper_rs::whisper_logging_hook", "{trimmed}"),
-        1 => tracing::debug!(target: "whisper_rs::whisper_logging_hook", "{trimmed}"),
-        _ => tracing::trace!(target: "whisper_rs::whisper_logging_hook", "{trimmed}"),
+        _ => {}
     }
 }
 
@@ -573,6 +578,63 @@ impl Engine for WhisperEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::CString;
+    use std::sync::Arc;
+
+    const MARKER: &str = "DICTATE-PRIVACY-MARKER-7f3a";
+
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Capture {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Sends `line` through the real callback at `level` and returns what the log of this thread received
+    fn logged(level: u32, line: &str) -> String {
+        let cap = Capture::default();
+        let writer = cap.clone();
+        let sub = tracing_subscriber::fmt().with_max_level(tracing::Level::TRACE).with_ansi(false).with_writer(move || writer.clone()).finish();
+        let text = CString::new(line).unwrap();
+        tracing::subscriber::with_default(sub, || unsafe { whisper_log_trampoline(level, text.as_ptr(), std::ptr::null_mut()) });
+        let out = String::from_utf8_lossy(&cap.0.lock().unwrap()).to_string();
+        out
+    }
+
+    /// whisper.cpp built with `WHISPER_DEBUG` (every debug build of whisper-rs-sys) logs decoded tokens as text at DEBUG level
+    #[test]
+    fn native_debug_lines_with_decoded_text_never_reach_the_log() {
+        let lines = [
+            format!("whisper_full_with_state: prompt[3] = \u{2581}{MARKER}-prompt\n"),
+            format!(
+                "whisper_full_with_state: id =   2, decoder = 0, token =    420, p =  0.912, ts =        [?],  0.000, result_len =    4 '{MARKER}-token'\n"
+            ),
+            format!("whisper_full_with_state: beam search: decoder 1: from decoder 0: token = {MARKER}-beam, plog = -0.1, sum_logprobs = -0.4\n"),
+        ];
+        // DEBUG (1), no level (0) and continuation (5), also under the filter of `DICTATE_DEBUG`/`DICTATE_LOG=trace`
+        for level in [0, 1, 5] {
+            for line in &lines {
+                let out = logged(level, line);
+                assert!(out.is_empty(), "level {level} reached the log: {out}");
+            }
+        }
+        // Unknown levels from a newer ggml are not logged either
+        assert!(logged(9, &lines[0]).is_empty());
+    }
+
+    #[test]
+    fn native_info_warn_and_error_lines_still_reach_the_log() {
+        for (level, name) in [(2, "INFO"), (3, "WARN"), (4, "ERROR")] {
+            let out = logged(level, "whisper_init_state: kv self size = 2.9 MB\n");
+            assert!(out.contains(name) && out.contains("kv self size"), "level {level}: {out}");
+        }
+    }
 
     /// Builds a minimal structurally complete Whisper GGML file (`n_audio_layer = 1`, `n_text_layer = 1` -> 50 F32
     /// tensors, 1x1 mel filter, 1 vocab token). Used to verify structural checks without large weights.

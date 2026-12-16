@@ -85,6 +85,7 @@ fn icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result<()> {
+    dictate::panic_report::install();
     let lock = match single_instance() {
         Ok(l) => l,
         Err(m) => {

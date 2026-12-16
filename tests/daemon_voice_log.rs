@@ -25,9 +25,10 @@
 // Program grant you additional permission to convey the resulting work.
 
 //! Die gesprochene Eingabe der Befehlspalette kommt nie ins Log, auch nicht mit `DICTATE_DEBUG` (W5, Durchsicht N1;
-//! PLAN-wayland.md 6g Sicherheitsregel 4). Eigenes Test-Binary, weil der Test `DICTATE_DEBUG` setzt und das Log des
-//! Prozesses mitschneidet. Gegenprobe: ein Diktat ins Fenster steht mit `DICTATE_DEBUG` im Log (sonst prüfte der Test
-//! einen leeren Mitschnitt).
+//! PLAN-wayland.md 6g Sicherheitsregel 4), und seit dem 16.12.2026 auch kein Diktat ins Fenster. Eigenes Test-Binary,
+//! weil der Test `DICTATE_DEBUG` setzt und das Log des Prozesses mitschneidet. Gegenprobe: das Log ist nicht leer
+//! (die Zeile `final: …` jeder Aufnahme steht darin, sonst prüfte der Test einen leeren Mitschnitt). Die ganze Kette
+//! mit KI, Fehlerpfaden und Panics prüft `tests/privacy_log.rs`.
 
 mod daemon_common;
 
@@ -75,7 +76,7 @@ fn speak(h: &Harness, s: &mut Sub, line: &str, partial: &str, fin: &str) {
 }
 
 #[test]
-fn palette_voice_never_reaches_the_log_even_with_debug() {
+fn voice_and_window_dictation_never_reach_the_log_even_with_debug() {
     // nur dieser Test läuft in diesem Binary; vor dem Start des Daemons gesetzt
     std::env::set_var("DICTATE_DEBUG", "1");
     capture_logs();
@@ -85,18 +86,14 @@ fn palette_voice_never_reaches_the_log_even_with_debug() {
     s.until_state(State::Idle);
 
     speak(&h, &mut s, r#"{"cmd":"start","app":"kitty"}"#, "windowpartialmarker", "windowfinalmarker eins");
-    assert_eq!(*h.ctl.log_text.lock().unwrap(), Some(true), "a window dictation may log its text with DICTATE_DEBUG");
     speak(&h, &mut s, r#"{"cmd":"start","app":"kitty","target":"palette"}"#, "palpartialmarker", "palfinalmarker eins");
-    assert_eq!(*h.ctl.log_text.lock().unwrap(), Some(false), "the streamer of a palette recording must not log text");
     speak(&h, &mut s, r#"{"cmd":"toggle","target":"palette"}"#, "palpartialmarker", "palfinalmarker zwei");
-    assert_eq!(*h.ctl.log_text.lock().unwrap(), Some(false));
     speak(&h, &mut s, r#"{"cmd":"start","app":"kitty"}"#, "windowpartialmarker", "windowfinalmarker zwei");
-    assert_eq!(*h.ctl.log_text.lock().unwrap(), Some(true), "the next window dictation logs again");
 
-    h.wait_until("Diktat im Log", || log().contains("windowfinalmarker zwei"));
+    h.wait_until("Aufnahmen im Log", || log().matches("final: ").count() >= 4);
     let log = log();
-    assert!(log.contains("windowpartialmarker"), "der Mitschnitt hat keine Zwischenstände: {log}");
-    for marker in ["palpartialmarker", "palfinalmarker"] {
+    assert!(log.contains("partial: "), "der Mitschnitt hat keine Zwischenstände: {log}");
+    for marker in ["palpartialmarker", "palfinalmarker", "windowpartialmarker", "windowfinalmarker"] {
         assert!(!log.contains(marker), "{marker} steht im Log:\n{log}");
     }
 }

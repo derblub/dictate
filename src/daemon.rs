@@ -90,8 +90,6 @@ pub trait Session: Send {
     /// Übernimmt geänderte Einstellungen, die kein neues Laden des Modells brauchen (Schrittweite, Pause,
     /// Blocklist, Prompt …); wirkt ab dem nächsten Durchlauf.
     fn configure(&mut self, _cfg: &Config) {}
-    /// Dürfen Texte dieser Sitzung ins Debug-Log (siehe `Work::Begin`); gilt bis zum nächsten Aufruf.
-    fn set_log_text(&mut self, _on: bool) {}
     /// Sprache dieser Sitzung aus dem Profil (`None` = aus der Konfiguration); gilt bis zum nächsten Aufruf.
     fn set_language(&mut self, _lang: Option<&str>) {}
 }
@@ -202,9 +200,6 @@ impl Session for RealSession {
     fn configure(&mut self, cfg: &Config) {
         self.streamer.apply_config(cfg)
     }
-    fn set_log_text(&mut self, on: bool) {
-        self.streamer.set_log_text(on)
-    }
     fn set_language(&mut self, lang: Option<&str>) {
         // nur Engines mit Sprachhinweis bekommen eine Sprache
         if self.engine.capabilities().language_hint {
@@ -283,14 +278,12 @@ enum Work {
     /// Clears runtime GPU failure on the worker (55-M3 / environment fallback) and drops unreferenced engines if idle.
     ClearGpuFailure,
     /// Beginn einer Aufnahmesitzung mit dieser Generation und dem App-Namen (`app_id`) für das Profil;
-    /// Audio anderer Generationen wird verworfen. `log_text` erlaubt Texte im Debug-Log (`DICTATE_DEBUG` und eine
-    /// Aufnahme für ein Fenster; die Eingabe der Befehlspalette nie, W5 Durchsicht N1). `pending_load` carries the
+    /// Audio anderer Generationen wird verworfen. `pending_load` carries the
     /// sequence number of any in-flight `Work::Load` queued ahead of this session so a failed global load is not run
     /// a second time inside `Begin`.
     Begin {
         gen: u64,
         app: CaptureApp,
-        log_text: bool,
         pending_load: Option<u64>,
     },
     /// Neue Einstellungen (Reihenfolge zu `Load`/`Unload` wie im Kern gesendet)
@@ -736,8 +729,6 @@ struct Worker {
     gen: Option<u64>,
     /// App-Name (`app_id`) der laufenden Sitzung
     app: Option<String>,
-    /// Texte der laufenden Sitzung dürfen ins Debug-Log (`Work::Begin`); ohne Sitzung nie
-    log_text: bool,
     core: Sender<Msg>,
     backend: Arc<dyn Backend>,
     cfg: Config,
@@ -793,7 +784,7 @@ impl Worker {
         self.cache.evict_before_load(&res.path, res.uses_gpu);
         let t = Instant::now();
         match self.backend.load(&res.cfg) {
-            Ok(mut s) => {
+            Ok(s) => {
                 let is_fallback = res.status.as_ref().is_some_and(|st| st.fallback);
                 let gpu_failure_update = if !is_fallback && self.runtime_gpu_failure.is_some() {
                     self.runtime_gpu_failure = None;
@@ -806,7 +797,6 @@ impl Worker {
                     Some(st) => info!("speech engine: {} ({}, loaded in {} ms)", st.engine, st.reason, t.elapsed().as_millis()),
                     None => info!("model loaded in {} ms", t.elapsed().as_millis()),
                 }
-                s.set_log_text(false);
                 self.cache.insert(res.path.clone(), res.uses_gpu, s);
                 if !is_fallback {
                     // R2-M4: release any unreferenced Parakeet fallback engine from RAM immediately once CUDA is back.
@@ -829,12 +819,11 @@ impl Worker {
                             self.cache.evict_before_load(&fb.path, false);
                             let t2 = Instant::now();
                             match self.backend.load(&fb.cfg) {
-                                Ok(mut s) => {
+                                Ok(s) => {
                                     self.runtime_gpu_failure = Some(record.clone());
                                     if let Some(st) = &fb.status {
                                         warn!("speech engine: {} ({}, loaded in {} ms)", st.engine, st.reason, t2.elapsed().as_millis());
                                     }
-                                    s.set_log_text(false);
                                     self.cache.insert(fb.path.clone(), false, s);
                                     return GlobalLoad::Loaded { path: fb.path, status: fb.status, gpu_failure_update: Some(Some(record)) };
                                 }
@@ -903,7 +892,6 @@ impl Worker {
             Work::InstallCudaRecovery { gen, path, uses_gpu, mut session, status } => {
                 // Apply any non-model config changes that arrived while the probe thread was loading.
                 session.configure(&self.cfg);
-                session.set_log_text(false);
                 self.runtime_gpu_failure = None;
                 // R2-M4 & 55-S3: drop unreferenced fallback FIRST so a cached profile engine survives recovery.
                 self.cache.retain_referenced(&self.cfg, None);
@@ -930,7 +918,7 @@ impl Worker {
                     self.cache.unload_paths(&paths);
                 }
             }
-            Work::Begin { gen: g, app, log_text, pending_load } => {
+            Work::Begin { gen: g, app, pending_load } => {
                 // On the default path (no profile models), if the queued `Work::Load` for this session already failed,
                 // skip waiting for focus IPC and skip a duplicate load.
                 if !self.has_profile_models() {
@@ -957,7 +945,6 @@ impl Worker {
                 };
                 self.reset_counters();
                 self.gen = Some(g);
-                self.log_text = log_text;
                 self.app = app.clone();
                 self.active = None;
 
@@ -972,7 +959,6 @@ impl Worker {
                     if let Some(s) = self.cache.touch(&res.path) {
                         s.reset();
                         s.set_language(lang.as_deref());
-                        s.set_log_text(log_text);
                         self.active = Some(res.path.clone());
                         let engine_status = res.problem.is_none().then_some(res.status).flatten();
                         let _ =
@@ -1016,7 +1002,6 @@ impl Worker {
                             if let Some(s) = self.cache.get_mut(&path) {
                                 s.reset();
                                 s.set_language(lang.as_deref());
-                                s.set_log_text(log_text);
                             }
                             self.active = Some(path.clone());
                             let _ = self.core.send(Msg::SessionReady {
@@ -1047,7 +1032,6 @@ impl Worker {
                 if let Some(s) = self.cache.touch(&target.path) {
                     s.reset();
                     s.set_language(lang.as_deref());
-                    s.set_log_text(log_text);
                     self.active = Some(target.path.clone());
                     let _ = self.core.send(Msg::SessionReady {
                         gen: g,
@@ -1107,7 +1091,6 @@ impl Worker {
                         self.failed_profile_models.remove(&target.path);
                         s.reset();
                         s.set_language(lang.as_deref());
-                        s.set_log_text(log_text);
                         self.cache.insert(target.path.clone(), uses_gpu, s);
                         self.active = Some(target.path.clone());
                         let _ = self.core.send(Msg::SessionReady {
@@ -1260,7 +1243,7 @@ impl Worker {
     /// `app` ist die `app_id` aus `start`. Den Verlauf schreibt der Kern.
     fn postprocess(&mut self, raw: &str, app: Option<&str>) -> (String, Vec<String>, Option<String>) {
         let last = self.last_typed.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let out = crate::pipeline::process(&self.cfg, raw, app, last.as_ref(), Some(&self.ai_cancel), self.log_text);
+        let out = crate::pipeline::process(&self.cfg, raw, app, last.as_ref(), Some(&self.ai_cancel));
         (out.text, out.keys, out.error)
     }
 
@@ -1272,7 +1255,6 @@ impl Worker {
         self.failed_sent = false;
         self.gen = None;
         self.app = None;
-        self.log_text = false;
     }
 
     /// Meldet dem Kern einmal je Sitzung, dass die Aufnahme beendet werden muss.
@@ -1287,8 +1269,9 @@ impl Worker {
 /// So viele fehlgeschlagene Durchläufe in Folge beenden die Aufnahme mit einem Fehler.
 const MAX_TICK_FAILS: u32 = 3;
 
-fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
-    p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "unknown panic".into())
+/// Message of a panic payload for the log and for clients: never a formatted one, it may quote dictated text
+fn panic_text(p: &(dyn std::any::Any + Send)) -> &'static str {
+    crate::panic_report::payload_text(p)
 }
 
 fn worker_main(rx: Receiver<Work>, core: Sender<Msg>, backend: Arc<dyn Backend>, cfg: Config, last_typed: LastTyped, ai_cancel: CancelFlag) {
@@ -1305,7 +1288,6 @@ fn worker_main(rx: Receiver<Work>, core: Sender<Msg>, backend: Arc<dyn Backend>,
         failed_sent: false,
         gen: None,
         app: None,
-        log_text: false,
         core,
         backend,
         cfg,
@@ -1450,8 +1432,6 @@ struct Core {
     /// Befehlspalette: der Kern gibt nur die Einstellungen weiter
     palette: Palette,
 }
-
-use crate::debug_text;
 
 struct ModelMissing {
     msg: String,
@@ -1610,10 +1590,7 @@ impl Core {
         let handle = std::thread::Builder::new().name("dictate-cuda-retry".into()).spawn(move || {
             let t = Instant::now();
             let outcome = match catch_unwind(AssertUnwindSafe(|| backend.load(&load_cfg))) {
-                Ok(Ok(mut session)) => {
-                    session.set_log_text(false);
-                    CudaProbeOutcome::Recovered { path, uses_gpu, session, status, elapsed_ms: t.elapsed().as_millis() }
-                }
+                Ok(Ok(session)) => CudaProbeOutcome::Recovered { path, uses_gpu, session, status, elapsed_ms: t.elapsed().as_millis() },
                 Ok(Err(e)) => {
                     if let Some(failure) = crate::engine::cuda_failure(&e) {
                         let failures = prev_failures.saturating_add(1);
@@ -1783,8 +1760,7 @@ impl Core {
         resolve_global(self.backend.as_ref(), &self.cfg, active_gpu_failure(&self.runtime_gpu_failure))
     }
 
-    /// `window`: die Aufnahme gehört einem Fenster (sonst der Befehlspalette, deren Text nie ins Log darf)
-    fn start_listening(&mut self, app: CaptureApp, window: bool) -> std::result::Result<(), ModelMissing> {
+    fn start_listening(&mut self, app: CaptureApp) -> std::result::Result<(), ModelMissing> {
         self.error = None;
         let next_gen = self.rec_gen + 1;
         let mut loading_now = false;
@@ -1860,7 +1836,7 @@ impl Core {
         let work = self.work.clone();
         let mut meter = LevelMeter::default();
         let pending_load = (self.loads_inflight > 0).then_some(self.load_seq);
-        let _ = self.work.send(Work::Begin { gen, app, log_text: debug_text() && window, pending_load });
+        let _ = self.work.send(Work::Begin { gen, app, pending_load });
         let head = work.clone();
         let sink: crate::audio::Sink = Box::new(move |c: Capture| match c {
             Capture::Block(b) => {
@@ -2000,7 +1976,7 @@ impl Core {
                     self.pending_app = app;
                     self.pending_window = self.next_window;
                 } else if self.recording.is_none() {
-                    if let Err(ModelMissing { msg, profile }) = self.start_listening(app, self.next_window) {
+                    if let Err(ModelMissing { msg, profile }) = self.start_listening(app) {
                         let mut r = Reply::err(msg).with("model_missing", json!(true));
                         if let Some(p) = profile {
                             r = r.with("profile", json!(p));
@@ -2598,10 +2574,8 @@ impl Core {
             }
             Msg::Partial(p) => {
                 if self.recording.is_some() && !self.finalizing {
-                    // Eingabe der Befehlspalette nie, auch nicht mit DICTATE_DEBUG (W5 Durchsicht N1)
-                    if debug_text() && self.rec_window {
-                        debug!("partial: {:?} | {:?}", p.stable, p.tail);
-                    }
+                    // Nie der Text, auch nicht mit DICTATE_DEBUG: nur die Zeichenzahlen
+                    debug!("partial: {} + {} chars", p.stable.chars().count(), p.tail.chars().count());
                     self.emit(&Event::Partial { stable: p.stable, tail: p.tail });
                 }
             }
@@ -2613,9 +2587,7 @@ impl Core {
                 self.cancel_req = false;
                 let (text, raw, keys) = if cancelled { (String::new(), String::new(), Vec::new()) } else { (f.text, f.raw, f.keys) };
                 info!("final: {} chars, audio {} ms, finalize {} ms, cancelled={}", text.chars().count(), f.audio_ms, f.finalize_ms, cancelled);
-                if debug_text() && self.rec_window {
-                    debug!("final text: {text:?} (raw {raw:?}, keys {keys:?})");
-                }
+                debug!("final: raw {} chars, {} keys", raw.chars().count(), keys.len());
                 if !cancelled && self.rec_window {
                     self.record_final(&text, &raw, &keys, f.app.as_deref());
                 } else if !cancelled {
@@ -2634,7 +2606,7 @@ impl Core {
                 }
                 if std::mem::take(&mut self.pending_start) {
                     let app = std::mem::take(&mut self.pending_app);
-                    match self.start_listening(app, self.pending_window) {
+                    match self.start_listening(app) {
                         Ok(()) => self.rec_window = self.pending_window,
                         Err(ModelMissing { msg, profile }) => self.emit(&Event::Error { msg, model_missing: true, profile }),
                     }

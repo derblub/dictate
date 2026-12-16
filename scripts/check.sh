@@ -170,6 +170,10 @@ TESTSET_AUDIO=${DICTATE_TESTSET_DIR:-$DICTATE_TEST_ROOT/audio/testset}
 mkdir -p "$LOGROOT"
 exec 9>"$LOGROOT/.lock"
 flock -n 9 || { echo "FAILED: another scripts/check.sh is running (lock $LOGROOT/.lock)" >&2; exit 1; }
+# The logs of speech and gpu (speech.log, speech.tsv, gpu.log) hold the text the recognizer heard in the recordings of the
+# test set: test recordings, not user dictation. They stay local. $DICTATE_TEST_ROOT lies outside the repository, .gitignore
+# also covers logs/check/ in case someone points it into the tree, and CI runs only fmt, licenses, clippy and unit and
+# uploads no artifacts. Do not attach these files to an issue or a pull request.
 RUN="$LOGROOT/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$RUN"
 ln -sfn "$RUN" "$LOGROOT/latest"

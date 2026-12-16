@@ -1,2 +1,4 @@
 target/
 *.log
+# logs of scripts/check.sh when DICTATE_TEST_ROOT points into the tree (speech.tsv and the logs hold test transcripts)
+logs/check/

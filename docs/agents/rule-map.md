@@ -192,3 +192,11 @@ Diese Regeln stehen wortgleich in der Detaildatei und gekürzt unter „Harte Re
 | Fallen L389 · „Kein ureq mehr: ureq 2 kann Gesamtfrist, Leerlauf und sofortigen Abbruch nicht zugleich (Begründung im …“ | [privacy-ai-diagnose.md](privacy-ai-diagnose.md) | KI, Inhalte, Diagnose, Netz | — |
 | Fallen L389 · „KI folgt nie Weiterleitungen, nur Downloads über get_following_https (nur https, ohne Zugangsdaten bei …“ | [privacy-ai-diagnose.md](privacy-ai-diagnose.md) | KI, Inhalte, Diagnose, Netz | — |
 | Fallen L389 · „Test-Wurzeln nur über test_tls unter cfg(test), Produktion immer webpki-roots; nie „Zertifikat ignorieren“.“ | [privacy-ai-diagnose.md](privacy-ai-diagnose.md) | KI, Inhalte, Diagnose, Netz | — |
+
+## Seit der Aufteilung ergänzt
+
+Regeln, die es am Commit `b0cf9e1` noch nicht gab; Regel und Test ändern gemeinsam.
+
+| Regel | Neue Stelle | Auslöser | Test |
+| --- | --- | --- | --- |
+| Diktat (roh, korrigiert, eingefügt) nie loggen, auch nicht mit `DICTATE_DEBUG`; Panic-Meldungen ohne zur Laufzeit gebauten Text; Fehlermeldung der KI im Ereignis ohne Servertext (16.12.2026) | [privacy-ai-diagnose.md](privacy-ai-diagnose.md) | KI, Inhalte, Diagnose, Netz | `tests/privacy_log.rs`, `tests/daemon_voice_log.rs`, `tests/panic_hook.rs`, `panic_report::tests`, `native_debug_lines_with_decoded_text_never_reach_the_log`, `the_report_on_stderr_has_no_text`, `client_text_never_carries_server_text`, `tests/wayland/run.sh` (Prüfung „log: no transcript…“) |

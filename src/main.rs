@@ -155,6 +155,7 @@ fn run(cli: Cli) -> Result<i32> {
 }
 
 fn main() -> ExitCode {
+    dictate::panic_report::install();
     init_tracing();
     match run(Cli::parse()) {
         Ok(code) => ExitCode::from(code as u8),
