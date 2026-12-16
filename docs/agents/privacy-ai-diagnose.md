@@ -1,0 +1,59 @@
+# KI, Inhalte, Geheimnisse, Diagnose und Netz
+
+Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
+
+## Fallen
+
+- Anthropic: kein `temperature` senden. Denk-Parameter je Modell (`Thinking` in `src/pipeline/ai.rs`, Tabelle in
+  `SPEC-v2.md`): Sonnet 5.5 `between_tools` (`disabled` = HTTP 400), Opus 5.5/Fable nicht abschaltbar (`effort: low`,
+  mehr `max_tokens`), Haiku 5.5/Opus 5/Sonnet 5 `disabled`, 4.x und älter nichts; unbekannte Modelle lernen aus der
+  400-Meldung. Neue Modelle in die Tabelle eintragen (Skill `claude-api`). Der Schlüssel des Users liegt in
+  `~/.config/anthropic/api-key` (0600), dictate liest ihn nur über `ai.api_key_file`. Schlüssel nie ausgeben, nie in Logs oder die Config.
+- Config `~/.config/dictate/config.toml` existiert (vom Fenster geschrieben); Agents ändern sie nie selbst. Schreiben
+  nur über `Config::save` (toml_edit, Kommentare bleiben, 0600). Im Speicher und im JSON stehen alle wirksamen
+  Modi/Prompts, in der Datei nur Abweichungen (`Config::from_toml`/`render_toml`). `ai.model` leer = Vorgabemodell des Anbieters (`AiCfg::effective_model`);
+  Modellprüfung nur beim Speichern (`Config::validate_new`), nie beim Laden.
+
+- Textaktionen: Markierung und Antworten nie loggen (auch nicht mit `DICTATE_DEBUG`), nie in `history.rs`. Nur PRIMARY,
+  nie CLIPBOARD lesen. Zwei Ausnahmen: (1) das Einfügen von `dictate-ui` (`src/bin/dictate-ui/clip.rs`) sichert
+  CLIPBOARD, um sie nach dem Einfügen unverändert zurückzulegen; Inhalt nur im Speicher dieses Prozesses, nie loggen,
+  nie an Daemon oder KI (trägt sie `x-kde-passwordManagerHint: secret`, wird nur der Hinweis gelesen und getippt).
+  (2) Absicht `explain_clipboard` der Befehlspalette: CLIPBOARD wird nur auf diese ausdrückliche Absicht gelesen, mit
+  gleicher Frist und Grenze wie PRIMARY (`actions::selection`); bis W7 tat das `dictate act grab --source clipboard`,
+  unter niri seit W5 nur `clip::read_clipboard_text` ← `Cmd::ReadClipboard` ← `OutTx::read_clipboard` ← `act::grab`
+  (einziger Weg, Hinweis `secret` = leer). Der Daemon prüft Geheimnisse (Treffer + Cloud = gesperrt mit `describe`),
+  speichert die Sitzung und gibt nur die Vorschau zurück; gesendet wird erst mit `act_run` nach Bestätigung im Panel.
+  Inhalt nie loggen, nie in `history.rs`, nie ohne Vorschau senden. Keine Shell: ausgeführt wird nur per argv, nie über
+  `sh -c` (bis W7 prüfte der Xephyr-Test das für Lua: kein `with_shell`/`io.popen`/`os.execute`).
+- Geheimnisfilter: `assets/wordlists/eff_large_wordlist.txt` ist die unveränderte EFF-Liste (Test prüft die Prüfsumme,
+  Lizenz CC BY 4.0 seit O1, Hinweis in README); nicht bearbeiten. Neue Arten in `secrets::KINDS` brauchen `describe` (GUI und Panel).
+- **Diagnose-Bericht, Ausgaben der Proben und Antworten nie loggen** (auch nicht mit `DICTATE_DEBUG`) und nie in
+  `history.rs`; im Log nur Probe, Dauer, Bytes, Zahl der Schwärzungen, Modell und Tokens (Test
+  `reports_and_probe_output_never_reach_the_log`). Der Klartext der Pseudonyme erscheint nie im Log, in Copy report oder in
+  Aufrufen an den Daemon. Bericht, Ergebnisse und Antworten leben nur im Speicher der Sitzung (höchstens 30 min).
+- **Proben in Tests nur gegen Fakes und synthetische Fixtures**, nie gegen das echte System: `ProbeContext::system` und
+  `ProbePaths::system` gibt es unter `cfg(test)` nicht (Tests nehmen `ProbePaths::rooted`, `ProbeEnv::with_bin_dir` und
+  Fake-Programme in Temp-Ordnern). Keine echten Logs des Rechners des Autors im Repo, auch nicht gekürzt; der Korpus der Fehlalarm-Messung
+  entsteht aus `tests/diagnose/corpus/generate.py`.
+- **Der Katalog ist die einzige Schranke, keine freien Befehle.** Eine neue Probe ist ein neuer Eintrag in `src/diagnose/`
+  (argv-Vorlage als Daten, typisierte Parameter, Grenze, Frist, Begründung „Read-only, weil …“ am Enum; die Tests prüfen
+  verbotene Wörter und eine Erlaubnisliste je Programm). Nie `sh -c`, nie `sudo`; Unit, Container, Boot und Ping-Ziel nur
+  nach lokaler Auflösung gegen die echten Listen, nie ein Text des Modells als argv-Element. Ändernde Aktionen gibt es nicht.
+- **`secrets::redact` hat den Modus `Log`** (`Strictness`), `scan` der Textaktionen bleibt unverändert (`Selection`). Das
+  Netz vor dem Senden ist `secrets::residue` (was `redact` noch fände), nicht `scan`: `scan` meldete Zeilen wie
+  `systemctl show` und sperrte jeden Bericht. Wer `secrets.rs` ändert, hält die Tests der Textaktionen und den
+  Fehlalarm-Korpus (Kopf von `src/diagnose/filter.rs`) grün.
+- **Schema der Antwort flach wegen der Grenze der strict-Grammatik:** ein `anyOf` über die damals 34 Proben lehnte die API ab
+  („compiled grammar is too large“), und das Produkt fiel still auf „ohne strict“ zurück. Darum `catalog::flat_schema` (ein
+  Objekt, `probe` als Aufzählung, jeder Parameter Pflichtfeld „Wert oder null“; Rust entfernt `null` und prüft mit
+  `parse_value`). Nicht zu Vereinigungen zurückbauen.
+- **Docker nur über den lokalen Socket**, mit eigenem leerem `DOCKER_CONFIG` (`$XDG_RUNTIME_DIR/dictate/diag-docker-config`,
+  0500) und `DOCKER_HOST=unix:///var/run/docker.sock`; die Gruppe `docker` ist root-gleich, darum nur lesende Befehle mit
+  fester Vorlage (nie `Env`, `Labels`, `exec`).
+- **Ein HTTP-Stack:** alle Netzaufrufe (KI gestreamt und am Stück, `/models`, `AiTest`, Modell-Downloads) laufen über
+  `src/http.rs` (eigenes HTTP/1.1, rustls *ring* + webpki-roots, `httparse`, Socket-Fristen 50 ms, abbrechbarer
+  Connect mit Happy Eyeballs, DNS im Hilfsthread). Kein ureq mehr: ureq 2 kann Gesamtfrist, Leerlauf und sofortigen
+  Abbruch nicht zugleich (Begründung im Modulkopf und `PLAN-actions.md`, Aufgabe 7). Nach jedem Socket-Aufruf
+  `Limits` prüfen; KI folgt nie Weiterleitungen, nur Downloads über `get_following_https` (nur https, ohne
+  Zugangsdaten bei Ursprungswechsel). Test-Wurzeln nur über `test_tls` unter `cfg(test)`, Produktion immer
+  webpki-roots; nie „Zertifikat ignorieren“.
