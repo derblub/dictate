@@ -1,0 +1,97 @@
+# Bauen, Prüfen und Testisolation
+
+Aus der früheren `CLAUDE.md` (Abschnitte „Bauen und installieren“, „Arbeitsweise mit Agenten“ und die Fallen zu Tests,
+Bau und Hitze), unverändert verschoben.
+
+## Bauen und installieren
+
+```bash
+scripts/check.sh --list        # Prüfschritte: fmt licenses clippy unit wayland gui speech gpu (billig zuerst)
+scripts/check.sh --only fmt,clippy,unit   # nur betroffene Schritte; ohne --only alles, Abbruch beim ersten Fehler
+cargo build --release          # Toolchain 1.95.0 über rust-toolchain.toml (eframe 0.37); Default-Toolchain 1.91 bleibt
+cargo install --path . --locked                       # installiert dictate, dictate-settings und dictate-ui nach ~/.cargo/bin
+sudo systemctl --user -M blub@.host restart dictate dictate-ui   # aus einer Claude-Shell geht systemctl --user nur so
+```
+
+`niri/dictate-binds.kdl` kommt über chezmoi nach `~/.config/niri/` (nur mit Daniels Zustimmung, nur zusammen mit
+passenden Binaries: Fensterregeln „dictate: leaving“ und Ecken von `dictate-settings` gehören zum Code). Prüfen ohne die echte
+Sitzung: `niri validate -c niri/dictate-binds.kdl`.
+In zsh Befehle mit Umgebungsvariablen nicht in einer Variable speichern (keine Wortaufteilung), sondern als Funktion.
+
+**Testordner `DICTATE_TEST_ROOT`** (seit O7, `scripts/test-root.sh`, in Rust `tests/test_root/mod.rs`, Wächter
+`tests/wayland/nested/src/guard.rs`): Logs, Sperre von `check.sh`, Laufzeitordner des verschachtelten niri (`wl-run/`)
+und Testaudio liegen darunter. Vorgabe `${XDG_CACHE_HOME:-$HOME/.cache}/dictate-test`; nur absolut, ohne `.`/`..`,
+Zeichen `A-Z a-z 0-9 . _ - /`, höchstens 55 Zeichen (Unix-Sockets der verschachtelten Sitzung). Auf dem Rechner des Autors gehören Logs
+und Testaudio nach `/home/data/stt-test`: Daniel setzt die Variable in `~/.zshenv` (über chezmoi); Agenten setzen sie nicht in
+Dotfiles, sondern im Befehl, etwa `DICTATE_TEST_ROOT=/home/data/stt-test scripts/check.sh --only fmt,clippy,unit`.
+Zwei Ordner heißen zwei Sperren: ein Lauf ohne Variable sperrt einen Lauf mit Variable nicht (dann nie zwei
+gleichzeitig starten, Hitze). `check.sh` nennt den Ordner in der ersten Zeile; ohne Aufnahmen im Ordner wird `speech`
+übersprungen, `gpu` scheitert. Die Spikes unter `spikes/` prüfen noch den festen Ordner `/home/data/stt-test/wl-run`.
+
+## Arbeitsweise mit Agenten
+
+Ergänzt `~/.claude/CLAUDE.md`. **`scripts/check.sh` ist die einzige Prüfquelle** (Schritte und Logs im Kopf des
+Skripts; Logs unter `$DICTATE_TEST_ROOT/logs/check/latest/`, auf dem Rechner des Autors `/home/data/stt-test/…`, im Terminal nur
+Ergebnis und Zeit). Agenten lassen nur
+die Schritte laufen, die ihre Änderung berührt; die volle Suite (ca. 25 min, gemessen 22.11.: unit 7–10, wayland 8–11, speech 4, gui 2, gpu 2) läuft einmal am Ende in der Hauptsitzung.
+
+| Änderung | Schritte |
+|---|---|
+| Rust-Logik (Daemon, Pipeline, Protokoll, Aktionen) | `fmt,clippy,unit` |
+| Abhängigkeiten (`Cargo.toml`, `Cargo.lock`, Features) oder Toolchain; Drittlizenzen (`licenses/`, `deny.toml`) | vorher `scripts/third-party-licenses.py`, dann `fmt,licenses,clippy,unit` (bei `src/gui` oder egui/eframe dazu `gui` und `--bin dictate-settings`) |
+| Einstellungsfenster (`src/gui/`: Seiten, Thema, Schrift, Beobachter, Logo) | `fmt,clippy,gui`, dazu `cargo test --release --bin dictate-settings` (Kontrast, Schrift, `watch.rs`, Logo, Vorschau; `gui` baut nur und klickt) |
+| Gemeinsame Teile von Overlay und Einstellungsfenster (`src/ui/wave.rs`, `src/ui/palette.rs`, `src/ui/fsutil.rs`) | `fmt,clippy,gui,wayland`, dazu `--bin dictate-settings`, `--bin dictate-ui`, `--lib ui::` |
+| Audio, Engine, Streaming, Pipeline-Text | `fmt,clippy,unit,speech` (`gpu` bei Engine/Streaming/Audio) |
+| Diagnose (Rust: Katalog, Proben, Filter, KI, Dienst) | `fmt,clippy,unit` |
+| Units (`systemd/*.service`) und alles, was `dictate` oder `dictate-ui` als Kindprozess startet (Katalog der Diagnose, Kurzläufer der Palette) | `tests/systemd/probe.py dictate`, `tests/systemd/probe.py dictate-ui`, `tests/systemd/programs.py` (je unter 1 min, lesend, nicht in `check.sh`: sie brauchen den User-Manager), `systemd-analyze --user security --offline=yes systemd/<unit>.service`; bei `dictate-ui.service` dazu `DICTATE_UI_UNDER_UNIT=1 tests/wayland/run.sh`, bei `dictate.service` die GPU-Tests über `tests/systemd/under-unit.py dictate -- <Test-Binary> --ignored …` |
+| Wayland-Oberfläche und Textausgabe (`src/ui/`, `src/bin/dictate-ui/`, `niri/dictate-binds.kdl`; die KDL auch `gui`, dort prüft `tests/gui/lib.sh` das Schweben von `dictate-settings`). `wayland` = `tests/wayland/run.sh` mit `output.sh`, `actions.sh`, `diagnose.sh` (Diagnose-Panel, Boot-Hinweis), `palette.sh` (Befehlspalette gegen Mock und Fake-Programme, P1–P27), `lock.sh`, `logout.sh` (P28, beendet das verschachtelte niri, darum zuletzt) | `fmt,clippy,unit,wayland` (gezielt statt `unit`: `cargo test --release --bin dictate-ui` (2 s) **und** `--lib ui::…`, bei `src/ui/pal_*`/`cmdpal*` auch `--lib palette::ui_mirror` und `--lib ui::cmdpal`; nur `--lib` ließ `sources_stay_apart` vier Commits lang rot) |
+
+- **Testsatz:** `tests/speech/testset.tsv`, Aufnahmen des Users unter `$DICTATE_TEST_ROOT/audio/testset/<id>.wav`
+  (nur er nimmt auf: `scripts/record-testset.sh` braucht ein Terminal). Schwellen und harte Prüfungen in
+  `tests/speech/thresholds.tsv`, nur nach absichtlicher Änderung neu ableiten (Regel steht dort), nie zum Grünmachen.
+  Ergebnis je Satz: `logs/check/latest/speech.tsv`. Stand 23.10.: `speech` grün (t11 behoben: Satzzeichen von Whisper
+  vor einem Umbruchbefehl bleiben, siehe Kopf von `commands.rs`). 21.11.: t18 (Absatz) wackelt, Whisper ließ in 2 von 3
+  Läufen einen Halbsatz aus (CER 0,104/0,094, max 0,09), der nächste Lauf 0,0; Schwelle nicht angefasst (`PLAN-wayland.md`
+  6e, Abschluss).
+
+- **Wayland-Tests** nur im verschachtelten niri (`tests/wayland/nested/harness.sh`: kopfloses sway, eigener
+  Laufzeitordner unter `$DICTATE_TEST_ROOT/wl-run`), nie gegen die echte Sitzung, nie `niri msg` an das echte niri,
+  keine uinput-Geräte; `dictate-ui` liest den Tastenzustand dort aus einer Datei (`--fake-keys`). `src/ui/keys.rs`
+  darf Eingabegeräte nur mit `ioctl` (`EVIOCGKEY`, `EVIOCGBIT`) abfragen, nie lesen (Test im Modul). Der System-Bus ist
+  in jedem Wayland-Test ein privater `dbus-daemon` im Laufzeitordner (`DBUS_SYSTEM_BUS_ADDRESS`, `XDG_SESSION_ID`
+  entfernt; `run.sh` bricht ohne ihn ab), darauf ein falsches logind (`tests/wayland/fake-logind`) für
+  `tests/wayland/lock.sh`; nie das echte logind. Klickziele im Panel kommen aus dem Debug-Log `panel: layout <id> …`.
+- **GUI-Tests** (`tests/gui/`, Einstellungsfenster gegen `tests/gui/mock_daemon.py`) laufen ebenfalls im verschachtelten
+  niri, gemeinsame Teile in `tests/gui/lib.sh`: Ausgabe 2600x1950 bei 1,625 (erst ab dieser Höhe öffnet niri das
+  schwebende Fenster in voller Größe 1180x860; `gui_start` prüft Größe und Schweben, bevor geklickt wird), Belegung
+  `us` (der Injektor drückt evdev-Codes an US-Positionen), eine Raste des Mausrads 40 Pixel. Klickziele seit W6
+  Block B aus dem Lage-Log des Fensters (`src/gui/layout_log.rs`, nur mit `DICTATE_DEBUG`, das `gui_start` setzt;
+  `gclick_id`, `gui_reveal`, `gui_spot` in `lib.sh`), nie feste Zahlen; ein neues Ziel braucht ein
+  `layout_log::note` mit fester ID (nie aus Inhalten). Fixtures unter `tests/gui/fixtures/` (Schrift über
+  `gtk-4.0/settings.ini`, nach Messpunkt M1 die einzige Quelle von GTK 4 unter niri; Palette dunkel/hell als
+  `DICTATE_PALETTE`, `GUI_PALETTE=light`), nie Daniels Einstellungen. Ein Skript hält Harness, Mock und Fenster selbst
+  (trap). Manuell: `tests/gui/shots.sh BINARY [PREFIX]` (alle Seiten), `tests/gui/interact.sh` (nicht in `check.sh`).
+
+- **Exklusive Ressourcen:** je Testlauf ein eigener Laufzeitordner des verschachtelten niri (`wl-run/n.*`), eigene
+  Sockets und Konfigurationen je Test-Daemon, Pulse-Nullsenken `dictate_e2e_*`/`dictate_check_*`; GPU- und
+  Pulse-Schritte nie parallel. `check.sh` sperrt sich selbst (`logs/check/.lock`) und räumt auch bei Abbruch auf
+  (Prozessgruppe, eigene Pulse-Module; das verschachtelte niri baut das Testskript per trap ab). Wer Teile von Hand
+  startet, beendet sie selbst (`pactl unload-module`; ein abgebrochenes Testskript hinterlässt nichts, sonst
+  „teardown left processes“).
+
+## Fallen
+
+- CUDA-Erstbau dauert ~10 min, nie `cargo clean`. Keine CUDA-Einstellungen im Repo (seit O3): whisper.cpp baut mit
+  `GGML_NATIVE` für die eingebaute GPU (auf dem Rechner des Autors 86, gemessen per CMake-Configure), nvcc über `PATH`/`CUDA_PATH` aus
+  `/etc/profile.d/cuda.sh`. `build.rs` von whisper-rs-sys beobachtet `CMAKE_*`/`CUDA*` nicht: eine Änderung wirkt
+  erst nach `cargo clean -p whisper-rs-sys` (nur mit Daniels Zustimmung, 10 min Bauzeit).
+- Die echte niri-Sitzung, `dictate.service` und `dictate-ui.service` nur bewusst anfassen. Tests laufen im
+  verschachtelten niri bzw. mit eigenem Socket (`DICTATE_SOCKET`) und eigener Config (`--config`). Prozesse nur per PID
+  beenden, nie `pkill -f`.
+
+- Mehrere Agents im selben Repo: nur eigene Pfade stagen, nie `git add -A`. Keine Attributionszeilen in Commits.
+- Große Logs nach `$DICTATE_TEST_ROOT/logs/`, Testaudio unter `$DICTATE_TEST_ROOT/audio/` (von Tests benutzt; auf
+  dem Rechner des Autors `/home/data/stt-test`).
+- **Hitze**: Builds mit `CARGO_BUILD_JOBS=4`, nie zwei cargo-Läufe parallel, gezielte Testfilter, ganze Suite einmal am
+  Ende. GUI-Tests nur gegen den Mock im verschachtelten niri (`tests/gui/lib.sh`, `MOCK_CLOUD=1` für Cloud-Hinweise),
+  Screenshots per `tests/gui/shots.sh`; sway, niri und Mock enden mit dem Skript, nichts darf weiterlaufen.

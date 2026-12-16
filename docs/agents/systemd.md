@@ -1,0 +1,21 @@
+# Härtung der Units
+
+Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben. Details: [systemd-hardening.md](../systemd-hardening.md).
+
+## Fallen
+
+- **Härtung der Units** (`docs/systemd-hardening.md`): Kindprozesse erben die Sandbox ihrer Unit. (1) Ein Fenster nie
+  als Kind von `dictate-ui` starten, nur über `niri::spawn_at` (das Einstellungsfenster: `pal_exec::settings_launch`,
+  auch für „Settings“ in den Panels); ein Kind hätte einen nur lesbaren Heimatordner und kein Netz. (2) Ein neues
+  Programm im Katalog der Diagnose oder ein neuer Kurzläufer der Palette kommt in `tests/systemd/programs.py` und muss
+  dort ohne und unter der Unit gleich antworten (so fielen `ip`/`ping` am Filter und `findmnt`/`lsblk`/`ss` im
+  Namespace auf). Das Skript startet die Programme direkt: was der Daemon um eine Probe herum tut, zeigen nur seine
+  Tests unter der Unit (`under-unit.py dictate -- <daemon_diagnose-Binary>`; so fiel auf, dass der Filter
+  `setpriority`/`ioprio_set` der Drossel sperrte und keine Probe mehr startete). Ein neuer Systemaufruf im
+  Probenstarter oder im Daemon braucht darum diesen Lauf. (3) Darum bekommt `dictate.service` keine Option, die einen Namespace braucht (im User-Manager auch
+  `ProtectClock`, `ProtectHostname`, `CapabilityBoundingSet`): nicht „nachziehen“, solange die Diagnose ihre Programme
+  als Kinder startet. (4) `dictate-ui` schreibt nur in Zustands-, Cache- und Laufzeitordner (`StateDirectory`,
+  `CacheDirectory`, `RuntimeDirectory`, alle `dictate`); ein neuer Schreibpfad im Overlay braucht eine Zeile in der
+  Unit. (5) Flüchtige Test-Units nie mit den Verzeichnis-Direktiven unter dem Namen `dictate` (systemd fasst sonst
+  die Ordner der laufenden Dienste an) und nie mit der Umgebung des User-Managers (das ist die echte Sitzung):
+  `tests/systemd/unit.py` regelt beides. Kein `MemoryDenyWriteExecute` für `dictate-ui` (NVIDIA-OpenGL-Treiber).
