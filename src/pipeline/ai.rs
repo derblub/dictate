@@ -112,15 +112,16 @@ pub enum AiError {
     /// Vom User abgebrochen (`cancel`); kein Fehler für die Anzeige
     Cancelled,
     /// Fehlerstatus des Servers. `message` ist Servertext (`error.message`, höchstens 300 Zeichen, kann leer sein, bei
-    /// 401/403 immer leer): er darf in Logs und Anzeigen des Einstellungsfensters stehen, aber nicht in Antworten, die
-    /// an einen Client gehen, weil ein Server darin die Eingabe zitieren könnte ([`AiError::client_text`]). Die
-    /// Lernlogik für Denk- und Werkzeug-Einstellungen liest ihn weiter.
+    /// 401/403 immer leer): er darf in Anzeigen des Einstellungsfensters (`ai_test`) stehen, aber in kein Log und in keine
+    /// Antwort oder kein Ereignis, die an einen Client gehen, weil ein Server darin die Eingabe zitieren könnte
+    /// ([`AiError::client_text`], [`AiError::event_message`]). Die Lernlogik für Denk- und Werkzeug-Einstellungen liest ihn
+    /// weiter.
     Http {
         code: u16,
         message: String,
     },
-    /// Fehler mitten im gestreamten Antworttext; der Inhalt ist Servertext (wie `message` bei [`AiError::Http`]): in Logs
-    /// und Anzeigen des Einstellungsfensters ja, in Antworten an einen Client nie ([`AiError::client_text`]).
+    /// Fehler mitten im gestreamten Antworttext; der Inhalt ist Servertext (wie `message` bei [`AiError::Http`]): in
+    /// Anzeigen des Einstellungsfensters ja, in Logs und Antworten an einen Client nie ([`AiError::client_text`]).
     Stream(String),
     Other(String),
 }

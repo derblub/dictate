@@ -817,7 +817,7 @@ Environment variables:
 
 | Variable | Effect |
 |---|---|
-| `DICTATE_DEBUG` | debug logging: timings, character and word counts, engine and model names, window class; never the dictated text (see [Troubleshooting](#troubleshooting)) |
+| `DICTATE_DEBUG` | debug logging of the daemon: timings, character and word counts, engine details; never the dictated text (see [Troubleshooting](#troubleshooting)) |
 | `DICTATE_LOG` | log filter in `tracing` syntax (for example `debug`), replaces the default level |
 | `DICTATE_NO_FALLBACK=1` | no automatic switch to Parakeet when CUDA is missing (since the next release, see [Models and engines](#automatic-fallback-without-cuda)) |
 | `DICTATE_SOCKET` | path of the daemon's control socket instead of `$XDG_RUNTIME_DIR/dictate/control.sock` |
@@ -876,13 +876,15 @@ exits with code 2 and prints short instructions for preparing a folder — recor
 
 ## Troubleshooting
 
-Start with the logs: `journalctl --user -u dictate -u dictate-ui`. They never contain dictated text. For more detail set
-`DICTATE_DEBUG=1` for the services (for example with `systemctl --user edit dictate.service`): the logs then add timings,
-character and word counts, the engine and model in use and the window class of the target, still without the text itself.
-The same holds for selections, clipboard contents, palette input, diagnosis reports and AI answers (see
-[Privacy and security](#privacy-and-security)). A panic line names the source location; a message that was built at run time
-is left out of it, because it could quote what you were dictating. `dictate transcribe` prints the
-recognized text of the file you give it to the terminal: that is its result, not a log.
+Start with the logs: `journalctl --user -u dictate -u dictate-ui`. They never contain dictated text, at any log level.
+For more detail set `DICTATE_DEBUG=1` for the daemon (for example with `systemctl --user edit dictate.service`): its log
+then adds timings, character and word counts and engine details, still without the text itself. `DICTATE_LOG` (for
+example `DICTATE_LOG=dictate_ui=debug` for the overlay) sets the level without that switch. Journals that version 0.4.0
+or earlier wrote with `DICTATE_DEBUG` set can still hold dictated text; vacuum them (`journalctl --vacuum-time=…`) if
+that matters. The same holds for selections, clipboard contents, palette input, diagnosis reports and AI answers (see
+[Privacy and security](#privacy-and-security)). A panic line names the source location; a message that was built at run
+time is left out of it, because it could quote what you were dictating. `dictate transcribe` prints the recognized text of
+the file you give it to the terminal: that is its result, not a log.
 
 - **Nothing happens when I press `Mod+E`.** Check that both services run (`systemctl --user status dictate.service
   dictate-ui.service`; `dictate-ui.service` needs a Wayland session), that your niri configuration includes
