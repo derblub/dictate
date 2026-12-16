@@ -9,12 +9,14 @@ All notable changes to this project are documented here. The format follows
 
 - Dictated text no longer reaches a log, with or without `DICTATE_DEBUG`. Before, the debug log of the daemon, the
   speech streamer and the AI correction contained partial results, the final text, the raw speech and the AI input and
-  output of window dictations. `DICTATE_DEBUG` now adds only timings and character and word counts. A panic message that
-  was built at run time (it can quote the text a slice or `unwrap` failed on) is withheld from the log and from the error
-  event of an engine panic; the source location stays. The notice of a failed AI correction shows the HTTP code and a
-  fixed hint instead of the server's own message (a server can repeat the text it rejected; Settings › AI › Test still
-  shows the full message). No setting changes, nothing to do after the update, except that journals written by earlier
-  versions with `DICTATE_DEBUG` set can still contain dictated text.
+  output of window dictations. `DICTATE_DEBUG` now adds only timings, character and word counts and engine details; the
+  debug lines of whisper.cpp, which print decoded tokens in builds with debug assertions, are dropped.
+  `dictate transcribe --stream` no longer repeats the recognized text in its statistics on stderr (stdout carries it). A
+  panic message that was built at run time (it can quote the text a slice or `unwrap` failed on) is withheld from the
+  log and from the error event of an engine panic; the source location stays. The notice of a failed AI correction shows
+  the HTTP code and a fixed hint instead of the server's own message (a server can repeat the text it rejected; Settings
+  › AI › Test still shows the full message). No setting changes, nothing to do after the update, except that journals
+  written by earlier versions with `DICTATE_DEBUG` set can still contain dictated text.
 
 ## [0.4.0] - 2026-12-13
 

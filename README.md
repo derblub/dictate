@@ -832,9 +832,9 @@ an `ffmpeg -i in.x -ar 16000 -ac 1 out.wav` conversion. Limits: 2 hours and 2 Gi
 files end with an error message and exit code 1. The whole file goes to the model in one call. Nothing is sent over the
 network and the text is not logged.
 
-- `--stream` feeds the file through the live recognizer in 20 ms blocks and prints the events and latency statistics,
-  as a dictation would produce them; `--realtime` (with `--stream`) paces the input in real time instead of a virtual
-  clock.
+- `--stream` feeds the file through the live recognizer in 20 ms blocks and prints the events (with the recognized text)
+  on stdout and the latency statistics (without it) on stderr, as a dictation would produce them; `--realtime` (with
+  `--stream`) paces the input in real time instead of a virtual clock.
 - `--audio-ctx N` (batch mode only) overrides the encoder context in frames (1500 = the full 30 s).
 - `--no-fallback` fails instead of switching to Parakeet when CUDA is unavailable (since the next release, see
   [Automatic fallback](#automatic-fallback-without-cuda)).
@@ -879,12 +879,13 @@ exits with code 2 and prints short instructions for preparing a folder — recor
 Start with the logs: `journalctl --user -u dictate -u dictate-ui`. They never contain dictated text, at any log level.
 For more detail set `DICTATE_DEBUG=1` for the daemon (for example with `systemctl --user edit dictate.service`): its log
 then adds timings, character and word counts and engine details, still without the text itself. `DICTATE_LOG` (for
-example `DICTATE_LOG=dictate_ui=debug` for the overlay) sets the level without that switch. Journals that version 0.4.0
-or earlier wrote with `DICTATE_DEBUG` set can still hold dictated text; vacuum them (`journalctl --vacuum-time=…`) if
-that matters. The same holds for selections, clipboard contents, palette input, diagnosis reports and AI answers (see
+example `DICTATE_LOG=dictate_ui=debug` for the overlay) sets the level without that switch. Selections, clipboard
+contents, palette input, diagnosis reports and AI answers never appear in a log either (see
 [Privacy and security](#privacy-and-security)). A panic line names the source location; a message that was built at run
-time is left out of it, because it could quote what you were dictating. `dictate transcribe` prints the recognized text of
-the file you give it to the terminal: that is its result, not a log.
+time is left out of it, because it could quote what you were dictating. `dictate transcribe` prints the recognized text
+of the file you give it to stdout: that is its result, not a log (with `--stream`, stderr gets only the statistics).
+Journals that version 0.4.0 or earlier wrote with `DICTATE_DEBUG` set can still hold dictated text; vacuum them
+(`journalctl --vacuum-time=…`) if that matters.
 
 - **Nothing happens when I press `Mod+E`.** Check that both services run (`systemctl --user status dictate.service
   dictate-ui.service`; `dictate-ui.service` needs a Wayland session), that your niri configuration includes

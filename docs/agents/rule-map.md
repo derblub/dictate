@@ -199,4 +199,4 @@ Regeln, die es am Commit `b0cf9e1` noch nicht gab; Regel und Test ändern gemein
 
 | Regel | Neue Stelle | Auslöser | Test |
 | --- | --- | --- | --- |
-| Diktat (roh, korrigiert, eingefügt) nie loggen, auch nicht mit `DICTATE_DEBUG`; Panic-Meldungen ohne zur Laufzeit gebauten Text; Fehlermeldung der KI im Ereignis ohne Servertext (16.12.2026) | [privacy-ai-diagnose.md](privacy-ai-diagnose.md) | KI, Inhalte, Diagnose, Netz | `tests/privacy_log.rs`, `tests/daemon_voice_log.rs`, `panic_report::tests`, `client_text_never_carries_server_text`, `tests/wayland/run.sh` (Prüfung „log: no transcript…“) |
+| Diktat (roh, korrigiert, eingefügt) nie loggen, auch nicht mit `DICTATE_DEBUG`; Panic-Meldungen ohne zur Laufzeit gebauten Text; Fehlermeldung der KI im Ereignis ohne Servertext (16.12.2026) | [privacy-ai-diagnose.md](privacy-ai-diagnose.md) | KI, Inhalte, Diagnose, Netz | `tests/privacy_log.rs`, `tests/daemon_voice_log.rs`, `tests/panic_hook.rs`, `panic_report::tests`, `native_debug_lines_with_decoded_text_never_reach_the_log`, `the_report_on_stderr_has_no_text`, `client_text_never_carries_server_text`, `tests/wayland/run.sh` (Prüfung „log: no transcript…“) |

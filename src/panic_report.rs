@@ -36,6 +36,7 @@
 
 use std::any::Any;
 use std::backtrace::{Backtrace, BacktraceStatus};
+use std::io::Write;
 use std::panic::PanicHookInfo;
 
 /// Stands in for a payload that is not a literal; also what a client sees when an engine thread panicked
@@ -70,9 +71,12 @@ pub fn install_with(sink: impl Fn(&str) + Send + Sync + 'static) {
 }
 
 /// Replaces the default panic hook of the daemon, the overlay and the settings window: reports go to stderr like
-/// before, without a message that could hold dictated text
+/// before, without a message that could hold dictated text. A write error is ignored: `eprintln!` would panic again on
+/// a broken pipe, and a panic inside the hook aborts the whole process despite `catch_unwind`.
 pub fn install() {
-    install_with(|line| eprintln!("{line}"));
+    install_with(|line| {
+        let _ = writeln!(std::io::stderr(), "{line}");
+    });
 }
 
 #[cfg(test)]

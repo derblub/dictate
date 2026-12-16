@@ -279,34 +279,13 @@ pub fn run_with_fallback(cfg: &Config, file: &Path, realtime: bool, allow_fallba
     Ok(())
 }
 
-fn print_report(rep: &Report, tun: &Tuning) {
+/// Statistics for stderr, one line each. The recognized text is not among them: the events on stdout carry it
+/// (`partial` and `final`), and a copy on stderr would put the whole transcript into a file that only meant to keep
+/// the diagnostics (`2>diagnose.log`).
+fn report_lines(rep: &Report, tun: &Tuning) -> Vec<String> {
     let s = &rep.stats;
     let p = |v: &[f64], q| percentile(v, q);
-    eprintln!("audio {:.1} s, {} ticks, {} partial events", rep.audio_ms / 1000.0, s.ticks, rep.partials);
-    eprintln!(
-        "shown latency   p50 {:.0} ms, p95 {:.0} ms, max {:.0} ms ({} speech blocks)",
-        p(&rep.shown_ms, 50.0),
-        p(&rep.shown_ms, 95.0),
-        p(&rep.shown_ms, 100.0),
-        rep.shown_ms.len()
-    );
-    eprintln!("confirm delay   p50 {:.0} ms, p95 {:.0} ms ({} words)", p(&rep.confirm_ms, 50.0), p(&rep.confirm_ms, 95.0), rep.confirm_ms.len());
-    eprintln!("tick duration   p50 {:.0} ms, p95 {:.0} ms, max {:.0} ms", p(&rep.tick_ms, 50.0), p(&rep.tick_ms, 95.0), p(&rep.tick_ms, 100.0));
     let avg = |tot: f64, n: u64| if n == 0 { 0.0 } else { tot / n as f64 };
-    eprintln!(
-        "passes: partial {} (avg {:.0} ms), final {} (avg {:.0} ms), speculative {} ({} used), commits {}, VAD {} calls {:.0} ms",
-        s.partial_passes,
-        avg(s.partial_ms, s.partial_passes),
-        s.final_passes,
-        avg(s.final_ms, s.final_passes),
-        s.speculative_passes,
-        s.speculative_hits,
-        s.commits,
-        s.vad_calls,
-        s.vad_ms
-    );
-    eprintln!("finalize {:.0} ms after end of audio, stable revisions {}", rep.finalize_ms, rep.stable_revisions);
-    eprintln!("text: {}", rep.text);
     let summary = json!({
         "audio_ms": rep.audio_ms, "finalize_ms": rep.finalize_ms,
         "shown_p50": p(&rep.shown_ms, 50.0), "shown_p95": p(&rep.shown_ms, 95.0), "shown_max": p(&rep.shown_ms, 100.0),
@@ -316,14 +295,63 @@ fn print_report(rep: &Report, tun: &Tuning) {
         "final_passes": s.final_passes, "final_avg_ms": avg(s.final_ms, s.final_passes),
         "speculative": s.speculative_passes, "speculative_hits": s.speculative_hits, "commits": s.commits,
         "vad_ms": s.vad_ms, "stable_revisions": rep.stable_revisions,
-        "tuning": format!("{tun:?}"), "text": rep.text,
+        "tuning": format!("{tun:?}"), "words": word_count(&rep.text),
     });
-    eprintln!("summary {summary}");
+    vec![
+        format!("audio {:.1} s, {} ticks, {} partial events", rep.audio_ms / 1000.0, s.ticks, rep.partials),
+        format!(
+            "shown latency   p50 {:.0} ms, p95 {:.0} ms, max {:.0} ms ({} speech blocks)",
+            p(&rep.shown_ms, 50.0),
+            p(&rep.shown_ms, 95.0),
+            p(&rep.shown_ms, 100.0),
+            rep.shown_ms.len()
+        ),
+        format!("confirm delay   p50 {:.0} ms, p95 {:.0} ms ({} words)", p(&rep.confirm_ms, 50.0), p(&rep.confirm_ms, 95.0), rep.confirm_ms.len()),
+        format!("tick duration   p50 {:.0} ms, p95 {:.0} ms, max {:.0} ms", p(&rep.tick_ms, 50.0), p(&rep.tick_ms, 95.0), p(&rep.tick_ms, 100.0)),
+        format!(
+            "passes: partial {} (avg {:.0} ms), final {} (avg {:.0} ms), speculative {} ({} used), commits {}, VAD {} calls {:.0} ms",
+            s.partial_passes,
+            avg(s.partial_ms, s.partial_passes),
+            s.final_passes,
+            avg(s.final_ms, s.final_passes),
+            s.speculative_passes,
+            s.speculative_hits,
+            s.commits,
+            s.vad_calls,
+            s.vad_ms
+        ),
+        format!("finalize {:.0} ms after end of audio, stable revisions {}", rep.finalize_ms, rep.stable_revisions),
+        format!("summary {summary}"),
+    ]
+}
+
+fn print_report(rep: &Report, tun: &Tuning) {
+    for line in report_lines(rep, tun) {
+        eprintln!("{line}");
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_report_on_stderr_has_no_text() {
+        let rep = Report {
+            text: "DICTATE-PRIVACY-MARKER-7f3a eins zwei".into(),
+            audio_ms: 2000.0,
+            shown_ms: vec![120.0, 80.0],
+            confirm_ms: vec![300.0],
+            tick_ms: vec![40.0],
+            partials: 3,
+            ..Report::default()
+        };
+        let lines = report_lines(&rep, &Tuning::from_config(&crate::config::Config::default()));
+        let all = lines.join("\n");
+        assert!(!all.contains("DICTATE-PRIVACY-MARKER-7f3a") && !all.contains("zwei"), "{all}");
+        assert!(lines.iter().any(|l| l.starts_with("summary {") && l.contains("\"words\":3")), "{all}");
+        assert!(lines.iter().any(|l| l.starts_with("audio 2.0 s")), "{all}");
+    }
 
     #[test]
     fn percentile_nearest_rank() {

@@ -19,7 +19,11 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
   Einen Schalter dafür gibt es nicht mehr (`debug_text()` und `log_text` sind entfernt). Auch Panic-Meldungen tragen
   keinen Text: `panic_report` (Hook in `dictate`, `dictate-ui`, `dictate-settings`) zeigt Ort und nur feste Meldungen,
   eine zur Laufzeit gebaute (`format!`, `unwrap` auf `Err(text)`, `assert_eq!`) bleibt weg; der Daemon gibt dasselbe an
-  Log und Clients weiter (`panic_text`). Test `tests/privacy_log.rs` (Marker `DICTATE-PRIVACY-MARKER-7f3a` durch Daemon,
+  Log und Clients weiter (`panic_text`); der Hook ignoriert Schreibfehler auf stderr (ein Panic im Hook bricht den
+  Prozess ab). Zeilen von whisper.cpp kommen nur ab INFO ins Log (`whisper_log_trampoline`): whisper-rs-sys definiert
+  `WHISPER_DEBUG` in jedem Build mit Debug-Assertions, dann druckt whisper.cpp auf DEBUG-Ebene Prompt-Token (Ende des
+  festgeschriebenen Texts) und jedes dekodierte Token im Klartext. `dictate transcribe --stream` meldet den Text nur
+  auf stdout, nie in den Statistiken auf stderr. Test `tests/privacy_log.rs` (Marker `DICTATE-PRIVACY-MARKER-7f3a` durch Daemon,
   Streamer, KI-Client, Fehlerpfade).
 - Textaktionen: Markierung und Antworten nie loggen (auch nicht mit `DICTATE_DEBUG`), nie in `history.rs`. Nur PRIMARY,
   nie CLIPBOARD lesen. Zwei Ausnahmen: (1) das Einfügen von `dictate-ui` (`src/bin/dictate-ui/clip.rs`) sichert
