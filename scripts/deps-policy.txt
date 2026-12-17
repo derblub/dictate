@@ -5,9 +5,12 @@
 # Dependency rules of the workspace (PLAN-phase-1-core-split.md, section 2.1), checked by scripts/check-deps.sh (step
 # `deps` of scripts/check.sh and of the CI job `lint`).
 #
-# One rule per line, fields separated by spaces:   crate  deny  package-pattern  [feature-set]
-#   crate            workspace member whose normal dependencies (`cargo tree -e normal`, host platform) are checked
-#   deny             the only verb
+# One rule per line, fields separated by spaces:   crate  deny|allow  package-pattern  [feature-set]
+#   crate            workspace member whose normal dependencies (`cargo tree -e normal`, host platform) are checked; a
+#                    crate with an allow list also with its build and dev dependencies (`-e normal,build,dev`)
+#   deny             no package of the crate's tree may match the pattern
+#   allow            once a crate has one allow rule, every package of its tree must match an allow rule of the crate
+#                    in that feature set; anything else fails, also a package that only comes with an allowed one
 #   package-pattern  shell glob on the package name as cargo prints it (`rustls`, `gtk4*`, `dictate-*`); `-` and `_`
 #                    differ, `|` is no alternative, the crate itself never matches
 #   feature-set      optional, compared exactly with one of the sets below; without it the rule holds in all of them:
@@ -20,9 +23,9 @@
 #                                    package that a member's feature pulls into the crate's dependencies counts
 #                    A rule with a set is checked in that set only: `no-default` does not cover
 #                    `--no-default-features --features onnx`, `default` does not cover `onnx`.
-# Comments stand on their own line. Any other line form (wrong field count, unknown verb or set, a `#` after a rule, a
-# crate outside the workspace, `onnx` for a crate without it) and a policy without rules fail the step; nothing is
-# skipped (tests: tests/deps/run.sh).
+# Comments stand on their own line. Any other line form (wrong field count, a verb other than deny or allow, an unknown
+# set, a `#` after a rule, a crate outside the workspace, `onnx` for a crate without it) and a policy without rules fail
+# the step; nothing is skipped (tests: tests/deps/run.sh).
 # A rule is added in the block of the plan that makes it true and never relaxed afterwards. The rules marked "from
 # block 3" and "from block 4" in the plan exist so far; each later block adds its own.
 
@@ -46,6 +49,22 @@ dictate-core  deny  webpki-roots
 dictate-core  deny  dirs
 dictate-core  deny  toml*
 dictate-core  deny  signal-hook*
+# Allow list of dictate-core (review of block 4, S1): the deny rules above do not name every UI, audio or network crate,
+# so the core may link only these: anyhow, the tracing facade and what they bring with them (tracing-attributes is a
+# proc macro with proc-macro2, quote, syn and unicode-ident; tracing-core needs once_cell; tracing needs
+# pin-project-lite). `log` comes only in the workspace build, where another member turns on the log feature of tracing.
+# A new entry needs the plan (section 2.1 lists thiserror and unicode-segmentation as allowed for later).
+dictate-core  allow  anyhow
+dictate-core  allow  tracing
+dictate-core  allow  tracing-core
+dictate-core  allow  tracing-attributes
+dictate-core  allow  pin-project-lite
+dictate-core  allow  once_cell
+dictate-core  allow  proc-macro2
+dictate-core  allow  quote
+dictate-core  allow  syn
+dictate-core  allow  unicode-ident
+dictate-core  allow  log  workspace
 
 # --- dictate-guard: secret filter and SecretText. No network, no UI, no other dictate-* crate (from block 3).
 dictate-guard  deny  rustls*
