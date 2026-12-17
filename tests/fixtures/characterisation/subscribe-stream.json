@@ -1,0 +1,121 @@
+{
+  "event_kinds_in_order": [
+    "state:listening",
+    "audio",
+    "state:finalizing",
+    "final",
+    "state:idle"
+  ],
+  "first_line_of_each_kind": {
+    "final": {
+      "audio_ms": "<masked>",
+      "cancelled": false,
+      "event": "final",
+      "finalize_ms": "<masked>",
+      "keys": [],
+      "raw": "Invented sentence for the stream.",
+      "text": "Invented sentence for the stream. "
+    },
+    "level": {
+      "db": "<masked>",
+      "event": "level",
+      "speech": true
+    },
+    "partial": {
+      "event": "partial",
+      "stable": "Invented",
+      "tail": "Rest"
+    },
+    "state:finalizing": {
+      "event": "state",
+      "state": "finalizing"
+    },
+    "state:idle": {
+      "event": "state",
+      "state": "idle"
+    },
+    "state:listening": {
+      "event": "state",
+      "state": "listening"
+    }
+  },
+  "start_and_requests": [
+    {
+      "event": "state",
+      "state": "idle"
+    },
+    {
+      "event": "overlay",
+      "overlay": {
+        "bottom_margin": 48,
+        "max_width": 720,
+        "opacity": 0.8,
+        "position": "bottom",
+        "transparency": true
+      }
+    },
+    {
+      "classes": [
+        "Alacritty",
+        "kitty",
+        "XTerm",
+        "URxvt",
+        "st-256color",
+        "org.wezfurlong.wezterm",
+        "foot",
+        "footclient",
+        "com.mitchellh.ghostty",
+        "org.gnome.Console",
+        "org.gnome.Ptyxis",
+        "org.gnome.Terminal",
+        "org.kde.konsole"
+      ],
+      "event": "terminals"
+    },
+    {
+      "reply": {
+        "ok": true,
+        "state": "idle"
+      },
+      "request": {
+        "cmd": "status"
+      }
+    },
+    {
+      "reply": {
+        "error": "already subscribed",
+        "ok": false
+      },
+      "request": {
+        "cmd": "subscribe"
+      }
+    },
+    {
+      "reply": {
+        "error": "window capture needs its own connection",
+        "ok": false
+      },
+      "request": {
+        "cmd": "window_start"
+      }
+    },
+    {
+      "reply": {
+        "error": "window capture needs its own connection",
+        "ok": false
+      },
+      "request": {
+        "cmd": "window_toggle"
+      }
+    },
+    {
+      "reply": {
+        "error": "unknown command: nonsense",
+        "ok": false
+      },
+      "request": {
+        "cmd": "nonsense"
+      }
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+[
+  {
+    "reply": {
+      "error": "the daemon runs without a config file",
+      "ok": false
+    },
+    "request": {
+      "cmd": "reload"
+    }
+  },
+  {
+    "reply": {
+      "deferred": false,
+      "ok": true,
+      "reload": "live"
+    },
+    "request": {
+      "cmd": "reload"
+    }
+  },
+  {
+    "reply": {
+      "deferred": false,
+      "ok": true,
+      "reload": "model"
+    },
+    "request": {
+      "cmd": "reload"
+    }
+  },
+  {
+    "reply": {
+      "deferred": false,
+      "ok": true,
+      "reload": "live"
+    },
+    "request": {
+      "cmd": "reload"
+    }
+  },
+  {
+    "reply": {
+      "error": "parsing <dir>/cfg/config.toml: TOML parse error at line 1, column 19\n  |\n1 | language = [broken\n  |                   ^\nunclosed array, expected `]`\n",
+      "ok": false
+    },
+    "request": {
+      "cmd": "reload"
+    }
+  }
+]

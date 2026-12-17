@@ -1,0 +1,70 @@
+{
+  "commands": [
+    {
+      "de": "neue Zeile",
+      "effect": "Line break",
+      "en": "new line"
+    },
+    {
+      "de": "neuer Absatz",
+      "effect": "Blank line",
+      "en": "new paragraph"
+    },
+    {
+      "de": "Komma",
+      "effect": "Types ,",
+      "en": "comma"
+    },
+    {
+      "de": "Punkt",
+      "effect": "Types .",
+      "en": "period"
+    },
+    {
+      "de": "Fragezeichen",
+      "effect": "Types ?",
+      "en": "question mark"
+    },
+    {
+      "de": "Ausrufezeichen",
+      "effect": "Types !",
+      "en": "exclamation mark"
+    },
+    {
+      "de": "Doppelpunkt",
+      "effect": "Types :",
+      "en": "colon"
+    },
+    {
+      "de": "Semikolon",
+      "effect": "Types ;",
+      "en": "semicolon"
+    },
+    {
+      "de": "Bindestrich",
+      "effect": "Types - (no spaces)",
+      "en": "hyphen"
+    },
+    {
+      "de": "lösch das letzte Wort",
+      "effect": "Removes the last word of this dictation",
+      "en": "delete last word"
+    },
+    {
+      "de": "alles löschen",
+      "effect": "Discards this dictation so far",
+      "en": "scratch that"
+    },
+    {
+      "de": "rückgängig",
+      "effect": "Deletes the previous dictation (say it alone)",
+      "en": "undo that"
+    },
+    {
+      "de": "wörtlich …",
+      "effect": "Types the next word as it is, e.g. \"literally comma\"",
+      "en": "literally …"
+    }
+  ],
+  "ok": true
+}

@@ -1,0 +1,120 @@
+{
+  "config": {
+    "actions": {
+      "include_ai_modes": "bool",
+      "language": "string",
+      "max_chars": "number",
+      "model": "string",
+      "prompts": {
+        "analyze_error": "string",
+        "explain": "string",
+        "explain_code": "string",
+        "refine_prompt": "string",
+        "rephrase": "string",
+        "translate": "string"
+      },
+      "secrets": "string",
+      "terminal_classes": [
+        "string"
+      ],
+      "timeout_ms": "number"
+    },
+    "ai": {
+      "api_key_file": "string",
+      "default_mode": "string",
+      "endpoint": "string",
+      "formality": "string",
+      "mode_models": {},
+      "model": "string",
+      "modes": {
+        "clean": "string",
+        "email": "string",
+        "prompt": "string",
+        "to_de": "string",
+        "to_en": "string"
+      },
+      "preset": "string",
+      "provider": "string",
+      "timeout_ms": "number"
+    },
+    "blocklist": [
+      "string"
+    ],
+    "commit_silence_ms": "number",
+    "diagnose": {
+      "boot_hint": "bool",
+      "enabled": "bool",
+      "model": "string",
+      "ping_targets": [],
+      "pseudonymize": "bool",
+      "report_kib": "number",
+      "rounds": "number",
+      "temp_log_dir": "string",
+      "timeout_ms": "number"
+    },
+    "features": {
+      "actions": "bool",
+      "ai": "bool",
+      "history": "bool",
+      "pause_media": "bool",
+      "preroll": "bool",
+      "profiles": "bool",
+      "vocabulary": "bool",
+      "voice_commands": "bool"
+    },
+    "final_beam_size": "number",
+    "history": {
+      "max_entries": "number",
+      "retention_days": "number"
+    },
+    "idle_unload_s": "number",
+    "initial_prompt": "string",
+    "language": "string",
+    "max_gain_db": "number",
+    "max_listen_s": "number",
+    "max_phrase_ms": "number",
+    "model": "string",
+    "overlay": {
+      "bottom_margin": "number",
+      "max_width": "number",
+      "opacity": "number",
+      "position": "string",
+      "transparency": "bool"
+    },
+    "palette": {
+      "clipboard_command": [],
+      "emoji_command": [],
+      "enabled": "bool",
+      "frecency": "bool",
+      "model": "string",
+      "project_command": [],
+      "project_depth": "number",
+      "project_roots": [
+        "string"
+      ],
+      "terminal": [],
+      "timeout_ms": "number",
+      "web_search_url": "string"
+    },
+    "profiles": [],
+    "source": "string",
+    "step_ms": "number",
+    "support_url": "string",
+    "threads": "number",
+    "typing": {
+      "delay_ms": "number",
+      "keyboard_only_app_ids": [],
+      "output": "string",
+      "trailing_space": "bool"
+    },
+    "vad_model": "string",
+    "vocabulary": {
+      "replacements": {},
+      "terms": []
+    }
+  },
+  "model_ready": "bool",
+  "ok": "bool",
+  "path": "string",
+  "schema": "number"
+}

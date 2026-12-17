@@ -1,0 +1,65 @@
+{
+  "audio-open-failure": [
+    "state:listening",
+    {
+      "error": "cannot open audio source 'fixture'",
+      "model_missing": false,
+      "profile": null
+    },
+    "state:finalizing",
+    {
+      "final": {
+        "cancelled": true,
+        "keys": [],
+        "raw": "",
+        "text": ""
+      }
+    },
+    "state:error"
+  ],
+  "cancel": [
+    "state:listening",
+    "state:finalizing",
+    {
+      "final": {
+        "cancelled": true,
+        "keys": [],
+        "raw": "",
+        "text": ""
+      }
+    },
+    "state:idle"
+  ],
+  "input": {
+    "block_samples": 320,
+    "engine": "mock session of tests/daemon_common (ticks every 1600 samples)",
+    "file": "tests/audio_fixtures/tone-48k-stereo.flac",
+    "samples": 16000
+  },
+  "max-listen": [
+    "state:listening",
+    "state:finalizing",
+    {
+      "final": {
+        "cancelled": false,
+        "keys": [],
+        "raw": "Grüße samples=16000",
+        "text": "Grüße samples=16000 "
+      }
+    },
+    "state:idle"
+  ],
+  "stop": [
+    "state:listening",
+    "state:finalizing",
+    {
+      "final": {
+        "cancelled": false,
+        "keys": [],
+        "raw": "Grüße samples=16000",
+        "text": "Grüße samples=16000 "
+      }
+    },
+    "state:idle"
+  ]
+}

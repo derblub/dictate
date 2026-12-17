@@ -1,0 +1,119 @@
+[
+  {
+    "reply": {
+      "ok": true,
+      "state": "listening"
+    },
+    "request": {
+      "app": "Alacritty",
+      "cmd": "start"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "listening"
+    },
+    "request": {
+      "app": "firefox",
+      "cmd": "start"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "finalizing"
+    },
+    "request": {
+      "app": "firefox",
+      "cmd": "toggle"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "listening"
+    },
+    "request": {
+      "app": "Alacritty",
+      "cmd": "toggle"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "finalizing"
+    },
+    "request": {
+      "cmd": "cancel"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "listening"
+    },
+    "request": {
+      "app": "   ",
+      "cmd": "start"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "finalizing"
+    },
+    "request": {
+      "cmd": "cancel"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "listening"
+    },
+    "request": {
+      "app": "",
+      "cmd": "toggle"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "finalizing"
+    },
+    "request": {
+      "cmd": "cancel"
+    }
+  },
+  {
+    "reply": {
+      "error": "bad request: \"app\" must be a string",
+      "ok": false
+    },
+    "request": {
+      "app": 5,
+      "cmd": "start"
+    }
+  },
+  {
+    "reply": {
+      "error": "start \"target\" must be \"window\" or \"palette\"",
+      "ok": false
+    },
+    "request": {
+      "cmd": "start",
+      "target": "printer"
+    }
+  },
+  {
+    "reply": {
+      "error": "toggle \"target\" must be \"window\" or \"palette\"",
+      "ok": false
+    },
+    "request": {
+      "cmd": "toggle",
+      "target": "printer"
+    }
+  }
+]

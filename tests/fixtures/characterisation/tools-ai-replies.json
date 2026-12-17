@@ -1,0 +1,91 @@
+[
+  {
+    "reply": {
+      "models": [
+        {
+          "name": "model-a:7b"
+        },
+        {
+          "name": "model-b:3b"
+        }
+      ],
+      "ok": true
+    },
+    "request": {
+      "cmd": "ai_models"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "text": "An invented answer."
+    },
+    "request": {
+      "cmd": "ai_test",
+      "mode": "clean",
+      "text": "invented words"
+    }
+  },
+  {
+    "reply": {
+      "error": "unknown mode \"no_such_mode\"",
+      "ok": false
+    },
+    "request": {
+      "cmd": "ai_test",
+      "mode": "no_such_mode",
+      "text": "x"
+    }
+  },
+  {
+    "reply": {
+      "error": "ai_test needs \"mode\" and \"text\"",
+      "ok": false
+    },
+    "request": {
+      "cmd": "ai_test",
+      "mode": "clean"
+    }
+  },
+  {
+    "reply": {
+      "error": "ai_test needs \"mode\" and \"text\"",
+      "ok": false
+    },
+    "request": {
+      "cmd": "ai_test",
+      "text": "x"
+    }
+  },
+  {
+    "reply": {
+      "error": "string",
+      "ok": "bool"
+    },
+    "request": {
+      "cmd": "ai_models",
+      "server": "answers 500"
+    }
+  },
+  {
+    "reply": {
+      "error": "string",
+      "ok": "bool"
+    },
+    "request": {
+      "cmd": "ai_test",
+      "server": "answers 500"
+    }
+  },
+  {
+    "error_contains": true,
+    "reply": {
+      "error": "string",
+      "ok": "bool"
+    },
+    "request": {
+      "cmd": "ai_models",
+      "server": "unreachable"
+    }
+  }
+]

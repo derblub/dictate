@@ -1,0 +1,175 @@
+[
+  {
+    "reply": {
+      "entries": [],
+      "ok": true
+    },
+    "request": {
+      "cmd": "history"
+    }
+  },
+  {
+    "reply": {
+      "entries": [
+        {
+          "app": "",
+          "id": "<masked>",
+          "raw": "Second invented sentence",
+          "text": "Second invented sentence",
+          "ts": "<masked>"
+        },
+        {
+          "app": "",
+          "id": "<masked>",
+          "raw": "First invented sentence Punkt",
+          "text": "First invented sentence.",
+          "ts": "<masked>"
+        }
+      ],
+      "ok": true
+    },
+    "request": {
+      "cmd": "history"
+    }
+  },
+  {
+    "case": "limit",
+    "reply": {
+      "entries": [
+        {
+          "app": "",
+          "id": "<masked>",
+          "raw": "Second invented sentence",
+          "text": "Second invented sentence",
+          "ts": "<masked>"
+        }
+      ],
+      "ok": true
+    },
+    "request": {
+      "cmd": "history",
+      "limit": 1
+    }
+  },
+  {
+    "case": "query",
+    "reply": {
+      "entries": [
+        {
+          "app": "",
+          "id": "<masked>",
+          "raw": "First invented sentence Punkt",
+          "text": "First invented sentence.",
+          "ts": "<masked>"
+        }
+      ],
+      "ok": true
+    },
+    "request": {
+      "cmd": "history",
+      "query": "FIRST"
+    }
+  },
+  {
+    "case": "nothing",
+    "reply": {
+      "entries": [],
+      "ok": true
+    },
+    "request": {
+      "cmd": "history",
+      "query": "no such words"
+    }
+  },
+  {
+    "case": "limit zero",
+    "reply": {
+      "entries": [
+        {
+          "app": "",
+          "id": "<masked>",
+          "raw": "Second invented sentence",
+          "text": "Second invented sentence",
+          "ts": "<masked>"
+        }
+      ],
+      "ok": true
+    },
+    "request": {
+      "cmd": "history",
+      "limit": 0
+    }
+  },
+  {
+    "reply": {
+      "deleted": false,
+      "ok": true
+    },
+    "request": {
+      "cmd": "history_delete",
+      "id": "ffffffffffffffff"
+    }
+  },
+  {
+    "reply": {
+      "deleted": true,
+      "ok": true
+    },
+    "request": {
+      "cmd": "history_delete",
+      "id": "<id of the first entry>"
+    }
+  },
+  {
+    "reply": {
+      "deleted": false,
+      "ok": true
+    },
+    "request": {
+      "cmd": "history_delete",
+      "id": "<same id again>"
+    }
+  },
+  {
+    "reply": {
+      "entries": [
+        {
+          "app": "",
+          "id": "<masked>",
+          "raw": "Second invented sentence",
+          "text": "Second invented sentence",
+          "ts": "<masked>"
+        }
+      ],
+      "ok": true
+    },
+    "request": {
+      "cmd": "history"
+    }
+  },
+  {
+    "reply": {
+      "ok": true
+    },
+    "request": {
+      "cmd": "history_clear"
+    }
+  },
+  {
+    "reply": {
+      "entries": [],
+      "ok": true
+    },
+    "request": {
+      "cmd": "history"
+    }
+  },
+  {
+    "reply": {
+      "ok": true
+    },
+    "request": {
+      "cmd": "history_clear"
+    }
+  }
+]

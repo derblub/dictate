@@ -1,0 +1,23 @@
+{
+  "catalog_ids": [
+    "large-v3-turbo-q5_0",
+    "large-v3-turbo",
+    "small",
+    "medium-q5_0",
+    "silero-v5.1.2"
+  ],
+  "reply": {
+    "catalog": [
+      {
+        "file": "string",
+        "id": "string",
+        "note": "string",
+        "sha256": "string",
+        "size": "number",
+        "url": "string"
+      }
+    ],
+    "dir": "string",
+    "ok": "bool"
+  }
+}

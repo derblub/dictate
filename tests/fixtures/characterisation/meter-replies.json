@@ -1,0 +1,101 @@
+[
+  {
+    "reply": {
+      "ok": true,
+      "state": "idle"
+    },
+    "request": {
+      "cmd": "meter",
+      "on": true
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "idle"
+    },
+    "request": {
+      "cmd": "meter",
+      "on": true
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "idle"
+    },
+    "request": {
+      "cmd": "meter",
+      "on": false
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "idle"
+    },
+    "request": {
+      "cmd": "meter",
+      "on": false
+    }
+  },
+  {
+    "reply": {
+      "error": "meter needs \"on\": true or false",
+      "ok": false
+    },
+    "request": {
+      "cmd": "meter"
+    }
+  },
+  {
+    "reply": {
+      "error": "bad request: \"on\" must be true or false",
+      "ok": false
+    },
+    "request": {
+      "cmd": "meter",
+      "on": "yes"
+    }
+  },
+  {
+    "reply": {
+      "error": "meter needs \"on\": true or false",
+      "ok": false
+    },
+    "request": {
+      "cmd": "meter",
+      "on": null
+    }
+  },
+  {
+    "reply": {
+      "error": "bad request: \"on\" must be true or false",
+      "ok": false
+    },
+    "request": {
+      "cmd": "meter",
+      "on": 1
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "listening"
+    },
+    "request": {
+      "cmd": "meter",
+      "on": true
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "idle"
+    },
+    "request": {
+      "cmd": "meter",
+      "on": false
+    }
+  }
+]

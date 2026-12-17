@@ -1,0 +1,752 @@
+[
+  {
+    "reply": {
+      "ok": true,
+      "profiles": [
+        {
+          "description": "What the previous boot left behind: end of its journal, kernel errors, crash dump, temperature log, package changes",
+          "label": "Last crash",
+          "name": "last_crash",
+          "needs_unit": false
+        },
+        {
+          "description": "Failed units, kernel warnings, memory, load, disks and temperatures right now",
+          "label": "Now",
+          "name": "now",
+          "needs_unit": false
+        },
+        {
+          "description": "State and journal of one unit",
+          "label": "Unit",
+          "name": "unit",
+          "needs_unit": true
+        },
+        {
+          "description": "Containers and why the ones that are not running stopped",
+          "label": "Docker",
+          "name": "docker",
+          "needs_unit": false
+        },
+        {
+          "description": "Interfaces, DNS, listening sockets, Tailscale and network mounts",
+          "label": "Network",
+          "name": "network",
+          "needs_unit": false
+        },
+        {
+          "description": "Temperatures, GPU, load and the heaviest processes",
+          "label": "Heat",
+          "name": "heat",
+          "needs_unit": false
+        }
+      ]
+    },
+    "request": {
+      "cmd": "diag_plan"
+    }
+  },
+  {
+    "reply": {
+      "description": "string",
+      "items": [
+        {
+          "index": "number",
+          "label": "string",
+          "network": "bool",
+          "probe": {
+            "probe": "string"
+          },
+          "selected": "bool"
+        }
+      ],
+      "label": "string",
+      "ok": "bool",
+      "profile": "string"
+    },
+    "request": {
+      "cmd": "diag_plan",
+      "profile": "now"
+    }
+  },
+  {
+    "reply": {
+      "description": "State and journal of one unit",
+      "items": [
+        {
+          "index": 0,
+          "label": "unit_status",
+          "network": false,
+          "probe": {
+            "probe": "unit_status",
+            "unit": "fixture.service"
+          },
+          "selected": true
+        },
+        {
+          "index": 1,
+          "label": "unit_show",
+          "network": false,
+          "probe": {
+            "probe": "unit_show",
+            "unit": "fixture.service"
+          },
+          "selected": true
+        },
+        {
+          "index": 2,
+          "label": "unit_journal",
+          "network": false,
+          "probe": {
+            "lines": 200,
+            "probe": "unit_journal",
+            "since": "boot",
+            "unit": "fixture.service"
+          },
+          "selected": true
+        }
+      ],
+      "label": "Unit",
+      "ok": true,
+      "profile": "unit"
+    },
+    "request": {
+      "cmd": "diag_plan",
+      "profile": "unit",
+      "unit": "fixture.service"
+    }
+  },
+  {
+    "reply": {
+      "error": "Unknown profile \"no_such_profile\" (known: last_crash, now, unit, docker, network, heat)",
+      "ok": false
+    },
+    "request": {
+      "cmd": "diag_plan",
+      "profile": "no_such_profile"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "units": [
+        {
+          "unit": "fixture.service",
+          "user": false
+        },
+        {
+          "unit": "fixture.service",
+          "user": true
+        }
+      ]
+    },
+    "request": {
+      "cmd": "diag_units"
+    }
+  },
+  {
+    "lines_before_reply": [
+      {
+        "progress": {
+          "id": "string",
+          "index": "number",
+          "params": "string",
+          "phase": "string",
+          "probe": "string",
+          "total": "number"
+        }
+      },
+      {
+        "progress": {
+          "bytes": "number",
+          "id": "string",
+          "index": "number",
+          "message": "null",
+          "ms": "number",
+          "phase": "string",
+          "probe": "string",
+          "status": "string",
+          "total": "number"
+        }
+      }
+    ],
+    "reply": {
+      "budget": "number",
+      "bytes": "number",
+      "expires_in_s": "number",
+      "id": "string",
+      "max_rounds": "number",
+      "max_symptom_chars": "number",
+      "ok": "bool",
+      "placeholders": "number",
+      "preview": "number",
+      "profile": "string",
+      "pseudonymize": "bool",
+      "redactions": "number",
+      "rounds": "number",
+      "sections": [
+        {
+          "bytes": "number",
+          "cut": "bool",
+          "header": "string",
+          "id": "string",
+          "included": "bool",
+          "lines": "number",
+          "params": "string",
+          "placeholders": {},
+          "probe": "string",
+          "redactions": {},
+          "round": "number",
+          "status": "string",
+          "total_lines": "number"
+        }
+      ],
+      "symptom": "null",
+      "target": {
+        "cloud": "bool",
+        "host": "string",
+        "model": "string",
+        "ready": "bool"
+      },
+      "text": "string"
+    },
+    "request": {
+      "cmd": "diag_collect",
+      "profile": "now",
+      "skip": [
+        0,
+        1,
+        3,
+        4,
+        5,
+        6
+      ]
+    }
+  },
+  {
+    "reply": {
+      "error": "The profile \"unit\" needs a unit (see diag_units)",
+      "ok": false
+    },
+    "request": {
+      "cmd": "diag_collect",
+      "profile": "unit"
+    }
+  },
+  {
+    "reply": {
+      "error": "diag_collect needs \"profile\"",
+      "ok": false
+    },
+    "request": {
+      "cmd": "diag_collect"
+    }
+  },
+  {
+    "reply": {
+      "budget": "number",
+      "bytes": "number",
+      "expires_in_s": "number",
+      "id": "string",
+      "max_rounds": "number",
+      "max_symptom_chars": "number",
+      "ok": "bool",
+      "placeholders": "number",
+      "preview": "number",
+      "profile": "string",
+      "pseudonymize": "bool",
+      "redactions": "number",
+      "rounds": "number",
+      "sections": [
+        {
+          "bytes": "number",
+          "cut": "bool",
+          "header": "string",
+          "id": "string",
+          "included": "bool",
+          "lines": "number",
+          "params": "string",
+          "placeholders": {},
+          "probe": "string",
+          "redactions": {},
+          "round": "number",
+          "status": "string",
+          "total_lines": "number"
+        }
+      ],
+      "symptom": "null",
+      "target": {
+        "cloud": "bool",
+        "host": "string",
+        "model": "string",
+        "ready": "bool"
+      },
+      "text": "string"
+    },
+    "request": {
+      "cmd": "diag_preview",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "budget": "number",
+      "bytes": "number",
+      "expires_in_s": "number",
+      "id": "string",
+      "max_rounds": "number",
+      "max_symptom_chars": "number",
+      "ok": "bool",
+      "placeholders": "number",
+      "preview": "number",
+      "profile": "string",
+      "pseudonymize": "bool",
+      "redactions": "number",
+      "rounds": "number",
+      "sections": [
+        {
+          "bytes": "number",
+          "cut": "bool",
+          "header": "string",
+          "id": "string",
+          "included": "bool",
+          "lines": "number",
+          "params": "string",
+          "placeholders": {},
+          "probe": "string",
+          "redactions": {},
+          "round": "number",
+          "status": "string",
+          "total_lines": "number"
+        }
+      ],
+      "symptom": {
+        "placeholders": {},
+        "redactions": {},
+        "text": "string"
+      },
+      "target": {
+        "cloud": "bool",
+        "host": "string",
+        "model": "string",
+        "ready": "bool"
+      },
+      "text": "string"
+    },
+    "request": {
+      "cmd": "diag_preview",
+      "deselected": [
+        "S1"
+      ],
+      "id": "<id>",
+      "symptom": "An invented symptom."
+    }
+  },
+  {
+    "reply": {
+      "budget": "number",
+      "bytes": "number",
+      "expires_in_s": "number",
+      "id": "string",
+      "max_rounds": "number",
+      "max_symptom_chars": "number",
+      "ok": "bool",
+      "placeholders": "number",
+      "preview": "number",
+      "profile": "string",
+      "pseudonymize": "bool",
+      "redactions": "number",
+      "rounds": "number",
+      "sections": [
+        {
+          "bytes": "number",
+          "cut": "bool",
+          "header": "string",
+          "id": "string",
+          "included": "bool",
+          "lines": "number",
+          "params": "string",
+          "placeholders": {},
+          "probe": "string",
+          "redactions": {},
+          "round": "number",
+          "status": "string",
+          "total_lines": "number"
+        }
+      ],
+      "symptom": "null",
+      "target": {
+        "cloud": "bool",
+        "host": "string",
+        "model": "string",
+        "ready": "bool"
+      },
+      "text": "string"
+    },
+    "request": {
+      "cmd": "diag_preview",
+      "deselected": [],
+      "id": "<id>",
+      "symptom": ""
+    }
+  },
+  {
+    "reply": {
+      "bytes": "number",
+      "ok": "bool",
+      "preview": "number",
+      "text": "string"
+    },
+    "request": {
+      "cmd": "diag_copy",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "error": "Send the report to the AI first; checks come from its answer",
+      "ok": false
+    },
+    "request": {
+      "checks": [
+        {
+          "probe": "load"
+        }
+      ],
+      "cmd": "diag_check",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "error": "The report changed since the preview; check the preview again",
+      "ok": false
+    },
+    "request": {
+      "cmd": "diag_send",
+      "id": "<id>",
+      "preview": 10
+    }
+  },
+  {
+    "reply": {
+      "answer": {
+        "checks": [
+          {
+            "label": "string",
+            "network": "bool",
+            "probe": {
+              "probe": "string"
+            },
+            "reason": "string"
+          }
+        ],
+        "findings": [
+          {
+            "cause": "string",
+            "confidence": "string",
+            "evidence": [
+              {
+                "from": "number",
+                "section": "string",
+                "to": "number"
+              }
+            ]
+          }
+        ],
+        "notes": "string"
+      },
+      "dropped": {
+        "checks": "number",
+        "evidence": "number",
+        "findings": "number"
+      },
+      "id": "string",
+      "max_rounds": "number",
+      "model": "string",
+      "ok": "bool",
+      "preview": "number",
+      "restore": {
+        "findings": [
+          []
+        ],
+        "notes": []
+      },
+      "rounds": "number"
+    },
+    "request": {
+      "cmd": "diag_send",
+      "id": "<id>",
+      "preview": 5
+    }
+  },
+  {
+    "reply": {
+      "error": "diag_send needs \"preview\" (the number of the preview that was shown)",
+      "ok": false
+    },
+    "request": {
+      "cmd": "diag_send",
+      "id": "<id>"
+    }
+  },
+  {
+    "lines_before_reply": [
+      {
+        "progress": {
+          "id": "string",
+          "index": "number",
+          "params": "string",
+          "phase": "string",
+          "probe": "string",
+          "total": "number"
+        }
+      },
+      {
+        "progress": {
+          "bytes": "number",
+          "id": "string",
+          "index": "number",
+          "message": "null",
+          "ms": "number",
+          "phase": "string",
+          "probe": "string",
+          "status": "string",
+          "total": "number"
+        }
+      }
+    ],
+    "reply": {
+      "budget": "number",
+      "bytes": "number",
+      "expires_in_s": "number",
+      "id": "string",
+      "max_rounds": "number",
+      "max_symptom_chars": "number",
+      "ok": "bool",
+      "placeholders": "number",
+      "preview": "number",
+      "profile": "string",
+      "pseudonymize": "bool",
+      "redactions": "number",
+      "rounds": "number",
+      "sections": [
+        {
+          "bytes": "number",
+          "cut": "bool",
+          "header": "string",
+          "id": "string",
+          "included": "bool",
+          "lines": "number",
+          "params": "string",
+          "placeholders": {},
+          "probe": "string",
+          "redactions": {},
+          "round": "number",
+          "status": "string",
+          "total_lines": "number"
+        }
+      ],
+      "symptom": "null",
+      "target": {
+        "cloud": "bool",
+        "host": "string",
+        "model": "string",
+        "ready": "bool"
+      },
+      "text": "string"
+    },
+    "request": {
+      "checks": [
+        {
+          "probe": "load"
+        }
+      ],
+      "cmd": "diag_check",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "error": "No checks selected",
+      "ok": false
+    },
+    "request": {
+      "checks": [],
+      "cmd": "diag_check",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "error": "diag_check needs \"checks\" (a list of probes)",
+      "ok": false
+    },
+    "request": {
+      "cmd": "diag_check",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "ok": true
+    },
+    "request": {
+      "cmd": "diag_cancel",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "ok": true
+    },
+    "request": {
+      "cmd": "diag_cancel",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "error": "Unknown or expired diagnosis, collect again",
+      "ok": false
+    },
+    "request": {
+      "cmd": "diag_copy",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "error": "Unknown or expired diagnosis, collect again",
+      "ok": false
+    },
+    "request": {
+      "cmd": "diag_preview",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "ok": true
+    },
+    "request": {
+      "cmd": "diag_clear"
+    }
+  },
+  {
+    "reply": {
+      "error": "Unknown or expired diagnosis, collect again",
+      "ok": false
+    },
+    "request": {
+      "cmd": "diag_copy",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "ok": "bool",
+      "reason": "string",
+      "show": "bool"
+    },
+    "request": {
+      "cmd": "diag_boot_hint"
+    }
+  },
+  {
+    "reply": {
+      "error": "Diagnosis is off (Settings › Diagnose)",
+      "ok": false
+    },
+    "request": {
+      "cmd": "diag_plan"
+    }
+  },
+  {
+    "reply": {
+      "error": "Diagnosis is off (Settings › Diagnose)",
+      "ok": false
+    },
+    "request": {
+      "cmd": "diag_units"
+    }
+  },
+  {
+    "reply": {
+      "error": "Diagnosis is off (Settings › Diagnose)",
+      "ok": false
+    },
+    "request": {
+      "cmd": "diag_collect",
+      "profile": "now"
+    }
+  },
+  {
+    "reply": {
+      "error": "Diagnosis is off (Settings › Diagnose)",
+      "ok": false
+    },
+    "request": {
+      "cmd": "diag_preview",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "error": "Diagnosis is off (Settings › Diagnose)",
+      "ok": false
+    },
+    "request": {
+      "checks": [],
+      "cmd": "diag_check",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "error": "Diagnosis is off (Settings › Diagnose)",
+      "ok": false
+    },
+    "request": {
+      "cmd": "diag_send",
+      "id": "<id>",
+      "preview": 1
+    }
+  },
+  {
+    "reply": {
+      "error": "Diagnosis is off (Settings › Diagnose)",
+      "ok": false
+    },
+    "request": {
+      "cmd": "diag_copy",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "ok": true
+    },
+    "request": {
+      "cmd": "diag_cancel",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "ok": true
+    },
+    "request": {
+      "cmd": "diag_clear"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "reason": "off",
+      "show": false
+    },
+    "request": {
+      "cmd": "diag_boot_hint"
+    }
+  }
+]
