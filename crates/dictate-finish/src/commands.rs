@@ -42,13 +42,24 @@
 //!   eines gesprochenen Kommas wäre ein stiller Verlust.
 //! - Ein Satzzeichen, das aus einem Befehl stammt, wird mit [`KEEP`] markiert. So ersetzt ein zweiter Befehl es
 //!   nicht („Fragezeichen Ausrufezeichen“ → `?!`), und `punctuation = "strip"` im Profil lässt es stehen.
-//! - Nach `.`, `?`, `!` und Zeilenumbrüchen aus Befehlen beginnt das nächste Wort groß.
+//! - Nach `.`, `?`, `!` und Zeilenumbrüchen aus Befehlen beginnt das nächste Wort groß. Exception (decision D6,
+//!   letter style): after a comma and a German line break or paragraph the next line is not capitalised
+//!   („Sehr geehrte Damen und Herren,“ + paragraph + „ich schreibe Ihnen“).
+//!
+//! Language and region ([`Lang`]): German phrases only in German dictation, English phrases only in English
+//! dictation, except English phrases of more than one word, which stay usable in German dictation (D1). Regional
+//! phrases (`Beistrich` in Austria) only in their region. Whether a phrase is a command or an ordinary word decides
+//! [`rules`](crate::rules) with the context lists of the phrase's own language. The phrase tables are built once.
 //!
 //! Beobachtet mit large-v3-turbo (22.10.2026, Testsätze unter `/home/data/stt-test/v2c/`): „Testpunkt“ und
 //! „Satzausrufezeichen“ (Befehl an das Wort davor geklebt), „Neuzeile“, „löscht das letzte Wort“, Kommas und Punkte
 //! rund um Befehlswörter („Question mark, new paragraph, regards.“).
 
 use super::KEEP;
+use crate::lang::{Lang, Language, Region};
+use crate::rules::{self, Rule, Rules};
+use std::collections::HashMap;
+use std::sync::LazyLock;
 
 /// Was ein Befehl bewirkt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +81,10 @@ pub enum Act {
 pub struct Command {
     /// Deutsche Phrasen; die erste wird im GUI angezeigt
     pub de: &'static [&'static str],
+    /// Additional German phrases used only in Austria, each verified against a public dictionary
+    pub at: &'static [&'static str],
+    /// Additional German phrases used only in Switzerland, each verified against a public dictionary
+    pub ch: &'static [&'static str],
     pub en: &'static [&'static str],
     /// Sichtbarer Text (Englisch)
     pub effect: &'static str,
@@ -80,50 +95,58 @@ pub struct Command {
 pub const COMMANDS: &[Command] = &[
     Command {
         de: &["neue Zeile", "neuer Zeile", "nächste Zeile", "Neuzeile", "Zeilenumbruch"],
+        at: &[],
+        ch: &[],
         en: &["new line", "newline", "next line", "line break"],
         effect: "Line break",
         act: Act::Break("\n"),
     },
     Command {
         de: &["neuer Absatz", "neuen Absatz", "neue Absatz", "nächster Absatz"],
+        at: &[],
+        ch: &[],
         en: &["new paragraph", "next paragraph"],
         effect: "Blank line",
         act: Act::Break("\n\n"),
     },
-    Command { de: &["Komma"], en: &["comma"], effect: "Types ,", act: Act::Punct(',') },
-    Command { de: &["Punkt"], en: &["period", "full stop"], effect: "Types .", act: Act::Punct('.') },
-    Command { de: &["Fragezeichen"], en: &["question mark"], effect: "Types ?", act: Act::Punct('?') },
-    Command { de: &["Ausrufezeichen", "Ausrufzeichen", "Rufzeichen"], en: &["exclamation mark", "exclamation point"], effect: "Types !", act: Act::Punct('!') },
-    Command { de: &["Doppelpunkt"], en: &["colon"], effect: "Types :", act: Act::Punct(':') },
-    Command { de: &["Semikolon", "Strichpunkt"], en: &["semicolon"], effect: "Types ;", act: Act::Punct(';') },
-    Command { de: &["Bindestrich"], en: &["hyphen", "dash"], effect: "Types - (no spaces)", act: Act::Hyphen },
+    Command { de: &["Komma"], at: &["Beistrich"], ch: &[], en: &["comma"], effect: "Types ,", act: Act::Punct(',') },
+    Command { de: &["Punkt"], at: &[], ch: &[], en: &["period", "full stop"], effect: "Types .", act: Act::Punct('.') },
+    Command { de: &["Fragezeichen"], at: &[], ch: &[], en: &["question mark"], effect: "Types ?", act: Act::Punct('?') },
+    Command { de: &["Ausrufezeichen", "Ausrufzeichen", "Rufzeichen"], at: &[], ch: &[], en: &["exclamation mark", "exclamation point"], effect: "Types !", act: Act::Punct('!') },
+    Command { de: &["Doppelpunkt"], at: &[], ch: &[], en: &["colon"], effect: "Types :", act: Act::Punct(':') },
+    Command { de: &["Semikolon", "Strichpunkt"], at: &[], ch: &[], en: &["semicolon"], effect: "Types ;", act: Act::Punct(';') },
+    Command { de: &["Bindestrich"], at: &[], ch: &[], en: &["hyphen", "dash"], effect: "Types - (no spaces)", act: Act::Hyphen },
     Command {
         de: &["lösch das letzte Wort", "lösche das letzte Wort", "löscht das letzte Wort", "letztes Wort löschen"],
+        at: &[],
+        ch: &[],
         en: &["delete last word", "delete the last word"],
         effect: "Removes the last word of this dictation",
         act: Act::DeleteWord,
     },
     Command {
         de: &["alles löschen", "lösch alles", "lösche alles"],
+        at: &[],
+        ch: &[],
         en: &["scratch that", "delete everything"],
         effect: "Discards this dictation so far",
         act: Act::ScratchAll,
     },
     Command {
         de: &["rückgängig", "rückgängig machen", "mach das rückgängig"],
+        at: &[],
+        ch: &[],
         en: &["undo that", "undo"],
         effect: "Deletes the previous dictation (say it alone)",
         act: Act::Undo,
     },
-    Command { de: &["wörtlich"], en: &["literally"], effect: "Types the next word as it is, e.g. \"literally comma\"", act: Act::Literal },
+    Command { de: &["wörtlich"], at: &[], ch: &[], en: &["literally"], effect: "Types the next word as it is, e.g. \"literally comma\"", act: Act::Literal },
 ];
 
 /// Glieder an das Wort davor geklebter Befehle, die Whisper so schreibt („Satzausrufezeichen“). Nur lange,
 /// eindeutige Wörter; „…punkt“ (Standpunkt, Zeitpunkt) und „…komma“ bleiben bewusst außen vor.
 const GLUED: &[(&str, char)] = &[("ausrufezeichen", '!'), ("fragezeichen", '?')];
 
-/// Vor diesen Wörtern ist ein einzelnes Satzzeichen-Befehlswort ein Substantiv („der Punkt“, „ein Komma“).
-const ARTICLES: &[&str] = &["der", "die", "das", "den", "dem", "des", "ein", "eine", "einen", "einem", "einer", "kein", "keinen", "the", "a", "an"];
 
 /// Ergebnis der Befehlsstufe.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,11 +163,11 @@ fn is_mark(c: char) -> bool {
 }
 
 /// Ein Wort des Rohtexts: Originaltext und normalisierte Form (klein, ohne Satzzeichen am Rand).
-struct Tok<'a> {
-    orig: &'a str,
-    norm: String,
+pub(crate) struct Tok<'a> {
+    pub(crate) orig: &'a str,
+    pub(crate) norm: String,
     /// Whisper hat ein Satzzeichen ans Wort gehängt („falsch,“)
-    trailing_mark: bool,
+    pub(crate) trailing_mark: bool,
 }
 
 fn edge_trim(w: &str) -> &str {
@@ -155,25 +178,101 @@ fn tokens(s: &str) -> Vec<Tok<'_>> {
     s.split_whitespace().map(|w| Tok { orig: w, norm: edge_trim(w).to_lowercase(), trailing_mark: w.chars().last().is_some_and(is_mark) }).collect()
 }
 
-/// Phrasen aller Befehle, normalisiert und in Wörter zerlegt, längste zuerst.
-fn phrases() -> Vec<(Vec<String>, &'static Command)> {
-    let mut v: Vec<(Vec<String>, &'static Command)> = COMMANDS
-        .iter()
-        .flat_map(|c| c.de.iter().chain(c.en.iter()).map(move |p| (p.to_lowercase().split_whitespace().map(String::from).collect(), c)))
-        .collect();
-    v.sort_by_key(|(w, _)| std::cmp::Reverse(w.len()));
-    v
+/// One spoken form of a command, normalised for matching.
+struct Phrase {
+    /// Lowercase words
+    words: Vec<String>,
+    cmd: &'static Command,
+    /// A German phrase (German context rules apply), otherwise English
+    german: bool,
+    /// Gender of the head noun when the German phrase can also be an ordinary noun phrase („der Punkt“, „die neue
+    /// Zeile“); punctuation, hyphen and break phrases only
+    gender: Option<rules::Gender>,
+    /// Leading adjectives of the phrase, lowercase („neue“ of „neue Zeile“)
+    adjectives: Vec<String>,
 }
 
-/// Längste Befehlsphrase ab `i`: (Befehl, Anzahl Wörter).
-fn match_at(toks: &[Tok], i: usize, table: &[(Vec<String>, &'static Command)]) -> Option<(&'static Command, usize)> {
-    table.iter().find_map(|(words, cmd)| {
-        let n = words.len();
-        // Innerhalb der Phrase dürfen keine Satzzeichen stehen, außer am letzten Wort („neue Zeile.“ ja,
-        // „neue. Zeile“ nein)
-        (i + n <= toks.len() && toks[i..i + n].iter().zip(words).all(|(t, w)| t.norm == *w) && toks[i..i + n - 1].iter().all(|t| !t.trailing_mark))
-            .then_some((*cmd, n))
-    })
+/// The phrases of one language and region, indexed by their first word, longest phrase first.
+struct Table {
+    phrases: Vec<Phrase>,
+    by_first: HashMap<String, Vec<usize>>,
+}
+
+impl Table {
+    fn build(lang: Lang) -> Table {
+        let mut phrases = Vec::new();
+        for cmd in COMMANDS {
+            let german = matches!(lang.language, Language::German | Language::Both);
+            let regional: &[&str] = match lang.region {
+                Region::De => &[],
+                Region::At => cmd.at,
+                Region::Ch => cmd.ch,
+            };
+            if german {
+                for p in cmd.de.iter().chain(regional) {
+                    phrases.push(Phrase::german(p, cmd));
+                }
+            }
+            for p in cmd.en {
+                // D1: in German dictation only English phrases of more than one word
+                let multi = p.split_whitespace().count() > 1;
+                if lang.language != Language::German || multi {
+                    phrases.push(Phrase { words: words(p), cmd, german: false, gender: None, adjectives: Vec::new() });
+                }
+            }
+        }
+        phrases.sort_by_key(|p| std::cmp::Reverse(p.words.len()));
+        let mut by_first: HashMap<String, Vec<usize>> = HashMap::new();
+        for (k, p) in phrases.iter().enumerate() {
+            by_first.entry(p.words[0].clone()).or_default().push(k);
+        }
+        Table { phrases, by_first }
+    }
+
+    /// The table for `lang`, built once per language and region.
+    fn get(lang: Lang) -> &'static Table {
+        static TABLES: LazyLock<Vec<(Lang, Table)>> = LazyLock::new(|| {
+            let mut v = Vec::new();
+            for language in [Language::German, Language::English, Language::Both] {
+                for region in [Region::De, Region::At, Region::Ch] {
+                    let lang = Lang { language, region };
+                    v.push((lang, Table::build(lang)));
+                }
+            }
+            v
+        });
+        &TABLES.iter().find(|(l, _)| *l == lang).expect("every language and region has a table").1
+    }
+
+    /// Longest phrase starting at `i`.
+    fn match_at(&self, toks: &[Tok], i: usize) -> Option<&Phrase> {
+        let candidates = self.by_first.get(&toks[i].norm)?;
+        candidates.iter().map(|&k| &self.phrases[k]).find(|p| {
+            let n = p.words.len();
+            // Innerhalb der Phrase dürfen keine Satzzeichen stehen, außer am letzten Wort („neue Zeile.“ ja,
+            // „neue. Zeile“ nein)
+            i + n <= toks.len() && toks[i..i + n].iter().zip(&p.words).all(|(t, w)| t.norm == *w) && toks[i..i + n - 1].iter().all(|t| !t.trailing_mark)
+        })
+    }
+}
+
+impl Phrase {
+    fn german(p: &str, cmd: &'static Command) -> Phrase {
+        let words = words(p);
+        let nounlike = matches!(cmd.act, Act::Punct(_) | Act::Hyphen | Act::Break(_));
+        let gender = if nounlike { rules::gender_of(words.last().expect("phrase has words")) } else { None };
+        // In the table adjectives are lowercase and nouns capitalised („neue Zeile“)
+        let adjectives = p.split_whitespace().take_while(|w| w.chars().next().is_some_and(char::is_lowercase)).map(str::to_lowercase).collect();
+        Phrase { words, cmd, german: true, gender, adjectives }
+    }
+
+    fn len(&self) -> usize {
+        self.words.len()
+    }
+}
+
+fn words(p: &str) -> Vec<String> {
+    p.to_lowercase().split_whitespace().map(String::from).collect()
 }
 
 /// Baut den Ausgabetext auf.
@@ -232,13 +331,15 @@ impl Out {
         self.cap = false;
     }
 
-    fn line_break(&mut self, br: &str) {
+    /// `letter_style`: a comma before the break leaves the next line lowercase (D6, German phrases)
+    fn line_break(&mut self, br: &str, letter_style: bool) {
         self.trim_spaces();
         // Satzzeichen vor dem Umbruch bleiben, auch ein Komma von Whisper: es kann das umgewandelte gesprochene
         // „Komma“ sein (siehe Modulkopf); nur Leerzeichen am Zeilenende fallen weg
+        let after_comma = self.s.trim_end_matches('\n').ends_with(',');
         self.s.push_str(br);
         self.glue = false;
-        self.cap = true;
+        self.cap = !(letter_style && after_comma);
     }
 
     fn delete_word(&mut self) {
@@ -276,38 +377,66 @@ pub fn capitalize(w: &str) -> String {
 }
 
 /// Wendet die Sprachbefehle auf den Rohtext an.
-pub fn apply(raw: &str) -> Outcome {
+pub fn apply(raw: &str, lang: Lang) -> Outcome {
+    apply_with(raw, lang, Rules::default())
+}
+
+/// [`apply`] with some context rules switched off; only for the rule-coverage test of the German test set.
+#[doc(hidden)]
+pub fn apply_without(raw: &str, lang: Lang, off: &[Rule]) -> Outcome {
+    apply_with(raw, lang, Rules { off })
+}
+
+/// The phrase at `i` is an ordinary word in its context (section 5.1 of the German plan).
+fn is_word(toks: &[Tok], i: usize, p: &Phrase, all_lower: bool, rules: Rules) -> bool {
+    let single_punct = p.len() == 1 && matches!(p.cmd.act, Act::Punct(_));
+    if p.german {
+        if single_punct && rules.on(Rule::Idiom) && rules::in_idiom(toks, i) {
+            return true;
+        }
+        if let (Some(g), true) = (p.gender, rules.on(Rule::Determiner)) {
+            let adjectives: Vec<&str> = p.adjectives.iter().map(String::as_str).collect();
+            if rules::determiner_before(toks, i, g, &adjectives, all_lower) {
+                return true;
+            }
+        }
+    } else if single_punct && rules.on(Rule::EnglishArticle) && rules::english_article_before(toks, i) {
+        return true;
+    }
+    p.cmd.act == Act::ScratchAll && rules::scratch_is_text(toks, i, i + p.len(), p.german, rules)
+}
+
+fn apply_with(raw: &str, lang: Lang, rules: Rules) -> Outcome {
     let toks = tokens(raw);
-    let table = phrases();
+    let table = Table::get(lang);
+    // Rule 6 reads capitalisation; without any capital letter only the word right before a phrase counts
+    let all_lower = !raw.chars().any(char::is_uppercase);
     // „rückgängig“ zählt nur als einziges Diktat
-    if let Some((cmd, n)) = match_at(&toks, 0, &table) {
-        if cmd.act == Act::Undo && n == toks.len() {
-            return Outcome::Undo;
+    if !toks.is_empty() {
+        if let Some(p) = table.match_at(&toks, 0) {
+            if p.cmd.act == Act::Undo && p.len() == toks.len() {
+                return Outcome::Undo;
+            }
         }
     }
     let mut out = Out::default();
     let mut i = 0;
     while i < toks.len() {
         let t = &toks[i];
-        let m = match_at(&toks, i, &table).filter(|(cmd, n)| {
-            // „der Punkt“, „ein Komma“: Substantiv, kein Befehl
-            let single_punct = *n == 1 && matches!(cmd.act, Act::Punct(_));
-            let after_article = i > 0 && !toks[i - 1].trailing_mark && ARTICLES.contains(&toks[i - 1].norm.as_str());
-            !(single_punct && after_article) && cmd.act != Act::Undo
-        });
+        let m = table.match_at(&toks, i).filter(|p| p.cmd.act != Act::Undo && !is_word(&toks, i, p, all_lower, rules));
         match m {
-            Some((cmd, n)) => {
-                i += n;
-                match cmd.act {
+            Some(p) => {
+                i += p.len();
+                match p.cmd.act {
                     Act::Punct(c) => out.punct(c),
                     Act::Hyphen => out.hyphen(),
-                    Act::Break(b) => out.line_break(b),
+                    Act::Break(b) => out.line_break(b, p.german),
                     Act::DeleteWord => out.delete_word(),
                     Act::ScratchAll => out.scratch(),
                     Act::Undo => unreachable!("gefiltert"),
                     Act::Literal => {
                         // Folgt eine Befehlsphrase, wird sie ganz wörtlich übernommen, sonst ein Wort
-                        let k = match_at(&toks, i, &table).map(|(_, k)| k).unwrap_or(1);
+                        let k = if i < toks.len() { table.match_at(&toks, i).map(Phrase::len).unwrap_or(1) } else { 1 };
                         for w in toks.iter().skip(i).take(k) {
                             out.word(w.orig);
                         }
@@ -317,7 +446,8 @@ pub fn apply(raw: &str) -> Outcome {
             }
             None => {
                 i += 1;
-                if let Some((prefix, c)) = split_glued(t) {
+                // Glued German commands („Satzausrufezeichen“) only where German phrases are active
+                if let Some((prefix, c)) = split_glued(t).filter(|_| lang.language != Language::English) {
                     out.word(prefix);
                     out.punct(c);
                 } else {
@@ -360,9 +490,13 @@ pub fn table_json() -> serde_json::Value {
 mod tests {
     use super::*;
 
-    /// Ergebnis ohne Markierungen
+    /// Ergebnis ohne Markierungen, beide Sprachen aktiv (`auto`, wie vor der Sprachtrennung)
     fn run(s: &str) -> String {
-        match apply(s) {
+        run_in(s, Lang::default())
+    }
+
+    fn run_in(s: &str, lang: Lang) -> String {
+        match apply(s, lang) {
             Outcome::Text(t) => t.replace(KEEP, ""),
             Outcome::Undo => "<undo>".into(),
         }
@@ -407,7 +541,7 @@ mod tests {
     #[test]
     fn undo_only_alone() {
         for s in ["rückgängig", "Rückgängig.", "Undo that.", "mach das rückgängig", "undo"] {
-            assert_eq!(apply(s), Outcome::Undo, "{s}");
+            assert_eq!(apply(s, Lang::default()), Outcome::Undo, "{s}");
         }
         // mitten im Diktat ist es ein normales Wort
         assert_eq!(run("Das mache ich rückgängig"), "Das mache ich rückgängig");
@@ -467,14 +601,16 @@ mod tests {
 
     #[test]
     fn whisper_mark_before_paragraph_stays() {
-        // Satz t12 (Rohtexte aus drei Läufen) und Verwandte
+        // Satz t12 (Rohtexte aus drei Läufen) und Verwandte. Decision D6 (17.12.2026): after a comma and a German
+        // break the next line is not capitalised (letter style), so the two letter salutations keep „ich“ lowercase
+        // instead of `Ich`
         let cases = [
             ("Ist das schon alles? Fragezeichen. Neuer Absatz. Ja, Ausrufezeichen.", "Ist das schon alles?\n\nJa!"),
             ("Ist das schon alles? Neuer Absatz. Ja, Ausrufezeichen.", "Ist das schon alles?\n\nJa!"),
             ("Ist das schon alles Fragezeichen neuer Absatz Ja Ausrufezeichen", "Ist das schon alles?\n\nJa!"),
             ("Ist das schon alles? Neuer Absatz Ja!", "Ist das schon alles?\n\nJa!"),
-            ("Sehr geehrte Damen und Herren, neuer Absatz, ich schreibe Ihnen.", "Sehr geehrte Damen und Herren,\n\nIch schreibe Ihnen."),
-            ("Sehr geehrte Damen und Herren Komma neuer Absatz ich schreibe Ihnen Punkt", "Sehr geehrte Damen und Herren,\n\nIch schreibe Ihnen."),
+            ("Sehr geehrte Damen und Herren, neuer Absatz, ich schreibe Ihnen.", "Sehr geehrte Damen und Herren,\n\nich schreibe Ihnen."),
+            ("Sehr geehrte Damen und Herren Komma neuer Absatz ich schreibe Ihnen Punkt", "Sehr geehrte Damen und Herren,\n\nich schreibe Ihnen."),
             ("Das war es schon. Neuer Absatz.", "Das war es schon.\n\n"),
         ];
         for (input, want) in cases {
@@ -503,9 +639,9 @@ mod tests {
     #[test]
     fn spoken_comma_survives_markers() {
         // Das Komma aus dem Befehl trägt die Markierung (bleibt im Profil „strip“); das von Whisper nicht
-        let Outcome::Text(spoken) = apply("Liebe Grüße Komma neue Zeile Daniel") else { panic!("Text erwartet") };
+        let Outcome::Text(spoken) = apply("Liebe Grüße Komma neue Zeile Daniel", Lang::default()) else { panic!("Text erwartet") };
         assert_eq!(spoken, format!("Liebe Grüße{KEEP},\nDaniel"));
-        let Outcome::Text(whisper) = apply("Liebe Grüße, neue Zeile, Daniel.") else { panic!("Text erwartet") };
+        let Outcome::Text(whisper) = apply("Liebe Grüße, neue Zeile, Daniel.", Lang::default()) else { panic!("Text erwartet") };
         assert_eq!(whisper, "Liebe Grüße,\nDaniel.");
     }
 
@@ -533,6 +669,63 @@ mod tests {
         for s in ["", "Hallo Welt.", "Version 1.2, Build 7", "Er sagte: „Ja.“"] {
             assert_eq!(run(s), s);
         }
+    }
+
+    #[test]
+    fn language_split() {
+        let de = Lang::from_code("de");
+        let en = Lang::from_code("en");
+        // D1: English single words are words in German dictation, English phrases of several words stay commands
+        assert_eq!(run_in("Das ist mein Dash Board", de), "Das ist mein Dash Board");
+        assert_eq!(run_in("Hallo comma Welt period", de), "Hallo comma Welt period");
+        assert_eq!(run_in("Hallo new line Welt question mark", de), "Hallo\nWelt?");
+        assert_eq!(apply("undo", de), Outcome::Text("undo".into()));
+        assert_eq!(apply("undo that", de), Outcome::Undo);
+        // German phrases are words in English dictation
+        assert_eq!(run_in("Hello Komma world Punkt", en), "Hello Komma world Punkt");
+        assert_eq!(run_in("Hello comma world period", en), "Hello, world.");
+        // English articles block only English phrases: „an“ is a German verb particle („an Punkt“)
+        assert_eq!(run("Wir kommen später an Punkt"), "Wir kommen später an.");
+        assert_eq!(run("This is an period"), "This is an period");
+        // Glued German commands only where German is active
+        assert_eq!(run_in("Satzausrufezeichen", en), "Satzausrufezeichen");
+    }
+
+    #[test]
+    fn regional_phrases() {
+        let at = Lang { language: Language::German, region: Region::At };
+        assert_eq!(run_in("Das passt Beistrich danke", at), "Das passt, danke");
+        assert_eq!(run_in("Das passt Beistrich danke", Lang::from_code("de")), "Das passt Beistrich danke");
+        // A masculine noun after a matching determiner stays a word
+        assert_eq!(run_in("Hier fehlt ein Beistrich", at), "Hier fehlt ein Beistrich");
+    }
+
+    #[test]
+    fn letter_style_only_after_a_comma() {
+        let de = Lang::from_code("de");
+        assert_eq!(run_in("Liebe Grüße Komma neue Zeile deine Anna", de), "Liebe Grüße,\ndeine Anna");
+        assert_eq!(run_in("Ende Punkt neue Zeile weiter", de), "Ende.\nWeiter");
+        assert_eq!(run_in("Ende neue Zeile weiter", de), "Ende\nWeiter");
+        // English keeps the capital after a comma
+        assert_eq!(run_in("Dear John comma new paragraph thank you", Lang::from_code("en")), "Dear John,\n\nThank you");
+    }
+
+    #[test]
+    fn noun_like_german_phrases_have_a_gender() {
+        // Rule 6 needs the gender of every punctuation, hyphen and break phrase; a new phrase must add it to
+        // `rules::HEAD_GENDER`
+        for cmd in COMMANDS.iter().filter(|c| matches!(c.act, Act::Punct(_) | Act::Hyphen | Act::Break(_))) {
+            for p in cmd.de.iter().chain(cmd.at).chain(cmd.ch) {
+                assert!(Phrase::german(p, cmd).gender.is_some(), "no gender for {p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn tables_built_once() {
+        let a = Table::get(Lang::default()) as *const Table;
+        let b = Table::get(Lang::default()) as *const Table;
+        assert_eq!(a, b);
     }
 
     #[test]

@@ -37,8 +37,12 @@
 //! (ein `cancel` während `finalizing` verwirft das Ergebnis noch).
 
 pub mod commands;
+pub mod lang;
 pub mod profile;
+pub mod rules;
 pub mod vocabulary;
+
+pub use lang::{Lang, Language, Region};
 
 pub use profile::ProfileCfg;
 use std::collections::BTreeMap;
@@ -127,6 +131,8 @@ pub struct FinishOptions<'a> {
     pub trailing_space: bool,
     /// AI mode when the profile has none (`ai.default_mode`; empty = none)
     pub default_ai_mode: &'a str,
+    /// Dictation language (`language`; a profile's own `language` overrides it) and region of the voice commands
+    pub lang: Lang,
 }
 
 /// Answer of the AI step the caller runs between the profile and the trailing space.
@@ -161,7 +167,11 @@ pub fn process(opts: &FinishOptions, raw: &str, app: Option<&str>, last_typed: O
 
     // 1. Sprachbefehle
     let mut text = if opts.voice_commands {
-        match commands::apply(&raw) {
+        let lang = match prof.map(|p| p.language.trim()).filter(|l| !l.is_empty()) {
+            Some(code) => opts.lang.with_language(Language::from_code(code)),
+            None => opts.lang,
+        };
+        match commands::apply(&raw, lang) {
             commands::Outcome::Undo => match last_typed {
                 Some(t) if t.undoable(app) => {
                     out.keys = vec!["BackSpace".to_string(); t.count.min(UNDO_MAX_KEYS)];
