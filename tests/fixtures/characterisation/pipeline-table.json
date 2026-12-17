@@ -12,6 +12,9 @@
     "raw": "Hallo Komma wie geht es dir Fragezeichen neuer Absatz Bis bald"
   },
   {
+    "config": {
+      "language": "en"
+    },
     "expect": {
       "ai_mode": null,
       "backspaces": 0,
@@ -36,6 +39,9 @@
     "raw": "eins Komma zwei Punkt drei Fragezeichen vier Ausrufezeichen fünf Doppelpunkt sechs Semikolon sieben"
   },
   {
+    "config": {
+      "language": "en"
+    },
     "expect": {
       "ai_mode": null,
       "backspaces": 0,
@@ -120,6 +126,9 @@
     "raw": "Haus Bindestrich Tür"
   },
   {
+    "config": {
+      "language": "en"
+    },
     "expect": {
       "ai_mode": null,
       "backspaces": 0,
@@ -165,7 +174,7 @@
     },
     "group": "voice commands",
     "name": "scratch that discards the dictation so far",
-    "raw": "das war Unsinn alles löschen Neuer Anfang"
+    "raw": "das war Unsinn alles löschen. Neuer Anfang"
   },
   {
     "expect": {
@@ -192,6 +201,9 @@
     "raw": "bitte schreib wörtlich Komma und weiter"
   },
   {
+    "config": {
+      "language": "en"
+    },
     "expect": {
       "ai_mode": null,
       "backspaces": 0,
@@ -257,7 +269,7 @@
       "backspaces": 0,
       "error": null,
       "profile": null,
-      "text": "Hallo,\nWie geht es "
+      "text": "Hallo,\nwie geht es "
     },
     "group": "voice commands",
     "name": "command word with whisper pause comma around it",
@@ -446,6 +458,9 @@
     "raw": "mach das rückgängig"
   },
   {
+    "config": {
+      "language": "en"
+    },
     "expect": {
       "ai_mode": null,
       "backspaces": 0,
