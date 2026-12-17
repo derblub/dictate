@@ -32,7 +32,7 @@
 //! - Wiederholungsschleifen (dasselbe n-Gramm mindestens 4× direkt hintereinander) werden auf ein Vorkommen gekürzt.
 //! - `join` fügt Phrasen mit sauberem Leerzeichen und Satzanschluss zusammen.
 
-use crate::engine::Segment;
+use crate::segment::Segment;
 
 /// Segmente oberhalb dieser Wahrscheinlichkeit für „keine Sprache“ werden verworfen.
 pub const NO_SPEECH_MAX: f32 = 0.6;

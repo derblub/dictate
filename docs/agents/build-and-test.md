@@ -6,7 +6,7 @@ Bau und Hitze), unverändert verschoben.
 ## Bauen und installieren
 
 ```bash
-scripts/check.sh --list        # Prüfschritte: fmt licenses clippy unit wayland gui speech gpu (billig zuerst)
+scripts/check.sh --list        # Prüfschritte: fmt xref licenses clippy unit wayland gui speech gpu (billig zuerst)
 scripts/check.sh --only fmt,clippy,unit   # nur betroffene Schritte; ohne --only alles, Abbruch beim ersten Fehler
 cargo build --release          # Toolchain 1.95.0 über rust-toolchain.toml (eframe 0.37); Default-Toolchain 1.91 bleibt
 cargo install --path . --locked                       # installiert dictate, dictate-settings und dictate-ui nach ~/.cargo/bin

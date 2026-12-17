@@ -24,18 +24,18 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Eigene Test-Binary, weil der Timeout von `meter` prozessweit verkürzt wird.
+//! Der Timeout von `meter`, verkürzt über die Wartezeiten des Daemons (`Timings`).
 mod daemon_common;
 
 use daemon_common::*;
-use dictate::daemon::METER_TIMEOUT_MS;
+use dictate::daemon::Timings;
 use dictate::protocol::State;
 use std::sync::atomic::Ordering;
 
 #[test]
 fn meter_stops_by_itself_and_renewing_extends_it() {
-    METER_TIMEOUT_MS.store(400, Ordering::SeqCst);
-    let h = Harness::start(quick_cfg());
+    let timings = Timings { meter_timeout: std::time::Duration::from_millis(400), ..Timings::default() };
+    let h = Harness::start_timed(quick_cfg(), std::sync::Arc::new(Ctl::default()), timings);
     h.wait_state("idle");
     let mut sub = h.subscribe();
     sub.until_state(State::Idle);

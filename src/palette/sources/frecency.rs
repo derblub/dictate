@@ -65,13 +65,12 @@
 
 use super::unix_now;
 use crate::palette::catalog;
+use crate::private_file::{sync_dir, write_atomic, write_new};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 /// Vorgabe für die Obergrenze der Einträge.
@@ -548,58 +547,6 @@ fn remove_legacy_with(dir: &Path, before_check: impl FnOnce(), before_empty: imp
 fn is_frecency_doc(bytes: &[u8]) -> bool {
     let Ok(serde_json::Value::Object(doc)) = serde_json::from_slice::<serde_json::Value>(bytes) else { return false };
     doc.len() == 2 && doc.get("version").is_some_and(serde_json::Value::is_u64) && doc.get("entries").is_some_and(serde_json::Value::is_object)
-}
-
-/// Legt `path` mit `bytes` an, ohne eine vorhandene Datei zu ersetzen (`AlreadyExists`): Temp-Datei im selben Ordner
-/// (0600, exklusiv), `fsync`, `hard_link` auf den Zielnamen, Temp-Name entfernen.
-fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = temp_name(path);
-    let result = (|| {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::hard_link(&tmp, path)
-    })();
-    let _ = std::fs::remove_file(&tmp);
-    result
-}
-
-static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-/// Temp-Name neben `path` (`.<name>.tmp-<pid>-<n>`).
-fn temp_name(path: &Path) -> PathBuf {
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    dir.join(format!(".{name}.tmp-{}-{}", std::process::id(), TMP_COUNTER.fetch_add(1, Ordering::Relaxed)))
-}
-
-/// Der Eintrag im Ordner soll einen Absturz überleben; scheitert das, bleibt die Datei trotzdem gültig.
-fn sync_dir(dir: &Path) {
-    if let Ok(d) = std::fs::File::open(dir) {
-        let _ = d.sync_all();
-    }
-}
-
-/// Schreibt `bytes` nach `path`: Ordner 0700 anlegen, Temp-Datei im selben Ordner (0600, exklusiv angelegt) schreiben,
-/// `fsync`, über `path` umbenennen, Ordner `fsync`en.
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    let tmp = temp_name(path);
-    let result = (|| {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-        return result;
-    }
-    sync_dir(dir);
-    Ok(())
 }
 
 #[cfg(test)]

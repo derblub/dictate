@@ -49,7 +49,7 @@
 
 use super::probes::fs::ProbePaths;
 use super::probes::{ListedBoots, PreviousBoot};
-use crate::palette::sources::frecency::write_atomic;
+use crate::private_file::write_atomic;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;

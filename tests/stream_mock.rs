@@ -31,6 +31,7 @@
 //! „halluziniert“ er als „Vielen Dank.“, damit das VAD-Gating prüfbar ist.
 
 use dictate::config::Config;
+use dictate::core_options::session;
 use dictate::engine::{Capabilities, DecodeOpts, Engine, Segment};
 use dictate::stream::{Partial, Streamer, Tuning};
 use std::ops::Range;
@@ -171,7 +172,8 @@ fn cfg() -> Config {
 }
 
 fn streamer(c: &Config) -> Streamer {
-    Streamer::with_tuning(c, Tuning { edge_fade_ms: 0, ..Tuning::from_config(c) })
+    let o = session(c);
+    Streamer::with_tuning(&o, Tuning { edge_fade_ms: 0, ..Tuning::from_options(&o) })
 }
 
 #[test]
@@ -298,8 +300,9 @@ fn reset_clears_everything() {
 fn long_phrase_is_cut_at_pauses_without_losing_words() {
     let c = Config { max_phrase_ms: 3000, ..cfg() };
     // Pausen von 200 ms reichen nicht zum Festschreiben, nur die Überlänge schneidet
-    let tun = Tuning { speculative_ms: None, soft_phrase_ms: 60_000, edge_fade_ms: 0, ..Tuning::from_config(&c) };
-    let mut s = Streamer::with_tuning(&c, tun);
+    let o = session(&c);
+    let tun = Tuning { speculative_ms: None, soft_phrase_ms: 60_000, edge_fade_ms: 0, ..Tuning::from_options(&o) };
+    let mut s = Streamer::with_tuning(&o, tun);
     let mut m = Mock::default();
     let ids: Vec<usize> = (1..=20).collect();
     let mut pcm = Vec::new();
@@ -315,8 +318,9 @@ fn long_phrase_is_cut_at_pauses_without_losing_words() {
 #[test]
 fn soft_commit_on_short_pause_in_long_phrase() {
     let c = cfg();
-    let tun = Tuning { speculative_ms: None, soft_phrase_ms: 3000, soft_silence_ms: 300, edge_fade_ms: 0, ..Tuning::from_config(&c) };
-    let mut s = Streamer::with_tuning(&c, tun);
+    let o = session(&c);
+    let tun = Tuning { speculative_ms: None, soft_phrase_ms: 3000, soft_silence_ms: 300, edge_fade_ms: 0, ..Tuning::from_options(&o) };
+    let mut s = Streamer::with_tuning(&o, tun);
     let mut m = Mock::default();
     let mut pcm = speak(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
     pcm.extend(silence(400));

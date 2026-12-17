@@ -747,9 +747,21 @@ pub struct ActionsCfg {
     /// `terminals`, gilt auch für das Diktat) und fügt dort nie ein
     pub terminal_classes: Vec<String>,
     /// Aktionsname → System-Prompt, immer alle eingebauten Aktionen (fehlende Namen ergänzt [`Config::from_value`]
-    /// mit der Vorgabe aus `crate::actions::BUILTIN`). In der Datei stehen nur geänderte Prompts.
+    /// mit der Vorgabe aus [`ACTION_PROMPTS`]). In der Datei stehen nur geänderte Prompts.
     pub prompts: BTreeMap<String, String>,
 }
+
+/// Default system prompts of the built-in text actions (name, prompt), the default of [`ActionsCfg::prompts`]. The
+/// catalog of the actions (`crate::actions::BUILTIN`: key, label, output) takes name and prompt from here, in this
+/// order.
+pub const ACTION_PROMPTS: [(&str, &str); 6] = [
+    ("explain", "Explain the text clearly and concisely for a technically literate reader. Start with a one-sentence summary, then add only what is needed to understand it: key terms, context and implications. Use short paragraphs or a short list, no preamble."),
+    ("translate", "Translate the text: if it is German, into English; otherwise into German. Write idiomatic, grammatically flawless text as a native speaker would, and keep the meaning, tone and register; in German, choose \"du\" or \"Sie\" from the tone of the source and use it throughout. Keep names, product names, code, URLs, file names and numbers unchanged, and keep the line breaks. Output only the translation: no quotes, notes or explanations."),
+    ("rephrase", "Rephrase the text so it reads clearer and more natural. Keep the meaning, language, tone and roughly the length; fix grammar, spelling and punctuation. Keep names, code, URLs and numbers unchanged, and keep the line breaks. Output only the rephrased text: no quotes, notes or explanations."),
+    ("refine_prompt", PROMPT_REFINE),
+    ("analyze_error", "Analyze the error message or log output. Say briefly what went wrong, the most likely cause and how to fix it. To gather more information, suggest only read-only commands that inspect the system (status, logs, versions, listing files or settings); never suggest commands that change, delete, install or restart anything, describe such fixes in words instead. Be concise and use a short list."),
+    ("explain_code", "Explain what the code does, for a developer. Start with a one-sentence summary, then walk through the important parts in order and point out bugs, pitfalls and side effects. Quote identifiers exactly and do not rewrite the code. Be concise."),
+];
 
 impl Default for ActionsCfg {
     fn default() -> Self {
@@ -779,7 +791,7 @@ impl Default for ActionsCfg {
             .iter()
             .map(|s| s.to_string())
             .collect(),
-            prompts: crate::actions::BUILTIN.iter().map(|b| (b.name.to_string(), b.prompt.to_string())).collect(),
+            prompts: ACTION_PROMPTS.iter().map(|(name, prompt)| (name.to_string(), prompt.to_string())).collect(),
         }
     }
 }
@@ -1561,8 +1573,8 @@ impl Config {
             }
         }
         for (name, text) in &a.prompts {
-            if !crate::actions::BUILTIN.iter().any(|b| b.name == name) {
-                let known: Vec<&str> = crate::actions::BUILTIN.iter().map(|b| b.name).collect();
+            if !ACTION_PROMPTS.iter().any(|(n, _)| n == name) {
+                let known: Vec<&str> = ACTION_PROMPTS.iter().map(|(n, _)| *n).collect();
                 return err("actions.prompts", format!("unknown action \"{name}\" (known: {})", known.join(", ")));
             }
             if text.trim().is_empty() {
@@ -1808,7 +1820,7 @@ impl Config {
         }
         if let Some(Item::Table(actions)) = doc.get_mut("actions") {
             if let Some(Item::Table(prompts)) = actions.get_mut("prompts") {
-                let builtin = |name: &str| crate::actions::BUILTIN.iter().find(|b| b.name == name).map(|b| b.prompt);
+                let builtin = |name: &str| ACTION_PROMPTS.iter().find(|(n, _)| *n == name).map(|(_, prompt)| *prompt);
                 prompts.retain(|name, _| self.actions.prompts.get(name).map(String::as_str) != builtin(name));
                 if prompts.is_empty() {
                     actions.remove("prompts");
@@ -1908,8 +1920,8 @@ fn expand_modes(v: &mut Value) -> Result<(), ConfigError> {
 /// Ergänzt in `actions.prompts` jede eingebaute Aktion ohne Eintrag mit ihrer Vorgabe.
 fn fill_action_prompts(v: &mut Value) {
     let Some(prompts) = v.get_mut("actions").and_then(|a| a.get_mut("prompts")).and_then(Value::as_object_mut) else { return };
-    for b in crate::actions::BUILTIN.iter() {
-        prompts.entry(b.name).or_insert_with(|| Value::String(b.prompt.to_string()));
+    for (name, prompt) in ACTION_PROMPTS {
+        prompts.entry(name).or_insert_with(|| Value::String(prompt.to_string()));
     }
 }
 
@@ -2719,7 +2731,7 @@ email = "e"
         assert_eq!(a.secrets, "local_only");
         assert!(a.language.is_empty() && a.model.is_empty() && a.include_ai_modes);
         assert!(a.is_terminal("alacritty") && a.is_terminal("kitty") && !a.is_terminal("firefox"));
-        assert_eq!(a.prompts.len(), crate::actions::BUILTIN.len());
+        assert_eq!(a.prompts.len(), ACTION_PROMPTS.len());
         // leeres ai.model = Vorgabemodell des Anbieters (ohne Preset: Ollama)
         assert_eq!(a.model_for(None, &c.ai), OLLAMA_DEFAULT_MODEL);
         assert_eq!(a.model_for(Some("to_de"), &c.ai), OLLAMA_DEFAULT_MODEL);
@@ -2755,12 +2767,11 @@ email = "e"
     fn actions_prompts_override_single_actions() {
         // die Tabelle ändert einzelne Aktionen, die übrigen behalten die Vorgabe (auch über JSON)
         let c = Config::from_toml("[actions.prompts]\nexplain = \"Short.\"\n").unwrap();
-        assert_eq!(c.actions.prompts.len(), crate::actions::BUILTIN.len());
+        assert_eq!(c.actions.prompts.len(), ACTION_PROMPTS.len());
         assert_eq!(c.actions.prompts["explain"], "Short.");
-        assert_eq!(c.actions.prompts["translate"], crate::actions::BUILTIN[1].prompt);
+        assert_eq!(c.actions.prompts["translate"], ACTION_PROMPTS[1].1);
         let j = Config::from_value(serde_json::json!({"actions": {"prompts": {"explain": "Short."}}})).unwrap();
         assert_eq!(j, c);
-        assert!(crate::actions::find(&c, "translate").unwrap().prompt.contains(crate::actions::BUILTIN[1].prompt));
     }
 
     #[test]
@@ -3326,7 +3337,7 @@ email = "e"
         let out = c.render_toml("").unwrap();
         assert!(!out.contains("prompts"), "{out}");
         c.actions.prompts.insert("explain".into(), "Explain briefly.".into());
-        let src = "[actions.prompts]\nexplain = \"Old.\"\ntranslate = \"\"\"\n".to_string() + crate::actions::BUILTIN[1].prompt + "\"\"\"\n";
+        let src = "[actions.prompts]\nexplain = \"Old.\"\ntranslate = \"\"\"\n".to_string() + ACTION_PROMPTS[1].1 + "\"\"\"\n";
         let out = c.render_toml(&src).unwrap();
         assert!(out.contains("explain = \"Explain briefly.\"") && !out.contains("translate"), "{out}");
         assert_eq!(Config::from_toml(&out).unwrap(), c);

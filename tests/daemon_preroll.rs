@@ -31,7 +31,7 @@ mod daemon_common;
 
 use daemon_common::*;
 use dictate::config::Config;
-use dictate::daemon::PREROLL_RETRY_MS;
+use dictate::daemon::Timings;
 use dictate::preroll::PREROLL_SAMPLES;
 use dictate::protocol::{Event, State};
 use serde_json::json;
@@ -43,6 +43,11 @@ fn cfg(preroll: bool) -> Config {
     let mut c = quick_cfg();
     c.features.preroll = preroll;
     c
+}
+
+/// Wartezeiten des Daemons mit eigener erster Wartezeit vor dem erneuten Öffnen des Dauerstreams.
+fn retry(ms: u64) -> Timings {
+    Timings { preroll_retry: std::time::Duration::from_millis(ms), ..Timings::default() }
 }
 
 fn realtime() -> Arc<Ctl> {
@@ -170,10 +175,9 @@ fn a_new_source_reopens_the_stream() {
 /// Tastendruck funktioniert in der Zwischenzeit wie ohne Puffer.
 #[test]
 fn a_missing_device_is_retried_without_an_error_state() {
-    PREROLL_RETRY_MS.store(40, Ordering::SeqCst);
     let ctl = realtime();
     ctl.audio_fail.store(true, Ordering::SeqCst);
-    let h = Harness::start_with(cfg(true), ctl.clone());
+    let h = Harness::start_timed(cfg(true), ctl.clone(), retry(40));
     let mut sub = h.subscribe();
     sub.until_state(State::Idle);
     h.wait_until("a few retries", || opens(&h) >= 3);
@@ -196,9 +200,8 @@ fn a_missing_device_is_retried_without_an_error_state() {
 /// Der Strom liefert nichts mehr (hängt): der Tastendruck öffnet frisch, der hängende Strom wird danach ersetzt.
 #[test]
 fn a_stalled_stream_falls_back_to_a_fresh_open() {
-    PREROLL_RETRY_MS.store(40, Ordering::SeqCst);
     let ctl = realtime();
-    let h = Harness::start_with(cfg(true), ctl.clone());
+    let h = Harness::start_timed(cfg(true), ctl.clone(), retry(40));
     h.wait_until("stream", || live(&h) == 1);
     sleep(100);
     ctl.hang_read.store(true, Ordering::SeqCst);
@@ -219,10 +222,9 @@ fn a_stalled_stream_falls_back_to_a_fresh_open() {
 /// Server könnte ihn auf ein anderes Mikrofon legen.
 #[test]
 fn without_a_standing_stream_the_start_opens_with_a_verified_source() {
-    PREROLL_RETRY_MS.store(60_000, Ordering::SeqCst);
     let ctl = realtime();
     ctl.audio_fail.store(true, Ordering::SeqCst);
-    let h = Harness::start_with(cfg(true), ctl.clone());
+    let h = Harness::start_timed(cfg(true), ctl.clone(), retry(60_000));
     let mut sub = h.subscribe();
     sub.until_state(State::Idle);
     h.wait_until("the failed standing open", || opens(&h) >= 1);
@@ -233,7 +235,6 @@ fn without_a_standing_stream_the_start_opens_with_a_verified_source() {
     assert_eq!(pinned(&h), before + 1, "the fallback opened with a verified source");
     h.cmd("cancel");
     h.wait_state("idle");
-    PREROLL_RETRY_MS.store(1_000, Ordering::SeqCst);
 }
 
 /// „Aus“ gilt, sobald die Aufnahme zu Ende ist, nicht erst nach dem Finalisieren: der Stream hört nicht weiter mit, während

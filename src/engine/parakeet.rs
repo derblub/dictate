@@ -42,8 +42,7 @@
 //! (`Capabilities::preview_window`). Der Endlauf liefert ein Segment mit dem ganzen Text.
 
 use super::whisper::SileroVad;
-use super::{Capabilities, DecodeOpts, Engine, Segment};
-use crate::config::Config;
+use super::{Capabilities, DecodeOpts, Engine, EngineOptions, Segment};
 use anyhow::{anyhow, ensure, Context, Result};
 use ort::session::Session;
 use ort::value::Tensor;
@@ -318,19 +317,19 @@ pub struct ParakeetEngine {
 }
 
 impl ParakeetEngine {
-    /// Lädt den Modellordner `cfg.model` und das Silero-VAD. Eigenes Einlesen aller Dateien vor dem ersten Aufruf
+    /// Lädt den Modellordner `opts.model_path` und das Silero-VAD. Eigenes Einlesen aller Dateien vor dem ersten Aufruf
     /// (ORT plant je Eingabelänge neu, [`Engine::warmup`] nimmt den ersten langsamen Lauf vorweg).
-    pub fn load(cfg: &Config) -> Result<ParakeetEngine> {
-        let dir = cfg.model_path();
+    pub fn load(opts: &EngineOptions) -> Result<ParakeetEngine> {
+        let dir = opts.model_path.clone();
         if !dir.is_dir() {
             return Err(super::model_file_err(format!("Parakeet model folder not found: {}", dir.display())));
         }
         let [pre_f, enc_f, dec_f, vocab_f] = model_files(&dir)?;
         let vocab_text = std::fs::read_to_string(&vocab_f).map_err(|e| super::model_file_err(format!("reading {}: {e}", vocab_f.display())))?;
         let vocab = Vocab::parse(&vocab_text).map_err(|e| super::model_file_err(format!("{e:#}")))?;
-        let vad = SileroVad::load(cfg)?;
+        let vad = SileroVad::load(opts)?;
         let env = environment()?;
-        let threads = cfg.threads.max(1);
+        let threads = opts.threads.max(1);
         let session = |f: &Path| -> Result<Session> {
             let build = || -> ort::Result<Session> { Session::builder(&env)?.with_intra_threads(threads)?.with_inter_threads(1)?.commit_from_file(f) };
             build().map_err(|e| {

@@ -306,6 +306,13 @@ pub const DELTA_KEY: &str = "delta";
 /// unter niri (W4); bis W7 stand sie im CLI `dictate diag`.
 pub const DIAG_COLLECT_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Längste `pal_resolve`- und `pal_ask`-Zeile: Eingabe und Kontext bis 256 KiB (so viel nahm der frühere Client der
+/// Palette an; W5 übernimmt die Grenze), dazu die Umgebung der Sitzung (vier Werte, je höchstens
+/// `palette::service::MAX_ENV_BYTES`) und die JSON-Maskierung
+/// (`ui::pal_context::CONTEXT_BUDGET` hält das ein; Test `the_worst_line_fits_the_daemon` in `palette::ui_mirror`).
+/// Lives in the protocol, not in the daemon, so the palette checks it without linking the daemon.
+pub const MAX_PAL_RESOLVE_LINE: usize = 512 * 1024;
+
 /// Zwischenzeile `{"delta":"…"}` (ohne Zeilenende) mit dem nächsten Stück Antworttext
 pub fn delta_line(text: &str) -> String {
     let mut m = Map::new();

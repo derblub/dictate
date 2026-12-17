@@ -44,7 +44,7 @@ mod test_root;
 use daemon_common::{temp_dir, Ctl, MockBackend, Sub};
 use dictate::audio::PulseSource;
 use dictate::config::Config;
-use dictate::daemon::{run_at_path, Deps, PREROLL_RETRY_MS};
+use dictate::daemon::{run_at_path_with_timings, Deps, Timings};
 use dictate::protocol::{Event, State};
 use pulse_common::private_server::{PrivateServer, SourceOutput};
 use std::io::Write;
@@ -101,15 +101,20 @@ struct Daemon {
 
 impl Daemon {
     fn start(server: &PrivateServer, source: &str) -> Daemon {
+        Daemon::start_with(server, source, dictate::pulse_capture::REVERIFY)
+    }
+
+    /// Wie `start`, mit eigenem Abstand der erneuten Prüfung der Quelle.
+    fn start_with(server: &PrivateServer, source: &str, reverify: Duration) -> Daemon {
         // kein Daemon, der etwas anderes als den privaten Server erreichen könnte
         server.assert_isolated();
         capture_logs();
-        PREROLL_RETRY_MS.store(100, Ordering::SeqCst);
+        let timings = Timings { preroll_retry: Duration::from_millis(100), ..Timings::default() };
         let dir = temp_dir();
         let sock = dir.join("run/control.sock");
         let deps = Deps {
             backend: Arc::new(MockBackend(Arc::new(Ctl::default()))),
-            audio: Arc::new(PulseSource),
+            audio: Arc::new(PulseSource { reverify }),
             history: dir.join("state/history.jsonl"),
             act_ttl: dictate::actions::store::TTL,
             palette_env: None,
@@ -118,7 +123,7 @@ impl Daemon {
         let mut cfg = Config { source: source.to_string(), idle_unload_s: 0, ..Config::default() };
         cfg.features.preroll = true;
         let s2 = sock.clone();
-        let handle = std::thread::spawn(move || run_at_path(cfg, None, &s2, deps, false));
+        let handle = std::thread::spawn(move || run_at_path_with_timings(cfg, None, &s2, deps, timings, false));
         wait("daemon", 5, || std::os::unix::net::UnixStream::connect(&sock).is_ok());
         Daemon { sock, dir, handle: Some(handle) }
     }
@@ -505,17 +510,15 @@ fn when_no_source_remains_the_dictation_fails_cleanly_and_the_microphone_closes(
 #[test]
 #[ignore]
 fn the_pending_requests_stay_bounded_over_many_verifications() {
-    use dictate::pulse_capture::{OPS_PEAK, REVERIFY_MS, VERIFICATIONS};
+    use dictate::pulse_capture::{OPS_PEAK, VERIFICATIONS};
     let server = PrivateServer::start();
     two_defaults(&server);
-    REVERIFY_MS.store(20, Ordering::SeqCst);
     OPS_PEAK.store(0, Ordering::SeqCst);
     let before = VERIFICATIONS.load(Ordering::SeqCst);
-    let d = Daemon::start(&server, "");
+    let d = Daemon::start_with(&server, "", Duration::from_millis(20));
     wait("the always-open stream", 10, || only_output(&server).is_some());
     sleep(2500);
     drop(d);
-    REVERIFY_MS.store(5000, Ordering::SeqCst);
     let n = VERIFICATIONS.load(Ordering::SeqCst) - before;
     let peak = OPS_PEAK.load(Ordering::SeqCst);
     println!("verifications: {n}, peak of pending requests: {peak}");

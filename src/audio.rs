@@ -26,12 +26,14 @@
 
 //! Audioaufnahme über libpulse simple (16 kHz mono f32), nur während des Zuhörens geöffnet.
 
-pub use crate::pulse_capture::Confirmer;
-use crate::pulse_capture::PulseCapture;
+pub mod pulse_capture;
+
 use libpulse_binding::def::BufferAttr;
 use libpulse_binding::sample::{Format, Spec};
 use libpulse_binding::stream::Direction;
 use libpulse_simple_binding::Simple;
+pub use pulse_capture::Confirmer;
+use pulse_capture::PulseCapture;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -79,7 +81,7 @@ pub trait AudioSource: Send + Sync + 'static {
         (self.open_standing(source, sink), None)
     }
 
-    /// Wie `open`, aber mit geprüfter Quelle ([`crate::pulse_capture`]): der Stream liegt nachweislich auf der gewählten
+    /// Wie `open`, aber mit geprüfter Quelle ([`pulse_capture`]): der Stream liegt nachweislich auf der gewählten
     /// Quelle (nie auf einer anderen, auf die der Server ihn legt), sonst meldet er einen Fehler. Der Daemon öffnet so,
     /// wenn der Vorlauf-Puffer an ist und der Dauerstream nicht liefert. Standard: wie `open`.
     fn open_pinned(&self, source: &str, sink: Sink) -> Box<dyn Send> {
@@ -103,7 +105,17 @@ pub struct SourceInfo {
 }
 
 /// Echte Aufnahme über PulseAudio/pipewire-pulse.
-pub struct PulseSource;
+#[derive(Debug, Clone, Copy)]
+pub struct PulseSource {
+    /// Abstand der erneuten Prüfung der Quelle im Dauerstream und bei gepinnten Strömen ([`pulse_capture::REVERIFY`])
+    pub reverify: Duration,
+}
+
+impl Default for PulseSource {
+    fn default() -> Self {
+        PulseSource { reverify: pulse_capture::REVERIFY }
+    }
+}
 
 impl AudioSource for PulseSource {
     fn open(&self, source: &str, sink: Sink) -> Box<dyn Send> {
@@ -111,17 +123,17 @@ impl AudioSource for PulseSource {
     }
 
     fn open_standing(&self, source: &str, sink: Sink) -> Box<dyn Send> {
-        Box::new(PulseCapture::start(source, STANDING_FRAGMENT_MS * BLOCK_SAMPLES / 10, sink))
+        Box::new(PulseCapture::start(source, STANDING_FRAGMENT_MS * BLOCK_SAMPLES / 10, sink, self.reverify))
     }
 
     fn open_standing_checked(&self, source: &str, sink: Sink) -> (Box<dyn Send>, Option<Confirmer>) {
-        let rec = PulseCapture::start(source, STANDING_FRAGMENT_MS * BLOCK_SAMPLES / 10, sink);
+        let rec = PulseCapture::start(source, STANDING_FRAGMENT_MS * BLOCK_SAMPLES / 10, sink, self.reverify);
         let check = rec.confirmer();
         (Box::new(rec), Some(check))
     }
 
     fn open_pinned(&self, source: &str, sink: Sink) -> Box<dyn Send> {
-        Box::new(PulseCapture::start(source, BLOCK_SAMPLES, sink))
+        Box::new(PulseCapture::start(source, BLOCK_SAMPLES, sink, self.reverify))
     }
 
     fn list_sources(&self) -> Result<Vec<SourceInfo>, String> {

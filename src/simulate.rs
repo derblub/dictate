@@ -256,18 +256,19 @@ pub fn run_with_fallback(cfg: &Config, file: &Path, realtime: bool, allow_fallba
     if let Some(ms) = std::env::var("DICTATE_SIM_TAIL_MS").ok().and_then(|v| v.parse::<usize>().ok()) {
         pcm.extend(std::iter::repeat_n(0.0, ms * RATE / 1000));
     }
-    let mut tun = Tuning::from_config(cfg);
+    let session = crate::core_options::session(cfg);
+    let mut tun = Tuning::from_options(&session);
     if let Ok(s) = std::env::var("DICTATE_TUNE") {
         apply_tune_env(&mut tun, &s)?;
     }
-    let mut loaded = crate::engine::load_with_fallback_opts(cfg, allow_fallback)?;
+    let mut loaded = crate::engine::load_with_fallback(&crate::core_options::engine(cfg), allow_fallback)?;
     if loaded.status.fallback {
         eprintln!("dictate: {}", loaded.status.reason);
     }
     // Aufwärmen: der erste CUDA-Durchlauf ist deutlich langsamer (der Daemon sollte das nach dem Laden auch tun)
     crate::engine::warm_up(loaded.engine.as_mut())?;
 
-    let mut streamer = Streamer::with_tuning(cfg, tun);
+    let mut streamer = Streamer::with_tuning(&session, tun);
     let stdout = std::io::stdout();
     let mut emit = |v: &Value| {
         let mut out = stdout.lock();
@@ -346,7 +347,7 @@ mod tests {
             partials: 3,
             ..Report::default()
         };
-        let lines = report_lines(&rep, &Tuning::from_config(&crate::config::Config::default()));
+        let lines = report_lines(&rep, &Tuning::from_options(&crate::core_options::session(&crate::config::Config::default())));
         let all = lines.join("\n");
         assert!(!all.contains("DICTATE-PRIVACY-MARKER-7f3a") && !all.contains("zwei"), "{all}");
         assert!(lines.iter().any(|l| l.starts_with("summary {") && l.contains("\"words\":3")), "{all}");
@@ -364,7 +365,7 @@ mod tests {
 
     #[test]
     fn tune_env_parses() {
-        let mut t = Tuning::from_config(&Config::default());
+        let mut t = Tuning::from_options(&crate::core_options::session(&Config::default()));
         apply_tune_env(&mut t, "final_beam=2, speculative_ms=off,final_ctx_margin=256").unwrap();
         assert_eq!(t.final_beam, 2);
         assert_eq!(t.speculative_ms, None);

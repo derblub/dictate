@@ -34,6 +34,7 @@ jobs:
       - run: scripts/ci-setup-arch.sh
       - run: echo /opt/cuda/bin >> "$GITHUB_PATH"
       - run: scripts/check.sh --only fmt
+      - run: scripts/check.sh --only xref
       - run: scripts/check.sh --only licenses
       - run: scripts/check.sh --only clippy
 

@@ -40,12 +40,61 @@
 //! 5. Ist die Sprache seit `speculative_ms` vorbei, läuft der finale Durchlauf der Phrase vorab. Kommt keine neue
 //!    Sprache, verwendet das Festschreiben bzw. `finish` dieses Ergebnis, die Finalisierung kostet dann nur noch VAD.
 
-use crate::config::Config;
 use crate::engine::{DecodeOpts, Engine};
 use crate::filter;
 use crate::gain::{self, InputGain};
 use std::ops::Range;
 use std::time::Instant;
+
+/// Settings of a dictation session that the streamer reads. The caller builds them from its configuration
+/// (`crate::core_options::session`); the streamer reads no configuration file and no environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionOptions {
+    /// Distance between two passes (at least 20 ms)
+    pub step_ms: u64,
+    /// Silence after speech that commits a phrase
+    pub commit_silence_ms: u64,
+    /// Longest phrase before a forced cut (at least 2000 ms)
+    pub max_phrase_ms: u64,
+    /// Highest gain for quiet inputs (`gain.rs`)
+    pub max_gain_db: u32,
+    /// Beam size of the final pass (at least 1)
+    pub final_beam_size: usize,
+    /// Phrases the filter drops (`filter.rs`)
+    pub blocklist: Vec<String>,
+    /// Fixed part of the prompt in front of the committed text: initial prompt and vocabulary terms, already cut to
+    /// their length (`pipeline::vocabulary::prompt_base`)
+    pub initial_prompt: String,
+}
+
+impl Default for SessionOptions {
+    /// The numbers of the default configuration, without blocklist and prompt (a test in `core_options` keeps the
+    /// numbers equal to `Config::default()`).
+    fn default() -> Self {
+        SessionOptions {
+            step_ms: 250,
+            commit_silence_ms: 700,
+            max_phrase_ms: 15_000,
+            max_gain_db: 30,
+            final_beam_size: 1,
+            blocklist: Vec::new(),
+            initial_prompt: String::new(),
+        }
+    }
+}
+
+/// End of `s` with at most `max` characters, starting at a word boundary (the whole string if it is short enough).
+pub fn tail_chars(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max {
+        return s.to_string();
+    }
+    let tail: String = s.chars().skip(n - max).collect();
+    match tail.find(' ') {
+        Some(i) => tail[i + 1..].to_string(),
+        None => tail,
+    }
+}
 
 /// Abtastrate (fest, 16 kHz mono)
 pub const RATE: usize = 16_000;
@@ -102,13 +151,13 @@ pub struct Tuning {
 }
 
 impl Tuning {
-    pub fn from_config(cfg: &Config) -> Self {
+    pub fn from_options(opts: &SessionOptions) -> Self {
         Tuning {
             partial_beam: 1,
             partial_ctx_min: 384,
             partial_ctx_margin: 64,
             final_ctx_margin: None,
-            final_beam: cfg.final_beam_size.max(1),
+            final_beam: opts.final_beam_size.max(1),
             vad_overlap_ms: 1000,
             lead_max_ms: 1000,
             lead_keep_ms: 300,
@@ -200,25 +249,25 @@ pub struct Streamer {
 }
 
 impl Streamer {
-    pub fn new(cfg: &Config) -> Self {
-        Self::with_tuning(cfg, Tuning::from_config(cfg))
+    pub fn new(opts: &SessionOptions) -> Self {
+        Self::with_tuning(opts, Tuning::from_options(opts))
     }
 
-    pub fn with_tuning(cfg: &Config, tun: Tuning) -> Self {
+    pub fn with_tuning(opts: &SessionOptions, tun: Tuning) -> Self {
         Streamer {
             tun,
-            blocklist: cfg.blocklist.clone(),
-            initial_prompt: crate::pipeline::vocabulary::prompt_base(cfg),
-            step: ms(cfg.step_ms).max(ms(20)),
-            commit_silence: ms(cfg.commit_silence_ms),
-            max_phrase: ms(cfg.max_phrase_ms).max(ms(2000)),
-            gain: InputGain::new(cfg.max_gain_db),
+            blocklist: opts.blocklist.clone(),
+            initial_prompt: opts.initial_prompt.clone(),
+            step: ms(opts.step_ms).max(ms(20)),
+            commit_silence: ms(opts.commit_silence_ms),
+            max_phrase: ms(opts.max_phrase_ms).max(ms(2000)),
+            gain: InputGain::new(opts.max_gain_db),
             phrase: Vec::new(),
             phrase_origin: 0,
             ranges: Vec::new(),
             vad_upto: 0,
             since_tick: 0,
-            next_due: ms(cfg.step_ms).max(ms(20)),
+            next_due: ms(opts.step_ms).max(ms(20)),
             committed: String::new(),
             confirmed: Vec::new(),
             prev_tail: Vec::new(),
@@ -234,14 +283,14 @@ impl Streamer {
 
     /// Übernimmt geänderte Einstellungen für die nächsten Durchläufe (Sprache, Modell und Threads gehören
     /// der Engine, nicht dem Streamer). Laufende Phrasen bleiben unberührt.
-    pub fn apply_config(&mut self, cfg: &Config) {
-        self.blocklist = cfg.blocklist.clone();
-        self.initial_prompt = crate::pipeline::vocabulary::prompt_base(cfg);
-        self.step = ms(cfg.step_ms).max(ms(20));
-        self.commit_silence = ms(cfg.commit_silence_ms);
-        self.max_phrase = ms(cfg.max_phrase_ms).max(ms(2000));
-        self.tun.final_beam = cfg.final_beam_size.max(1);
-        self.gain.set_max_gain_db(cfg.max_gain_db);
+    pub fn apply_options(&mut self, opts: &SessionOptions) {
+        self.blocklist = opts.blocklist.clone();
+        self.initial_prompt = opts.initial_prompt.clone();
+        self.step = ms(opts.step_ms).max(ms(20));
+        self.commit_silence = ms(opts.commit_silence_ms);
+        self.max_phrase = ms(opts.max_phrase_ms).max(ms(2000));
+        self.tun.final_beam = opts.final_beam_size.max(1);
+        self.gain.set_max_gain_db(opts.max_gain_db);
     }
 
     pub fn tuning(&self) -> &Tuning {
@@ -368,7 +417,7 @@ impl Streamer {
     /// Prompt: der feste Teil (`initial_prompt` + Vokabular-Begriffe, höchstens 200 Zeichen) bleibt vorn, dahinter
     /// das Ende des bisher festgeschriebenen Texts (`prompt_chars`, ab einer Wortgrenze).
     fn prompt(&self) -> String {
-        let tail = crate::pipeline::vocabulary::tail_chars(&self.committed, self.tun.prompt_chars);
+        let tail = tail_chars(&self.committed, self.tun.prompt_chars);
         filter::join(&self.initial_prompt, &tail)
     }
 
@@ -509,7 +558,7 @@ impl Streamer {
     /// letzten halben Fensterlänge beginnen, werden fester Text, das Fenster beginnt kurz vor dem ersten verbliebenen
     /// Wort (die letzte halbe Fensterlänge bleibt als Kontext). Ohne Wortzeiten oder mit nur einem Wort bleibt es.
     /// Nur Anzeige: der finale Durchlauf sieht immer die ganze Phrase.
-    fn advance_window(&mut self, segs: &[crate::engine::Segment], from: usize, len: usize, window: std::time::Duration) {
+    fn advance_window(&mut self, segs: &[crate::segment::Segment], from: usize, len: usize, window: std::time::Duration) {
         let window_ms = window.as_millis() as i64;
         let region_ms = ((len - from) / 16) as i64;
         if region_ms <= window_ms || segs.len() < 2 {
@@ -517,7 +566,7 @@ impl Streamer {
         }
         let keep_from = region_ms - window_ms / 2;
         // Das Fenster beginnt an einem Wortanfang (Segment mit Leerzeichen davor), nie an einem Satzzeichen
-        let starts_word = |s: &crate::engine::Segment| s.text.starts_with(char::is_whitespace);
+        let starts_word = |s: &crate::segment::Segment| s.text.starts_with(char::is_whitespace);
         let k = segs.iter().position(|s| s.t0_ms >= keep_from && starts_word(s)).or_else(|| segs.iter().rposition(starts_word));
         // Das Fenster beginnt eine halbe Frame-Länge (40 ms) vor dem ersten verbliebenen Wort
         let Some(k) = k.filter(|k| *k > 0) else { return };
@@ -661,7 +710,7 @@ impl Streamer {
 
 /// Hängt Wort-Segmente einer Engine mit `preview_window` unverändert an `acc`. Das erste Wort einer Erkennung trägt kein
 /// Leerzeichen davor; folgt es auf schon festen Text, kommt eins dazwischen (das Fenster beginnt immer an einem Wort).
-fn append_words(acc: &mut String, segs: &[crate::engine::Segment]) {
+fn append_words(acc: &mut String, segs: &[crate::segment::Segment]) {
     let Some(first) = segs.first() else { return };
     if !acc.is_empty() && !first.text.starts_with(char::is_whitespace) {
         acc.push(' ');
@@ -734,8 +783,7 @@ mod tests {
 
     #[test]
     fn confirmed_never_shrinks_on_revision() {
-        let cfg = Config::default();
-        let mut s = Streamer::new(&cfg);
+        let mut s = Streamer::new(&SessionOptions::default());
         s.agree(w("eins zwei drei"), false);
         s.agree(w("eins zwei drei vier"), false);
         assert_eq!(s.confirmed, w("eins zwei drei"));
@@ -790,7 +838,7 @@ mod tests {
     /// Kurze Sprechpausen bleiben im finalen Durchlauf, lange werden herausgeschnitten.
     #[test]
     fn final_spans_keep_short_pauses() {
-        let mut s = Streamer::new(&Config::default());
+        let mut s = Streamer::new(&SessionOptions::default());
         s.phrase = vec![0.0; ms(6000)];
         s.ranges = vec![ms(500)..ms(1500), ms(1900)..ms(2500), ms(4000)..ms(5000)];
         // 250 ms Vorlauf zur ersten Sprache; die kurze Pause bleibt, die lange fällt weg.
@@ -810,10 +858,10 @@ mod tests {
             fn capabilities(&self) -> Capabilities {
                 TEST_CAPS
             }
-            fn decode_final(&mut self, _: &[f32], _: &DecodeOpts) -> anyhow::Result<Vec<crate::engine::Segment>> {
+            fn decode_final(&mut self, _: &[f32], _: &DecodeOpts) -> anyhow::Result<Vec<crate::segment::Segment>> {
                 Ok(Vec::new())
             }
-            fn decode_partial(&mut self, pcm: &[f32], _: &DecodeOpts) -> anyhow::Result<Vec<crate::engine::Segment>> {
+            fn decode_partial(&mut self, pcm: &[f32], _: &DecodeOpts) -> anyhow::Result<Vec<crate::segment::Segment>> {
                 self.dec_peak = self.dec_peak.max(pcm.iter().fold(0.0, |m, x| m.max(x.abs())));
                 Ok(Vec::new())
             }
@@ -824,7 +872,7 @@ mod tests {
             }
         }
         let run = |max_gain_db: u32| {
-            let cfg = Config { max_gain_db, ..Config::default() };
+            let cfg = SessionOptions { max_gain_db, ..SessionOptions::default() };
             let mut s = Streamer::new(&cfg);
             let mut t = Peek { vad_peak: 0.0, dec_peak: 0.0 };
             s.push(&vec![0.0002; ms(500)]);
@@ -850,10 +898,10 @@ mod tests {
             fn capabilities(&self) -> Capabilities {
                 TEST_CAPS
             }
-            fn decode_final(&mut self, _: &[f32], _: &DecodeOpts) -> anyhow::Result<Vec<crate::engine::Segment>> {
+            fn decode_final(&mut self, _: &[f32], _: &DecodeOpts) -> anyhow::Result<Vec<crate::segment::Segment>> {
                 Ok(Vec::new())
             }
-            fn decode_partial(&mut self, _: &[f32], _: &DecodeOpts) -> anyhow::Result<Vec<crate::engine::Segment>> {
+            fn decode_partial(&mut self, _: &[f32], _: &DecodeOpts) -> anyhow::Result<Vec<crate::segment::Segment>> {
                 Ok(Vec::new())
             }
             fn speech_ranges(&mut self, pcm: &[f32]) -> anyhow::Result<Vec<Range<usize>>> {
@@ -863,7 +911,7 @@ mod tests {
                 Ok(a.zip(b).map(|(a, b)| a..b + 1).into_iter().collect())
             }
         }
-        let mut s = Streamer::new(&Config::default());
+        let mut s = Streamer::new(&SessionOptions::default());
         let mut t = ColdStart;
         let tone: Vec<f32> = (0..ms(4000)).map(|i| 0.1 * (i as f32 * 0.2).sin().signum()).collect();
         s.push(&vec![0.0; ms(500)]);
@@ -877,7 +925,7 @@ mod tests {
 
     #[test]
     fn partial_ctx_is_clamped() {
-        let s = Streamer::new(&Config::default());
+        let s = Streamer::new(&SessionOptions::default());
         assert_eq!(s.partial_ctx(RATE), s.tun.partial_ctx_min);
         assert_eq!(s.partial_ctx(RATE * 29), 1500);
         assert_eq!(s.partial_ctx(RATE * 10), 500 + s.tun.partial_ctx_margin);
@@ -894,21 +942,21 @@ mod tests {
         fn capabilities(&self) -> Capabilities {
             Capabilities { vocabulary_prompt: false, language_hint: false, preview_window: self.window, warmup: false }
         }
-        fn decode_final(&mut self, _: &[f32], _: &DecodeOpts) -> anyhow::Result<Vec<crate::engine::Segment>> {
+        fn decode_final(&mut self, _: &[f32], _: &DecodeOpts) -> anyhow::Result<Vec<crate::segment::Segment>> {
             Ok(Vec::new())
         }
-        fn decode_partial(&mut self, pcm: &[f32], opts: &DecodeOpts) -> anyhow::Result<Vec<crate::engine::Segment>> {
+        fn decode_partial(&mut self, pcm: &[f32], opts: &DecodeOpts) -> anyhow::Result<Vec<crate::segment::Segment>> {
             assert_eq!(opts.prompt, "", "an engine without a prompt must not get one");
             self.lens.push(pcm.len());
             // ein Wort je Lauf gleicher Werte von mindestens 400 ms (unabhängig davon, wo das Fenster beginnt)
-            let mut out: Vec<crate::engine::Segment> = Vec::new();
+            let mut out: Vec<crate::segment::Segment> = Vec::new();
             let mut i = 0;
             while i < pcm.len() {
                 let j = pcm[i..].iter().position(|x| *x != pcm[i]).map_or(pcm.len(), |p| i + p);
                 if j - i >= ms(400) {
                     let n = (pcm[i] * 100.0).round() as u32;
                     let text = if out.is_empty() { format!("w{n}") } else { format!(" w{n}") };
-                    out.push(crate::engine::Segment { text, t0_ms: (i / 16) as i64, t1_ms: (j / 16) as i64, no_speech_prob: 0.0 });
+                    out.push(crate::segment::Segment { text, t0_ms: (i / 16) as i64, t1_ms: (j / 16) as i64, no_speech_prob: 0.0 });
                 }
                 i = j;
             }
@@ -925,7 +973,7 @@ mod tests {
     }
 
     fn feed(window: Option<std::time::Duration>, blocks_total: u32) -> (Streamer, Windowed, Vec<Partial>) {
-        let cfg = Config { max_gain_db: 0, max_phrase_ms: 60_000, ..Config::default() };
+        let cfg = SessionOptions { max_gain_db: 0, max_phrase_ms: 60_000, ..SessionOptions::default() };
         let mut s = Streamer::new(&cfg);
         let mut t = Windowed { lens: Vec::new(), window };
         let mut shown = Vec::new();
@@ -981,7 +1029,7 @@ mod tests {
 
     #[test]
     fn appended_words_get_one_space_at_the_seam() {
-        let seg = |t: &str| crate::engine::Segment { text: t.into(), t0_ms: 0, t1_ms: 0, no_speech_prob: 0.0 };
+        let seg = |t: &str| crate::segment::Segment { text: t.into(), t0_ms: 0, t1_ms: 0, no_speech_prob: 0.0 };
         let mut acc = String::new();
         append_words(&mut acc, &[seg("Der"), seg(" Daemon"), seg(",")]);
         assert_eq!(acc, "Der Daemon,");

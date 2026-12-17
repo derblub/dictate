@@ -35,7 +35,8 @@
 mod parakeet;
 mod whisper;
 
-use crate::config::Config;
+/// Engines return [`Segment`]s; the type lives in the core (`crate::segment`).
+pub use crate::segment::Segment;
 use anyhow::Result;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -116,14 +117,45 @@ pub fn cuda_device_present() -> bool {
     }
 }
 
-/// Whether automatic CUDA-to-Parakeet fallback is disabled via `DICTATE_NO_FALLBACK` (any non-empty value except
+/// Whether a value of `DICTATE_NO_FALLBACK` disables automatic CUDA-to-Parakeet fallback (any non-empty value except
 /// `"0"` or `"false"`, case-insensitive). Set by measurement harnesses (`scripts/check.sh` `speech` / `gpu`) so
-/// Whisper benchmarks never silently run on Parakeet (52-M6).
-pub fn no_fallback_env() -> bool {
-    std::env::var("DICTATE_NO_FALLBACK").ok().is_some_and(|v| {
+/// Whisper benchmarks never silently run on Parakeet (52-M6). The engine reads no environment: `main` reads the
+/// variable once and passes `allow_fallback` down.
+pub fn fallback_disabled_by(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
         let t = v.trim();
         !t.is_empty() && t != "0" && !t.eq_ignore_ascii_case("false")
     })
+}
+
+/// What an engine needs to load: model and Silero VAD paths, CPU threads and the language hint. The caller builds it
+/// from its configuration (`crate::core_options::engine`); the engine reads no configuration file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineOptions {
+    /// Whisper model file or Parakeet model folder
+    pub model_path: PathBuf,
+    /// Silero VAD model file (always required: the VAD is never switched off)
+    pub vad_model_path: PathBuf,
+    /// CPU threads (at least 1)
+    pub threads: usize,
+    /// Language hint (`"de"`, `"auto"`, …); only engines with `Capabilities::language_hint` use it
+    pub language: String,
+}
+
+impl EngineOptions {
+    /// The same options with another model (fallback to Parakeet, profile models).
+    pub fn with_model_path(&self, model_path: PathBuf) -> EngineOptions {
+        EngineOptions { model_path, ..self.clone() }
+    }
+}
+
+/// Options of a decode over a whole recording ([`decode_batch`], `dictate transcribe` without `--stream`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodeOptions {
+    /// 1 = greedy, >1 = beam search
+    pub beam_size: usize,
+    /// Fixed prompt part (initial prompt and vocabulary terms, `pipeline::vocabulary::prompt_base`)
+    pub prompt: String,
 }
 
 /// Build capabilities and runtime GPU visibility used by E6 fallback planning (injectable in tests).
@@ -140,16 +172,10 @@ pub struct CudaFallbackEnv {
 impl CudaFallbackEnv {
     /// Real environment for this binary: only probes CUDA when built with the `cuda` feature (`dictate-cpu` never
     /// searches for a GPU).
-    pub fn real() -> Self {
+    pub fn real(allow_fallback: bool) -> Self {
         let cuda_build = cfg!(feature = "cuda");
         let cuda_available = if cuda_build { cuda_device_present() } else { false };
-        CudaFallbackEnv {
-            cuda_build,
-            onnx_build: cfg!(feature = "onnx"),
-            cuda_available,
-            parakeet_path: crate::models::parakeet_int8_path(),
-            allow_fallback: !no_fallback_env(),
-        }
+        CudaFallbackEnv { cuda_build, onnx_build: cfg!(feature = "onnx"), cuda_available, parakeet_path: crate::models::parakeet_int8_path(), allow_fallback }
     }
 }
 
@@ -192,9 +218,9 @@ pub enum GlobalPlan {
 /// - A CUDA build (`cuda`) never silently falls back to Whisper on the CPU (RTF 4.3). When no CUDA GPU is found (or
 ///   GPU loading failed), it selects Parakeet int8 (CPU) if ONNX is compiled in and Parakeet int8 + Silero VAD are
 ///   installed; otherwise it returns a clear message pointing to `dictate-cpu` and Settings › Model.
-pub fn plan_global(cfg: &Config, env: &CudaFallbackEnv, runtime_gpu_failure: Option<&str>) -> GlobalPlan {
-    let configured_path = cfg.model_path();
-    let vad_path = cfg.vad_model_path();
+pub fn plan_global(opts: &EngineOptions, env: &CudaFallbackEnv, runtime_gpu_failure: Option<&str>) -> GlobalPlan {
+    let configured_path = opts.model_path.clone();
+    let vad_path = opts.vad_model_path.clone();
     let configured_str = configured_path.display().to_string();
 
     if crate::models::is_parakeet_path(&configured_path) {
@@ -338,14 +364,6 @@ pub fn check_profile_cuda(model_path: &Path, env: &CudaFallbackEnv) -> Option<St
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Segment {
-    pub text: String,
-    pub t0_ms: i64,
-    pub t1_ms: i64,
-    pub no_speech_prob: f32,
-}
-
 /// Parameter eines Durchlaufs. `audio_ctx` und `beam_size` sind Begriffe von Whisper; Engines, die sie nicht
 /// kennen, ignorieren sie.
 #[derive(Debug, Clone)]
@@ -433,22 +451,22 @@ pub trait Engine: Send {
 /// Lädt die Engine der Konfiguration. Einzige Stelle, die einen konkreten Typ nennt.
 ///
 /// Gewählt wird nach `model`: Dateien für Whisper, Ordner für Parakeet (Feature `onnx`).
-pub fn load(cfg: &Config) -> Result<Box<dyn Engine>> {
-    let path = cfg.model_path();
+pub fn load(opts: &EngineOptions) -> Result<Box<dyn Engine>> {
+    let path = &opts.model_path;
     if path.is_dir() {
         #[cfg(feature = "onnx")]
-        return Ok(Box::new(parakeet::ParakeetEngine::load(cfg)?));
+        return Ok(Box::new(parakeet::ParakeetEngine::load(opts)?));
         #[cfg(not(feature = "onnx"))]
-        anyhow::bail!("{}", crate::config::no_onnx_message());
+        anyhow::bail!("{}", crate::models::no_onnx_message());
     }
-    if cfg!(all(feature = "onnx", not(feature = "cuda"))) && path == crate::models::parakeet_int8_path() {
+    if cfg!(all(feature = "onnx", not(feature = "cuda"))) && *path == crate::models::parakeet_int8_path() {
         return Err(model_file_err(format!(
             "Parakeet model folder not found: {}. Download {} on the Model page in dictate-settings.",
             path.display(),
             crate::models::PARAKEET_INT8_ID
         )));
     }
-    Ok(Box::new(whisper::WhisperEngine::load(cfg)?))
+    Ok(Box::new(whisper::WhisperEngine::load(opts)?))
 }
 
 /// Engine together with the [`EngineStatus`] describing which backend was selected and why (E6).
@@ -457,30 +475,25 @@ pub struct LoadedEngine {
     pub status: EngineStatus,
 }
 
-/// Loads the configured global engine using the E6 CUDA fallback policy (used by CLI `transcribe` / `--stream`).
-pub fn load_with_fallback(cfg: &Config) -> Result<LoadedEngine> {
-    load_with_fallback_opts(cfg, !no_fallback_env())
-}
-
-/// Like [`load_with_fallback`], with an explicit `allow_fallback` switch (`--no-fallback` / `DICTATE_NO_FALLBACK`, 52-M6).
-pub fn load_with_fallback_opts(cfg: &Config, allow_fallback: bool) -> Result<LoadedEngine> {
-    let mut env = CudaFallbackEnv::real();
-    env.allow_fallback = allow_fallback && !no_fallback_env();
-    match plan_global(cfg, &env, None) {
+/// Loads the configured global engine using the E6 CUDA fallback policy (used by CLI `transcribe` / `--stream` and
+/// `bench`). `allow_fallback` is `false` with `--no-fallback` or `DICTATE_NO_FALLBACK` (read by `main`, 52-M6).
+pub fn load_with_fallback(opts: &EngineOptions, allow_fallback: bool) -> Result<LoadedEngine> {
+    let env = CudaFallbackEnv::real(allow_fallback);
+    match plan_global(opts, &env, None) {
         GlobalPlan::Unavailable { problem, status, .. } => {
-            if status.cuda_unavailable || crate::models::model_engine_problem(&cfg.model_path(), env.onnx_build).is_some() {
+            if status.cuda_unavailable || crate::models::model_engine_problem(&opts.model_path, env.onnx_build).is_some() {
                 anyhow::bail!("{problem}");
             }
             // Keep the detailed path-specific CLI errors from `load` (e.g. missing Parakeet folder or VAD path).
-            let engine = load(cfg)?;
+            let engine = load(opts)?;
             Ok(LoadedEngine { engine, status })
         }
         GlobalPlan::FallbackParakeet { path, status } => {
             tracing::warn!("speech engine: {} ({})", status.engine, status.reason);
-            let engine = load(&cfg.with_model(&path.display().to_string()))?;
+            let engine = load(&opts.with_model_path(path))?;
             Ok(LoadedEngine { engine, status })
         }
-        GlobalPlan::Configured { status } => match load(cfg) {
+        GlobalPlan::Configured { status } => match load(opts) {
             Ok(engine) => {
                 tracing::info!("speech engine: {} ({})", status.engine, status.reason);
                 Ok(LoadedEngine { engine, status })
@@ -488,10 +501,10 @@ pub fn load_with_fallback_opts(cfg: &Config, allow_fallback: bool) -> Result<Loa
             Err(err) => {
                 if let Some(failure) = cuda_failure(&err) {
                     let detail = failure.to_string();
-                    match plan_global(cfg, &env, Some(&detail)) {
+                    match plan_global(opts, &env, Some(&detail)) {
                         GlobalPlan::FallbackParakeet { path, status } => {
                             tracing::warn!("speech engine: {} ({})", status.engine, status.reason);
-                            let engine = load(&cfg.with_model(&path.display().to_string()))?;
+                            let engine = load(&opts.with_model_path(path))?;
                             return Ok(LoadedEngine { engine, status });
                         }
                         GlobalPlan::Unavailable { problem, .. } => anyhow::bail!("{problem}"),
@@ -524,11 +537,10 @@ pub fn warm_up(engine: &mut dyn Engine) -> Result<()> {
     Ok(())
 }
 
-/// Ganze Aufnahme in einem Durchlauf (`dictate transcribe` ohne `--stream`): Vokabular-Prompt aus der Konfiguration,
+/// Ganze Aufnahme in einem Durchlauf (`dictate transcribe` ohne `--stream`): Vokabular-Prompt aus den Optionen,
 /// soweit die Engine ihn auswertet.
-pub fn decode_batch(engine: &mut dyn Engine, cfg: &Config, pcm: &[f32], audio_ctx: Option<i32>) -> Result<Vec<Segment>> {
-    let prompt = crate::pipeline::vocabulary::prompt_base(cfg);
-    let opts = DecodeOpts { audio_ctx, beam_size: cfg.final_beam_size, prompt: engine.capabilities().prompt(&prompt) };
+pub fn decode_batch(engine: &mut dyn Engine, options: &DecodeOptions, pcm: &[f32], audio_ctx: Option<i32>) -> Result<Vec<Segment>> {
+    let opts = DecodeOpts { audio_ctx, beam_size: options.beam_size, prompt: engine.capabilities().prompt(&options.prompt) };
     engine.decode_final(pcm, &opts)
 }
 
@@ -631,9 +643,14 @@ mod tests {
         assert!(e.calls.is_empty());
     }
 
+    /// Options as the default configuration builds them, with the given model and VAD paths.
+    fn test_options(model: &std::path::Path, vad: &std::path::Path) -> EngineOptions {
+        EngineOptions { model_path: model.to_path_buf(), vad_model_path: vad.to_path_buf(), threads: 4, language: "de".into() }
+    }
+
     #[test]
     fn batch_prompt_follows_the_capabilities() {
-        let cfg = Config { initial_prompt: "Hinweis".into(), ..Config::default() };
+        let cfg = DecodeOptions { beam_size: 1, prompt: "Hinweis".into() };
         let mut e = Fake::default();
         decode_batch(&mut e, &cfg, &[0.0; 16_000], None).unwrap();
         assert!(e.prompts[0].contains("Hinweis"), "{:?}", e.prompts);
@@ -649,7 +666,7 @@ mod tests {
     fn loading_a_parakeet_folder_without_onnx_names_the_cause() {
         let dir = std::env::temp_dir().join(format!("dictate-engine-onnx-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let cfg = Config { model: dir.display().to_string(), ..Config::default() };
+        let cfg = test_options(&dir, &dir.join("ggml-silero-v5.1.2.bin"));
         let error = load(&cfg).err().expect("a folder cannot load without the ONNX engine").to_string();
         assert!(error.contains("no ONNX support") && error.contains("Whisper"), "{error}");
         assert!(!error.contains("Silero VAD is missing"), "{error}");
@@ -674,7 +691,7 @@ mod tests {
             }
         };
 
-        let cfg_whisper = Config { model: whisper.display().to_string(), vad_model: vad.display().to_string(), ..Config::default() };
+        let cfg_whisper = test_options(&whisper, &vad);
 
         // 1. CUDA build with GPU available: Whisper (CUDA) unchanged.
         let env_gpu = CudaFallbackEnv { cuda_build: true, onnx_build: true, cuda_available: true, parakeet_path: parakeet.clone(), allow_fallback: true };
@@ -756,7 +773,7 @@ mod tests {
 
         // 7. `dictate-cpu` (ONNX without CUDA): starts with Parakeet directly, never falls back or flags cuda_unavailable.
         let env_cpu_pkg = CudaFallbackEnv { cuda_build: false, onnx_build: true, cuda_available: false, parakeet_path: parakeet.clone(), allow_fallback: true };
-        let cfg_parakeet = Config { model: parakeet.display().to_string(), vad_model: vad.display().to_string(), ..Config::default() };
+        let cfg_parakeet = test_options(&parakeet, &vad);
         match plan_global(&cfg_parakeet, &env_cpu_pkg, None) {
             GlobalPlan::Configured { status } => {
                 assert_eq!(status.engine, "Parakeet (CPU)");

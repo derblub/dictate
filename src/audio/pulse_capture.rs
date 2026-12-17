@@ -58,7 +58,7 @@
 //!
 //! Löcher im Datenstrom (`PeekResult::Hole`) werden wie bei `pa_simple` übergangen.
 
-use crate::audio::{Capture, Sink, SAMPLE_RATE};
+use super::{Capture, Sink, SAMPLE_RATE};
 use libpulse_binding::callbacks::ListResult;
 use libpulse_binding::context::subscribe::InterestMaskSet;
 use libpulse_binding::context::{Context, FlagSet as CtxFlags, State as CtxState};
@@ -75,7 +75,7 @@ use std::io::{Read, Write};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -87,8 +87,8 @@ const DEFAULT_SOURCE: &str = "@DEFAULT_SOURCE@";
 const SETUP_TIMEOUT: Duration = Duration::from_secs(3);
 /// Liefert der bestätigte Stream so lange keinen Block, ist er ausgefallen.
 pub const NO_DATA: Duration = Duration::from_secs(2);
-/// Abstand der erneuten Prüfung der Quelle in Millisekunden (Tests verkürzen ihn).
-pub static REVERIFY_MS: AtomicU64 = AtomicU64::new(5_000);
+/// Abstand der erneuten Prüfung der Quelle (Vorgabe von [`crate::audio::PulseSource`]; Tests geben einen kürzeren).
+pub const REVERIFY: Duration = Duration::from_secs(5);
 /// Langsame Sicherheitsprüfung der Standardquelle, falls ein Ereignis des Servers ausbleibt. Das Ereignis ist der Weg; diese
 /// Anfrage kostet einmal je Minute einen Rundlauf.
 const DEFAULT_RECHECK: Duration = Duration::from_secs(60);
@@ -97,10 +97,6 @@ const DEFAULT_RECHECK: Duration = Duration::from_secs(60);
 const LOST_RETRY: Duration = Duration::from_millis(250);
 /// So lange wartet der Tastendruck auf die Bestätigung der Standardquelle ([`PulseCapture::confirmer`]).
 pub const CONFIRM_WAIT: Duration = Duration::from_millis(300);
-
-fn reverify() -> Duration {
-    Duration::from_millis(REVERIFY_MS.load(Ordering::Relaxed))
-}
 
 /// Größte Zahl offener Anfragen an den Server, die ein Reader je hielt (Messung für Tests: sie bleibt klein).
 pub static OPS_PEAK: AtomicUsize = AtomicUsize::new(0);
@@ -129,8 +125,8 @@ pub struct PulseCapture {
 
 impl PulseCapture {
     /// Öffnet `source` (leer = Standardquelle) und liefert Blöcke von `fragment_samples` Proben an `sink`. Der Sink darf
-    /// nicht blockieren.
-    pub fn start(source: &str, fragment_samples: usize, sink: Sink) -> PulseCapture {
+    /// nicht blockieren. `reverify` ist der Abstand der erneuten Prüfung der Quelle ([`REVERIFY`]).
+    pub fn start(source: &str, fragment_samples: usize, sink: Sink, reverify: Duration) -> PulseCapture {
         let stop = Arc::new(AtomicBool::new(false));
         let (wake_tx, wake_rx) = UnixStream::pair().expect("Wecksignal anlegen");
         let _ = wake_tx.set_nonblocking(true);
@@ -144,7 +140,7 @@ impl PulseCapture {
             .spawn(move || {
                 // Der Sink wandert nur in diesen Thread; Rc ist hier erlaubt, weil er ihn nie verlässt.
                 let shared_sink: SharedSink = Rc::new(RefCell::new(sink));
-                let result = run(&source, fragment_samples, stop2.clone(), wake_rx, shared_sink.clone(), requests2.clone());
+                let result = run(&source, fragment_samples, reverify, stop2.clone(), wake_rx, shared_sink.clone(), requests2.clone());
                 // wer noch auf eine Antwort wartet, bekommt keine mehr
                 requests2.lock().unwrap_or_else(|e| e.into_inner()).clear();
                 if let Err(e) = result {
@@ -186,7 +182,7 @@ impl Drop for PulseCapture {
         self.stop.store(true, Ordering::SeqCst);
         let _ = (&self.wake).write(&[1]);
         if let Some(h) = self.handle.take() {
-            if !crate::audio::join_with_timeout(h, STOP_JOIN) {
+            if !super::join_with_timeout(h, STOP_JOIN) {
                 // Nach dem Stoppzeichen liefert der Reader nichts mehr; der Thread ist nur noch im Abbau.
                 tracing::warn!("audio reader does not stop within {} ms, detaching it", STOP_JOIN.as_millis());
             }
@@ -213,6 +209,8 @@ struct Core {
     ready_at: Option<Instant>,
     last_data: Option<Instant>,
     next_verify: Option<Instant>,
+    /// Abstand der erneuten Prüfung ([`REVERIFY`], in Tests kürzer)
+    reverify: Duration,
     first: bool,
     /// Proben, die noch keinen ganzen Block füllen
     acc: Vec<f32>,
@@ -237,7 +235,7 @@ struct Core {
 }
 
 impl Core {
-    fn new(expected_name: String, expected_index: u32, default_mode: bool, now: Instant) -> Core {
+    fn new(expected_name: String, expected_index: u32, default_mode: bool, reverify: Duration, now: Instant) -> Core {
         Core {
             expected_name,
             expected_index,
@@ -252,6 +250,7 @@ impl Core {
             ready_at: None,
             last_data: None,
             next_verify: None,
+            reverify,
             first: true,
             acc: Vec::new(),
             default_dirty: false,
@@ -353,7 +352,7 @@ impl Core {
                 self.lost_since = None;
                 self.verify_pending = false;
                 self.verify_started = None;
-                self.next_verify = Some(Instant::now() + reverify());
+                self.next_verify = Some(Instant::now() + self.reverify);
             }
             None => {}
         }
@@ -573,7 +572,15 @@ fn next_wait(c: &Core, now: Instant, t0: Instant) -> Result<Duration, String> {
     Ok(wait)
 }
 
-fn run(source: &str, fragment_samples: usize, stop: Arc<AtomicBool>, mut wake_rx: UnixStream, sink: SharedSink, requests: Requests) -> Result<(), String> {
+fn run(
+    source: &str,
+    fragment_samples: usize,
+    reverify: Duration,
+    stop: Arc<AtomicBool>,
+    mut wake_rx: UnixStream,
+    sink: SharedSink,
+    requests: Requests,
+) -> Result<(), String> {
     let t0 = Instant::now();
     tracing::debug!(target: "dictate_capture", stage = "stream_connect");
     let mut ml = Mainloop::new().ok_or("cannot create the audio main loop")?;
@@ -637,7 +644,7 @@ fn run(source: &str, fragment_samples: usize, stop: Arc<AtomicBool>, mut wake_rx
         pump(&mut ml, Duration::from_millis(100))?;
     };
 
-    let core: Slots = Rc::new(RefCell::new(Core::new(expected_name.clone(), expected_index, default_mode, Instant::now())));
+    let core: Slots = Rc::new(RefCell::new(Core::new(expected_name.clone(), expected_index, default_mode, reverify, Instant::now())));
 
     if default_mode {
         // Ereignisse des Servers: jede Änderung am Server (auch eine andere Standardquelle) lässt die Standardquelle neu
@@ -852,7 +859,7 @@ mod tests {
 
     fn core(default_mode: bool) -> (Core, Instant) {
         let now = Instant::now();
-        let mut c = Core::new("m1".into(), 1, default_mode, now);
+        let mut c = Core::new("m1".into(), 1, default_mode, REVERIFY, now);
         c.ready_at = Some(now);
         c.verified = true;
         c.last_data = Some(now);

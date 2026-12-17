@@ -723,6 +723,7 @@ where
     mem.sample_checkpoint();
 
     // 1. Final pass per clip (no file I/O inside the timer; never log or retain transcripts).
+    let decode_options = crate::core_options::decode(cfg);
     let mut clip_results = Vec::with_capacity(clips.len());
     let mut final_ms_all = Vec::with_capacity(clips.len());
     let mut rtf_all = Vec::with_capacity(clips.len());
@@ -737,7 +738,7 @@ where
     for clip in clips {
         let audio_s = clip.pcm.len() as f64 / RATE as f64;
         let t = Instant::now();
-        let segs = engine::decode_batch(engine.as_mut(), cfg, &clip.pcm, None)?;
+        let segs = engine::decode_batch(engine.as_mut(), &decode_options, &clip.pcm, None)?;
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         let rtf = if audio_s > 0.0 { (ms / 1000.0) / audio_s } else { 0.0 };
 
@@ -924,7 +925,7 @@ pub fn run(cfg: &Config, model_spec: &str, dir: &Path, no_preview_cap: bool) -> 
     };
     run_with_loader(
         || {
-            let loaded = engine::load_with_fallback_opts(&loader_cfg, false)?;
+            let loaded = engine::load_with_fallback(&crate::core_options::engine(&loader_cfg), false)?;
             Ok((loaded.engine, loaded.status.engine))
         },
         &bench_cfg,

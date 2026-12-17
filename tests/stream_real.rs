@@ -41,7 +41,7 @@ fn audio(name: &str) -> Vec<f32> {
 }
 
 fn engine() -> Box<dyn Engine> {
-    let mut e = dictate::engine::load(&Config::default()).unwrap();
+    let mut e = dictate::engine::load(&dictate::core_options::engine(&Config::default())).unwrap();
     let warm = vec![0.0f32; 16000];
     e.decode_partial(&warm, &DecodeOpts { audio_ctx: None, beam_size: 1, prompt: "" }).unwrap();
     e
@@ -118,7 +118,7 @@ fn run_stream(name: &str) -> dictate::simulate::Report {
     let mut e = engine();
     let pcm = audio(name);
     let cfg = Config::default();
-    let mut s = Streamer::new(&cfg);
+    let mut s = Streamer::new(&dictate::core_options::session(&cfg));
     let mut emit = |_: &serde_json::Value| {};
     let rep = simulate(e.as_mut(), &mut s, &pcm, false, &mut emit).unwrap();
     println!(

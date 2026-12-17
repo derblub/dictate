@@ -151,7 +151,10 @@ fn format_background_load_error(err: &str) -> String {
     format!("{}: {detail}", protocol::BACKGROUND_LOAD_ERROR_PREFIX)
 }
 
-pub struct RealBackend;
+/// The real engines. `allow_fallback` is `false` with `DICTATE_NO_FALLBACK` (read once by `main`, 52-M6).
+pub struct RealBackend {
+    pub allow_fallback: bool,
+}
 
 struct RealSession {
     engine: Box<dyn Engine>,
@@ -160,14 +163,14 @@ struct RealSession {
 
 impl Backend for RealBackend {
     fn load(&self, cfg: &Config) -> Result<Box<dyn Session>> {
-        let engine = crate::engine::load(cfg)?;
+        let engine = crate::engine::load(&crate::core_options::engine(cfg))?;
         session_with(engine, cfg)
     }
     fn problem(&self, cfg: &Config) -> Option<String> {
-        crate::models::configured_models_problem(cfg).map(|problem| problem.message())
+        crate::models::configured_paths_problem(&cfg.model_path(), &cfg.vad_model_path()).map(|problem| problem.message())
     }
     fn cuda_fallback_env(&self) -> Option<crate::engine::CudaFallbackEnv> {
-        Some(crate::engine::CudaFallbackEnv::real())
+        Some(crate::engine::CudaFallbackEnv::real(self.allow_fallback))
     }
 }
 
@@ -175,7 +178,7 @@ impl Backend for RealBackend {
 fn session_with(mut engine: Box<dyn Engine>, cfg: &Config) -> Result<Box<dyn Session>> {
     // Aufwärmen: der erste CUDA-Durchlauf ist deutlich langsamer, das soll nicht die erste Phrase treffen
     crate::engine::warm_up(engine.as_mut())?;
-    Ok(Box::new(RealSession { engine, streamer: Streamer::new(cfg) }))
+    Ok(Box::new(RealSession { engine, streamer: Streamer::new(&crate::core_options::session(cfg)) }))
 }
 
 impl Session for RealSession {
@@ -198,7 +201,7 @@ impl Session for RealSession {
         self.streamer.overrun()
     }
     fn configure(&mut self, cfg: &Config) {
-        self.streamer.apply_config(cfg)
+        self.streamer.apply_options(&crate::core_options::session(cfg))
     }
     fn set_language(&mut self, lang: Option<&str>) {
         // nur Engines mit Sprachhinweis bekommen eine Sprache
@@ -224,10 +227,11 @@ pub struct Deps {
 }
 
 impl Deps {
-    pub fn real() -> Deps {
+    /// Real capture, engines and files; `allow_fallback` as for [`RealBackend`].
+    pub fn real(allow_fallback: bool) -> Deps {
         Deps {
-            backend: Arc::new(RealBackend),
-            audio: Arc::new(PulseSource),
+            backend: Arc::new(RealBackend { allow_fallback }),
+            audio: Arc::new(PulseSource::default()),
             history: crate::pipeline::history::default_path(),
             act_ttl: act_store::TTL,
             palette_env: None,
@@ -242,8 +246,8 @@ type LastTyped = Arc<Mutex<Option<Typed>>>;
 
 /// Echter Betrieb: Standard-Socket, SIGTERM/SIGINT beenden sauber. `config_path` ist die TOML-Datei, in die
 /// `set_config` schreibt und aus der `reload` liest.
-pub fn run(cfg: Config, config_path: Option<PathBuf>) -> Result<()> {
-    run_at_path(cfg, config_path, &protocol::socket_path(), Deps::real(), true)
+pub fn run(cfg: Config, config_path: Option<PathBuf>, allow_fallback: bool) -> Result<()> {
+    run_at_path(cfg, config_path, &protocol::socket_path(), Deps::real(allow_fallback), true)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -547,7 +551,7 @@ struct GlobalResolution {
 
 fn resolve_global(backend: &dyn Backend, cfg: &Config, runtime_gpu_failure: Option<&str>) -> GlobalResolution {
     match backend.cuda_fallback_env() {
-        Some(env) => match crate::engine::plan_global(cfg, &env, runtime_gpu_failure) {
+        Some(env) => match crate::engine::plan_global(&crate::core_options::engine(cfg), &env, runtime_gpu_failure) {
             crate::engine::GlobalPlan::Configured { status } => {
                 if let Some(problem) = backend.problem(cfg) {
                     return GlobalResolution {
@@ -1338,12 +1342,22 @@ struct Meter {
     rec: Option<Box<dyn Send>>,
 }
 
-/// So lange (ms) läuft `meter` höchstens ohne erneutes `on`. Nur für Tests veränderbar.
-pub static METER_TIMEOUT_MS: AtomicU64 = AtomicU64::new(60_000);
+/// Waits of the daemon that tests shorten. Constructor parameters of [`run_at_path_with_timings`] instead of
+/// process-wide statics (block 2 of the phase 1 plan); [`Timings::default`] are the values of the real service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timings {
+    /// So lange läuft `meter` höchstens ohne erneutes `on`.
+    pub meter_timeout: Duration,
+    /// Erste Wartezeit, bevor ein gescheiterter Dauerstream (`features.preroll`) neu geöffnet wird; sie verdoppelt sich
+    /// bis [`PREROLL_RETRY_MAX_MS`].
+    pub preroll_retry: Duration,
+}
 
-/// Erste Wartezeit, bevor ein gescheiterter Dauerstream (`features.preroll`) neu geöffnet wird; sie verdoppelt sich bis
-/// [`PREROLL_RETRY_MAX_MS`]. Nur für Tests veränderbar.
-pub static PREROLL_RETRY_MS: AtomicU64 = AtomicU64::new(1_000);
+impl Default for Timings {
+    fn default() -> Self {
+        Timings { meter_timeout: Duration::from_secs(60), preroll_retry: Duration::from_secs(1) }
+    }
+}
 const PREROLL_RETRY_MAX_MS: u64 = 15_000;
 /// Lebte ein Dauerstream so lange (ms), beginnt die Wartezeit nach einem Fehler wieder bei der ersten Stufe.
 const PREROLL_HEALTHY_MS: u64 = 5_000;
@@ -1406,6 +1420,8 @@ struct Core {
     /// Nächster Versuch, den Dauerstream zu öffnen, nachdem er scheiterte
     standing_retry: Option<Instant>,
     standing_backoff: Duration,
+    /// Wartezeiten, die Tests verkürzen ([`Timings`])
+    timings: Timings,
     rec_gen: u64,
     finalizing: bool,
     cancel_req: bool,
@@ -1930,7 +1946,7 @@ impl Core {
 
     /// Der Dauerstream ist beendet: schließen und nach der Wartezeit neu öffnen.
     fn standing_failed(&mut self, e: &str) {
-        let initial = Duration::from_millis(PREROLL_RETRY_MS.load(Ordering::Relaxed));
+        let initial = self.timings.preroll_retry;
         if self.standing_up_since.is_some_and(|t| t.elapsed() >= Duration::from_millis(PREROLL_HEALTHY_MS)) {
             self.standing_backoff = initial;
         }
@@ -2172,7 +2188,7 @@ impl Core {
 
     fn meter_request(&mut self, on: bool, owner: Option<u64>) -> Reply {
         if on {
-            let expires = Instant::now() + Duration::from_millis(METER_TIMEOUT_MS.load(Ordering::Relaxed));
+            let expires = Instant::now() + self.timings.meter_timeout;
             match self.meter.as_mut() {
                 Some(m) => {
                     m.expires = expires;
@@ -2675,11 +2691,6 @@ const MAX_SET_CONFIG_LINE: usize = 1024 * 1024;
 /// Längste `act_grab`-Zeile: `actions.max_chars` (höchstens 30000 Zeichen) mit bis zu 4 Byte je Zeichen und
 /// JSON-Maskierung; die inhaltliche Grenze prüft der Befehl selbst
 const MAX_ACT_GRAB_LINE: usize = 256 * 1024;
-/// Längste `pal_resolve`- und `pal_ask`-Zeile: Eingabe und Kontext bis 256 KiB (so viel nahm der frühere Client der
-/// Palette an; W5 übernimmt die Grenze), dazu die Umgebung der Sitzung (vier Werte, je höchstens
-/// `palette::service::MAX_ENV_BYTES`) und die JSON-Maskierung
-/// (`ui::pal_context::CONTEXT_BUDGET` hält das ein; Test `the_worst_line_fits_the_daemon` in `palette::ui_mirror`)
-pub(crate) const MAX_PAL_RESOLVE_LINE: usize = 512 * 1024;
 
 enum Line {
     Eof,
@@ -2717,7 +2728,7 @@ fn check_size(line: &str, req: &Request) -> bool {
     line.len() <= MAX_LINE
         || matches!(req, Request::SetConfig(_))
         || (matches!(req, Request::ActGrab { .. }) && line.len() <= MAX_ACT_GRAB_LINE)
-        || (matches!(req, Request::PalResolve { .. } | Request::PalAsk { .. }) && line.len() <= MAX_PAL_RESOLVE_LINE)
+        || (matches!(req, Request::PalResolve { .. } | Request::PalAsk { .. }) && line.len() <= protocol::MAX_PAL_RESOLVE_LINE)
 }
 
 fn too_large() -> String {
@@ -3558,6 +3569,11 @@ pub fn run_at(cfg: Config, sock: &Path, deps: Deps, handle_signals: bool) -> Res
 /// Wie `run_at`, mit der Konfigurationsdatei für `set_config` (schreibt dorthin) und `reload` (liest von dort).
 /// Ohne Pfad gilt `set_config` nur im Speicher.
 pub fn run_at_path(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps: Deps, handle_signals: bool) -> Result<()> {
+    run_at_path_with_timings(cfg, config_path, sock, deps, Timings::default(), handle_signals)
+}
+
+/// Wie [`run_at_path`], mit eigenen [`Timings`] (Tests verkürzen die Wartezeiten).
+pub fn run_at_path_with_timings(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps: Deps, timings: Timings, handle_signals: bool) -> Result<()> {
     ensure_dir(sock)?;
     // Eine Instanz: Sperrdatei neben dem Socket, lebt so lange wie der Prozess
     let lock_path: PathBuf = sock.with_extension("lock");
@@ -3677,7 +3693,8 @@ pub fn run_at_path(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps:
         standing_gen: 0,
         standing_up_since: None,
         standing_retry: None,
-        standing_backoff: Duration::from_millis(PREROLL_RETRY_MS.load(Ordering::Relaxed)),
+        standing_backoff: timings.preroll_retry,
+        timings,
         rec_gen: 0,
         finalizing: false,
         cancel_req: false,
