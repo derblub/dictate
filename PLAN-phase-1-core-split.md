@@ -159,7 +159,10 @@ lives as data in `scripts/deps-policy.txt`, one line per rule: `crate  deny  pac
 it makes true, so the step is green after every block and never relaxed afterwards. For each crate the script runs
 `cargo tree --offline --locked -e normal -p <crate> --prefix none --format {p}` once per feature set
 (`--no-default-features`, default, `--features onnx`) and stops at the first forbidden package, printing crate, feature
-set and the path from `cargo tree -i <package> -p <crate>`. CI runs it in the `lint` job.
+set and the path from `cargo tree -i <package> -p <crate>`. CI runs it in the `lint` job. Since the review of block 4 a crate
+can also have an allow list (`crate  allow  package-pattern`): then every package of its tree, its build and dev
+dependencies included (`-e normal,build,dev`), must be listed; `dictate-core` has one, because deny rules alone let
+unnamed UI or audio crates and dev dependencies through. The format in full is in the header of the policy file.
 
 ### 2.3 Public API sketches
 

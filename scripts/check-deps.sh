@@ -2,11 +2,15 @@
 # Copyright (C) 2026 Daniel Kurdoghlian
 # Pushing Pixels, Vienna <https://pushingpixels.at>
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Step `deps` of scripts/check.sh: no workspace crate links a package that scripts/deps-policy.txt forbids for it.
+# Step `deps` of scripts/check.sh: no workspace crate links a package that scripts/deps-policy.txt forbids for it, and
+# a crate with an allow list links nothing else.
 #
-# Policy line: `crate deny package-pattern [feature-set]`, whitespace separated (format: header of
-# scripts/deps-policy.txt). Every other line that is not blank and does not start with `#` is an error: wrong field
-# count, a verb other than `deny`, an unknown feature set, a `#` inside a rule (comments go on their own line), a crate
+# Policy line: `crate deny|allow package-pattern [feature-set]`, whitespace separated (format: header of
+# scripts/deps-policy.txt). `deny`: no package of the crate's tree may match. `allow`: once a crate has one allow rule,
+# every package of its tree must match an allow rule of the crate for that feature set (a rule without a set counts in
+# every set); anything else fails, also a package that only comes with an allowed one. Every other line that is not
+# blank and does not start with `#` is an error: wrong field count, a verb other than `deny` or `allow`, an unknown
+# feature set, a `#` inside a rule (comments go on their own line), a crate
 # that is not a workspace member. A missing, unreadable or rule-less policy file is an error as well. Nothing is skipped
 # silently.
 #
@@ -21,10 +25,12 @@
 #                 (`cargo tree --workspace --all-features --no-dedupe`): catches a package that reaches the crate only
 #                 because another member turns on a feature of the crate or of a shared dependency.
 # Features are additive, so `all-features` covers every feature combination of the crate itself, and `workspace` every
-# combination that any member can switch on. All sets use `-e normal` (normal dependencies: no build or dev
-# dependencies) for the host platform (cargo tree default). The package pattern is a shell glob on the package name as
-# cargo prints it (`gtk4*`, `dictate-*`); `-` and `_` are different characters, `|` is no alternative; the crate itself
-# never matches.
+# combination that any member can switch on. Edges: a crate without an allow list is checked with `-e normal` (normal
+# dependencies: no build or dev dependencies); a crate with an allow list with `-e normal,build,dev`, so that its
+# tests, its build script and the build scripts of its dependencies cannot bring in anything unlisted either (both its
+# deny and its allow rules see that tree). Always for the host platform (cargo tree default). The package pattern is a
+# shell glob on the package name as cargo prints it (`gtk4*`, `dictate-*`); `-` and `_` are different characters, `|`
+# is no alternative; the crate itself never matches.
 #
 # Reads only the lock file and the local registry cache (`--offline --locked`: a stale lock file or a package missing
 # from the cache is an error, never an empty tree), builds nothing (a few seconds). At the first forbidden package it
@@ -37,7 +43,8 @@
 #   DICTATE_DEPS_POLICY=file              another policy file (tests/deps/run.sh uses it)
 #
 # Tests: tests/deps/run.sh (part of the step `deps`) copies this script into a generated workspace and plants every
-# false-pass case: malformed rules, a missing or empty policy, edges behind a feature and through another member.
+# false-pass case: malformed rules, a missing or empty policy, edges behind a feature and through another member, and
+# packages outside an allow list (a direct one, one behind an allowed package, a dev-dependency).
 set -euo pipefail
 
 SETS="no-default default onnx all-features workspace"
@@ -77,20 +84,20 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   where="$POLICY:$lineno"
   [[ "$line" != *"#"* ]] || fail "$where: a comment must be on its own line, not after a rule: $line"
   read -ra f <<<"$line"
-  [[ ${#f[@]} -eq 3 || ${#f[@]} -eq 4 ]] || fail "$where: expected 'crate deny package-pattern [feature-set]', got ${#f[@]} fields: $line"
-  [[ "${f[1]}" == deny ]] || fail "$where: unknown verb '${f[1]}' (only 'deny'): $line"
+  [[ ${#f[@]} -eq 3 || ${#f[@]} -eq 4 ]] || fail "$where: expected 'crate deny|allow package-pattern [feature-set]', got ${#f[@]} fields: $line"
+  [[ "${f[1]}" == deny || "${f[1]}" == allow ]] || fail "$where: unknown verb '${f[1]}' (only 'deny' or 'allow'): $line"
   is_member "${f[0]}" || fail "$where: '${f[0]}' is not a workspace member: $line"
   set_name="${f[3]:-*}"
   if [[ "$set_name" != "*" ]]; then
     [[ " $SETS " == *" $set_name "* ]] || fail "$where: unknown feature set '$set_name' (one of: $SETS): $line"
     [[ "$set_name" != onnx ]] || has_feature "${f[0]}" onnx || fail "$where: '${f[0]}' has no feature onnx, the rule would never be checked: $line"
   fi
-  rules+="${f[0]} ${f[2]} $set_name"$'\n'
+  rules+="${f[0]} ${f[1]} ${f[2]} $set_name"$'\n'
 done <"$POLICY"
 [[ -n "$rules" ]] || fail "policy file $POLICY has no rules"
 
 if [[ "$mode" == list ]]; then
-  printf '%s' "$rules" | awk '{ print $1, "deny", $2, ($3 == "*" ? "(every feature set)" : $3) }'
+  printf '%s' "$rules" | awk '{ print $1, $2, $3, ($4 == "*" ? "(every feature set)" : $4) }'
   exit 0
 fi
 
@@ -111,61 +118,78 @@ flags_of() {
   esac
 }
 
+has_allow() { printf '%s' "$rules" | awk -v c="$1" '$1 == c && $2 == "allow" { found = 1 } END { exit !found }'; }
+edges_of() { if has_allow "$1"; then echo normal,build,dev; else echo normal; fi; }
+
 # "name vX.Y.Z (source)" lines -> "name version" lines, the crate itself and duplicates dropped
 packages_of() { tail -n +2 | awk '{ sub(/^v/, "", $2); print $1, $2 }' | sort -u; }
 
-# first package of $2 ("name version" lines) that matches a rule of crate $1 in set $3, as "name version pattern set"
+# first package of $2 ("name version" lines) that a rule of crate $1 forbids in set $3, as "name version reason"
 first_forbidden() {
-  local crate=$1 packages=$2 set=$3 rule_crate pattern rule_set name version
-  while read -r rule_crate pattern rule_set; do
+  local crate=$1 packages=$2 set=$3 rule_crate verb pattern rule_set name version suffix allowed=() ok
+  while read -r rule_crate verb pattern rule_set; do
     [[ "$rule_crate" == "$crate" && ("$rule_set" == "*" || "$rule_set" == "$set") ]] || continue
+    [[ "$verb" == allow ]] && { allowed+=("$pattern"); continue; }
+    suffix=""
+    [[ "$rule_set" == "*" ]] || suffix=" $rule_set"
     while read -r name version; do
       [[ -n "$name" && "$name" != "$crate" ]] || continue
       # shellcheck disable=SC2254  # the pattern is a shell glob on purpose
-      case "$name" in $pattern) echo "$name $version $pattern $rule_set"; return 0 ;; esac
+      case "$name" in $pattern) echo "$name $version rule: $crate deny $pattern$suffix"; return 0 ;; esac
     done <<<"$packages"
   done <<<"$rules"
+  has_allow "$crate" || return 1
+  while read -r name version; do
+    [[ -n "$name" && "$name" != "$crate" ]] || continue
+    ok=""
+    for pattern in "${allowed[@]}"; do
+      # shellcheck disable=SC2254
+      case "$name" in $pattern) ok=1; break ;; esac
+    done
+    [[ -n "$ok" ]] || { echo "$name $version not in the allow list of $crate"; return 0; }
+  done <<<"$packages"
   return 1
 }
 
-report() { # crate set "name version pattern rule_set" path-command...
-  local crate=$1 set=$2 hit=$3
+report() { # crate set "name version reason" path-command...
+  local crate=$1 set=$2 hit=$3 name version reason
   shift 3
-  local name version pattern rule_set suffix=""
-  read -r name version pattern rule_set <<<"$hit"
-  [[ "$rule_set" == "*" ]] || suffix=" $rule_set"
-  echo "FAILED: $crate links $name (rule: $crate deny $pattern$suffix; feature set: $set)" >&2
+  read -r name version reason <<<"$hit"
+  echo "FAILED: $crate links $name ($reason; feature set: $set)" >&2
   "$@" 2>&1 | head -20 >&2 || true
   exit 1
 }
 
 start=$SECONDS
-workspace_tree=""
+declare -A workspace_trees=()
 for crate in $crates; do
   [[ -z "$only" || "$only" == *",$crate,"* ]] || continue
   for set in no-default default onnx all-features; do
     [[ "$set" != onnx ]] || has_feature "$crate" onnx || continue
     # shellcheck disable=SC2046  # the flags are one or two words on purpose
-    tree=$(cargo tree --offline --locked -e normal -p "$crate" --prefix none --format '{p}' $(flags_of "$set")) ||
+    edges=$(edges_of "$crate")
+    # shellcheck disable=SC2046
+    tree=$(cargo tree --offline --locked -e "$edges" -p "$crate" --prefix none --format '{p}' $(flags_of "$set")) ||
       fail "cargo tree for $crate ($set) did not run"
     if hit=$(first_forbidden "$crate" "$(packages_of <<<"$tree")" "$set"); then
       read -r name version _ <<<"$hit"
       # shellcheck disable=SC2046
-      report "$crate" "$set" "$hit" cargo tree --offline --locked -e normal -p "$crate" -i "$name@$version" $(flags_of "$set")
+      report "$crate" "$set" "$hit" cargo tree --offline --locked -e "$edges" -p "$crate" -i "$name@$version" $(flags_of "$set")
     fi
   done
   # workspace: the crate's own subtree in the unified build of every member with every feature
-  if [[ -z "$workspace_tree" ]]; then
-    workspace_tree=$(cargo tree --offline --locked -e normal --workspace --all-features --no-dedupe --prefix depth --format '{p}') ||
+  edges=$(edges_of "$crate")
+  if [[ -z "${workspace_trees[$edges]:-}" ]]; then
+    workspace_trees[$edges]=$(cargo tree --offline --locked -e "$edges" --workspace --all-features --no-dedupe --prefix depth --format '{p}') ||
       fail "cargo tree for the workspace did not run"
   fi
   # lines "<depth>name vX.Y.Z (source)"; depth 0 starts the tree of a member, `--no-dedupe` prints every subtree in full
-  packages=$(printf '%s\n' "$workspace_tree" | awk -v c="$crate" '
+  packages=$(printf '%s\n' "${workspace_trees[$edges]}" | awk -v c="$crate" '
     /^0/ { sub(/^0/, ""); inside = ($1 == c); next }
     inside { sub(/^[0-9]+/, ""); sub(/^v/, "", $2); print $1, $2 }' | sort -u)
   if hit=$(first_forbidden "$crate" "$packages" workspace); then
     read -r name version _ <<<"$hit"
-    report "$crate" workspace "$hit" cargo tree --offline --locked -e normal --workspace --all-features -i "$name@$version"
+    report "$crate" workspace "$hit" cargo tree --offline --locked -e "$edges" --workspace --all-features -i "$name@$version"
   fi
 done
 echo "deps: ok ($((SECONDS - start)) s)"
