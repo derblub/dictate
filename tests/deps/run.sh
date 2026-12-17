@@ -35,6 +35,8 @@ crate p 'r = { path = "../r", optional = true }' 'f = ["dep:r"]'
 crate q '' ''
 crate r '' ''
 printf '[workspace]\nresolver = "2"\nmembers = ["a", "b", "c", "d", "p", "q", "r"]\n' >"$fx/Cargo.toml"
+# same toolchain as the repository (rustup has no default toolchain in CI, the folder lies outside the repository)
+cp -- "$repo/rust-toolchain.toml" "$fx/"
 mkdir -p "$fx/scripts"
 cp -- "$script" "$fx/scripts/check-deps.sh"
 (cd "$fx" && cargo generate-lockfile --offline --quiet)
