@@ -380,12 +380,13 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   every moved name, so no other caller changed; `actions/mod.rs`, `pipeline/ai.rs` and `gui/pages/ai.rs` import from
   `dictate_ai` directly. `pipeline/ai.rs` only re-exported the guard and presets, nothing else of it moved: the provider
   client (ask, structured answer, model list, deltas, cancel flag, capability caches) stays in the root crate for now: the
-  3c task did not move it, and it would have pushed the pull request far past the size limit. When it joins `dictate-ai`
-  (and with it `dictate-net`, `dictate-guard`, `serde_json`) is open; section 2.1 describes the end state.
+  3c task did not move it, and it would have pushed the pull request far past the size limit. It joins `dictate-ai` (and
+  with it `dictate-net`, `dictate-guard`, `serde_json`) in the first step of block 8 at the latest (review note N4 of
+  #68); section 2.1 describes the end state.
 - **Deviations from section 2.1 found in 3c:** `dictate-ai` depends on `url` besides `serde` (`parse_endpoint` reads hosts with
   the same parser as the HTTP client; the plan listed `dictate-net` for this, but a crate that only checks a URL needs no
-  network code). It depends on neither `dictate-net` nor `dictate-guard` yet, so nothing in it can open a socket; both come
-  with the client. The four forbidden crates of the table (`dictate-core`, `dictate-engines`, `dictate-finish`,
+  network code). It depends on neither `dictate-net` nor `dictate-guard` yet. Finding (review note N1 of #68):
+  `dictate-ai` has no network crate and its sources do not use `std::net` today; both crates come with the client. The four forbidden crates of the table (`dictate-core`, `dictate-engines`, `dictate-finish`,
   `dictate-protocol`) do not exist yet; the rules are in `scripts/deps-policy.txt` and were shown failing against a
   temporary stub crate.
 - **Deviations from section 2.2 found in 3a:** the policy line has an optional fourth field, the feature set
@@ -456,11 +457,16 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
 
 ### Block 8: Tool: AI rewriting (`dictate-text`)
 
+- **First step (review note N4 of #68):** move the provider client of `pipeline/ai.rs` (ask, structured answer, model
+  list, streamed deltas, cancel flag, capability caches) into `dictate-ai`, which then depends on `dictate-net`,
+  `dictate-guard` and `serde_json` as section 2.1 says; the root crate re-exports it under the old path until block 11.
+  It has to happen here at the latest, because `dictate-text` must not link the root crate. If the preflight estimate of
+  the block passes 1,500 changed lines, this step is its own pull request before the program.
 - **Goal:** new binary `dictate-text` with its own socket and socket unit, user unit with network access and sandbox; it serves `rewrite`, `ai_models` and `ai_test`. Dictation hands the final text of a session with an AI mode
   (profile `ai_mode` or `ai.default_mode`) to `dictate-text` and types the answer; if the program is missing or fails,
   dictation types the local text unchanged and shows a notice (D2). `ai_models` and `ai_test` are forwarded. The text
   actions are not part of this program; they become their own program in block 9 (D1).
-- **Files:** `crates/dictate-text/**`, `src/daemon.rs`, `src/pipeline/*` remnants,
+- **Files:** `crates/dictate-ai/**` (provider client), `crates/dictate-text/**`, `src/daemon.rs`, `src/pipeline/*` remnants,
   `systemd/dictate-text.{socket,service}`, `docs/interfaces/text.md`, `docs/interfaces/text.jsonl`, `tests/daemon_ai.rs`,
   `tests/systemd/*`, `tests/privacy_log.rs`.
 - **Acceptance:** dictation with an AI mode works through `dictate-text` against the mock HTTP server; without it the
