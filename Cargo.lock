@@ -727,6 +727,7 @@ dependencies = [
  "clap",
  "dictate-ai",
  "dictate-core",
+ "dictate-engines",
  "dictate-guard",
  "dictate-net",
  "dirs",
@@ -741,7 +742,6 @@ dependencies = [
  "libpulse-binding",
  "libpulse-simple-binding",
  "niri-ipc",
- "ort",
  "rubato",
  "serde",
  "serde_json",
@@ -759,7 +759,6 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-misc",
- "whisper-rs",
 ]
 
 [[package]]
@@ -776,6 +775,21 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "tracing",
+]
+
+[[package]]
+name = "dictate-engines"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "dictate-core",
+ "dirs",
+ "ort",
+ "serde",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+ "whisper-rs",
 ]
 
 [[package]]

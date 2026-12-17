@@ -30,7 +30,7 @@
 //! immer höchstens ein Durchlauf gleichzeitig. Zustand und VAD-Kontext werden einmal beim Laden
 //! angelegt und wiederverwendet. Drop gibt Modell, Zustand und VRAM frei.
 
-use super::{Capabilities, DecodeOpts, Engine, EngineOptions, Segment};
+use crate::{Capabilities, DecodeOpts, Engine, EngineOptions, Segment};
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::HashSet;
 use std::ffi::{c_char, c_void, CStr};
@@ -124,7 +124,7 @@ fn install_logging_hooks() {
 /// Number of usable CUDA devices reported by whisper.cpp's ggml-cuda backend (`0` when no GPU is visible, e.g. with
 /// `CUDA_VISIBLE_DEVICES=`, a missing driver, or the CI stub library).
 #[cfg(feature = "cuda")]
-pub(super) fn cuda_device_count() -> usize {
+pub(crate) fn cuda_device_count() -> usize {
     install_logging_hooks();
     // SAFETY: `ggml_backend_cuda_get_device_count` takes no pointers and initializes a C++ static via
     // `cudaGetDeviceCount`, returning 0 cleanly on any CUDA initialization error (`ggml-cuda.cu`).
@@ -151,10 +151,10 @@ fn cuda_free_vram_bytes() -> std::result::Result<u64, i32> {
 /// Prevents whisper.cpp from hitting `GGML_ASSERT` / SIGABRT when weight allocation fails on low VRAM.
 #[cfg_attr(not(feature = "cuda"), allow(dead_code))]
 fn check_cuda_vram(model_bytes: u64, free_bytes: std::result::Result<u64, i32>) -> Result<()> {
-    let free = free_bytes.map_err(|code| super::cuda_load_err(super::CudaFailure::LoadFailed(format!("CUDA memory query failed (error {code})"))))?;
+    let free = free_bytes.map_err(|code| crate::cuda_load_err(crate::CudaFailure::LoadFailed(format!("CUDA memory query failed (error {code})"))))?;
     let required = model_bytes.saturating_add(CUDA_VRAM_COMPUTE_MARGIN_BYTES);
     if free < required {
-        return Err(super::cuda_load_err(super::CudaFailure::LoadFailed(format!(
+        return Err(crate::cuda_load_err(crate::CudaFailure::LoadFailed(format!(
             "insufficient free GPU VRAM ({} MiB free, need at least {} MiB)",
             free / (1024 * 1024),
             required.div_ceil(1024 * 1024),
@@ -164,7 +164,7 @@ fn check_cuda_vram(model_bytes: u64, free_bytes: std::result::Result<u64, i32>) 
 }
 
 fn read_exact_pos<R: Read>(r: &mut R, pos: &mut u64, buf: &mut [u8], path: &Path, what: &str) -> Result<()> {
-    r.read_exact(buf).map_err(|_| super::model_file_err(format!("invalid Whisper model file ({what}): {}", path.display())))?;
+    r.read_exact(buf).map_err(|_| crate::model_file_err(format!("invalid Whisper model file ({what}): {}", path.display())))?;
     *pos += buf.len() as u64;
     Ok(())
 }
@@ -185,11 +185,11 @@ fn skip_bytes<R: Read + Seek>(r: &mut BufReader<R>, pos: &mut u64, file_len: u64
     let end = pos
         .checked_add(n)
         .filter(|&end| end <= file_len)
-        .ok_or_else(|| super::model_file_err(format!("invalid Whisper model file ({what}): {}", path.display())))?;
+        .ok_or_else(|| crate::model_file_err(format!("invalid Whisper model file ({what}): {}", path.display())))?;
     let mut remaining = n;
     while remaining > 0 {
         let step = remaining.min(i64::MAX as u64) as i64;
-        r.seek_relative(step).map_err(|_| super::model_file_err(format!("invalid Whisper model file ({what}): {}", path.display())))?;
+        r.seek_relative(step).map_err(|_| crate::model_file_err(format!("invalid Whisper model file ({what}): {}", path.display())))?;
         remaining -= step as u64;
     }
     *pos = end;
@@ -202,12 +202,12 @@ fn is_valid_ggml_ftype(base_ftype: i32) -> bool {
 }
 
 /// Structurally validates a Whisper GGML file from header through mel filters, vocabulary, and every tensor record up
-/// to EOF (52-S1, 51-M1). Corrupt, truncated, or inconsistent files fail cleanly as [`super::ModelFileError`] before
+/// to EOF (52-S1, 51-M1). Corrupt, truncated, or inconsistent files fail cleanly as [`crate::ModelFileError`] before
 /// whisper.cpp touches the GPU, so broken files are never misclassified as CUDA failures and are remembered by
 /// fingerprint.
 fn validate_whisper_file(path: &Path) -> Result<()> {
-    let file = std::fs::File::open(path).map_err(|e| super::model_file_err(format!("reading model file {}: {e}", path.display())))?;
-    let file_len = file.metadata().map_err(|e| super::model_file_err(format!("reading model file {}: {e}", path.display())))?.len();
+    let file = std::fs::File::open(path).map_err(|e| crate::model_file_err(format!("reading model file {}: {e}", path.display())))?;
+    let file_len = file.metadata().map_err(|e| crate::model_file_err(format!("reading model file {}: {e}", path.display())))?.len();
     let mut r = BufReader::new(file);
     let mut pos = 0u64;
 
@@ -215,7 +215,7 @@ fn validate_whisper_file(path: &Path) -> Result<()> {
     read_exact_pos(&mut r, &mut pos, &mut hdr, path, "truncated header")?;
     let magic = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
     if magic != GGML_FILE_MAGIC {
-        return Err(super::model_file_err(format!("invalid Whisper model file (bad GGML magic): {}", path.display())));
+        return Err(crate::model_file_err(format!("invalid Whisper model file (bad GGML magic): {}", path.display())));
     }
     let hparam = |idx: usize| -> i32 {
         let off = 4 + idx * 4;
@@ -236,7 +236,7 @@ fn validate_whisper_file(path: &Path) -> Result<()> {
         || ftype < 0
         || !is_valid_ggml_ftype(ftype % GGML_QNT_VERSION_FACTOR)
     {
-        return Err(super::model_file_err(format!("invalid Whisper model file (corrupt header): {}", path.display())));
+        return Err(crate::model_file_err(format!("invalid Whisper model file (corrupt header): {}", path.display())));
     }
 
     // Exact tensor count built by `whisper_model_load` (7 encoder + 15/enc_layer + 4 decoder + 24/dec_layer).
@@ -244,24 +244,24 @@ fn validate_whisper_file(path: &Path) -> Result<()> {
         .checked_mul(15)
         .and_then(|v| (n_text_layer as u64).checked_mul(24).and_then(|d| v.checked_add(d)))
         .and_then(|v| v.checked_add(11))
-        .ok_or_else(|| super::model_file_err(format!("invalid Whisper model file (corrupt layer counts): {}", path.display())))?;
+        .ok_or_else(|| crate::model_file_err(format!("invalid Whisper model file (corrupt layer counts): {}", path.display())))?;
 
     // Mel filters: n_mel, n_fft, then n_mel * n_fft f32 weights.
     let mel_n_mel = read_i32(&mut r, &mut pos, path, "truncated mel filter header")?;
     let mel_n_fft = read_i32(&mut r, &mut pos, path, "truncated mel filter header")?;
     if mel_n_mel <= 0 || mel_n_fft <= 0 || mel_n_mel != n_mels {
-        return Err(super::model_file_err(format!("invalid Whisper model file (corrupt mel filters): {}", path.display())));
+        return Err(crate::model_file_err(format!("invalid Whisper model file (corrupt mel filters): {}", path.display())));
     }
     let mel_bytes = (mel_n_mel as u64)
         .checked_mul(mel_n_fft as u64)
         .and_then(|n| n.checked_mul(4))
-        .ok_or_else(|| super::model_file_err(format!("invalid Whisper model file (corrupt mel filter size): {}", path.display())))?;
+        .ok_or_else(|| crate::model_file_err(format!("invalid Whisper model file (corrupt mel filter size): {}", path.display())))?;
     skip_bytes(&mut r, &mut pos, file_len, mel_bytes, path, "truncated mel filters")?;
 
     // Vocabulary: n_vocab_file followed by length-prefixed token strings (len may be 0).
     let n_vocab_file = read_i32(&mut r, &mut pos, path, "truncated vocabulary header")?;
     if !(0..=MAX_VOCAB_ENTRIES).contains(&n_vocab_file) {
-        return Err(super::model_file_err(format!("invalid Whisper model file (corrupt vocabulary size): {}", path.display())));
+        return Err(crate::model_file_err(format!("invalid Whisper model file (corrupt vocabulary size): {}", path.display())));
     }
     for _ in 0..n_vocab_file {
         let len = read_u32(&mut r, &mut pos, path, "truncated vocabulary entry")?;
@@ -276,49 +276,49 @@ fn validate_whisper_file(path: &Path) -> Result<()> {
         let name_len = read_i32(&mut r, &mut pos, path, "truncated tensor header")?;
         let ttype = read_i32(&mut r, &mut pos, path, "truncated tensor header")?;
         if !(1..=4).contains(&n_dims) || !(1..=MAX_TENSOR_NAME_LEN).contains(&name_len) || !(0..GGML_TYPE_COUNT).contains(&ttype) {
-            return Err(super::model_file_err(format!("invalid Whisper model file (corrupt tensor header): {}", path.display())));
+            return Err(crate::model_file_err(format!("invalid Whisper model file (corrupt tensor header): {}", path.display())));
         }
         // SAFETY: `ttype` is bounds-checked to `0..GGML_TYPE_COUNT` before indexing GGML's static type table.
         let (blck_size, type_size) = unsafe { (ggml_blck_size(ttype), ggml_type_size(ttype)) };
         if blck_size <= 0 || type_size == 0 {
-            return Err(super::model_file_err(format!("invalid Whisper model file (unsupported tensor type {ttype}): {}", path.display())));
+            return Err(crate::model_file_err(format!("invalid Whisper model file (unsupported tensor type {ttype}): {}", path.display())));
         }
 
         let mut dims = [1u64; 4];
         for dim in dims.iter_mut().take(n_dims as usize) {
             let d = read_i32(&mut r, &mut pos, path, "truncated tensor dimensions")?;
             if d <= 0 {
-                return Err(super::model_file_err(format!("invalid Whisper model file (corrupt tensor dimensions): {}", path.display())));
+                return Err(crate::model_file_err(format!("invalid Whisper model file (corrupt tensor dimensions): {}", path.display())));
             }
             *dim = d as u64;
         }
         let blck = blck_size as u64;
         if dims[0] % blck != 0 {
-            return Err(super::model_file_err(format!("invalid Whisper model file (misaligned tensor dimensions): {}", path.display())));
+            return Err(crate::model_file_err(format!("invalid Whisper model file (misaligned tensor dimensions): {}", path.display())));
         }
         let nbytes = (dims[0] / blck)
             .checked_mul(type_size as u64)
             .and_then(|v| v.checked_mul(dims[1]))
             .and_then(|v| v.checked_mul(dims[2]))
             .and_then(|v| v.checked_mul(dims[3]))
-            .ok_or_else(|| super::model_file_err(format!("invalid Whisper model file (tensor size overflow): {}", path.display())))?;
+            .ok_or_else(|| crate::model_file_err(format!("invalid Whisper model file (tensor size overflow): {}", path.display())))?;
 
         name_buf.resize(name_len as usize, 0);
         read_exact_pos(&mut r, &mut pos, &mut name_buf, path, "truncated tensor name")?;
         let name = std::str::from_utf8(&name_buf)
-            .map_err(|_| super::model_file_err(format!("invalid Whisper model file (non-UTF-8 tensor name): {}", path.display())))?;
+            .map_err(|_| crate::model_file_err(format!("invalid Whisper model file (non-UTF-8 tensor name): {}", path.display())))?;
         if !(name.starts_with("encoder.") || name.starts_with("decoder.")) || !seen_names.insert(name.to_string()) {
-            return Err(super::model_file_err(format!("invalid Whisper model file (unexpected tensor '{name}'): {}", path.display())));
+            return Err(crate::model_file_err(format!("invalid Whisper model file (unexpected tensor '{name}'): {}", path.display())));
         }
         if seen_names.len() as u64 > expected_tensors {
-            return Err(super::model_file_err(format!("invalid Whisper model file (too many tensors): {}", path.display())));
+            return Err(crate::model_file_err(format!("invalid Whisper model file (too many tensors): {}", path.display())));
         }
 
         skip_bytes(&mut r, &mut pos, file_len, nbytes, path, "truncated tensor data")?;
     }
 
     if seen_names.len() as u64 != expected_tensors {
-        return Err(super::model_file_err(format!(
+        return Err(crate::model_file_err(format!(
             "invalid Whisper model file (incomplete tensors: got {}, expected {}): {}",
             seen_names.len(),
             expected_tensors,
@@ -328,16 +328,16 @@ fn validate_whisper_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) const CAPABILITIES: Capabilities = super::WHISPER_CAPABILITIES;
+pub(crate) const CAPABILITIES: Capabilities = crate::WHISPER_CAPABILITIES;
 
 /// Silero-VAD über whisper.cpp (CPU, 1 Thread). Eigene Struktur, damit auch Engines ohne Whisper (Parakeet, E3) dieselbe
 /// Sprachabgrenzung bekommen; `whisper_rs` bleibt in diesem Modul.
-pub(super) struct SileroVad {
+pub(crate) struct SileroVad {
     ctx: WhisperVadContext,
 }
 
 impl SileroVad {
-    pub(super) fn load(opts: &EngineOptions) -> Result<SileroVad> {
+    pub(crate) fn load(opts: &EngineOptions) -> Result<SileroVad> {
         // whisper.cpp/ggml-Logs über tracing (target whisper_rs::*), nicht auf stderr
         install_logging_hooks();
         let vad_model = &opts.vad_model_path;
@@ -354,7 +354,7 @@ impl SileroVad {
         Ok(SileroVad { ctx })
     }
 
-    pub(super) fn ranges(&mut self, pcm: &[f32]) -> Result<Vec<Range<usize>>> {
+    pub(crate) fn ranges(&mut self, pcm: &[f32]) -> Result<Vec<Range<usize>>> {
         if pcm.is_empty() {
             return Ok(Vec::new());
         }
@@ -441,19 +441,19 @@ where
 
     match res {
         Ok(pair) => Ok(pair),
-        Err(InitErr::GpuFallback) => Err(super::cuda_load_err(super::CudaFailure::LoadFailed("whisper.cpp GPU backend failed to initialize".into()))),
+        Err(InitErr::GpuFallback) => Err(crate::cuda_load_err(crate::CudaFailure::LoadFailed("whisper.cpp GPU backend failed to initialize".into()))),
         Err(InitErr::Ctx(msg)) => {
             if file_err_seen {
-                return Err(super::model_file_err(msg));
+                return Err(crate::model_file_err(msg));
             }
             if cuda_build {
-                return Err(super::cuda_load_err(super::CudaFailure::LoadFailed(msg)));
+                return Err(crate::cuda_load_err(crate::CudaFailure::LoadFailed(msg)));
             }
             Err(anyhow!("{msg}"))
         }
         Err(InitErr::State(msg)) => {
             if cuda_build {
-                return Err(super::cuda_load_err(super::CudaFailure::LoadFailed(msg)));
+                return Err(crate::cuda_load_err(crate::CudaFailure::LoadFailed(msg)));
             }
             Err(anyhow!("{msg}"))
         }
@@ -465,7 +465,7 @@ impl WhisperEngine {
         // whisper.cpp/ggml-Logs über tracing (target whisper_rs::*), nicht auf stderr
         install_logging_hooks();
         let model = opts.model_path.clone();
-        super::validate_model_file(&model)?;
+        crate::validate_model_file(&model)?;
         validate_whisper_file(&model)?;
         // Fehlt das VAD-Modell, meldet das vor dem Laden des (großen) Whisper-Modells
         if !opts.vad_model_path.is_file() {
@@ -476,7 +476,7 @@ impl WhisperEngine {
         #[cfg(feature = "cuda")]
         {
             if cuda_device_count() == 0 {
-                return Err(super::cuda_load_err(super::CudaFailure::NoDevice));
+                return Err(crate::cuda_load_err(crate::CudaFailure::NoDevice));
             }
             let model_bytes = std::fs::metadata(&model).map(|m| m.len()).unwrap_or(0);
             check_cuda_vram(model_bytes, cuda_free_vram_bytes())?;
@@ -567,7 +567,7 @@ impl Engine for WhisperEngine {
         // Only Whisper's GPU decode pass counts as a CUDA load failure; Silero VAD runs on the CPU (52-S1).
         let res = self.decode_partial(&warm, &DecodeOpts { audio_ctx: None, beam_size: 1, prompt: "" });
         #[cfg(feature = "cuda")]
-        let res = res.map_err(|e| super::cuda_load_err(super::CudaFailure::LoadFailed(format!("warming up Whisper on GPU: {e:#}"))));
+        let res = res.map_err(|e| crate::cuda_load_err(crate::CudaFailure::LoadFailed(format!("warming up Whisper on GPU: {e:#}"))));
         res?;
         self.speech_ranges(&warm)?;
         Ok(())
@@ -677,35 +677,35 @@ mod tests {
         // 1. Corrupt/non-GGML file -> ModelFileError.
         std::fs::write(&model, b"not a ggml file at all, just text padded past 48 bytes......").unwrap();
         let err = validate_whisper_file(&model).unwrap_err();
-        assert!(super::super::is_model_file_error(&err), "{err:#}");
+        assert!(crate::is_model_file_error(&err), "{err:#}");
 
         // 2. Truncated header -> ModelFileError.
         std::fs::write(&model, GGML_FILE_MAGIC.to_le_bytes()).unwrap();
         let err = validate_whisper_file(&model).unwrap_err();
-        assert!(super::super::is_model_file_error(&err), "{err:#}");
+        assert!(crate::is_model_file_error(&err), "{err:#}");
 
         // 3. Valid header, truncated body (52-S1 / 51-M1): MUST be ModelFileError, NEVER CudaLoadError.
         let complete = synthetic_whisper_ggml();
         // Truncate right inside the last tensor payload.
         std::fs::write(&model, &complete[..complete.len() - 8]).unwrap();
         let err = validate_whisper_file(&model).unwrap_err();
-        assert!(super::super::is_model_file_error(&err), "truncated tensor body must be ModelFileError: {err:#}");
-        assert!(super::super::cuda_failure(&err).is_none(), "truncated body must never look like CUDA failure: {err:#}");
+        assert!(crate::is_model_file_error(&err), "truncated tensor body must be ModelFileError: {err:#}");
+        assert!(crate::cuda_failure(&err).is_none(), "truncated body must never look like CUDA failure: {err:#}");
 
         // Truncate immediately after the 48-byte header (valid header, missing body).
         std::fs::write(&model, &complete[..WHISPER_HEADER_BYTES]).unwrap();
         let cfg = EngineOptions { model_path: model.clone(), vad_model_path: dir.join("missing-vad.bin"), threads: 4, language: "de".into() };
         let err = WhisperEngine::load(&cfg).err().expect("header-only file must fail");
-        assert!(super::super::is_model_file_error(&err), "header-only file must fail as ModelFileError: {err:#}");
-        assert!(super::super::cuda_failure(&err).is_none(), "header-only file must never look like CUDA failure: {err:#}");
+        assert!(crate::is_model_file_error(&err), "header-only file must fail as ModelFileError: {err:#}");
+        assert!(crate::cuda_failure(&err).is_none(), "header-only file must never look like CUDA failure: {err:#}");
 
         // 4. Structurally sound GGML file passes validation; missing VAD fails as an external (non-file, non-CUDA) error.
         std::fs::write(&model, &complete).unwrap();
         validate_whisper_file(&model).unwrap();
         let err = WhisperEngine::load(&cfg).err().expect("missing VAD must fail");
         assert!(err.to_string().contains("VAD model not found"), "{err:#}");
-        assert!(!super::super::is_model_file_error(&err), "missing VAD is outside the model file");
-        assert!(super::super::cuda_failure(&err).is_none(), "missing VAD is not a CUDA failure");
+        assert!(!crate::is_model_file_error(&err), "missing VAD is outside the model file");
+        assert!(crate::cuda_failure(&err).is_none(), "missing VAD is not a CUDA failure");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -737,7 +737,7 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert!(matches!(super::super::cuda_failure(&err), Some(super::super::CudaFailure::LoadFailed(_))), "expected CudaFailure::LoadFailed, got {err:#}");
+        assert!(matches!(crate::cuda_failure(&err), Some(crate::CudaFailure::LoadFailed(_))), "expected CudaFailure::LoadFailed, got {err:#}");
         assert!(!WHISPER_WATCHING.load(Ordering::Acquire), "watch must turn off after init");
 
         // In a non-CUDA build, the same log line during `create_state` is accepted.
@@ -759,13 +759,10 @@ mod tests {
         let model_bytes = 574 * 1024 * 1024; // ~574 MiB (large-v3-turbo-q5_0)
                                              // Below model + 512 MiB compute margin -> CudaFailure::LoadFailed (never reaches whisper.cpp).
         let low = check_cuda_vram(model_bytes, Ok(900 * 1024 * 1024)).unwrap_err();
-        assert!(
-            matches!(super::super::cuda_failure(&low), Some(super::super::CudaFailure::LoadFailed(m)) if m.contains("insufficient free GPU VRAM")),
-            "{low:#}"
-        );
+        assert!(matches!(crate::cuda_failure(&low), Some(crate::CudaFailure::LoadFailed(m)) if m.contains("insufficient free GPU VRAM")), "{low:#}");
         // CUDA runtime error -> CudaFailure::LoadFailed (no abort).
         let qerr = check_cuda_vram(model_bytes, Err(2)).unwrap_err();
-        assert!(matches!(super::super::cuda_failure(&qerr), Some(super::super::CudaFailure::LoadFailed(m)) if m.contains("error 2")), "{qerr:#}");
+        assert!(matches!(crate::cuda_failure(&qerr), Some(crate::CudaFailure::LoadFailed(m)) if m.contains("error 2")), "{qerr:#}");
         // Sufficient free VRAM -> passes.
         check_cuda_vram(model_bytes, Ok(1200 * 1024 * 1024)).unwrap();
     }

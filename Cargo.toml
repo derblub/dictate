@@ -10,8 +10,8 @@ description = "Local live dictation for niri on Wayland (whisper.cpp, CUDA)"
 # `cargo build`, `cargo test` and `cargo clippy` at the root cover every member, as before the split covered every file.
 [workspace]
 resolver = "2"
-members = [".", "crates/dictate-ai", "crates/dictate-core", "crates/dictate-guard", "crates/dictate-net"]
-default-members = [".", "crates/dictate-ai", "crates/dictate-core", "crates/dictate-guard", "crates/dictate-net"]
+members = [".", "crates/dictate-ai", "crates/dictate-core", "crates/dictate-engines", "crates/dictate-guard", "crates/dictate-net"]
+default-members = [".", "crates/dictate-ai", "crates/dictate-core", "crates/dictate-engines", "crates/dictate-guard", "crates/dictate-net"]
 
 [workspace.package]
 version = "0.4.0"
@@ -48,16 +48,17 @@ required-features = ["ui"]
 default = ["gui", "ui", "cuda"]
 # whisper.cpp with the CUDA backend (E2, PLAN-features.md). On by default, so the standard build is unchanged. Without it
 # (`--no-default-features --features gui,ui`) whisper.cpp is built for the CPU only and needs no CUDA toolkit.
-cuda = ["whisper-rs/cuda"]
+cuda = ["dictate-engines/cuda"]
 # ONNX Runtime engine for Parakeet TDT v3 (E3, PLAN-features.md). Off by default: it links the system library
 # `libonnxruntime` (Arch package `onnxruntime`), which the standard build neither needs nor requires. Orthogonal to `cuda`.
-onnx = ["dep:ort"]
+onnx = ["dictate-engines/onnx"]
 gui = ["dep:eframe", "dep:egui", "dep:sha2", "dep:image", "dep:skrifa"]
 ui = ["dep:gtk", "dep:gtk4-layer-shell", "dep:async-channel", "dep:niri-ipc", "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-misc"]
 
 [dependencies]
 dictate-ai = { path = "crates/dictate-ai" }
 dictate-core = { path = "crates/dictate-core" }
+dictate-engines = { path = "crates/dictate-engines" }
 dictate-guard = { path = "crates/dictate-guard" }
 dictate-net = { path = "crates/dictate-net" }
 anyhow = "1"
@@ -71,7 +72,6 @@ hound = "3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 dirs = "7"
-whisper-rs = { version = "0.16", features = ["tracing_backend"] }
 libpulse-binding = "2"
 libpulse-simple-binding = "2"
 signal-hook = "0.4"
@@ -102,9 +102,6 @@ wayland-protocols-misc = { version = "=0.3.12", features = ["client"], optional 
 image = { version = "0.25", optional = true, default-features = false, features = ["png"] }
 symphonia = { version = "0.6", default-features = false, features = ["wav", "pcm", "flac", "mp3", "ogg", "vorbis", "isomp4", "aac", "mkv"] }
 rubato = "5"
-# Parakeet engine (feature `onnx`). Pinned exactly: the rc releases change their API (E0 result in PLAN-features.md).
-# `pkg-config` links the system library; without `download-binaries`/`copy-dylibs` nothing foreign is fetched at build time.
-ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "pkg-config"] }
 
 [dev-dependencies]
 # Echte Schriftbytes für die Tests der Schriftprüfung (src/gui/fonts.rs, theme.rs); nur Testbau, das Binary bleibt ohne

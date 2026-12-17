@@ -464,6 +464,24 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   `tests/engine_parakeet_real.rs`, `tests/stream_real.rs` green; CI jobs `cpu` and `onnx` green.
 - **Check:** `scripts/check.sh --only fmt,deps,licenses,clippy,unit,speech,gpu`.
 
+- **Split (17.12.2026):** moving `engine/*` and `models.rs` (about 2,700 lines) and `pipeline/{mod,commands,vocabulary,
+  profile}` (about 1,250 lines) passes 1,500 changed lines, so block 5 is two pull requests. **5a:** `dictate-engines`.
+  **5b:** `dictate-finish`.
+- **5a result (17.12.2026):** `crates/dictate-engines` holds `engine/*` as its root and `models.rs` as `models`; `src/engine`
+  and `src/models.rs` re-export them (`src/engine` with an explicit list so the catalogue has one public path, `dictate::models`). The features `cuda` and `onnx` of the root forward to
+  the crate, which now owns `whisper-rs` and `ort`. The `deps` step has the rules of the crate (no finish, AI, net, guard,
+  protocol, Pulse, UI, compositor or network crate).
+- **Deviations from section 2.1 found in 5a:** `dictate-models` does not exist before block 7, so the catalogue and the path
+  helpers it needs (`models_dir`, `parakeet_int8_path`, `is_parakeet_path`, the ids, `onnx_available`, `expand_tilde`) live
+  in `dictate_engines::models`; `config.rs` re-exports them, and its default model and VAD paths stay there. The crate
+  also depends on `dirs`, `serde` and `serde_json` (catalogue JSON and the data directory), which section 2.1 does not list,
+  and has `tracing-subscriber` as a dev dependency for one test. Block 7 splits `models` out into `dictate-models`.
+  The `deps` step gives the crate an allow list as well (review of 5a, S1): measured with `cargo tree -e normal,build,dev`
+  the tree is 55 packages without `onnx` (the `cuda` feature adds none) and 58 with it, so a closed list is feasible and
+  stable while `whisper-rs` and `ort` are pinned; the three packages that only `onnx` brings (`ort`, `ort-sys`,
+  `pkg-config`) are marked by feature set. The deny rules stay, they give the clearer message. A first version had deny
+  rules only and let `glib` through. The `xref` rules (no `Config`, no environment) cover the crate.
+
 ### Block 6: Linux service on the core session
 
 - **Goal:** the daemon drives `dictate_core::Session`; Pulse capture becomes an adapter that feeds `AudioBlock`s; the

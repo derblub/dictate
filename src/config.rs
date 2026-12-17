@@ -753,48 +753,12 @@ pub struct Config {
     pub diagnose: DiagnoseCfg,
 }
 
-pub const SILERO_VAD_FILE: &str = "ggml-silero-v5.1.2.bin";
-pub const SILERO_VAD_ID: &str = "silero-v5.1.2";
-pub const PARAKEET_INT8_ID: &str = "parakeet-tdt-0.6b-v3-int8";
-pub const WHISPER_DEFAULT_ID: &str = "large-v3-turbo-q5_0";
-
-/// Kurzgrund, warum Parakeet in einer Fassung ohne ONNX nicht läuft (Zeile im Katalog, Hinweis am Feld).
-pub const NO_ONNX: &str = "this build has no ONNX support";
-
-/// Ob diese Fassung Modelle über ONNX Runtime (Parakeet) ausführen kann: heute das Cargo-Feature `onnx`.
-pub const fn onnx_available() -> bool {
-    cfg!(feature = "onnx")
-}
-
-/// Meldung für ein Parakeet-Modell in einer Fassung ohne ONNX (Start des Daemons, Speichern der Einstellungen): nennt die
-/// Ursache und was zu tun ist, ohne Pfade.
-pub fn no_onnx_message() -> String {
-    format!("The configured speech model cannot run: {NO_ONNX}. Choose a Whisper model, or install a build with ONNX support (the Arch packages dictate and dictate-cpu have it)")
-}
-
-/// Ob die Modellangabe ein Parakeet-Modell meint: ein Ordner (die vier ONNX-Dateien), auch ein noch nicht
-/// heruntergeladener Katalogordner. Alles andere ist eine Whisper-Datei.
-pub fn is_parakeet_path(model: &std::path::Path) -> bool {
-    model.is_dir() || model == parakeet_int8_path()
-}
-
-/// Katalog-ID des Standardmodells der gebauten Fassung.
-pub const fn default_model_id() -> &'static str {
-    if cfg!(all(feature = "onnx", not(feature = "cuda"))) {
-        PARAKEET_INT8_ID
-    } else {
-        WHISPER_DEFAULT_ID
-    }
-}
-
-/// Datenverzeichnis für heruntergeladene Modelle.
-pub fn models_dir() -> PathBuf {
-    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("dictate/models")
-}
-
-pub fn parakeet_int8_path() -> PathBuf {
-    models_dir().join(PARAKEET_INT8_ID)
-}
+// The binaries that include this file by `#[path]` use different subsets of the names.
+#[allow(unused_imports)]
+pub use dictate_engines::models::{
+    default_model_id, expand_tilde, is_parakeet_path, models_dir, no_onnx_message, onnx_available, parakeet_int8_path, NO_ONNX, PARAKEET_INT8_ID,
+    SILERO_VAD_FILE, SILERO_VAD_ID, WHISPER_DEFAULT_ID,
+};
 
 fn default_model_entry_path(name: &str) -> String {
     if dirs::data_dir().is_some_and(|dir| dirs::home_dir().is_some_and(|home| dir == home.join(".local/share"))) {
@@ -863,19 +827,6 @@ impl Default for Config {
             diagnose: DiagnoseCfg::default(),
         }
     }
-}
-
-/// Ersetzt ein führendes `~` bzw. `~/` durch das Home-Verzeichnis.
-pub fn expand_tilde(p: &str) -> PathBuf {
-    if p == "~" {
-        return dirs::home_dir().unwrap_or_else(|| PathBuf::from(p));
-    }
-    if let Some(rest) = p.strip_prefix("~/") {
-        if let Some(h) = dirs::home_dir() {
-            return h.join(rest);
-        }
-    }
-    PathBuf::from(p)
 }
 
 /// Wie sich eine Konfigurationsänderung im laufenden Daemon auswirkt.
@@ -1679,6 +1630,18 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn default_paths_match_the_model_catalogue() {
+        use dictate_engines::models::{find, parakeet_int8_path};
+        let c = Config::default();
+        if cfg!(all(feature = "onnx", not(feature = "cuda"))) {
+            assert_eq!(c.model_path(), parakeet_int8_path());
+        } else {
+            assert!(c.model.ends_with(find("large-v3-turbo-q5_0").unwrap().files[0].name));
+        }
+        assert!(c.vad_model.ends_with(find("silero-v5.1.2").unwrap().files[0].name));
+    }
 
     #[test]
     fn omitted_model_uses_build_default_and_explicit_model_wins() {
