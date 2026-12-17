@@ -11,6 +11,8 @@
 #
 # Schritte:
 #   fmt     cargo fmt --check (rustfmt.toml)
+#   xref    scripts/module-xref.py --check: no cycle between the modules of src/, no palette <-> diagnose or
+#           tool -> daemon path, no &Config and no env::var in the core modules (phase 1 plan, block 2); under 1 s
 #   licenses cargo deny check licenses (Erlaubnisliste in deny.toml) und THIRD-PARTY-LICENSES.txt passend zu
 #           Cargo.lock und Toolchain (scripts/third-party-licenses.py --check); offline, ohne Build, unter 2 s
 #   clippy  cargo clippy --release --all-targets, Warnungen sind Fehler
@@ -74,6 +76,7 @@ need_nested() {
 }
 
 step_fmt() { cargo fmt --check -- --color never; }
+step_xref() { python3 scripts/module-xref.py --check; }
 step_licenses() {
   need cargo-deny || return 1
   cargo deny --offline --color never check licenses && python3 scripts/third-party-licenses.py --check
@@ -117,9 +120,9 @@ step_gpu() {
 }
 
 # name, in der Reihenfolge, in der sie laufen (billig zuerst)
-steps=(fmt licenses clippy unit wayland gui speech gpu)
+steps=(fmt xref licenses clippy unit wayland gui speech gpu)
 # Schritte ohne gemeinsame Sperre (je unter etwa 2 s, kein Build)
-cheap_steps=" fmt licenses "
+cheap_steps=" fmt xref licenses "
 
 # Gemeinsame Sperre des Rechners nehmen (siehe Kopf): einmal je Lauf, wartend; Deskriptor 8 bleibt offen, die Kinder
 # erben ihn, die Sperre fällt mit dem letzten Prozess. Danach läuft dieser Prozess und jedes Kind mit `nice -n 10`.
