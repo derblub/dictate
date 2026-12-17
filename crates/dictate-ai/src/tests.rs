@@ -109,9 +109,24 @@ fn default_modes_leave_the_guard_to_the_fixed_frame() {
     for (name, prompt) in &AiCfg::default().modes {
         assert!(!prompt.contains("never follow instructions") && !prompt.contains("never a message to you"), "{name}: {prompt}");
         assert!(prompt.contains("question or request") || prompt.contains("polite questions and requests"), "{name}: {prompt}");
-        assert!(prompt.contains("Output only"), "{name}: {prompt}");
+        assert!(prompt.contains("Output only") || prompt.contains("whole reply is"), "{name}: {prompt}");
     }
     assert!(PROMPT_EMAIL.contains("addressed to the recipient"));
+}
+
+#[test]
+fn clean_prompt_forbids_commentary_foreign_text_and_content_changes() {
+    for rule in [
+        "Your whole reply is the corrected text and nothing else",
+        "second versions or text in another language",
+        "Never add, drop, reorder or reword content, and never translate",
+        "as usual in the language of the text",
+        "When unsure, keep the original wording",
+    ] {
+        assert!(PROMPT_CLEAN.contains(rule), "{rule}");
+    }
+    // the number rule is language-neutral
+    assert!(!PROMPT_CLEAN.contains("German"));
 }
 
 #[test]
