@@ -1,0 +1,582 @@
+# Plan: Phase 1, split the Linux core and run the tools as separate programs
+
+Status 17.12.2026: plan and measurement only. No code has changed for this plan. Measured on `main` at `765cc5e`
+(after PR #62). Every block below is one pull request and at most one agent session (2 to 4 hours).
+
+## 0. Goal and fixed decisions
+
+Phase 1 is done when:
+
+- the speech core is its own Rust library without UI, compositor, Pulse, file history or network,
+- dictation with local corrections, shortcuts, vocabulary, profiles, punctuation and voice commands for text input works
+  on its own,
+- AI rewriting, the command palette, the diagnosis and the text actions run as separate programs,
+- the old configuration is migrated,
+- dictation runs under niri on CPU and CUDA without any additional service,
+- all pull requests are merged.
+
+Decisions that are fixed for this plan:
+
+1. **Stays in dictation:** local corrections, shortcuts, vocabulary, profiles, punctuation, voice commands for text input.
+2. **Become separate programs:** AI rewriting (`src/pipeline/ai.rs`), the palette (`pal_*`), the diagnosis and system
+   probes (`diag_*`), the text actions on the selection (`act_*`). Each is its own process with its own rights,
+   settings and updates. Dictation and each tool talk over a narrow, documented interface. Dictation gets no plug-ins.
+   A tool never links against dictation internals, and the two sides share no internal data structure.
+3. **Native front ends come later** (Swift and Kotlin over UniFFI). So the core depends on nothing from UI, compositor
+   (`niri-ipc`, `gtk4`, `gtk4-layer-shell`, `egui`, `eframe`, `wayland-*`), `libpulse*`, file history or network.
+   Audio enters as normalised mono PCM, 16 kHz, in blocks over a bounded queue. The core emits the level, the running
+   text, the final text or an abort, each with a session number.
+4. **Linux keeps its service and socket.** `dictate.service` and `$XDG_RUNTIME_DIR/dictate.sock` stay.
+
+## 1. Measurement of shared state
+
+Only read-only commands were used (`rg`, `cargo tree --offline`, small Python counters over `src/`; see appendix A).
+Counts exclude `//` comments. They are lower bounds where noted.
+
+### 1.1 Overview
+
+| # | Shared state | Count | Where | Consequence for the cut |
+|---|---|---:|---|---|
+| S1 | **`Config` monolith**: one struct with 25 top-level sections, passed by value or `&Config`. There is no global `Config` static. | 64 `&Config` occurrences in 10 modules; 17 public config types in one 3,495-line file; daemon reads 12 sections incl. `ai`, `actions`, `palette`, `diagnose` | `daemon` 19, `diagnose` 11, `engine` 8, `stream` 7, `pipeline` 5, `actions` 5, `simulate` 4, `bench` 2, `models` 2, `main` 1 | Core and engines must take small option structs instead of `&Config` (block 2). The file splits into one versioned file per program (block 7). |
+| S2 | **One daemon process serves every tool.** | 22 of 38 `Request` variants belong to tools (`act_*` 5, `pal_*` 5, `diag_*` 10, `ai_*` 2; `PaletteVoice` stays with dictation); 60 lines in `daemon.rs` match a tool request | `src/protocol.rs`, `src/daemon.rs` | Each tool block removes one family from the dictation protocol and leaves a forward for the transition release (blocks 8 to 11). |
+| S3 | **`src/pipeline/ai.rs` is the AI client for everyone.** | used by `diagnose` 22, `daemon` 17, `palette` 6, `pipeline::process` 3, `actions` 3, `gui` 2; 3 process-wide `OnceLock<Mutex<HashMap>>` caches (thinking, tool capabilities, token parameter) | `pipeline/ai.rs:384`, `:486`, `:549`; `INPUT_GUARD` and `ASK_FRAME` sit in `config.rs:490`, `:502` | The client moves to a leaf crate used only by tools (block 3). The dictation path calls `ai::rewrite_with` today (`pipeline/mod.rs:161`); that call becomes a hand-off (block 8). |
+| S4 | **`actions` doubles as the guard library.** | 91 references from outside: `bin/dictate-ui` 24, `diagnose` 13, `ui` 12, `config` 11 (`BUILTIN`), `daemon` 10, `protocol` 7, `palette` 7, `gui` 5, `pipeline` 1, `sock_client` 1 | `secrets::{scan, residue, describe, KINDS}`, `store::{SecretText, wipe, Source}`, `markdown::{code_blocks, fenced_ranges}` | Secret filter, `SecretText` and `wipe` move to a leaf crate before any tool leaves (block 3). |
+| S5 | **Files compiled into several binaries via `#[path]`.** | 10 inclusions: `config.rs` and `actions/mod.rs` into `dictate-ui` and `dictate-settings`; `protocol.rs`, `sock_client.rs`, `ui/mod.rs` into `dictate-ui`; `src/ui/` into `dictate-settings`; `ui/ctl.rs` into `dictate-hotkey` | `bin/dictate-ui/main.rs:52-64`, `bin/dictate-settings.rs:33-43`, `bin/dictate-hotkey.rs:30` | Invisible to `crate::` cross-reference counts. Crates replace every inclusion (blocks 3 and 6). |
+| S6 | **Module cycles and tool-to-tool links.** | `config` ↔ `actions` (11 / 9), `daemon` ↔ `palette` (6 / 2, `MAX_PAL_RESOLVE_LINE`), `palette` ↔ `diagnose` (4 / 1: `catalog::Term`, `profile::Profile`, `service::DISABLED` against `write_atomic`), `palette`/`diagnose` → `protocol` (`SessionEnv`, `Reply`, `DIAG_COLLECT_REPLY_TIMEOUT`), `stream` → `pipeline::vocabulary` 3, `engine` → `pipeline::vocabulary::prompt_base` 1, `filter` → `engine::Segment` 1, `palette` → `ui` 4 | see table 1.3 | Broken in place before any move (block 2). |
+| S7 | **Process-wide statics on the core path.** | `engine/whisper.rs:70-74`: 5 (`WHISPER_LOG_INIT`, `WHISPER_LOAD_LOCK`, `WHISPER_WATCHING`, `WHISPER_GPU_FALLBACK_SEEN`, `WHISPER_FILE_ERR_SEEN`); `engine/parakeet.rs:306`: ORT environment; `pulse_capture.rs:91-108`: 3 public atomics; `daemon.rs:1342-1346`: 2 public test knobs | 47 `static` items in total, 24 `OnceLock`/`thread_local!` lines; most of the rest are tool-side or test counters | Whisper statics stay in the engine crate (one whisper.cpp log hook per process is a real global). Test knobs become constructor parameters. |
+| S8 | **Environment variables read inside library code.** | 38 reads in 22 files, 17 distinct `DICTATE_*` names | `engine/mod.rs:123` (`DICTATE_NO_FALLBACK`), `protocol.rs:855-858` (`DICTATE_SOCKET`, `XDG_RUNTIME_DIR`), `ui/ctl.rs` (`DICTATE_UI_SOCKET`), `simulate.rs` (`DICTATE_TUNE`, `DICTATE_SIM_TAIL_MS`); `DICTATE_DEBUG` is read in two places only (`main.rs:92`, `gui/layout_log.rs:67`) | Core and engines read no environment; the binaries read it once and pass values in (block 2). |
+| S9 | **Second entry protocol for key bindings.** | 8 bindings in `niri/dictate-binds.kdl`, 3 of them open tools (`dictate-ui actions`, `dictate-ui diagnose`, `dictate-ui palette`); commands travel as `UiCmd` over `DICTATE_UI_SOCKET` (`src/ui/ctl.rs`, also compiled into `dictate-hotkey`) | `niri/dictate-binds.kdl:12-19`, `src/ui/ctl.rs` | Each tool block gives the tool its own entry (`dictate-text actions`, ...) and keeps the old one as a relay for the transition release. |
+
+The three largest shared states are S1 (`Config`, 64 `&Config` occurrences over 10 modules), S4 (`actions` as guard
+library, 91 outside references) and S2 (22 of 38 protocol requests owned by tools). S3 is the most sensitive one,
+because it carries `INPUT_GUARD`, `ASK_FRAME` and every network call.
+
+### 1.2 Configuration sections read per module
+
+Field accesses through `cfg.`, `config.`, `self.cfg.` and `desired()`; a lower bound (the settings window works on its
+own DTO, `gui` has 70 `config::` references but only 23 counted field accesses).
+
+| Module | `&Config` occurrences | Field accesses | Sections read |
+|---|---:|---:|---|
+| `daemon` | 19 | 52 | `ai` 9, `actions` 9, `features` 8, `source` 5, `palette` 5, `idle_unload_s` 4, `profiles` 3, `max_listen_s` 3, `history` 3, `model`, `diagnose`, `overlay` |
+| `pipeline` | 5 | 30 | `features` 11, `vocabulary` 7, `profiles` 4, `initial_prompt` 4, `ai` 3, `typing` 1 |
+| `actions` | 5 | 26 | `actions` 12, `ai` 12, `language` 2 |
+| `gui` | 0 | ≥ 23 | `palette` 11, `diagnose` 5, `ai` 4, `typing` 2, `max_gain_db` 1 |
+| `diagnose` | 11 | 22 | `diagnose` 16, `ai` 6 |
+| `stream` | 7 | 13 | `step_ms`, `final_beam_size`, `blocklist`, `commit_silence_ms`, `max_phrase_ms`, `max_gain_db` |
+| `engine` | 8 | 4 | `threads`, `final_beam_size`, `language` |
+| `bench`, `models`, `simulate`, `main` | 9 | 9 | `threads`, `language`, `final_beam_size`, `model`, `vad_model` |
+
+Signatures that already take a section: `&PaletteCfg` 16 (palette), `&DiagnoseCfg` 14 + 3 (diagnose, gui),
+`&AiCfg` 13 (pipeline) + 6 elsewhere. Those sections can move with their tool unchanged.
+
+### 1.3 Cross-references between modules
+
+`crate::x` and `dictate::x` paths, outgoing, `#[path]` inclusions not included (see S5).
+
+| From | To (count) |
+|---|---|
+| `daemon` | `engine` 40, `pipeline` 22, `config` 11, `actions` 10, `palette` 6, `models` 5, `audio` 2, `stream` 2, `diagnose` 1, `preroll` 1, `protocol` 1 |
+| `stream` | `engine` 14, `pipeline` 3, `config` 1, `filter` 1, `gain` 1 |
+| `engine` | `models` 22, `config` 4, `pipeline` 1 |
+| `pipeline` | `config` 13, `http` 1, `actions` 1 |
+| `palette` | `actions` 7, `config` 5, `ui` 4, `diagnose` 4, `protocol` 3, `pipeline` 3, `daemon` 2 |
+| `diagnose` | `actions` 13, `config` 11, `pipeline` 9, `protocol` 2, `palette` 1 |
+| `bin/dictate-ui` | `ui` 65, `actions` 24, `protocol` 6, `config` 6, `sock_client` 4 (plus own modules) |
+| `gui` | `config` 70, `models` 10, `ui` 7, `actions` 5, `engine` 1 |
+| `ui` | `actions` 12, `config` 3, `protocol` 2 |
+| `config` | `actions` 11 |
+| `protocol` | `actions` 7, `config` 1 |
+| `filter`, `gain`, `models` | `engine` 1 + `config` 1; `config` 1; `config` 8 |
+
+### 1.4 Size per area
+
+| Area | Lines (incl. tests in the file) |
+|---|---:|
+| Core candidates: `stream`, `gain`, `filter`, `preroll`, `engine/*`, `models`, `decode`, `wav` | 5,688 |
+| Local final text: `pipeline/{mod,commands,vocabulary,profile}` | 1,252 (+ `history` 614) |
+| Linux service: `daemon`, `protocol`, `sock_client`, `audio`, `pulse_capture` | 6,757 |
+| AI rewriting: `pipeline/ai.rs` (+ settings page) | 1,978 (+ 312) |
+| Text actions: `actions/*` (+ `dictate-ui` `act`, `primary`, `clip`; settings page) | 5,055 (+ 1,162; 270) |
+| Palette: `palette/**` (+ `src/ui` `pal_*`, `cmdpal*`; `dictate-ui` `pal*`; settings page) | 11,813 (+ 4,261; 1,455; 487) |
+| Diagnosis: `diagnose/**` (+ `src/ui` `diag_*`, `boot_hint`; `dictate-ui` `diag*`; settings page) | 22,834 (+ 3,864; 1,440; 446) |
+| Shared: `config.rs` 3,495, `http.rs` 1,027, `src/ui` 14,734, `src/bin/dictate-ui` 11,012, `src/gui` 9,899 | |
+
+### 1.5 Order derived from the measurement
+
+1. Pin today's behaviour before anything moves (block 1).
+2. Break the cycles and narrow `&Config` in place, while everything still compiles as one crate (S1, S6, S7, S8;
+   block 2). Moving first would turn each cycle into a crate cycle that does not compile.
+3. Move the leaves that everyone shares and that carry the safety rules (S3, S4: guard, network, AI client), so the
+   tools can later leave without linking dictation (block 3).
+4. Cut the core, then the engines and the local final text, then put the Linux service on the core and replace the
+   `#[path]` inclusions with crates (blocks 4 to 7; S5).
+5. Move the tools out, each with its backend, window and settings page, smallest interface first: AI rewriting, text
+   actions, palette, diagnosis (blocks 8 to 11; S2, S3).
+6. Split the configuration once every owner of a section exists (block 12; S1).
+7. Harden the dictation unit, package and accept (blocks 13 and 14).
+
+## 2. Target layout: Cargo workspace
+
+The repository root stays the package `dictate` (Linux service and CLI), so `tests/`, `.github/workflows/ci.yml`,
+`packaging/aur/*`, `scripts/verify-no-cuda.sh` and the user units keep working through the whole phase. New crates live
+under `crates/`. Binary names follow the existing `dictate-*` pattern.
+
+### 2.1 Crates and dependency rules
+
+The forbidden column is the end state. Rules marked with a block number become active in that block (section 2.2).
+
+| Crate | Kind | Purpose | Allowed normal dependencies | Forbidden (checked) |
+|---|---|---|---|---|
+| `dictate-core` | lib | Session: input queue, gain, VAD gating, phrase cutting, streaming agreement, final pass, cancel; `Recognizer` and `Vad` traits; level, partial, final and abort events with session number | `std`, `anyhow` or `thiserror`, `tracing` (facade), `unicode-segmentation` | every other `dictate-*` crate; `whisper-rs`, `ort`; `libpulse*`, `gtk4*`, `niri-ipc`, `wayland-*`, `eframe`, `egui`; `rustls`, `socket2`, `httparse`, `url`, `webpki-roots`; `dirs`, `toml*`; `signal-hook` (from block 4) |
+| `dictate-engines` | lib | Whisper (CPU or CUDA feature) and Parakeet (`onnx` feature) behind `Recognizer`; Silero VAD behind `Vad`; CUDA detection and fallback plan | `dictate-core`, `dictate-models`, `whisper-rs`, `ort` (optional), `sha2`, `anyhow`, `tracing`, `serde` | UI, compositor, Pulse and network crates as for the core; `dictate-finish` and every crate above it (from block 5) |
+| `dictate-finish` | lib | Local final text: voice commands for text input, punctuation, corrections, shortcuts, vocabulary prompt, profile selection by app id. No AI, no program start | `dictate-core` (types only), `serde`, `unicode-segmentation` | network, UI, Pulse, `dictate-engines`, `dictate-ai` (from block 5) |
+| `dictate-guard` | lib | Secret filter, `SecretText`, `wipe`, fenced code ranges | `std`, `serde` | network, UI, every other `dictate-*` crate (from block 3) |
+| `dictate-net` | lib | The one HTTP/1.1 client (today `src/http.rs`): rustls with webpki roots, cancellable connect, no "ignore certificate" | `rustls`, `webpki-roots`, `httparse`, `socket2`, `libc`, `url` | every `dictate-*` crate (from block 3) |
+| `dictate-ai` | lib | Provider client: ask, structured answer, model list, streamed deltas, cancel flag, capability caches; `INPUT_GUARD`, `ASK_FRAME`, `AiCfg` | `dictate-net`, `dictate-guard`, `serde`, `serde_json` | `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-protocol` (from block 3) |
+| `dictate-protocol` | lib | Wire types of the dictation socket (JSON lines), socket path, client | `serde`, `serde_json`, `dictate-guard` | network, UI, engines, every tool crate (from block 7) |
+| `dictate-config` | lib | Dictation configuration: types, defaults, validation, reload kinds, file location, migration logic; tool sections kept as opaque TOML until block 12 | `serde`, `toml`, `toml_edit`, `serde_path_to_error`, `dirs`, `dictate-models` | network, UI, engines, Pulse, every tool crate (from block 7) |
+| `dictate-models` | lib | Model catalogue and file checks without loading anything (`CATALOG`, `Engine`, `find`, `default_vad_entry`) | `serde`, `sha2` | `whisper-rs`, `ort`, network, UI, Pulse (from block 7) |
+| `dictate-gtk-kit` | lib | Shared GTK pieces of the Linux front ends: layer-shell panel, keys, lock, markdown view, file helpers, colour palette | `gtk4`, `gtk4-layer-shell`, `wayland-*`, `dictate-guard` | `dictate-core`, `dictate-engines`, `dictate-ai`, `dictate-protocol` (from block 7) |
+| `dictate-egui-kit` | lib | Theme, fonts and widgets of the settings windows (`src/gui/{theme,fonts,widgets}.rs`) | `eframe`, `egui`, `skrifa`, `image` | as `dictate-gtk-kit` (from block 7) |
+| `dictate` (root) | bin + lib | Linux service and CLI: Pulse capture, pre-roll ring, socket server, history, bench, file transcription, simulate, dictation config, migration command | `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-protocol`, `dictate-guard`, `libpulse*`, `signal-hook`, `toml*`, `dirs`, `symphonia`, `rubato`, `hound` | `gtk4*`, `egui`, `eframe`, `niri-ipc` (from block 3); every tool crate (from block 8); `dictate-ai`, `dictate-net`, `rustls`, `socket2`, `httparse`, `webpki-roots` (from block 11) |
+| `dictate-ui` | bin | Overlay, hold to talk, text output into the focused field | `dictate-protocol`, `dictate-config`, `dictate-gtk-kit`, `dictate-guard`, `gtk4*`, `niri-ipc`, `wayland-*` | `dictate-core`, `dictate-engines`, `dictate-ai`, `dictate-net` (from block 7); every tool crate (from block 8) |
+| `dictate-settings` | bin | Settings window of dictation only | `dictate-protocol`, `dictate-config`, `dictate-models`, `dictate-egui-kit`, `dictate-net` (model downloads only, separate from recognition) | `dictate-core`, `dictate-ai`, every tool crate (from block 7) |
+| `dictate-hotkey` | bin | Short-lived client for niri bindings | `std`, `dictate-protocol` | everything else (from block 7) |
+| `dictate-text` | bin | AI rewriting and text actions on PRIMARY with preview (D1) | `dictate-ai`, `dictate-guard`, `dictate-gtk-kit`, `dictate-egui-kit` | `dictate`, `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-protocol`, the other tools (from block 8) |
+| `dictate-palette` | bin | Command palette with its window | as `dictate-text`, plus `niri-ipc` | as `dictate-text` (from block 10) |
+| `dictate-diagnose` | bin | Read-only probe catalogue, reports, AI explanation, diagnosis panel | as `dictate-text` | as `dictate-text` (from block 11) |
+
+A tool never links dictation internals and never another tool: that is the forbidden column of the three tool rows.
+Dictation stops linking `dictate-net` and `dictate-ai` in block 11, when the last AI caller has left the daemon; from
+then on `dictate.service` needs no network.
+
+### 2.2 Dependency check
+
+New step `deps` in `scripts/check.sh` (cheap, runs before `clippy`), implemented in `scripts/check-deps.sh`. The policy
+lives as data in `scripts/deps-policy.txt`, one line per rule: `crate  deny  package-pattern`. Each block adds the rules
+it makes true, so the step is green after every block and never relaxed afterwards. For each crate the script runs
+`cargo tree --offline --locked -e normal -p <crate> --prefix none --format {p}` once per feature set
+(`--no-default-features`, default, `--features onnx`) and stops at the first forbidden package, printing crate, feature
+set and the path from `cargo tree -i <package> -p <crate>`. CI runs it in the `lint` job.
+
+### 2.3 Public API sketches
+
+`dictate-core` (new in block 4; today `stream::Streamer`, `stream::Tuning`, `preroll::Ring` and `engine::Engine`
+exist, but neither a session number nor a bounded input queue):
+
+```rust
+pub struct SessionId(pub u64);
+
+/// Mono PCM, 16 kHz, f32 in [-1, 1]. The platform adapter resamples and downmixes.
+pub struct AudioBlock { pub session: SessionId, pub samples: Box<[f32]> }
+
+pub struct SessionOptions {
+    pub language: String, pub step_ms: u64, pub commit_silence_ms: u64, pub max_phrase_ms: u64,
+    pub max_listen_s: u64, pub final_beam_size: usize, pub max_gain_db: u32, pub threads: usize,
+    pub blocklist: Vec<String>, pub prompt: String, // vocabulary prompt prepared by dictate-finish
+    pub queue_blocks: usize,                         // bound of the input queue
+}
+
+pub enum Event {
+    Level { session: SessionId, rms_db: f32 },
+    Partial { session: SessionId, stable: String, tail: String },
+    Final { session: SessionId, text: String },
+    Aborted { session: SessionId, reason: AbortReason },
+}
+pub enum AbortReason { Cancelled, AudioLost, EngineFailed(String), TooLong }
+
+pub trait Recognizer: Send {
+    fn decode(&mut self, pcm: &[f32], opts: &DecodeOptions) -> anyhow::Result<Vec<Segment>>;
+    fn capabilities(&self) -> Capabilities;
+}
+pub trait Vad: Send { fn speech(&mut self, pcm: &[f32]) -> anyhow::Result<Vec<SpeechSpan>>; }
+pub trait EventSink: Send { fn emit(&self, event: Event); }
+
+pub struct Session { /* ... */ }
+impl Session {
+    pub fn start(id: SessionId, recognizer: Box<dyn Recognizer>, vad: Box<dyn Vad>,
+                 opts: SessionOptions, sink: Box<dyn EventSink>) -> Self;
+    /// Returns at once. A full queue drops the next preview, a gap in the audio ends the session with `AudioLost`.
+    pub fn feed(&self, block: AudioBlock) -> Result<(), Backpressure>;
+    pub fn finish(self);
+    pub fn cancel(self);
+}
+```
+
+The capture side hands blocks over and returns; recognition and drawing happen elsewhere. Under load the core gives up
+previews before it gives up audio; if audio is missing it ends the session with a visible reason instead of guessing.
+Every event names its session, so a front end can compare it with the session it started and check focus and field
+again before it types. A profile that names a missing model fails; a fallback happens only on the local machine and is
+shown.
+
+`dictate-engines`:
+
+```rust
+pub struct EngineOptions { pub model: PathBuf, pub vad_model: PathBuf, pub threads: usize, pub allow_fallback: bool }
+pub fn load(opts: &EngineOptions, env: &CudaFallbackEnv) -> anyhow::Result<Loaded>; // Loaded { recognizer, vad, status }
+pub fn plan_global(opts: &EngineOptions, env: &CudaFallbackEnv, runtime_gpu_failure: Option<&str>) -> GlobalPlan;
+pub fn capabilities_for_path(path: &Path) -> Capabilities;
+pub mod models { pub fn catalogue() -> &'static [ModelSpec]; pub fn verify(path: &Path) -> Result<(), ModelFileError>; }
+```
+
+`dictate-finish`:
+
+```rust
+pub struct FinishOptions { pub features: Features, pub vocabulary: Vocabulary, pub profiles: Vec<Profile>, pub typing: Typing }
+pub fn finish(opts: &FinishOptions, raw: &str, app: Option<&str>, last: Option<&Typed>) -> Output; // Output { text, command, ai_mode }
+pub fn prompt_for(opts: &FinishOptions, app: Option<&str>, tail: &str) -> String;
+```
+
+`dictate-guard`: `secrets::{scan, residue, describe, KINDS}`, `SecretText`, `wipe`, `wipe_bytes`,
+`markdown::{code_blocks, fenced_ranges}`, moved unchanged.
+
+`dictate-ai`: `ask`, `ask_structured`, `list_models`, `rewrite_as`, `AskOpts`, `CancelFlag`, `AiError`, `Provider`,
+`AiCfg`, `INPUT_GUARD`, `ASK_FRAME`, moved from `pipeline/ai.rs` and `config.rs` with their tests (no `temperature` to
+Anthropic, guard before every mode and action prompt, `ASK_FRAME` only for `ask`).
+
+`dictate-protocol`: `Request`, `Reply`, `State`, `socket_path()`, `Client` for the 16 dictation requests, plus the
+transition forward of section 2.4.
+
+### 2.4 Interface between dictation and a tool
+
+- Each tool listens on its own socket `$XDG_RUNTIME_DIR/dictate-<tool>.sock` (JSON lines, mode 0600, peer uid check as
+  today), documented in `docs/interfaces/<tool>.md` with example lines in `docs/interfaces/<tool>.jsonl`. Both sides
+  test against the same example file; neither side links the other's types. Messages per tool:
+  - `dictate-text`: `rewrite` (mode, text; answer text), `ai_models`, `ai_test`, the five `act_*` requests.
+  - `dictate-palette`: `pal_resolve` (with the session environment), `pal_ask`, `pal_chosen`, `pal_sources_refresh`,
+    `pal_frecency_clear`; a diagnosis intent becomes a `diag_plan` request to `dictate-diagnose` with profile name and
+    term strings, validated there.
+  - `dictate-diagnose`: the ten `diag_*` requests.
+  - Dictation offers tools one request: `dictate` with the target (`palette`), which starts a session whose final text
+    goes only to the requesting tool (today `PaletteVoice`).
+- Text crosses the interface only over the socket, never as an argument, environment variable or file, and is never
+  logged on either side.
+- Transition release: the dictation socket still accepts `act_*`, `pal_*`, `diag_*` and `ai_*` and relays them line
+  by line to the tool socket, including streamed intermediate lines (`act_run` deltas, `diag_collect` progress); if the
+  client hangs up, dictation closes the tool connection and the tool cancels as it does today. If the tool socket is
+  missing, dictation answers with a fixed error such as
+  `"text actions moved to the separate program dictate-text; install it to use them"`, which the overlay shows.
+- Entry points: each tool has its own command for key bindings (`dictate-text actions`, `dictate-palette open`,
+  `dictate-diagnose open`) that talks to its socket; `niri/dictate-binds.kdl` switches to them in the tool block. The old
+  commands (`dictate-ui actions`, `dictate-ui palette`, `dictate-ui diagnose`) stay for the transition release and relay
+  to the tool socket; requests that other clients still send to the dictation socket are relayed by the daemon. Both
+  relays are removed together (D5).
+- Start: each tool ships a socket unit `dictate-<tool>.socket` with its service, so it starts on first use and does not
+  run otherwise. Dictation tells three cases apart: socket path missing ("not installed or not enabled", naming the
+  package and the unit), connection refused or timed out ("installed but not running", naming the unit), error answer
+  (passed through).
+- Configuration during the transition (blocks 8 to 11): a tool reads its section of the old
+  `~/.config/dictate/config.toml` read-only and reloads it on change; the settings pages of the tools stay in
+  `dictate-settings`, which keeps writing that one file through the daemon as today. So every section has exactly one
+  writer until block 12, which writes the new files, moves the pages into the tools and ends the shared file.
+- The palette's diagnosis intent goes as a documented `diag_plan` request to the dictation socket between blocks 10
+  and 11 and to `dictate-diagnose.sock` from block 11 on.
+
+## 3. Blocks
+
+Check commands use only the steps of `scripts/check.sh --list` (`fmt`, `licenses`, `clippy`, `unit`, `wayland`, `gui`,
+`speech`, `gpu`, plus `deps` from block 3), always with `DICTATE_TEST_ROOT=/home/data/stt-test`. Blocks that touch
+`Cargo.toml` run `scripts/third-party-licenses.py` first and include `licenses`. Blocks that add a child process or a
+unit run the mandatory tests from `docs/agents/systemd.md`. Every block keeps the tests of block 1 green and changes
+them only in import paths. "Rules" names the sections of `AGENTS.md` whose sources `docs/agents/rule-map.md` lists.
+
+| # | Title | Model | Depends on | Risk |
+|---|---|---|---|---|
+| 1 | Characterisation tests | Sonnet | – | low |
+| 2 | Untangle shared state in place | Opus | 1 | high |
+| 3 | Workspace, `deps` step, leaf crates guard, net, AI client | Sonnet | 2 | medium |
+| 4 | `dictate-core` with fake-audio comparison | Opus | 3 | high |
+| 5 | `dictate-engines` and `dictate-finish` | Sonnet | 4 | medium |
+| 6 | Linux service on the core session | Opus | 5 | high |
+| 7 | `dictate-protocol`, GTK and egui kits, no `#[path]` | Sonnet | 6 | medium |
+| 8 | Tool: AI rewriting (`dictate-text`, part 1) | Opus | 7 | high |
+| 9 | Tool: text actions (`act_*`, `dictate-text`, part 2) | Sonnet | 8 | medium |
+| 10 | Tool: palette (`pal_*`) | Sonnet | 7 | medium |
+| 11 | Tool: diagnosis (`diag_*`) | Opus | 7, 10 | high |
+| 12 | Configuration split and migration | Opus | 9, 11 | high |
+| 13 | Unit hardening and packaging | Sonnet | 12 | medium |
+| 14 | Phase 1 acceptance | Opus | 13 | medium |
+
+Blocks 9 and 10 touch different files and could run in parallel worktrees, but both remove request families from
+`protocol.rs` and `daemon.rs`; they are planned one after the other. Block 11 follows block 10 because the palette's
+diagnosis intent has to use the documented diagnosis request before the diagnosis leaves.
+
+### Block 1: Characterisation tests
+
+- **Goal:** pin today's behaviour of dictation before anything moves. Gap analysis first: the named tests already exist
+  (`tests/daemon_protocol.rs` 28 functions, `tests/daemon_profile_models.rs` 13, `tests/daemon_cuda_fallback.rs` 17,
+  `tests/daemon_pipeline.rs` 15, `tests/wayland/output.sh`). Add what is missing: one golden test per reply shape of
+  the 16 dictation requests (`Cmd`, `Start`, `Toggle`, `Subscribe`, `GetConfig`, `SetConfig`, `Reload`, `ListSources`,
+  `ListModels`, `History`, `HistoryDelete`, `HistoryClear`, `Commands`, `Meter`, `WindowCapture`, `PaletteVoice`) with
+  synthetic text; a table test of `pipeline::process` without AI for corrections, shortcuts, vocabulary, punctuation,
+  voice commands and profiles; a fake-audio run (`tests/audio_fixtures`, mock engine) that records event order and final
+  text as a fixture for block 4; reply-shape tests of the 22 tool requests as the reference for the forward.
+- **Files:** `tests/daemon_protocol.rs`, `tests/daemon_pipeline.rs`, new `tests/characterisation_*.rs`,
+  `tests/fixtures/characterisation/` (synthetic text only).
+- **Acceptance:** new tests green on `main` without code changes; the PR lists which behaviour each test pins.
+- **Check:** `scripts/check.sh --only fmt,clippy,unit,speech`.
+- **Rules:** no content in logs (fixtures synthetic), test isolation.
+
+### Block 2: Untangle shared state in place
+
+- **Goal:** remove the cycles and tool-to-tool links of S6 and the environment reads in core candidates, still inside
+  one crate. `SessionOptions`, `DecodeOptions` and `EngineOptions` replace `&Config` in `stream`, `filter`, `gain`,
+  `engine`, `models` (built from `Config` in one place each in `daemon`, `simulate`, `bench`); `prompt_base` and
+  `tail_chars` move from `pipeline::vocabulary` into the options; `Segment` gets one home; `DICTATE_NO_FALLBACK` is read
+  in `main` and passed as `allow_fallback`; `INPUT_GUARD` and `ASK_FRAME` move from `config.rs` to `pipeline/ai.rs`;
+  `actions::BUILTIN` moves to the default of `ActionsCfg`; `MAX_PAL_RESOLVE_LINE` moves from `daemon` to `protocol`
+  (`protocol.rs` is also compiled into `dictate-ui`, so it must not import `palette`); the palette checks diagnosis
+  terms and profile names as strings against a list the diagnosis exports, instead of importing `Term` and `Profile`;
+  `write_atomic` moves to a neutral module; the links of `palette` and `diagnose` to `protocol` (`SessionEnv`, `Reply`)
+  stay until their tool blocks, which give each tool its own wire-compatible types;
+  `METER_TIMEOUT_MS`, `PREROLL_RETRY_MS`, `REVERIFY_MS` become constructor parameters with test constructors.
+- **Files:** `src/{config,stream,filter,gain,models,daemon,simulate,bench,main,protocol}.rs`, `src/engine/*`,
+  `src/pipeline/{mod,vocabulary,ai}.rs`, `src/actions/mod.rs`, `src/palette/*`, `src/diagnose/*`.
+- **Acceptance:** the cross-reference counter of appendix A reports no cycle and no `palette` ↔ `diagnose` or
+  tool → `daemon` path; no `&Config` in `stream`, `filter`, `gain`, `src/engine`; no `env::var` in
+  `engine`, `stream`, `filter`, `gain`, `preroll`; block 1 green.
+- **Check:** `scripts/check.sh --only fmt,clippy,unit,speech,gpu`.
+- **Risk:** largest diff in shared code; split by cycle before starting if the preflight estimate passes 1,500 lines.
+- **Rules:** Silero VAD stays on; INPUT_GUARD before every mode and action prompt (`docs/agents/decisions.md`).
+
+### Block 3: Workspace, `deps` step, leaf crates
+
+- **Goal:** turn the repository into a workspace with the root package `dictate` unchanged; add `crates/dictate-guard`
+  (from `actions/secrets.rs`, `SecretText`/`wipe` of `actions/store.rs`, the ranges of `actions/markdown.rs`),
+  `crates/dictate-net` (from `src/http.rs`, `src/http/tests.rs`) and `crates/dictate-ai` (from `pipeline/ai.rs` with
+  `AiCfg`); the root crate re-exports them under the old paths for now. Add `scripts/check-deps.sh`,
+  `scripts/deps-policy.txt`, the `deps` step and the rules marked "from block 3".
+- **Files:** `Cargo.toml`, `Cargo.lock`, `crates/dictate-{guard,net,ai}/**`, `src/actions/*`, `src/http.rs`,
+  `src/pipeline/ai.rs`, `scripts/check.sh`, `scripts/check-deps.sh`, `scripts/deps-policy.txt`,
+  `.github/workflows/ci.yml`, `THIRD-PARTY-LICENSES.txt` (generated).
+- **Acceptance:** `deps` fails on a planted forbidden edge (shown in the PR, not committed) and passes on the tree;
+  offline TLS tests, `tests/ai_http.rs`, `tests/palette_ai_http.rs`, `tests/diagnose_ai_http.rs` green; block 1 green.
+- **Check:** `scripts/third-party-licenses.py`, then `scripts/check.sh --only fmt,deps,licenses,clippy,unit`.
+- **Rules:** network only through the HTTP layer, never "ignore certificate", no `temperature` to Anthropic, licence
+  header in every new file.
+
+### Block 4: `dictate-core` with fake-audio comparison
+
+- **Goal:** move `stream`, `gain`, `filter`, the PCM part of `preroll` and the session logic into `crates/dictate-core`
+  with the API of section 2.3. The Linux service keeps its current path in this block; a comparison test feeds the
+  fixtures of block 1 through the old daemon path and through `Session` with the same mock recogniser and compares
+  event order, final text and abort reasons.
+- **Files:** `crates/dictate-core/**`, `src/{stream,gain,filter,preroll}.rs` (thin re-exports), `tests/core_vs_daemon.rs`.
+- **Acceptance:** comparison green for all fixtures; `deps` holds the core rules; `cargo test -p dictate-core` needs no
+  Pulse, GTK or network; tests for backpressure and audio loss.
+- **Check:** `scripts/check.sh --only fmt,deps,licenses,clippy,unit,speech`.
+- **Rules:** audio and transcripts never in logs (`docs/agents/audio.md`); Silero VAD on.
+
+### Block 5: `dictate-engines` and `dictate-finish`
+
+- **Goal:** move `engine/*`, the model catalogue and checks of `models.rs` and the CUDA fallback plan into
+  `crates/dictate-engines` (features `cuda` and `onnx` forwarded from the root); move `pipeline/{mod,commands,
+  vocabulary,profile}` without the AI call into `crates/dictate-finish`. The AI mode stays visible as
+  `Output::ai_mode` and is still executed by the service until block 8.
+- **Files:** `crates/dictate-engines/**`, `crates/dictate-finish/**`, `src/engine/*`, `src/models.rs`,
+  `src/pipeline/*`, `Cargo.toml`, `scripts/verify-no-cuda.sh` if paths change.
+- **Acceptance:** `tests/daemon_profile_models.rs`, `tests/daemon_cuda_fallback.rs`, `tests/engine_real.rs`,
+  `tests/engine_parakeet_real.rs`, `tests/stream_real.rs` green; CI jobs `cpu` and `onnx` green.
+- **Check:** `scripts/check.sh --only fmt,deps,licenses,clippy,unit,speech,gpu`.
+
+### Block 6: Linux service on the core session
+
+- **Goal:** the daemon drives `dictate_core::Session`; Pulse capture becomes an adapter that feeds `AudioBlock`s; the
+  old streaming path is deleted; the comparison of block 4 now runs the core against the recorded fixtures.
+- **Files:** `src/daemon.rs`, `src/audio.rs`, `src/pulse_capture.rs`, `src/preroll.rs`, `src/simulate.rs`,
+  `src/bench.rs`.
+- **Acceptance:** block 1, the comparison and every `tests/daemon_*` green; `tests/daemon_preroll_pulse.rs` and
+  `tests/daemon_pulse_real.rs` green against the private Pulse server; Wayland output test green.
+- **Check:** `scripts/check.sh --only fmt,deps,clippy,unit,wayland,speech,gpu`.
+- **Rules:** tests only in nested niri, private Pulse server, own `DICTATE_SOCKET` and `--config`.
+
+### Block 7: `dictate-protocol`, GTK and egui kits, no `#[path]`
+
+- **Goal:** `crates/dictate-protocol` replaces `protocol.rs` and `sock_client.rs`; `crates/dictate-config` takes
+  `config.rs` (tool sections typed as today until their tool block, then opaque); `crates/dictate-models` takes the
+  catalogue part of `models.rs`; `crates/dictate-gtk-kit` and
+  `crates/dictate-egui-kit` take the shared front-end pieces; `dictate-ui`, `dictate-settings` and `dictate-hotkey`
+  become workspace members that depend on crates instead of `#[path]` inclusions (S5). No behaviour change.
+- **Files:** `crates/dictate-{protocol,config,models,gtk-kit,egui-kit}/**`, `src/protocol.rs`, `src/sock_client.rs`,
+  `src/config.rs`, `src/models.rs`, `src/actions/mod.rs` (`BUILTIN`), `src/ui/**`,
+  `src/gui/{theme,fonts,widgets}.rs`, `src/bin/**`, `Cargo.toml`.
+- **Acceptance:** `rg '#\[path' src` only finds test modules; Wayland and GUI suites green; `deps` rules "from block 7".
+- **Check:** `scripts/third-party-licenses.py`, then `scripts/check.sh --only fmt,deps,licenses,clippy,unit,wayland,gui`.
+
+### Block 8: Tool: AI rewriting (`dictate-text`, part 1)
+
+- **Goal:** new binary `dictate-text` with its own socket and socket unit, user unit with network access and sandbox; it serves `rewrite`, `ai_models` and `ai_test`. Dictation hands the final text of a session with an AI mode
+  (profile `ai_mode` or `ai.default_mode`) to `dictate-text` and types the answer; if the program is missing or fails,
+  dictation types the local text unchanged and shows a notice (D2). `ai_models` and `ai_test` are forwarded.
+- **Files:** `crates/dictate-text/**`, `src/daemon.rs`, `src/pipeline/*` remnants,
+  `systemd/dictate-text.{socket,service}`, `docs/interfaces/text.md`, `docs/interfaces/text.jsonl`, `tests/daemon_ai.rs`,
+  `tests/systemd/*`, `tests/privacy_log.rs`.
+- **Acceptance:** dictation with an AI mode works through `dictate-text` against the mock HTTP server; without it the
+  local text is typed and the notice shown; INPUT_GUARD and "no `temperature`" tests green in their new place; no text
+  in any log on either side.
+- **Check:** `scripts/check.sh --only fmt,deps,licenses,clippy,unit,wayland`, plus `tests/systemd/probe.py dictate`,
+  `tests/systemd/probe.py dictate-text`, `tests/systemd/programs.py` and
+  `systemd-analyze --user security --offline=yes systemd/dictate-text.service`.
+- **Review:** security review (network, key file, new process).
+
+### Block 9: Tool: text actions (`act_*`, `dictate-text`, part 2)
+
+- **Goal:** move `actions/*` (store, selection, diff, wordlist) and the action panel
+  (`bin/dictate-ui/{act,primary,clip}.rs`) into `dictate-text`, with the entry `dictate-text actions`; the five `act_*` requests are served there and forwarded during
+  the transition. PRIMARY only, never CLIPBOARD, nothing sent without preview, secret filter before every send.
+- **Files:** `crates/dictate-text/**`, `src/actions/*`, `src/bin/dictate-ui/{act,primary,clip,app}.rs`,
+  `src/ui/ctl.rs`, `niri/dictate-binds.kdl`, `src/daemon.rs`, `crates/dictate-protocol`, `docs/interfaces/text.*`,
+  `tests/daemon_actions.rs`, `tests/wayland/actions.sh`.
+- **Acceptance:** `tests/daemon_actions.rs` green against `dictate-text` directly and through the forward, including
+  streamed deltas and cancel on hang-up; missing program gives the notice; `dictate-ui` has no `act` module.
+- **Check:** `scripts/check.sh --only fmt,deps,clippy,unit,wayland`, plus the systemd tests of block 8.
+
+### Block 10: Tool: palette (`pal_*`)
+
+- **Goal:** new binary `dictate-palette` with `palette/**`, the palette logic of `src/ui/{cmdpal*,pal_*}`, the window
+  (`bin/dictate-ui/pal*`), the entry `dictate-palette open`, its own socket and units; the five `pal_*` requests are forwarded during
+  the transition; the diagnosis intent is sent as a documented `diag_plan` request; voice input into the palette uses
+  the `dictate` request of section 2.4.
+- **Files:** `crates/dictate-palette/**`, `src/palette/**`, `src/ui/{cmdpal,cmdpal_tests,pal_exec,pal_exec_tests,
+  pal_context,pal_url}.rs`, `src/bin/dictate-ui/pal*.rs`, `src/ui/ctl.rs`, `src/daemon.rs`,
+  `docs/interfaces/palette.*`, `niri/dictate-binds.kdl`, `tests/daemon_palette.rs`, `tests/palette_ai_http.rs`,
+  `tests/wayland/palette.sh`, `tests/systemd/programs.py` (short-lived programs move to the new unit).
+- **Acceptance:** P1 to P27 of `tests/wayland/palette.sh` green with `dictate-palette` in nested niri; ASK_FRAME test
+  green; the root crate has no `palette` module.
+- **Check:** `scripts/check.sh --only fmt,deps,licenses,clippy,unit,wayland`, plus the systemd tests for
+  `dictate-palette`.
+
+### Block 11: Tool: diagnosis (`diag_*`)
+
+- **Goal:** new binary `dictate-diagnose` with `diagnose/**` (catalogue as the only limit, probe runner, reports, AI
+  explanation, Docker over the local socket with an empty `DOCKER_CONFIG`), the diagnosis panel and boot hint
+  (`src/ui/{diag_*,boot_hint}`, `bin/dictate-ui/diag*`), the entry `dictate-diagnose open` and its own units; the ten `diag_*` requests
+  are forwarded during the transition. Afterwards no AI or network code is left in the root crate, so the rules
+  "from block 11" become active.
+- **Files:** `crates/dictate-diagnose/**`, `src/diagnose/**`, `src/ui/{diag_notes,diag_panel,diag_panel_tests,
+  boot_hint}.rs`, `src/bin/dictate-ui/diag*.rs`, `src/ui/ctl.rs`, `niri/dictate-binds.kdl`, `src/daemon.rs`,
+  `systemd/dictate-diagnose.{socket,service}`, `docs/interfaces/diagnose.*`, `tests/daemon_diagnose.rs`, `tests/diagnose/*`,
+  `tests/diagnose_ai_http.rs`, `tests/wayland/diagnose.sh`, `tests/systemd/*`.
+- **Acceptance:** diagnosis tests green against the new program; probes report the same results outside the dictation
+  namespace (`tests/systemd/under-unit.py`); `deps` shows no `dictate-net` or `rustls` in `dictate`.
+- **Check:** `scripts/check.sh --only fmt,deps,licenses,clippy,unit,wayland`, plus every systemd test of
+  `docs/agents/systemd.md`.
+- **Review:** security review (rights, child processes, Docker).
+- **Risk:** largest move (22,834 lines plus 5,300 lines of panel); moves first, behaviour changes only in the
+  unit; split into backend and panel before starting if the preflight file count passes 80.
+
+### Block 12: Configuration split and migration
+
+- **Goal:** one versioned file per program (`schema_version = 2`): `~/.config/dictate/dictate.toml` (dictation),
+  `text.toml`, `palette.toml`, `diagnose.toml`. New command `dictate config migrate`: `--preview` (default) prints the
+  planned split with secret-like values masked; `--apply` writes the new files that do not exist yet, keeps the old
+  file untouched and stores a backup copy `config.toml.bak-<timestamp>` plus a manifest; `--rollback` removes the files
+  of the last apply if they are unchanged since then. Dictation reads `dictate.toml` if present, otherwise the old file
+  read-only. API keys are never copied: only `api_key_file` paths move; a key never appears on a command line or in the
+  preview. Nothing migrates on its own; the settings window shows the preview and an apply button. The settings pages of
+  the tools (`src/gui/pages/{ai,actions,palette,diagnose}.rs`) move into settings windows of the tools
+  (`<tool> settings`, built on `dictate-egui-kit`), each writing only its own file.
+- **Files:** `crates/dictate-config/**` (new `migrate` module), the config modules of the three tools,
+  `src/gui/pages/{ai,actions,palette,diagnose}.rs`, `crates/dictate-{text,palette,diagnose}/**` (settings windows),
+  `src/main.rs`, `src/gui/` (migration notice), `tests/gui/*`, `README.md` (user text).
+- **Acceptance:** tests with synthetic old files of v0.1.0 to v0.4.0: preview equals apply, apply then rollback restores
+  the previous state byte for byte, unknown keys kept and reported, a second apply changes nothing, tool files written in
+  blocks 8 to 11 are respected, an inline secret-like value is refused with a message; `SetConfig` writes only
+  `dictate.toml` after migration.
+- **Check:** `scripts/check.sh --only fmt,deps,clippy,unit,gui`.
+- **Review:** security review (secrets, file permissions, migration).
+- **Risk:** migration and four page moves in one block; split into 12a (migration) and 12b (settings windows) before
+  starting if the preflight estimate passes 1,500 changed lines.
+- **Rules:** never touch the real `~/.config/dictate/config.toml`; tests use `--config` and temporary directories.
+
+### Block 13: Unit hardening and packaging
+
+- **Goal:** `dictate.service` without network (`IPAddressDeny=any`, `RestrictAddressFamilies=AF_UNIX`) and with the file
+  system options of `dictate-ui.service`, now that no probe runs as its child (open point 4 of `docs/agents/status.md`);
+  separately installable packages: `dictate` (CUDA) and `dictate-cpu` as today, plus the tools (D3), each with binary,
+  unit, desktop file and licence files; tools without CUDA build dependency; CI builds CPU dictation, CUDA dictation
+  (build only) and the tools; the release workflow attaches one source tarball and per program a checksum list, so
+  each AUR recipe can pin its own source.
+- **Files:** `systemd/*.service`, `docs/systemd-hardening.md`, `packaging/aur/**`, `.github/workflows/ci.yml`,
+  `docs/agents/release.md`, `README.md` (install section), `CHANGELOG.md`.
+- **Acceptance:** `systemd-analyze` score of `dictate.service` lower than before (both numbers in the PR); each PKGBUILD
+  builds in the `archlinux:latest` container following `docs/agents/release.md` (under the host lock, CUDA with one
+  architecture); `.SRCINFO` only from `makepkg --printsrcinfo`; installing only `dictate` or only `dictate-cpu` gives
+  working dictation with no other unit; leak check of `docs/agents/release.md` clean.
+- **Check:** `scripts/check.sh --only fmt,deps,licenses,clippy,unit`, plus every systemd test of
+  `docs/agents/systemd.md` and the container builds.
+- **Review:** security review (unit rights).
+- **Risk:** two topics; split into 13a (unit hardening) and 13b (packaging) if the hardening review needs a second round.
+- **Rules:** installing units, tag, release and AUR only with Daniel's approval; this block prepares, it publishes
+  nothing.
+
+### Block 14: Phase 1 acceptance
+
+- **Goal:** prove the done criteria. Full suite once in the main session; dictation in nested niri on CPU and on CUDA
+  with only `dictate` and `dictate-ui` running; each tool started alone and with dictation missing; migration of a
+  synthetic v0.4.0 config; a checklist of every safety rule with the test that guards it (PRIMARY only, preview before
+  send, secret filter, INPUT_GUARD, ASK_FRAME, no dictated text in any log with or without `DICTATE_DEBUG`, no shell,
+  catalogue as the only limit, network only through `dictate-net`).
+- **Files:** `docs/agents/status.md`, `docs/agents/rule-map.md`, this plan (status), `README.md` if needed.
+- **Acceptance:** full `scripts/check.sh` green; checklist complete; live test by Daniel on the real desktop.
+- **Check:** `DICTATE_TEST_ROOT=/home/data/stt-test scripts/check.sh` (about 25 minutes).
+
+### Effort
+
+14 blocks, nominally 14 sessions. Blocks 2, 11, 12 and 13 carry their own split rule, so the block count may grow to 16
+to 18. With review rounds of the five security-relevant blocks (8, 11, 12, 13 and the security part of 3), CI fixes and
+Daniel's live acceptance the estimate is **17 to 22 sessions**, inside the 16 to 26 of the original estimate. A bound of
+14 one-session blocks alone cannot reach the upper part of that range; the difference is review, repair and splitting.
+
+## 4. Open decisions
+
+- **D1 One or two programs for AI rewriting and text actions.** Recommendation: one program `dictate-text`. Text actions
+  call the same rewrite path, use the same key file, secret filter and preview; a second program would duplicate socket,
+  unit and settings. Two programs would allow installing actions without AI modes after dictation.
+- **D2 AI mode after dictation.** A: dictation hands the final text of a session with a configured mode to
+  `dictate-text` over its socket (one text per session, no event stream, opt-in per profile); a missing program types
+  the local text and shows a notice. B: drop AI modes from dictation; rewriting only through a text action on the
+  selection. Recommendation: A, it keeps the feature with one narrow message.
+- **D3 Packaging of the tools.** A: one extra split PKGBUILD `dictate-tools` (one build, packages `dictate-text`,
+  `dictate-palette`, `dictate-diagnose`, no CUDA). B: one PKGBUILD per tool. Recommendation: A, three installable
+  packages from one source and one build, independent of the CPU or CUDA choice of dictation.
+- **D4 Shared leaf crates or copies.** A: the tools and the front ends share the leaf crates of section 2.1
+  (`dictate-guard`, `dictate-net`, `dictate-ai`, the two kits), versioned in this workspace and linked statically into
+  each program; dictation and tools still share no internal data structure, only these libraries. B: each program keeps
+  its own copy of the secret filter, HTTP client and AI client. Recommendation: A, one audited TLS path, one secret
+  filter and one place for INPUT_GUARD keep the safety rules testable in one spot; independent updates stay possible
+  because every program pins its own build.
+- **D5 Length of the forward.** A: the forward of `act_*`, `pal_*`, `diag_*` and `ai_*` stays for one release after
+  block 13 and is removed in the next minor release. B: it stays until the next major release. Recommendation: A, the
+  forward is the kind of plug-in path dictation should not keep.
+- **D6 AI settings of the tools after block 12.** A: each tool file has its own `[ai]` section (provider, endpoint,
+  model, path of the key file), filled by the migration from the old `ai` section. B: one shared `ai.toml` read by all
+  three tools. Recommendation: A, it matches separate settings and updates per tool and lets the palette use a faster
+  model than the diagnosis; the key itself stays in one file that all three only reference by path.
+
+## 5. Out of scope for Phase 1
+
+macOS, Windows, Android and iOS, and the UniFFI bindings themselves. They limit only the core API: everything public
+in `dictate-core` stays free of platform types, uses `Box<[f32]>` blocks and plain structs and enums that UniFFI can
+describe later (no lifetimes or trait objects in option and event types), and recogniser and VAD stay behind traits so
+other platforms bring their own adapters.
+
+## Appendix A: measurement commands
+
+```sh
+rg -n '^\s*(pub(\([a-z]+\))?\s+)?static\s' src                      # 47 statics
+rg -n 'OnceLock|OnceCell|LazyLock|lazy_static|thread_local!' src     # 24 lines
+rg -c 'env::var(_os)?\(|env::set_var|env::remove_var' src            # 38 reads in 22 files
+rg -o 'DICTATE_[A-Z_]+' src | sort | uniq -c                         # 17 names
+rg -n '#\[path' src                                                  # S5
+rg -o '&(crate::config::)?(AiCfg|PaletteCfg|DiagnoseCfg)\b' src      # section signatures
+rg -n 'crate::(ui|diagnose|protocol|daemon)::' src/palette src/diagnose   # tool links of S6
+awk '/^pub enum Request/,/^\}/' src/protocol.rs                      # 38 variants
+cargo tree --offline -e normal --depth 1 --no-default-features
+```
+
+Cross-references (table 1.3) and configuration accesses (table 1.2) come from two small read-only Python counters that
+walk `src/**/*.rs`, strip `//` comments, map each file to its top-level module and count `crate::<module>` paths
+(including `use crate::{...}` groups) and `cfg.<section>` accesses. They are not part of the repository; block 2 adds an
+equivalent check where its acceptance needs it.
