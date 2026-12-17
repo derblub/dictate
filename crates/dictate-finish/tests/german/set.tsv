@@ -5,7 +5,7 @@
 # the version.
 # Changes:
 # - version 1 (17.12.2026, block G1): seed rows of section 6.2 that need no new commands, numbers or regional output;
-#   rows l05-l07, e06-e10 and a24-a35 for the rules of block G1. Decisions D1, D6 and D7 as decided on 17.12.2026.
+#   rows l05-l07, e06-e12 and a24-a35 for the rules of block G1. Decisions D1, D6 and D7 as decided on 17.12.2026.
 id	region	class	input	expected	decision	note
 p01	*	punct	Das ist erledigt Punkt	Das ist erledigt.		
 p02	AT	punct	Das passt Beistrich danke	Das passt, danke		Beistrich: Austrian form of the comma
@@ -30,6 +30,8 @@ e07	*	edit	Ich lösche alles.	Ich lösche alles.	D7	subject pronoun before the p
 e08	*	edit	Das ist Müll, alles löschen. Neuer Text.	Neuer Text.	D7	before a sentence mark of the recognizer
 e09	*	edit	Alles löschen und neu anfangen	Alles löschen und neu anfangen	D7	in the middle of a sentence
 e10	*	edit	Das stimmt so nicht. Lösch alles!		D7	imperative before a sentence mark
+e11	*	edit	Ich werde den Bericht mitbringen alles löschen		D7	a modal verb more than three words back does not block
+e12	*	edit	Das sollten wir alles löschen	Das sollten wir alles löschen	D7	modal verb within three words
 a01	*	ambiguity	Der Punkt ist wichtig	Der Punkt ist wichtig		
 a03	*	ambiguity	Wir kommen später an Punkt	Wir kommen später an.		an is a verb particle, not an English article
 a05	*	ambiguity	Das ist ein großes Fragezeichen	Das ist ein großes Fragezeichen		

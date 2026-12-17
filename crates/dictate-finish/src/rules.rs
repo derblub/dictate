@@ -42,8 +42,8 @@
 //! Rules 2, 3, 4 and 7 need numbers or domain names and come with the number stage.
 //!
 //! Scratch (`alles löschen` and its variants) has its own guard (decision D7): it counts only at the end of the
-//! dictation or right before a sentence mark of the recognizer, never in a clause with a modal or auxiliary verb and
-//! never right after a subject pronoun (then the phrase is a conjugated verb: „ich lösche alles“).
+//! dictation or right before a sentence mark of the recognizer, never within three words after a modal or auxiliary
+//! verb of the same clause and never right after a subject pronoun (then the phrase is a conjugated verb: „ich lösche alles“).
 
 use crate::commands::Tok;
 
@@ -58,7 +58,7 @@ pub enum Rule {
     EnglishArticle,
     /// D7: scratch only at the end of the dictation or before a sentence mark of the recognizer
     ScratchEnd,
-    /// 5.1: scratch never in a clause with a modal or auxiliary verb („wir müssen heute alles löschen“)
+    /// 5.1: scratch never shortly after a modal or auxiliary verb in the same clause („wir müssen heute alles löschen“)
     ScratchModal,
     /// Scratch never right after a subject pronoun („ich lösche alles“)
     ScratchSubject,
@@ -172,9 +172,7 @@ fn determiner(w: &str) -> &'static [(Gender, &'static str)] {
 /// A word that can be an inflected adjective: lowercase, letters only, ending in -e, -en, -er, -es or -em.
 fn adjective_like(t: &Tok) -> bool {
     let w = t.orig;
-    w.chars().next().is_some_and(char::is_lowercase)
-        && w.chars().all(char::is_alphabetic)
-        && ["e", "en", "er", "es", "em"].iter().any(|e| w.ends_with(e))
+    w.chars().next().is_some_and(char::is_lowercase) && w.chars().all(char::is_alphabetic) && ["e", "en", "er", "es", "em"].iter().any(|e| w.ends_with(e))
 }
 
 /// Rule 6: the German phrase starting at `start` reads as a noun phrase. `gender` is the gender of its head noun and
@@ -194,9 +192,7 @@ pub(crate) fn determiner_before(toks: &[Tok], start: usize, gender: Gender, inne
         }
         let forms = determiner(&t.norm);
         if !forms.is_empty() {
-            return forms.iter().any(|(g, ending)| {
-                *g == gender && outer.iter().chain(inner_adjs.iter()).all(|a| a.ends_with(ending))
-            });
+            return forms.iter().any(|(g, ending)| *g == gender && outer.iter().chain(inner_adjs.iter()).all(|a| a.ends_with(ending)));
         }
         if outer.len() < max_outer && adjective_like(t) {
             outer.push(&t.norm);
@@ -242,12 +238,64 @@ pub(crate) fn english_article_before(toks: &[Tok], i: usize) -> bool {
     i > 0 && !toks[i - 1].trailing_mark && EN_ARTICLES.contains(&toks[i - 1].norm.as_str())
 }
 
-/// German modal and auxiliary verb forms; scratch in the same clause is ordinary text.
+/// How many words before a scratch phrase the modal guard reads.
+const MODAL_WINDOW: usize = 3;
+
+/// German modal and auxiliary verb forms; scratch shortly after one in the same clause is ordinary text.
 const DE_MODALS: &[&str] = &[
-    "muss", "musst", "müssen", "müsst", "musste", "mussten", "müsste", "müssten", "soll", "sollst", "sollen", "sollt", "sollte", "sollten",
-    "kann", "kannst", "können", "könnt", "konnte", "konnten", "könnte", "könnten", "darf", "darfst", "dürfen", "dürft", "durfte", "dürfte",
-    "dürften", "will", "willst", "wollen", "wollt", "wollte", "wollten", "möchte", "möchtest", "möchten", "möchtet", "mag", "mögen",
-    "werde", "wirst", "wird", "werden", "werdet", "würde", "würdest", "würden", "würdet", "lass", "lasst", "lassen",
+    "muss",
+    "musst",
+    "müssen",
+    "müsst",
+    "musste",
+    "mussten",
+    "müsste",
+    "müssten",
+    "soll",
+    "sollst",
+    "sollen",
+    "sollt",
+    "sollte",
+    "sollten",
+    "kann",
+    "kannst",
+    "können",
+    "könnt",
+    "konnte",
+    "konnten",
+    "könnte",
+    "könnten",
+    "darf",
+    "darfst",
+    "dürfen",
+    "dürft",
+    "durfte",
+    "dürfte",
+    "dürften",
+    "will",
+    "willst",
+    "wollen",
+    "wollt",
+    "wollte",
+    "wollten",
+    "möchte",
+    "möchtest",
+    "möchten",
+    "möchtet",
+    "mag",
+    "mögen",
+    "werde",
+    "wirst",
+    "wird",
+    "werden",
+    "werdet",
+    "würde",
+    "würdest",
+    "würden",
+    "würdet",
+    "lass",
+    "lasst",
+    "lassen",
 ];
 /// English modal verbs and the infinitive marker.
 const EN_MODALS: &[&str] = &["should", "must", "can", "could", "will", "would", "might", "may", "shall", "to", "let's", "lets"];
@@ -270,10 +318,10 @@ pub(crate) fn scratch_is_text(toks: &[Tok], start: usize, end: usize, german: bo
         return true;
     }
     if rules.on(Rule::ScratchModal) {
-        // The clause reaches back to the previous mark of the recognizer (the word carrying it ends the clause before)
-        let clause = toks[..start].iter().rev().take_while(|t| !t.trailing_mark).count();
-        let first = start - clause;
-        if toks[first..start].iter().any(|t| modals.contains(&t.norm.as_str())) {
+        // At most three words back (section 5.1), and not past a mark of the recognizer: the word carrying it ends the
+        // clause before. Unpunctuated text is one long clause, so a wider look-back would block a real scratch
+        let clause = toks[..start].iter().rev().take(MODAL_WINDOW).take_while(|t| !t.trailing_mark).count();
+        if toks[start - clause..start].iter().any(|t| modals.contains(&t.norm.as_str())) {
             return true;
         }
     }

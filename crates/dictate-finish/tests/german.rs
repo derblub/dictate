@@ -121,7 +121,8 @@ fn set_rows_exact() {
             e.0 += 1;
             if got != r.expected {
                 e.1 += 1;
-                report.push_str(&format!("{} [{reg:?}] class {}\n  input    {:?}\n  expected {:?}\n  actual   {:?}\n", r.id, r.class, r.input, r.expected, got));
+                report
+                    .push_str(&format!("{} [{reg:?}] class {}\n  input    {:?}\n  expected {:?}\n  actual   {:?}\n", r.id, r.class, r.input, r.expected, got));
             }
         }
     }

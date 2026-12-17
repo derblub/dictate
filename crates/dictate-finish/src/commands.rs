@@ -112,7 +112,14 @@ pub const COMMANDS: &[Command] = &[
     Command { de: &["Komma"], at: &["Beistrich"], ch: &[], en: &["comma"], effect: "Types ,", act: Act::Punct(',') },
     Command { de: &["Punkt"], at: &[], ch: &[], en: &["period", "full stop"], effect: "Types .", act: Act::Punct('.') },
     Command { de: &["Fragezeichen"], at: &[], ch: &[], en: &["question mark"], effect: "Types ?", act: Act::Punct('?') },
-    Command { de: &["Ausrufezeichen", "Ausrufzeichen", "Rufzeichen"], at: &[], ch: &[], en: &["exclamation mark", "exclamation point"], effect: "Types !", act: Act::Punct('!') },
+    Command {
+        de: &["Ausrufezeichen", "Ausrufzeichen", "Rufzeichen"],
+        at: &[],
+        ch: &[],
+        en: &["exclamation mark", "exclamation point"],
+        effect: "Types !",
+        act: Act::Punct('!'),
+    },
     Command { de: &["Doppelpunkt"], at: &[], ch: &[], en: &["colon"], effect: "Types :", act: Act::Punct(':') },
     Command { de: &["Semikolon", "Strichpunkt"], at: &[], ch: &[], en: &["semicolon"], effect: "Types ;", act: Act::Punct(';') },
     Command { de: &["Bindestrich"], at: &[], ch: &[], en: &["hyphen", "dash"], effect: "Types - (no spaces)", act: Act::Hyphen },
@@ -146,7 +153,6 @@ pub const COMMANDS: &[Command] = &[
 /// Glieder an das Wort davor geklebter Befehle, die Whisper so schreibt („Satzausrufezeichen“). Nur lange,
 /// eindeutige Wörter; „…punkt“ (Standpunkt, Zeitpunkt) und „…komma“ bleiben bewusst außen vor.
 const GLUED: &[(&str, char)] = &[("ausrufezeichen", '!'), ("fragezeichen", '?')];
-
 
 /// Ergebnis der Befehlsstufe.
 #[derive(Debug, Clone, PartialEq, Eq)]

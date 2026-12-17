@@ -239,4 +239,25 @@ mod tests {
         assert_eq!(grapheme_count(""), 0);
         assert_eq!(Typed::new("ab\n", None).count, 3);
     }
+
+    #[test]
+    fn profile_language_selects_the_commands() {
+        let replacements = BTreeMap::new();
+        let english = ProfileCfg { name: "en".into(), match_class: vec!["editor".into()], language: "en".into(), ..ProfileCfg::default() };
+        let profiles = [english];
+        let opts = FinishOptions {
+            voice_commands: true,
+            vocabulary: false,
+            replacements: &replacements,
+            profiles_enabled: true,
+            profiles: &profiles,
+            trailing_space: false,
+            default_ai_mode: "",
+            lang: Lang::from_code("de"),
+        };
+        // German dictation: the English single word is a word (D1)
+        assert_eq!(process(&opts, "Hallo comma Welt", Some("other"), None, None).text, "Hallo comma Welt");
+        // The profile's own language wins (the profile's defaults lowercase the first letter and add a space)
+        assert_eq!(process(&opts, "Hello comma world", Some("editor"), None, None).text, "hello, world ");
+    }
 }
