@@ -2428,7 +2428,8 @@ impl Core {
             Msg::AudioCut(gen, e) => {
                 if gen == self.rec_gen && self.recording.is_some() {
                     warn!("{e}");
-                    self.error = Some(e.clone());
+                    // The state does not become `error`: the session ends at the gap and its text is typed, so the
+                    // dictation worked up to the cut. The client hears of the cut through the event only.
                     self.emit(&Event::Error { msg: e, model_missing: false, profile: None });
                     // the session already ends at the gap; stopping types its text
                     self.end_listening(false);
