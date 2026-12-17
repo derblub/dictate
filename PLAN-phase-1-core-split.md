@@ -433,7 +433,8 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   and through `Session` with the same mock session and compares end, failed passes and abort reasons; the daemon side
   also equals the recorded fixture.
 - **Deviations from section 2.3 found in 4c:** `max_listen_s` ends with the text, as the service does (the fixture
-  `max-listen` types it), so there is no `AbortReason::TooLong`; `AudioLost` and `EngineFailed` carry the message the
+  `max-listen` types it), so there is no `AbortReason::TooLong`. The core counts the limit in audio, the service in
+  wall-clock time from the start; with a pre-roll head or a stalled capture they differ, which block 6 settles; `AudioLost` and `EngineFailed` carry the message the
   service shows. A failed preview is its own event (`PassFailed`), because the service reports it and goes on.
   `Event::Level` carries the speech flag of the overlay besides `rms_db`. `feed` returns `FeedError` (`QueueFull`, `Ended`,
   `OtherSession`) instead of `Backpressure`. `EventSink` is `Send + Sync`, because levels come from the caller's thread

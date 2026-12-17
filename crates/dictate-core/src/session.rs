@@ -42,7 +42,8 @@
 //!   [`MAX_TICK_FAILS`] failures in a row, or a phrase that grows without a commit ([`Transcriber::overrun`]), end the
 //!   session with [`AbortReason::EngineFailed`].
 //! - **Length limit:** after `max_listen_s` seconds of audio the session ends by itself like [`Session::finish`], with the
-//!   text (the service stops at the same limit and types the text).
+//!   text. The service also stops and types the text, but it counts wall-clock time from the start, not audio: with a
+//!   pre-roll head or a stalled capture the two differ (to settle in block 6, when the service runs on this session).
 //! - **End:** exactly one [`Event::Final`] or [`Event::Aborted`] ends a session; no event follows it.
 //!
 //! Privacy: nothing here logs audio, levels or text; the sink is the only way out.
@@ -316,7 +317,9 @@ impl<T: Transcriber + 'static> Session<T> {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(_)) => {
                 self.shared.set_abort(AbortReason::AudioLost("audio queue full, a block was lost".into()));
-                // the queue is full, so the thread wakes without a further message
+                // The thread may have emptied the queue since: wake it (if the queue is still full, it takes a block
+                // soon and sees the abort then)
+                let _ = tx.try_send(Work::Wake);
                 Err(FeedError::QueueFull)
             }
             Err(TrySendError::Disconnected(_)) => Err(FeedError::Ended),
@@ -345,7 +348,8 @@ impl<T: Transcriber + 'static> Session<T> {
     fn abort(mut self, reason: AbortReason) -> Ending<T> {
         self.shared.set_abort(reason);
         if let Some(tx) = self.tx.take() {
-            let _ = tx.send(Work::Wake);
+            // never waits behind a hanging pass: a full queue wakes the thread anyway
+            let _ = tx.try_send(Work::Wake);
         }
         Ending { thread: self.thread.take() }
     }
@@ -412,6 +416,10 @@ impl<T: Transcriber> Worker<T> {
                     Err(_) => return End::Abort(AbortReason::Cancelled),
                 },
             };
+            // an abort set while the thread waited for this message comes before it (a lost block before a finish)
+            if let Some(reason) = self.shared.take_abort() {
+                return End::Abort(reason);
+            }
             match job {
                 Work::Wake => {}
                 Work::Finish => return self.finish(),
@@ -602,6 +610,44 @@ mod tests {
 
     fn last(v: &[Event]) -> &Event {
         v.last().unwrap()
+    }
+
+    /// Hears speech everywhere and names the length of what it decodes.
+    struct Words;
+
+    impl Recognizer for Words {
+        fn capabilities(&self) -> crate::recognizer::Capabilities {
+            crate::recognizer::Capabilities { vocabulary_prompt: false, language_hint: false, preview_window: None, warmup: false }
+        }
+        fn decode_partial(&mut self, pcm: &[f32], _: &crate::recognizer::DecodeOpts) -> anyhow::Result<Vec<crate::segment::Segment>> {
+            Ok(vec![crate::segment::Segment { text: format!(" teil{}", pcm.len()), t0_ms: 0, t1_ms: 0, no_speech_prob: 0.0 }])
+        }
+        fn decode_final(&mut self, pcm: &[f32], _: &crate::recognizer::DecodeOpts) -> anyhow::Result<Vec<crate::segment::Segment>> {
+            Ok(vec![crate::segment::Segment { text: format!(" fertig{}", pcm.len()), t0_ms: 0, t1_ms: 0, no_speech_prob: 0.0 }])
+        }
+        fn speech_ranges(&mut self, pcm: &[f32]) -> anyhow::Result<Vec<std::ops::Range<usize>>> {
+            Ok(std::iter::once(0..pcm.len()).collect())
+        }
+    }
+
+    /// `Session::start` runs the real streamer over the recogniser: its final text is the streamer's over the same audio.
+    #[test]
+    fn start_runs_the_streamer_over_the_recogniser() {
+        let audio: Vec<f32> = (0..16_000).map(|i| 0.1 * (i as f32 * 0.3).sin()).collect();
+        let opts = SessionOptions::default();
+        let mut alone = Streamer::new(&opts);
+        alone.push(&audio);
+        let expected = alone.finish(&mut Words).unwrap();
+        assert!(expected.starts_with("fertig"), "{expected}");
+        let (tx, rx) = mpsc::channel();
+        let s = Session::start(ID, Box::new(Words), &opts, Box::new(move |e: Event| drop(tx.send(e))));
+        for block in audio.chunks(320) {
+            s.feed(AudioBlock { session: ID, samples: block.into() }).unwrap();
+        }
+        let back = s.finish().wait().expect("the transcriber comes back");
+        assert_eq!(last(&events(&rx)), &Event::Final { session: ID, text: expected });
+        // the recogniser can serve the next session
+        let _ = back.into_recognizer();
     }
 
     #[test]
