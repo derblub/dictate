@@ -40,4 +40,6 @@ zu beenden: `Capture::SourceChanged` leert den Ring, `go_live` fragt vorher den 
   `AudioLost` statt über die Lücke zu raten. Anders als der Daemon zählt sie `max_listen_s` in Audio, nicht in Wanduhrzeit
   ab dem Start (mit Vorlauf endet sie also früher; offen für Block 6). Der Dienst nutzt sie erst ab Block 6;
   `tests/core_vs_daemon.rs` hält beide Wege gleich (Fixtures von Block 1). Kein Log in der Sitzung, der Sink ist der
-  einzige Ausgang.
+  einzige Ausgang. Den Sink ruft sie nie unter einer eigenen Sperre; das letzte Ereignis wartet, bis jede laufende
+  Zustellung (ein `Level` im Thread des Aufrufers) zurück ist. Vertrag des Sinks: nicht blockieren, keine Sperre eines
+  fütternden Threads abwarten, nicht in die Sitzung zurückrufen.

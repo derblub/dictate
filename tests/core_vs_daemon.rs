@@ -48,6 +48,12 @@
 //! compared (their number depends on how the blocks reach the recogniser thread); in both paths the partials must rise
 //! and levels must be finite. Repeated identical failed passes count once (the one-second backoff is wall-clock time).
 //! The daemon's result must also equal the recorded fixture of block 1, so the comparison is anchored to it.
+//!
+//! Limits: in the failed-open scenario the test itself ends the core session with the daemon's message
+//! (`Session::audio_lost`), so only the mapping is compared there. The length limit agrees because fixture and limit are
+//! both one second; that the core cuts the audio at the limit is checked by the unit test
+//! `the_length_limit_ends_like_a_stop` in `crates/dictate-core/src/session.rs`. The number of failed passes is not
+//! compared (see above).
 mod characterisation_common;
 mod daemon_common;
 

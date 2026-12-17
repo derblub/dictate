@@ -61,7 +61,7 @@ pub struct Capabilities {
     /// Engine liefert dann in `decode_partial` ein Segment je Wort mit Zeiten, deren Texte das Leerzeichen am
     /// Wortanfang selbst tragen (der Aufrufer setzt sie unverändert zusammen).
     pub preview_window: Option<Duration>,
-    /// Der erste Durchlauf ist deutlich langsamer als die folgenden, `warm_up` der Engines lohnt nach dem Laden.
+    /// Der erste Durchlauf ist deutlich langsamer als die folgenden, `dictate::engine::warm_up` lohnt nach dem Laden.
     pub warmup: bool,
 }
 
@@ -92,7 +92,7 @@ pub trait Recognizer: Send {
     /// `Capabilities::language_hint`, der Aufrufer fragt das vorher ab.
     fn set_language(&mut self, _lang: Option<&str>) {}
     /// Ein kurzer Durchlauf über Stille, der den langsamen ersten Lauf vorwegnimmt (nur sinnvoll mit
-    /// `Capabilities::warmup`, Aufruf über `warm_up` der Engines).
+    /// `Capabilities::warmup`, Aufruf über `dictate::engine::warm_up`).
     fn warmup(&mut self) -> Result<()> {
         let warm = vec![0.0f32; 16_000];
         self.decode_partial(&warm, &DecodeOpts { audio_ctx: None, beam_size: 1, prompt: "" })?;

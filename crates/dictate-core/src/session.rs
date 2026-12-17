@@ -54,7 +54,7 @@ use crate::stream::{Partial, SessionOptions, Streamer, RATE};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -107,7 +107,14 @@ pub enum AbortReason {
     EngineFailed(String),
 }
 
-/// Receives the events of a session, from the caller's thread (`Level`) and from the session's thread (the others).
+/// Receives the events of a session, from the caller's thread (`Level`, inside [`Session::feed`]) and from the session's
+/// thread (the others). The session holds no lock of its own while it calls the sink, and the last event of a session
+/// waits until every other delivery has returned, so nothing follows it.
+///
+/// Contract: return soon and never block (a `Level` delivery is time of the capture thread); never wait for a lock that
+/// a caller of [`Session::feed`] may hold while it feeds; never call back into the session (feed, finish, cancel, wait).
+/// A panic in the sink on the session's thread ends the session like a panic of the recogniser
+/// ([`AbortReason::EngineFailed`] with [`PANIC_MESSAGE`]).
 pub trait EventSink: Send + Sync {
     fn emit(&self, event: Event);
 }
@@ -121,7 +128,8 @@ impl<F: Fn(Event) + Send + Sync> EventSink for F {
 /// Why [`Session::feed`] did not take a block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FeedError {
-    /// The queue was full: the block is lost and the session ends with [`AbortReason::AudioLost`]
+    /// The queue was full: the block is lost and the session ends with [`AbortReason::AudioLost`], unless it already
+    /// ends by itself (length limit reached: then it ends with [`Event::Final`] and the lost block lay after the limit)
     QueueFull,
     /// The session has ended (final text, abort, length limit)
     Ended,
@@ -206,11 +214,31 @@ enum Work {
     Wake,
 }
 
+/// Delivery of events. Its lock is held only to read and change these two fields, never while the sink runs.
+#[derive(Default)]
+struct Delivery {
+    /// `true` once the last event is due; no event starts after it
+    ended: bool,
+    /// Deliveries running now (a `Level` on the caller's thread, an event on the session's thread)
+    busy: usize,
+}
+
+/// Counts one running delivery; dropping it (also while a panic unwinds) ends the delivery.
+struct Busy<'a>(&'a Shared);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.delivery().busy -= 1;
+        self.0.idle.notify_all();
+    }
+}
+
 struct Shared {
     id: SessionId,
     sink: Box<dyn EventSink>,
-    /// `true` once the last event was sent; guards every emit, so nothing follows the last event
-    ended: Mutex<bool>,
+    delivery: Mutex<Delivery>,
+    /// Signalled when a delivery ends; the last event waits on it
+    idle: Condvar,
     /// Set by the caller's side: the thread ends the session with this reason before it takes the next block
     abort: Mutex<Option<AbortReason>>,
     aborting: AtomicBool,
@@ -218,14 +246,31 @@ struct Shared {
 }
 
 impl Shared {
-    /// Sends an event unless the session has ended; `last` ends it. Returns whether it was sent.
+    fn delivery(&self) -> MutexGuard<'_, Delivery> {
+        self.delivery.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Sends an event unless the session has ended; `last` ends it and is sent after every delivery still running.
+    /// After an abort was asked for (cancel, lost audio) only the last event is sent. Returns whether it was sent.
     fn emit(&self, event: Event, last: bool) -> bool {
-        let mut ended = self.ended.lock().unwrap_or_else(|e| e.into_inner());
-        if *ended {
-            return false;
-        }
-        *ended = last;
+        let busy = {
+            let mut d = self.delivery();
+            if d.ended || (!last && self.aborting.load(Ordering::SeqCst)) {
+                return false;
+            }
+            if last {
+                d.ended = true;
+                while d.busy > 0 {
+                    d = self.idle.wait(d).unwrap_or_else(|e| e.into_inner());
+                }
+                None
+            } else {
+                d.busy += 1;
+                Some(Busy(self))
+            }
+        };
         self.sink.emit(event);
+        drop(busy);
         true
     }
 
@@ -245,7 +290,7 @@ impl Shared {
     }
 
     fn is_ended(&self) -> bool {
-        *self.ended.lock().unwrap_or_else(|e| e.into_inner())
+        self.delivery().ended
     }
 }
 
@@ -284,7 +329,8 @@ impl<T: Transcriber + 'static> Session<T> {
         let shared = Arc::new(Shared {
             id,
             sink,
-            ended: Mutex::new(false),
+            delivery: Mutex::new(Delivery::default()),
+            idle: Condvar::new(),
             abort: Mutex::new(None),
             aborting: AtomicBool::new(false),
             meter: Mutex::new(LevelMeter::default()),
@@ -335,7 +381,8 @@ impl<T: Transcriber + 'static> Session<T> {
         Ending { thread: self.thread.take() }
     }
 
-    /// Ends the session without text; blocks still in the queue are dropped.
+    /// Ends the session without text; blocks still in the queue are dropped. No event but the last starts after this
+    /// call; one that the sink is receiving right now (a preview of a pass that just ended) may still arrive.
     pub fn cancel(self) -> Ending<T> {
         self.abort(AbortReason::Cancelled)
     }
@@ -384,10 +431,14 @@ enum End {
 impl<T: Transcriber> Worker<T> {
     fn run(mut self, rx: Receiver<Work>) -> Option<T> {
         let shared = self.shared.clone();
-        let outcome = catch_unwind(AssertUnwindSafe(|| self.serve(&rx)));
+        // `reset` is guarded too: a panic in it must not cost the session its last event
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let end = self.serve(&rx);
+            self.transcriber.reset();
+            end
+        }));
         match outcome {
             Ok(end) => {
-                self.transcriber.reset();
                 let event = match end {
                     End::Text(text) => Event::Final { session: shared.id, text },
                     End::Abort(reason) => Event::Aborted { session: shared.id, reason },
@@ -463,6 +514,8 @@ impl<T: Transcriber> Worker<T> {
         self.samples += pcm.len() as u64;
         self.transcriber.push(pcm);
         let backoff = self.tick_failed.is_some_and(|t| t.elapsed() < TICK_BACKOFF);
+        // as in the service, a phrase that cannot be committed wins over the third failed pass in the same step
+        let mut fail = None;
         if !backoff && self.transcriber.due() {
             match self.transcriber.tick() {
                 Ok(Some(p)) => {
@@ -478,15 +531,15 @@ impl<T: Transcriber> Worker<T> {
                     self.tick_fails += 1;
                     self.shared.emit(Event::PassFailed { session: self.shared.id, message: format!("transcription failed: {e:#}") }, false);
                     if self.tick_fails >= MAX_TICK_FAILS {
-                        return Some(End::Abort(AbortReason::EngineFailed(format!("transcription failed {} times in a row, stopping", self.tick_fails))));
+                        fail = Some(format!("transcription failed {} times in a row, stopping", self.tick_fails));
                     }
                 }
             }
         }
         if self.transcriber.overrun() {
-            return Some(End::Abort(AbortReason::EngineFailed("transcription cannot keep up, stopping".into())));
+            fail = Some("transcription cannot keep up, stopping".into());
         }
-        None
+        fail.map(|m| End::Abort(AbortReason::EngineFailed(m)))
     }
 
     fn finish(&mut self) -> End {
@@ -542,6 +595,7 @@ mod tests {
         fail_ticks: bool,
         fail_finish: bool,
         panic_tick: bool,
+        panic_reset: bool,
         overrun_at: Option<usize>,
         language: Option<Option<String>>,
     }
@@ -573,6 +627,7 @@ mod tests {
             Ok(format!("samples={}", self.samples))
         }
         fn reset(&mut self) {
+            assert!(!self.panic_reset, "fake reset");
             self.samples = 0;
             self.since = 0;
         }
@@ -793,6 +848,152 @@ mod tests {
         s.feed(block(1600)).unwrap();
         assert!(s.finish().wait().is_none(), "the broken transcriber is dropped");
         assert_eq!(last(&events(&rx)), &Event::Aborted { session: ID, reason: AbortReason::EngineFailed(PANIC_MESSAGE.into()) });
+    }
+
+    #[test]
+    fn a_panic_in_reset_still_ends_the_session() {
+        let (s, rx) = start(Fake { panic_reset: true, ..Fake::default() }, &opts(64, 0));
+        s.feed(block(1600)).unwrap();
+        assert!(s.finish().wait().is_none(), "the broken transcriber is dropped");
+        assert_eq!(last(&events(&rx)), &Event::Aborted { session: ID, reason: AbortReason::EngineFailed(PANIC_MESSAGE.into()) });
+    }
+
+    /// The session's thread waits in the sink for a lock that the feeding side holds: `feed` must still return.
+    #[test]
+    fn a_sink_that_shares_a_lock_with_the_feeding_thread_does_not_deadlock() {
+        let service = Arc::new(Mutex::new(()));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let entered_tx = Mutex::new(entered_tx);
+        let (tx, rx) = mpsc::channel();
+        let lock = service.clone();
+        let sink = move |e: Event| {
+            if matches!(e, Event::Partial { .. }) {
+                let _ = entered_tx.lock().unwrap().send(());
+                drop(lock.lock().unwrap());
+            }
+            let _ = tx.send(e);
+        };
+        let s = Arc::new(Session::start_with(ID, Fake::default(), &opts(64, 0), Box::new(sink)));
+        let held = service.lock().unwrap();
+        s.feed(block(1600)).unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(5)).expect("the preview reaches the sink");
+        let (done_tx, done_rx) = mpsc::channel();
+        let feeder = s.clone();
+        let thread = std::thread::spawn(move || {
+            let _ = done_tx.send(feeder.feed(block(1600)));
+        });
+        let fed = done_rx.recv_timeout(Duration::from_secs(5));
+        drop(held);
+        thread.join().unwrap();
+        assert_eq!(fed, Ok(Ok(())), "feed waited for the sink");
+        let s = Arc::try_unwrap(s).ok().unwrap();
+        assert_eq!(s.finish().wait().unwrap().samples, 0, "reset after the end");
+        assert_eq!(last(&events(&rx)), &Event::Final { session: ID, text: "samples=3200".into() });
+    }
+
+    #[test]
+    fn a_slow_sink_does_not_hold_up_feed() {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let entered_tx = Mutex::new(entered_tx);
+        let (tx, rx) = mpsc::channel();
+        let sink = move |e: Event| {
+            if matches!(e, Event::Partial { .. }) {
+                let _ = entered_tx.lock().unwrap().send(());
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            let _ = tx.send(e);
+        };
+        let s = Session::start_with(ID, Fake::default(), &opts(64, 0), Box::new(sink));
+        s.feed(block(1600)).unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(5)).expect("the preview reaches the sink");
+        let t = Instant::now();
+        for _ in 0..5 {
+            s.feed(block(320)).unwrap();
+        }
+        let took = t.elapsed();
+        assert!(took < Duration::from_millis(250), "feed waited {took:?} for the sink");
+        s.finish().wait().unwrap();
+        assert_eq!(last(&events(&rx)), &Event::Final { session: ID, text: "samples=3200".into() });
+    }
+
+    /// A level that the sink is receiving on the feeding thread comes before the last event, never after it.
+    #[test]
+    fn the_last_event_waits_for_a_level_in_delivery() {
+        let gate = Arc::new(Gate::default());
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let held = Mutex::new((entered_tx, release_rx, 0usize));
+        let (tx, rx) = mpsc::channel();
+        let sink = move |e: Event| {
+            if matches!(e, Event::Level { .. }) {
+                let mut h = held.lock().unwrap();
+                h.2 += 1;
+                if h.2 == 2 {
+                    let _ = h.0.send(());
+                    let _ = h.1.recv();
+                }
+            }
+            let _ = tx.send(e);
+        };
+        // the first pass waits at the gate and then finds the phrase overrun: the session ends by itself
+        let fake = Fake { gate: Some(gate.clone()), overrun_at: Some(1600), ..Fake::default() };
+        let s = Arc::new(Session::start_with(ID, fake, &opts(64, 0), Box::new(sink)));
+        s.feed(block(1600)).unwrap();
+        gate.wait_waiting(1);
+        let feeder = s.clone();
+        let thread = std::thread::spawn(move || {
+            let _ = feeder.feed(block(1600));
+        });
+        entered_rx.recv_timeout(Duration::from_secs(5)).expect("the second level reaches the sink");
+        gate.open();
+        std::thread::sleep(Duration::from_millis(200));
+        let early: Vec<Event> = rx.try_iter().collect();
+        assert!(!early.iter().any(|e| matches!(e, Event::Aborted { .. })), "the end came during a delivery: {early:?}");
+        release_tx.send(()).unwrap();
+        thread.join().unwrap();
+        Arc::try_unwrap(s).ok().unwrap().finish().wait().unwrap();
+        let mut v = early;
+        v.extend(rx.try_iter());
+        let (tx2, rx2) = mpsc::channel();
+        v.into_iter().for_each(|e| tx2.send(e).unwrap());
+        let v = events(&rx2);
+        assert_eq!(v.iter().filter(|e| matches!(e, Event::Level { .. })).count(), 2);
+        assert_eq!(last(&v), &Event::Aborted { session: ID, reason: AbortReason::EngineFailed("transcription cannot keep up, stopping".into()) });
+    }
+
+    /// After `cancel` no preview starts, even from a pass that was already running (the service shows previews only
+    /// while it records).
+    #[test]
+    fn no_preview_follows_a_cancel() {
+        let gate = Arc::new(Gate::default());
+        let (s, rx) = start(Fake { gate: Some(gate.clone()), ..Fake::default() }, &opts(64, 0));
+        s.feed(block(1600)).unwrap();
+        gate.wait_waiting(1);
+        let ending = s.cancel();
+        gate.open();
+        assert_eq!(ending.wait().unwrap().ticks, 1, "the running pass ended");
+        let v = events(&rx);
+        assert!(!v.iter().any(|e| matches!(e, Event::Partial { .. })), "a preview after cancel: {v:?}");
+        assert_eq!(last(&v), &Event::Aborted { session: ID, reason: AbortReason::Cancelled });
+    }
+
+    /// As in the service: when the third failed pass and an overrun come in the same step, the overrun is the reason.
+    #[test]
+    fn an_overrun_wins_over_the_third_failed_pass() {
+        let (s, rx) = start(Fake { fail_ticks: true, overrun_at: Some(4800), ..Fake::default() }, &opts(64, 0));
+        for i in 0..3 {
+            if i > 0 {
+                std::thread::sleep(TICK_BACKOFF + Duration::from_millis(50));
+            }
+            s.feed(block(1600)).unwrap();
+            let t = Instant::now();
+            while !rx.try_iter().any(|e| matches!(e, Event::PassFailed { .. })) {
+                assert!(t.elapsed() < Duration::from_secs(5), "pass {i} not reported");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        s.finish().wait().unwrap();
+        assert_eq!(last(&events(&rx)), &Event::Aborted { session: ID, reason: AbortReason::EngineFailed("transcription cannot keep up, stopping".into()) });
     }
 
     #[test]
