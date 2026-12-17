@@ -34,7 +34,6 @@ dictate-core  deny  ort
 dictate-core  deny  ort-sys
 dictate-core  deny  libpulse*
 dictate-core  deny  gtk4*
-dictate-core  deny  gtk4-layer-shell*
 dictate-core  deny  niri-ipc
 dictate-core  deny  wayland-*
 dictate-core  deny  eframe
