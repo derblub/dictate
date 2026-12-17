@@ -276,7 +276,7 @@ transition forward of section 2.4.
 ## 3. Blocks
 
 Check commands use only the steps of `scripts/check.sh --list` (`fmt`, `licenses`, `clippy`, `unit`, `wayland`, `gui`,
-`speech`, `gpu`, plus `deps` from block 3), always with `DICTATE_TEST_ROOT=/home/data/stt-test`. Blocks that touch
+`speech`, `gpu`, plus `xref` from block 2 and `deps` from block 3), always with `DICTATE_TEST_ROOT=/home/data/stt-test`. Blocks that touch
 `Cargo.toml` run `scripts/third-party-licenses.py` first and include `licenses`. Blocks that add a child process or a
 unit run the mandatory tests from `docs/agents/systemd.md`. Every block keeps the tests of block 1 green and changes
 them only in import paths. "Rules" names the sections of `AGENTS.md` whose sources `docs/agents/rule-map.md` lists.
@@ -387,7 +387,7 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
 
 - **Goal:** the daemon drives `dictate_core::Session`; Pulse capture becomes an adapter that feeds `AudioBlock`s; the
   old streaming path is deleted; the comparison of block 4 now runs the core against the recorded fixtures.
-- **Files:** `src/daemon.rs`, `src/audio.rs`, `src/pulse_capture.rs`, `src/preroll.rs`, `src/simulate.rs`,
+- **Files:** `src/daemon.rs`, `src/audio.rs`, `src/audio/pulse_capture.rs`, `src/preroll.rs`, `src/simulate.rs`,
   `src/bench.rs`.
 - **Acceptance:** block 1, the comparison and every `tests/daemon_*` green; `tests/daemon_preroll_pulse.rs` and
   `tests/daemon_pulse_real.rs` green against the private Pulse server; Wayland output test green.
