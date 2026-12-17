@@ -9,7 +9,7 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
   (`crates/dictate-core/src/gain.rs`, `max_gain_db`, Standard 30). Finaler Durchlauf: Schnittkanten weich (`edge_fade_ms`), Pausen unter
   `span_join_ms` bleiben; harte Schnitte kippten Whisper („Test 1, 2, 3“ → „Test“). E2E: `tests/daemon_pulse_real.rs`.
 
-- **Vorlauf-Puffer** (F5 Schritt 3, `src/preroll.rs`, `src/audio/pulse_capture.rs`, `features.preroll`, Standard aus): ein
+- **Vorlauf-Puffer** (F5 Schritt 3, `src/preroll.rs` mit dem Ring in `crates/dictate-core/src/preroll.rs`, `src/audio/pulse_capture.rs`, `features.preroll`, Standard aus): ein
   Dauerstream mit Ring von 500 ms; der Tastendruck setzt den Ring in derselben Sperre vor die Aufnahme, in der die Weiche
   umstellt (`Standing::go_live`), nie ein zweiter Stream. **Quelle geprüft, nie `pa_simple`:** der Dauerstream und der
   Rückfall beim Tastendruck (`AudioSource::open_pinned`) laufen über `pulse_capture` (asynchrones libpulse, eigener Thread mit

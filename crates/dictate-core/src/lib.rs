@@ -34,13 +34,18 @@
 //! - [`filter`]: hallucination filter and text smoothing.
 //! - [`stream`]: the [`Streamer`] of one dictation session (phrase buffer, VAD gating, partial passes,
 //!   LocalAgreement-2, commit, final pass) and its [`SessionOptions`].
+//! - [`level`]: the input level for the overlay.
+//! - [`preroll`]: the ring of the pre-roll buffer (samples of the last 500 ms by capture time).
 //!
 //! The files moved here from `src/` of the root crate; `dictate` still offers them under the old paths
-//! (`dictate::stream`, `dictate::gain`, `dictate::filter`, `dictate::segment`, `dictate::engine::Engine`). The core reads
-//! no configuration file and no environment; the caller passes options in. Dictated text and audio never reach a log.
+//! (`dictate::stream`, `dictate::gain`, `dictate::filter`, `dictate::segment`, `dictate::engine::Engine`,
+//! `dictate::audio::LevelMeter`, `dictate::preroll::Ring`). The core reads no configuration file and no environment; the
+//! caller passes options in. Dictated text and audio never reach a log.
 
 pub mod filter;
 pub mod gain;
+pub mod level;
+pub mod preroll;
 pub mod recognizer;
 pub mod segment;
 pub mod stream;
