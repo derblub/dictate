@@ -17,6 +17,8 @@ Aufgabe), Messung der Modelle `diagnose-ai.md`. Diese drei Pläne beschreiben de
 Protokoll und Daemon-Teile gelten weiter.
 Kleine Funktionen und freie Modellwahl über mehrere Engines samt CPU-Weg (Bausteine 7 und 8, nur Plan) sowie die Messung
 des GlobalShortcuts-Portals: `PLAN-features.md`.
+Phase 1 (Kern abtrennen, Werkzeuge als eigene Programme; Messung und 14 Blöcke, nur Plan, Stand 17.12.2026):
+`PLAN-phase-1-core-split.md`.
 
 ## Stand (26.11.2026)
 
