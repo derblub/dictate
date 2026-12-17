@@ -27,7 +27,7 @@
 # set, a `#` after a rule, a crate outside the workspace, `onnx` for a crate without it) and a policy without rules fail
 # the step; nothing is skipped (tests: tests/deps/run.sh).
 # A rule is added in the block of the plan that makes it true and never relaxed afterwards. The rules marked "from
-# block 3" and "from block 4" in the plan exist so far; each later block adds its own.
+# block 3", "from block 4" and "from block 5" in the plan exist so far; each later block adds its own.
 
 # --- dictate-core: the speech core. No other dictate-* crate, no engine, no audio server, no UI or compositor, no
 # network, no configuration file and no signal handling (from block 4).
@@ -65,6 +65,26 @@ dictate-core  allow  quote
 dictate-core  allow  syn
 dictate-core  allow  unicode-ident
 dictate-core  allow  log  workspace
+
+# --- dictate-engines: Whisper, Parakeet, Silero VAD, the model catalogue and the fallback plan (from block 5). No other
+# dictate-* crate than the core (the later `dictate-models` joins in block 7), no UI, compositor, audio server or network
+# crate, and never the local text finishing or the AI client above it.
+dictate-engines  deny  dictate-finish
+dictate-engines  deny  dictate-ai
+dictate-engines  deny  dictate-net
+dictate-engines  deny  dictate-guard
+dictate-engines  deny  dictate-protocol
+dictate-engines  deny  libpulse*
+dictate-engines  deny  gtk4*
+dictate-engines  deny  niri-ipc
+dictate-engines  deny  wayland-*
+dictate-engines  deny  eframe
+dictate-engines  deny  egui
+dictate-engines  deny  rustls*
+dictate-engines  deny  socket2
+dictate-engines  deny  httparse
+dictate-engines  deny  url
+dictate-engines  deny  webpki-roots
 
 # --- dictate-guard: secret filter and SecretText. No network, no UI, no other dictate-* crate (from block 3).
 dictate-guard  deny  rustls*

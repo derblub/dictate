@@ -30,7 +30,7 @@
 //! kleines Netz statt eigenem Mel-Code), `encoder-model.int8.onnx`, `decoder_joint-model.int8.onnx` (Vorrang vor den
 //! fp32-Dateien ohne `.int8`) und `vocab.txt`. Die Erkennung ist zustandslos: jeder Aufruf kodiert das ganze Audio neu
 //! und startet den TDT-Decoder mit leerem Zustand. Das Modell erkennt die Sprache selbst und kennt weder Prompt noch
-//! Sprachhinweis ([`CAPABILITIES`]). Das Silero-VAD ist dasselbe wie bei Whisper ([`super::whisper::SileroVad`]).
+//! Sprachhinweis ([`CAPABILITIES`]). Das Silero-VAD ist dasselbe wie bei Whisper ([`crate::whisper::SileroVad`]).
 //!
 //! Der Decoder ist die gierige TDT-Schleife von `onnx-asr`: Der Joiner liefert je Encoder-Frame (80 ms) Token- und
 //! Dauer-Logits; ein Token außer `<blk>` ändert den Decoder-Zustand, die Dauer springt über Frames, ein Frame darf
@@ -41,8 +41,8 @@
 //! Eingabeanfang und ihrem eigenen Leerzeichen am Anfang; `stream.rs` setzt sie für das gedeckelte Fenster zusammen
 //! (`Capabilities::preview_window`). Der Endlauf liefert ein Segment mit dem ganzen Text.
 
-use super::whisper::SileroVad;
-use super::{Capabilities, DecodeOpts, Engine, EngineOptions, Segment};
+use crate::whisper::SileroVad;
+use crate::{Capabilities, DecodeOpts, Engine, EngineOptions, Segment};
 use anyhow::{anyhow, ensure, Context, Result};
 use ort::session::Session;
 use ort::value::Tensor;
@@ -52,9 +52,9 @@ use std::time::Duration;
 
 /// Fenster der Live-Vorschau: int8 auf der CPU braucht 172 ms bei 1 bis 2 s, aber 294 ms bei 2 bis 4 s
 /// (`PLAN-features.md` 3.1); der Takt ist 250 ms
-pub(super) const PREVIEW_WINDOW: Duration = Duration::from_secs(2);
+pub(crate) const PREVIEW_WINDOW: Duration = Duration::from_secs(2);
 
-pub(super) const CAPABILITIES: Capabilities = super::PARAKEET_CAPABILITIES;
+pub(crate) const CAPABILITIES: Capabilities = crate::PARAKEET_CAPABILITIES;
 
 /// Dauer eines Encoder-Frames (Faktor 8 über 10-ms-Merkmalen)
 const FRAME_MS: i64 = 80;
@@ -79,12 +79,12 @@ fn model_files(dir: &Path) -> Result<[PathBuf; 4]> {
             .iter()
             .map(|f| dir.join(f))
             .find(|p| p.is_file())
-            .ok_or_else(|| super::model_file_err(format!("{int8} (or {fp32}) not found in {}", dir.display())))
+            .ok_or_else(|| crate::model_file_err(format!("{int8} (or {fp32}) not found in {}", dir.display())))
     };
     let need = |f: &str| -> Result<PathBuf> {
         let p = dir.join(f);
         if !p.is_file() {
-            return Err(super::model_file_err(format!("{f} not found in {}", dir.display())));
+            return Err(crate::model_file_err(format!("{f} not found in {}", dir.display())));
         }
         Ok(p)
     };
@@ -95,7 +95,7 @@ fn model_files(dir: &Path) -> Result<[PathBuf; 4]> {
         need(VOCAB)?,
     ];
     for file in &files {
-        super::validate_model_file(file)?;
+        crate::validate_model_file(file)?;
     }
     Ok(files)
 }
@@ -322,11 +322,11 @@ impl ParakeetEngine {
     pub fn load(opts: &EngineOptions) -> Result<ParakeetEngine> {
         let dir = opts.model_path.clone();
         if !dir.is_dir() {
-            return Err(super::model_file_err(format!("Parakeet model folder not found: {}", dir.display())));
+            return Err(crate::model_file_err(format!("Parakeet model folder not found: {}", dir.display())));
         }
         let [pre_f, enc_f, dec_f, vocab_f] = model_files(&dir)?;
-        let vocab_text = std::fs::read_to_string(&vocab_f).map_err(|e| super::model_file_err(format!("reading {}: {e}", vocab_f.display())))?;
-        let vocab = Vocab::parse(&vocab_text).map_err(|e| super::model_file_err(format!("{e:#}")))?;
+        let vocab_text = std::fs::read_to_string(&vocab_f).map_err(|e| crate::model_file_err(format!("reading {}: {e}", vocab_f.display())))?;
+        let vocab = Vocab::parse(&vocab_text).map_err(|e| crate::model_file_err(format!("{e:#}")))?;
         let vad = SileroVad::load(opts)?;
         let env = environment()?;
         let threads = opts.threads.max(1);
@@ -335,7 +335,7 @@ impl ParakeetEngine {
             build().map_err(|e| {
                 let msg = format!("loading {}: {e}", f.display());
                 if is_ort_model_file_error(e.code()) {
-                    super::model_file_err(msg)
+                    crate::model_file_err(msg)
                 } else {
                     anyhow!("{msg}")
                 }
