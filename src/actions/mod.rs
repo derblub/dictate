@@ -38,7 +38,7 @@ pub mod selection;
 pub mod store;
 pub mod wordlist;
 
-use crate::config::{builtin_mode, refine_max_chars, refine_target_chars, with_guard, with_length_budget, Config, PROMPT_REFINE, REFINE_MODE};
+use crate::config::{builtin_mode, refine_max_chars, refine_target_chars, with_guard, with_length_budget, Config, ACTION_PROMPTS, REFINE_MODE};
 use serde::Serialize;
 
 /// Was mit dem Ergebnis geschieht.
@@ -77,66 +77,68 @@ pub struct Builtin {
     pub marks: bool,
 }
 
+/// Catalog of the built-in actions. Name and default prompt come from [`ACTION_PROMPTS`], the default of
+/// `actions.prompts` in the configuration, in the same order.
 pub const BUILTIN: [Builtin; 6] = [
     Builtin {
         key: 'e',
-        name: "explain",
+        name: ACTION_PROMPTS[0].0,
         label: "Explain",
         output: Output::Answer,
         grows: false,
         mode: None,
         marks: false,
-        prompt: "Explain the text clearly and concisely for a technically literate reader. Start with a one-sentence summary, then add only what is needed to understand it: key terms, context and implications. Use short paragraphs or a short list, no preamble.",
+        prompt: ACTION_PROMPTS[0].1,
     },
     Builtin {
         key: 't',
-        name: "translate",
+        name: ACTION_PROMPTS[1].0,
         label: "Translate DE ↔ EN",
         output: Output::Replace,
         grows: false,
         mode: None,
         marks: false,
-        prompt: "Translate the text: if it is German, into English; otherwise into German. Write idiomatic, grammatically flawless text as a native speaker would, and keep the meaning, tone and register; in German, choose \"du\" or \"Sie\" from the tone of the source and use it throughout. Keep names, product names, code, URLs, file names and numbers unchanged, and keep the line breaks. Output only the translation: no quotes, notes or explanations.",
+        prompt: ACTION_PROMPTS[1].1,
     },
     Builtin {
         key: 'r',
-        name: "rephrase",
+        name: ACTION_PROMPTS[2].0,
         label: "Rephrase",
         output: Output::Replace,
         grows: false,
         mode: None,
         marks: true,
-        prompt: "Rephrase the text so it reads clearer and more natural. Keep the meaning, language, tone and roughly the length; fix grammar, spelling and punctuation. Keep names, code, URLs and numbers unchanged, and keep the line breaks. Output only the rephrased text: no quotes, notes or explanations.",
+        prompt: ACTION_PROMPTS[2].1,
     },
     Builtin {
         key: 'p',
-        name: "refine_prompt",
+        name: ACTION_PROMPTS[3].0,
         label: "Refine prompt",
         output: Output::Replace,
         grows: true,
         mode: Some(REFINE_MODE),
         marks: false,
-        prompt: PROMPT_REFINE,
+        prompt: ACTION_PROMPTS[3].1,
     },
     Builtin {
         key: 'a',
-        name: "analyze_error",
+        name: ACTION_PROMPTS[4].0,
         label: "Analyze error",
         output: Output::Answer,
         grows: false,
         mode: None,
         marks: false,
-        prompt: "Analyze the error message or log output. Say briefly what went wrong, the most likely cause and how to fix it. To gather more information, suggest only read-only commands that inspect the system (status, logs, versions, listing files or settings); never suggest commands that change, delete, install or restart anything, describe such fixes in words instead. Be concise and use a short list.",
+        prompt: ACTION_PROMPTS[4].1,
     },
     Builtin {
         key: 'c',
-        name: "explain_code",
+        name: ACTION_PROMPTS[5].0,
         label: "Explain code",
         output: Output::Answer,
         grows: false,
         mode: None,
         marks: false,
-        prompt: "Explain what the code does, for a developer. Start with a one-sentence summary, then walk through the important parts in order and point out bugs, pitfalls and side effects. Quote identifiers exactly and do not rewrite the code. Be concise.",
+        prompt: ACTION_PROMPTS[5].1,
     },
 ];
 
@@ -388,8 +390,17 @@ pub fn find(cfg: &Config, name: &str) -> Option<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::INPUT_GUARD;
+    use crate::config::{INPUT_GUARD, PROMPT_REFINE};
     use std::collections::HashSet;
+
+    /// Moved from `config.rs` (block 2 of the phase 1 plan): an override in `actions.prompts` changes only its action,
+    /// the others keep the default prompt of the catalog.
+    #[test]
+    fn prompt_overrides_reach_the_catalog() {
+        let c = Config::from_toml("[actions.prompts]\nexplain = \"Short.\"\n").unwrap();
+        assert!(find(&c, "translate").unwrap().prompt.contains(BUILTIN[1].prompt));
+        assert_eq!(BUILTIN[3].prompt, PROMPT_REFINE);
+    }
 
     #[test]
     fn builtin_actions_come_first_with_unique_keys() {

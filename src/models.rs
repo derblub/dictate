@@ -357,16 +357,6 @@ pub fn configured_paths_present(model: &std::path::Path, vad: &std::path::Path) 
     configured_paths_problem(model, vad).is_none()
 }
 
-/// Was den Start mit dem konfigurierten Erkennungsmodell samt Silero-VAD verhindert (`None` = bereit).
-pub fn configured_models_problem(cfg: &crate::config::Config) -> Option<ModelProblem> {
-    configured_paths_problem(&cfg.model_path(), &cfg.vad_model_path())
-}
-
-/// Prüft ohne Hashing, ob das konfigurierte Erkennungsmodell samt Silero-VAD lokal vorliegt.
-pub fn configured_models_present(cfg: &crate::config::Config) -> bool {
-    configured_models_problem(cfg).is_none()
-}
-
 /// Eine installierte Modelldatei.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installed {
@@ -527,32 +517,32 @@ mod tests {
     }
 
     #[test]
-    fn configured_models_present_checks_model_and_vad() {
+    fn configured_paths_present_checks_model_and_vad() {
         let dir = std::env::temp_dir().join(format!("dictate-configured-models-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let whisper = dir.join("model.bin");
         let vad = dir.join("vad.bin");
-        let mut cfg = crate::config::Config { model: whisper.display().to_string(), vad_model: vad.display().to_string(), ..Default::default() };
-        assert!(!configured_models_present(&cfg));
+        let mut model = whisper.clone();
+        assert!(!configured_paths_present(&model, &vad));
 
         std::fs::write(&whisper, b"whisper").unwrap();
-        assert!(!configured_models_present(&cfg), "VAD still missing");
+        assert!(!configured_paths_present(&model, &vad), "VAD still missing");
 
         std::fs::write(&vad, b"").unwrap();
-        assert!(!configured_models_present(&cfg), "empty VAD must not count");
+        assert!(!configured_paths_present(&model, &vad), "empty VAD must not count");
 
         std::fs::write(&vad, b"vad").unwrap();
-        assert!(configured_models_present(&cfg));
+        assert!(configured_paths_present(&model, &vad));
 
         let parakeet = dir.join("parakeet");
         std::fs::create_dir_all(&parakeet).unwrap();
-        cfg.model = parakeet.display().to_string();
-        assert!(!configured_models_present(&cfg));
+        model = parakeet.clone();
+        assert!(!configured_paths_present(&model, &vad));
         for name in ["nemo128.onnx", "encoder-model.int8.onnx", "decoder_joint-model.int8.onnx", "vocab.txt"] {
             std::fs::write(parakeet.join(name), b"x").unwrap();
         }
-        assert_eq!(configured_models_present(&cfg), cfg!(feature = "onnx"));
+        assert_eq!(configured_paths_present(&model, &vad), cfg!(feature = "onnx"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -600,11 +590,10 @@ mod tests {
         assert!(!engine.contains("missing"), "{engine}");
         assert_eq!(ModelProblem::Missing.message(), "Speech model or Silero VAD is missing");
 
-        // Der Weg über die Konfiguration, den der Daemon nimmt
-        let cfg = crate::config::Config { model: parakeet.display().to_string(), vad_model: vad.display().to_string(), ..Default::default() };
-        assert_eq!(configured_models_problem(&cfg).is_none(), cfg!(feature = "onnx"));
+        // Der Weg, den der Daemon nimmt (Pfade aus der Konfiguration)
+        assert_eq!(configured_paths_problem(&parakeet, &vad).is_none(), cfg!(feature = "onnx"));
         if !cfg!(feature = "onnx") {
-            assert_eq!(configured_models_problem(&cfg), Some(ModelProblem::EngineUnavailable(NO_ONNX)));
+            assert_eq!(configured_paths_problem(&parakeet, &vad), Some(ModelProblem::EngineUnavailable(NO_ONNX)));
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -280,6 +280,10 @@ pub enum NoTarget {
     WidgetMissing(Widget),
 }
 
+/// Message when the diagnosis is off; the same text as the diagnosis replies (`diagnose::service::DISABLED`, kept equal
+/// by `tests/palette_diagnose_agreement.rs`, so the palette does not link the diagnosis).
+pub const DIAGNOSIS_OFF: &str = "Diagnosis is off (Settings › Diagnose)";
+
 impl std::fmt::Display for NoTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
@@ -289,7 +293,7 @@ impl std::fmt::Display for NoTarget {
             NoTarget::Workspace => "No match for a workspace",
             NoTarget::Url => "No match for a web address",
             NoTarget::FocusedWindow => "No focused window",
-            NoTarget::DiagnosisOff => crate::diagnose::service::DISABLED,
+            NoTarget::DiagnosisOff => DIAGNOSIS_OFF,
             NoTarget::WidgetMissing(Widget::ClipboardHistory) => "No clipboard history found: install Noctalia or check the command in Settings › Palette",
             NoTarget::WidgetMissing(Widget::Emoji) => "No emoji picker found: install rofi with rofi-emoji or check the command in Settings › Palette",
         })

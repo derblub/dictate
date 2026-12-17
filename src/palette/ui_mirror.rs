@@ -207,7 +207,7 @@ fn the_worst_line_fits_the_daemon() {
         let (input, context) = (SecretText::new(input.clone()), Some(SecretText::new(worst())));
         let req = if ask { Request::PalAsk { input, context, env: env.clone() } } else { Request::PalResolve { input, context, env: env.clone() } };
         let line = req.to_line();
-        assert!(line.len() <= crate::daemon::MAX_PAL_RESOLVE_LINE, "{} > {}", line.len(), crate::daemon::MAX_PAL_RESOLVE_LINE);
+        assert!(line.len() <= crate::protocol::MAX_PAL_RESOLVE_LINE, "{} > {}", line.len(), crate::protocol::MAX_PAL_RESOLVE_LINE);
         let back: Value = serde_json::from_str(line.trim()).unwrap();
         assert!(back["context"].is_object());
     }

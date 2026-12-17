@@ -97,13 +97,13 @@ fn init_tracing() {
 fn transcribe_batch(cfg: &Config, file: &std::path::Path, audio_ctx: Option<i32>, allow_fallback: bool) -> Result<()> {
     let pcm = decode::read_16k_mono_any(file)?;
     let t_load = Instant::now();
-    let mut loaded = dictate::engine::load_with_fallback_opts(cfg, allow_fallback)?;
+    let mut loaded = dictate::engine::load_with_fallback(&dictate::core_options::engine(cfg), allow_fallback)?;
     if loaded.status.fallback {
         eprintln!("dictate: {}", loaded.status.reason);
     }
     let load = t_load.elapsed();
     let t_run = Instant::now();
-    let segs = dictate::engine::decode_batch(loaded.engine.as_mut(), cfg, &pcm, audio_ctx)?;
+    let segs = dictate::engine::decode_batch(loaded.engine.as_mut(), &dictate::core_options::decode(cfg), &pcm, audio_ctx)?;
     let run = t_run.elapsed();
     let text = segs.iter().map(|s| s.text.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
     println!("{text}");
@@ -113,16 +113,18 @@ fn transcribe_batch(cfg: &Config, file: &std::path::Path, audio_ctx: Option<i32>
 
 fn run(cli: Cli) -> Result<i32> {
     let cfg = Config::load(cli.config.as_deref())?;
+    // The only read of DICTATE_NO_FALLBACK: the engine reads no environment, it gets `allow_fallback` (52-M6)
+    let env_allows_fallback = !dictate::engine::fallback_disabled_by(std::env::var("DICTATE_NO_FALLBACK").ok().as_deref());
     Ok(match cli.command {
         Sub::Daemon => {
-            daemon::run(cfg, Some(cli.config.unwrap_or_else(Config::default_path)))?;
+            daemon::run(cfg, Some(cli.config.unwrap_or_else(Config::default_path)), env_allows_fallback)?;
             0
         }
         Sub::Transcribe { file, stream, realtime, audio_ctx, no_fallback } => {
             if stream {
-                simulate::run_with_fallback(&cfg, &file, realtime, !no_fallback)?;
+                simulate::run_with_fallback(&cfg, &file, realtime, !no_fallback && env_allows_fallback)?;
             } else {
-                transcribe_batch(&cfg, &file, audio_ctx, !no_fallback)?;
+                transcribe_batch(&cfg, &file, audio_ctx, !no_fallback && env_allows_fallback)?;
             }
             0
         }

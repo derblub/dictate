@@ -346,7 +346,10 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   (from `actions/secrets.rs`, `SecretText`/`wipe` of `actions/store.rs`, the ranges of `actions/markdown.rs`),
   `crates/dictate-net` (from `src/http.rs`, `src/http/tests.rs`) and `crates/dictate-ai` (from `pipeline/ai.rs` with
   `AiCfg`); the root crate re-exports them under the old paths for now. Add `scripts/check-deps.sh`,
-  `scripts/deps-policy.txt`, the `deps` step and the rules marked "from block 3".
+  `scripts/deps-policy.txt`, the `deps` step and the rules marked "from block 3". `INPUT_GUARD`, `ASK_FRAME` and
+  `with_guard` move from `config.rs` into the `dictate-ai` leaf crate, and the settings page and the actions catalog
+  import them from there (moved here from block 2, where `#[path]` inclusions of `config.rs` and `actions/mod.rs` in
+  `dictate-ui` and `dictate-settings` blocked it); the guard still comes before every mode and action prompt.
 - **Files:** `Cargo.toml`, `Cargo.lock`, `crates/dictate-{guard,net,ai}/**`, `src/actions/*`, `src/http.rs`,
   `src/pipeline/ai.rs`, `scripts/check.sh`, `scripts/check-deps.sh`, `scripts/deps-policy.txt`,
   `.github/workflows/ci.yml`, `THIRD-PARTY-LICENSES.txt` (generated).

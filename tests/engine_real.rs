@@ -40,7 +40,7 @@ fn audio(name: &str) -> Vec<f32> {
 #[test]
 #[ignore]
 fn vad_ranges_and_cost() {
-    let mut e = dictate::engine::load(&Config::default()).unwrap();
+    let mut e = dictate::engine::load(&dictate::core_options::engine(&Config::default())).unwrap();
     let pcm = audio("de10");
     let t = Instant::now();
     let r = e.speech_ranges(&pcm).unwrap();
@@ -58,7 +58,7 @@ fn vad_ranges_and_cost() {
 #[test]
 #[ignore]
 fn transcribe_de05() {
-    let mut e = dictate::engine::load(&Config::default()).unwrap();
+    let mut e = dictate::engine::load(&dictate::core_options::engine(&Config::default())).unwrap();
     let opts = DecodeOpts { audio_ctx: None, beam_size: 5, prompt: "" };
     let segs = e.decode_partial(&audio("de05"), &opts).unwrap();
     println!("{segs:?}");
@@ -70,7 +70,7 @@ fn transcribe_de05() {
 #[test]
 #[ignore]
 fn very_short_inputs() {
-    let mut e = dictate::engine::load(&Config::default()).unwrap();
+    let mut e = dictate::engine::load(&dictate::core_options::engine(&Config::default())).unwrap();
     let opts = DecodeOpts { audio_ctx: None, beam_size: 1, prompt: "" };
     for n in [1usize, 320, 511] {
         let pcm = vec![0.01f32; n];
@@ -85,8 +85,8 @@ fn very_short_inputs() {
 #[test]
 #[ignore]
 fn streamer_finish_on_20ms() {
-    let mut e = dictate::engine::load(&Config::default()).unwrap();
-    let mut s = dictate::stream::Streamer::new(&Config::default());
+    let mut e = dictate::engine::load(&dictate::core_options::engine(&Config::default())).unwrap();
+    let mut s = dictate::stream::Streamer::new(&dictate::core_options::session(&Config::default()));
     s.push(&vec![0.01f32; 320]);
     let text = s.finish(e.as_mut()).unwrap();
     println!("finish(20 ms) = {text:?}");
@@ -98,7 +98,7 @@ fn streamer_finish_on_20ms() {
 #[test]
 #[ignore]
 fn session_language_overrides_config() {
-    let mut e = dictate::engine::load(&Config::default()).unwrap();
+    let mut e = dictate::engine::load(&dictate::core_options::engine(&Config::default())).unwrap();
     let opts = DecodeOpts { audio_ctx: None, beam_size: 1, prompt: "" };
     let pcm = audio("de05");
     let text = |e: &mut dyn Engine| e.decode_final(&pcm, &opts).unwrap().iter().map(|s| s.text.clone()).collect::<String>();

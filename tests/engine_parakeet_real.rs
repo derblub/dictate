@@ -101,7 +101,7 @@ fn vmhwm_mb() -> f64 {
 #[test]
 #[ignore]
 fn transcripts_match_onnx_asr() {
-    let mut e = dictate::engine::load(&config()).unwrap();
+    let mut e = dictate::engine::load(&dictate::core_options::engine(&config())).unwrap();
     dictate::engine::warm_up(e.as_mut()).unwrap();
     let mut total = (0, 0);
     for (id, want) in reference() {
@@ -121,7 +121,7 @@ fn transcripts_match_onnx_asr() {
 #[test]
 #[ignore]
 fn final_pass_and_memory_budget() {
-    let mut e = dictate::engine::load(&config()).unwrap();
+    let mut e = dictate::engine::load(&dictate::core_options::engine(&config())).unwrap();
     dictate::engine::warm_up(e.as_mut()).unwrap();
     let pcm = audio("t18");
     text_of(e.as_mut(), &pcm);
@@ -142,7 +142,7 @@ fn final_pass_and_memory_budget() {
 #[test]
 #[ignore]
 fn preview_window_pass_fits_the_step() {
-    let mut e = dictate::engine::load(&config()).unwrap();
+    let mut e = dictate::engine::load(&dictate::core_options::engine(&config())).unwrap();
     dictate::engine::warm_up(e.as_mut()).unwrap();
     let window = e.capabilities().preview_window.expect("Parakeet has a preview window");
     let pcm = audio("t18");
@@ -168,10 +168,10 @@ fn preview_window_pass_fits_the_step() {
 #[ignore]
 fn streamer_runs_with_the_window() {
     let cfg = config();
-    let mut e = dictate::engine::load(&cfg).unwrap();
+    let mut e = dictate::engine::load(&dictate::core_options::engine(&cfg)).unwrap();
     dictate::engine::warm_up(e.as_mut()).unwrap();
     let pcm = audio("t18");
-    let mut s = Streamer::new(&cfg);
+    let mut s = Streamer::new(&dictate::core_options::session(&cfg));
     let mut worst = Duration::ZERO;
     for chunk in pcm.chunks(4_000) {
         s.push(chunk);
@@ -188,7 +188,7 @@ fn streamer_runs_with_the_window() {
 #[test]
 #[ignore]
 fn very_short_and_silent_inputs() {
-    let mut e = dictate::engine::load(&config()).unwrap();
+    let mut e = dictate::engine::load(&dictate::core_options::engine(&config())).unwrap();
     let opts = DecodeOpts { audio_ctx: None, beam_size: 1, prompt: "" };
     for n in [0usize, 1, 320, 511, 16_000] {
         let pcm = vec![0.0f32; n];

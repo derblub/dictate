@@ -151,8 +151,9 @@ impl E2e {
             cfg.features.preroll = true;
         }
         let deps = Deps {
-            backend: Arc::new(RealBackend),
-            audio: Arc::new(Tap { inner: PulseSource, pcm: pcm.clone() }),
+            // the harness reads DICTATE_NO_FALLBACK itself, as `main` does for the service (52-M6)
+            backend: Arc::new(RealBackend { allow_fallback: !dictate::engine::fallback_disabled_by(std::env::var("DICTATE_NO_FALLBACK").ok().as_deref()) }),
+            audio: Arc::new(Tap { inner: PulseSource::default(), pcm: pcm.clone() }),
             history: dir.join("state/history.jsonl"),
             act_ttl: dictate::actions::store::TTL,
             palette_env: None,

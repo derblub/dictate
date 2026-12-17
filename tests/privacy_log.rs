@@ -123,7 +123,7 @@ impl Engine for Echo {
 fn streamer_layer() {
     let text = marker("streamer");
     let cfg = Config { max_gain_db: 0, ..Config::default() };
-    let mut s = Streamer::new(&cfg);
+    let mut s = Streamer::new(&dictate::core_options::session(&cfg));
     let mut engine = Echo { heard: format!("{text} eins zwei drei") };
     let mut pcm = vec![0.3f32; 16_000 * 2];
     pcm.extend(vec![0.0f32; 16_000]);

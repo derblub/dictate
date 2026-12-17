@@ -37,7 +37,7 @@ fn open_latency_to_first_block() {
     for _ in 0..10 {
         let (tx, rx) = mpsc::channel();
         let t = Instant::now();
-        let rec = PulseSource.open(
+        let rec = PulseSource::default().open(
             &src,
             Box::new(move |c| {
                 let _ = tx.send((Instant::now(), c));

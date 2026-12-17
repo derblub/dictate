@@ -30,7 +30,7 @@
 use anyhow::Result;
 use dictate::audio::{AudioSource, Capture};
 use dictate::config::Config;
-use dictate::daemon::{run_at_path, Backend, Deps, Session};
+use dictate::daemon::{run_at_path_with_timings, Backend, Deps, Session, Timings};
 use dictate::protocol::{Event, State};
 use dictate::stream::Partial;
 use std::io::{BufRead, BufReader, Write};
@@ -334,20 +334,25 @@ impl Harness {
     }
 
     pub fn start_with(cfg: Config, ctl: Arc<Ctl>) -> Harness {
-        Harness::start_full(cfg, ctl, false)
+        Harness::start_full(cfg, ctl, false, Timings::default())
+    }
+
+    /// Wie `start_with`, mit eigenen Wartezeiten des Daemons (`meter`, Dauerstream).
+    pub fn start_timed(cfg: Config, ctl: Arc<Ctl>, timings: Timings) -> Harness {
+        Harness::start_full(cfg, ctl, false, timings)
     }
 
     /// Daemon mit Konfigurationsdatei (leer, in einem Temp-Verzeichnis), damit `set_config` und `reload` schreiben bzw. lesen.
     pub fn start_with_file(cfg: Config) -> Harness {
-        Harness::start_full(cfg, Arc::new(Ctl::default()), true)
+        Harness::start_full(cfg, Arc::new(Ctl::default()), true, Timings::default())
     }
 
     /// Wie `start_with_file`, mit eigener Steuerung.
     pub fn start_with_file_ctl(cfg: Config, ctl: Arc<Ctl>) -> Harness {
-        Harness::start_full(cfg, ctl, true)
+        Harness::start_full(cfg, ctl, true, Timings::default())
     }
 
-    fn start_full(cfg: Config, ctl: Arc<Ctl>, with_file: bool) -> Harness {
+    fn start_full(cfg: Config, ctl: Arc<Ctl>, with_file: bool, timings: Timings) -> Harness {
         let dir = temp_dir();
         let cfg_path = with_file.then(|| dir.join("cfg/config.toml"));
         let cp = cfg_path.clone();
@@ -369,7 +374,7 @@ impl Harness {
             diagnose: ctl.diag.lock().unwrap().clone().unwrap_or_else(dictate::diagnose::service::DiagDeps::unavailable),
         };
         let s2 = sock.clone();
-        let handle = std::thread::spawn(move || run_at_path(cfg, cp, &s2, deps, false));
+        let handle = std::thread::spawn(move || run_at_path_with_timings(cfg, cp, &s2, deps, timings, false));
         let t = Instant::now();
         while UnixStream::connect(&sock).is_err() {
             assert!(t.elapsed() < Duration::from_secs(5), "daemon did not come up");

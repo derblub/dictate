@@ -30,6 +30,7 @@
 //! Leerzeichen in der Quelle passt auf beliebigen Leerraum im Text. Längere Quellen gewinnen vor kürzeren.
 
 use crate::config::Config;
+use crate::stream::tail_chars;
 
 /// Höchstlänge des festen Prompt-Teils (`initial_prompt` + Begriffe) in Zeichen.
 pub const PROMPT_MAX_CHARS: usize = 200;
@@ -133,19 +134,6 @@ pub fn prompt_base(cfg: &Config) -> String {
         first = false;
     }
     base
-}
-
-/// Höchstens `max` Zeichen vom Ende, beginnend an einer Wortgrenze.
-pub fn tail_chars(s: &str, max: usize) -> String {
-    let n = s.chars().count();
-    if n <= max {
-        return s.to_string();
-    }
-    let tail: String = s.chars().skip(n - max).collect();
-    match tail.find(' ') {
-        Some(i) => tail[i + 1..].to_string(),
-        None => tail,
-    }
 }
 
 #[cfg(test)]

@@ -30,8 +30,7 @@
 //! immer höchstens ein Durchlauf gleichzeitig. Zustand und VAD-Kontext werden einmal beim Laden
 //! angelegt und wiederverwendet. Drop gibt Modell, Zustand und VRAM frei.
 
-use super::{Capabilities, DecodeOpts, Engine, Segment};
-use crate::config::Config;
+use super::{Capabilities, DecodeOpts, Engine, EngineOptions, Segment};
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::HashSet;
 use std::ffi::{c_char, c_void, CStr};
@@ -338,10 +337,10 @@ pub(super) struct SileroVad {
 }
 
 impl SileroVad {
-    pub(super) fn load(cfg: &Config) -> Result<SileroVad> {
+    pub(super) fn load(opts: &EngineOptions) -> Result<SileroVad> {
         // whisper.cpp/ggml-Logs über tracing (target whisper_rs::*), nicht auf stderr
         install_logging_hooks();
-        let vad_model = cfg.vad_model_path();
+        let vad_model = &opts.vad_model_path;
         if !vad_model.is_file() {
             bail!("VAD model not found: {}", vad_model.display());
         }
@@ -462,15 +461,15 @@ where
 }
 
 impl WhisperEngine {
-    pub fn load(cfg: &Config) -> Result<WhisperEngine> {
+    pub fn load(opts: &EngineOptions) -> Result<WhisperEngine> {
         // whisper.cpp/ggml-Logs über tracing (target whisper_rs::*), nicht auf stderr
         install_logging_hooks();
-        let model = cfg.model_path();
+        let model = opts.model_path.clone();
         super::validate_model_file(&model)?;
         validate_whisper_file(&model)?;
         // Fehlt das VAD-Modell, meldet das vor dem Laden des (großen) Whisper-Modells
-        if !cfg.vad_model_path().is_file() {
-            bail!("VAD model not found: {}", cfg.vad_model_path().display());
+        if !opts.vad_model_path.is_file() {
+            bail!("VAD model not found: {}", opts.vad_model_path.display());
         }
         // E6: in a CUDA build, never let whisper.cpp silently fall back to CPU Whisper (RTF 4.3), and gate on free
         // VRAM before touching whisper.cpp so weight allocation OOM cannot abort via GGML_ASSERT (55-S2).
@@ -488,8 +487,8 @@ impl WhisperEngine {
             || WhisperContext::new_with_params(&model, WhisperContextParameters::default()),
             |ctx| ctx.create_state(),
         )?;
-        let vad = SileroVad::load(cfg)?;
-        Ok(WhisperEngine { state, vad, _ctx: ctx, language: cfg.language.clone(), session_language: None, threads: cfg.threads.max(1) as i32 })
+        let vad = SileroVad::load(opts)?;
+        Ok(WhisperEngine { state, vad, _ctx: ctx, language: opts.language.clone(), session_language: None, threads: opts.threads.max(1) as i32 })
     }
 }
 
@@ -695,7 +694,7 @@ mod tests {
 
         // Truncate immediately after the 48-byte header (valid header, missing body).
         std::fs::write(&model, &complete[..WHISPER_HEADER_BYTES]).unwrap();
-        let cfg = Config { model: model.display().to_string(), vad_model: dir.join("missing-vad.bin").display().to_string(), ..Config::default() };
+        let cfg = EngineOptions { model_path: model.clone(), vad_model_path: dir.join("missing-vad.bin"), threads: 4, language: "de".into() };
         let err = WhisperEngine::load(&cfg).err().expect("header-only file must fail");
         assert!(super::super::is_model_file_error(&err), "header-only file must fail as ModelFileError: {err:#}");
         assert!(super::super::cuda_failure(&err).is_none(), "header-only file must never look like CUDA failure: {err:#}");

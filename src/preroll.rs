@@ -33,7 +33,7 @@
 //! Weiche im selben Lock um; der Audio-Thread wartet am selben Lock. Darum gibt es am Übergang weder eine Lücke noch ein
 //! doppeltes Sample.
 //!
-//! **Die Quelle ist geprüft** ([`crate::pulse_capture`]): der Stream liegt nachweislich auf der gewählten Quelle (gepinnt
+//! **Die Quelle ist geprüft** ([`crate::audio::pulse_capture`]): der Stream liegt nachweislich auf der gewählten Quelle (gepinnt
 //! mit `DONT_MOVE`, vor dem ersten Block bestätigt, alle fünf Sekunden erneut), sonst meldet er einen Fehler, der Ring wird
 //! geleert und der Daemon öffnet nach der Wartezeit neu. Ohne gewählte Quelle ist der Stream auf die aufgelöste
 //! Standardquelle gepinnt; wechselt sie, öffnet der Reader auf der neuen und meldet [`Capture::SourceChanged`] (der Ring
@@ -732,7 +732,7 @@ mod tests {
     fn the_standing_path_has_no_sample_derived_tracing() {
         let preroll = include_str!("preroll.rs");
         let preroll = &preroll[..preroll.find("#[cfg(test)]").unwrap()];
-        for (name, src) in [("preroll.rs", preroll), ("pulse_capture.rs", include_str!("pulse_capture.rs"))] {
+        for (name, src) in [("preroll.rs", preroll), ("pulse_capture.rs", include_str!("audio/pulse_capture.rs"))] {
             for w in ["Tracer", "rms_db", "first_signal", "start_levels", "first_read", "dictate_capture_levels"] {
                 assert!(!src.contains(w), "{name} mentions {w}");
             }

@@ -37,7 +37,6 @@
 
 use super::catalog::{self, Class, Group, IntentSpec};
 use crate::actions::BUILTIN;
-use crate::diagnose::catalog::Term;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
@@ -148,6 +147,42 @@ name_enum! {
         Docker = "docker",
         Network = "network",
         Heat = "heat",
+    }
+}
+
+/// A search term of the diagnosis (`unit`, `container`) as the palette checks it, as a plain string rule: longest term,
+/// characters allowed besides ASCII letters and digits, and their description for messages. The palette does not
+/// link the diagnosis; these rules mirror what the diagnosis exports (`diagnose::catalog::Term`), and
+/// `tests/palette_diagnose_agreement.rs` keeps both equal, messages included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiagTermRule {
+    pub max_len: usize,
+    pub extra: &'static str,
+    pub charset: &'static str,
+}
+
+/// Rule of the term `unit` (systemd unit, `Term::Unit` in the diagnosis).
+pub const DIAG_UNIT_TERM: DiagTermRule = DiagTermRule { max_len: catalog::MAX_TERM, extra: ":_.@\\-", charset: "letters, digits and : _ . @ \\ -" };
+/// Rule of the term `container` (Docker container, `Term::Container` in the diagnosis).
+pub const DIAG_CONTAINER_TERM: DiagTermRule = DiagTermRule { max_len: catalog::MAX_TERM, extra: "_.-", charset: "letters, digits and _ . -" };
+
+impl DiagTermRule {
+    /// Is the term valid? Same checks and messages as the diagnosis (continuation of „field "x" …“).
+    pub fn check(self, s: &str) -> Result<(), String> {
+        let len = s.chars().count();
+        if len == 0 {
+            return Err("must not be empty".into());
+        }
+        if len > self.max_len {
+            return Err(format!("must be at most {} characters, got {len}", self.max_len));
+        }
+        if !s.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+            return Err("must start with a letter or digit".into());
+        }
+        if !s.chars().all(|c| c.is_ascii_alphanumeric() || self.extra.contains(c)) {
+            return Err(format!("may only contain {}", self.charset));
+        }
+        Ok(())
     }
 }
 
@@ -322,7 +357,7 @@ impl Intent {
     pub(crate) fn check_rules(&self) -> Result<(), IntentError> {
         let Intent::Diagnose { profile, unit, container } = self else { return Ok(()) };
         let combination = |reason: &str| Err(IntentError::Combination { intent: "diagnose", reason: reason.to_string() });
-        let term = |t: Term, field: &'static str, value: &Option<String>| match value {
+        let term = |t: DiagTermRule, field: &'static str, value: &Option<String>| match value {
             Some(v) => t.check(v).map_err(|reason| IntentError::InvalidField { intent: "diagnose", field, reason }),
             None => Ok(()),
         };
@@ -335,8 +370,8 @@ impl Intent {
         if container.is_some() && !matches!(profile, None | Some(DiagProfile::Docker)) {
             return combination("container goes with the profile docker (or no profile)");
         }
-        term(Term::Unit, "unit", unit)?;
-        term(Term::Container, "container", container)
+        term(DIAG_UNIT_TERM, "unit", unit)?;
+        term(DIAG_CONTAINER_TERM, "container", container)
     }
 
     /// Das Profil, das das Panel vorbelegt: das gegebene, sonst `unit` zu einer Unit, `docker` zu einem Container.
@@ -574,23 +609,7 @@ mod tests {
         check(DiagProfile::ALL, DiagProfile::NAMES, DiagProfile::name);
     }
 
-    /// Die Profile der Palette sind genau die der Diagnose, in derselben Reihenfolge; ebenso die Grenze der Suchbegriffe.
-    #[test]
-    fn diagnose_profiles_and_terms_agree_with_the_diagnosis() {
-        use crate::diagnose::catalog::Term;
-        use crate::diagnose::profile::Profile;
-        let diagnosis: Vec<&str> = Profile::ALL.iter().map(|p| p.name()).collect();
-        assert_eq!(diagnosis, DiagProfile::NAMES);
-        assert_eq!(catalog::MAX_TERM, Term::Unit.max_len());
-        assert_eq!(catalog::MAX_TERM, Term::Container.max_len());
-        // Ein Name, den die Probe annimmt, nimmt auch die Absicht an (und umgekehrt), für Zeichen und Anfang
-        for name in ["cups", "docker.service", "user@1000.service", "a_b-c.d", "app\\x2dfoo.service", "1password", "web-1", "x".repeat(128).as_str()] {
-            let unit = Intent::Diagnose { profile: None, unit: Some(name.into()), container: None };
-            assert_eq!(unit.validate().is_ok(), Term::Unit.check(name).is_ok(), "{name}");
-            let container = Intent::Diagnose { profile: None, unit: None, container: Some(name.into()) };
-            assert_eq!(container.validate().is_ok(), Term::Container.check(name).is_ok(), "{name}");
-        }
-    }
+    // The agreement with the diagnosis (profile names, term rules) lives in tests/palette_diagnose_agreement.rs.
 
     #[test]
     fn diagnose_rules_across_fields() {
