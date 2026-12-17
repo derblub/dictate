@@ -381,8 +381,8 @@ impl<T: Transcriber + 'static> Session<T> {
         Ending { thread: self.thread.take() }
     }
 
-    /// Ends the session without text; blocks still in the queue are dropped. No event but the last starts after this
-    /// call; one that the sink is receiving right now (a preview of a pass that just ended) may still arrive.
+    /// Ends the session without text; blocks still in the queue are dropped. After this call no event but the last is
+    /// let through to the sink; one let through just before (a preview of a pass that just ended) may still arrive.
     pub fn cancel(self) -> Ending<T> {
         self.abort(AbortReason::Cancelled)
     }
