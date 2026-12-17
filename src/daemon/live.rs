@@ -46,7 +46,7 @@
 use super::{Msg, Session as Engine};
 use crate::stream::Partial;
 use dictate_core::session::{AbortReason, AudioBlock, Event, EventSink, Session, SessionId, Transcriber, PANIC_MESSAGE};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -93,6 +93,8 @@ pub(super) struct Feed {
     id: SessionId,
     /// Samples captured in this recording, held or fed
     samples: AtomicU64,
+    /// The recording has stopped; changed and read only under the lock of `state`
+    stopped: AtomicBool,
     state: Mutex<FeedState>,
 }
 
@@ -106,7 +108,7 @@ enum FeedState {
 
 impl Feed {
     pub(super) fn new(gen: u64) -> Arc<Feed> {
-        Arc::new(Feed { id: SessionId(gen), samples: AtomicU64::new(0), state: Mutex::new(FeedState::Waiting(Vec::new())) })
+        Arc::new(Feed { id: SessionId(gen), samples: AtomicU64::new(0), stopped: AtomicBool::new(false), state: Mutex::new(FeedState::Waiting(Vec::new())) })
     }
 
     fn state(&self) -> MutexGuard<'_, FeedState> {
@@ -117,6 +119,13 @@ impl Feed {
     /// refuses has ended it (lost audio) or comes after its end; the sink reports the first.
     pub(super) fn push(&self, pcm: Vec<f32>) {
         let mut state = self.state();
+        if self.stopped.load(Ordering::Relaxed) {
+            return;
+        }
+        if self.samples.load(Ordering::Relaxed) == 0 {
+            // as before block 6: when the first audio of a recording arrives, and whether its model was ready (no content)
+            tracing::debug!(target: "dictate_capture", stage = "engine_audio", gen = self.id.0, samples = pcm.len(), model_ready = matches!(*state, FeedState::Live(_)));
+        }
         match &mut *state {
             FeedState::Waiting(held) => {
                 self.samples.fetch_add(pcm.len() as u64, Ordering::Relaxed);
@@ -128,6 +137,14 @@ impl Feed {
             }
             FeedState::Closed => {}
         }
+    }
+
+    /// The recording has stopped: blocks of a capture thread that missed the end are dropped from now on, while the
+    /// audio held so far still reaches the session (`Core::end_listening`; before block 6 the engine thread dropped them
+    /// by their generation).
+    pub(super) fn stop_intake(&self) {
+        let _state = self.state();
+        self.stopped.store(true, Ordering::Relaxed);
     }
 
     /// The session is ready: the held audio goes first, as one block, then every block of the capture.
@@ -321,6 +338,21 @@ mod tests {
         // after the end nothing is fed or counted
         feed.push(ramp(0, 160));
         assert_eq!(feed.audio_ms(), 1010);
+    }
+
+    /// After the stop, blocks of a capture thread that missed the end are dropped; what was held still reaches the session.
+    #[test]
+    fn blocks_after_the_stop_are_dropped() {
+        let feed = Feed::new(6);
+        feed.push(ramp(0, 1600));
+        feed.stop_intake();
+        feed.push(ramp(1600, 160));
+        let (end, _rx) = start(&feed);
+        feed.push(ramp(1760, 160));
+        assert_eq!(feed.audio_ms(), 100);
+        end.request();
+        feed.close().expect("the session runs").finish().wait().expect("the engine comes back");
+        assert_eq!(end.take().0, Some(End::Text("samples=1600 ordered=true".into())));
     }
 
     /// A feed closed before its model was ready drops its audio and ends a late session without text.

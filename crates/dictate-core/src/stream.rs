@@ -72,7 +72,9 @@ pub struct SessionOptions {
     /// The session ends by itself like a stop after this much audio, in seconds (0 = no limit)
     pub max_listen_s: u64,
     /// Bound of the input queue of [`crate::session::Session`] in milliseconds of audio, whatever the block size of the
-    /// adapter; a block that does not fit is lost and ends the session (an empty queue takes any block)
+    /// adapter; a block that does not fit is lost and ends the session. An empty queue takes a block of any length, but
+    /// while such a block waits, the next one fits only within the bound: an adapter that hands over a long backlog
+    /// (the Linux service after a model load) must not send more blocks faster than the session takes them
     pub queue_ms: u64,
 }
 

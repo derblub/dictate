@@ -30,8 +30,8 @@
 //! the session's thread, events go to an [`EventSink`]. Every event names its [`SessionId`], so a front end can compare it
 //! with the session it started before it types.
 //!
-//! The logic is the one of the engine thread of the Linux service (`dictate::daemon`, `Work::Audio`, `Work::Finish`,
-//! `Work::Cancel`), so the comparison test `tests/core_vs_daemon.rs` gets the same results from both:
+//! The logic is the one the engine thread of the Linux service ran before block 6; since then the service runs on this
+//! session (`dictate::daemon`), and `tests/core_vs_daemon.rs` checks both against the recorded fixtures of block 1:
 //!
 //! - **Backlog:** every block that already waits is pushed in one go, then at most one pass runs. Under load the session
 //!   gives up previews, never audio.
@@ -159,7 +159,8 @@ pub trait Transcriber: Send {
     fn set_language(&mut self, _lang: Option<&str>) {}
 }
 
-/// The [`Streamer`] over a [`Recognizer`]: what the service runs today (`RealSession` in `dictate::daemon`).
+/// The [`Streamer`] over a [`Recognizer`]. The Linux service has the same pair behind its own seam (`RealSession` in
+/// `dictate::daemon`), so it can keep loaded engines in a cache between sessions.
 pub struct StreamTranscriber {
     recognizer: Box<dyn Recognizer>,
     streamer: Streamer,
@@ -536,7 +537,7 @@ impl<T: Transcriber> Worker<T> {
         }
     }
 
-    /// One push and at most one pass, as `Work::Audio` of the service; `Some` ends the session.
+    /// One push and at most one pass; `Some` ends the session.
     fn audio(&mut self, pcm: &[f32]) -> Option<End> {
         self.samples += pcm.len() as u64;
         self.transcriber.push(pcm);

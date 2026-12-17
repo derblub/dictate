@@ -1405,6 +1405,8 @@ struct Core {
     /// Latest runtime engine choice and reason reported by the worker (E6, exposed in `get_config`)
     runtime_engine_status: Option<crate::engine::EngineStatus>,
     recording: Option<Box<dyn Send>>,
+    /// Capture adapter of the running recording (`live::Feed`); stops taking blocks when the recording ends
+    feed: Option<Arc<Feed>>,
     /// Dauerstream mit Vorlauf-Puffer (`features.preroll`); `None` = aus oder gerade nicht offen
     standing: Option<Standing>,
     standing_gen: u64,
@@ -1847,6 +1849,7 @@ impl Core {
         // The capture adapter of this recording: it holds the audio until the engine thread has the model ready and
         // started the core session, then feeds the session (`live::Feed`)
         let feed = Feed::new(gen);
+        self.feed = Some(feed.clone());
         let _ = self.work.send(Work::Begin { gen, app, pending_load, feed: feed.clone() });
         let head = feed.clone();
         let sink: crate::audio::Sink = Box::new(move |c: Capture| match c {
@@ -1960,9 +1963,12 @@ impl Core {
 
     /// Beendet die Aufnahme und schickt `Finish` oder `Cancel` an den Engine-Thread.
     fn end_listening(&mut self, cancel: bool) {
-        // Drop wartet höchstens 500 ms auf den Audio-Thread; danach ist er abgekoppelt, und seine Blöcke
-        // (alte Generation) verwirft der Engine-Thread
+        // Drop waits at most 500 ms for the audio thread; after that it is detached, and the capture adapter drops its
+        // blocks (the audio held while a model loads still reaches the session)
         self.recording = None;
+        if let Some(feed) = self.feed.take() {
+            feed.stop_intake();
+        }
         self.finalizing = true;
         self.cancel_req = cancel;
         self.ai_cancel.store(false, Ordering::Relaxed);
@@ -3684,6 +3690,7 @@ pub fn run_at_path_with_timings(cfg: Config, config_path: Option<PathBuf>, sock:
         pending_cuda_recovery: None,
         runtime_engine_status: initial.status,
         recording: None,
+        feed: None,
         standing: None,
         standing_gen: 0,
         standing_up_since: None,
