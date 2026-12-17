@@ -1,0 +1,45 @@
+[
+  {
+    "reply": {
+      "focus_pending": true,
+      "ok": true,
+      "state": "listening"
+    },
+    "request": {
+      "cmd": "window_start"
+    }
+  },
+  {
+    "reply": {
+      "focus_pending": false,
+      "ok": true,
+      "state": "listening"
+    },
+    "request": {
+      "cmd": "window_start",
+      "while": "recording"
+    }
+  },
+  {
+    "reply": {
+      "focus_pending": false,
+      "ok": true,
+      "state": "finalizing"
+    },
+    "request": {
+      "cmd": "window_toggle",
+      "while": "recording"
+    }
+  },
+  {
+    "reply": {
+      "focus_pending": true,
+      "ok": true,
+      "state": "listening"
+    },
+    "request": {
+      "cmd": "window_toggle",
+      "while": "idle"
+    }
+  }
+]

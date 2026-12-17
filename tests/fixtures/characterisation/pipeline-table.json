@@ -1,0 +1,1769 @@
+[
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Hallo, wie geht es dir?\n\nBis bald "
+    },
+    "group": "voice commands",
+    "name": "german sentence with comma, question mark and paragraph",
+    "raw": "Hallo Komma wie geht es dir Fragezeichen neuer Absatz Bis bald"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Hello, how are you?\n\nSee you "
+    },
+    "group": "voice commands",
+    "name": "english sentence with comma, question mark and paragraph",
+    "raw": "Hello comma how are you question mark new paragraph See you"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "eins, zwei. Drei? Vier! Fünf: sechs; sieben "
+    },
+    "group": "voice commands",
+    "name": "every spoken punctuation mark, german",
+    "raw": "eins Komma zwei Punkt drei Fragezeichen vier Ausrufezeichen fünf Doppelpunkt sechs Semikolon sieben"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "one, two. Three? Four! Five: six; seven "
+    },
+    "group": "voice commands",
+    "name": "every spoken punctuation mark, english",
+    "raw": "one comma two period three question mark four exclamation mark five colon six semicolon seven"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "eins; zwei! Drei. Vier! Fünf "
+    },
+    "group": "voice commands",
+    "name": "alternative phrases",
+    "raw": "eins Strichpunkt zwei Rufzeichen drei full stop vier exclamation point fünf"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "erste Zeile\nZweite Zeile\nDritte Zeile\nVierte "
+    },
+    "group": "voice commands",
+    "name": "line breaks",
+    "raw": "erste Zeile neue Zeile zweite Zeile nächste Zeile dritte Zeile Zeilenumbruch vierte"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "first line\nSecond line\nThird line\nFourth "
+    },
+    "group": "voice commands",
+    "name": "english line breaks",
+    "raw": "first line new line second line next line third line line break fourth"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "eins\n\nZwei\n\nDrei\n\nVier "
+    },
+    "group": "voice commands",
+    "name": "paragraph variants",
+    "raw": "eins neuer Absatz zwei nächster Absatz drei next paragraph vier"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "das ist alles. Und nun etwas anderes? Noch etwas! Zum Schluss "
+    },
+    "group": "voice commands",
+    "name": "capital after a sentence end made by a command",
+    "raw": "das ist alles Punkt und nun etwas anderes Fragezeichen noch etwas Ausrufezeichen zum Schluss"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Haus-Tür "
+    },
+    "group": "voice commands",
+    "name": "hyphen joins without spaces",
+    "raw": "Haus Bindestrich Tür"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "well-known and mid-way "
+    },
+    "group": "voice commands",
+    "name": "english hyphen and dash",
+    "raw": "well dash known and mid hyphen way"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "das ist "
+    },
+    "group": "voice commands",
+    "name": "delete the last word",
+    "raw": "das ist falsch lösche das letzte Wort"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "eins "
+    },
+    "group": "voice commands",
+    "name": "delete two words in a row",
+    "raw": "eins zwei drei delete last word delete last word"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Neuer Anfang "
+    },
+    "group": "voice commands",
+    "name": "scratch that discards the dictation so far",
+    "raw": "das war Unsinn alles löschen Neuer Anfang"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": ""
+    },
+    "group": "voice commands",
+    "name": "scratch that alone leaves nothing",
+    "raw": "scratch that"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "bitte schreib Komma und weiter "
+    },
+    "group": "voice commands",
+    "name": "literal types the next command word",
+    "raw": "bitte schreib wörtlich Komma und weiter"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "new paragraph stays a phrase "
+    },
+    "group": "voice commands",
+    "name": "literal before a multi word command",
+    "raw": "literally new paragraph stays a phrase"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "das ist ein Satz! "
+    },
+    "group": "voice commands",
+    "name": "glued command word at the end of a word",
+    "raw": "das ist ein Satzausrufezeichen"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "ist das ein Satz? "
+    },
+    "group": "voice commands",
+    "name": "glued question word",
+    "raw": "ist das ein Satzfragezeichen"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "der Punkt auf der Liste und ein Komma darin "
+    },
+    "group": "voice commands",
+    "name": "article before a command word makes it a noun",
+    "raw": "der Punkt auf der Liste und ein Komma darin"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Gute Grüße, alle "
+    },
+    "group": "voice commands",
+    "name": "whisper punctuation before the command is replaced by it",
+    "raw": "Gute Grüße. Komma alle"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Hallo,\nWie geht es "
+    },
+    "group": "voice commands",
+    "name": "command word with whisper pause comma around it",
+    "raw": "Hallo, neue Zeile, wie geht es"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "wirklich? "
+    },
+    "group": "voice commands",
+    "name": "the same mark from whisper and from the command appears once",
+    "raw": "wirklich? Fragezeichen"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "sag das Fragezeichen! "
+    },
+    "group": "voice commands",
+    "name": "an article makes the command word a noun, the mark after it stays a command",
+    "raw": "sag das Fragezeichen Ausrufezeichen"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "wirklich?! "
+    },
+    "group": "voice commands",
+    "name": "two marks in a row are both kept",
+    "raw": "wirklich Fragezeichen Ausrufezeichen"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "na gut... "
+    },
+    "group": "voice commands",
+    "name": "three period commands in a row type three periods",
+    "raw": "na gut Punkt Punkt Punkt"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "\nAnfang\n"
+    },
+    "group": "voice commands",
+    "name": "line break at the start and at the end are kept",
+    "raw": "neue Zeile Anfang neue Zeile"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Ende\n"
+    },
+    "group": "voice commands",
+    "name": "no trailing space after a break at the end",
+    "raw": "Ende neue Zeile"
+  },
+  {
+    "config": {
+      "features": {
+        "voice_commands": false
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Hallo Komma Welt neue Zeile "
+    },
+    "group": "voice commands",
+    "name": "switched off: command words stay words",
+    "raw": "Hallo Komma Welt neue Zeile"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": ""
+    },
+    "group": "voice commands",
+    "name": "empty text",
+    "raw": ""
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": ""
+    },
+    "group": "voice commands",
+    "name": "only blanks",
+    "raw": "   "
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "ab "
+    },
+    "group": "voice commands",
+    "name": "private use marker in the raw text is dropped",
+    "raw": "ab"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Grüße aus Köln. Ärger über Öl "
+    },
+    "group": "voice commands",
+    "name": "umlauts and sharp s survive",
+    "raw": "Grüße aus Köln Punkt Ärger über Öl"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 12,
+      "error": null,
+      "profile": null,
+      "text": ""
+    },
+    "group": "undo",
+    "last_typed": {
+      "count": 12
+    },
+    "name": "undo alone deletes the previous dictation",
+    "raw": "Rückgängig."
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 4,
+      "error": null,
+      "profile": null,
+      "text": ""
+    },
+    "group": "undo",
+    "last_typed": {
+      "count": 4
+    },
+    "name": "undo in english",
+    "raw": "undo that"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 3,
+      "error": null,
+      "profile": null,
+      "text": ""
+    },
+    "group": "undo",
+    "last_typed": {
+      "count": 3
+    },
+    "name": "undo with the longer german phrase",
+    "raw": "mach das rückgängig"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": "Nothing to undo",
+      "profile": null,
+      "text": ""
+    },
+    "group": "undo",
+    "name": "undo without a previous dictation says so",
+    "raw": "undo"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "das mache ich rückgängig "
+    },
+    "group": "undo",
+    "last_typed": {
+      "count": 5
+    },
+    "name": "undo inside a sentence is a plain word",
+    "raw": "das mache ich rückgängig"
+  },
+  {
+    "app": "firefox",
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Rückgängig. "
+    },
+    "group": "undo",
+    "last_typed": {
+      "app": "kitty",
+      "count": 5
+    },
+    "name": "undo in another app is a plain word",
+    "raw": "Rückgängig."
+  },
+  {
+    "app": "kitty",
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 5,
+      "error": null,
+      "profile": null,
+      "text": ""
+    },
+    "group": "undo",
+    "last_typed": {
+      "app": "kitty",
+      "count": 5
+    },
+    "name": "undo in the same app",
+    "raw": "Rückgängig."
+  },
+  {
+    "app": "kitty",
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Rückgängig. "
+    },
+    "group": "undo",
+    "last_typed": {
+      "age_s": 31,
+      "app": "kitty",
+      "count": 5
+    },
+    "name": "undo after thirty seconds is a plain word",
+    "raw": "Rückgängig."
+  },
+  {
+    "app": "kitty",
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 5,
+      "error": null,
+      "profile": null,
+      "text": ""
+    },
+    "group": "undo",
+    "last_typed": {
+      "age_s": 29,
+      "app": "kitty",
+      "count": 5
+    },
+    "name": "undo within thirty seconds",
+    "raw": "Rückgängig."
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 2000,
+      "error": null,
+      "profile": null,
+      "text": ""
+    },
+    "group": "undo",
+    "last_typed": {
+      "count": 50000
+    },
+    "name": "undo is capped at 2000 keys",
+    "raw": "Rückgängig."
+  },
+  {
+    "config": {
+      "features": {
+        "voice_commands": false
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Rückgängig. "
+    },
+    "group": "undo",
+    "last_typed": {
+      "count": 3
+    },
+    "name": "undo with voice commands off is a plain word",
+    "raw": "Rückgängig."
+  },
+  {
+    "config": {
+      "vocabulary": {
+        "replacements": {
+          "post gress": "PostgreSQL"
+        }
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "wir nutzen PostgreSQL heute "
+    },
+    "group": "corrections",
+    "name": "a misheard word is replaced",
+    "raw": "wir nutzen Post Gress heute"
+  },
+  {
+    "config": {
+      "vocabulary": {
+        "replacements": {
+          "post gress": "PostgreSQL"
+        }
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "wir nutzen PostgreSQL heute "
+    },
+    "group": "corrections",
+    "name": "matching ignores case",
+    "raw": "wir nutzen POST GRESS heute"
+  },
+  {
+    "config": {
+      "vocabulary": {
+        "replacements": {
+          "post gress": "PostgreSQL"
+        }
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "wir nutzen PostgreSQL heute "
+    },
+    "group": "corrections",
+    "name": "whitespace in the source matches any run of blanks",
+    "raw": "wir nutzen post   gress heute"
+  },
+  {
+    "config": {
+      "vocabulary": {
+        "replacements": {
+          "öl": "Oil"
+        }
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "der Öltank ist voll und das Oil auch "
+    },
+    "group": "corrections",
+    "name": "only whole words",
+    "raw": "der Öltank ist voll und das Öl auch"
+  },
+  {
+    "config": {
+      "vocabulary": {
+        "replacements": {
+          "kuber": "Kuber"
+        }
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "kubernetes und Kuber "
+    },
+    "group": "corrections",
+    "name": "a part of a longer word stays",
+    "raw": "kubernetes und kuber"
+  },
+  {
+    "config": {
+      "vocabulary": {
+        "replacements": {
+          "open": "Open",
+          "open source": "open-source"
+        }
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "open-source software "
+    },
+    "group": "corrections",
+    "name": "the longer source wins",
+    "raw": "open source software"
+  },
+  {
+    "config": {
+      "vocabulary": {
+        "replacements": {
+          "drei": "3",
+          "eins": "1"
+        }
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "1 zwei 3 "
+    },
+    "group": "corrections",
+    "name": "several rules apply in one text",
+    "raw": "eins zwei drei"
+  },
+  {
+    "config": {
+      "vocabulary": {
+        "replacements": {
+          "c++": "C++"
+        }
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "ich mag C++ und C++17 "
+    },
+    "group": "corrections",
+    "name": "a source ending in a symbol needs no boundary",
+    "raw": "ich mag c++ und c++17"
+  },
+  {
+    "config": {
+      "vocabulary": {
+        "replacements": {
+          "a": "b",
+          "b": "c"
+        }
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "b c "
+    },
+    "group": "corrections",
+    "name": "replaced text is not replaced again",
+    "raw": "a b"
+  },
+  {
+    "config": {
+      "vocabulary": {
+        "replacements": {
+          "müller": "Mueller"
+        }
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Mueller kommt "
+    },
+    "group": "corrections",
+    "name": "umlaut in the source",
+    "raw": "Müller kommt"
+  },
+  {
+    "config": {
+      "features": {
+        "vocabulary": false
+      },
+      "vocabulary": {
+        "replacements": {
+          "post gress": "PostgreSQL"
+        }
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "wir nutzen Post Gress heute "
+    },
+    "group": "corrections",
+    "name": "switched off",
+    "raw": "wir nutzen Post Gress heute"
+  },
+  {
+    "config": {
+      "vocabulary": {
+        "replacements": {}
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "wir nutzen Post Gress heute "
+    },
+    "group": "corrections",
+    "name": "an empty replacement table changes nothing",
+    "raw": "wir nutzen Post Gress heute"
+  },
+  {
+    "config": {
+      "vocabulary": {
+        "replacements": {},
+        "terms": [
+          "PostgreSQL"
+        ]
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "wir nutzen Post Gress heute "
+    },
+    "group": "corrections",
+    "name": "the terms list does not change the text",
+    "raw": "wir nutzen Post Gress heute"
+  },
+  {
+    "config": {
+      "vocabulary": {
+        "replacements": {
+          "post gress": "PostgreSQL"
+        }
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "ich nutze PostgreSQL. "
+    },
+    "group": "corrections",
+    "name": "after a command the source still matches",
+    "raw": "ich nutze Post Gress Punkt"
+  },
+  {
+    "config": {
+      "vocabulary": {
+        "replacements": {
+          "meine adresse": "Beispielgasse 1, 1000 Beispielstadt"
+        }
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "bitte Beispielgasse 1, 1000 Beispielstadt senden "
+    },
+    "group": "shortcuts",
+    "name": "a spoken trigger expands to a longer text",
+    "raw": "bitte meine Adresse senden"
+  },
+  {
+    "config": {
+      "vocabulary": {
+        "replacements": {
+          "gruß unten": "Mit freundlichen Grüßen\nErika Beispiel"
+        }
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Mit freundlichen Grüßen\nErika Beispiel "
+    },
+    "group": "shortcuts",
+    "name": "a trigger expands to several lines",
+    "raw": "Gruß unten"
+  },
+  {
+    "config": {
+      "vocabulary": {
+        "replacements": {
+          "gruß unten": "Beste Grüße"
+        }
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Beste Grüße\nDanke "
+    },
+    "group": "shortcuts",
+    "name": "a trigger followed by a break command",
+    "raw": "Gruß unten neue Zeile danke"
+  },
+  {
+    "app": "kitty",
+    "config": {
+      "profiles": [
+        {
+          "capitalize_first": false,
+          "match_class": [
+            "kitty"
+          ],
+          "name": "terminal",
+          "punctuation": "strip",
+          "trailing_space": false
+        }
+      ],
+      "vocabulary": {
+        "replacements": {
+          "adresse hier": "Beispielweg 7"
+        }
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": "terminal",
+      "text": "beispielweg 7"
+    },
+    "group": "shortcuts",
+    "name": "a trigger in a terminal profile",
+    "raw": "Adresse hier"
+  },
+  {
+    "config": {
+      "vocabulary": {
+        "replacements": {
+          "my signature": "Best regards, Example Person"
+        }
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Best regards, Example Person please "
+    },
+    "group": "shortcuts",
+    "name": "an english trigger",
+    "raw": "my signature please"
+  },
+  {
+    "app": "kitty",
+    "config": {
+      "profiles": [
+        {
+          "capitalize_first": false,
+          "match_class": [
+            "Alacritty",
+            "kitty"
+          ],
+          "name": "terminal",
+          "punctuation": "strip",
+          "trailing_space": false
+        }
+      ]
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": "terminal",
+      "text": "git status dann Version prüfen"
+    },
+    "group": "punctuation",
+    "name": "strip removes marks around words",
+    "raw": "Git status, dann Version prüfen."
+  },
+  {
+    "app": "kitty",
+    "config": {
+      "profiles": [
+        {
+          "capitalize_first": false,
+          "match_class": [
+            "Alacritty",
+            "kitty"
+          ],
+          "name": "terminal",
+          "punctuation": "strip",
+          "trailing_space": false
+        }
+      ]
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": "terminal",
+      "text": "version v1.2 und geht's und E-Mail"
+    },
+    "group": "punctuation",
+    "name": "marks inside words stay",
+    "raw": "Version v1.2 und geht's und E-Mail"
+  },
+  {
+    "app": "kitty",
+    "config": {
+      "profiles": [
+        {
+          "capitalize_first": false,
+          "match_class": [
+            "Alacritty",
+            "kitty"
+          ],
+          "name": "terminal",
+          "punctuation": "strip",
+          "trailing_space": false
+        }
+      ]
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": "terminal",
+      "text": "hallo sagte er fertig"
+    },
+    "group": "punctuation",
+    "name": "quotes and dashes at the edges go",
+    "raw": "„Hallo“ – sagte er … fertig!"
+  },
+  {
+    "app": "kitty",
+    "config": {
+      "profiles": [
+        {
+          "capitalize_first": false,
+          "match_class": [
+            "Alacritty",
+            "kitty"
+          ],
+          "name": "terminal",
+          "punctuation": "strip",
+          "trailing_space": false
+        }
+      ]
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": "terminal",
+      "text": "echo Hallo: Welt"
+    },
+    "group": "punctuation",
+    "name": "spoken marks stay in a stripping profile",
+    "raw": "Echo Hallo Doppelpunkt Welt."
+  },
+  {
+    "app": "kitty",
+    "config": {
+      "profiles": [
+        {
+          "capitalize_first": false,
+          "match_class": [
+            "Alacritty",
+            "kitty"
+          ],
+          "name": "terminal",
+          "punctuation": "strip",
+          "trailing_space": false
+        }
+      ]
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": "terminal",
+      "text": "eins\n\nZwei"
+    },
+    "group": "punctuation",
+    "name": "a spoken paragraph break stays",
+    "raw": "eins neuer Absatz zwei."
+  },
+  {
+    "app": "kitty",
+    "config": {
+      "profiles": [
+        {
+          "capitalize_first": false,
+          "match_class": [
+            "Alacritty",
+            "kitty"
+          ],
+          "name": "terminal",
+          "punctuation": "strip",
+          "trailing_space": false
+        }
+      ]
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": "terminal",
+      "text": "das ja das"
+    },
+    "group": "punctuation",
+    "name": "a blank run left by a removed dash is closed",
+    "raw": "das – ja – das"
+  },
+  {
+    "app": "kitty",
+    "config": {
+      "profiles": [
+        {
+          "match_class": [
+            "kitty"
+          ],
+          "name": "keep",
+          "punctuation": "keep"
+        }
+      ]
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": "keep",
+      "text": "git status, dann Version prüfen. "
+    },
+    "group": "punctuation",
+    "name": "keep leaves everything",
+    "raw": "Git status, dann Version prüfen."
+  },
+  {
+    "app": "firefox",
+    "config": {
+      "profiles": [
+        {
+          "capitalize_first": false,
+          "match_class": [
+            "Alacritty",
+            "kitty"
+          ],
+          "name": "terminal",
+          "punctuation": "strip",
+          "trailing_space": false
+        }
+      ]
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Git status, dann Version prüfen. "
+    },
+    "group": "punctuation",
+    "name": "no profile matches: marks stay",
+    "raw": "Git status, dann Version prüfen."
+  },
+  {
+    "app": "ALACRITTY",
+    "config": {
+      "profiles": [
+        {
+          "capitalize_first": false,
+          "match_class": [
+            "Alacritty",
+            "kitty"
+          ],
+          "name": "terminal",
+          "punctuation": "strip",
+          "trailing_space": false
+        }
+      ]
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": "terminal",
+      "text": "git status"
+    },
+    "group": "profiles",
+    "name": "the app id matches ignoring case",
+    "raw": "Git status."
+  },
+  {
+    "app": "foot",
+    "config": {
+      "profiles": [
+        {
+          "capitalize_first": false,
+          "match_class": [
+            "Alacritty",
+            "kitty"
+          ],
+          "name": "terminal",
+          "punctuation": "strip",
+          "trailing_space": false
+        }
+      ]
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Git status. "
+    },
+    "group": "profiles",
+    "name": "a profile for another app does not apply",
+    "raw": "Git status."
+  },
+  {
+    "config": {
+      "profiles": [
+        {
+          "capitalize_first": false,
+          "match_class": [
+            "Alacritty",
+            "kitty"
+          ],
+          "name": "terminal",
+          "punctuation": "strip",
+          "trailing_space": false
+        }
+      ]
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Git status. "
+    },
+    "group": "profiles",
+    "name": "no app id: no profile",
+    "raw": "Git status."
+  },
+  {
+    "app": "kitty",
+    "config": {
+      "profiles": [
+        {
+          "capitalize_first": true,
+          "match_class": [
+            "kitty"
+          ],
+          "name": "first"
+        },
+        {
+          "capitalize_first": false,
+          "match_class": [
+            "kitty"
+          ],
+          "name": "second"
+        }
+      ]
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": "first",
+      "text": "Hallo welt "
+    },
+    "group": "profiles",
+    "name": "the first matching profile wins",
+    "raw": "hallo welt"
+  },
+  {
+    "app": "code",
+    "config": {
+      "profiles": [
+        {
+          "capitalize_first": true,
+          "match_class": [
+            "code"
+          ],
+          "name": "editor"
+        }
+      ]
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": "editor",
+      "text": "Hallo welt "
+    },
+    "group": "profiles",
+    "name": "capitalize first",
+    "raw": "hallo welt"
+  },
+  {
+    "app": "kitty",
+    "config": {
+      "profiles": [
+        {
+          "capitalize_first": false,
+          "match_class": [
+            "Alacritty",
+            "kitty"
+          ],
+          "name": "terminal",
+          "punctuation": "strip",
+          "trailing_space": false
+        }
+      ]
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": "terminal",
+      "text": "hallo welt"
+    },
+    "group": "profiles",
+    "name": "lowercase first for a normal word",
+    "raw": "Hallo welt"
+  },
+  {
+    "app": "kitty",
+    "config": {
+      "profiles": [
+        {
+          "capitalize_first": false,
+          "match_class": [
+            "Alacritty",
+            "kitty"
+          ],
+          "name": "terminal",
+          "punctuation": "strip",
+          "trailing_space": false
+        }
+      ]
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": "terminal",
+      "text": "PostgreSQL läuft"
+    },
+    "group": "profiles",
+    "name": "lowercase first leaves names with capitals",
+    "raw": "PostgreSQL läuft"
+  },
+  {
+    "app": "kitty",
+    "config": {
+      "profiles": [
+        {
+          "capitalize_first": false,
+          "match_class": [
+            "Alacritty",
+            "kitty"
+          ],
+          "name": "terminal",
+          "punctuation": "strip",
+          "trailing_space": false
+        }
+      ]
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": "terminal",
+      "text": "USB Stick"
+    },
+    "group": "profiles",
+    "name": "lowercase first leaves an acronym",
+    "raw": "USB Stick"
+  },
+  {
+    "app": "chat",
+    "config": {
+      "profiles": [
+        {
+          "match_class": [
+            "chat"
+          ],
+          "name": "chat",
+          "trailing_space": true
+        }
+      ],
+      "typing": {
+        "trailing_space": false
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": "chat",
+      "text": "hallo "
+    },
+    "group": "profiles",
+    "name": "profile trailing space on beats the global off",
+    "raw": "hallo"
+  },
+  {
+    "app": "chat",
+    "config": {
+      "profiles": [
+        {
+          "match_class": [
+            "chat"
+          ],
+          "name": "chat",
+          "trailing_space": false
+        }
+      ]
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": "chat",
+      "text": "hallo"
+    },
+    "group": "profiles",
+    "name": "profile trailing space off beats the global on",
+    "raw": "hallo"
+  },
+  {
+    "config": {
+      "typing": {
+        "trailing_space": false
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "hallo"
+    },
+    "group": "profiles",
+    "name": "global trailing space off without a profile",
+    "raw": "hallo"
+  },
+  {
+    "app": "kitty",
+    "config": {
+      "features": {
+        "profiles": false
+      },
+      "profiles": [
+        {
+          "capitalize_first": false,
+          "match_class": [
+            "Alacritty",
+            "kitty"
+          ],
+          "name": "terminal",
+          "punctuation": "strip",
+          "trailing_space": false
+        }
+      ]
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Git status. "
+    },
+    "group": "profiles",
+    "name": "profiles switched off",
+    "raw": "Git status."
+  },
+  {
+    "app": "thunderbird",
+    "config": {
+      "profiles": [
+        {
+          "ai_mode": "email",
+          "match_class": [
+            "thunderbird"
+          ],
+          "name": "mail"
+        }
+      ]
+    },
+    "expect": {
+      "ai_mode": "email",
+      "backspaces": 0,
+      "error": null,
+      "profile": "mail",
+      "text": "hallo "
+    },
+    "group": "profiles",
+    "name": "profile name and ai mode are reported",
+    "raw": "hallo"
+  },
+  {
+    "config": {
+      "ai": {
+        "default_mode": "clean"
+      }
+    },
+    "expect": {
+      "ai_mode": "clean",
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "hallo "
+    },
+    "group": "profiles",
+    "name": "the default ai mode is reported without a profile",
+    "raw": "hallo"
+  },
+  {
+    "app": "thunderbird",
+    "config": {
+      "ai": {
+        "default_mode": "clean"
+      },
+      "profiles": [
+        {
+          "ai_mode": "email",
+          "match_class": [
+            "thunderbird"
+          ],
+          "name": "mail"
+        }
+      ]
+    },
+    "expect": {
+      "ai_mode": "email",
+      "backspaces": 0,
+      "error": null,
+      "profile": "mail",
+      "text": "hallo "
+    },
+    "group": "profiles",
+    "name": "a profile ai mode beats the default mode",
+    "raw": "hallo"
+  },
+  {
+    "config": {
+      "ai": {
+        "default_mode": "clean"
+      },
+      "features": {
+        "ai": false
+      }
+    },
+    "expect": {
+      "ai_mode": "clean",
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "hallo Welt "
+    },
+    "group": "profiles",
+    "name": "an ai mode with the ai feature off does not change the text",
+    "raw": "hallo Welt"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Hallo Welt "
+    },
+    "group": "trailing space",
+    "name": "one space after a sentence",
+    "raw": "Hallo Welt"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Hallo\n"
+    },
+    "group": "trailing space",
+    "name": "none after a line break",
+    "raw": "Hallo neue Zeile"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Hallo\n\n"
+    },
+    "group": "trailing space",
+    "name": "none after a paragraph break",
+    "raw": "Hallo neuer Absatz"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": ""
+    },
+    "group": "trailing space",
+    "name": "none for an empty result",
+    "raw": ""
+  },
+  {
+    "config": {
+      "typing": {
+        "trailing_space": false
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Hallo Welt"
+    },
+    "group": "trailing space",
+    "name": "off",
+    "raw": "Hallo Welt"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Hallo. "
+    },
+    "group": "trailing space",
+    "name": "a space after a command mark",
+    "raw": "Hallo Punkt"
+  },
+  {
+    "app": "firefox",
+    "config": {
+      "profiles": [
+        {
+          "capitalize_first": true,
+          "name": "default"
+        },
+        {
+          "capitalize_first": false,
+          "match_class": [
+            "kitty"
+          ],
+          "name": "terminal",
+          "punctuation": "strip",
+          "trailing_space": false
+        }
+      ]
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": "default",
+      "text": "Hallo welt "
+    },
+    "group": "profiles",
+    "name": "the profile named default applies to an unknown app",
+    "raw": "hallo welt"
+  },
+  {
+    "config": {
+      "profiles": [
+        {
+          "capitalize_first": true,
+          "name": "default"
+        },
+        {
+          "capitalize_first": false,
+          "match_class": [
+            "kitty"
+          ],
+          "name": "terminal",
+          "punctuation": "strip",
+          "trailing_space": false
+        }
+      ]
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": "default",
+      "text": "Hallo welt "
+    },
+    "group": "profiles",
+    "name": "the profile named default applies without an app id",
+    "raw": "hallo welt"
+  },
+  {
+    "app": "kitty",
+    "config": {
+      "profiles": [
+        {
+          "capitalize_first": true,
+          "name": "default"
+        },
+        {
+          "capitalize_first": false,
+          "match_class": [
+            "kitty"
+          ],
+          "name": "terminal",
+          "punctuation": "strip",
+          "trailing_space": false
+        }
+      ]
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": "terminal",
+      "text": "git status"
+    },
+    "group": "profiles",
+    "name": "a matching profile beats the default one",
+    "raw": "Git status."
+  },
+  {
+    "app": "",
+    "config": {
+      "profiles": [
+        {
+          "capitalize_first": true,
+          "name": "default"
+        },
+        {
+          "capitalize_first": false,
+          "match_class": [
+            "kitty"
+          ],
+          "name": "terminal",
+          "punctuation": "strip",
+          "trailing_space": false
+        }
+      ]
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": "default",
+      "text": "Hallo welt "
+    },
+    "group": "profiles",
+    "name": "an empty app id counts as none",
+    "raw": "hallo welt"
+  }
+]

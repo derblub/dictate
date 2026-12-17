@@ -1,0 +1,87 @@
+[
+  {
+    "reply": {
+      "ok": true,
+      "state": "listening"
+    },
+    "request": {
+      "cmd": "start",
+      "target": "palette"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "finalizing"
+    },
+    "request": {
+      "cmd": "stop"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "listening"
+    },
+    "request": {
+      "app": "Alacritty",
+      "cmd": "toggle",
+      "target": "palette"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "finalizing"
+    },
+    "request": {
+      "cmd": "toggle",
+      "target": "palette"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "listening"
+    },
+    "request": {
+      "app": "  ",
+      "cmd": "start",
+      "target": "palette"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "finalizing"
+    },
+    "request": {
+      "cmd": "cancel"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "listening"
+    },
+    "request": {
+      "cmd": "start",
+      "target": "window"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "finalizing"
+    },
+    "request": {
+      "cmd": "stop"
+    }
+  },
+  {
+    "reply_entry_count": 1,
+    "request": {
+      "cmd": "history"
+    }
+  }
+]

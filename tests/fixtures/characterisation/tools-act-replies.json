@@ -1,0 +1,333 @@
+[
+  {
+    "reply": {
+      "actions": [
+        {
+          "allowed": "bool",
+          "key": "string",
+          "label": "string",
+          "model": "string",
+          "name": "string",
+          "output": "string"
+        }
+      ],
+      "blocked": "bool",
+      "chars": "number",
+      "id": "string",
+      "lines": "number",
+      "ok": "bool",
+      "replace_ok": "bool",
+      "secret": [],
+      "source": "string",
+      "target": {
+        "cloud": "bool",
+        "host": "string",
+        "model": "string"
+      }
+    },
+    "request": {
+      "app": "firefox",
+      "cmd": "act_grab",
+      "text": "An invented\nselection of two lines."
+    }
+  },
+  {
+    "actions": [
+      "explain",
+      "translate",
+      "rephrase",
+      "refine_prompt",
+      "analyze_error",
+      "explain_code",
+      "mode:clean",
+      "mode:email",
+      "mode:to_de",
+      "mode:to_en"
+    ],
+    "first_action": {
+      "allowed": true,
+      "key": "e",
+      "label": "Explain",
+      "model": "m-ai",
+      "name": "explain",
+      "output": "answer"
+    },
+    "request": {
+      "cmd": "act_grab",
+      "offer": "action names in order"
+    }
+  },
+  {
+    "reply": {
+      "error": "No result yet",
+      "ok": false
+    },
+    "request": {
+      "cmd": "act_result",
+      "id": "<id>"
+    }
+  },
+  {
+    "lines_before_reply": [
+      {
+        "delta": "string"
+      }
+    ],
+    "reply": {
+      "ok": true,
+      "output": "answer",
+      "text": "An invented answer.",
+      "truncated": false
+    },
+    "request": {
+      "action": "explain",
+      "cmd": "act_run",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "action": "explain",
+      "ok": true,
+      "output": "answer",
+      "text": "An invented answer.",
+      "truncated": false
+    },
+    "request": {
+      "cmd": "act_result",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "diff": [
+        [
+          "=",
+          "An invented"
+        ],
+        [
+          "-",
+          "\nselection of two lines"
+        ],
+        [
+          "+",
+          " rewrite"
+        ],
+        [
+          "=",
+          "."
+        ]
+      ],
+      "ok": true,
+      "output": "replace",
+      "text": "An invented rewrite.",
+      "truncated": false
+    },
+    "request": {
+      "action": "mode:clean",
+      "cmd": "act_run",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "ok": true
+    },
+    "request": {
+      "cmd": "act_cancel",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "ok": true
+    },
+    "request": {
+      "cmd": "act_cancel",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "error": "Unknown or expired selection, select again",
+      "ok": false
+    },
+    "request": {
+      "action": "explain",
+      "cmd": "act_run",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "error": "Unknown action \"no_such_action\"",
+      "ok": false
+    },
+    "request": {
+      "action": "no_such_action",
+      "cmd": "act_run",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "error": "act_run needs \"action\"",
+      "ok": false
+    },
+    "request": {
+      "cmd": "act_run",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "error": "Unknown or expired selection, select again",
+      "ok": false
+    },
+    "request": {
+      "cmd": "act_result",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "error": "act_grab needs \"text\"",
+      "ok": false
+    },
+    "request": {
+      "cmd": "act_grab"
+    }
+  },
+  {
+    "reply": {
+      "error": "act_grab \"source\" must be \"selection\", \"clipboard\" or \"question\"",
+      "ok": false
+    },
+    "request": {
+      "cmd": "act_grab",
+      "source": "printer",
+      "text": "x"
+    }
+  },
+  {
+    "reply": {
+      "error": "Nothing selected",
+      "ok": false
+    },
+    "request": {
+      "cmd": "act_grab",
+      "text": ""
+    }
+  },
+  {
+    "reply": {
+      "ok": true
+    },
+    "request": {
+      "cmd": "act_clear"
+    }
+  },
+  {
+    "reply": {
+      "error": "Unknown or expired selection, select again",
+      "ok": false
+    },
+    "request": {
+      "action": "explain",
+      "cmd": "act_run",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "ok": true
+    },
+    "request": {
+      "cmd": "act_clear"
+    }
+  },
+  {
+    "reply": {
+      "error": "No result yet",
+      "ok": false
+    },
+    "request": {
+      "cmd": "act_result",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "ok": true
+    },
+    "request": {
+      "cmd": "act_clear"
+    }
+  },
+  {
+    "reply": {
+      "error": "Text actions are off (Settings › Actions)",
+      "ok": false
+    },
+    "request": {
+      "cmd": "act_grab",
+      "text": "x"
+    }
+  },
+  {
+    "reply": {
+      "error": "Unknown or expired selection, select again",
+      "ok": false
+    },
+    "request": {
+      "action": "explain",
+      "cmd": "act_run",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "ok": true
+    },
+    "request": {
+      "cmd": "act_cancel",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "error": "Unknown or expired selection, select again",
+      "ok": false
+    },
+    "request": {
+      "cmd": "act_result",
+      "id": "<id>"
+    }
+  },
+  {
+    "reply": {
+      "ok": true
+    },
+    "request": {
+      "cmd": "act_clear"
+    }
+  },
+  {
+    "lines_before_reply": [
+      {
+        "delta": "string"
+      }
+    ],
+    "reply": {
+      "ok": true,
+      "output": "answer",
+      "text": "An invented answer.",
+      "truncated": false
+    },
+    "request": {
+      "action": "ask",
+      "cmd": "act_run",
+      "id": "<id>"
+    }
+  }
+]

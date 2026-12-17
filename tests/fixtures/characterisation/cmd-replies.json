@@ -1,0 +1,202 @@
+[
+  {
+    "reply": {
+      "ok": true,
+      "state": "idle"
+    },
+    "request": {
+      "cmd": "status"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "idle"
+    },
+    "request": {
+      "cmd": "stop"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "idle"
+    },
+    "request": {
+      "cmd": "cancel"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "listening"
+    },
+    "request": {
+      "cmd": "start"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "listening"
+    },
+    "request": {
+      "cmd": "status"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "listening"
+    },
+    "request": {
+      "cmd": "start"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "finalizing"
+    },
+    "request": {
+      "cmd": "stop"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "listening"
+    },
+    "request": {
+      "cmd": "toggle"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "finalizing"
+    },
+    "request": {
+      "cmd": "toggle"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "listening"
+    },
+    "request": {
+      "cmd": "start"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "finalizing"
+    },
+    "request": {
+      "cmd": "cancel"
+    }
+  },
+  {
+    "reply": {
+      "error": "bad request: not valid JSON (line 1, column 2)",
+      "ok": false
+    },
+    "request": "nonsense"
+  },
+  {
+    "reply": {
+      "error": "bad request: the line must be a JSON object",
+      "ok": false
+    },
+    "request": [
+      "start"
+    ]
+  },
+  {
+    "reply": {
+      "error": "bad request: missing \"cmd\"",
+      "ok": false
+    },
+    "request": {
+      "command": "start"
+    }
+  },
+  {
+    "reply": {
+      "error": "bad request: \"cmd\" must be a string",
+      "ok": false
+    },
+    "request": {
+      "cmd": 7
+    }
+  },
+  {
+    "reply": {
+      "error": "unknown command: dance",
+      "ok": false
+    },
+    "request": {
+      "cmd": "dance"
+    }
+  },
+  {
+    "reply": {
+      "error": "unknown command: Start",
+      "ok": false
+    },
+    "request": {
+      "cmd": "Start"
+    }
+  },
+  {
+    "reply": {
+      "error": "Speech model or Silero VAD is missing (opening Settings › Model)",
+      "model_missing": true,
+      "ok": false
+    },
+    "request": {
+      "cmd": "start"
+    }
+  },
+  {
+    "reply": {
+      "error": "Speech model or Silero VAD is missing (opening Settings › Model)",
+      "model_missing": true,
+      "ok": false
+    },
+    "request": {
+      "cmd": "toggle"
+    }
+  },
+  {
+    "reply": {
+      "error": "Speech model or Silero VAD is missing (opening Settings › Model)",
+      "model_missing": true,
+      "ok": false
+    },
+    "request": {
+      "app": "firefox",
+      "cmd": "start"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "idle"
+    },
+    "request": {
+      "cmd": "status"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "state": "idle"
+    },
+    "request": {
+      "cmd": "shutdown"
+    }
+  }
+]

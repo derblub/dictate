@@ -1,0 +1,399 @@
+[
+  {
+    "reply": {
+      "candidates": [
+        {
+          "class": "string",
+          "detail": "string",
+          "display": "string",
+          "intent": {
+            "intent": "string",
+            "query": "string"
+          },
+          "score": "number",
+          "target": {
+            "id": "number",
+            "kind": "string"
+          },
+          "target_id": "string"
+        }
+      ],
+      "clipboard_command": [],
+      "confident": "bool",
+      "emoji_command": [],
+      "ok": "bool",
+      "project_command": [],
+      "terminal": [],
+      "web_search_url": "string"
+    },
+    "request": {
+      "cmd": "pal_resolve",
+      "context": {
+        "focus": 101,
+        "windows": [
+          {
+            "app_id": "invented-terminal",
+            "focused": true,
+            "id": 101,
+            "title": "shell",
+            "workspace_id": 8
+          },
+          {
+            "app_id": "invented-browser",
+            "id": 100,
+            "title": "Invented page",
+            "workspace_id": 7
+          }
+        ],
+        "workspaces": [
+          {
+            "id": 7,
+            "idx": 1,
+            "name": "web",
+            "output": "DP-1"
+          },
+          {
+            "active": true,
+            "focused": true,
+            "id": 8,
+            "idx": 2,
+            "output": "DP-1"
+          }
+        ]
+      },
+      "input": "browser"
+    }
+  },
+  {
+    "first_candidate": {
+      "class": "run",
+      "detail": "Invented page · Workspace web",
+      "display": "Invented Browser · Switch to window",
+      "intent": {
+        "intent": "focus_window",
+        "query": "Invented Browser"
+      },
+      "score": "<masked>",
+      "target": {
+        "id": 100,
+        "kind": "window"
+      },
+      "target_id": "invented-browser"
+    },
+    "ids": [
+      "focus_window:invented-browser",
+      "launch_app:browser.desktop"
+    ],
+    "request": {
+      "cmd": "pal_resolve",
+      "offer": "candidate ids"
+    },
+    "scalars": {
+      "clipboard_command": [],
+      "confident": false,
+      "emoji_command": [],
+      "project_command": [],
+      "terminal": [],
+      "web_search_url": "https://duckduckgo.com/?q={query}"
+    }
+  },
+  {
+    "reply": {
+      "candidates": [
+        {
+          "class": "string",
+          "detail": "string",
+          "display": "string",
+          "intent": {
+            "intent": "string",
+            "query": "string"
+          },
+          "score": "number",
+          "target": {
+            "id": "number",
+            "kind": "string"
+          },
+          "target_id": "string"
+        }
+      ],
+      "clipboard_command": [],
+      "confident": "bool",
+      "emoji_command": [],
+      "ok": "bool",
+      "project_command": [],
+      "terminal": [],
+      "web_search_url": "string"
+    },
+    "request": {
+      "cmd": "pal_resolve",
+      "context": {
+        "focus": 101,
+        "windows": [
+          {
+            "app_id": "invented-terminal",
+            "focused": true,
+            "id": 101,
+            "title": "shell",
+            "workspace_id": 8
+          },
+          {
+            "app_id": "invented-browser",
+            "id": 100,
+            "title": "Invented page",
+            "workspace_id": 7
+          }
+        ],
+        "workspaces": [
+          {
+            "id": 7,
+            "idx": 1,
+            "name": "web",
+            "output": "DP-1"
+          },
+          {
+            "active": true,
+            "focused": true,
+            "id": 8,
+            "idx": 2,
+            "output": "DP-1"
+          }
+        ]
+      },
+      "data_dirs": "/nonexistent-share",
+      "data_home": "/nonexistent-home",
+      "desktop": "Invented",
+      "input": "",
+      "path": "/nonexistent-bin"
+    }
+  },
+  {
+    "reply": {
+      "candidates": [],
+      "clipboard_command": [],
+      "confident": "bool",
+      "emoji_command": [],
+      "ok": "bool",
+      "project_command": [],
+      "terminal": [],
+      "web_search_url": "string"
+    },
+    "request": {
+      "cmd": "pal_resolve",
+      "input": "nothing matches this invented text"
+    }
+  },
+  {
+    "reply": {
+      "candidates": [
+        {
+          "class": "string",
+          "detail": "string",
+          "display": "string",
+          "intent": {
+            "intent": "string",
+            "query": "string"
+          },
+          "score": "number",
+          "target": {
+            "id": "number",
+            "kind": "string"
+          },
+          "target_id": "string"
+        }
+      ],
+      "clipboard_command": [],
+      "emoji_command": [],
+      "intent": {
+        "intent": "string",
+        "query": "string"
+      },
+      "ok": "bool",
+      "project_command": [],
+      "terminal": [],
+      "web_search_url": "string"
+    },
+    "request": {
+      "cmd": "pal_ask",
+      "context": {
+        "focus": 101,
+        "windows": [
+          {
+            "app_id": "invented-terminal",
+            "focused": true,
+            "id": 101,
+            "title": "shell",
+            "workspace_id": 8
+          },
+          {
+            "app_id": "invented-browser",
+            "id": 100,
+            "title": "Invented page",
+            "workspace_id": 7
+          }
+        ],
+        "workspaces": [
+          {
+            "id": 7,
+            "idx": 1,
+            "name": "web",
+            "output": "DP-1"
+          },
+          {
+            "active": true,
+            "focused": true,
+            "id": 8,
+            "idx": 2,
+            "output": "DP-1"
+          }
+        ]
+      },
+      "input": "go to the browser"
+    }
+  },
+  {
+    "intent": {
+      "intent": "focus_window",
+      "query": "browser"
+    },
+    "request": {
+      "cmd": "pal_ask",
+      "intent": "intent object"
+    }
+  },
+  {
+    "reply": {
+      "ok": true,
+      "recorded": true
+    },
+    "request": {
+      "cmd": "pal_chosen",
+      "intent": "focus_window",
+      "target_id": "invented-browser"
+    }
+  },
+  {
+    "reply": {
+      "error": "Unknown intent \"no_such_intent\"",
+      "ok": false
+    },
+    "request": {
+      "cmd": "pal_chosen",
+      "intent": "no_such_intent",
+      "target_id": "x"
+    }
+  },
+  {
+    "reply": {
+      "error": "pal_chosen needs \"target_id\"",
+      "ok": false
+    },
+    "request": {
+      "cmd": "pal_chosen",
+      "intent": "focus_window"
+    }
+  },
+  {
+    "reply": {
+      "error": "pal_chosen needs \"intent\"",
+      "ok": false
+    },
+    "request": {
+      "cmd": "pal_chosen",
+      "target_id": "x"
+    }
+  },
+  {
+    "reply": {
+      "ok": true
+    },
+    "request": {
+      "cmd": "pal_sources_refresh"
+    }
+  },
+  {
+    "reply": {
+      "ok": true
+    },
+    "request": {
+      "cmd": "pal_frecency_clear"
+    }
+  },
+  {
+    "reply": {
+      "error": "pal_resolve needs \"input\" (a string, may be empty)",
+      "ok": false
+    },
+    "request": {
+      "cmd": "pal_resolve"
+    }
+  },
+  {
+    "reply": {
+      "error": "pal_resolve \"context\" must be an object",
+      "ok": false
+    },
+    "request": {
+      "cmd": "pal_resolve",
+      "context": [],
+      "input": "x"
+    }
+  },
+  {
+    "reply": {
+      "error": "pal_ask needs \"input\" (a string, may be empty)",
+      "ok": false
+    },
+    "request": {
+      "cmd": "pal_ask"
+    }
+  },
+  {
+    "reply": {
+      "error": "The command palette is off (Settings › Palette)",
+      "ok": false
+    },
+    "request": {
+      "cmd": "pal_resolve",
+      "input": "x"
+    }
+  },
+  {
+    "reply": {
+      "error": "The command palette is off (Settings › Palette)",
+      "ok": false
+    },
+    "request": {
+      "cmd": "pal_ask",
+      "input": "x"
+    }
+  },
+  {
+    "reply": {
+      "error": "The command palette is off (Settings › Palette)",
+      "ok": false
+    },
+    "request": {
+      "cmd": "pal_chosen",
+      "intent": "focus_window",
+      "target_id": "1"
+    }
+  },
+  {
+    "reply": {
+      "error": "The command palette is off (Settings › Palette)",
+      "ok": false
+    },
+    "request": {
+      "cmd": "pal_sources_refresh"
+    }
+  },
+  {
+    "reply": {
+      "error": "The command palette is off (Settings › Palette)",
+      "ok": false
+    },
+    "request": {
+      "cmd": "pal_frecency_clear"
+    }
+  }
+]
