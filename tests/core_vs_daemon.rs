@@ -24,14 +24,17 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Comparison of the old daemon path with the core session (phase 1, block 4 of `PLAN-phase-1-core-split.md`).
+//! The core session against the recorded fixtures of block 1 (phase 1, blocks 4 and 6 of `PLAN-phase-1-core-split.md`).
 //!
-//! Both paths get the fixtures of block 1: the audio of `tests/audio_fixtures/tone-48k-stereo.flac` (one second, decoded
-//! to 16 kHz mono, in 20-ms blocks) and the scenarios of `tests/fixtures/characterisation/fake-audio-run.json` (stop
-//! after the whole fixture, cancel after 4800 samples, an audio source that fails to open, the automatic stop at
-//! `max_listen_s`). Both use the same mock recogniser, the mock session of `tests/daemon_common` (it ticks every 1600
-//! samples and names the samples it received in its final text): the daemon loads it through its `Backend`, the core
-//! gets it through the `Transcriber` seam. A fifth scenario lets every preview pass fail.
+//! Since block 6 the service runs on the core session, so the old daemon path no longer exists to compare against: the
+//! bare core session and the service (which drives it) are each compared with the recorded fixture, and where no fixture
+//! exists (every preview pass fails) with each other. Both get the fixtures of block 1: the audio of
+//! `tests/audio_fixtures/tone-48k-stereo.flac` (one second, decoded to 16 kHz mono, in 20-ms blocks) and the scenarios
+//! of `tests/fixtures/characterisation/fake-audio-run.json` (stop after the whole fixture, cancel after 4800 samples, an
+//! audio source that fails to open, the automatic stop at `max_listen_s`). Both use the same mock recogniser, the mock
+//! session of `tests/daemon_common` (it ticks every 1600 samples and names the samples it received in its final text):
+//! the service loads it through its `Backend`, the bare session gets it through the `Transcriber` seam. A fifth scenario
+//! lets every preview pass fail.
 //!
 //! What is compared, in a common form: the end of the session and the failed passes before it, in order. Mapping:
 //!
@@ -47,12 +50,12 @@
 //! the core; the core's `Final` is the daemon's `raw`. State events exist only in the daemon. Partials and levels are not
 //! compared (their number depends on how the blocks reach the recogniser thread); in both paths the partials must rise
 //! and levels must be finite. Repeated identical failed passes count once (the one-second backoff is wall-clock time).
-//! The daemon's result must also equal the recorded fixture of block 1, so the comparison is anchored to it.
 //!
 //! Limits: in the failed-open scenario the test itself ends the core session with the daemon's message
-//! (`Session::audio_lost`), so only the mapping is compared there. The length limit agrees because fixture and limit are
-//! both one second; that the core cuts the audio at the limit is checked by the unit test
-//! `the_length_limit_ends_like_a_stop` in `crates/dictate-core/src/session.rs`. The number of failed passes is not
+//! (`Session::audio_lost`), so only the mapping is compared there. The bare session counts `max_listen_s` in audio, the
+//! service in wall-clock time (it gives its session no limit of its own); they agree because fixture and limit are both
+//! one second; that the core cuts the audio at the limit is checked by the unit test `the_length_limit_ends_like_a_stop`
+//! in `crates/dictate-core/src/session.rs`. The number of failed passes is not
 //! compared (see above).
 mod characterisation_common;
 mod daemon_common;
@@ -458,13 +461,17 @@ fn rx_has_end(session: &Session<Mock>) -> bool {
 }
 
 fn compare(scenario: Scenario) {
-    let daemon = common_from_daemon(&daemon_run(scenario));
     let (events, id) = core_run(scenario);
     let core = common_from_core(&events, id);
-    if let Some(name) = scenario.fixture_name() {
-        assert_eq!(daemon, common_from_fixture(name), "daemon against the fixture of block 1 ({name})");
+    let daemon = common_from_daemon(&daemon_run(scenario));
+    match scenario.fixture_name() {
+        Some(name) => {
+            let fixture = common_from_fixture(name);
+            assert_eq!(core, fixture, "core session against the fixture of block 1 ({name})");
+            assert_eq!(daemon, fixture, "service on the core session against the fixture of block 1 ({name})");
+        }
+        None => assert_eq!(daemon, core, "service against the bare core session ({scenario:?})"),
     }
-    assert_eq!(core, daemon, "core against daemon ({scenario:?})");
 }
 
 #[test]

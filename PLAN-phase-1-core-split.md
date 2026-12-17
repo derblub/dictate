@@ -535,6 +535,44 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   - **N5, the public API is not UniFFI-shaped.** Every module is `pub`; `Session<T>`/`Ending<T>` are generic and take
     `self` by value; `audio_lost` is generic; `DecodeOpts<'a>` has a lifetime; `Recognizer` uses `anyhow::Result` and
     `Range<usize>`; `SessionOptions` uses `usize`. Plan a narrow non-generic facade for the bindings here or in block 5.
+- **Result (17.12.2026):** the engine thread of the service keeps loading, caching and the final text; per recording it
+  starts a `dictate_core::session::Session` over the prepared engine (`src/daemon/live.rs`). The cache keeps its entry
+  while a session borrows the engine (`Lent`, a second reference to the cached slot), so limits, idle unloading and the
+  list of loaded models are unchanged. The capture adapter `live::Feed` is fed by the capture and by the pre-roll head;
+  it holds the audio while the model loads (the capture starts at once, as before) and hands it to the session as one
+  block under the same lock the capture takes. The session's sink forwards previews and failed passes to the core
+  thread; an end the service did not ask for is reported with the messages of the old path (lost audio like a failed
+  capture, `EngineFailed`, a panic as "engine thread panicked"), and the core thread cancels as before. The old
+  streaming path of the engine thread (`Work::Audio`, backlog, pass counting, backoff) is deleted. `tests/core_vs_daemon.rs`
+  compares the bare session and the service each with the recorded fixtures of block 1 (with each other where no fixture
+  exists). Measurements, raw data and the CPU build used: `/home/data/stt-test/block6-s5/` (not in the repository).
+  - **S4:** the queue is counted in audio now (S5), so its channel is unbounded and `finish` sends `Work::Finish` without
+    ever waiting; it is queued behind every block fed before it, so the session still finishes with all of it. The
+    "finish requested" flag of the direction is not needed with an unbounded channel. Test
+    `finish_returns_at_once_behind_a_hanging_pass_and_keeps_the_text` (queue of two blocks, a hanging pass, three blocks
+    fed: `finish` returns while the pass hangs, the session ends with the text of all three).
+  - **S5:** `SessionOptions::queue_blocks` became `queue_ms`; an empty queue takes a block of any length (pre-roll head,
+    audio held during a model load), otherwise a block must fit. Measured worst pass on the CPU build
+    (`--no-default-features`, four threads, beam 1, i7-7700K, a 15-s phrase of the test set): final pass 25.1 s with
+    `large-v3-turbo-q5_0` (RTF 1.68), 23.2 s with `large-v3-turbo` (RTF 1.55); the longest preview 13.1 s; the warm-up
+    at load 24 s. Chosen bound: `QUEUE_MS = 120_000` (almost five times the worst pass). Because Whisper on this CPU is
+    slower than real time, the backlog of a long dictation grows beyond one pass; the service therefore raises the bound
+    to its own length limit plus 5 s (`core_options::service_session`, default 125 s), so a slow machine only delays
+    the text, as before. Capture during model loading stays in the adapter (`live::Feed`).
+  - **N5 decision:** the narrow non-generic facade for UniFFI does not fall out of this block (the service needs the
+    generic `Session<T>` to lend a cached engine), so it is not built here. It belongs to the first native front end
+    after phase 1 (section 0, point 3), as a crate of its own over the core: one non-generic session type behind an
+    `Arc` with `&self` methods (`finish` and `cancel` return at once, the end arrives as an event), owned `Vec<f32>`
+    blocks, `u32`/`u64` options, string errors, and a recogniser loaded inside the facade instead of a trait object.
+- **Deviations found in block 6:** the length limit stays in the service in wall-clock time (the core session gets
+  `max_listen_s = 0`): counted in audio, a pre-roll head ends the session before the service stops listening and loses
+  the end of what was said. `simulate` and `bench` keep driving the streamer directly: they measure the streamer and
+  the engines, not the service, and moving them onto `Session` would change their numbers. A panic of the engine
+  inside a session reports "engine thread panicked: " with the fixed withheld text of `panic_report` instead of a
+  literal payload (the core never passes the payload on). Levels come from the capture side, as before; the session's
+  own `Level` events are not used by the service (a handed-over backlog would produce a burst of stale levels).
+- **For block 7:** `src/daemon/live.rs` depends only on the core and the `Msg` type of the daemon; it moves with the
+  daemon. Nothing of the wire protocol changed.
 
 ### Block 7: `dictate-protocol`, GTK and egui kits, no `#[path]`
 

@@ -71,14 +71,19 @@ pub struct SessionOptions {
     pub language: Option<String>,
     /// The session ends by itself like a stop after this much audio, in seconds (0 = no limit)
     pub max_listen_s: u64,
-    /// Bound of the input queue of [`crate::session::Session`] in blocks; a block that finds it full is lost and ends
-    /// the session
-    pub queue_blocks: usize,
+    /// Bound of the input queue of [`crate::session::Session`] in milliseconds of audio, whatever the block size of the
+    /// adapter; a block that does not fit is lost and ends the session (an empty queue takes any block)
+    pub queue_ms: u64,
 }
 
-/// Default bound of the input queue: ten seconds of 10-ms capture blocks. A pass that takes longer than that has
-/// stopped working; normal passes on the CPU take well under a second, and the backlog goes in one push.
-pub const QUEUE_BLOCKS: usize = 1000;
+/// Default bound of the input queue in milliseconds of audio (two minutes, 7.7 MB). Audio waits in the queue while a
+/// pass runs; the longest pass is the final pass over a phrase of `max_phrase_ms` (15 s). Measured for block 6 of the
+/// phase 1 plan (`PLAN-phase-1-core-split.md`) on the CPU build with four threads and beam 1 (i7-7700K): 25.1 s with
+/// `large-v3-turbo-q5_0`, 23.2 s with `large-v3-turbo`, the longest preview 13.1 s. The bound is almost five times the
+/// longest pass, so only a pass that has stopped working ends a session; a machine slower than real time still runs a
+/// two-minute dictation to its end (the Linux service raises the bound to its own length limit,
+/// `dictate::core_options::service_session`).
+pub const QUEUE_MS: u64 = 120_000;
 
 impl Default for SessionOptions {
     /// The numbers of the default configuration, without blocklist and prompt (a test in `core_options` keeps the
@@ -94,7 +99,7 @@ impl Default for SessionOptions {
             initial_prompt: String::new(),
             language: None,
             max_listen_s: 120,
-            queue_blocks: QUEUE_BLOCKS,
+            queue_ms: QUEUE_MS,
         }
     }
 }

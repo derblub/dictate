@@ -46,9 +46,29 @@ pub fn session(cfg: &Config) -> SessionOptions {
         // the language of a profile is the service's choice per session; the length limit and the queue are the core's
         language: None,
         max_listen_s: cfg.max_listen_s,
-        queue_blocks: crate::stream::QUEUE_BLOCKS,
+        queue_ms: crate::stream::QUEUE_MS,
     }
 }
+
+/// Options of the core session the service runs per recording (`daemon::live`), in the language of the session's
+/// profile. Two choices differ from [`session`]:
+///
+/// - No length limit in the session: the service keeps its own in wall-clock time from the start and stops the capture
+///   with it (`max_listen_s`); counted in audio, a pre-roll head would end the session before the service stops
+///   listening, and the end of what was said would be lost.
+/// - The bound of the queue covers the whole length limit: queued audio can never exceed the captured audio, which the
+///   limit bounds, so a slow machine only delays the text, as before the core session (S5 of the review of block 4).
+///   Without a limit (`max_listen_s = 0`) the bound of the core, [`crate::stream::QUEUE_MS`], applies.
+pub fn service_session(cfg: &Config, language: Option<String>) -> SessionOptions {
+    let queue_ms = match cfg.max_listen_s {
+        0 => crate::stream::QUEUE_MS,
+        s => crate::stream::QUEUE_MS.max(s.saturating_mul(1000).saturating_add(SERVICE_QUEUE_MARGIN_MS)),
+    };
+    SessionOptions { language, max_listen_s: 0, queue_ms, ..session(cfg) }
+}
+
+/// Room in the queue beyond the length limit of the service: the pre-roll head (500 ms) and the block in flight.
+pub const SERVICE_QUEUE_MARGIN_MS: u64 = 5_000;
 
 /// Options to load the configured engine (`engine::load`, `engine::load_with_fallback`, `engine::plan_global`).
 pub fn engine(cfg: &Config) -> EngineOptions {
@@ -71,6 +91,19 @@ mod tests {
         let cfg = Config::default();
         let opts = session(&cfg);
         assert_eq!(SessionOptions { blocklist: cfg.blocklist.clone(), initial_prompt: prompt_base(&cfg), ..SessionOptions::default() }, opts);
+    }
+
+    /// The service's session has no length limit of its own, and its queue holds the whole limit of the service.
+    #[test]
+    fn the_service_session_keeps_the_limit_in_the_service() {
+        let cfg = Config { max_listen_s: 600, ..Config::default() };
+        let s = service_session(&cfg, Some("en".into()));
+        assert_eq!((s.max_listen_s, s.language.as_deref()), (0, Some("en")));
+        assert_eq!(s.queue_ms, 605_000);
+        assert_eq!(s.step_ms, session(&cfg).step_ms);
+        // a short limit never shrinks the bound of the core, no limit keeps it
+        assert_eq!(service_session(&Config { max_listen_s: 1, ..Config::default() }, None).queue_ms, crate::stream::QUEUE_MS);
+        assert_eq!(service_session(&Config { max_listen_s: 0, ..Config::default() }, None).queue_ms, crate::stream::QUEUE_MS);
     }
 
     /// The core keeps its own copy of the gain limit (it reads no configuration); both must stay the same number.

@@ -29,12 +29,15 @@
 //! Threads (im Leerlauf alle blockiert, kein Polling):
 //! - Kern (`Core::run`): besitzt Zustand und Subscriber, wartet blockierend auf `Msg`; einzige Zeitquelle ist die
 //!   Frist für das Entladen des Modells (`recv_timeout`).
-//! - Engine-Thread (`worker`): besitzt die `Session` (Engine + Streamer), arbeitet `Work` ab, nie mehrere Durchläufe
-//!   gleichzeitig; Audio, das während eines Durchlaufs eintrifft, wird danach gesammelt nachgeschoben.
-//! - Audio-Thread (`audio::Recording`): nur während des Zuhörens, schickt Blöcke direkt an den Engine-Thread
-//!   und Pegel an den Kern. Mit `features.preroll` (Standard aus) läuft stattdessen dauerhaft ein Stream
-//!   (`preroll::Standing`), der im Leerlauf nur einen Ring von 500 ms im Speicher füllt und beim Start den Ring vor die
-//!   Aufnahme setzt; ohne den Schalter ist das Mikrofon nur während des Zuhörens offen.
+//! - Engine thread (`worker`): owns the cache of loaded engines (`Session`: engine and streamer), loads models and
+//!   prepares the final text (`Work`). Per recording it starts a session of the core (`dictate_core::session`) over the
+//!   prepared engine, on its own thread: one push of the backlog and at most one pass at a time, a bounded queue in audio
+//!   time; previews and failed passes go straight to the core thread (`live.rs`).
+//! - Audio thread (`audio::Recording`): only while listening; it feeds its blocks to the capture adapter of the
+//!   recording (`live::Feed`, which holds them while the model loads) and sends levels to the core thread. With
+//!   `features.preroll` (off by default) a stream runs all the time instead (`preroll::Standing`): idle, it only fills a
+//!   ring of 500 ms in memory, and at the start it puts the ring in front of the recording; without the switch the
+//!   microphone is open only while listening.
 //! - Accept-Thread und je Verbindung ein Thread; je Subscriber zusätzlich ein Schreib-Thread. KI-Aufrufe
 //!   (`ai_test`, `ai_models`, Textaktionen `act_run`) laufen auf dem Verbindungs-Thread, der Kern liefert nur kurz die
 //!   Einstellungen.
@@ -59,6 +62,10 @@ use crate::pipeline::Typed;
 use crate::preroll::{Standing, StandingEvent};
 use crate::protocol::{self, Cmd, Event, Reply, Request, State};
 use crate::stream::{Partial, Streamer};
+use dictate_core::session::SessionId;
+use live::{EngineSlot, Feed};
+
+mod live;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -281,18 +288,18 @@ enum Work {
     UpdateGpuFailure(Option<RuntimeGpuFailure>),
     /// Clears runtime GPU failure on the worker (55-M3 / environment fallback) and drops unreferenced engines if idle.
     ClearGpuFailure,
-    /// Beginn einer Aufnahmesitzung mit dieser Generation und dem App-Namen (`app_id`) für das Profil;
-    /// Audio anderer Generationen wird verworfen. `pending_load` carries the
-    /// sequence number of any in-flight `Work::Load` queued ahead of this session so a failed global load is not run
-    /// a second time inside `Begin`.
+    /// Start of a recording with this generation and the app name (`app_id`) for the profile. The capture already
+    /// runs and fills `feed`; once the model is ready, a core session starts and the feed hands its audio over
+    /// (`live::Feed`). `pending_load` carries the sequence number of any in-flight `Work::Load` queued ahead of this
+    /// session so a failed global load is not run a second time inside `Begin`.
     Begin {
         gen: u64,
         app: CaptureApp,
         pending_load: Option<u64>,
+        feed: Arc<live::Feed>,
     },
     /// Neue Einstellungen (Reihenfolge zu `Load`/`Unload` wie im Kern gesendet)
     Config(Box<Config>),
-    Audio(u64, Vec<f32>),
     Finish,
     Cancel,
     /// Unload specific cached models whose idle timeout expired.
@@ -423,7 +430,8 @@ pub const MAX_GPU_ENGINES: usize = 1;
 struct CachedEngine {
     path: PathBuf,
     uses_gpu: bool,
-    session: Box<dyn Session>,
+    /// A running dictation holds a second reference (`live::Lent`); the entry stays, so the limits count it
+    session: EngineSlot,
 }
 
 /// LRU cache of loaded recognition sessions. Always evicts before loading a new engine so peak memory stays within
@@ -447,15 +455,15 @@ impl EngineCache {
     }
 
     /// Marks `path` as most recently used and returns its session if loaded.
-    fn touch(&mut self, path: &Path) -> Option<&mut (dyn Session + 'static)> {
+    fn touch(&mut self, path: &Path) -> Option<EngineSlot> {
         let idx = self.entries.iter().position(|e| e.path == path)?;
         let entry = self.entries.remove(idx);
         self.entries.push(entry);
-        self.entries.last_mut().map(|e| &mut *e.session)
+        self.entries.last().map(|e| e.session.clone())
     }
 
-    fn get_mut(&mut self, path: &Path) -> Option<&mut (dyn Session + 'static)> {
-        self.entries.iter_mut().find(|e| e.path == path).map(|e| &mut *e.session)
+    fn get(&self, path: &Path) -> Option<EngineSlot> {
+        self.entries.iter().find(|e| e.path == path).map(|e| e.session.clone())
     }
 
     /// Drops entries before loading `path` so peak RAM and VRAM limits are never exceeded during load.
@@ -475,11 +483,10 @@ impl EngineCache {
         }
     }
 
-    fn insert(&mut self, path: PathBuf, uses_gpu: bool, session: Box<dyn Session>) -> &mut dyn Session {
+    fn insert(&mut self, path: PathBuf, uses_gpu: bool, session: Box<dyn Session>) {
         debug_assert!(self.entries.len() < MAX_LOADED_ENGINES);
         debug_assert!(!uses_gpu || self.gpu_count() < MAX_GPU_ENGINES);
-        self.entries.push(CachedEngine { path, uses_gpu, session });
-        self.entries.last_mut().expect("just pushed").session.as_mut()
+        self.entries.push(CachedEngine { path, uses_gpu, session: Arc::new(Mutex::new(session)) });
     }
 
     fn unload_paths(&mut self, paths: &[PathBuf]) {
@@ -487,8 +494,8 @@ impl EngineCache {
     }
 
     fn configure_all(&mut self, cfg: &Config) {
-        for e in &mut self.entries {
-            e.session.configure(cfg);
+        for e in &self.entries {
+            live::engine(&e.session).configure(cfg);
         }
     }
 
@@ -720,15 +727,10 @@ struct Worker {
     last_failed_load: Option<(u64, PathBuf, String, bool)>,
     /// Transient GPU load failure kept only while a usable Parakeet fallback is active (expires after `gpu_retry_after`, 52-S2).
     runtime_gpu_failure: Option<RuntimeGpuFailure>,
-    /// Resolved path of the engine active for the current session; `None` outside a session or after a model load error
-    active: Option<PathBuf>,
-    samples: u64,
-    last: Option<Partial>,
-    tick_failed: Option<Instant>,
-    /// Fehlgeschlagene Durchläufe in Folge
-    tick_fails: u32,
-    /// `EngineFailed` ist für diese Sitzung schon gemeldet
-    failed_sent: bool,
+    /// The recording that runs on a core session now; `None` outside a session or after a model load error
+    live: Option<Live>,
+    /// Audio of the session that ended last, for a panic while its final text is prepared
+    audio_ms: u64,
     /// Generation der laufenden Aufnahme; `None` = keine
     gen: Option<u64>,
     /// App-Name (`app_id`) der laufenden Sitzung
@@ -740,20 +742,87 @@ struct Worker {
     ai_cancel: CancelFlag,
 }
 
+/// Readies a cached engine for a new session: nothing of the last one, the language of this one.
+fn prime(slot: &EngineSlot, language: Option<&str>) {
+    let mut engine = live::engine(slot);
+    engine.reset();
+    engine.set_language(language);
+}
+
 /// Outcome of [`Worker::load_global_engine`].
 enum GlobalLoad {
     Loaded { path: PathBuf, status: Option<crate::engine::EngineStatus>, gpu_failure_update: Option<Option<RuntimeGpuFailure>> },
     Failed { msg: String, model_missing: bool, status: Option<crate::engine::EngineStatus>, gpu_failure_update: Option<Option<RuntimeGpuFailure>> },
 }
 
+/// A recording on a core session (phase 1, block 6): the capture feeds `feed`, the session runs on its own thread over
+/// the engine of `model_path`, which it borrows from the cache.
+struct Live {
+    feed: Arc<Feed>,
+    end: Arc<live::EndSlot>,
+    /// Resolved path of the engine of this session
+    model_path: PathBuf,
+}
+
+/// How a session on the core ended, as [`Worker::conclude`] found it.
+struct Concluded {
+    end: Option<live::End>,
+    /// The engine panicked: it is gone, and the cache was dropped
+    panicked: bool,
+    audio_ms: u64,
+    model_path: PathBuf,
+}
+
 impl Worker {
-    fn audio_ms(&self) -> u64 {
-        self.samples / 16
+    /// Starts the core session of generation `gen` over the prepared engine of `path` and lets the feed hand its audio
+    /// over. The service keeps its own length limit in wall-clock time (`Core::main_deadline`), so the session gets none
+    /// (`core_options::service_session`).
+    fn go_live(&mut self, gen: u64, feed: Arc<Feed>, path: PathBuf, language: Option<String>) {
+        let Some(slot) = self.cache.get(&path) else {
+            feed.close();
+            return;
+        };
+        let opts = crate::core_options::service_session(&self.cfg, language);
+        let end = Arc::new(live::EndSlot::default());
+        let sink = live::ServiceSink::new(gen, self.core.clone(), end.clone());
+        let session = dictate_core::session::Session::start_with(SessionId(gen), live::Lent(slot), &opts, Box::new(sink));
+        feed.go_live(session);
+        self.live = Some(Live { feed, end, model_path: path });
     }
 
-    fn active_session(&mut self) -> Option<&mut (dyn Session + 'static)> {
-        let path = self.active.as_deref()?;
-        self.cache.get_mut(path)
+    /// Ends the running session with its text (`cancel` = without) and waits for its end. The capture stops feeding it.
+    fn conclude(&mut self, cancel: bool) -> Option<Concluded> {
+        let live = self.live.take()?;
+        live.end.request();
+        // `None` inside: the engine panicked and was dropped with the session's thread
+        let back = live.feed.close().map(|session| if cancel { session.cancel() } else { session.finish() }.wait());
+        let (end, notified) = live.end.take();
+        let panicked = matches!(back, Some(None));
+        let audio_ms = live.feed.audio_ms();
+        self.audio_ms = audio_ms;
+        if panicked {
+            self.after_panic();
+            if !notified {
+                let _ = self.core.send(Msg::Panicked(live::panic_message()));
+            }
+        }
+        Some(Concluded { end, panicked, audio_ms, model_path: live.model_path })
+    }
+
+    /// A session whose engine panicked by itself is concluded before any other work, so no later load reuses the
+    /// engine (as when the engine thread itself panicked).
+    fn reap(&mut self) {
+        if self.live.as_ref().is_some_and(|l| l.end.panicked()) {
+            self.conclude(true);
+        }
+    }
+
+    /// After a panic of an engine: drop every loaded engine and what was learnt about loads.
+    fn after_panic(&mut self) {
+        self.cache.clear();
+        self.failed_profile_models.clear();
+        self.last_failed_load = None;
+        self.runtime_gpu_failure = None;
     }
 
     fn has_profile_models(&self) -> bool {
@@ -870,8 +939,214 @@ impl Worker {
         }
     }
 
+    /// Prepares the model of recording `g` (`Work::Begin`): the global model under E6's fallback policy, or the model
+    /// of the profile. Reports `SessionReady` or `SessionModelFailed` to the core thread; `Some` names the prepared engine
+    /// and the language of the session.
+    fn begin(&mut self, g: u64, app: CaptureApp, pending_load: Option<u64>) -> Option<(PathBuf, Option<String>)> {
+        // On the default path (no profile models), if the queued `Work::Load` for this session already failed,
+        // skip waiting for focus IPC and skip a duplicate load.
+        if !self.has_profile_models() {
+            let global_path = model_cache_key(self.cfg.model_path());
+            if let Some((msg, model_missing)) = self.failed_load_info(pending_load, &global_path) {
+                self.reset_counters();
+                let _ = self.core.send(Msg::SessionModelFailed {
+                    gen: g,
+                    msg,
+                    model_missing,
+                    profile: None,
+                    cache: self.cache.paths(),
+                    engine_status: None,
+                    runtime_gpu_failure: None,
+                });
+                return None;
+            }
+        }
+        // The capture continues on its own thread and holds its audio in the feed until the session starts.
+        let app = match app {
+            CaptureApp::Unknown => None,
+            CaptureApp::Known(app) => Some(app),
+            CaptureApp::Pending(focus) => focus.recv_timeout(Duration::from_secs(2)).ok().flatten(),
+        };
+        self.reset_counters();
+        self.gen = Some(g);
+        self.app = app.clone();
+
+        let target = ModelTarget::for_app(&self.cfg, app.as_deref());
+        let lang = crate::pipeline::profile::language(&self.cfg, app.as_deref());
+
+        // Global target (including profiles without their own `model` override): use E6 CUDA fallback policy.
+        if target.profile.is_none() {
+            let res = resolve_global(self.backend.as_ref(), &self.cfg, active_gpu_failure(&self.runtime_gpu_failure));
+            // 52-M4: try the cached engine before checking `problem` so a loaded engine keeps working even if
+            // its file disappears on disk, matching `Core::start_listening`.
+            if let Some(s) = self.cache.touch(&res.path) {
+                prime(&s, lang.as_deref());
+                let engine_status = res.problem.is_none().then_some(res.status).flatten();
+                let _ =
+                    self.core.send(Msg::SessionReady { gen: g, used: res.path.clone(), cache: self.cache.paths(), engine_status, runtime_gpu_failure: None });
+                return Some((res.path, lang));
+            }
+            if let Some((msg, model_missing)) = self.failed_load_info(pending_load, &target.path) {
+                self.reset_counters();
+                let _ = self.core.send(Msg::SessionModelFailed {
+                    gen: g,
+                    msg,
+                    model_missing,
+                    profile: None,
+                    cache: self.cache.paths(),
+                    engine_status: None,
+                    runtime_gpu_failure: None,
+                });
+                return None;
+            }
+            if let Some(problem) = res.problem {
+                if let Some(st) = &res.status {
+                    if st.cuda_unavailable {
+                        warn!("speech engine: {} ({})", st.engine, st.reason);
+                    }
+                }
+                self.reset_counters();
+                let _ = self.core.send(Msg::SessionModelFailed {
+                    gen: g,
+                    msg: target.missing_message(&problem),
+                    model_missing: true,
+                    profile: None,
+                    cache: self.cache.paths(),
+                    engine_status: res.status,
+                    runtime_gpu_failure: None,
+                });
+                return None;
+            }
+            let _ = self.core.send(Msg::SessionLoading(g));
+            match self.load_global_engine() {
+                GlobalLoad::Loaded { path, status: engine_status, gpu_failure_update } => {
+                    if let Some(s) = self.cache.get(&path) {
+                        prime(&s, lang.as_deref());
+                    }
+                    let _ = self.core.send(Msg::SessionReady {
+                        gen: g,
+                        used: path.clone(),
+                        cache: self.cache.paths(),
+                        engine_status,
+                        runtime_gpu_failure: gpu_failure_update,
+                    });
+                    return Some((path, lang));
+                }
+                GlobalLoad::Failed { msg, model_missing, status: engine_status, gpu_failure_update } => {
+                    self.reset_counters();
+                    let _ = self.core.send(Msg::SessionModelFailed {
+                        gen: g,
+                        msg,
+                        model_missing,
+                        profile: None,
+                        cache: self.cache.paths(),
+                        engine_status,
+                        runtime_gpu_failure: gpu_failure_update,
+                    });
+                }
+            }
+            return None;
+        }
+
+        // Explicit profile model override (E5 + E6): never silently substitute another model.
+        if let Some(s) = self.cache.touch(&target.path) {
+            prime(&s, lang.as_deref());
+            let _ = self.core.send(Msg::SessionReady {
+                gen: g,
+                used: target.path.clone(),
+                cache: self.cache.paths(),
+                engine_status: None,
+                runtime_gpu_failure: None,
+            });
+            return Some((target.path, lang));
+        }
+
+        let target_cfg = target.config(&self.cfg);
+        if let Some(problem) = resolve_profile_problem(self.backend.as_ref(), &target_cfg) {
+            self.failed_profile_models.remove(&target.path);
+            self.reset_counters();
+            let _ = self.core.send(Msg::SessionModelFailed {
+                gen: g,
+                msg: target.missing_message(&problem),
+                model_missing: true,
+                profile: target.profile,
+                cache: self.cache.paths(),
+                engine_status: None,
+                runtime_gpu_failure: None,
+            });
+            return None;
+        }
+
+        let profile_fp = {
+            let fp = model_fingerprint(&target.path);
+            if let Some((prev_fp, prev_err)) = self.failed_profile_models.get(&target.path) {
+                if *prev_fp == fp {
+                    let msg = target.load_error_text(prev_err);
+                    self.reset_counters();
+                    let _ = self.core.send(Msg::SessionModelFailed {
+                        gen: g,
+                        msg,
+                        model_missing: true,
+                        profile: target.profile,
+                        cache: self.cache.paths(),
+                        engine_status: None,
+                        runtime_gpu_failure: None,
+                    });
+                    return None;
+                }
+                self.failed_profile_models.remove(&target.path);
+            }
+            fp
+        };
+
+        let _ = self.core.send(Msg::SessionLoading(g));
+        let uses_gpu = self.backend.uses_gpu(&target_cfg);
+        self.cache.evict_before_load(&target.path, uses_gpu);
+        let t = Instant::now();
+        match self.backend.load(&target_cfg) {
+            Ok(mut s) => {
+                info!("model loaded in {} ms", t.elapsed().as_millis());
+                self.failed_profile_models.remove(&target.path);
+                s.reset();
+                s.set_language(lang.as_deref());
+                self.cache.insert(target.path.clone(), uses_gpu, s);
+                let _ = self.core.send(Msg::SessionReady {
+                    gen: g,
+                    used: target.path.clone(),
+                    cache: self.cache.paths(),
+                    engine_status: None,
+                    runtime_gpu_failure: None,
+                });
+                Some((target.path, lang))
+            }
+            Err(e) => {
+                let detail = if let Some(failure) = crate::engine::cuda_failure(&e) {
+                    format!("{failure} (Whisper will not run on the CPU). Choose a Parakeet model or install dictate-cpu")
+                } else {
+                    format!("{e:#}")
+                };
+                let msg = target.load_error_text(&detail);
+                if profile_fp != ModelFingerprint::Absent && crate::engine::is_model_file_error(&e) {
+                    self.failed_profile_models.insert(target.path.clone(), (profile_fp, detail));
+                }
+                self.reset_counters();
+                let _ = self.core.send(Msg::SessionModelFailed {
+                    gen: g,
+                    msg,
+                    model_missing: true,
+                    profile: target.profile,
+                    cache: self.cache.paths(),
+                    engine_status: None,
+                    runtime_gpu_failure: None,
+                });
+                None
+            }
+        }
+    }
+
     /// Verarbeitet einen Auftrag; `true` = beenden.
-    fn handle(&mut self, w: Work, rx: &Receiver<Work>, next: &mut Option<Work>) -> bool {
+    fn handle(&mut self, w: Work) -> bool {
+        self.reap();
         match w {
             Work::Quit => return true,
             Work::Load(seq) => {
@@ -910,11 +1185,12 @@ impl Worker {
                 self.runtime_gpu_failure = None;
             }
             Work::Unload => {
+                // never during a recording (`Core::apply`, idle unloading); a session left over ends first
+                self.conclude(true);
                 self.cache.clear();
                 self.failed_profile_models.clear();
                 self.last_failed_load = None;
                 self.runtime_gpu_failure = None;
-                self.active = None;
                 self.reset_counters();
             }
             Work::UnloadIdle(paths) => {
@@ -922,210 +1198,14 @@ impl Worker {
                     self.cache.unload_paths(&paths);
                 }
             }
-            Work::Begin { gen: g, app, pending_load } => {
-                // On the default path (no profile models), if the queued `Work::Load` for this session already failed,
-                // skip waiting for focus IPC and skip a duplicate load.
-                if !self.has_profile_models() {
-                    let global_path = model_cache_key(self.cfg.model_path());
-                    if let Some((msg, model_missing)) = self.failed_load_info(pending_load, &global_path) {
-                        self.reset_counters();
-                        let _ = self.core.send(Msg::SessionModelFailed {
-                            gen: g,
-                            msg,
-                            model_missing,
-                            profile: None,
-                            cache: self.cache.paths(),
-                            engine_status: None,
-                            runtime_gpu_failure: None,
-                        });
-                        return false;
-                    }
-                }
-                // Capture continues on its own thread. The queued blocks stay ordered behind Begin.
-                let app = match app {
-                    CaptureApp::Unknown => None,
-                    CaptureApp::Known(app) => Some(app),
-                    CaptureApp::Pending(focus) => focus.recv_timeout(Duration::from_secs(2)).ok().flatten(),
-                };
-                self.reset_counters();
-                self.gen = Some(g);
-                self.app = app.clone();
-                self.active = None;
-
-                let target = ModelTarget::for_app(&self.cfg, app.as_deref());
-                let lang = crate::pipeline::profile::language(&self.cfg, app.as_deref());
-
-                // Global target (including profiles without their own `model` override): use E6 CUDA fallback policy.
-                if target.profile.is_none() {
-                    let res = resolve_global(self.backend.as_ref(), &self.cfg, active_gpu_failure(&self.runtime_gpu_failure));
-                    // 52-M4: try the cached engine before checking `problem` so a loaded engine keeps working even if
-                    // its file disappears on disk, matching `Core::start_listening`.
-                    if let Some(s) = self.cache.touch(&res.path) {
-                        s.reset();
-                        s.set_language(lang.as_deref());
-                        self.active = Some(res.path.clone());
-                        let engine_status = res.problem.is_none().then_some(res.status).flatten();
-                        let _ =
-                            self.core.send(Msg::SessionReady { gen: g, used: res.path, cache: self.cache.paths(), engine_status, runtime_gpu_failure: None });
-                        return false;
-                    }
-                    if let Some((msg, model_missing)) = self.failed_load_info(pending_load, &target.path) {
-                        self.reset_counters();
-                        let _ = self.core.send(Msg::SessionModelFailed {
-                            gen: g,
-                            msg,
-                            model_missing,
-                            profile: None,
-                            cache: self.cache.paths(),
-                            engine_status: None,
-                            runtime_gpu_failure: None,
-                        });
-                        return false;
-                    }
-                    if let Some(problem) = res.problem {
-                        if let Some(st) = &res.status {
-                            if st.cuda_unavailable {
-                                warn!("speech engine: {} ({})", st.engine, st.reason);
-                            }
-                        }
-                        self.reset_counters();
-                        let _ = self.core.send(Msg::SessionModelFailed {
-                            gen: g,
-                            msg: target.missing_message(&problem),
-                            model_missing: true,
-                            profile: None,
-                            cache: self.cache.paths(),
-                            engine_status: res.status,
-                            runtime_gpu_failure: None,
-                        });
-                        return false;
-                    }
-                    let _ = self.core.send(Msg::SessionLoading(g));
-                    match self.load_global_engine() {
-                        GlobalLoad::Loaded { path, status: engine_status, gpu_failure_update } => {
-                            if let Some(s) = self.cache.get_mut(&path) {
-                                s.reset();
-                                s.set_language(lang.as_deref());
-                            }
-                            self.active = Some(path.clone());
-                            let _ = self.core.send(Msg::SessionReady {
-                                gen: g,
-                                used: path,
-                                cache: self.cache.paths(),
-                                engine_status,
-                                runtime_gpu_failure: gpu_failure_update,
-                            });
-                        }
-                        GlobalLoad::Failed { msg, model_missing, status: engine_status, gpu_failure_update } => {
-                            self.reset_counters();
-                            let _ = self.core.send(Msg::SessionModelFailed {
-                                gen: g,
-                                msg,
-                                model_missing,
-                                profile: None,
-                                cache: self.cache.paths(),
-                                engine_status,
-                                runtime_gpu_failure: gpu_failure_update,
-                            });
-                        }
-                    }
-                    return false;
-                }
-
-                // Explicit profile model override (E5 + E6): never silently substitute another model.
-                if let Some(s) = self.cache.touch(&target.path) {
-                    s.reset();
-                    s.set_language(lang.as_deref());
-                    self.active = Some(target.path.clone());
-                    let _ = self.core.send(Msg::SessionReady {
-                        gen: g,
-                        used: target.path,
-                        cache: self.cache.paths(),
-                        engine_status: None,
-                        runtime_gpu_failure: None,
-                    });
-                    return false;
-                }
-
-                let target_cfg = target.config(&self.cfg);
-                if let Some(problem) = resolve_profile_problem(self.backend.as_ref(), &target_cfg) {
-                    self.failed_profile_models.remove(&target.path);
+            Work::Begin { gen: g, app, pending_load, feed } => {
+                // a session left over from an earlier recording (its engine panicked, or nobody ended it) ends first
+                if self.conclude(true).is_some() {
                     self.reset_counters();
-                    let _ = self.core.send(Msg::SessionModelFailed {
-                        gen: g,
-                        msg: target.missing_message(&problem),
-                        model_missing: true,
-                        profile: target.profile,
-                        cache: self.cache.paths(),
-                        engine_status: None,
-                        runtime_gpu_failure: None,
-                    });
-                    return false;
                 }
-
-                let profile_fp = {
-                    let fp = model_fingerprint(&target.path);
-                    if let Some((prev_fp, prev_err)) = self.failed_profile_models.get(&target.path) {
-                        if *prev_fp == fp {
-                            let msg = target.load_error_text(prev_err);
-                            self.reset_counters();
-                            let _ = self.core.send(Msg::SessionModelFailed {
-                                gen: g,
-                                msg,
-                                model_missing: true,
-                                profile: target.profile,
-                                cache: self.cache.paths(),
-                                engine_status: None,
-                                runtime_gpu_failure: None,
-                            });
-                            return false;
-                        }
-                        self.failed_profile_models.remove(&target.path);
-                    }
-                    fp
-                };
-
-                let _ = self.core.send(Msg::SessionLoading(g));
-                let uses_gpu = self.backend.uses_gpu(&target_cfg);
-                self.cache.evict_before_load(&target.path, uses_gpu);
-                let t = Instant::now();
-                match self.backend.load(&target_cfg) {
-                    Ok(mut s) => {
-                        info!("model loaded in {} ms", t.elapsed().as_millis());
-                        self.failed_profile_models.remove(&target.path);
-                        s.reset();
-                        s.set_language(lang.as_deref());
-                        self.cache.insert(target.path.clone(), uses_gpu, s);
-                        self.active = Some(target.path.clone());
-                        let _ = self.core.send(Msg::SessionReady {
-                            gen: g,
-                            used: target.path,
-                            cache: self.cache.paths(),
-                            engine_status: None,
-                            runtime_gpu_failure: None,
-                        });
-                    }
-                    Err(e) => {
-                        let detail = if let Some(failure) = crate::engine::cuda_failure(&e) {
-                            format!("{failure} (Whisper will not run on the CPU). Choose a Parakeet model or install dictate-cpu")
-                        } else {
-                            format!("{e:#}")
-                        };
-                        let msg = target.load_error_text(&detail);
-                        if profile_fp != ModelFingerprint::Absent && crate::engine::is_model_file_error(&e) {
-                            self.failed_profile_models.insert(target.path.clone(), (profile_fp, detail));
-                        }
-                        self.reset_counters();
-                        let _ = self.core.send(Msg::SessionModelFailed {
-                            gen: g,
-                            msg,
-                            model_missing: true,
-                            profile: target.profile,
-                            cache: self.cache.paths(),
-                            engine_status: None,
-                            runtime_gpu_failure: None,
-                        });
-                    }
+                match self.begin(g, app, pending_load) {
+                    Some((path, language)) => self.go_live(g, feed, path, language),
+                    None => drop(feed.close()),
                 }
             }
             Work::Config(cfg) => {
@@ -1140,100 +1220,42 @@ impl Worker {
                 self.last_failed_load = None;
                 self.cfg = *cfg;
             }
-            Work::Audio(g, mut block) => {
-                if self.gen != Some(g) {
-                    return false; // Block eines abgekoppelten Audio-Threads einer früheren Sitzung
-                }
-                // Rückstau sammeln: alles, was schon wartet, in einem Rutsch schieben
-                loop {
-                    match rx.try_recv() {
-                        Ok(Work::Audio(g2, more)) => {
-                            if g2 == g {
-                                block.extend_from_slice(&more);
-                            }
-                        }
-                        Ok(other) => {
-                            *next = Some(other);
-                            break;
-                        }
-                        Err(_) => break,
-                    }
-                }
-                if self.samples == 0 {
-                    debug!(target: "dictate_capture", stage = "engine_audio", gen = g, samples = block.len(), model_ready = self.active.is_some());
-                }
-                self.samples += block.len() as u64;
-                let mut fail: Option<String> = None;
-                let backoff = self.tick_failed.is_some_and(|t| t.elapsed() < Duration::from_secs(1));
-                let tick_result = if let Some(s) = self.active_session() {
-                    s.push(&block);
-                    let r = if !backoff && s.due() { Some(s.tick()) } else { None };
-                    Some((r, s.overrun()))
-                } else {
-                    None
-                };
-                if let Some((tick_res, overrun)) = tick_result {
-                    if let Some(res) = tick_res {
-                        match res {
-                            Ok(Some(p)) => {
-                                self.tick_fails = 0;
-                                if self.last.as_ref() != Some(&p) {
-                                    self.last = Some(p.clone());
-                                    let _ = self.core.send(Msg::Partial(p));
-                                }
-                            }
-                            Ok(None) => self.tick_fails = 0,
-                            Err(e) => {
-                                self.tick_failed = Some(Instant::now());
-                                self.tick_fails += 1;
-                                let _ = self.core.send(Msg::Error(format!("transcription failed: {e:#}")));
-                                if self.tick_fails >= MAX_TICK_FAILS {
-                                    fail = Some(format!("transcription failed {} times in a row, stopping", self.tick_fails));
-                                }
-                            }
-                        }
-                    }
-                    if overrun {
-                        fail = Some("transcription cannot keep up, stopping".into());
-                    }
-                }
-                if let Some(m) = fail {
-                    self.fail_engine(m);
-                }
-            }
             Work::Finish => {
-                let audio_ms = self.audio_ms();
                 let t = Instant::now();
-                let model_path = self.active.take();
-                let finished = model_path.as_deref().and_then(|p| self.cache.get_mut(p)).map(|s| {
-                    let r = s.finish();
-                    s.reset();
-                    r
-                });
                 let app = self.app.take();
-                let msg = match finished {
-                    Some(Ok(raw)) => {
+                let msg = match self.conclude(false) {
+                    Some(Concluded { end: Some(live::End::Text(raw)), panicked: false, audio_ms, model_path, .. }) => {
                         let (text, keys, error) = self.postprocess(&raw, app.as_deref());
                         if let Some(e) = error {
                             let _ = self.core.send(Msg::Error(e));
                         }
-                        FinalMsg { text, raw, keys, app, model_path, cancelled: false, audio_ms, finalize_ms: t.elapsed().as_millis() as u64 }
+                        FinalMsg { text, raw, keys, app, model_path: Some(model_path), cancelled: false, audio_ms, finalize_ms: t.elapsed().as_millis() as u64 }
                     }
-                    Some(Err(e)) => {
-                        let _ = self.core.send(Msg::Error(format!("transcription failed: {e:#}")));
-                        FinalMsg::cancelled(audio_ms, t.elapsed().as_millis() as u64, model_path)
+                    Some(c) => {
+                        // The final pass failed, or the session ended by itself just before the stop. The sink's notice of
+                        // the latter found the recording already ended (otherwise a cancel would have come instead of
+                        // this finish), so the reason is reported here; a panic was reported by `conclude` or the sink.
+                        if let Some(live::End::Aborted(
+                            dictate_core::session::AbortReason::EngineFailed(m) | dictate_core::session::AbortReason::AudioLost(m),
+                        )) = &c.end
+                        {
+                            if !c.panicked {
+                                let _ = self.core.send(Msg::Error(m.clone()));
+                            }
+                        }
+                        FinalMsg::cancelled(c.audio_ms, t.elapsed().as_millis() as u64, (!c.panicked).then_some(c.model_path))
                     }
-                    None => FinalMsg::cancelled(audio_ms, 0, None),
+                    // the model never became ready
+                    None => FinalMsg::cancelled(0, 0, None),
                 };
                 self.reset_counters();
                 let _ = self.core.send(Msg::Final(msg));
             }
             Work::Cancel => {
-                let audio_ms = self.audio_ms();
-                let model_path = self.active.take();
-                if let Some(s) = model_path.as_deref().and_then(|p| self.cache.get_mut(p)) {
-                    s.reset();
-                }
+                let (audio_ms, model_path) = match self.conclude(true) {
+                    Some(c) => (c.audio_ms, (!c.panicked).then_some(c.model_path)),
+                    None => (0, None),
+                };
                 self.reset_counters();
                 let _ = self.core.send(Msg::Final(FinalMsg::cancelled(audio_ms, 0, model_path)));
             }
@@ -1252,26 +1274,10 @@ impl Worker {
     }
 
     fn reset_counters(&mut self) {
-        self.samples = 0;
-        self.last = None;
-        self.tick_failed = None;
-        self.tick_fails = 0;
-        self.failed_sent = false;
         self.gen = None;
         self.app = None;
     }
-
-    /// Meldet dem Kern einmal je Sitzung, dass die Aufnahme beendet werden muss.
-    fn fail_engine(&mut self, msg: String) {
-        if !self.failed_sent {
-            self.failed_sent = true;
-            let _ = self.core.send(Msg::EngineFailed(msg));
-        }
-    }
 }
-
-/// So viele fehlgeschlagene Durchläufe in Folge beenden die Aufnahme mit einem Fehler.
-const MAX_TICK_FAILS: u32 = 3;
 
 /// Message of a panic payload for the log and for clients: never a formatted one, it may quote dictated text
 fn panic_text(p: &(dyn std::any::Any + Send)) -> &'static str {
@@ -1284,12 +1290,8 @@ fn worker_main(rx: Receiver<Work>, core: Sender<Msg>, backend: Arc<dyn Backend>,
         failed_profile_models: HashMap::new(),
         last_failed_load: None,
         runtime_gpu_failure: None,
-        active: None,
-        samples: 0,
-        last: None,
-        tick_failed: None,
-        tick_fails: 0,
-        failed_sent: false,
+        live: None,
+        audio_ms: 0,
         gen: None,
         app: None,
         core,
@@ -1298,28 +1300,19 @@ fn worker_main(rx: Receiver<Work>, core: Sender<Msg>, backend: Arc<dyn Backend>,
         last_typed,
         ai_cancel,
     };
-    let mut next: Option<Work> = None;
-    loop {
-        let job = match next.take() {
-            Some(j) => j,
-            None => match rx.recv() {
-                Ok(j) => j,
-                Err(_) => break,
-            },
-        };
+    while let Ok(job) = rx.recv() {
         let ends_session = matches!(job, Work::Finish | Work::Cancel);
-        let r = catch_unwind(AssertUnwindSafe(|| w.handle(job, &rx, &mut next)));
+        let r = catch_unwind(AssertUnwindSafe(|| w.handle(job)));
         match r {
             Ok(true) => break,
             Ok(false) => {}
             Err(p) => {
-                // Drop cached sessions; a waiting Finish/Cancel still receives its final event.
-                w.cache.clear();
-                w.failed_profile_models.clear();
-                w.last_failed_load = None;
-                w.runtime_gpu_failure = None;
-                w.active = None;
-                let audio_ms = w.audio_ms();
+                // Drop cached sessions and a running one; a waiting Finish/Cancel still receives its final event.
+                let audio_ms = w.live.take().map_or(w.audio_ms, |l| {
+                    drop(l.feed.close());
+                    l.feed.audio_ms()
+                });
+                w.after_panic();
                 w.reset_counters();
                 let _ = w.core.send(Msg::Panicked(format!("engine thread panicked: {}", panic_text(p.as_ref()))));
                 if ends_session {
@@ -1849,17 +1842,19 @@ impl Core {
         }
         debug!(target: "dictate_capture", stage = "start_listening", gen);
         let tx = self.tx.clone();
-        let work = self.work.clone();
         let mut meter = LevelMeter::default();
         let pending_load = (self.loads_inflight > 0).then_some(self.load_seq);
-        let _ = self.work.send(Work::Begin { gen, app, pending_load });
-        let head = work.clone();
+        // The capture adapter of this recording: it holds the audio until the engine thread has the model ready and
+        // started the core session, then feeds the session (`live::Feed`)
+        let feed = Feed::new(gen);
+        let _ = self.work.send(Work::Begin { gen, app, pending_load, feed: feed.clone() });
+        let head = feed.clone();
         let sink: crate::audio::Sink = Box::new(move |c: Capture| match c {
             Capture::Block(b) => {
                 if let Some(l) = meter.push(&b) {
                     let _ = tx.send(Msg::Level(gen, l));
                 }
-                let _ = work.send(Work::Audio(gen, b));
+                feed.push(b);
             }
             Capture::Opened(d) => {
                 let _ = tx.send(Msg::AudioOpened(gen, d));
@@ -1875,7 +1870,7 @@ impl Core {
         // kommen die Blöcke wie sonst. Lebt der Strom nicht (Fehler, noch kein Block, letzter Block zu alt), öffnet der
         // Daemon wie bei ausgeschaltetem Puffer frisch und ersetzt den Dauerstream nach der Sitzung.
         let sink = match self.standing.as_ref() {
-            Some(standing) => match standing.go_live(move |pre| drop(head.send(Work::Audio(gen, pre))), sink) {
+            Some(standing) => match standing.go_live(move |pre| head.push(pre), sink) {
                 Ok(guard) => {
                     self.recording = Some(Box::new(guard) as Box<dyn Send>);
                     None
