@@ -293,7 +293,7 @@ them only in import paths. "Rules" names the sections of `AGENTS.md` whose sourc
 | 6 | Linux service on the core session | Opus | 5 | high |
 | 7 | `dictate-protocol`, GTK and egui kits, no `#[path]` | Sonnet | 6 | medium |
 | 8 | Tool: AI rewriting (`dictate-text`) | Opus | 7 | high |
-| 9 | Tool: text actions (`dictate-actions`) | Opus | 8 | high |
+| 9 | Tool: text actions (`dictate-actions`) | Opus (proposal) | 8 | high |
 | 10 | Tool: palette (`pal_*`) | Sonnet | 7 | medium |
 | 11 | Tool: diagnosis (`diag_*`) | Opus | 7, 10 | high |
 | 12 | Configuration split and migration | Opus | 9, 11 | high |
@@ -495,7 +495,8 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
 - **Check:** `scripts/check.sh --only fmt,deps,licenses,clippy,unit,wayland`, plus `tests/systemd/probe.py dictate`,
   `tests/systemd/probe.py dictate-actions`, `tests/systemd/programs.py` and
   `systemd-analyze --user security --offline=yes systemd/dictate-actions.service`.
-- **Review:** security review (network, key file, new process).
+- **Review:** security review (network, key file, new process). Model, risk and review of this block follow from D1 as a
+  proposal of the plan (a new process with network access and the key file, like block 8); to be confirmed.
 
 ### Block 10: Tool: palette (`pal_*`)
 
@@ -535,7 +536,7 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
 
 - **Goal:** one versioned file per program (`schema_version = 2`): `~/.config/dictate/dictate.toml` (dictation),
   `text.toml`, `actions.toml`, `palette.toml`, `diagnose.toml`, plus one shared AI file `ai.toml` (D6: provider,
-  endpoint, path of the key file, default model) that all four tools read; a tool file may only override the model
+  endpoint, path of the key file; the default model there is a proposal of D6) that all four tools read; a tool file may only override the model
   (`[ai] model = ...`), nothing else of the AI settings. The migration writes the old `ai` section to `ai.toml` and no
   `[ai]` section into the tool files. New command `dictate config migrate`: `--preview` (default) prints the
   planned split with secret-like values masked; `--apply` writes the new files that do not exist yet, keeps the old
@@ -544,9 +545,9 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   read-only. API keys are never copied: only `api_key_file` paths move; a key never appears on a command line or in the
   preview. Nothing migrates on its own; the settings window shows the preview and an apply button. The settings pages of
   the tools (`src/gui/pages/{ai,actions,palette,diagnose}.rs`) move into settings windows of the tools
-  (`<tool> settings`, built on `dictate-egui-kit`), each writing only its own file. `ai.toml` keeps exactly one writer,
-  the AI page in `dictate-text settings`; the other tools show provider and endpoint read-only and write only their model
-  override into their own file.
+  (`<tool> settings`, built on `dictate-egui-kit`), each writing only its own file. Who writes `ai.toml` is the open
+  point of D6 (proposal: the AI page in `dictate-text settings`, the other tools show provider and endpoint read-only and
+  write only their model override into their own file).
 - **Files:** `crates/dictate-config/**` (new `migrate` module), the config modules of the four tools and their shared
   `ai.toml` reader (in `dictate-ai`),
   `src/gui/pages/{ai,actions,palette,diagnose}.rs`, `crates/dictate-{text,actions,palette,diagnose}/**` (settings windows),
@@ -601,12 +602,13 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
 14 blocks, nominally 14 sessions. Blocks 2, 11, 12 and 13 carry their own split rule, so the block count may grow to 16
 to 18. With review rounds of the six security-relevant blocks (8, 9, 11, 12, 13 and the security part of 3), CI fixes
 and Daniel's live acceptance the estimate is **18 to 23 sessions** (one more than before D1, for the review of the
-separate actions program), inside the 16 to 26 of the original estimate. A bound of
+separate actions program; a proposal of the plan, to be confirmed), inside the 16 to 26 of the original estimate. A bound of
 14 one-session blocks alone cannot reach the upper part of that range; the difference is review, repair and splitting.
 
 ## 4. Decisions
 
-All six were decided by Daniel on 17.12.2026; the blocks above follow them.
+All six were decided by Daniel on 17.12.2026; the blocks above follow them. Where a decision needed a detail that Daniel
+did not state, the detail is marked as a proposal of this plan and still needs his confirmation.
 
 - **D1 One or two programs for AI rewriting and text actions: decided, two programs.** `dictate-text` rewrites the final
   text of a dictation session (block 8); `dictate-actions` runs the text actions on the selection (block 9). Each has its
@@ -626,10 +628,13 @@ All six were decided by Daniel on 17.12.2026; the blocks above follow them.
 - **D5 Length of the forward: decided, A.** The forward of `act_*`, `pal_*`, `diag_*` and `ai_*` stays for one release
   after block 13 and is removed in the next minor release; it is the kind of plug-in path dictation should not keep.
 - **D6 AI settings of the tools after block 12: decided, one shared file.** `~/.config/dictate/ai.toml` holds provider,
-  endpoint, the path of the key file and the default model, and all four tools read it. A tool may override only the
-  model in its own file (so the palette can use a faster model than the diagnosis); the key itself stays in one file
-  that the tools reference by path. One writer per file stays the rule: the AI page of `dictate-text settings` writes
-  `ai.toml`, the other tools write only their model override (block 12).
+  endpoint and the path of the key file, and all four tools read it. A tool may override only the model in its own file
+  (so the palette can use a faster model than the diagnosis); the key itself stays in one file that the tools reference
+  by path. Proposal, to be confirmed: `ai.toml` also holds the default model that the overrides replace, and one writer
+  per file stays the rule with the AI page of `dictate-text settings` as the writer of `ai.toml`, the other tools writing
+  only their model override (block 12). Open with that proposal: an installation without `dictate-text` has no writer
+  of `ai.toml`; either every tool's settings window may write it (then the one-writer rule needs a lock) or the AI page
+  moves into a small shared settings program.
 
 ## 5. Out of scope for Phase 1
 
