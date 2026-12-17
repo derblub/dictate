@@ -161,6 +161,39 @@ dictate-engines  allow  pkg-config  onnx
 dictate-engines  allow  pkg-config  all-features
 dictate-engines  allow  pkg-config  workspace
 
+# --- dictate-finish: the local final text (from block 5). It links the core and nothing else of dictate, and no engine,
+# no AI client, no network, no UI, no audio server. Its tree is small, so it has an allow list: the core with what it
+# brings, serde and serde_json (the profile type and the command table) with their helpers. A new entry needs the plan.
+dictate-finish  deny  dictate-engines
+dictate-finish  deny  dictate-ai
+dictate-finish  deny  dictate-net
+dictate-finish  deny  dictate-guard
+dictate-finish  deny  dictate-protocol
+dictate-finish  deny  rustls*
+dictate-finish  deny  libpulse*
+dictate-finish  deny  gtk4*
+dictate-finish  deny  whisper-rs*
+dictate-finish  deny  ort
+dictate-finish  allow  dictate-core
+dictate-finish  allow  anyhow
+dictate-finish  allow  tracing
+dictate-finish  allow  tracing-core
+dictate-finish  allow  tracing-attributes
+dictate-finish  allow  pin-project-lite
+dictate-finish  allow  once_cell
+dictate-finish  allow  proc-macro2
+dictate-finish  allow  quote
+dictate-finish  allow  syn
+dictate-finish  allow  unicode-ident
+dictate-finish  allow  serde
+dictate-finish  allow  serde_core
+dictate-finish  allow  serde_derive
+dictate-finish  allow  serde_json
+dictate-finish  allow  itoa
+dictate-finish  allow  memchr
+dictate-finish  allow  zmij
+dictate-finish  allow  log  workspace
+
 # --- dictate-guard: secret filter and SecretText. No network, no UI, no other dictate-* crate (from block 3).
 dictate-guard  deny  rustls*
 dictate-guard  deny  socket2

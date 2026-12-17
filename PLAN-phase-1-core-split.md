@@ -232,6 +232,12 @@ pub fn finish(opts: &FinishOptions, raw: &str, app: Option<&str>, last: Option<&
 pub fn prompt_for(opts: &FinishOptions, app: Option<&str>, tail: &str) -> String;
 ```
 
+Block 5b built this differently without changing behaviour: `FinishOptions<'a>` borrows from `Config` (it is not an
+owned value), and the AI step is not a function of the crate but a `&mut dyn FnMut` closure (`RewriteStep`) that the
+caller passes to `process`. `prompt_for(opts, app, tail)` does not exist yet; the crate has `vocabulary::prompt_base`
+with plain arguments. The sketch stays the target for block 8; a front end or UniFFI needs owned mirror types for the
+borrowing and closure-based parts.
+
 `dictate-guard`: `secrets::{scan, residue, describe, KINDS}`, `SecretText`, `wipe`, `wipe_bytes`,
 `markdown::{code_blocks, fenced_ranges}`, moved unchanged.
 
@@ -468,8 +474,9 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   profile}` (about 1,250 lines) passes 1,500 changed lines, so block 5 is two pull requests. **5a:** `dictate-engines`.
   **5b:** `dictate-finish`.
 - **5a result (17.12.2026):** `crates/dictate-engines` holds `engine/*` as its root and `models.rs` as `models`; `src/engine`
-  and `src/models.rs` re-export them (`src/engine` with an explicit list so the catalogue has one public path, `dictate::models`). The features `cuda` and `onnx` of the root forward to
-  the crate, which now owns `whisper-rs` and `ort`. The `deps` step has the rules of the crate (no finish, AI, net, guard,
+  and `src/models.rs` re-export them (`src/engine` with an explicit list, so the catalogue has one public path,
+  `dictate::models`). The features `cuda` and `onnx` of the root forward to the crate, which now owns `whisper-rs` and
+  `ort`. The `deps` step has the rules of the crate (no finish, AI, net, guard,
   protocol, Pulse, UI, compositor or network crate).
 - **Deviations from section 2.1 found in 5a:** `dictate-models` does not exist before block 7, so the catalogue and the path
   helpers it needs (`models_dir`, `parakeet_int8_path`, `is_parakeet_path`, the ids, `onnx_available`, `expand_tilde`) live
@@ -481,6 +488,25 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   stable while `whisper-rs` and `ort` are pinned; the three packages that only `onnx` brings (`ort`, `ort-sys`,
   `pkg-config`) are marked by feature set. The deny rules stay, they give the clearer message. A first version had deny
   rules only and let `glib` through. The `xref` rules (no `Config`, no environment) cover the crate.
+- **5b result (17.12.2026):** `crates/dictate-finish` holds `commands`, `profile` and `vocabulary` and the pipeline's
+  types and order (`process`, `Output`, `Typed`, `KEEP`, `FinishOptions`). It takes small options instead of `&Config`; the
+  AI call is the caller's `rewrite` closure (`Rewrite::{Text, Cancelled, Failed}`), run between the profile and the
+  trailing space as before. `src/pipeline/mod.rs` keeps `process(cfg, ...)` (builds the options, runs
+  `ai::rewrite_with` when `features.ai` is on), `ai` and `history`; `profile` and `vocabulary` there are wrappers that
+  read the configuration. `ProfileCfg` moved into the crate and `config.rs` re-exports it. Tests that need `Config` stay in
+  `src/pipeline`. `deps` has an allow list for the crate (the core, serde, serde_json and their helpers) and deny rules
+  for engines, AI, net, guard, protocol, rustls, Pulse, GTK, whisper-rs and ort; `xref` covers the crate.
+- **Deviations from section 2.1 found in 5b:** the crate also depends on `serde_json` (the table of voice commands,
+  `commands_table`) and uses `dictate_core::stream::tail_chars` besides "types only".
+- **Merge of 5a and 5b (review, 17.12.2026):** the two pull requests were not independent: both add their crate to
+  `Cargo.toml` (dependency line), `Cargo.lock`, `scripts/deps-policy.txt` (a rule block after the core's), the lists of
+  `scripts/module-xref.py` and this section, so the second one needed a rebase with five conflicts, all mechanical
+  (keep both blocks, regenerate the lock). Not "a one-line rebase".
+- **A new crate goes into `members` and `default-members` (review of 5b, B1):** `scripts/check.sh` and CI run
+  `cargo test` and `cargo clippy` at the root, which cover the default members only. A crate that is only a path
+  dependency is a member without being a default member, and its own tests run nowhere (21 tests of `dictate-finish`
+  in the first version of 5b). Check: the unit log of `scripts/check.sh --only unit` shows a line `Running unittests
+  src/lib.rs` for the crate.
 
 ### Block 6: Linux service on the core session
 
@@ -522,6 +548,9 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   `src/gui/{theme,fonts,widgets}.rs`, `src/bin/**`, `Cargo.toml`.
 - **Acceptance:** `rg '#\[path' src` only finds test modules; Wayland and GUI suites green; `deps` rules "from block 7".
 - **Check:** `scripts/third-party-licenses.py`, then `scripts/check.sh --only fmt,deps,licenses,clippy,unit,wayland,gui`.
+- **Note from the review of 5b (N4):** the test `gui_fallback_table_in_sync` in `crates/dictate-finish/src/commands.rs`
+  reads `src/gui/pages/commands.rs` with `include_str!("../../../src/gui/pages/commands.rs")`; the path must move with
+  `src/gui` in this block (the test fails at compile time if it does not).
 
 ### Block 8: Tool: AI rewriting (`dictate-text`)
 
