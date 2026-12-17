@@ -10,8 +10,8 @@ description = "Local live dictation for niri on Wayland (whisper.cpp, CUDA)"
 # `cargo build`, `cargo test` and `cargo clippy` at the root cover every member, as before the split covered every file.
 [workspace]
 resolver = "2"
-members = [".", "crates/dictate-guard"]
-default-members = [".", "crates/dictate-guard"]
+members = [".", "crates/dictate-guard", "crates/dictate-net"]
+default-members = [".", "crates/dictate-guard", "crates/dictate-net"]
 
 [workspace.package]
 version = "0.4.0"
@@ -57,6 +57,7 @@ ui = ["dep:gtk", "dep:gtk4-layer-shell", "dep:async-channel", "dep:niri-ipc", "d
 
 [dependencies]
 dictate-guard = { path = "crates/dictate-guard" }
+dictate-net = { path = "crates/dictate-net" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
@@ -82,12 +83,6 @@ skrifa = { version = "0.49", optional = true, default-features = false, features
 url = "2"
 # Graphem-Grenzen für gestreamte KI-Antworten (steht über egui ohnehin im Lockfile)
 unicode-segmentation = "1"
-# Eigener HTTP/1.1-Client (src/http.rs): TLS über rustls (*ring*, TLS 1.2/1.3) mit den Mozilla-Wurzeln aus
-# webpki-roots, Antwortkopf über httparse, abbrechbarer Verbindungsaufbau über socket2 + poll(2) aus libc
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-webpki-roots = "1"
-httparse = "1"
-socket2 = "0.6"
 libc = "0.2"
 sha2 = { version = "0.11", optional = true }
 # dictate-ui (Feature `ui`): System-GTK 4.24 und gtk4-layer-shell 1.3 (wie Spike S4, `spikes/wayland-gtk`)
@@ -110,8 +105,6 @@ rubato = "5"
 ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "pkg-config"] }
 
 [dev-dependencies]
-# Offline-TLS-Tests des HTTP-Clients: eigene Test-CA und Serverzertifikate (src/http.rs)
-rcgen = "0.14"
 # Echte Schriftbytes für die Tests der Schriftprüfung (src/gui/fonts.rs, theme.rs); nur Testbau, das Binary bleibt ohne
 # `default_fonts` (eine Test-Abhängigkeit schaltet das Feature von epaint nicht ein)
 epaint_default_fonts = "0.38"

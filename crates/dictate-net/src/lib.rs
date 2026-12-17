@@ -24,7 +24,7 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Eigener HTTP/1.1-Client für alle Netzaufrufe von dictate: KI gestreamt und am Stück ([`crate::pipeline::ai`]:
+//! Eigener HTTP/1.1-Client für alle Netzaufrufe von dictate: KI gestreamt und am Stück (`pipeline::ai` des Hauptpakets:
 //! Diktat-Modi, Textaktionen, Modellliste, Verbindungstest) und Modell-Downloads (`gui/downloads.rs`). Blockierend,
 //! ohne Async-Runtime und ohne Thread je Anfrage, aber jedes Warten ist abbrechbar.
 //!

@@ -360,9 +360,15 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   header in every new file.
 - **Split (17.12.2026):** the preflight estimate passed 1,500 changed lines (the move of the AI block of `config.rs` alone
   is about 1,000), so block 3 is three pull requests. **3a:** review follow-ups of block 2, workspace, `deps` step and
-  `dictate-guard` (done). **3b:** `dictate-net` (`src/http.rs`, `src/http/tests.rs`, mostly renames). **3c:** `dictate-ai`
+  `dictate-guard` (done). **3b:** `dictate-net` (`src/http.rs`, `src/http/tests.rs`, mostly renames; done). **3c:** `dictate-ai`
   with `AiCfg`, `AiPreset`, the prompts, `INPUT_GUARD`, `ASK_FRAME`, `with_guard` and `replace_tokens`, which move out of
   `config.rs`, `actions/mod.rs` and `pipeline/ai.rs`; the settings page and the actions catalog import from the new crate.
+- **3b result (17.12.2026):** `src/http.rs` and `src/http/tests.rs` moved by rename to `crates/dictate-net/src/{lib,tests}.rs`
+  with no code change (only the module header no longer links `crate::pipeline::ai`); the root crate keeps the path with
+  `pub use dictate_net as http;`, so no caller changed. The root package drops its direct dependencies on `rustls`,
+  `webpki-roots`, `httparse`, `socket2` and the dev-dependency `rcgen` (they belong to `dictate-net` now) and keeps `libc`
+  and `url`, which other modules use. The `deps` rule is `dictate-net deny dictate-*`; the dependency lines of section 2.1
+  for the crate hold as written.
 - **Deviations from section 2.2 found in 3a:** the policy line has an optional fourth field, the feature set
   (`no-default`, `default`, `onnx`), because the root package still builds `dictate-ui` and `dictate-settings` behind
   the features `ui` and `gui` until block 7; its "no UI crate" rule therefore holds for `--no-default-features`
