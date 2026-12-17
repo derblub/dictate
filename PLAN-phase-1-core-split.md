@@ -293,7 +293,7 @@ them only in import paths. "Rules" names the sections of `AGENTS.md` whose sourc
 | 6 | Linux service on the core session | Opus | 5 | high |
 | 7 | `dictate-protocol`, GTK and egui kits, no `#[path]` | Sonnet | 6 | medium |
 | 8 | Tool: AI rewriting (`dictate-text`) | Opus | 7 | high |
-| 9 | Tool: text actions (`dictate-actions`) | Opus (proposal) | 8 | high |
+| 9 | Tool: text actions (`dictate-actions`) | Opus | 8 | high |
 | 10 | Tool: palette (`pal_*`) | Sonnet | 7 | medium |
 | 11 | Tool: diagnosis (`diag_*`) | Opus | 7, 10 | high |
 | 12 | Configuration split and migration | Opus | 9, 11 | high |
@@ -424,6 +424,31 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   in `src/preroll.rs`, the old names are re-exported, and the test that keeps sample-derived tracing out of the standing
   path also reads the core's ring. **4c:** `Session`, `tests/core_vs_daemon.rs`, tests for backpressure and audio loss.
 
+- **4c result (17.12.2026):** `crates/dictate-core` holds `session`. `Session` runs the logic of the daemon's engine
+  thread on its own thread behind a `Transcriber` seam (the methods of `daemon::Session`; `StreamTranscriber` is the
+  streamer over a `Recognizer`): backlog in one push and at most one pass, one second of backoff after a failed pass,
+  three failures or an overrun end the session, `max_listen_s` of audio ends it like a stop. The bounded queue
+  (`queue_blocks`, default 1,000 blocks) loses a block that finds it full and ends the session with `AudioLost`.
+  `tests/core_vs_daemon.rs` runs the four fixture scenarios of block 1 and one with failing passes through the daemon
+  and through `Session` with the same mock session and compares end, failed passes and abort reasons; the daemon side
+  also equals the recorded fixture.
+- **Deviations from section 2.3 found in 4c:** `max_listen_s` ends with the text, as the service does (the fixture
+  `max-listen` types it), so there is no `AbortReason::TooLong`. The core counts the limit in audio, the service in
+  wall-clock time from the start; with a pre-roll head or a stalled capture they differ, which block 6 settles; `AudioLost` and `EngineFailed` carry the message the
+  service shows. A failed preview is its own event (`PassFailed`), because the service reports it and goes on.
+  `Event::Level` carries the speech flag of the overlay besides `rms_db`. `feed` returns `FeedError` (`QueueFull`, `Ended`,
+  `OtherSession`) instead of `Backpressure`. `EventSink` is `Send + Sync`, because levels come from the caller's thread
+  and the other events from the session's thread. `finish`, `cancel` and `audio_lost` return an `Ending` whose `wait`
+  gives the transcriber back, so the service can keep a loaded model for the next session (block 6). `SessionOptions`
+  is the streamer's struct with `language`, `max_listen_s` and `queue_blocks` added; `threads` stays with the engine
+  options, the recogniser is loaded with it. `Session::start` takes one recogniser (VAD inside, see 4a).
+- **Review fixes in 4c (17.12.2026):** the sink is never called under a lock of the session; the last event waits until
+  every running delivery (a `Level` on the caller's thread) has returned, so nothing follows it, and the contract of
+  `EventSink` is documented (do not block, do not wait for a lock a feeding thread holds, do not call back into the
+  session). `Transcriber::reset` runs inside the panic guard. After an abort no event but the last starts (no late
+  preview after `cancel`), and an overrun wins over the third failed pass in the same step, as in the daemon. S4, S5 and
+  N5 of the review are risks of block 6.
+
 ### Block 5: `dictate-engines` and `dictate-finish`
 
 - **Goal:** move `engine/*`, the model catalogue and checks of `models.rs` and the CUDA fallback plan into
@@ -446,6 +471,23 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   `tests/daemon_pulse_real.rs` green against the private Pulse server; Wayland output test green.
 - **Check:** `scripts/check.sh --only fmt,deps,clippy,unit,wayland,speech,gpu`.
 - **Rules:** tests only in nested niri, private Pulse server, own `DICTATE_SOCKET` and `--config`.
+- **Known risks from the review of block 4 (17.12.2026):**
+  - **S4, `finish` can block the caller.** `Session::finish` sends `Work::Finish` with a blocking `send`; with a full
+    queue and a hanging pass the service's control thread would wait for the GPU. A bare `try_send` is wrong: a full
+    queue does not mean an abort is set (exactly `queue_blocks` blocks may wait), and a dropped sender ends the worker
+    with `Aborted(Cancelled)`, so the text would be lost silently. Direction: a "finish requested" flag in `Shared`;
+    the worker finishes with the text once the queue is empty or disconnected, and `finish` only does
+    `try_send(Work::Wake)`. Test: queue of two, a hanging pass, three blocks fed, `finish` returns at once and the
+    session still ends with its text.
+  - **S5, the bound of the queue can end sessions the daemon only delays.** `QUEUE_BLOCKS = 1000` is about 10 s of
+    10-ms blocks; the daemon's channel is unbounded, so a slow pass only backs audio up. A final pass over a 15-s
+    phrase (`max_phrase_ms`) with a large model on the CPU (`dictate-cpu`) can take longer, and today capture already
+    runs while the model loads (blocks wait behind `Work::Begin`), whereas `Session::start` takes a loaded recogniser.
+    Direction: bound the queue in audio time instead of blocks (the adapter chooses the block size), keep capture
+    during model loading in the adapter, and measure the worst final pass on the CPU before the bound is set.
+  - **N5, the public API is not UniFFI-shaped.** Every module is `pub`; `Session<T>`/`Ending<T>` are generic and take
+    `self` by value; `audio_lost` is generic; `DecodeOpts<'a>` has a lifetime; `Recognizer` uses `anyhow::Result` and
+    `Range<usize>`; `SessionOptions` uses `usize`. Plan a narrow non-generic facade for the bindings here or in block 5.
 
 ### Block 7: `dictate-protocol`, GTK and egui kits, no `#[path]`
 
@@ -500,8 +542,8 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
 - **Check:** `scripts/check.sh --only fmt,deps,licenses,clippy,unit,wayland`, plus `tests/systemd/probe.py dictate`,
   `tests/systemd/probe.py dictate-actions`, `tests/systemd/programs.py` and
   `systemd-analyze --user security --offline=yes systemd/dictate-actions.service`.
-- **Review:** security review (network, key file, new process). Model, risk and review of this block follow from D1 as a
-  proposal of the plan (a new process with network access and the key file, like block 8); to be confirmed.
+- **Review:** security review (network, key file, new process). Opus and the security review were confirmed by Daniel on
+  17.12.2026 (a new process with network access and the key file, like block 8).
 
 ### Block 10: Tool: palette (`pal_*`)
 
@@ -541,7 +583,7 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
 
 - **Goal:** one versioned file per program (`schema_version = 2`): `~/.config/dictate/dictate.toml` (dictation),
   `text.toml`, `actions.toml`, `palette.toml`, `diagnose.toml`, plus one shared AI file `ai.toml` (D6: provider,
-  endpoint, path of the key file; the default model there is a proposal of D6) that all four tools read; a tool file may only override the model
+  endpoint, path of the key file and the default model) that all four tools read; a tool file may only override the model
   (`[ai] model = ...`), nothing else of the AI settings. The migration writes the old `ai` section to `ai.toml` and no
   `[ai]` section into the tool files. New command `dictate config migrate`: `--preview` (default) prints the
   planned split with secret-like values masked; `--apply` writes the new files that do not exist yet, keeps the old
@@ -550,18 +592,20 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   read-only. API keys are never copied: only `api_key_file` paths move; a key never appears on a command line or in the
   preview. Nothing migrates on its own; the settings window shows the preview and an apply button. The settings pages of
   the tools (`src/gui/pages/{ai,actions,palette,diagnose}.rs`) move into settings windows of the tools
-  (`<tool> settings`, built on `dictate-egui-kit`), each writing only its own file. Who writes `ai.toml` is the open
-  point of D6 (proposal: the AI page in `dictate-text settings`, the other tools show provider and endpoint read-only and
-  write only their model override into their own file).
+  (`<tool> settings`, built on `dictate-egui-kit`), each writing its own file. Every one of them may also write `ai.toml`
+  (D6): the shared AI page of `dictate-egui-kit` edits provider, endpoint, key path and default model, and the write
+  takes a file lock (`ai.toml.lock` next to it, proposal of the plan) and rereads the file under it, so two open windows
+  never lose each other's change; the model override stays in the tool's own file.
 - **Files:** `crates/dictate-config/**` (new `migrate` module), the config modules of the four tools and their shared
-  `ai.toml` reader (in `dictate-ai`),
+  `ai.toml` reader and locked writer (in `dictate-ai`), the shared AI page (`crates/dictate-egui-kit`),
   `src/gui/pages/{ai,actions,palette,diagnose}.rs`, `crates/dictate-{text,actions,palette,diagnose}/**` (settings windows),
   `src/main.rs`, `src/gui/` (migration notice), `tests/gui/*`, `README.md` (user text).
 - **Acceptance:** tests with synthetic old files of v0.1.0 to v0.4.0: preview equals apply, apply then rollback restores
   the previous state byte for byte, unknown keys kept and reported, a second apply changes nothing, tool files written in
   blocks 8 to 11 are respected, an inline secret-like value is refused with a message; `SetConfig` writes only
-  `dictate.toml` after migration; every tool reads provider, endpoint and key path from `ai.toml` and only the model from
-  its own file; no key and no key path appears in a tool file.
+  `dictate.toml` after migration; every tool reads provider, endpoint, key path and default model from `ai.toml` and only
+  its model override from its own file; two writers of `ai.toml` at once (two settings windows, tested with two
+  processes) lose no change and never leave a half-written file; no key and no key path appears in a tool file.
 - **Check:** `scripts/check.sh --only fmt,deps,clippy,unit,gui`.
 - **Review:** security review (secrets, file permissions, migration).
 - **Risk:** migration and four page moves in one block; split into 12a (migration) and 12b (settings windows) before
@@ -607,7 +651,7 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
 14 blocks, nominally 14 sessions. Blocks 2, 11, 12 and 13 carry their own split rule, so the block count may grow to 16
 to 18. With review rounds of the six security-relevant blocks (8, 9, 11, 12, 13 and the security part of 3), CI fixes
 and Daniel's live acceptance the estimate is **18 to 23 sessions** (one more than before D1, for the review of the
-separate actions program; a proposal of the plan, to be confirmed), inside the 16 to 26 of the original estimate. A bound of
+separate actions program; confirmed by Daniel on 17.12.2026), inside the 16 to 26 of the original estimate. A bound of
 14 one-session blocks alone cannot reach the upper part of that range; the difference is review, repair and splitting.
 
 ## 4. Decisions
@@ -617,9 +661,10 @@ did not state, the detail is marked as a proposal of this plan and still needs h
 
 - **D1 One or two programs for AI rewriting and text actions: decided, two programs.** `dictate-text` rewrites the final
   text of a dictation session (block 8); `dictate-actions` runs the text actions on the selection (block 9). Each has its
-  own socket, units, systemd tests and interface document, and both use the shared leaf crates (D4). Reason: the text
-  actions can be installed without AI modes after dictation and the other way round, and each process gets only the
-  rights it needs. The cost (a second socket, unit and settings window) is held small by the shared leaf crates.
+  own socket, units, systemd tests and interface document, and both use the shared leaf crates (D4). Reason (a proposal
+  of this plan, not part of Daniel's decision): the text actions can be installed without AI modes after dictation and
+  the other way round, and each process gets only the rights it needs. The cost (a second socket, unit and settings
+  window) is held small by the shared leaf crates.
 - **D2 AI mode after dictation: decided, A.** Dictation hands the final text of a session with a configured mode to
   `dictate-text` over its socket (one text per session, no event stream, opt-in per profile); a missing program types
   the local text and shows a notice. It keeps the feature with one narrow message.
@@ -635,11 +680,11 @@ did not state, the detail is marked as a proposal of this plan and still needs h
 - **D6 AI settings of the tools after block 12: decided, one shared file.** `~/.config/dictate/ai.toml` holds provider,
   endpoint and the path of the key file, and all four tools read it. A tool may override only the model in its own file
   (so the palette can use a faster model than the diagnosis); the key itself stays in one file that the tools reference
-  by path. Proposal, to be confirmed: `ai.toml` also holds the default model that the overrides replace, and one writer
-  per file stays the rule with the AI page of `dictate-text settings` as the writer of `ai.toml`, the other tools writing
-  only their model override (block 12). Open with that proposal: an installation without `dictate-text` has no writer
-  of `ai.toml`; either every tool's settings window may write it (then the one-writer rule needs a lock) or the AI page
-  moves into a small shared settings program.
+  by path. Confirmed by Daniel on 17.12.2026: `ai.toml` also holds the default model that the tool overrides replace,
+  and every tool's settings window may write `ai.toml` through one shared AI page of `dictate-egui-kit`, with a file
+  lock against concurrent writes; besides that each window writes only its own file (block 12). Detail proposed by this
+  plan: the page is a widget over plain values, and reading and writing `ai.toml` under the lock live next to the reader
+  in `dictate-ai`, so `dictate-egui-kit` keeps its rule of not linking `dictate-ai`.
 
 ## 5. Out of scope for Phase 1
 

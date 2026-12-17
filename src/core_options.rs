@@ -43,6 +43,10 @@ pub fn session(cfg: &Config) -> SessionOptions {
         final_beam_size: cfg.final_beam_size,
         blocklist: cfg.blocklist.clone(),
         initial_prompt: prompt_base(cfg),
+        // the language of a profile is the service's choice per session; the length limit and the queue are the core's
+        language: None,
+        max_listen_s: cfg.max_listen_s,
+        queue_blocks: crate::stream::QUEUE_BLOCKS,
     }
 }
 
@@ -77,14 +81,23 @@ mod tests {
 
     #[test]
     fn every_field_comes_from_the_configuration() {
-        let mut cfg =
-            Config { step_ms: 300, commit_silence_ms: 900, max_phrase_ms: 9000, max_gain_db: 12, final_beam_size: 3, threads: 2, ..Config::default() };
+        let mut cfg = Config {
+            step_ms: 300,
+            commit_silence_ms: 900,
+            max_phrase_ms: 9000,
+            max_gain_db: 12,
+            final_beam_size: 3,
+            threads: 2,
+            max_listen_s: 30,
+            ..Config::default()
+        };
         cfg.initial_prompt = "Prompt".into();
         cfg.language = "en".into();
         cfg.blocklist = vec!["Untertitel".into()];
         let s = session(&cfg);
         assert_eq!((s.step_ms, s.commit_silence_ms, s.max_phrase_ms, s.max_gain_db, s.final_beam_size), (300, 900, 9000, 12, 3));
         assert_eq!(s.blocklist, ["Untertitel"]);
+        assert_eq!((s.max_listen_s, s.language), (30, None));
         assert_eq!(s.initial_prompt, prompt_base(&cfg));
         let e = engine(&cfg);
         assert_eq!((e.model_path, e.vad_model_path, e.threads, e.language.as_str()), (cfg.model_path(), cfg.vad_model_path(), 2, "en"));
