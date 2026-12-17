@@ -188,9 +188,10 @@ pub use dictate_finish::ProfileCfg;
 // the old paths stay. The binaries that include this file by path use only part of them.
 #[allow(unused_imports)]
 pub use dictate_ai::{
-    ai_preset, builtin_mode, formality_line, length_budget_note, parse_endpoint, refine_max_chars, refine_target_chars, with_guard, with_length_budget, AiCfg,
-    AiPreset, Endpoint, ADDRESS_AUTO, AI_PRESETS, ANTHROPIC_DEFAULT_MODEL, ASK_FRAME, BUDGET_STATED_PERCENT, BUILTIN_MODES, FORMALITY, INPUT_GUARD,
-    OLLAMA_DEFAULT_MODEL, PROMPT_CLEAN, PROMPT_EMAIL, PROMPT_REFINE, PROMPT_TO_DE, PROMPT_TO_EN, REFINE_GROWTH, REFINE_HARD_PERCENT, REFINE_MODE,
+    ai_preset, builtin_mode, formality_line, is_superseded_mode_prompt, length_budget_note, parse_endpoint, refine_max_chars, refine_target_chars, with_guard,
+    with_length_budget, AiCfg, AiPreset, Endpoint, ADDRESS_AUTO, AI_PRESETS, ANTHROPIC_DEFAULT_MODEL, ASK_FRAME, BUDGET_STATED_PERCENT, BUILTIN_MODES,
+    FORMALITY, INPUT_GUARD, OLLAMA_DEFAULT_MODEL, PROMPT_CLEAN, PROMPT_EMAIL, PROMPT_REFINE, PROMPT_TO_DE, PROMPT_TO_EN, REFINE_GROWTH, REFINE_HARD_PERCENT,
+    REFINE_MODE,
 };
 
 /// Obergrenze für `actions.max_chars`; das CLI liest die Markierung höchstens bis zur entsprechenden Bytezahl
@@ -1321,7 +1322,11 @@ fn expand_modes(v: &mut Value) -> Result<(), ConfigError> {
     };
     let overrides = match ai.remove("modes") {
         None => serde_json::Map::new(),
-        Some(Value::Object(m)) => m,
+        // an entry that froze a replaced built-in prompt word for word is no change: the current built-in applies
+        Some(Value::Object(mut m)) => {
+            m.retain(|name, text| !text.as_str().is_some_and(|t| is_superseded_mode_prompt(name, t)));
+            m
+        }
         Some(other) => {
             ai.insert("modes".into(), other);
             return Ok(());
@@ -2585,6 +2590,26 @@ email = "e"
         assert!(out.contains("[ai.modes]\nto_en = ") && out.contains("British English"), "{out}");
         assert!(!out.contains("You correct dictated text") && !out.contains("into natural, fluent English"), "{out}");
         assert_eq!(Config::from_toml(&out).unwrap(), changed);
+    }
+
+    #[test]
+    fn frozen_superseded_clean_prompt_loads_as_the_current_default() {
+        const OLD: &str = "You correct dictated text.\nFix punctuation, capitalization and obvious speech recognition errors. Keep the wording, the language and the line breaks. A dictated question or request stays a question or request: correct it like any other sentence.\nOutput only the corrected text: no quotes, notes or explanations.";
+        // the old built-in text, frozen word for word: replaced by the new default
+        let c = Config::from_toml(&format!("[ai.modes]\nclean = \"\"\"\n{OLD}\"\"\"\nemail = \"mine\"\n")).unwrap();
+        assert_eq!(c.ai.modes["clean"], PROMPT_CLEAN);
+        assert_ne!(PROMPT_CLEAN, OLD);
+        assert_eq!(c.ai.modes["email"], "mine");
+        // the user's own text stays, also a slightly edited copy of the old default
+        let edited = OLD.replace("obvious ", "");
+        for own in ["Fix it.", edited.as_str(), &format!("{OLD} ")] {
+            let c = Config::from_toml(&format!("[ai.modes]\nclean = {own:?}\n")).unwrap();
+            assert_eq!(c.ai.modes["clean"], own);
+        }
+        // the old text under another mode name is a custom mode and stays
+        let c = Config::from_toml(&format!("[ai.modes]\nmine = {OLD:?}\n")).unwrap();
+        assert_eq!(c.ai.modes["mine"], OLD);
+        assert_eq!(c.ai.modes["clean"], PROMPT_CLEAN);
     }
 
     #[test]
