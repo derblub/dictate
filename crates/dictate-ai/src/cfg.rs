@@ -1,0 +1,249 @@
+// Copyright (C) 2026 Daniel Kurdoghlian
+// Pushing Pixels, Vienna <https://pushingpixels.at>
+//
+// This program is free software; you can redistribute it and/or modify it
+// under the terms of the GNU General Public License as published by the Free
+// Software Foundation; either version 3 of the License, or (at your option)
+// any later version.
+//
+// This program is distributed in the hope that it will be useful, but
+// WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+// or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+// for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, see <https://www.gnu.org/licenses>.
+//
+// Additional permission under GNU GPL version 3 section 7
+//
+// If you modify this Program, or any covered work, by linking or combining
+// it with NVIDIA CUDA (the libraries of the NVIDIA CUDA Toolkit, such as
+// libcudart, libcublas and libcublasLt, and the CUDA driver library libcuda
+// of the NVIDIA driver) (or a modified version of that library), containing
+// parts covered by the terms of the NVIDIA CUDA Toolkit End User License
+// Agreement or the NVIDIA Driver License Agreement, the licensors of this
+// Program grant you additional permission to convey the resulting work.
+
+//! `AiCfg`: the section `[ai]` of the configuration with the resolution of protocol, base URL and model, the checks of the
+//! endpoint and the models, and the finished system prompt per mode.
+
+use crate::preset::{ai_preset, parse_endpoint, ANTHROPIC_DEFAULT_MODEL, OLLAMA_DEFAULT_ENDPOINT, OLLAMA_DEFAULT_MODEL};
+use crate::prompts::{formality_line, with_guard, ADDRESS_AUTO, PROMPT_CLEAN, PROMPT_EMAIL, PROMPT_REFINE, PROMPT_TO_DE, PROMPT_TO_EN, REFINE_MODE};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AiCfg {
+    /// Anbieter-Vorauswahl (siehe `pipeline::ai::PRESETS`); leer = benutzerdefiniert nach `provider`
+    pub preset: String,
+    /// Protokoll: `ollama` | `openai` | `anthropic`
+    pub provider: String,
+    /// Leer = Basis des Presets, bei Ollama ohne Preset `http://127.0.0.1:11434`; ein gesetzter Wert gilt immer
+    pub endpoint: String,
+    /// Leer = Vorgabemodell des Presets bzw. Protokolls ([`AiCfg::effective_model`])
+    pub model: String,
+    /// Nur openai: Datei mit dem Schlüssel (0600), nie der Schlüssel selbst in der TOML
+    pub api_key_file: String,
+    /// Danach Rohtext tippen + Hinweis
+    pub timeout_ms: u64,
+    /// Modus ohne Profil-Vorgabe; leer = keine KI
+    pub default_mode: String,
+    /// Anrede in Übersetzungen ins Deutsche: `auto` (aus dem Ton der Vorlage) | `informal` (du) | `formal` (Sie)
+    pub formality: String,
+    /// Name → System-Prompt, alle wirksamen Modi (eingebaute samt Änderungen, eigene; entfernte fehlen). In der
+    /// Datei stehen nur die Abweichungen von [`BUILTIN_MODES`], siehe `Config::from_toml` und
+    /// `Config::render_toml` des Hauptpakets.
+    pub modes: BTreeMap<String, String>,
+    /// Modus → Modell; fehlende Modi nehmen `model`
+    pub mode_models: BTreeMap<String, String>,
+}
+
+/// Eingebaute KI-Modi (Name, Prompt). Die Datei speichert nur Abweichungen davon (`[ai.modes]` für geänderte und
+/// eigene Modi, `ai.removed_modes` für entfernte eingebaute), damit verbesserte Prompts bei jedem ankommen, der den
+/// Modus nicht selbst geändert hat.
+pub const BUILTIN_MODES: [(&str, &str); 5] =
+    [("clean", PROMPT_CLEAN), ("email", PROMPT_EMAIL), ("to_en", PROMPT_TO_EN), ("to_de", PROMPT_TO_DE), (REFINE_MODE, PROMPT_REFINE)];
+
+/// Prompt des eingebauten Modus `name`.
+pub fn builtin_mode(name: &str) -> Option<&'static str> {
+    BUILTIN_MODES.iter().find(|(n, _)| *n == name).map(|(_, p)| *p)
+}
+
+impl Default for AiCfg {
+    fn default() -> Self {
+        let modes = BUILTIN_MODES;
+        AiCfg {
+            preset: String::new(),
+            provider: "ollama".into(),
+            endpoint: String::new(),
+            model: String::new(),
+            api_key_file: String::new(),
+            timeout_ms: 4000,
+            default_mode: String::new(),
+            formality: "auto".into(),
+            modes: modes.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            mode_models: BTreeMap::new(),
+        }
+    }
+}
+
+impl AiCfg {
+    /// Protokoll und Basis-URL (ohne Schrägstrich am Ende). Ein Preset (außer `custom`) bestimmt Protokoll und
+    /// Standard-Basis, sonst gilt `provider`. Ein ausdrücklich gesetzter `endpoint` überschreibt die Basis und wird
+    /// nie ersetzt; leer heißt: Basis des Presets, sonst die des Protokolls (bei Ollama die Ollama-URL). Eine
+    /// openai-Basis ohne Pfad (alter Stand) bekommt `/v1`.
+    pub fn resolved(&self) -> (String, String) {
+        let ep = self.endpoint.trim().trim_end_matches('/');
+        let pr = ai_preset(&self.preset).filter(|p| p.id != "custom");
+        let protocol = pr.map_or(self.provider.as_str(), |p| p.protocol);
+        let default_base = match (pr, protocol) {
+            (Some(p), _) => p.base,
+            (None, "anthropic") => "https://api.anthropic.com",
+            (None, "openai") => "https://api.openai.com/v1",
+            _ => OLLAMA_DEFAULT_ENDPOINT,
+        };
+        let mut base = if ep.is_empty() { default_base.to_string() } else { ep.to_string() };
+        if protocol == "openai" && !base.split_once("://").map_or(base.as_str(), |(_, r)| r).contains('/') {
+            base.push_str("/v1");
+        }
+        (protocol.to_string(), base)
+    }
+
+    /// Prüft den Endpoint: URL-Form, keine Zugangsdaten in der URL, der alte Ollama-Standard nur bei Ollama, und
+    /// ein Schlüssel nie über Klartext-HTTP zu einem fremden Host.
+    pub fn check_endpoint(&self) -> Result<(), String> {
+        let ep = self.endpoint.trim().trim_end_matches('/');
+        let (protocol, base) = self.resolved();
+        if ai_preset(&self.preset).is_some_and(|p| p.id == "custom") && ep.is_empty() {
+            return Err("is required for the Custom preset".into());
+        }
+        if !ep.is_empty() {
+            if ep == OLLAMA_DEFAULT_ENDPOINT && protocol != "ollama" {
+                return Err(format!(
+                    "is the Ollama address, but the protocol is {protocol}; clear this field to use the provider's address, or enter the address of your {protocol} server"
+                ));
+            }
+            let e = parse_endpoint(ep)?;
+            if e.has_userinfo {
+                return Err("must not contain a user name or password".into());
+            }
+        }
+        let e = parse_endpoint(&base)?;
+        if e.has_userinfo {
+            return Err("must not contain a user name or password".into());
+        }
+        if protocol != "ollama" && !self.api_key_file.trim().is_empty() && !e.https && !e.local {
+            return Err("an API key is only sent over https:// (plain http:// is allowed for localhost only)".into());
+        }
+        Ok(())
+    }
+
+    /// Geht der diktierte Text an einen Cloud-Anbieter? Maßgeblich ist der exakt geparste Host des Ziels: nur
+    /// `127.0.0.0/8`, `::1` und `localhost` gelten als lokal; was sich nicht lesen lässt, gilt als Cloud.
+    pub fn is_cloud(&self) -> bool {
+        let (_, base) = self.resolved();
+        !parse_endpoint(&base).is_ok_and(|e| e.local)
+    }
+
+    /// Modell für den Modus `mode`: `mode_models[mode]`, sonst [`AiCfg::effective_model`].
+    pub fn model_for(&self, mode: &str) -> &str {
+        self.mode_models.get(mode).map(|m| m.trim()).filter(|m| !m.is_empty()).unwrap_or_else(|| self.effective_model())
+    }
+
+    /// Vorgabemodell des Servers, wenn `model` leer ist: das des Presets, ohne Preset (oder bei Custom) das des
+    /// Protokolls (Claude bzw. Ollama; OpenAI-kompatible Server haben keins). Leer = keins, dann ist `model` Pflicht.
+    pub fn default_model(&self) -> &'static str {
+        match ai_preset(&self.preset).filter(|p| p.id != "custom") {
+            Some(p) => p.default_model,
+            None => match self.provider.as_str() {
+                "anthropic" => ANTHROPIC_DEFAULT_MODEL,
+                "ollama" => OLLAMA_DEFAULT_MODEL,
+                _ => "",
+            },
+        }
+    }
+
+    /// Wirksames Modell: `model`, leer = [`AiCfg::default_model`]. Leer heißt „Vorgabe des Anbieters“ und folgt einem
+    /// Wechsel des Anbieters; ein fester Vorgabewert blieb nach dem Wechsel zu Claude stehen und schickte
+    /// `qwen2.5:7b-instruct` an die Anthropic-API.
+    pub fn effective_model(&self) -> &str {
+        let m = self.model.trim();
+        if m.is_empty() {
+            self.default_model()
+        } else {
+            m
+        }
+    }
+
+    /// Anzeigename des Servers für Meldungen: Preset, sonst Protokoll.
+    pub fn server_name(&self) -> &str {
+        match ai_preset(&self.preset).filter(|p| p.id != "custom") {
+            Some(p) => p.name,
+            None => match self.provider.as_str() {
+                "anthropic" => "this Anthropic server",
+                "ollama" => "this Ollama server",
+                _ => "this server",
+            },
+        }
+    }
+
+    /// Passt der Modellname zum Server? `Err` = kann dort nicht laufen (Feldfehler beim Speichern), `Ok(Some)` =
+    /// Warnung am Feld, `Ok(None)` = nichts einzuwenden. Sicher ist nur die Claude-Familie: die Anthropic-API bietet
+    /// nur `claude-…`, und die anderen Cloud-Presets bieten kein `claude-…` (OpenRouter nennt es
+    /// `anthropic/claude-…`). Eigene Server (Custom, lokal, Anthropic-Protokoll über einen Proxy) können Modelle
+    /// beliebig benennen, dort nur eine Warnung.
+    pub fn check_model(&self, model: &str) -> Result<Option<String>, String> {
+        let m = model.trim().to_ascii_lowercase();
+        if m.is_empty() {
+            return Ok(None);
+        }
+        let (protocol, base) = self.resolved();
+        let official = parse_endpoint(&base).is_ok_and(|e| e.host == "api.anthropic.com");
+        let preset = ai_preset(&self.preset).filter(|p| p.id != "custom");
+        let claude = m.starts_with("claude-");
+        if protocol == "anthropic" {
+            if official && !claude {
+                return Err(format!("\"{}\" is not a Claude model: the Anthropic API only serves claude-… models", model.trim()));
+            }
+            if !m.contains("claude") {
+                return Ok(Some(format!("\"{}\" does not look like a Claude model", model.trim())));
+            }
+        } else if claude {
+            return match preset.filter(|p| p.cloud) {
+                Some(p) => Err(format!("\"{}\" is a Claude model, which {} does not serve; choose one of its models", model.trim(), p.name)),
+                None => Ok(Some(format!("\"{}\" is a Claude model, but {} speaks the {protocol} protocol", model.trim(), self.server_name()))),
+            };
+        }
+        Ok(None)
+    }
+
+    /// Steht fest, dass der Server dieses Modell anbietet? Nur für die Claude-Familie beim Anthropic-Protokoll; das
+    /// Einstellungsfenster behält danach beim Wechsel des Presets ein gewähltes Modell.
+    pub fn serves_model(&self, model: &str) -> bool {
+        let (protocol, _) = self.resolved();
+        protocol == "anthropic" && model.trim().to_ascii_lowercase().starts_with("claude-") && self.check_model(model) == Ok(None)
+    }
+
+    /// Fertiger System-Prompt des Modus `mode` für den Aufruf (`pipeline::ai::rewrite_as`, Textaktionen `mode:<name>`):
+    /// der feste Schutzrahmen [`crate::INPUT_GUARD`] und dahinter [`AiCfg::system_prompt`], auch bei eigenen Modi. `None` bei
+    /// unbekanntem oder leerem Modus.
+    pub fn mode_prompt(&self, mode: &str) -> Option<String> {
+        self.system_prompt(mode).map(|p| with_guard(&p))
+    }
+
+    /// Editierbarer Teil des System-Prompts des Modus `mode` (ohne Schutzrahmen), `None` bei unbekanntem oder leerem
+    /// Modus. Beim Modus `to_de` mit
+    /// festgelegter Anrede (`formality`) ersetzt die feste Regel die Regel „Anrede aus dem Ton“ des Vorgabe-Prompts;
+    /// ein eigener Prompt ohne diese Regel bekommt sie angehängt. Zwei widersprüchliche Regeln ließen Haiku eine
+    /// Anmerkung schreiben und die festgelegte Anrede übergehen.
+    pub fn system_prompt(&self, mode: &str) -> Option<String> {
+        let base = self.modes.get(mode).map(|s| s.trim()).filter(|s| !s.is_empty())?;
+        let line = (mode == "to_de").then(|| formality_line(&self.formality)).flatten();
+        Some(match line {
+            None => base.to_string(),
+            Some(l) if base.contains(ADDRESS_AUTO) => base.replace(ADDRESS_AUTO, &format!("- {l}\n")),
+            Some(l) => format!("{base}\n{l}"),
+        })
+    }
+}

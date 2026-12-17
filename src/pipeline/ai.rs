@@ -28,9 +28,9 @@
 //! die Claude API. Blockierend über den eigenen Client [`crate::http`] (abbrechbar, ohne Hilfsthread), keine Async-Runtime. Texte werden nie geloggt (auch nicht mit `DICTATE_DEBUG`),
 //! der API-Schlüssel kommt nur aus `api_key_file` und taucht in keiner Fehlermeldung auf.
 
-pub use crate::config::{ai_preset as preset, with_guard, AiPreset as Preset, AI_PRESETS as PRESETS, INPUT_GUARD};
-use crate::config::{parse_endpoint, AiCfg};
 use crate::http;
+pub use dictate_ai::{ai_preset as preset, with_guard, AiPreset as Preset, AI_PRESETS as PRESETS, INPUT_GUARD};
+use dictate_ai::{parse_endpoint, AiCfg};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::fmt;
@@ -56,18 +56,18 @@ const REFINE_MIN_TIMEOUT_MS: u64 = 20_000;
 /// Was die Antwort eines Modus gegenüber der Eingabe darf. Die Modi korrigieren, übersetzen oder formatieren ihre
 /// Eingabe, darum sind Länge und Zeilen eng begrenzt (Schutz gegen ein Modell, das plaudert oder antwortet). Zwei
 /// Modi erzeugen ihrer Aufgabe nach Struktur: `email` (Gruß, Absätze) und `prompt` (gegliederter, höchstens dreifach
-/// so langer Prompt; getippt wird bis zur harten Grenze [`crate::config::refine_max_chars`], darüber gilt er als
+/// so langer Prompt; getippt wird bis zur harten Grenze [`dictate_ai::refine_max_chars`], darüber gilt er als
 /// ausgeführt statt umgeschrieben und es kommt der Rohtext). Gilt nach dem Namen, also auch für einen selbst geänderten Prompt dieser Modi.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Shape {
     /// Neue Zeilenumbrüche erlaubt (sonst werden zusätzliche zu Leerzeichen)
     lines: bool,
-    /// `prompt`: Längengrenze [`crate::config::refine_max_chars`], eigene `max_tokens`, Mindest-Zeitgrenze
+    /// `prompt`: Längengrenze [`dictate_ai::refine_max_chars`], eigene `max_tokens`, Mindest-Zeitgrenze
     refine: bool,
 }
 
 fn shape(mode: &str) -> Shape {
-    let refine = mode.eq_ignore_ascii_case(crate::config::REFINE_MODE);
+    let refine = mode.eq_ignore_ascii_case(dictate_ai::REFINE_MODE);
     Shape { lines: refine || mode.eq_ignore_ascii_case("email"), refine }
 }
 
@@ -75,7 +75,7 @@ impl Shape {
     /// Höchstzahl der Zeichen in der Antwort bei `len` Zeichen Eingabe
     fn max_chars(self, len: usize) -> usize {
         if self.refine {
-            crate::config::refine_max_chars(len)
+            dictate_ai::refine_max_chars(len)
         } else {
             (len * MAX_GROWTH).max(len + MIN_GROWTH_CHARS)
         }
@@ -83,15 +83,15 @@ impl Shape {
 
     /// `max_tokens` der Anfrage: `None` = Vorgabe ([`anthropic_max_tokens`] bzw. die des Servers). Beim Modus
     /// `prompt` passend zu [`Shape::max_chars`], gerechnet wie bei den Textaktionen (`crate::actions::max_tokens`).
-    /// Längenziel in Zeichen, das die Anfrage dem Modell als festen Zusatz nennt ([`crate::config::length_budget_note`]);
+    /// Längenziel in Zeichen, das die Anfrage dem Modell als festen Zusatz nennt ([`dictate_ai::length_budget_note`]);
     /// `None` = der Modus hat keins. Ein weiterer Modus mit Längenziel trägt hier seine Zahl ein, die übrigen bleiben
     /// unberührt. Der Zusatz gilt nach dem Modusnamen, also auch für einen selbst geänderten Prompt.
     fn budget(self, len: usize) -> Option<usize> {
-        self.refine.then(|| crate::config::refine_target_chars(len))
+        self.refine.then(|| dictate_ai::refine_target_chars(len))
     }
 
     fn max_tokens(self, len: usize) -> Option<u64> {
-        self.refine.then(|| crate::actions::replace_tokens(self.max_chars(len)))
+        self.refine.then(|| dictate_ai::replace_tokens(self.max_chars(len)))
     }
 
     fn timeout_ms(self, configured: u64) -> u64 {
@@ -989,7 +989,7 @@ const STREAM_ERROR: &str = "server error during the answer";
 
 /// Schreibt `text` mit dem System-Prompt des Modus `mode` um ([`AiCfg::mode_prompt`], also mit dem festen
 /// Schutzrahmen [`INPUT_GUARD`], beim Modus `prompt` dazu am Ende das Längenlimit dieser Anfrage,
-/// [`crate::config::length_budget_note`]) und säubert die Antwort. Leere oder überlange Antworten sind ein Fehler; der Aufrufer
+/// [`dictate_ai::length_budget_note`]) und säubert die Antwort. Leere oder überlange Antworten sind ein Fehler; der Aufrufer
 /// behält dann den Rohtext.
 pub fn rewrite(cfg: &AiCfg, mode: &str, text: &str) -> Result<String, AiError> {
     rewrite_with(cfg, mode, text, None)
@@ -1013,7 +1013,7 @@ fn rewrite_impl(cfg: &AiCfg, model: &str, mode: &str, text: &str, cancel: Option
     let shape = shape(mode);
     let len = text.chars().count().max(1);
     let system = match shape.budget(len) {
-        Some(chars) => crate::config::with_length_budget(&system, chars),
+        Some(chars) => dictate_ai::with_length_budget(&system, chars),
         None => system,
     };
     let req = ChatReq {
@@ -1104,7 +1104,7 @@ pub struct Answer {
 
 /// Freie Anfrage für Textaktionen (Erklären, Fehleranalyse …): System-Prompt `system` (ohne [`INPUT_GUARD`] am
 /// Anfang wird er vorangestellt, mit genau einmal belassen; Ausnahme: ein Prompt, der mit dem festen Rahmen für Fragen
-/// [`crate::config::ASK_FRAME`] beginnt, bleibt ohne), `text` als ganze Benutzernachricht. Modell: `model`, sonst
+/// [`dictate_ai::ASK_FRAME`] beginnt, bleibt ohne), `text` als ganze Benutzernachricht. Modell: `model`, sonst
 /// `ai.model` bzw. das Vorgabemodell des Anbieters ([`AiCfg::effective_model`]). Anders als [`rewrite`]: die Antwort darf beliebig lang und mehrzeilig sein und wird nicht als Umschrift
 /// geprüft; eine an `max_tokens` abgeschnittene Antwort ist kein Fehler, sondern `truncated`. Gesetztes `cancel`
 /// beendet den Aufruf nach spätestens ~50 ms mit [`AiError::Cancelled`]. Weder Text noch Antwort werden geloggt,
@@ -1131,7 +1131,7 @@ pub fn ask(cfg: &AiCfg, model: Option<&str>, system: &str, text: &str, opts: &As
     }
     // Schutzrahmen als Sicherheitsnetz; einzige Ausnahme ist der feste Rahmen für Fragen der Palette (`ASK_FRAME`,
     // Begründung dort), der nie mit einem anderen Text beginnt
-    let system = if system.starts_with(INPUT_GUARD) || system.starts_with(crate::config::ASK_FRAME) { system.to_string() } else { with_guard(system) };
+    let system = if system.starts_with(INPUT_GUARD) || system.starts_with(dictate_ai::ASK_FRAME) { system.to_string() } else { with_guard(system) };
     let cleaner = RefCell::new(AnswerStream::default());
     let deltas = std::cell::Cell::new(0usize);
     let forward = |piece: &str| {

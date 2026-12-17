@@ -362,13 +362,30 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   is about 1,000), so block 3 is three pull requests. **3a:** review follow-ups of block 2, workspace, `deps` step and
   `dictate-guard` (done). **3b:** `dictate-net` (`src/http.rs`, `src/http/tests.rs`, mostly renames; done). **3c:** `dictate-ai`
   with `AiCfg`, `AiPreset`, the prompts, `INPUT_GUARD`, `ASK_FRAME`, `with_guard` and `replace_tokens`, which move out of
-  `config.rs`, `actions/mod.rs` and `pipeline/ai.rs`; the settings page and the actions catalog import from the new crate.
+  `config.rs`, `actions/mod.rs` and `pipeline/ai.rs`; the settings page and the actions catalog import from the new crate
+  (done).
 - **3b result (17.12.2026):** `src/http.rs` and `src/http/tests.rs` moved by rename to `crates/dictate-net/src/{lib,tests}.rs`
   with no code change (only the module header no longer links `crate::pipeline::ai`); the root crate keeps the path with
   `pub use dictate_net as http;`, so no caller changed. The root package drops its direct dependencies on `rustls`,
   `webpki-roots`, `httparse`, `socket2` and the dev-dependency `rcgen` (they belong to `dictate-net` now) and keeps `libc`
   and `url`, which other modules use. The `deps` rule is `dictate-net deny dictate-*`; the dependency lines of section 2.1
   for the crate hold as written.
+- **3c result (17.12.2026):** `crates/dictate-ai` holds `AiCfg`, `BUILTIN_MODES`, `builtin_mode`, `AiPreset`, `AI_PRESETS`,
+  `ai_preset`, `Endpoint`, `parse_endpoint` (all of the AI block of `config.rs`), the prompts (`PROMPT_*`, `INPUT_GUARD`,
+  `ASK_FRAME`, `with_guard`, the length note, the form of address, the refine limits) and `replace_tokens` (from
+  `actions/mod.rs`), moved with no change of code or prompt text (doc links adapted, one constant became `pub(crate)`); the six tests that need no `Config` moved with them
+  (`crates/dictate-ai/src/tests.rs`), the tests that go through `Config::from_toml` stay in `config.rs`. `config.rs` re-exports
+  every moved name, so no other caller changed; `actions/mod.rs`, `pipeline/ai.rs` and `gui/pages/ai.rs` import from
+  `dictate_ai` directly. `pipeline/ai.rs` only re-exported the guard and presets, nothing else of it moved: the provider
+  client (ask, structured answer, model list, deltas, cancel flag, capability caches) stays in the root crate for now: the
+  3c task did not move it, and it would have pushed the pull request far past the size limit. When it joins `dictate-ai`
+  (and with it `dictate-net`, `dictate-guard`, `serde_json`) is open; section 2.1 describes the end state.
+- **Deviations from section 2.1 found in 3c:** `dictate-ai` depends on `url` besides `serde` (`parse_endpoint` reads hosts with
+  the same parser as the HTTP client; the plan listed `dictate-net` for this, but a crate that only checks a URL needs no
+  network code). It depends on neither `dictate-net` nor `dictate-guard` yet, so nothing in it can open a socket; both come
+  with the client. The four forbidden crates of the table (`dictate-core`, `dictate-engines`, `dictate-finish`,
+  `dictate-protocol`) do not exist yet; the rules are in `scripts/deps-policy.txt` and were shown failing against a
+  temporary stub crate.
 - **Deviations from section 2.2 found in 3a:** the policy line has an optional fourth field, the feature set
   (`no-default`, `default`, `onnx`), because the root package still builds `dictate-ui` and `dictate-settings` behind
   the features `ui` and `gui` until block 7; its "no UI crate" rule therefore holds for `--no-default-features`

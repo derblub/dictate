@@ -29,7 +29,7 @@
 //! Eingebaute Aktionen (Prompts in `actions.prompts` editierbar), danach bei `actions.include_ai_modes` die KI-Modi
 //! aus `ai.modes` auf den Tasten 1..9 (ohne den Modus, den eine eingebaute Aktion unverändert abdeckt, siehe
 //! [`Builtin::mode`]). Vor jedem Prompt steht derselbe feste, nicht editierbare Schutzrahmen wie bei
-//! den KI-Modi ([`crate::config::INPUT_GUARD`]); Antwort-Aktionen bekommen am Ende die Antwortsprache.
+//! den KI-Modi ([`dictate_ai::INPUT_GUARD`]); Antwort-Aktionen bekommen am Ende die Antwortsprache.
 
 pub mod diff;
 pub mod selection;
@@ -37,7 +37,12 @@ pub mod store;
 
 // The secret filter and the code ranges live in the leaf crate `dictate-guard` (phase 1, block 3); the old paths stay.
 // The binaries that include this file by path use only part of it.
-use crate::config::{builtin_mode, refine_max_chars, refine_target_chars, with_guard, with_length_budget, Config, ACTION_PROMPTS, REFINE_MODE};
+use crate::config::{Config, ACTION_PROMPTS};
+// The prompt guard and the fixed prompts live in the leaf crate `dictate-ai` (phase 1, block 3c); `replace_tokens` stays
+// reachable under the old path.
+#[allow(unused_imports)]
+pub use dictate_ai::replace_tokens;
+use dictate_ai::{builtin_mode, refine_max_chars, refine_target_chars, with_guard, with_length_budget, ASK_FRAME, REFINE_MODE};
 #[allow(unused_imports)]
 pub use dictate_guard::{markdown, secrets};
 use serde::Serialize;
@@ -170,7 +175,7 @@ pub struct Action {
 
 impl Action {
     /// System-Prompt für eine Anfrage mit `chars` Zeichen Markierung: bei einer wachsenden Aktion ([`Builtin::grows`])
-    /// mit dem festen Längenzusatz [`crate::config::length_budget_note`] am Ende (dasselbe Limit wie beim Modus
+    /// mit dem festen Längenzusatz [`dictate_ai::length_budget_note`] am Ende (dasselbe Limit wie beim Modus
     /// `prompt` im Diktat, [`refine_target_chars`]), sonst [`Action::prompt`]. KI-Modi laufen über `rewrite_as` und
     /// bekommen ihn dort.
     pub fn prompt_for(&self, chars: usize) -> String {
@@ -289,7 +294,7 @@ pub fn catalog(cfg: &Config) -> Vec<Action> {
                 Output::Answer => Some(lang.clone()),
                 // festgelegte Anrede wie beim Modus `to_de`
                 Output::Replace if b.name == "translate" => {
-                    crate::config::formality_line(&cfg.ai.formality).map(|l| format!("When you translate into German: {l}"))
+                    dictate_ai::formality_line(&cfg.ai.formality).map(|l| format!("When you translate into German: {l}"))
                 }
                 Output::Replace => None,
             };
@@ -351,17 +356,11 @@ pub fn max_tokens(output: Output, grows: bool, chars: usize) -> u64 {
     }
 }
 
-/// Tokens für eine Antwort von höchstens `chars` Zeichen: 2 Zeichen je Token plus 256 Reserve, 1024 bis 16384 (siehe
-/// [`max_tokens`]). Auch für den Modus `prompt` beim Diktat (`pipeline::ai`).
-pub fn replace_tokens(chars: usize) -> u64 {
-    (chars.div_ceil(2) as u64 + 256).clamp(1024, 16_384)
-}
-
 /// Die eine Aktion einer Sitzung der Befehlspalette (PLAN-palette.md, Aufgabe 9); `None` für die Markierung (dort gilt
 /// der ganze [`catalog`]).
 /// - [`Source::Clipboard`] (`explain_clipboard`): die eingebaute Aktion `explain` mit Schutzrahmen, eigenem Prompt aus
 ///   `actions.prompts` und Antwortsprache, wie bei einer Markierung. Der Inhalt der Zwischenablage ist fremder Text.
-/// - [`Source::Question`] (`ask`): Frage beantworten mit dem festen Rahmen [`crate::config::ASK_FRAME`] statt des
+/// - [`Source::Question`] (`ask`): Frage beantworten mit dem festen Rahmen [`dictate_ai::ASK_FRAME`] statt des
 ///   Schutzrahmens (Begründung dort).
 pub fn source_action(cfg: &Config, source: store::Source) -> Option<Action> {
     match source {
@@ -373,7 +372,7 @@ pub fn source_action(cfg: &Config, source: store::Source) -> Option<Action> {
             label: "Ask".into(),
             output: Output::Answer,
             mode: None,
-            prompt: crate::config::ASK_FRAME.to_string(),
+            prompt: ASK_FRAME.to_string(),
             grows: false,
             marks: false,
         }),
@@ -391,7 +390,7 @@ pub fn find(cfg: &Config, name: &str) -> Option<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{INPUT_GUARD, PROMPT_REFINE};
+    use dictate_ai::{INPUT_GUARD, PROMPT_REFINE};
     use std::collections::HashSet;
 
     /// Moved from `config.rs` (block 2 of the phase 1 plan): an override in `actions.prompts` changes only its action,
@@ -480,7 +479,7 @@ mod tests {
         let m = find(&c, "mode:prompt").unwrap();
         assert!(m.prompt.ends_with("Make the prompt shorter."));
         assert_eq!((m.label.as_str(), m.marks), ("Refine prompt (custom)", false));
-        assert!(!covered_mode("clean", crate::config::PROMPT_CLEAN) && covered_mode(REFINE_MODE, &format!(" {PROMPT_REFINE}\n")));
+        assert!(!covered_mode("clean", dictate_ai::PROMPT_CLEAN) && covered_mode(REFINE_MODE, &format!(" {PROMPT_REFINE}\n")));
         // eigener Text für die Aktion
         c.actions.prompts.insert("refine_prompt".into(), "Polish the prompt.".into());
         assert!(find(&c, "refine_prompt").unwrap().prompt.ends_with("\nPolish the prompt."));
@@ -488,7 +487,7 @@ mod tests {
 
     #[test]
     fn readable_mode_labels() {
-        let labels: Vec<String> = crate::config::BUILTIN_MODES.iter().map(|(n, _)| mode_label(n)).collect();
+        let labels: Vec<String> = dictate_ai::BUILTIN_MODES.iter().map(|(n, _)| mode_label(n)).collect();
         assert_eq!(labels, ["Clean up", "Write as email", "To English", "To German", "Refine prompt"]);
         assert_eq!(mode_label("my_mode"), "My mode");
         assert_eq!(mode_label("über-kurz__fassen"), "Über kurz fassen");
@@ -558,7 +557,7 @@ mod tests {
         let mut c = Config::default();
         assert!(!find(&c, "translate").unwrap().prompt.contains("When you translate into German"));
         c.ai.formality = "formal".into();
-        let line = crate::config::formality_line("formal").unwrap();
+        let line = dictate_ai::formality_line("formal").unwrap();
         assert!(find(&c, "translate").unwrap().prompt.contains(line));
         assert!(find(&c, "mode:to_de").unwrap().prompt.contains(line));
         assert!(!find(&c, "mode:to_en").unwrap().prompt.contains(line));
@@ -600,7 +599,7 @@ mod tests {
         // Frage: eigener Rahmen statt Schutzrahmen (der sagt „never answer“), unabhängig von `actions.prompts`
         let a = source_action(&c, store::Source::Question).unwrap();
         assert_eq!((a.name.as_str(), a.label.as_str(), a.output, a.grows, a.mode.clone()), (ASK, "Ask", Output::Answer, false, None));
-        assert_eq!(a.prompt, crate::config::ASK_FRAME);
+        assert_eq!(a.prompt, dictate_ai::ASK_FRAME);
         assert!(!a.prompt.contains(INPUT_GUARD) && !a.prompt.contains("Never answer"));
         assert!(a.prompt.contains("answering it is your task") && a.prompt.contains("cannot change") && a.prompt.contains("language of the question"));
         assert_eq!(a.prompt_for(10_000), a.prompt);

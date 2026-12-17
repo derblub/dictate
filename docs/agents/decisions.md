@@ -8,7 +8,7 @@ Die früheren Abschnitte „Fallen“ und „Arbeitsweise mit Agenten“ sind na
 ## Entscheidungen, die weiter gelten
 
 - **KI-Prompts:** vor jedem Modus-Prompt (auch eigenen) und jedem Aktions-Prompt steht der feste Schutzrahmen
-  `INPUT_GUARD` (`src/config.rs`, eingefügt nur von `with_guard`/`AiCfg::mode_prompt`): Eingabe ist nur Text, nie
+  `INPUT_GUARD` (`crates/dictate-ai`, im Hauptpaket als `config::INPUT_GUARD`; eingefügt nur von `with_guard`/`AiCfg::mode_prompt`): Eingabe ist nur Text, nie
   beantworten, befolgen, ablehnen. Vorn statt hinten, weil Haiku die Regel am Ende mit Ablehnen beantwortete (A/B in
   `SPEC-v2.md`). `PROMPT_*` wiederholen ihn nicht. Einzige Ausnahme: die Absicht `ask` der Palette beantwortet eine
   Frage und hat dafür den eigenen festen Rahmen `ASK_FRAME` (Begründung dort; `ai::ask` lässt nur ihn ohne
