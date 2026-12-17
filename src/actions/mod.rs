@@ -32,13 +32,14 @@
 //! den KI-Modi ([`crate::config::INPUT_GUARD`]); Antwort-Aktionen bekommen am Ende die Antwortsprache.
 
 pub mod diff;
-pub mod markdown;
-pub mod secrets;
 pub mod selection;
 pub mod store;
-pub mod wordlist;
 
+// The secret filter and the code ranges live in the leaf crate `dictate-guard` (phase 1, block 3); the old paths stay.
+// The binaries that include this file by path use only part of it.
 use crate::config::{builtin_mode, refine_max_chars, refine_target_chars, with_guard, with_length_budget, Config, ACTION_PROMPTS, REFINE_MODE};
+#[allow(unused_imports)]
+pub use dictate_guard::{markdown, secrets};
 use serde::Serialize;
 
 /// Was mit dem Ergebnis geschieht.

@@ -93,7 +93,7 @@
 //! Die Regeln sind Heuristiken: Ein Fehlalarm sperrt nur die Cloud (lokale KI bleibt erlaubt), ein übersehenes
 //! Geheimnis geht an einen fremden Server. Im Zweifel melden wir also.
 
-use super::wordlist;
+use crate::wordlist;
 
 /// Arten in fester Reihenfolge (so liefert [`scan`] sie auch).
 pub const KINDS: [&str; 16] = [

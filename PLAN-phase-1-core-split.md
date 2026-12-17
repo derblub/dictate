@@ -358,6 +358,17 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
 - **Check:** `scripts/third-party-licenses.py`, then `scripts/check.sh --only fmt,deps,licenses,clippy,unit`.
 - **Rules:** network only through the HTTP layer, never "ignore certificate", no `temperature` to Anthropic, licence
   header in every new file.
+- **Split (17.12.2026):** the preflight estimate passed 1,500 changed lines (the move of the AI block of `config.rs` alone
+  is about 1,000), so block 3 is three pull requests. **3a:** review follow-ups of block 2, workspace, `deps` step and
+  `dictate-guard` (done). **3b:** `dictate-net` (`src/http.rs`, `src/http/tests.rs`, mostly renames). **3c:** `dictate-ai`
+  with `AiCfg`, `AiPreset`, the prompts, `INPUT_GUARD`, `ASK_FRAME`, `with_guard` and `replace_tokens`, which move out of
+  `config.rs`, `actions/mod.rs` and `pipeline/ai.rs`; the settings page and the actions catalog import from the new crate.
+- **Deviations from section 2.2 found in 3a:** the policy line has an optional fourth field, the feature set
+  (`no-default`, `default`, `onnx`), because the root package still builds `dictate-ui` and `dictate-settings` behind
+  the features `ui` and `gui` until block 7; its "no UI crate" rule therefore holds for `--no-default-features`
+  (service and CLI) and moves to every feature set in block 7. A feature set that a crate has no feature for is skipped.
+  `default-members` lists every member, so `cargo test`, `clippy` and `build` at the root still cover the whole
+  workspace, and `fmt` runs with `--all`.
 
 ### Block 4: `dictate-core` with fake-audio comparison
 

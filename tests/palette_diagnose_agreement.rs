@@ -40,14 +40,16 @@ fn profile_names_agree() {
 }
 
 /// Same longest term, and a name the probe accepts is accepted by the intent (and the other way round), with the same
-/// message.
+/// message. The names cover every printable ASCII character in the first and last position of a name (so a character
+/// that only one side allows fails the test), a few non-ASCII characters and the lengths around the limit.
 #[test]
 fn term_rules_agree() {
     assert_eq!(DIAG_UNIT_TERM.max_len, Term::Unit.max_len());
     assert_eq!(DIAG_CONTAINER_TERM.max_len, Term::Container.max_len());
     let long = "x".repeat(128);
     let too_long = "x".repeat(129);
-    let names = [
+    let just_below = "x".repeat(127);
+    let mut names: Vec<String> = [
         "cups",
         "docker.service",
         "user@1000.service",
@@ -57,6 +59,7 @@ fn term_rules_agree() {
         "web-1",
         &long,
         &too_long,
+        &just_below,
         "",
         "-x",
         "a b",
@@ -64,8 +67,17 @@ fn term_rules_agree() {
         "a@b",
         "ü",
         "a/b",
-    ];
-    for name in names {
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    for c in (' '..='~').chain(['ü', 'ß', '€', '\t', '\n', '\0']) {
+        names.push(format!("a{c}"));
+        names.push(format!("{c}a"));
+        names.push(format!("a{c}b"));
+        names.push(c.to_string());
+    }
+    for name in names.iter().map(String::as_str) {
         assert_eq!(DIAG_UNIT_TERM.check(name), Term::Unit.check(name), "unit {name:?}");
         assert_eq!(DIAG_CONTAINER_TERM.check(name), Term::Container.check(name), "container {name:?}");
         let unit = Intent::Diagnose { profile: None, unit: Some(name.into()), container: None };

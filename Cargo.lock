@@ -725,6 +725,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "clap",
+ "dictate-guard",
  "dirs",
  "eframe",
  "egui",
@@ -761,6 +762,13 @@ dependencies = [
  "wayland-protocols-misc",
  "webpki-roots",
  "whisper-rs",
+]
+
+[[package]]
+name = "dictate-guard"
+version = "0.4.0"
+dependencies = [
+ "sha2",
 ]
 
 [[package]]

@@ -32,7 +32,7 @@
 //! Blöcke: Absatz, Überschrift, Listenpunkt (Ebene 0..3, Marke `•` bzw. `3.`), Zitat, Codeblock (Inhalt ohne Fence,
 //! Nummer ab 1 in Textreihenfolge), Abstand (Leerzeile zwischen Absätzen).
 //!
-//! Code-Fences exakt wie `src/actions/markdown.rs` (`actions::markdown::code_blocks` und das Kopieren je Block im
+//! Code-Fences exakt wie `crates/dictate-guard/src/markdown.rs` (`actions::markdown::code_blocks` und das Kopieren je Block im
 //! Panel nummerieren gleich; der Test `code_blocks_match_the_daemon` hält das fest): Zeilen an `\n`, ein `\r` am Zeilenende
 //! fällt weg, ein `\n` am Textende beginnt keine leere Zeile. Öffnen: nach höchstens 3 Leerzeichen mindestens 3
 //! Backticks (Info-String ohne Backtick) oder 3 Tilden. Schließen: nach höchstens 3 Leerzeichen nur dasselbe Zeichen in
@@ -538,7 +538,7 @@ pub fn marked_markup(diff: &[DiffPiece], look: &Look) -> String {
 mod tests {
     use super::*;
 
-    /// Fälle aus dem früheren `markdown_test.lua` des Awesome-Moduls (gleiche Nummerierung wie `src/actions/markdown.rs`)
+    /// Fälle aus dem früheren `markdown_test.lua` des Awesome-Moduls (gleiche Nummerierung wie `crates/dictate-guard/src/markdown.rs`)
     const FENCE_CASES: &[(&str, &[&str])] = &[
         ("Text\n```\na\nb\n```\nmehr\n~~~\nc\n~~~\n", &["a\nb", "c"]),
         ("kein Code, nur `inline` und ``zwei``", &[]),

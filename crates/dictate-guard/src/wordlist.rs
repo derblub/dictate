@@ -29,7 +29,7 @@
 //! Die Passphrasen-Generatoren von Bitwarden und Vaultwarden ziehen ihre Wörter aus genau dieser Liste. Ob ein Wort darin
 //! steht, trennt `correct-horse-battery-staple` (Passphrase) von `kebab-case-name` nur dort, wo die Wörter selten sind;
 //! das reicht nicht für Gewissheit, aber für eine Regel mit wenigen Fehlalarmen (Messung: Moduldoku von
-//! [`secrets`](super::secrets)).
+//! [`secrets`](crate::secrets)).
 //!
 //! Die Liste liegt unverändert unter `assets/wordlists/eff_large_wordlist.txt` (Quelle, Prüfsumme und Lizenz CC BY 4.0
 //! in `assets/wordlists/README.md`) und wird mit `include_str!` ins Binary eingebunden. Beim ersten Zugriff werden die
@@ -38,7 +38,7 @@
 
 use std::sync::OnceLock;
 
-const RAW: &str = include_str!("../../assets/wordlists/eff_large_wordlist.txt");
+const RAW: &str = include_str!("../../../assets/wordlists/eff_large_wordlist.txt");
 
 /// Länge des längsten Eintrags (`abdominal`, `drop-down`); `contains` lehnt alles Längere ohne Suche ab.
 const MAX_WORD_LEN: usize = 9;

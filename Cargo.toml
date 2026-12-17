@@ -5,6 +5,19 @@ edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Local live dictation for niri on Wayland (whisper.cpp, CUDA)"
 
+# Phase 1 of the core split (PLAN-phase-1-core-split.md, section 2): the root package `dictate` keeps its name, its
+# binaries, tests, CI paths, packaging and units; the leaf crates live under `crates/`. `default-members` makes
+# `cargo build`, `cargo test` and `cargo clippy` at the root cover every member, as before the split covered every file.
+[workspace]
+resolver = "2"
+members = [".", "crates/dictate-guard"]
+default-members = [".", "crates/dictate-guard"]
+
+[workspace.package]
+version = "0.4.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
 [lib]
 name = "dictate"
 path = "src/lib.rs"
@@ -43,6 +56,7 @@ gui = ["dep:eframe", "dep:egui", "dep:sha2", "dep:image", "dep:skrifa"]
 ui = ["dep:gtk", "dep:gtk4-layer-shell", "dep:async-channel", "dep:niri-ipc", "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-misc"]
 
 [dependencies]
+dictate-guard = { path = "crates/dictate-guard" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
@@ -98,8 +112,6 @@ ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, fea
 [dev-dependencies]
 # Offline-TLS-Tests des HTTP-Clients: eigene Test-CA und Serverzertifikate (src/http.rs)
 rcgen = "0.14"
-# Prüfsumme der Wortliste (src/actions/wordlist.rs); als Abhängigkeit nur mit dem Feature `gui`
-sha2 = "0.11"
 # Echte Schriftbytes für die Tests der Schriftprüfung (src/gui/fonts.rs, theme.rs); nur Testbau, das Binary bleibt ohne
 # `default_fonts` (eine Test-Abhängigkeit schaltet das Feature von epaint nicht ein)
 epaint_default_fonts = "0.38"

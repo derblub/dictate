@@ -10,13 +10,15 @@
 #         scripts/check.sh --only a,b   nur diese Schritte (in der Reihenfolge der Liste)
 #
 # Schritte:
-#   fmt     cargo fmt --check (rustfmt.toml)
+#   fmt     cargo fmt --all --check (rustfmt.toml)
 #   xref    scripts/module-xref.py --check: no cycle between the modules of src/, no palette <-> diagnose or
 #           tool -> daemon path, no &Config and no env::var in the core modules (phase 1 plan, block 2); under 1 s
+#   deps    scripts/check-deps.sh: no workspace crate links a package that scripts/deps-policy.txt forbids for it
+#           (cargo tree, offline, no build; phase 1 plan, section 2.2); a few seconds
 #   licenses cargo deny check licenses (Erlaubnisliste in deny.toml) und THIRD-PARTY-LICENSES.txt passend zu
 #           Cargo.lock und Toolchain (scripts/third-party-licenses.py --check); offline, ohne Build, unter 2 s
-#   clippy  cargo clippy --release --all-targets, Warnungen sind Fehler
-#   unit    cargo test --release (Mock-Tests, ohne ignorierte)
+#   clippy  cargo clippy --release --all-targets, Warnungen sind Fehler (alle Mitglieder des Workspace, `default-members`)
+#   unit    cargo test --release (Mock-Tests, ohne ignorierte; alle Mitglieder des Workspace)
 #   wayland dictate-ui im verschachtelten niri (kopfloses sway, pixman) gegen einen Mock-Daemon: Overlay ohne Fokus und
 #           klick-durch, Kürzel aus niri/dictate-binds.kdl, Halten/Loslassen, Rückfall Umschalten, Abbruch; Textausgabe
 #           über Eingabemethode, virtuelle Tastatur und Zwischenablage in GTK, Alacritty und xterm (XWayland);
@@ -75,8 +77,9 @@ need_nested() {
     cargo test --locked --manifest-path tests/wayland/nested/Cargo.toml # Wächter (src/guard.rs)
 }
 
-step_fmt() { cargo fmt --check -- --color never; }
+step_fmt() { cargo fmt --all --check -- --color never; }
 step_xref() { python3 scripts/module-xref.py --check; }
+step_deps() { scripts/check-deps.sh; }
 step_licenses() {
   need cargo-deny || return 1
   cargo deny --offline --color never check licenses && python3 scripts/third-party-licenses.py --check
@@ -120,9 +123,9 @@ step_gpu() {
 }
 
 # name, in der Reihenfolge, in der sie laufen (billig zuerst)
-steps=(fmt xref licenses clippy unit wayland gui speech gpu)
+steps=(fmt xref deps licenses clippy unit wayland gui speech gpu)
 # Schritte ohne gemeinsame Sperre (je unter etwa 2 s, kein Build)
-cheap_steps=" fmt xref licenses "
+cheap_steps=" fmt xref deps licenses "
 
 # Gemeinsame Sperre des Rechners nehmen (siehe Kopf): einmal je Lauf, wartend; Deskriptor 8 bleibt offen, die Kinder
 # erben ihn, die Sperre fällt mit dem letzten Prozess. Danach läuft dieser Prozess und jedes Kind mit `nice -n 10`.
