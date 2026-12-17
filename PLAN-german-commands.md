@@ -91,7 +91,7 @@ and transcripts stay private; only counts and classes are given here.
 
 - **What 17.2 % is:** the word edit rate with punctuation removed, 41 word errors on 238 reference words. It is not a
   "command error rate". With punctuation as tokens it is 18.4 %. Exactly right: 5 of 18 sentences. The AI step after
-  the local stage reached 3.4 to 4.6 % (11 to 12 exact sentences).
+  the local stage reached 3.4 to 4.2 % (11 to 12 exact sentences).
 - **Errors by class** (word errors without punctuation; a sentence can fall into several classes):
 
   | Class | Sentences | Word errors | Share |
@@ -111,8 +111,8 @@ and transcripts stay private; only counts and classes are given here.
 
 ### 2.2 Further gaps found in the code
 
-Each is a concrete wrong output of today's code, derived by reading `apply` (`commands.rs:279`); G1 turns each into a
-test row.
+Items 1 to 6, 9 and 11 are concrete wrong outputs of today's code, derived by reading `apply` (`commands.rs:279`); G1
+turns each into a test row.
 
 1. **Swallowed sentence start by `alles löschen`.** The scratch command matches anywhere. "Wir müssen alles löschen,
    was alt ist." types only "was alt ist.": everything before the phrase is lost.
@@ -126,13 +126,19 @@ test row.
 6. **Missing commands:** Gedankenstrich, Anführungszeichen, Klammer, Auslassungspunkte, Schrägstrich, and the Austrian
    `Beistrich` for the comma.
 7. **No region:** no `ß` to `ss` for Switzerland, no Swiss quotation marks `« »`, no number format per region.
-8. **Profile strip would destroy formatted numbers:** `punctuation = "strip"` (terminal profiles) removes every mark
-   without `KEEP`; a formatted `1.234,50 €` would become `123450 €` unless number formatting marks its characters with
-   `KEEP` like commands do.
+8. **Profile strip and formatted numbers:** `punctuation = "strip"` (terminal profiles) removes every mark without
+   `KEEP` unless it sits between two letters or digits (`strip_punctuation`, `crates/dictate-finish/src/profile.rs:106`).
+   `1.234,50` survives, but the dot of an ordinal date (`5. Mai` becomes `5 Mai`) and of an abbreviation (`St.`) does
+   not, so number formatting and abbreviations have to mark their characters with `KEEP` like commands do.
 9. **Capitalisation after a break** is unconditional (`line_break`, `commands.rs:241`), and the existing test
    `whisper_mark_before_paragraph_stays` (`commands.rs:476`) expects `Herren,\n\nIch`, which German letter style writes
    `Herren,\n\nich`. Rule and test have to change together (decision D6).
 10. **Cost:** `phrases()` allocates and sorts the table on every dictation; it should be built once.
+11. **A determiner used as a pronoun before a command.** "Ich nehme das Punkt" stays `Ich nehme das Punkt`, because
+    `das` is in `ARTICLES`. Grammatical gender solves part of it: `Punkt`, `Doppelpunkt`, `Strichpunkt` and
+    `Bindestrich` are masculine, so `das Punkt` cannot be a noun phrase. For neuter command words (`Komma`,
+    `Fragezeichen`, `Ausrufezeichen`, `Semikolon`) "Was ist das Fragezeichen" stays ambiguous; that is a limit of the
+    rules (5.1).
 
 ## 3. The measurable bar
 
@@ -142,7 +148,7 @@ test row.
 |---|---|---|---|---|---|
 | B1 | commands, punctuation, numbers on the fixed list | public synthetic German set (section 6), DE, AT and CH rows | exact string equality of the typed text, `KEEP` removed | not measured (set does not exist) | **100 % of rows exact**, gate in `unit` and CI |
 | B2 | the same on Daniel's dictations | private, the 18 scripted command sentences of run 2, text only | as in run 2: word edit rate without punctuation, word edit rate with punctuation tokens, exact sentences | 17.2 %, 18.4 %, 5 of 18 | **≤ 2.5 %, ≤ 3.0 %, ≥ 16 of 18** (better than the AI result of run 2 without AI; 17 of 18 if D3 groups phone numbers; the stage-direction sentence cannot pass while its script holds the direction) |
-| B3 | recognition plus local stage, CER | Daniel's speech set (18 recordings, step `speech`); PolySchnack German (207 samples); Daniel's December dictations once recorded | CER with the normalisation of `tests/speech_testset.rs` (`words`: lowercase, punctuation and fillers removed, digits mapped to German number words), pooled over the set | speech set: total threshold 4 %; PolySchnack: no measurement through dictate (proxy below) | speech set **≤ 4 % total, no sentence over its threshold**; PolySchnack: **local stage adds ≤ 0.1 points** over the raw engine output of the same run; December dictations: **≤ 5 % total** |
+| B3 | recognition plus local stage, CER | Daniel's speech set (18 recordings, step `speech`); PolySchnack German (207 samples); Daniel's December dictations once recorded | CER with the normalisation of `tests/speech_testset.rs` (`words`: lowercase, punctuation and fillers removed, digits mapped to German number words), pooled over the set | speech set: total threshold 4 %; PolySchnack: no measurement through dictate (proxy below) | speech set **≤ 4 % total, no sentence over its threshold** (today's thresholds); PolySchnack: **local stage adds ≤ 0.1 points** over the raw engine output of the same run, and provisionally **≤ 5.0 % with Parakeet v3, ≤ 9.0 % with Whisper large-v3-turbo** (the proxy values below, rounded up; confirmed or replaced after M2); December dictations: provisionally **≤ 5 % total** (the per-sentence default of `tests/speech/thresholds.tsv`; confirmed or replaced after M5) |
 | B4 | no swallowed sentence start | B1 set; speech set | B1: first word of every row without an editing command equals the expected first word; speech: new hard check `start` (first expected word present) on all 18 sentences, majority rule | B1: two known failures (2.2 items 1 and 2); speech: checked on t01, t02 and t13 only (`ends`) | **0 failures** in both |
 | B5 | latency of the local stage | 300-word synthetic dictation, release build, blub (i7-7700K) | p99 wall time of `process` without AI over 1,000 runs | not measured | **≤ 1 ms p99** |
 
@@ -220,9 +226,9 @@ that the recognizer already wrote are never turned back into words; mixed forms 
 
 | Class | Spoken | Output DE/AT (default) | Output CH (default) | Decision |
 |---|---|---|---|---|
-| small cardinals 0–12 in running text | drei Wochen | words stay | same | D2 |
+| small cardinals 0–12 in running text | vier Tage | words stay | same | D2 |
 | cardinals from 13 | fünfundvierzig | `45` | same | D2 |
-| thousands, plain | zweitausendfünfhundert, fünfzehntausend | `2500` (4 digits not grouped), `15.000` (grouped from 5 digits) | `2500`, `15'000` | D2 |
+| thousands, plain | zweitausendfünfhundert, achtzehntausend | `2500` (4 digits not grouped), `18.000` (grouped from 5 digits) | `2500`, `18'000` | D2 |
 | decimal comma | sieben Komma zwei | `7,2` | `7,2` | |
 | amount with currency | tausendzweihundert Euro fünfzig | `1.200,50 €` | `CHF 1'200.50` (Franken, Rappen) | D2 |
 | percent | fünfzig Prozent | `50 %` | `50 %` | D2 |
@@ -231,7 +237,7 @@ that the recognizer already wrote are never turned back into words; mixed forms 
 | year | zweitausendachtundzwanzig | `2028` (never grouped) | same | |
 | time with minutes | acht Uhr fünfzehn | `8:15` | `8.15 Uhr` (verify) | D2 |
 | full hour | vierzehn Uhr, acht Uhr | `14 Uhr`, `8 Uhr` (a time overrides the rule for small numbers) | same | |
-| colloquial time | halb drei, viertel nach acht, dreiviertel acht | words stay | same | |
+| colloquial time | halb neun, viertel nach acht, dreiviertel acht | words stay | same | |
 | digit string | null sechs fünf null neun acht sieben sechs fünf vier | `0650 987654` (grouped after a known mobile prefix) | own prefixes | D3 |
 | numbers with `Strich` | zweitausendachtundzwanzig Strich null fünf | `2028-05` | same | |
 | version and address numbers | zwei Punkt eins | `2.1` | same | |
@@ -261,8 +267,9 @@ Month names include `Jänner` and `Feber` (AT) and are never replaced by `Januar
 ### 4.6 Gender forms
 
 Never generated by the stage; written only when spoken. "Lehrer Doppelpunkt innen" → `Lehrer:innen`, "Lehrer Sternchen
-innen" → `Lehrer*innen`, "Kolleg Unterstrich innen" → `Kolleg_innen`: the mark is glued on both sides and the next
-word is not capitalised when it is `innen` or `in`. A glottal-stop form the recognizer already wrote (`Lehrer:innen`)
+innen" → `Lehrer*innen`, "Kolleg Unterstrich innen" → `Kolleg_innen`: the mark is glued on both sides only when the next
+word is `innen`, which stays lowercase. The singular `in` is excluded, because "Folgendes Doppelpunkt in der Schule"
+is an ordinary colon; spoken singular forms (`Lehrer:in`) are part of D4. A glottal-stop form the recognizer already wrote (`Lehrer:innen`)
 stays as it is. Whether to support this at all is decision D4 (proposal: yes, as described).
 
 ## 5. Ambiguity
@@ -278,19 +285,24 @@ context on each side; the first rule that fires decides; the last rule is "comma
    `192.168.0.1`).
 3. Before a top-level domain of a built-in list (`at`, `de`, `ch`, `com`, `org`, `net`, `eu`, `io`, `li`, …) and after
    a word without a mark → glued `.`, the domain stays lowercase, no capital after it.
-4. Before a time (`acht Uhr`, `acht`, `halb neun`) → word (`Punkt 8 Uhr`).
+4. Before a number followed by `Uhr` (`acht Uhr`, `acht Uhr fünfzehn`) → word (`Punkt 8 Uhr`). A bare number after
+   `Punkt` does not count ("fertig Punkt zwei Dinge fehlen" is a sentence end).
 5. In a fixed idiom of a built-in list (`Punkt für Punkt`, `ohne Punkt und Komma`, `der springende Punkt`, `auf den
    Punkt`, `toter Punkt`) → word.
 6. After a German determiner, quantifier or contracted preposition (`der`, `die`, `das`, `den`, `dem`, `des`, `ein…`,
-   `kein…`, `dies…`, `jed…`, `welch…`, `mein…`, `unser…`, `am`, `beim`, `im`, `vom`, `zum`), possibly with up to two
-   inflected adjectives between them (`ein großes Fragezeichen`) → word.
+   `kein…`, `dies…`, `jed…`, `welch…`, `mein…`, `unser…`, `am`, `beim`, `im`, `vom`, `zum`) that agrees in gender with
+   the command word, possibly with up to two adjectives between them (`ein großes Fragezeichen`) → word. An adjective
+   is a lowercase word ending in `-e`, `-en`, `-er`, `-es` or `-em`; a capitalised word between them is a noun and
+   ends the rule ("Ende des Satzes Punkt" stays a command). This relies on the recognizer's noun capitalisation;
+   lowercase-only input falls back to one word of look-back. A neuter command word after `das` stays a word (11 in
+   2.2): the known limit, documented by row a21.
 7. After `zu`, `unter` or at the start of a dictation and before a number (`zu Punkt drei`) → word (agenda item).
 8. Otherwise → command.
 
 The same pattern covers `Komma` (rule 2 makes a decimal comma; 5 and 6 as for `Punkt`), `Strich` (only between two
 numbers, otherwise a word: "unterm Strich"), `Klammer` (only with `auf`/`zu`/`öffnen`/`schließen`), `Zeile` and
 `Absatz` (multi-word commands also respect rule 6: "die neue Zeile"), and `Doppelpunkt`, `Sternchen`, `Unterstrich`
-(gender glue, 4.6). Scratch (`alles löschen`) counts only at the end of the dictation or when a sentence mark from the
+(gender glue only before `innen`, 4.6). Scratch (`alles löschen`) counts only at the end of the dictation or when a sentence mark from the
 recognizer follows it, and never after a modal verb (`müssen`, `sollen`, `kann`, …) or before a relative pronoun
 (`was`, `die`, `der`, `das`); this closes the swallowed-start case of 2.2.
 
@@ -374,10 +386,10 @@ Expected outputs follow the proposed defaults; rows tagged with a decision chang
 | n02 | DE,AT | Die Miete beträgt tausendzweihundertfünfzig Euro | `Die Miete beträgt 1.250 €` | D2 |
 | n03 | CH | Das Velo kostet zweitausendvierhundert Franken fünfzig | `Das Velo kostet CHF 2'400.50` | D2 |
 | n04 | * | Die Strecke ist sieben Komma zwei Kilometer lang | `Die Strecke ist 7,2 Kilometer lang` | |
-| n05 | * | Wir sind seit drei Wochen hier | `Wir sind seit drei Wochen hier` | D2 |
+| n05 | * | Wir bleiben vier Tage | `Wir bleiben vier Tage` | D2 |
 | n06 | * | Das Treffen ist um vierzehn Uhr | `Das Treffen ist um 14 Uhr` | |
 | n07 | DE,AT | Der Bus fährt um acht Uhr fünfzehn | `Der Bus fährt um 8:15` | D2 |
-| n08 | * | Wir treffen uns um halb drei | `Wir treffen uns um halb drei` | |
+| n08 | * | Wir treffen uns um viertel neun | `Wir treffen uns um viertel neun` | |
 | n09 | AT | Das ist am zweiten Jänner | `Das ist am 2. Jänner` | |
 | n10 | * | Am fünften Mai zweitausendachtundzwanzig geht es los | `Am 5. Mai 2028 geht es los` | |
 | n11 | * | Sie ist neunzehnhundertneunundneunzig geboren | `Sie ist 1999 geboren` | |
@@ -406,6 +418,11 @@ Expected outputs follow the proposed defaults; rows tagged with a decision chang
 | a16 | * | Die Kolleg Unterstrich innen kommen | `Die Kolleg_innen kommen` | D4 |
 | a17 | DE | Das ist mein Dash Board | `Das ist mein Dash Board` | D1 |
 | a18 | * | Wir sehen uns um 8 Uhr. Punkt. | `Wir sehen uns um 8 Uhr.` | |
+| a19 | * | Ende des Satzes Punkt | `Ende des Satzes.` | |
+| a20 | * | Ich nehme das Punkt | `Ich nehme das.` | |
+| a21 | * | Was ist das Fragezeichen | `Was ist das Fragezeichen` | (limit of the rules, 2.2 item 11) |
+| a22 | * | Das ist fertig Punkt zwei Dinge fehlen noch | `Das ist fertig. Zwei Dinge fehlen noch` | |
+| a23 | * | Folgendes Doppelpunkt in der Schule | `Folgendes: in der Schule` | D4 |
 | r01 | CH | Liebe Grüße aus der Straße | `Liebe Grüsse aus der Strasse` | |
 | r02 | AT | Im Jänner und im Feber ist es kalt | `Im Jänner und im Feber ist es kalt` | |
 | r03 | CH | Wir parkieren das Velo beim Spital | `Wir parkieren das Velo beim Spital` | |
@@ -441,20 +458,22 @@ Everything belongs in `dictate-finish`: section 2.1 of `PLAN-phase-1-core-split.
 input, punctuation, corrections, shortcuts, vocabulary prompt" to it, and its allow list in `scripts/deps-policy.txt:164`
 needs no new entry (no new dependency: rules and lists are plain Rust and static data). New modules:
 `crates/dictate-finish/src/{lang.rs, numbers.rs, rules.rs}`; the region becomes a field of `FinishOptions` (default
-DE), filled by the caller in `src/pipeline/mod.rs:56`.
+DE), filled by the caller in the `FinishOptions` literal at `src/pipeline/mod.rs:55`.
 
 ### 7.2 Conflicts with the running Phase 1 blocks
 
 - **Block 6** (service on the core session) touches `src/daemon.rs`, `src/audio*`, `src/preroll.rs`, `src/simulate.rs`
   and `src/bench.rs`: no overlap. This block does not change `src/bench.rs` while block 6 owns it.
 - **Block 7** moves `src/gui/**` and `src/config.rs` and changes one `include_str!` path in the test
-  `gui_fallback_table_in_sync` (`commands.rs:539`, note N4). Any new row in `COMMANDS` needs the GUI copy in
-  `src/gui/pages/commands.rs` updated (sync test), and the region option needs a configuration key. So new table rows
-  and the key wait for block 7.
+  `gui_fallback_table_in_sync` (`commands.rs:539`, note N4). That is one line in the file G1 and G3 also edit: a
+  mechanical rebase conflict for whichever merges second, nothing more. Any new command in `COMMANDS` needs the GUI
+  copy in `src/gui/pages/commands.rs` updated (sync test), and the region option needs a configuration key, so new
+  commands and the key wait for block 7. Extra spoken forms of existing commands do not: the GUI copy shows only the
+  first German phrase (`table_json`, `commands.rs:353`).
 - **Block 12** splits the configuration into `dictate.toml` and friends. The region key either lands before block 12
   starts (then block 12 carries it over like any key) or is added to block 12's key list; nox decides when scheduling.
-- **Can start now:** G1 and G3. They touch only `crates/dictate-finish/**` (without the table rows and without the
-  sync test), the new test files, and one line in `src/pipeline/mod.rs`.
+- **Can start now:** G1 and G3. They touch only `crates/dictate-finish/**` (no new commands, no change to the sync
+  test), the new test files, and the `FinishOptions` literal in `src/pipeline/mod.rs`.
 
 ### 7.3 Blocks
 
@@ -473,12 +492,13 @@ header; no block logs text (the existing privacy tests stay green).
 **G1: test harness, language split, ambiguity rules, scratch guard (start now).**
 - Goal: `tests/german.rs` and `set.tsv` version 1 with the seed rows of 6.2 that do not need new commands, numbers or
   regions; German and English phrase and context lists separated (4.2); the decision lists of 5.1 for the existing
-  commands; the scratch guard; multi-word commands respect rule 6; `phrases()` built once; `Region` in `FinishOptions`
+  commands; the scratch guard; multi-word commands respect rule 6; the verified extra AT and CH forms of existing
+  commands (`Beistrich`, `Trennstrich`, …; source named in the PR); `phrases()` built once; `Region` in `FinishOptions`
   (only DE reachable from the service); the rule-coverage test and the no-command corpus; the latency test (B5,
   ignored).
 - Files: `crates/dictate-finish/src/{commands,lib,lang,rules}.rs`, `crates/dictate-finish/tests/**`,
   `src/pipeline/mod.rs` (one field).
-- Acceptance: rows p01–p06, l01, l02, l04, e01–e05, a01, a03, a05, a06, a08, a10, a13, a17, a18 green; all existing
+- Acceptance: rows p01–p06, l01, l02, l04, e01–e05, a01, a03, a05, a06, a08, a10, a13, a17–a22 green; all existing
   tests green except `whisper_mark_before_paragraph_stays`, which changes with D6; B4 text part 0 failures; latency
   before and after in the PR.
 - Check: `DICTATE_TEST_ROOT=/home/data/stt-test scripts/check.sh --only fmt,xref,deps,clippy,unit`.
@@ -493,11 +513,11 @@ header; no block logs text (the existing privacy tests stay green).
 - Check: as G1.
 
 **G2: new commands and regional phrases (after block 7 is merged).**
-- Goal: commands 8–20 of 4.1, `Beistrich` and the other verified AT/CH phrases, `ß`/`ss` matching, the pause-comma rule
+- Goal: commands 8–20 of 4.1 with their AT/CH forms, `ß`/`ss` matching, the pause-comma rule
   for brackets and quotes, the gender glue of 4.6; GUI copy updated; each AT/CH form checked against a public reference
   (source named in the PR).
 - Files: `crates/dictate-finish/src/{commands,rules}.rs`, the GUI command page at its post-block-7 path, tests.
-- Acceptance: all p-rows, a12, a14–a16 green; `gui_fallback_table_in_sync` and `table_has_both_languages` green.
+- Acceptance: all p-rows, a12, a14–a16, a23 green; `gui_fallback_table_in_sync` and `table_has_both_languages` green.
 - Check: `scripts/check.sh --only fmt,xref,deps,clippy,unit,gui`.
 
 **G4: region end to end (after G2, G3 and block 7; before block 12 or inside its key list).**
@@ -536,7 +556,7 @@ header; no block logs text (the existing privacy tests stay green).
 | D1 | English command phrases in German dictation | multi-word English phrases stay, single English words only in English dictation |
 | D2 | Number style: words up to twelve in running text; thousands separator from five digits (always with currency); time `8:15` without `Uhr` (as in the December references) or `8:15 Uhr`; `€` after the amount; CH `CHF 1'200.50` with apostrophe; percent with a space | as written in 4.3 |
 | D3 | Group phone numbers after a known mobile prefix per region | yes, AT, DE and CH mobile prefixes only, otherwise one digit string |
-| D4 | Spoken gender forms (`:innen`, `*innen`, `_innen`) | support as in 4.6, never generate |
+| D4 | Spoken gender forms (`:innen`, `*innen`, `_innen`); singular forms (`:in`) | plural forms as in 4.6, never generated; singular forms not supported (collide with the preposition `in`) |
 | D5 | Source of the region | key in the dictation configuration, default from the system locale (`de_AT`, `de_CH`, otherwise DE) |
 | D6 | Next line after a comma and a break starts lowercase (letter style) | yes; changes one existing test |
 | D7 | Scratch only at the end of a dictation or before a recognizer mark | yes (5.1) |
