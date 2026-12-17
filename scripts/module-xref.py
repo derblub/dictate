@@ -17,7 +17,8 @@ Usage:
 
 Findings (block 2 acceptance): a module cycle; a path `palette` <-> `diagnose` or tool -> `daemon`; `&Config` in
 `stream`, `filter`, `gain` or `src/engine` (tests included; `&mut Config`, `Config` by value and `Arc<Config>` count
-as well); `env::var`, `env::vars` and imports of them in `engine`, `stream`, `filter`, `gain` or `preroll`.
+as well); `env::var`, `env::vars` and imports of them in `engine`, `stream`, `filter`, `gain` or `preroll`. Both
+rules also cover the crate `dictate-core` (`crates/dictate-core/src`), where that code lives since block 4.
 """
 
 import re
@@ -30,8 +31,11 @@ SRC = ROOT / "src"
 TOOLS = ("palette", "diagnose", "actions")
 FORBIDDEN = [("palette", "diagnose"), ("diagnose", "palette")] + [(t, "daemon") for t in TOOLS]
 # Core candidates take option structs, not the configuration, and read no environment (the binaries pass values in).
-NO_CONFIG = ["stream.rs", "filter.rs", "gain.rs", "engine"]
-NO_ENV = ["engine", "stream.rs", "filter.rs", "gain.rs", "preroll.rs"]
+# Since block 4 the code of `stream`, `filter` and `gain` lives in the crate `dictate-core` (`src/` keeps thin
+# re-exports); a name with a `/` is a path from the repository root and is checked as well.
+CORE_CRATE = "crates/dictate-core/src"
+NO_CONFIG = ["stream.rs", "filter.rs", "gain.rs", "engine", CORE_CRATE]
+NO_ENV = ["engine", "stream.rs", "filter.rs", "gain.rs", "preroll.rs", CORE_CRATE]
 # The rule is "no configuration in a core module": the type in any position (`&Config`, `&mut Config`, by value,
 # `Arc<Config>`). Constants of `config` (`MAX_GAIN_DB_LIMIT`) are not the type. One use is allowed: the filter test
 # takes the default blocklist from `Config::default().blocklist` (no value of a configuration is passed on).
@@ -44,7 +48,7 @@ ENV_PAT = re.compile(rf"\benv::{ENV_FUNCS}\b|\buse\s+(?:std::)?env::\{{[^}}]*\b{
 def files_of(names: list[str]) -> list[Path]:
     out = []
     for name in names:
-        path = SRC / name
+        path = ROOT / name if "/" in name else SRC / name
         out.extend(sorted(path.rglob("*.rs")) if path.is_dir() else [path])
     return out
 

@@ -1,0 +1,17 @@
+# Copyright (C) 2026 Daniel Kurdoghlian
+# Pushing Pixels, Vienna <https://pushingpixels.at>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "dictate-core"
+description = "Speech core of dictate: gain, VAD gating, phrase cutting, streaming agreement and final pass (no UI, no audio server, no network)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Only the dependencies of section 2.1 of PLAN-phase-1-core-split.md: std, anyhow and the tracing facade. No engine, no
+# configuration file, no audio server, no UI, no network (checked by scripts/check-deps.sh).
+[dependencies]
+anyhow = "1"
+tracing = "0.1"

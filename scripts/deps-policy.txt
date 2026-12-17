@@ -23,8 +23,29 @@
 # Comments stand on their own line. Any other line form (wrong field count, unknown verb or set, a `#` after a rule, a
 # crate outside the workspace, `onnx` for a crate without it) and a policy without rules fail the step; nothing is
 # skipped (tests: tests/deps/run.sh).
-# A rule is added in the block of the plan that makes it true and never relaxed afterwards. Only the rules marked
-# "from block 3" in the plan exist so far; each later block adds its own.
+# A rule is added in the block of the plan that makes it true and never relaxed afterwards. The rules marked "from
+# block 3" and "from block 4" in the plan exist so far; each later block adds its own.
+
+# --- dictate-core: the speech core. No other dictate-* crate, no engine, no audio server, no UI or compositor, no
+# network, no configuration file and no signal handling (from block 4).
+dictate-core  deny  dictate-*
+dictate-core  deny  whisper-rs*
+dictate-core  deny  ort
+dictate-core  deny  ort-sys
+dictate-core  deny  libpulse*
+dictate-core  deny  gtk4*
+dictate-core  deny  niri-ipc
+dictate-core  deny  wayland-*
+dictate-core  deny  eframe
+dictate-core  deny  egui
+dictate-core  deny  rustls*
+dictate-core  deny  socket2
+dictate-core  deny  httparse
+dictate-core  deny  url
+dictate-core  deny  webpki-roots
+dictate-core  deny  dirs
+dictate-core  deny  toml*
+dictate-core  deny  signal-hook*
 
 # --- dictate-guard: secret filter and SecretText. No network, no UI, no other dictate-* crate (from block 3).
 dictate-guard  deny  rustls*

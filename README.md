@@ -745,7 +745,7 @@ The most important keys:
 **Quiet microphones:** Silero VAD depends on the level and recognizes speech around −40 dBFS only in fragments. dictate
 therefore raises the speech level of each recording to about −20 dBFS before VAD and Whisper, by at most
 `max_gain_db` (Settings › Audio › "Boost quiet input up to"). Loud audio is never lowered, pure noise never raised;
-the system volume of the microphone stays untouched. Details and measurements in `src/gain.rs`.
+the system volume of the microphone stays untouched. Details and measurements in `crates/dictate-core/src/gain.rs`.
 
 Text actions, `[actions]`:
 

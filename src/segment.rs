@@ -24,14 +24,9 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! A piece of recognised text with its time span: what every engine returns and what the filter and the streamer
-//! read. One home for the type in the core, so the filter does not link the engines (block 2 of the phase 1 plan).
+//! A piece of recognised text with its time span.
+//!
+//! The code lives in `dictate-core` (phase 1, block 4 of `PLAN-phase-1-core-split.md`); this path stays for existing
+//! callers.
 
-/// Recognised text of one segment, its start and end in milliseconds and the probability that it is no speech.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Segment {
-    pub text: String,
-    pub t0_ms: i64,
-    pub t1_ms: i64,
-    pub no_speech_prob: f32,
-}
+pub use dictate_core::segment::*;
