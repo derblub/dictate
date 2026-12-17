@@ -34,6 +34,8 @@
 //! - [`filter`]: hallucination filter and text smoothing.
 //! - [`stream`]: the [`Streamer`] of one dictation session (phrase buffer, VAD gating, partial passes,
 //!   LocalAgreement-2, commit, final pass) and its [`SessionOptions`].
+//! - [`session`]: a [`Session`] on its own thread with a bounded input queue, session number and events (level, running
+//!   text, final text, abort), the API of section 2.3 of the plan.
 //! - [`level`]: the input level for the overlay.
 //! - [`preroll`]: the ring of the pre-roll buffer (samples of the last 500 ms by capture time).
 //!
@@ -48,8 +50,10 @@ pub mod level;
 pub mod preroll;
 pub mod recognizer;
 pub mod segment;
+pub mod session;
 pub mod stream;
 
 pub use recognizer::{Capabilities, DecodeOpts, Recognizer};
 pub use segment::Segment;
+pub use session::{AbortReason, AudioBlock, Event, EventSink, FeedError, Session, SessionId, StreamTranscriber, Transcriber};
 pub use stream::{Partial, SessionOptions, Streamer};

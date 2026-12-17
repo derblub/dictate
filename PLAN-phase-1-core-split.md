@@ -424,6 +424,24 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   in `src/preroll.rs`, the old names are re-exported, and the test that keeps sample-derived tracing out of the standing
   path also reads the core's ring. **4c:** `Session`, `tests/core_vs_daemon.rs`, tests for backpressure and audio loss.
 
+- **4c result (17.12.2026):** `crates/dictate-core` holds `session`. `Session` runs the logic of the daemon's engine
+  thread on its own thread behind a `Transcriber` seam (the methods of `daemon::Session`; `StreamTranscriber` is the
+  streamer over a `Recognizer`): backlog in one push and at most one pass, one second of backoff after a failed pass,
+  three failures or an overrun end the session, `max_listen_s` of audio ends it like a stop. The bounded queue
+  (`queue_blocks`, default 1,000 blocks) loses a block that finds it full and ends the session with `AudioLost`.
+  `tests/core_vs_daemon.rs` runs the four fixture scenarios of block 1 and one with failing passes through the daemon
+  and through `Session` with the same mock session and compares end, failed passes and abort reasons; the daemon side
+  also equals the recorded fixture.
+- **Deviations from section 2.3 found in 4c:** `max_listen_s` ends with the text, as the service does (the fixture
+  `max-listen` types it), so there is no `AbortReason::TooLong`; `AudioLost` and `EngineFailed` carry the message the
+  service shows. A failed preview is its own event (`PassFailed`), because the service reports it and goes on.
+  `Event::Level` carries the speech flag of the overlay besides `rms_db`. `feed` returns `FeedError` (`QueueFull`, `Ended`,
+  `OtherSession`) instead of `Backpressure`. `EventSink` is `Send + Sync`, because levels come from the caller's thread
+  and the other events from the session's thread. `finish`, `cancel` and `audio_lost` return an `Ending` whose `wait`
+  gives the transcriber back, so the service can keep a loaded model for the next session (block 6). `SessionOptions`
+  is the streamer's struct with `language`, `max_listen_s` and `queue_blocks` added; `threads` stays with the engine
+  options, the recogniser is loaded with it. `Session::start` takes one recogniser (VAD inside, see 4a).
+
 ### Block 5: `dictate-engines` and `dictate-finish`
 
 - **Goal:** move `engine/*`, the model catalogue and checks of `models.rs` and the CUDA fallback plan into

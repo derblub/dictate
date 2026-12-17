@@ -46,8 +46,9 @@ use crate::recognizer::{DecodeOpts, Recognizer};
 use std::ops::Range;
 use std::time::Instant;
 
-/// Settings of a dictation session that the streamer reads. The caller builds them from its configuration
-/// (`dictate::core_options::session`); the streamer reads no configuration file and no environment.
+/// Settings of a dictation session. The caller builds them from its configuration (`dictate::core_options::session`);
+/// the core reads no configuration file and no environment. The streamer reads the passes, the phrase cutting, the gain,
+/// the blocklist and the prompt; [`crate::session::Session`] also reads the language, the length limit and the queue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionOptions {
     /// Distance between two passes (at least 20 ms)
@@ -65,7 +66,19 @@ pub struct SessionOptions {
     /// Fixed part of the prompt in front of the committed text: initial prompt and vocabulary terms, already cut to
     /// their length (`pipeline::vocabulary::prompt_base`)
     pub initial_prompt: String,
+    /// Language of this session for recognisers with a language hint (`None` = the one the recogniser was loaded
+    /// with, a profile may name another)
+    pub language: Option<String>,
+    /// The session ends by itself like a stop after this much audio, in seconds (0 = no limit)
+    pub max_listen_s: u64,
+    /// Bound of the input queue of [`crate::session::Session`] in blocks; a block that finds it full is lost and ends
+    /// the session
+    pub queue_blocks: usize,
 }
+
+/// Default bound of the input queue: ten seconds of 10-ms capture blocks. A pass that takes longer than that has
+/// stopped working; normal passes on the CPU take well under a second, and the backlog goes in one push.
+pub const QUEUE_BLOCKS: usize = 1000;
 
 impl Default for SessionOptions {
     /// The numbers of the default configuration, without blocklist and prompt (a test in `core_options` keeps the
@@ -79,6 +92,9 @@ impl Default for SessionOptions {
             final_beam_size: 1,
             blocklist: Vec::new(),
             initial_prompt: String::new(),
+            language: None,
+            max_listen_s: 120,
+            queue_blocks: QUEUE_BLOCKS,
         }
     }
 }
