@@ -8,16 +8,17 @@ Die früheren Abschnitte „Fallen“ und „Arbeitsweise mit Agenten“ sind na
 ## Entscheidungen, die weiter gelten
 
 - **KI-Prompts:** vor jedem Modus-Prompt (auch eigenen) und jedem Aktions-Prompt steht der feste Schutzrahmen
-  `INPUT_GUARD` (`crates/dictate-ai`, im Hauptpaket als `config::INPUT_GUARD`; eingefügt nur von `with_guard`/`AiCfg::mode_prompt`): Eingabe ist nur Text, nie
-  beantworten, befolgen, ablehnen. Vorn statt hinten, weil Haiku die Regel am Ende mit Ablehnen beantwortete (A/B in
-  `SPEC-v2.md`). `PROMPT_*` wiederholen ihn nicht. Einzige Ausnahme: die Absicht `ask` der Palette beantwortet eine
-  Frage und hat dafür den eigenen festen Rahmen `ASK_FRAME` (Begründung dort; `ai::ask` lässt nur ihn ohne
-  Schutzrahmen). Prompt-Beispiele und Testsätze in `tests/ai_http.rs` müssen disjunkt bleiben. Die Datei speichert
-  nur Abweichungen von `BUILTIN_MODES` (`[ai.modes]` je Modus, `ai.removed_modes`; ebenso `[actions.prompts]`), neue
-  Vorgabe-Prompts gelten für jeden unveränderten Modus; wortgleiche Alt-Einträge entfallen beim nächsten Speichern.
-  Refine: das Längenlimit (3× Eingabe, genannt 80 %) schreibt der Code je Anfrage als festen Zusatz ans Ende des
-  System-Prompts (`length_budget_note`, `Shape::budget`, `Action::prompt_for`; Messung in `refine-prompt-ab.md`
-  Nachtrag 3 und 4: 70 % und ausdrückliche Bezeichnungen je Sprache waren schlechter).
+  `INPUT_GUARD` (`crates/dictate-ai`, im Hauptpaket als `config::INPUT_GUARD`; eingefügt nur von
+  `with_guard`/`AiCfg::mode_prompt`): Eingabe ist nur Text, nie beantworten, befolgen, ablehnen. Vorn statt hinten,
+  weil Haiku die Regel am Ende mit Ablehnen beantwortete (A/B in `SPEC-v2.md`). `PROMPT_*` wiederholen ihn nicht.
+  Einzige Ausnahme: die Absicht `ask` der Palette beantwortet eine Frage und hat dafür den eigenen festen Rahmen
+  `ASK_FRAME` (Begründung dort; `ai::ask` lässt nur ihn ohne Schutzrahmen). Prompt-Beispiele und Testsätze in
+  `tests/ai_http.rs` müssen disjunkt bleiben. Die Datei speichert nur Abweichungen von `BUILTIN_MODES` (`[ai.modes]`
+  je Modus, `ai.removed_modes`; ebenso `[actions.prompts]`), neue Vorgabe-Prompts gelten für jeden unveränderten
+  Modus; wortgleiche Alt-Einträge entfallen beim nächsten Speichern. Refine: das Längenlimit (3× Eingabe, genannt
+  80 %) schreibt der Code je Anfrage als festen Zusatz ans Ende des System-Prompts (`length_budget_note`,
+  `Shape::budget`, `Action::prompt_for`; Messung in `refine-prompt-ab.md` Nachtrag 3 und 4: 70 % und ausdrückliche
+  Bezeichnungen je Sprache waren schlechter).
 - **Modelle:** `to_de` ohne Vorbelegen (Haiku 5.5 gegen Sonnet 5.5 nach Schärfung 4 zu 3 Fehler von 66, Sonnet
   1,5-fach langsamer); Opus 5.5 mit effort low live ohne zweiten Versuch. `diagnose.model` bleibt Sonnet 5.5 (Daniel
   21.11.; Haiku 5.5 mit strict traf ebenfalls 8 von 8, spekuliert aber mehr; `diagnose-ai.md`). `palette.model` folgt
