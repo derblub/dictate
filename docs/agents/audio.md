@@ -6,7 +6,7 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
 
 - **Ohne Silero-VAD erfindet Whisper in Pausen „Vielen Dank.“** VAD nie abschalten.
 - **Silero-VAD ist pegelabhängig**: leise Mikrofone (Brio, Sprache um −40 dBFS) nur mit Eingangsverstärkung
-  (`src/gain.rs`, `max_gain_db`, Standard 30). Finaler Durchlauf: Schnittkanten weich (`edge_fade_ms`), Pausen unter
+  (`crates/dictate-core/src/gain.rs`, `max_gain_db`, Standard 30). Finaler Durchlauf: Schnittkanten weich (`edge_fade_ms`), Pausen unter
   `span_join_ms` bleiben; harte Schnitte kippten Whisper („Test 1, 2, 3“ → „Test“). E2E: `tests/daemon_pulse_real.rs`.
 
 - **Vorlauf-Puffer** (F5 Schritt 3, `src/preroll.rs`, `src/audio/pulse_capture.rs`, `features.preroll`, Standard aus): ein

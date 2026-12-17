@@ -406,6 +406,17 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   Pulse, GTK or network; tests for backpressure and audio loss.
 - **Check:** `scripts/check.sh --only fmt,deps,licenses,clippy,unit,speech`.
 - **Rules:** audio and transcripts never in logs (`docs/agents/audio.md`); Silero VAD on.
+- **Split (17.12.2026):** the old paths stay as thin re-exports, so git pairs no renames and the moved files count in
+  full; the preflight estimate passed 1,500 changed lines and block 4 is two pull requests. **4a:** the decisions of
+  section 4, the crate `dictate-core` with `stream`, `gain`, `filter`, `segment` and the engine trait (`Recognizer`,
+  still offered as `dictate::engine::Engine` with `DecodeOpts` and `Capabilities`), the `deps` rules of the core and the
+  `xref` rules extended to the crate. **4b:** the PCM ring of `preroll` and the level meter of `audio`, `Session` with
+  bounded queue, events and session number, `tests/core_vs_daemon.rs`, tests for backpressure and audio loss.
+- **Deviations found in 4a:** the trait keeps `speech_ranges` (Silero VAD) until block 5, because one engine object owns
+  model and VAD context today and the streamer asks the same object for both; the separate `Vad` of section 2.3 comes
+  with `dictate-engines`. `MAX_GAIN_DB_LIMIT` exists in the core and in `config.rs` (a test in `core_options` keeps them
+  equal), because `config.rs` is compiled into `dictate-ui` and `dictate-settings` by `#[path]` until block 7. The
+  filter tests stay in `src/filter.rs`, because they read the default blocklist of the configuration.
 
 ### Block 5: `dictate-engines` and `dictate-finish`
 

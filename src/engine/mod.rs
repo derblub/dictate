@@ -38,7 +38,8 @@ mod whisper;
 /// Engines return [`Segment`]s; the type lives in the core (`crate::segment`).
 pub use crate::segment::Segment;
 use anyhow::Result;
-use std::ops::Range;
+/// The engine trait, its decode options and capabilities live in `dictate-core` (phase 1, block 4); the old names stay.
+pub use dictate_core::recognizer::{Capabilities, DecodeOpts, Recognizer as Engine};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -364,45 +365,6 @@ pub fn check_profile_cuda(model_path: &Path, env: &CudaFallbackEnv) -> Option<St
     }
 }
 
-/// Parameter eines Durchlaufs. `audio_ctx` und `beam_size` sind Begriffe von Whisper; Engines, die sie nicht
-/// kennen, ignorieren sie.
-#[derive(Debug, Clone)]
-pub struct DecodeOpts<'a> {
-    /// Encoder-Kontext in Frames (1500 = volle 30 s); kleiner = schneller, nur für Zwischenstände.
-    pub audio_ctx: Option<i32>,
-    /// 1 = Greedy, >1 = Beam Search
-    pub beam_size: usize,
-    /// Vokabular-Prompt; wirkt nur bei `Capabilities::vocabulary_prompt` (siehe [`Capabilities::prompt`])
-    pub prompt: &'a str,
-}
-
-/// Was eine Engine kann und braucht.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Capabilities {
-    /// Die Engine wertet einen Prompt (Vokabular-Begriffe, Ende des festgeschriebenen Texts) aus.
-    pub vocabulary_prompt: bool,
-    /// Die Engine nimmt eine feste Sprache (Konfiguration, Profil) entgegen; sonst erkennt sie die Sprache selbst.
-    pub language_hint: bool,
-    /// Größte Audiolänge, die eine Vorschau je Durchlauf neu berechnen darf (`None` = keine Grenze). Mit `Some`
-    /// rechnet `stream.rs` nur das letzte Fenster neu und hält den Text davor fest (`PLAN-features.md` 3.1); die
-    /// Engine liefert dann in `decode_partial` ein Segment je Wort mit Zeiten, deren Texte das Leerzeichen am
-    /// Wortanfang selbst tragen (der Aufrufer setzt sie unverändert zusammen).
-    pub preview_window: Option<Duration>,
-    /// Der erste Durchlauf ist deutlich langsamer als die folgenden, [`warm_up`] lohnt nach dem Laden.
-    pub warmup: bool,
-}
-
-impl Capabilities {
-    /// Der Prompt für diese Engine: leer, wenn sie keinen auswertet.
-    pub fn prompt<'a>(&self, prompt: &'a str) -> &'a str {
-        if self.vocabulary_prompt {
-            prompt
-        } else {
-            ""
-        }
-    }
-}
-
 /// Capabilities of the Whisper engine.
 pub const WHISPER_CAPABILITIES: Capabilities = Capabilities { vocabulary_prompt: true, language_hint: true, preview_window: None, warmup: true };
 
@@ -421,31 +383,6 @@ pub const fn capabilities_for_engine(engine: crate::models::Engine) -> Capabilit
 /// Capabilities inferred from a model path without loading the engine (used by Settings and daemon checks).
 pub fn capabilities_for_path(path: &std::path::Path) -> Capabilities {
     capabilities_for_engine(crate::models::engine_for_path(path))
-}
-
-/// Eine Erkennungs-Engine. Aufrufe brauchen `&mut self`; es läuft höchstens ein Durchlauf gleichzeitig. Drop gibt
-/// Modell und Speicher (bei CUDA den VRAM) frei.
-pub trait Engine: Send {
-    fn capabilities(&self) -> Capabilities;
-    /// Zwischenstand einer laufenden Phrase: ein Segment ohne Zeitstempel, ohne Temperatur-Fallback und mit einer
-    /// Obergrenze für die Länge nach Audiolänge (jeder Fallback ist ein weiterer kompletter Lauf, im Test bis 2,7 s
-    /// statt 150 ms; Wiederholungsschleifen dürfen den Takt nicht sprengen).
-    fn decode_partial(&mut self, pcm: &[f32], opts: &DecodeOpts) -> Result<Vec<Segment>>;
-    /// Endgültiger Durchlauf über eine abgeschlossene Phrase.
-    fn decode_final(&mut self, pcm: &[f32], opts: &DecodeOpts) -> Result<Vec<Segment>>;
-    /// Sprachabschnitte als Sample-Bereiche (16 kHz) laut Silero-VAD
-    fn speech_ranges(&mut self, pcm: &[f32]) -> Result<Vec<Range<usize>>>;
-    /// Sprache für die folgenden Durchläufe (`None` = aus der Konfiguration); nur für Engines mit
-    /// `Capabilities::language_hint`, der Aufrufer fragt das vorher ab.
-    fn set_language(&mut self, _lang: Option<&str>) {}
-    /// Ein kurzer Durchlauf über Stille, der den langsamen ersten Lauf vorwegnimmt (nur sinnvoll mit
-    /// `Capabilities::warmup`, Aufruf über [`warm_up`]).
-    fn warmup(&mut self) -> Result<()> {
-        let warm = vec![0.0f32; 16_000];
-        self.decode_partial(&warm, &DecodeOpts { audio_ctx: None, beam_size: 1, prompt: "" })?;
-        self.speech_ranges(&warm)?;
-        Ok(())
-    }
 }
 
 /// Lädt die Engine der Konfiguration. Einzige Stelle, die einen konkreten Typ nennt.
@@ -565,6 +502,7 @@ mod tests {
     }
 
     use super::*;
+    use std::ops::Range;
 
     /// Zeichnet auf, was eine Engine zu sehen bekommt
     #[derive(Default)]

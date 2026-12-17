@@ -69,6 +69,12 @@ mod tests {
         assert_eq!(SessionOptions { blocklist: cfg.blocklist.clone(), initial_prompt: prompt_base(&cfg), ..SessionOptions::default() }, opts);
     }
 
+    /// The core keeps its own copy of the gain limit (it reads no configuration); both must stay the same number.
+    #[test]
+    fn the_gain_limit_of_the_core_is_the_limit_of_the_configuration() {
+        assert_eq!(crate::gain::MAX_GAIN_DB_LIMIT, crate::config::MAX_GAIN_DB_LIMIT);
+    }
+
     #[test]
     fn every_field_comes_from_the_configuration() {
         let mut cfg =
