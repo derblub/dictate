@@ -5,11 +5,24 @@
 # Dependency rules of the workspace (PLAN-phase-1-core-split.md, section 2.1), checked by scripts/check-deps.sh (step
 # `deps` of scripts/check.sh and of the CI job `lint`).
 #
-# One rule per line:   crate  deny  package-pattern  [feature-set]
-#   crate            workspace package whose normal dependencies are checked (`cargo tree -e normal`)
-#   package-pattern  shell pattern on the package name (`rustls`, `gtk4*`, `dictate-*`); the crate itself never matches
-#   feature-set      optional: `no-default` (--no-default-features), `default` or `onnx` (--features onnx). Without
-#                    it the rule holds in every feature set.
+# One rule per line, fields separated by spaces:   crate  deny  package-pattern  [feature-set]
+#   crate            workspace member whose normal dependencies (`cargo tree -e normal`, host platform) are checked
+#   deny             the only verb
+#   package-pattern  shell glob on the package name as cargo prints it (`rustls`, `gtk4*`, `dictate-*`); `-` and `_`
+#                    differ, `|` is no alternative, the crate itself never matches
+#   feature-set      optional, compared exactly with one of the sets below; without it the rule holds in all of them:
+#                      no-default    the crate with --no-default-features
+#                      default       the crate with its default features
+#                      onnx          the crate with --features onnx, i.e. its default features plus onnx (only for a
+#                                    crate that declares onnx)
+#                      all-features  the crate with --all-features (every feature, also ones not named here)
+#                      workspace     the crate inside the unified build of all members with all their features: a
+#                                    package that a member's feature pulls into the crate's dependencies counts
+#                    A rule with a set is checked in that set only: `no-default` does not cover
+#                    `--no-default-features --features onnx`, `default` does not cover `onnx`.
+# Comments stand on their own line. Any other line form (wrong field count, unknown verb or set, a `#` after a rule, a
+# crate outside the workspace, `onnx` for a crate without it) and a policy without rules fail the step; nothing is
+# skipped (tests: tests/deps/run.sh).
 # A rule is added in the block of the plan that makes it true and never relaxed afterwards. Only the rules marked
 # "from block 3" in the plan exist so far; each later block adds its own.
 
