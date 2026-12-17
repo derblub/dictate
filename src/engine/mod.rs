@@ -25,6 +25,11 @@
 // Program grant you additional permission to convey the resulting work.
 
 //! The speech engines live in the crate `dictate-engines` (phase 1, block 5 of `PLAN-phase-1-core-split.md`); this path
-//! stays for existing callers.
+//! stays for existing callers. The list is explicit on purpose: a glob would also publish `dictate_engines::models` as
+//! `dictate::engine::models`, a second path next to `dictate::models`. A new public item of the crate root is added here.
 
-pub use dictate_engines::*;
+pub use dictate_engines::{
+    capabilities_for_engine, capabilities_for_path, check_profile_cuda, cuda_device_present, cuda_failure, decode_batch, fallback_disabled_by,
+    is_model_file_error, load, load_with_fallback, plan_global, warm_up, Capabilities, CudaFailure, CudaFallbackEnv, CudaLoadError, DecodeOptions, DecodeOpts,
+    Engine, EngineOptions, EngineStatus, GlobalPlan, LoadedEngine, ModelFileError, Segment, PARAKEET_CAPABILITIES, WHISPER_CAPABILITIES,
+};

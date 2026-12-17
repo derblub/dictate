@@ -1628,6 +1628,9 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
     #[test]
     fn default_paths_match_the_model_catalogue() {
         use dictate_engines::models::{find, parakeet_int8_path};
@@ -1639,9 +1642,6 @@ mod tests {
         }
         assert!(c.vad_model.ends_with(find("silero-v5.1.2").unwrap().files[0].name));
     }
-
-    use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn omitted_model_uses_build_default_and_explicit_model_wins() {
