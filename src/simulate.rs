@@ -246,8 +246,11 @@ pub fn apply_tune_env(tun: &mut Tuning, spec: &str) -> Result<()> {
     Ok(())
 }
 
+/// Entry point of the simulation: reads `DICTATE_NO_FALLBACK` here (the engine reads no environment) and passes the
+/// result down, as the simulation did before the engine took `allow_fallback`.
 pub fn run(cfg: &Config, file: &Path, realtime: bool) -> Result<()> {
-    run_with_fallback(cfg, file, realtime, true)
+    let allow_fallback = !crate::engine::fallback_disabled_by(std::env::var("DICTATE_NO_FALLBACK").ok().as_deref());
+    run_with_fallback(cfg, file, realtime, allow_fallback)
 }
 
 pub fn run_with_fallback(cfg: &Config, file: &Path, realtime: bool, allow_fallback: bool) -> Result<()> {
