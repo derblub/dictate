@@ -361,6 +361,9 @@ enum Msg {
     MeterFailed(u64, String),
     AudioOpened(u64, Duration),
     AudioFailed(u64, String),
+    /// The queue of the core session of this generation was full: audio was lost, the session ends with the text
+    /// before the gap (`live::Feed`); the recording stops
+    AudioCut(u64, String),
     /// Der dauerhaft offene Stream (`features.preroll`) hat seinen ersten Block gelesen / ist beendet; Generation des Streams
     StandingOpened(u64),
     StandingFailed(u64, String),
@@ -760,6 +763,8 @@ enum GlobalLoad {
 struct Live {
     feed: Arc<Feed>,
     end: Arc<live::EndSlot>,
+    /// Duration of the final pass (`live::Lent`)
+    final_ms: Arc<std::sync::atomic::AtomicU64>,
     /// Resolved path of the engine of this session
     model_path: PathBuf,
 }
@@ -770,6 +775,8 @@ struct Concluded {
     /// The engine panicked: it is gone, and the cache was dropped
     panicked: bool,
     audio_ms: u64,
+    /// Duration of the final pass
+    final_ms: u64,
     model_path: PathBuf,
 }
 
@@ -785,9 +792,11 @@ impl Worker {
         let opts = crate::core_options::service_session(&self.cfg, language);
         let end = Arc::new(live::EndSlot::default());
         let sink = live::ServiceSink::new(gen, self.core.clone(), end.clone());
-        let session = dictate_core::session::Session::start_with(SessionId(gen), live::Lent(slot), &opts, Box::new(sink));
+        let final_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let lent = live::Lent { engine: slot, final_ms: final_ms.clone() };
+        let session = dictate_core::session::Session::start_with(SessionId(gen), lent, &opts, Box::new(sink));
         feed.go_live(session);
-        self.live = Some(Live { feed, end, model_path: path });
+        self.live = Some(Live { feed, end, final_ms, model_path: path });
     }
 
     /// Ends the running session with its text (`cancel` = without) and waits for its end. The capture stops feeding it.
@@ -806,7 +815,8 @@ impl Worker {
                 let _ = self.core.send(Msg::Panicked(live::panic_message()));
             }
         }
-        Some(Concluded { end, panicked, audio_ms, model_path: live.model_path })
+        let final_ms = live.final_ms.load(Ordering::Relaxed);
+        Some(Concluded { end, panicked, audio_ms, final_ms, model_path: live.model_path })
     }
 
     /// A session whose engine panicked by itself is concluded before any other work, so no later load reuses the
@@ -814,6 +824,8 @@ impl Worker {
     fn reap(&mut self) {
         if self.live.as_ref().is_some_and(|l| l.end.panicked()) {
             self.conclude(true);
+            // no cancel follows a panic: the recording is over for the engine thread too
+            self.reset_counters();
         }
     }
 
@@ -1221,15 +1233,17 @@ impl Worker {
                 self.cfg = *cfg;
             }
             Work::Finish => {
-                let t = Instant::now();
                 let app = self.app.take();
                 let msg = match self.conclude(false) {
-                    Some(Concluded { end: Some(live::End::Text(raw)), panicked: false, audio_ms, model_path, .. }) => {
+                    Some(Concluded { end: Some(live::End::Text(raw)), panicked: false, audio_ms, final_ms, model_path }) => {
+                        // as before block 6: the final pass and the final stage, not the passes still running at the stop
+                        let t = Instant::now();
                         let (text, keys, error) = self.postprocess(&raw, app.as_deref());
                         if let Some(e) = error {
                             let _ = self.core.send(Msg::Error(e));
                         }
-                        FinalMsg { text, raw, keys, app, model_path: Some(model_path), cancelled: false, audio_ms, finalize_ms: t.elapsed().as_millis() as u64 }
+                        let finalize_ms = final_ms + t.elapsed().as_millis() as u64;
+                        FinalMsg { text, raw, keys, app, model_path: Some(model_path), cancelled: false, audio_ms, finalize_ms }
                     }
                     Some(c) => {
                         // The final pass failed, or the session ended by itself just before the stop. The sink's notice of
@@ -1243,7 +1257,7 @@ impl Worker {
                                 let _ = self.core.send(Msg::Error(m.clone()));
                             }
                         }
-                        FinalMsg::cancelled(c.audio_ms, t.elapsed().as_millis() as u64, (!c.panicked).then_some(c.model_path))
+                        FinalMsg::cancelled(c.audio_ms, c.final_ms, (!c.panicked).then_some(c.model_path))
                     }
                     // the model never became ready
                     None => FinalMsg::cancelled(0, 0, None),
@@ -1848,7 +1862,7 @@ impl Core {
         let pending_load = (self.loads_inflight > 0).then_some(self.load_seq);
         // The capture adapter of this recording: it holds the audio until the engine thread has the model ready and
         // started the core session, then feeds the session (`live::Feed`)
-        let feed = Feed::new(gen);
+        let feed = Feed::new(gen, self.tx.clone());
         self.feed = Some(feed.clone());
         let _ = self.work.send(Work::Begin { gen, app, pending_load, feed: feed.clone() });
         let head = feed.clone();
@@ -2409,6 +2423,15 @@ impl Core {
             Msg::StandingFailed(gen, e) => {
                 if gen == self.standing_gen && self.standing.is_some() {
                     self.standing_failed(&e);
+                }
+            }
+            Msg::AudioCut(gen, e) => {
+                if gen == self.rec_gen && self.recording.is_some() {
+                    warn!("{e}");
+                    self.error = Some(e.clone());
+                    self.emit(&Event::Error { msg: e, model_missing: false, profile: None });
+                    // the session already ends at the gap; stopping types its text
+                    self.end_listening(false);
                 }
             }
             Msg::AudioFailed(gen, e) => {

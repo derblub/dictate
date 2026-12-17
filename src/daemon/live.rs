@@ -45,10 +45,15 @@
 
 use super::{Msg, Session as Engine};
 use crate::stream::Partial;
-use dictate_core::session::{AbortReason, AudioBlock, Event, EventSink, Session, SessionId, Transcriber, PANIC_MESSAGE};
+use dictate_core::session::{AbortReason, AudioBlock, Event, EventSink, FeedError, Session, SessionId, Transcriber, PANIC_MESSAGE};
+
+/// What the user sees when the recognition fell so far behind that the queue of the session was full (never with a
+/// length limit set: `core_options::service_session`).
+pub(super) const QUEUE_FULL_MESSAGE: &str = "recognition fell too far behind and audio was lost; the dictation stopped there";
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
 
 /// A loaded engine in the cache; a running session holds a second reference.
 pub(super) type EngineSlot = Arc<Mutex<Box<dyn Engine>>>;
@@ -59,30 +64,37 @@ pub(super) fn engine(slot: &EngineSlot) -> MutexGuard<'_, Box<dyn Engine>> {
     slot.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A loaded engine lent to one core session.
-pub(super) struct Lent(pub(super) EngineSlot);
+/// A loaded engine lent to one core session. It times the final pass (`final_ms`), which the service reports as part
+/// of `finalize_ms`, as before block 6.
+pub(super) struct Lent {
+    pub(super) engine: EngineSlot,
+    pub(super) final_ms: Arc<AtomicU64>,
+}
 
 impl Transcriber for Lent {
     fn push(&mut self, pcm: &[f32]) {
-        engine(&self.0).push(pcm)
+        engine(&self.engine).push(pcm)
     }
     fn due(&self) -> bool {
-        engine(&self.0).due()
+        engine(&self.engine).due()
     }
     fn tick(&mut self) -> anyhow::Result<Option<Partial>> {
-        engine(&self.0).tick()
+        engine(&self.engine).tick()
     }
     fn finish(&mut self) -> anyhow::Result<String> {
-        engine(&self.0).finish()
+        let t = Instant::now();
+        let r = engine(&self.engine).finish();
+        self.final_ms.store(t.elapsed().as_millis() as u64, Ordering::Relaxed);
+        r
     }
     fn reset(&mut self) {
-        engine(&self.0).reset()
+        engine(&self.engine).reset()
     }
     fn overrun(&self) -> bool {
-        engine(&self.0).overrun()
+        engine(&self.engine).overrun()
     }
     fn set_language(&mut self, lang: Option<&str>) {
-        engine(&self.0).set_language(lang)
+        engine(&self.engine).set_language(lang)
     }
 }
 
@@ -91,6 +103,8 @@ pub(super) type CoreSession = Session<Lent>;
 /// Capture adapter of one recording (generation `gen` of the service).
 pub(super) struct Feed {
     id: SessionId,
+    /// The core thread, for a block the session refused because its queue was full
+    core: Sender<Msg>,
     /// Samples captured in this recording, held or fed
     samples: AtomicU64,
     /// The recording has stopped; changed and read only under the lock of `state`
@@ -107,16 +121,24 @@ enum FeedState {
 }
 
 impl Feed {
-    pub(super) fn new(gen: u64) -> Arc<Feed> {
-        Arc::new(Feed { id: SessionId(gen), samples: AtomicU64::new(0), stopped: AtomicBool::new(false), state: Mutex::new(FeedState::Waiting(Vec::new())) })
+    pub(super) fn new(gen: u64, core: Sender<Msg>) -> Arc<Feed> {
+        Arc::new(Feed {
+            id: SessionId(gen),
+            core,
+            samples: AtomicU64::new(0),
+            stopped: AtomicBool::new(false),
+            state: Mutex::new(FeedState::Waiting(Vec::new())),
+        })
     }
 
     fn state(&self) -> MutexGuard<'_, FeedState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A block of the capture (or the pre-roll head). Returns at once: the session only queues it. A block the session
-    /// refuses has ended it (lost audio) or comes after its end; the sink reports the first.
+    /// A block of the capture (or the pre-roll head). Returns at once: the session only queues it. A block that does
+    /// not fit into the session's queue is lost: the session ends at the gap with the text before it, the feed takes
+    /// no more blocks, and the core thread hears of it at once ([`Msg::AudioCut`]) and stops the recording. A block
+    /// after the end is dropped.
     pub(super) fn push(&self, pcm: Vec<f32>) {
         let mut state = self.state();
         if self.stopped.load(Ordering::Relaxed) {
@@ -133,7 +155,10 @@ impl Feed {
             }
             FeedState::Live(session) => {
                 self.samples.fetch_add(pcm.len() as u64, Ordering::Relaxed);
-                let _ = session.feed(AudioBlock { session: self.id, samples: pcm.into_boxed_slice() });
+                if session.feed(AudioBlock { session: self.id, samples: pcm.into_boxed_slice() }) == Err(FeedError::QueueFull) {
+                    self.stopped.store(true, Ordering::Relaxed);
+                    let _ = self.core.send(Msg::AudioCut(self.id.0, QUEUE_FULL_MESSAGE.into()));
+                }
             }
             FeedState::Closed => {}
         }
@@ -309,13 +334,24 @@ mod tests {
     }
 
     fn start(feed: &Feed) -> (Arc<EndSlot>, mpsc::Receiver<Msg>) {
+        start_with(feed, Box::new(Counting::default()), 10_000)
+    }
+
+    fn start_with(feed: &Feed, engine: Box<dyn Engine>, queue_ms: u64) -> (Arc<EndSlot>, mpsc::Receiver<Msg>) {
         let (tx, rx) = mpsc::channel();
         let end = Arc::new(EndSlot::default());
-        let slot: EngineSlot = Arc::new(Mutex::new(Box::new(Counting::default())));
-        let opts = SessionOptions { queue_ms: 10_000, max_listen_s: 0, ..SessionOptions::default() };
-        let session = Session::start_with(feed.id, Lent(slot), &opts, Box::new(ServiceSink::new(feed.id.0, tx, end.clone())));
+        let slot: EngineSlot = Arc::new(Mutex::new(engine));
+        let opts = SessionOptions { queue_ms, max_listen_s: 0, ..SessionOptions::default() };
+        let lent = Lent { engine: slot, final_ms: Arc::default() };
+        let session = Session::start_with(feed.id, lent, &opts, Box::new(ServiceSink::new(feed.id.0, tx, end.clone())));
         feed.go_live(session);
         (end, rx)
+    }
+
+    /// A feed for the tests; what it tells the core thread arrives on the receiver.
+    fn feed(gen: u64) -> (Arc<Feed>, mpsc::Receiver<Msg>) {
+        let (tx, rx) = mpsc::channel();
+        (Feed::new(gen, tx), rx)
     }
 
     fn ramp(from: usize, n: usize) -> Vec<f32> {
@@ -325,7 +361,7 @@ mod tests {
     /// Audio captured while the model loads goes first, in one block and in order; later blocks follow it.
     #[test]
     fn held_audio_goes_first_and_in_order() {
-        let feed = Feed::new(4);
+        let (feed, _core) = feed(4);
         feed.push(ramp(0, 8000));
         feed.push(ramp(8000, 8000));
         let (end, _rx) = start(&feed);
@@ -343,7 +379,7 @@ mod tests {
     /// After the stop, blocks of a capture thread that missed the end are dropped; what was held still reaches the session.
     #[test]
     fn blocks_after_the_stop_are_dropped() {
-        let feed = Feed::new(6);
+        let (feed, _core) = feed(6);
         feed.push(ramp(0, 1600));
         feed.stop_intake();
         feed.push(ramp(1600, 160));
@@ -355,10 +391,71 @@ mod tests {
         assert_eq!(end.take().0, Some(End::Text("samples=1600 ordered=true".into())));
     }
 
+    /// Counts like [`Counting`]; its first pass waits until the test opens the gate (a pass on a slow machine).
+    struct Slow {
+        inner: Counting,
+        gate: Arc<(Mutex<(bool, bool)>, std::sync::Condvar)>,
+    }
+
+    impl Engine for Slow {
+        fn push(&mut self, pcm: &[f32]) {
+            self.inner.push(pcm)
+        }
+        fn due(&self) -> bool {
+            !self.gate.0.lock().unwrap().0
+        }
+        fn tick(&mut self) -> anyhow::Result<Option<Partial>> {
+            let (lock, cv) = &*self.gate;
+            let mut g = lock.lock().unwrap();
+            g.0 = true;
+            cv.notify_all();
+            while !g.1 {
+                g = cv.wait(g).unwrap();
+            }
+            Ok(None)
+        }
+        fn finish(&mut self) -> anyhow::Result<String> {
+            self.inner.finish()
+        }
+        fn reset(&mut self) {
+            self.inner.reset()
+        }
+    }
+
+    /// F2 of the review of block 6: a block that finds the queue full is reported to the core thread at once, while the
+    /// pass still runs; the feed takes nothing more, and the session still ends with the text before the gap.
+    #[test]
+    fn a_full_queue_is_reported_at_once_and_keeps_the_text() {
+        let (feed, core) = feed(7);
+        let gate = Arc::new((Mutex::new((false, false)), std::sync::Condvar::new()));
+        let (end, _rx) = start_with(&feed, Box::new(Slow { inner: Counting::default(), gate: gate.clone() }), 20);
+        feed.push(ramp(0, 320));
+        {
+            let (lock, cv) = &*gate;
+            let mut g = lock.lock().unwrap();
+            while !g.0 {
+                g = cv.wait(g).unwrap();
+            }
+        }
+        feed.push(ramp(320, 320));
+        feed.push(ramp(640, 320));
+        assert!(matches!(core.try_recv(), Ok(Msg::AudioCut(7, m)) if m == QUEUE_FULL_MESSAGE), "reported while the pass runs");
+        feed.push(ramp(960, 320));
+        assert!(core.try_recv().is_err(), "reported once, nothing taken after the gap");
+        {
+            let (lock, cv) = &*gate;
+            lock.lock().unwrap().1 = true;
+            cv.notify_all();
+        }
+        end.request();
+        feed.close().expect("the session runs").finish().wait().expect("the engine comes back");
+        assert_eq!(end.take().0, Some(End::Text("samples=640 ordered=true".into())));
+    }
+
     /// A feed closed before its model was ready drops its audio and ends a late session without text.
     #[test]
     fn a_closed_feed_drops_audio() {
-        let feed = Feed::new(5);
+        let (feed, _core) = feed(5);
         feed.push(ramp(0, 160));
         assert!(feed.close().is_none());
         let (end, rx) = start(&feed);

@@ -34,7 +34,8 @@
 //! audio source that fails to open, the automatic stop at `max_listen_s`). Both use the same mock recogniser, the mock
 //! session of `tests/daemon_common` (it ticks every 1600 samples and names the samples it received in its final text):
 //! the service loads it through its `Backend`, the bare session gets it through the `Transcriber` seam. A fifth scenario
-//! lets every preview pass fail.
+//! lets every preview pass fail; it has no fixture, and since service and bare session run the same core code, comparing
+//! them there has no independent reference: it only checks that the service maps the core's events to its messages.
 //!
 //! What is compared, in a common form: the end of the session and the failed passes before it, in order. Mapping:
 //!

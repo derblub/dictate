@@ -37,12 +37,14 @@
 //!   gives up previews, never audio.
 //! - **Bounded queue:** at most `queue_ms` of audio wait, counted in audio and not in blocks, so the adapter chooses its
 //!   block size; an empty queue takes any block (a pre-roll head, the audio captured while a model loaded). A block that
-//!   does not fit is lost; the session does not guess over the gap and ends with [`AbortReason::AudioLost`].
-//!   [`Session::audio_lost`] does the same for a capture that fails or skips. The control messages (finish, cancel) are
-//!   not part of the bound, so [`Session::finish`] never waits for a running pass.
+//!   does not fit is lost ([`FeedError::QueueFull`], the caller reports it at once); the session does not guess over the
+//!   gap: it ends like [`Session::finish`] with the text of every block before the gap and takes no block after it.
+//!   [`Session::audio_lost`] ends it without text ([`AbortReason::AudioLost`]) for a capture that fails or skips. The
+//!   control messages (finish, cancel) are not part of the bound, so [`Session::finish`] never waits for a running pass.
 //! - **Failed passes:** a failed preview is reported ([`Event::PassFailed`]) and the next pass waits [`TICK_BACKOFF`];
 //!   [`MAX_TICK_FAILS`] failures in a row, or a phrase that grows without a commit ([`Transcriber::overrun`]), end the
-//!   session with [`AbortReason::EngineFailed`].
+//!   session with [`AbortReason::EngineFailed`]. Once the end with text was asked for (finish, or a cut at a gap), they
+//!   no longer abort: the final pass runs over everything and keeps the text, as the service did before block 6.
 //! - **Length limit:** after `max_listen_s` seconds of audio the session ends by itself like [`Session::finish`], with the
 //!   text. The Linux service passes 0 and keeps its own limit in wall-clock time from the start (`dictate::daemon`), which
 //!   stops the capture too; counted in audio, a pre-roll head would end the session before the service stops listening
@@ -131,9 +133,8 @@ impl<F: Fn(Event) + Send + Sync> EventSink for F {
 /// Why [`Session::feed`] did not take a block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FeedError {
-    /// The block did not fit into the queue (`queue_ms`): it is lost and the session ends with
-    /// [`AbortReason::AudioLost`], unless it already ends by itself (length limit reached: then it ends with
-    /// [`Event::Final`] and the lost block lay after the limit)
+    /// The block did not fit into the queue (`queue_ms`): it is lost, and the session ends like [`Session::finish`] with
+    /// the text of the blocks before it ([`Event::Final`]). The caller reports the loss; later blocks get `Ended`
     QueueFull,
     /// The session has ended (final text, abort, length limit)
     Ended,
@@ -247,6 +248,8 @@ struct Shared {
     /// Set by the caller's side: the thread ends the session with this reason before it takes the next block
     abort: Mutex<Option<AbortReason>>,
     aborting: AtomicBool,
+    /// The end with text was asked for ([`Session::finish`], or a cut at a lost block): failed passes no longer abort
+    finishing: AtomicBool,
     meter: Mutex<LevelMeter>,
     /// Samples in the queue now, and the most it takes (`queue_ms`)
     queued: AtomicU64,
@@ -352,6 +355,7 @@ impl<T: Transcriber + 'static> Session<T> {
             idle: Condvar::new(),
             abort: Mutex::new(None),
             aborting: AtomicBool::new(false),
+            finishing: AtomicBool::new(false),
             meter: Mutex::new(LevelMeter::default()),
             queued: AtomicU64::new(0),
             bound: opts.queue_ms.saturating_mul(RATE as u64) / 1000,
@@ -367,12 +371,12 @@ impl<T: Transcriber + 'static> Session<T> {
     }
 
     /// Hands a block to the session and returns at once. A block that does not fit into the queue is lost and ends the
-    /// session with [`AbortReason::AudioLost`]; a block of another session is ignored.
+    /// session at the gap, with the text before it ([`FeedError::QueueFull`]); a block of another session is ignored.
     pub fn feed(&self, block: AudioBlock) -> Result<(), FeedError> {
         if block.session != self.shared.id {
             return Err(FeedError::OtherSession);
         }
-        if self.shared.aborting.load(Ordering::SeqCst) || self.shared.is_ended() {
+        if self.shared.aborting.load(Ordering::SeqCst) || self.shared.finishing.load(Ordering::SeqCst) || self.shared.is_ended() {
             return Err(FeedError::Ended);
         }
         let level = self.shared.meter.lock().unwrap_or_else(|e| e.into_inner()).push(&block.samples);
@@ -382,9 +386,10 @@ impl<T: Transcriber + 'static> Session<T> {
         let Some(tx) = self.tx.as_ref() else { return Err(FeedError::Ended) };
         let n = block.samples.len();
         if !self.shared.reserve(n as u64) {
-            self.shared.set_abort(AbortReason::AudioLost("audio queue full, a block was lost".into()));
-            // wakes the thread even while it waits for a block (the queue may have emptied since)
-            let _ = tx.send(Work::Wake);
+            // a cut at the gap: the session finishes with every block before this one, and takes none after it
+            if !self.shared.finishing.swap(true, Ordering::SeqCst) {
+                let _ = tx.send(Work::Finish);
+            }
             return Err(FeedError::QueueFull);
         }
         match tx.send(Work::Audio(block.samples)) {
@@ -399,6 +404,7 @@ impl<T: Transcriber + 'static> Session<T> {
     /// Ends the session with its text: every block fed so far is recognised first. Returns at once, also while a pass
     /// hangs and the queue is full (the message is not counted in the bound and waits behind the queued audio).
     pub fn finish(mut self) -> Ending<T> {
+        self.shared.finishing.store(true, Ordering::SeqCst);
         if let Some(tx) = self.tx.take() {
             let _ = tx.send(Work::Finish);
         }
@@ -567,6 +573,10 @@ impl<T: Transcriber> Worker<T> {
         if self.transcriber.overrun() {
             fail = Some("transcription cannot keep up, stopping".into());
         }
+        // after a stop the final pass still runs over everything (the failure was reported as `PassFailed`)
+        if self.shared.finishing.load(Ordering::SeqCst) {
+            return None;
+        }
         fail.map(|m| End::Abort(AbortReason::EngineFailed(m)))
     }
 
@@ -620,6 +630,8 @@ mod tests {
         since: usize,
         ticks: usize,
         gate: Option<Arc<Gate>>,
+        /// The first pass (counted from 1) that waits at the gate; 0 = every pass
+        gate_at: usize,
         fail_ticks: bool,
         fail_finish: bool,
         panic_tick: bool,
@@ -637,7 +649,7 @@ mod tests {
             self.since >= 1600
         }
         fn tick(&mut self) -> anyhow::Result<Option<Partial>> {
-            if let Some(g) = &self.gate {
+            if let Some(g) = self.gate.as_ref().filter(|_| self.ticks + 1 >= self.gate_at) {
                 g.pass();
             }
             assert!(!self.panic_tick, "fake pass");
@@ -690,6 +702,15 @@ mod tests {
         assert_eq!(ends, 1, "exactly one end: {v:?}");
         assert!(matches!(v.last(), Some(Event::Final { .. } | Event::Aborted { .. })), "the end is the last event: {v:?}");
         v
+    }
+
+    /// Waits until the session has ended by itself (a block is refused then).
+    fn wait_ended<T: Transcriber>(s: &Session<T>) {
+        let t = Instant::now();
+        while s.feed(AudioBlock { session: s.id(), samples: Box::new([]) }) != Err(FeedError::Ended) {
+            assert!(t.elapsed() < Duration::from_secs(5), "the session did not end by itself");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     fn last(v: &[Event]) -> &Event {
@@ -765,9 +786,10 @@ mod tests {
     }
 
     /// Backpressure: while a pass hangs, the queue takes `queue_ms` of audio (here two blocks of 20 ms); the next block
-    /// is lost, and the session ends with `AudioLost` instead of guessing over the gap. Nothing is accepted afterwards.
+    /// is lost, and the session ends at the gap with the text of every block before it instead of guessing over the gap.
+    /// Nothing is accepted afterwards.
     #[test]
-    fn a_full_queue_loses_audio_and_ends_the_session() {
+    fn a_full_queue_ends_the_session_at_the_gap_with_its_text() {
         let gate = Arc::new(Gate::default());
         let (s, rx) = start(Fake { gate: Some(gate.clone()), ..Fake::default() }, &opts(40, 0));
         s.feed(block(1600)).unwrap();
@@ -779,7 +801,7 @@ mod tests {
         gate.open();
         s.finish().wait().unwrap();
         let v = events(&rx);
-        assert!(matches!(last(&v), Event::Aborted { reason: AbortReason::AudioLost(_), .. }), "{v:?}");
+        assert_eq!(last(&v), &Event::Final { session: ID, text: "samples=2240".into() });
     }
 
     /// S5 of the review of block 4: the bound counts audio, not blocks. Small blocks fill it no faster than large ones.
@@ -796,7 +818,7 @@ mod tests {
         assert_eq!(s.feed(block(160)), Err(FeedError::QueueFull));
         gate.open();
         s.finish().wait().unwrap();
-        assert!(matches!(last(&events(&rx)), Event::Aborted { reason: AbortReason::AudioLost(_), .. }));
+        assert_eq!(last(&events(&rx)), &Event::Final { session: ID, text: "samples=3200".into() });
     }
 
     /// An empty queue takes a block longer than its bound: the adapter hands over a pre-roll head or the audio it held
@@ -832,6 +854,47 @@ mod tests {
         assert!(!rx.try_iter().any(|e| matches!(e, Event::Final { .. } | Event::Aborted { .. })), "the session ended before the pass did");
         gate.open();
         finisher.join().unwrap().wait().unwrap();
+        assert_eq!(last(&events(&rx)), &Event::Final { session: ID, text: "samples=4800".into() });
+    }
+
+    /// F1 of the review of block 6: after the stop, an overrun in the backlog still in flight does not abort; the final
+    /// pass runs and the text stays, as in the service before block 6.
+    #[test]
+    fn an_overrun_after_the_stop_keeps_the_text() {
+        let gate = Arc::new(Gate::default());
+        let (s, rx) = start(Fake { gate: Some(gate.clone()), overrun_at: Some(4800), ..Fake::default() }, &opts(10_000, 0));
+        s.feed(block(1600)).unwrap();
+        gate.wait_waiting(1);
+        s.feed(block(1600)).unwrap();
+        s.feed(block(1600)).unwrap();
+        let ending = s.finish();
+        gate.open();
+        ending.wait().unwrap();
+        assert_eq!(last(&events(&rx)), &Event::Final { session: ID, text: "samples=4800".into() });
+    }
+
+    /// The same for the third failed pass in a row, which fails while the stop is already asked for.
+    #[test]
+    fn the_third_failed_pass_after_the_stop_keeps_the_text() {
+        let gate = Arc::new(Gate::default());
+        let (s, rx) = start(Fake { gate: Some(gate.clone()), gate_at: 3, fail_ticks: true, ..Fake::default() }, &opts(10_000, 0));
+        for i in 0..2 {
+            if i > 0 {
+                std::thread::sleep(TICK_BACKOFF + Duration::from_millis(50));
+            }
+            s.feed(block(1600)).unwrap();
+            let t = Instant::now();
+            while !rx.try_iter().any(|e| matches!(e, Event::PassFailed { .. })) {
+                assert!(t.elapsed() < Duration::from_secs(5), "pass {i} not reported");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        std::thread::sleep(TICK_BACKOFF + Duration::from_millis(50));
+        s.feed(block(1600)).unwrap();
+        gate.wait_waiting(1);
+        let ending = s.finish();
+        gate.open();
+        ending.wait().unwrap();
         assert_eq!(last(&events(&rx)), &Event::Final { session: ID, text: "samples=4800".into() });
     }
 
@@ -891,6 +954,8 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
+        // the session ends by itself; a stop asked for before that would keep the text
+        wait_ended(&s);
         s.finish().wait().unwrap();
         let v = events(&rx);
         assert_eq!(last(&v), &Event::Aborted { session: ID, reason: AbortReason::EngineFailed("transcription failed 3 times in a row, stopping".into()) });
@@ -919,6 +984,7 @@ mod tests {
         let (s, rx) = start(Fake { overrun_at: Some(640), ..Fake::default() }, &opts(10_000, 0));
         s.feed(block(320)).unwrap();
         s.feed(block(320)).unwrap();
+        wait_ended(&s);
         s.finish().wait().unwrap();
         assert_eq!(last(&events(&rx)), &Event::Aborted { session: ID, reason: AbortReason::EngineFailed("transcription cannot keep up, stopping".into()) });
     }
@@ -1074,6 +1140,8 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
+        // the session ends by itself; a stop asked for before that would keep the text
+        wait_ended(&s);
         s.finish().wait().unwrap();
         assert_eq!(last(&events(&rx)), &Event::Aborted { session: ID, reason: AbortReason::EngineFailed("transcription cannot keep up, stopping".into()) });
     }

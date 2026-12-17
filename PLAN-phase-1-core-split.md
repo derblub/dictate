@@ -179,7 +179,7 @@ pub struct SessionOptions {
     pub language: String, pub step_ms: u64, pub commit_silence_ms: u64, pub max_phrase_ms: u64,
     pub max_listen_s: u64, pub final_beam_size: usize, pub max_gain_db: u32, pub threads: usize,
     pub blocklist: Vec<String>, pub prompt: String, // vocabulary prompt prepared by dictate-finish
-    pub queue_blocks: usize,                         // bound of the input queue
+    pub queue_ms: u64,                               // bound of the input queue in audio time (block 6)
 }
 
 pub enum Event {
@@ -559,6 +559,17 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
     slower than real time, the backlog of a long dictation grows beyond one pass; the service therefore raises the bound
     to its own length limit plus 5 s (`core_options::service_session`, default 125 s), so a slow machine only delays
     the text, as before. Capture during model loading stays in the adapter (`live::Feed`).
+  - **Review of #77 (F1 to F7, 17.12.2026):** once the end with text is asked for (stop, or a cut at a lost block), an
+    overrun or the third failed pass no longer aborts: the final pass runs and keeps the text, as the service did before
+    (F1, tests `an_overrun_after_the_stop_keeps_the_text`, `the_third_failed_pass_after_the_stop_keeps_the_text`).
+    Without a length limit (`max_listen_s = 0`) the service's queue has no bound, as before block 6, because passes over
+    a backlog grow on a machine slower than real time and can pass any fixed bound (F2). A block that does not fit no
+    longer aborts the session: it ends at the gap with the text before it (no guessing over the gap, nothing after it),
+    `feed` returns `QueueFull` once and `Ended` after that (no stream of wake-ups), and the service's adapter reports it
+    to the core thread at once (`Msg::AudioCut`), which shows the error and stops the recording; the text is typed when
+    the running pass ends. `AbortReason::AudioLost` remains for a capture that fails. `finalize_ms` again covers only
+    the final pass and the final stage (F4); a session panic resets the engine thread's recording state (F3). Memory is
+    bounded by the captured audio, not by the bound (F6).
   - **N5 decision:** the narrow non-generic facade for UniFFI does not fall out of this block (the service needs the
     generic `Session<T>` to lend a cached engine), so it is not built here. It belongs to the first native front end
     after phase 1 (section 0, point 3), as a crate of its own over the core: one non-generic session type behind an

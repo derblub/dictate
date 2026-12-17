@@ -56,12 +56,14 @@ pub fn session(cfg: &Config) -> SessionOptions {
 /// - No length limit in the session: the service keeps its own in wall-clock time from the start and stops the capture
 ///   with it (`max_listen_s`); counted in audio, a pre-roll head would end the session before the service stops
 ///   listening, and the end of what was said would be lost.
-/// - The bound of the queue covers the whole length limit: queued audio can never exceed the captured audio, which the
-///   limit bounds, so a slow machine only delays the text, as before the core session (S5 of the review of block 4).
-///   Without a limit (`max_listen_s = 0`) the bound of the core, [`crate::stream::QUEUE_MS`], applies.
+/// - The bound of the queue covers the whole length limit, so it never fires in the service: queued audio can never
+///   exceed the captured audio, and the limit bounds that. A slow machine only delays the text, as before the core
+///   session (S5 of the review of block 4). Without a limit (`max_listen_s = 0`) the queue has no bound, as before
+///   block 6. Memory is bounded by the captured audio in both cases, not by the bound (64 KB per second; at the
+///   largest limit, 86,400 s, the bound alone would allow 5.5 GB); in practice the queue holds the audio of one pass.
 pub fn service_session(cfg: &Config, language: Option<String>) -> SessionOptions {
     let queue_ms = match cfg.max_listen_s {
-        0 => crate::stream::QUEUE_MS,
+        0 => u64::MAX,
         s => crate::stream::QUEUE_MS.max(s.saturating_mul(1000).saturating_add(SERVICE_QUEUE_MARGIN_MS)),
     };
     SessionOptions { language, max_listen_s: 0, queue_ms, ..session(cfg) }
@@ -103,7 +105,8 @@ mod tests {
         assert_eq!(s.step_ms, session(&cfg).step_ms);
         // a short limit never shrinks the bound of the core, no limit keeps it
         assert_eq!(service_session(&Config { max_listen_s: 1, ..Config::default() }, None).queue_ms, crate::stream::QUEUE_MS);
-        assert_eq!(service_session(&Config { max_listen_s: 0, ..Config::default() }, None).queue_ms, crate::stream::QUEUE_MS);
+        // no limit: no bound, as the unbounded channel of the service before block 6 (F2 of the review of block 6)
+        assert_eq!(service_session(&Config { max_listen_s: 0, ..Config::default() }, None).queue_ms, u64::MAX);
     }
 
     /// The core keeps its own copy of the gain limit (it reads no configuration); both must stay the same number.

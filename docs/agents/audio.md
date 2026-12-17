@@ -36,10 +36,12 @@ zu beenden: `Capture::SourceChanged` leert den Ring, `go_live` fragt vorher den 
   `src/preroll.rs`. Der Absatz „Vorlauf-Puffer“ bleibt wortgleich wie in der früheren `CLAUDE.md` (Regelkarte).
 - **Kern-Sitzung** (`crates/dictate-core/src/session.rs`, Phase 1 Block 4; der Dienst läuft seit Block 6 darauf,
   `src/daemon/live.rs`): Rückstau in einem Schub, höchstens ein Durchlauf, 1 s Pause nach einem Fehler, drei Fehler oder
-  Überlauf beenden. Die Warteschlange ist in Audiozeit begrenzt (`queue_ms`, Standard `stream::QUEUE_MS`, aus der Messung
-  des längsten CPU-Finaldurchlaufs abgeleitet, Zahlen im Plan), nicht in Blöcken; eine leere Schlange nimmt jeden Block
-  (Vorlauf-Kopf, Audio während des Ladens). Ein Block, der nicht mehr passt, ist verloren und beendet die Sitzung mit
-  `AudioLost` statt über die Lücke zu raten. `finish` wartet nie auf einen laufenden Durchlauf. Der Dienst gibt der
+  Überlauf beenden, außer nach dem Stopp: dann läuft der Finaldurchlauf und der Text bleibt. Die Warteschlange ist in
+  Audiozeit begrenzt (`queue_ms`, Standard `stream::QUEUE_MS`, Zahlen im Plan), nicht in Blöcken; eine leere Schlange
+  nimmt jeden Block (Vorlauf-Kopf, Audio während des Ladens). Ein Block, der nicht mehr passt, ist verloren: die Sitzung
+  endet an der Lücke mit dem Text davor, statt über die Lücke zu raten; der Dienst meldet das sofort (`Msg::AudioCut`)
+  und beendet die Aufnahme. Im Dienst greift die Grenze nie (`core_options::service_session`: Längengrenze plus 5 s,
+  ohne Längengrenze keine). `finish` wartet nie auf einen laufenden Durchlauf. Der Dienst gibt der
   Sitzung kein `max_listen_s`: er zählt weiter in Wanduhrzeit ab dem Start und beendet dabei auch die Aufnahme; in Audio
   gezählt endete die Sitzung mit Vorlauf früher und verlöre das Ende. Während das Modell lädt, hält der Adapter
   (`live::Feed`) das Audio und gibt es in einem Block an die Sitzung, unter derselben Sperre wie die Aufnahme; der Pegel
