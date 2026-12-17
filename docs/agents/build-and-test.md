@@ -6,7 +6,7 @@ Bau und Hitze), unverändert verschoben.
 ## Bauen und installieren
 
 ```bash
-scripts/check.sh --list        # Prüfschritte: fmt xref licenses clippy unit wayland gui speech gpu (billig zuerst)
+scripts/check.sh --list        # Prüfschritte: fmt xref deps licenses clippy unit wayland gui speech gpu (billig zuerst)
 scripts/check.sh --only fmt,clippy,unit   # nur betroffene Schritte; ohne --only alles, Abbruch beim ersten Fehler
 cargo build --release          # Toolchain 1.95.0 über rust-toolchain.toml (eframe 0.37); Default-Toolchain 1.91 bleibt
 cargo install --path . --locked                       # installiert dictate, dictate-settings und dictate-ui nach ~/.cargo/bin
@@ -38,6 +38,7 @@ die Schritte laufen, die ihre Änderung berührt; die volle Suite (ca. 25 min, g
 | Änderung | Schritte |
 |---|---|
 | Rust-Logik (Daemon, Pipeline, Protokoll, Aktionen) | `fmt,clippy,unit` |
+| Workspace, Kisten unter `crates/` oder Abhängigkeiten zwischen ihnen (`scripts/deps-policy.txt`, `scripts/check-deps.sh`) | `fmt,xref,deps,licenses,clippy,unit`; `deps` allein: `scripts/check.sh --only deps` oder `scripts/check-deps.sh --list` für die Regeln |
 | Abhängigkeiten (`Cargo.toml`, `Cargo.lock`, Features) oder Toolchain; Drittlizenzen (`licenses/`, `deny.toml`) | vorher `scripts/third-party-licenses.py`, dann `fmt,licenses,clippy,unit` (bei `src/gui` oder egui/eframe dazu `gui` und `--bin dictate-settings`) |
 | Einstellungsfenster (`src/gui/`: Seiten, Thema, Schrift, Beobachter, Logo) | `fmt,clippy,gui`, dazu `cargo test --release --bin dictate-settings` (Kontrast, Schrift, `watch.rs`, Logo, Vorschau; `gui` baut nur und klickt) |
 | Gemeinsame Teile von Overlay und Einstellungsfenster (`src/ui/wave.rs`, `src/ui/palette.rs`, `src/ui/fsutil.rs`) | `fmt,clippy,gui,wayland`, dazu `--bin dictate-settings`, `--bin dictate-ui`, `--lib ui::` |

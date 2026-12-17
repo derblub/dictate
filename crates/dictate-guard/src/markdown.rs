@@ -39,7 +39,7 @@
 //! - Ein nicht geschlossener Block reicht bis zum Textende. Inhalt: die Zeilen dazwischen, mit `\n` verbunden, ohne
 //!   `\n` am Ende. Eingerückter Code ohne Fence zählt nicht.
 //!
-//! Std-only: `dictate-settings` bindet `actions/` per Pfad ein.
+//! Std-only.
 
 /// Fence am Zeilenanfang: Zeichen, Länge, Rest der Zeile
 fn fence(line: &str) -> Option<(char, usize, &str)> {

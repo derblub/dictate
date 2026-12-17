@@ -1,0 +1,17 @@
+# Copyright (C) 2026 Daniel Kurdoghlian
+# Pushing Pixels, Vienna <https://pushingpixels.at>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "dictate-guard"
+description = "Secret filter, SecretText and fenced code ranges of dictate (no network, no UI)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+# Checksum of the EFF wordlist (src/wordlist.rs)
+sha2 = "0.11"

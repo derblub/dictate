@@ -35,6 +35,9 @@ jobs:
       - run: echo /opt/cuda/bin >> "$GITHUB_PATH"
       - run: scripts/check.sh --only fmt
       - run: scripts/check.sh --only xref
+      # deps and licenses read the lock file and the local registry cache only (--offline): fetch it first
+      - run: cargo fetch --locked
+      - run: scripts/check.sh --only deps
       - run: scripts/check.sh --only licenses
       - run: scripts/check.sh --only clippy
 

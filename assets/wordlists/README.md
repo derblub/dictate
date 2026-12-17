@@ -15,7 +15,7 @@ Unverändert übernommen, nicht neu formatiert.
 Namensnennung: „EFF Large Wordlist for Passphrases“, Electronic Frontier Foundation, https://www.eff.org/dice, unverändert, CC BY 4.0
 (https://creativecommons.org/licenses/by/4.0/).
 
-Verwendung: `src/actions/wordlist.rs` bindet die Datei mit `include_str!` ins Binary ein; `src/actions/secrets.rs` erkennt damit
+Verwendung: `crates/dictate-guard/src/wordlist.rs` bindet die Datei mit `include_str!` ins Binary ein; `crates/dictate-guard/src/secrets.rs` erkennt damit
 Passphrasen aus den Generatoren von Bitwarden und Vaultwarden, die genau diese Liste nutzen (Geheimnisfilter für Textaktionen,
 Regel 8c). Die Liste verlässt den Rechner nie. Ein Test (`wordlist::tests::file_is_the_unmodified_eff_large_list`) vergleicht
 die Prüfsumme; wird die Datei bewusst ersetzt, Prüfsumme hier und im Test ändern und die Fehlalarm-Messung aus der Moduldoku

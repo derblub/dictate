@@ -1,0 +1,38 @@
+# Copyright (C) 2026 Daniel Kurdoghlian
+# Pushing Pixels, Vienna <https://pushingpixels.at>
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Dependency rules of the workspace (PLAN-phase-1-core-split.md, section 2.1), checked by scripts/check-deps.sh (step
+# `deps` of scripts/check.sh and of the CI job `lint`).
+#
+# One rule per line:   crate  deny  package-pattern  [feature-set]
+#   crate            workspace package whose normal dependencies are checked (`cargo tree -e normal`)
+#   package-pattern  shell pattern on the package name (`rustls`, `gtk4*`, `dictate-*`); the crate itself never matches
+#   feature-set      optional: `no-default` (--no-default-features), `default` or `onnx` (--features onnx). Without
+#                    it the rule holds in every feature set.
+# A rule is added in the block of the plan that makes it true and never relaxed afterwards. Only the rules marked
+# "from block 3" in the plan exist so far; each later block adds its own.
+
+# --- dictate-guard: secret filter and SecretText. No network, no UI, no other dictate-* crate (from block 3).
+dictate-guard  deny  rustls*
+dictate-guard  deny  socket2
+dictate-guard  deny  httparse
+dictate-guard  deny  url
+dictate-guard  deny  webpki-roots
+dictate-guard  deny  gtk4*
+dictate-guard  deny  gtk4-layer-shell*
+dictate-guard  deny  libgtk4*
+dictate-guard  deny  niri-ipc
+dictate-guard  deny  wayland-*
+dictate-guard  deny  eframe
+dictate-guard  deny  egui
+dictate-guard  deny  dictate-*
+
+# --- dictate (root): the service and CLI link no UI crate (from block 3). The root package still builds the binaries
+# dictate-ui and dictate-settings behind the features `ui` and `gui` until block 7 moves them out, so the rule holds for
+# the build without default features, which is the service and the CLI.
+dictate  deny  gtk4*  no-default
+dictate  deny  gtk4-layer-shell*  no-default
+dictate  deny  niri-ipc  no-default
+dictate  deny  egui  no-default
+dictate  deny  eframe  no-default

@@ -40,10 +40,13 @@
 //!   nicht; sie werden direkt danach freigegeben.
 //!
 //! Std-only und ohne `crate::pipeline`: `dictate-settings` bindet `actions/` per Pfad ein.
+//!
+//! `SecretText` and `wipe` live in the leaf crate `dictate-guard` and stay available here under the old path.
 
 use super::Output;
-use std::fmt;
-use std::mem::MaybeUninit;
+// The binaries that include this file by path use only part of it.
+#[allow(unused_imports)]
+pub use dictate_guard::{wipe, wipe_bytes, SecretText};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -51,75 +54,6 @@ use std::time::{Duration, Instant};
 
 /// Lebensdauer einer Sitzung ohne Benutzung
 pub const TTL: Duration = Duration::from_secs(300);
-
-// ---------------------------------------------------------------------------------------------------------------
-// Überschreibender Text
-
-/// Überschreibt den ganzen Puffer von `s` (auch die ungenutzte Kapazität) mit Nullen und lässt `s` leer zurück.
-/// Sicherer Rust-Code: `fill` für die belegten Bytes, `MaybeUninit::new(0)` für die Reserve; `black_box` und der
-/// Zaun verhindern, dass der Compiler die Schreibzugriffe vor der Freigabe als tot entfernt.
-pub fn wipe(s: &mut String) {
-    let mut v = std::mem::take(s).into_bytes();
-    wipe_bytes(&mut v);
-}
-
-/// Wie [`wipe`] für Bytes: überschreibt Inhalt und Reserve von `v` mit Nullen und lässt `v` leer zurück.
-pub fn wipe_bytes(v: &mut Vec<u8>) {
-    let mut v = std::mem::take(v);
-    v.fill(0);
-    for b in v.spare_capacity_mut() {
-        *b = MaybeUninit::new(0);
-    }
-    std::sync::atomic::compiler_fence(Ordering::SeqCst);
-    std::hint::black_box(&mut v);
-}
-
-/// Text, der nie ins Log gerät (`Debug` zeigt nur die Länge) und beim Freigeben überschrieben wird ([`wipe`]).
-#[derive(Default)]
-pub struct SecretText(String);
-
-impl SecretText {
-    pub fn new(s: String) -> SecretText {
-        SecretText(s)
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
-
-impl Drop for SecretText {
-    fn drop(&mut self) {
-        wipe(&mut self.0);
-    }
-}
-
-impl Clone for SecretText {
-    /// Kopie mit genau passender Kapazität (kein Umkopieren beim Wachsen, das unüberschriebene Reste ließe)
-    fn clone(&self) -> SecretText {
-        let mut s = String::with_capacity(self.0.len());
-        s.push_str(&self.0);
-        SecretText(s)
-    }
-}
-
-impl PartialEq for SecretText {
-    fn eq(&self, other: &SecretText) -> bool {
-        self.0 == other.0
-    }
-}
-
-impl Eq for SecretText {}
-
-impl fmt::Debug for SecretText {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "SecretText({} bytes)", self.0.len())
-    }
-}
 
 // ---------------------------------------------------------------------------------------------------------------
 // Sitzung
@@ -493,17 +427,6 @@ mod tests {
 
     fn result(text: &str) -> ActResult {
         ActResult { action: "explain".into(), output: Output::Answer, text: SecretText::new(text.into()), truncated: false }
-    }
-
-    #[test]
-    fn wipe_zeroes_the_whole_buffer() {
-        let mut s = String::with_capacity(64);
-        s.push_str("hunter2 Grüße");
-        wipe(&mut s);
-        assert!(s.is_empty());
-        let t = SecretText::new("geheim".into());
-        assert_eq!(format!("{t:?}"), "SecretText(6 bytes)");
-        assert_eq!(t.clone(), t);
     }
 
     #[test]

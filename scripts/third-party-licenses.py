@@ -91,7 +91,7 @@ PREFERENCE = [
 ]
 
 EFF_SECTION = """\
-The secret filter of text actions (src/actions/secrets.rs) embeds the unmodified
+The secret filter of text actions (crates/dictate-guard/src/secrets.rs) embeds the unmodified
 "EFF Large Wordlist for Passphrases" (assets/wordlists/eff_large_wordlist.txt,
 SHA-256 addd35536511597a02fa0a9ff1e5284677b8883b83e986e43f15a3db996b903e)
 into the dictate binary.
@@ -152,7 +152,8 @@ def run_metadata():
 
 
 def linked_packages(meta):
-    """Normale Abhängigkeiten vom Wurzelpaket aus (dep_kinds mit kind null), ohne das Wurzelpaket."""
+    """Normale Abhängigkeiten vom Wurzelpaket aus (dep_kinds mit kind null), ohne das Wurzelpaket und ohne die übrigen
+    Pakete des Workspace (`crates/`, `source` ist null): sie gehören zu dictate selbst, ihre Abhängigkeiten zählen mit."""
     pkgs = {p["id"]: p for p in meta["packages"]}
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
     root = meta["resolve"]["root"]
@@ -166,7 +167,7 @@ def linked_packages(meta):
             if any(k["kind"] is None for k in d["dep_kinds"]):
                 stack.append(d["pkg"])
     seen.discard(root)
-    return sorted((pkgs[i] for i in seen), key=lambda p: (p["name"], version_key(p["version"])))
+    return sorted((pkgs[i] for i in seen if pkgs[i]["source"] is not None), key=lambda p: (p["name"], version_key(p["version"])))
 
 
 def version_key(v):
