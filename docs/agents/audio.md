@@ -31,3 +31,6 @@ zu beenden: `Capture::SourceChanged` leert den Ring, `go_live` fragt vorher den 
   `pipewire`, `wireplumber -p policy`, `pipewire-pulse`, nur virtuelle Geräte, bricht ab, wenn der Server ein anderes Gerät
   kennt) mit Prüfung der Stream-Zahl und der Quelle; der Dauerstream wird nie mitgeschrieben (`Tap`), `DICTATE_E2E_DUMP`
   und `DICTATE_E2E_PREROLL` schließen einander aus.
+- **Ort seit Phase 1 Block 4:** der Ring des Vorlauf-Puffers (`Ring`, Takt-Prüfung, `PREROLL_MS`) liegt in
+  `crates/dictate-core/src/preroll.rs`; Dauerstream, Weiche (`Standing`, `LiveGuard`) und die Uhr bleiben in
+  `src/preroll.rs`. Der Absatz „Vorlauf-Puffer“ bleibt wortgleich wie in der früheren `CLAUDE.md` (Regelkarte).

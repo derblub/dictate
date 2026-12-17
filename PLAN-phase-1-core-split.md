@@ -418,6 +418,11 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   with `dictate-engines`. `MAX_GAIN_DB_LIMIT` exists in the core and in `config.rs` (a test in `core_options` keeps them
   equal), because `config.rs` is compiled into `dictate-ui` and `dictate-settings` by `#[path]` until block 7. The
   filter tests stay in `src/filter.rs`, because they read the default blocklist of the configuration.
+- **Second split (17.12.2026):** 4b passed 1,500 changed lines as well (about 550 moved lines count twice), so it is two
+  pull requests. **4b:** the level meter of `audio.rs` (`dictate_core::level`) and the ring of `preroll.rs` with its
+  arrival check (`dictate_core::preroll`) move into the core; `Standing`, `LiveGuard` and the `CLOCK_BOOTTIME` clock stay
+  in `src/preroll.rs`, the old names are re-exported, and the test that keeps sample-derived tracing out of the standing
+  path also reads the core's ring. **4c:** `Session`, `tests/core_vs_daemon.rs`, tests for backpressure and audio loss.
 
 ### Block 5: `dictate-engines` and `dictate-finish`
 
