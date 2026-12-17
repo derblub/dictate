@@ -27,8 +27,9 @@
 //! Seite AI. Eigene Datei, damit die KI-Aufgabe (E) sie ergänzen kann. Der Test-Knopf nutzt den Befehl `ai_test`
 //! (`{"cmd":"ai_test","mode":"clean","text":"…"}` -> `{"ok":true,"text":"…"}`); das ist ein Platzhalter, bis E das Protokoll festlegt.
 
-use crate::config::{ai_preset, builtin_mode, AI_PRESETS, BUILTIN_MODES, INPUT_GUARD};
+use crate::config::{ai_preset, builtin_mode, AI_PRESETS, BUILTIN_MODES};
 use crate::gui::{layout_log, net::Tag, theme::*, widgets::*, App};
+use dictate_ai::INPUT_GUARD;
 use egui::Ui;
 use serde_json::json;
 
@@ -291,7 +292,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
 }
 
-/// Hinweis auf den festen Schutzrahmen vor jedem Modus- und Aktions-Prompt (`config::INPUT_GUARD`), der Wortlaut
+/// Hinweis auf den festen Schutzrahmen vor jedem Modus- und Aktions-Prompt (`dictate_ai::INPUT_GUARD`), der Wortlaut
 /// aufklappbar. `salt` trennt den Klappzustand je Seite.
 pub fn guard_note(ui: &mut Ui, salt: &str, note: &str) {
     let id = ui.scope_id().with(salt);

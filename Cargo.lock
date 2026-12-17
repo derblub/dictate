@@ -725,6 +725,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "clap",
+ "dictate-ai",
  "dictate-guard",
  "dictate-net",
  "dirs",
@@ -758,6 +759,14 @@ dependencies = [
  "wayland-protocols",
  "wayland-protocols-misc",
  "whisper-rs",
+]
+
+[[package]]
+name = "dictate-ai"
+version = "0.4.0"
+dependencies = [
+ "serde",
+ "url",
 ]
 
 [[package]]

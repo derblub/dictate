@@ -10,8 +10,8 @@ description = "Local live dictation for niri on Wayland (whisper.cpp, CUDA)"
 # `cargo build`, `cargo test` and `cargo clippy` at the root cover every member, as before the split covered every file.
 [workspace]
 resolver = "2"
-members = [".", "crates/dictate-guard", "crates/dictate-net"]
-default-members = [".", "crates/dictate-guard", "crates/dictate-net"]
+members = [".", "crates/dictate-ai", "crates/dictate-guard", "crates/dictate-net"]
+default-members = [".", "crates/dictate-ai", "crates/dictate-guard", "crates/dictate-net"]
 
 [workspace.package]
 version = "0.4.0"
@@ -56,6 +56,7 @@ gui = ["dep:eframe", "dep:egui", "dep:sha2", "dep:image", "dep:skrifa"]
 ui = ["dep:gtk", "dep:gtk4-layer-shell", "dep:async-channel", "dep:niri-ipc", "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-misc"]
 
 [dependencies]
+dictate-ai = { path = "crates/dictate-ai" }
 dictate-guard = { path = "crates/dictate-guard" }
 dictate-net = { path = "crates/dictate-net" }
 anyhow = "1"

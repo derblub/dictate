@@ -31,6 +31,13 @@ dictate-guard  deny  dictate-*
 # --- dictate-net: the one HTTP/1.1 client. It links no other dictate-* crate (from block 3).
 dictate-net  deny  dictate-*
 
+# --- dictate-ai: AI configuration, presets and prompts. It never links the dictation core, the engines, the local text
+# finishing or the wire protocol (from block 3). Those crates arrive in blocks 4, 5 and 7; the rules hold from today.
+dictate-ai  deny  dictate-core
+dictate-ai  deny  dictate-engines
+dictate-ai  deny  dictate-finish
+dictate-ai  deny  dictate-protocol
+
 # --- dictate (root): the service and CLI link no UI crate (from block 3). The root package still builds the binaries
 # dictate-ui and dictate-settings behind the features `ui` and `gui` until block 7 moves them out, so the rule holds for
 # the build without default features, which is the service and the CLI.
