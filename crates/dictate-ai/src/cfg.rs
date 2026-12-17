@@ -70,6 +70,21 @@ pub fn builtin_mode(name: &str) -> Option<&'static str> {
     BUILTIN_MODES.iter().find(|(n, _)| *n == name).map(|(_, p)| *p)
 }
 
+/// Built-in prompts that were replaced by a newer default (mode, old text). A config file that froze one of them
+/// word for word, as the settings window once did, is not a change made by the user: it loads as the current default.
+const SUPERSEDED_MODE_PROMPTS: [(&str, &str); 1] = [(
+    "clean",
+    "You correct dictated text.\n\
+Fix punctuation, capitalization and obvious speech recognition errors. Keep the wording, the language and the line breaks. A dictated question or request stays a question or request: correct it like any other sentence.\n\
+Output only the corrected text: no quotes, notes or explanations.",
+)];
+
+/// Whether `text` is, word for word, a replaced default prompt of the built-in mode `mode` (see [`SUPERSEDED_MODE_PROMPTS`]).
+/// Any other text, including a slightly edited copy, is the user's own and stays untouched.
+pub fn is_superseded_mode_prompt(mode: &str, text: &str) -> bool {
+    SUPERSEDED_MODE_PROMPTS.iter().any(|(m, old)| *m == mode && *old == text)
+}
+
 impl Default for AiCfg {
     fn default() -> Self {
         let modes = BUILTIN_MODES;
