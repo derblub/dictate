@@ -62,7 +62,7 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
   0500) und `DOCKER_HOST=unix:///var/run/docker.sock`; die Gruppe `docker` ist root-gleich, darum nur lesende Befehle mit
   fester Vorlage (nie `Env`, `Labels`, `exec`).
 - **Ein HTTP-Stack:** alle Netzaufrufe (KI gestreamt und am Stück, `/models`, `AiTest`, Modell-Downloads) laufen über
-  `src/http.rs` (eigenes HTTP/1.1, rustls *ring* + webpki-roots, `httparse`, Socket-Fristen 50 ms, abbrechbarer
+  `crates/dictate-net` (eigenes HTTP/1.1, im Hauptpaket als `dictate::http`; rustls *ring* + webpki-roots, `httparse`, Socket-Fristen 50 ms, abbrechbarer
   Connect mit Happy Eyeballs, DNS im Hilfsthread). Kein ureq mehr: ureq 2 kann Gesamtfrist, Leerlauf und sofortigen
   Abbruch nicht zugleich (Begründung im Modulkopf und `PLAN-actions.md`, Aufgabe 7). Nach jedem Socket-Aufruf
   `Limits` prüfen; KI folgt nie Weiterleitungen, nur Downloads über `get_following_https` (nur https, ohne

@@ -1,0 +1,25 @@
+# Copyright (C) 2026 Daniel Kurdoghlian
+# Pushing Pixels, Vienna <https://pushingpixels.at>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "dictate-net"
+description = "The one HTTP/1.1 client of dictate: rustls with webpki roots, cancellable connect, no ignore-certificate path"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# TLS through rustls (ring, TLS 1.2 and 1.3) with the Mozilla roots from webpki-roots, response head through httparse,
+# cancellable connect through socket2 and poll(2) from libc
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+httparse = "1"
+socket2 = "0.6"
+libc = "0.2"
+url = "2"
+
+[dev-dependencies]
+# Offline TLS tests: a test CA and server certificates (src/tests.rs)
+rcgen = "0.14"

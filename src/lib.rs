@@ -37,7 +37,8 @@ pub mod diagnose;
 pub mod engine;
 pub mod filter;
 pub mod gain;
-pub mod http;
+/// The HTTP client lives in the leaf crate `dictate-net` (phase 1, block 3); the old path stays.
+pub use dictate_net as http;
 pub mod models;
 pub mod palette;
 pub mod panic_report;

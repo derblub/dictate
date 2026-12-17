@@ -28,6 +28,9 @@ dictate-guard  deny  eframe
 dictate-guard  deny  egui
 dictate-guard  deny  dictate-*
 
+# --- dictate-net: the one HTTP/1.1 client. It links no other dictate-* crate (from block 3).
+dictate-net  deny  dictate-*
+
 # --- dictate (root): the service and CLI link no UI crate (from block 3). The root package still builds the binaries
 # dictate-ui and dictate-settings behind the features `ui` and `gui` until block 7 moves them out, so the rule holds for
 # the build without default features, which is the service and the CLI.
