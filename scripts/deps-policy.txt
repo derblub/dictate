@@ -85,6 +85,81 @@ dictate-engines  deny  socket2
 dictate-engines  deny  httparse
 dictate-engines  deny  url
 dictate-engines  deny  webpki-roots
+# Allow list of dictate-engines (review of block 5a, S1): the deny rules above do not name every UI, audio or network
+# crate (glib, gio, curl and openssl passed), so the crate may link only these packages. Measured with `cargo tree -e
+# normal,build,dev` in every feature set: 55 packages without `onnx` (the `cuda` feature adds none), 58 with it, the
+# crate itself not counted. The tree is closed and stays stable because whisper-rs and ort are pinned. A new entry,
+# also one that only a version bump brings in, needs the plan and a look at what it links.
+# the core, the error type, the tracing facade (tracing-attributes is a proc macro) and the subscriber of the one test with what it needs
+dictate-engines  allow  dictate-core
+dictate-engines  allow  anyhow
+dictate-engines  allow  tracing
+dictate-engines  allow  tracing-core
+dictate-engines  allow  tracing-attributes
+dictate-engines  allow  tracing-log
+dictate-engines  allow  tracing-subscriber
+dictate-engines  allow  pin-project-lite
+dictate-engines  allow  once_cell
+dictate-engines  allow  log
+dictate-engines  allow  matchers
+dictate-engines  allow  regex
+dictate-engines  allow  regex-automata
+dictate-engines  allow  regex-syntax
+dictate-engines  allow  memchr
+dictate-engines  allow  nu-ansi-term
+dictate-engines  allow  sharded-slab
+dictate-engines  allow  smallvec
+dictate-engines  allow  thread_local
+# catalogue JSON and the data directory: serde with its derive macro, serde_json, dirs with its helpers
+dictate-engines  allow  serde
+dictate-engines  allow  serde_core
+dictate-engines  allow  serde_derive
+dictate-engines  allow  serde_json
+dictate-engines  allow  itoa
+dictate-engines  allow  zmij
+dictate-engines  allow  dirs
+dictate-engines  allow  dirs-sys
+dictate-engines  allow  option-ext
+dictate-engines  allow  libc
+# proc macros and the build of whisper.cpp: the bindgen chain, cmake and the C compiler wrapper, and small helpers of both
+dictate-engines  allow  proc-macro2
+dictate-engines  allow  quote
+dictate-engines  allow  syn
+dictate-engines  allow  unicode-ident
+dictate-engines  allow  prettyplease
+dictate-engines  allow  bindgen
+dictate-engines  allow  clang-sys
+dictate-engines  allow  cexpr
+dictate-engines  allow  nom
+dictate-engines  allow  minimal-lexical
+dictate-engines  allow  cc
+dictate-engines  allow  cmake
+dictate-engines  allow  shlex
+dictate-engines  allow  find-msvc-tools
+dictate-engines  allow  glob
+dictate-engines  allow  itertools
+dictate-engines  allow  either
+dictate-engines  allow  lazy_static
+dictate-engines  allow  rustc-hash
+dictate-engines  allow  semver
+dictate-engines  allow  bitflags
+dictate-engines  allow  cfg-if
+dictate-engines  allow  fs_extra
+dictate-engines  allow  libloading
+# the whisper.cpp bindings
+dictate-engines  allow  whisper-rs
+dictate-engines  allow  whisper-rs-sys
+# Only with the feature `onnx` (so also in `all-features` and in the unified `workspace` build): the ONNX Runtime
+# binding; `pkg-config` finds the system library, nothing is downloaded at build time.
+dictate-engines  allow  ort  onnx
+dictate-engines  allow  ort  all-features
+dictate-engines  allow  ort  workspace
+dictate-engines  allow  ort-sys  onnx
+dictate-engines  allow  ort-sys  all-features
+dictate-engines  allow  ort-sys  workspace
+dictate-engines  allow  pkg-config  onnx
+dictate-engines  allow  pkg-config  all-features
+dictate-engines  allow  pkg-config  workspace
 
 # --- dictate-guard: secret filter and SecretText. No network, no UI, no other dictate-* crate (from block 3).
 dictate-guard  deny  rustls*
