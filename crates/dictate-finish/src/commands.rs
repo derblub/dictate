@@ -538,7 +538,7 @@ mod tests {
     #[test]
     fn gui_fallback_table_in_sync() {
         // Die Seite zeigt ohne Daemon eine eigene Kopie (das Settings-Binary linkt die Pipeline nicht)
-        let src = include_str!("../gui/pages/commands.rs");
+        let src = include_str!("../../../src/gui/pages/commands.rs");
         for e in table_json().as_array().unwrap() {
             let f = |k: &str| e[k].as_str().unwrap().replace('"', "\\\"");
             let row = format!("(\"{}\", \"{}\", \"{}\")", f("de"), f("en"), f("effect"));

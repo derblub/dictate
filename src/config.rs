@@ -182,50 +182,7 @@ pub struct VocabularyCfg {
     pub replacements: BTreeMap<String, String>,
 }
 
-/// Regeln je App; die erste passende gewinnt.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ProfileCfg {
-    pub name: String,
-    /// `app_id` (Wayland) bzw. X11-Klasse (XWayland) des fokussierten Fensters (exakt, Groß/klein egal)
-    pub match_class: Vec<String>,
-    /// `keep` | `strip`
-    pub punctuation: String,
-    pub capitalize_first: bool,
-    pub trailing_space: bool,
-    /// Leer = keine KI; sonst Name aus `ai.modes`
-    pub ai_mode: String,
-    /// Empty = global language
-    pub language: String,
-    /// Empty = global model (`Config::model`); file = Whisper, folder = Parakeet
-    pub model: String,
-}
-
-impl Default for ProfileCfg {
-    fn default() -> Self {
-        ProfileCfg {
-            name: String::new(),
-            match_class: Vec::new(),
-            punctuation: "keep".into(),
-            capitalize_first: false,
-            trailing_space: true,
-            ai_mode: String::new(),
-            language: String::new(),
-            model: String::new(),
-        }
-    }
-}
-
-impl ProfileCfg {
-    pub fn strips_punctuation(&self) -> bool {
-        self.punctuation == "strip"
-    }
-
-    /// Passt dieses Profil auf die `app_id` `app`? (exakt, Groß/klein egal)
-    pub fn matches(&self, app: &str) -> bool {
-        self.match_class.iter().any(|c| c.eq_ignore_ascii_case(app))
-    }
-}
+pub use dictate_finish::ProfileCfg;
 
 // The AI configuration, the provider presets and the fixed prompts live in the leaf crate `dictate-ai` (phase 1, block 3c);
 // the old paths stay. The binaries that include this file by path use only part of them.
@@ -1203,9 +1160,7 @@ impl Config {
     /// Profil für die `app_id` `app`: das erste mit passender `match_class`, sonst das Profil `default`, sonst keins.
     /// Ignoriert `features.profiles`; das prüft der Aufrufer.
     pub fn profile_for(&self, app: Option<&str>) -> Option<&ProfileCfg> {
-        app.filter(|a| !a.is_empty())
-            .and_then(|a| self.profiles.iter().find(|p| p.matches(a)))
-            .or_else(|| self.profiles.iter().find(|p| p.name.eq_ignore_ascii_case("default")))
+        dictate_finish::profile::find(&self.profiles, app)
     }
 
     pub fn model_path(&self) -> PathBuf {

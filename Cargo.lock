@@ -728,6 +728,7 @@ dependencies = [
  "dictate-ai",
  "dictate-core",
  "dictate-engines",
+ "dictate-finish",
  "dictate-guard",
  "dictate-net",
  "dirs",
@@ -790,6 +791,15 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "whisper-rs",
+]
+
+[[package]]
+name = "dictate-finish"
+version = "0.4.0"
+dependencies = [
+ "dictate-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -18,8 +18,9 @@ Usage:
 Findings (block 2 acceptance): a module cycle; a path `palette` <-> `diagnose` or tool -> `daemon`; `&Config` in
 `stream`, `filter`, `gain` or `src/engine` (tests included; `&mut Config`, `Config` by value and `Arc<Config>` count
 as well); `env::var`, `env::vars` and imports of them in `engine`, `stream`, `filter`, `gain` or `preroll`. Both
-rules also cover the crates `dictate-core` (`crates/dictate-core/src`, since block 4) and `dictate-engines`
-(`crates/dictate-engines/src`, since block 5), where that code lives.
+rules also cover the crates `dictate-core` (`crates/dictate-core/src`, since block 4), `dictate-engines`
+(`crates/dictate-engines/src`) and `dictate-finish` (`crates/dictate-finish/src`, both since block 5), where that code
+lives.
 """
 
 import re
@@ -36,8 +37,9 @@ FORBIDDEN = [("palette", "diagnose"), ("diagnose", "palette")] + [(t, "daemon") 
 # re-exports); a name with a `/` is a path from the repository root and is checked as well.
 CORE_CRATE = "crates/dictate-core/src"
 ENGINES_CRATE = "crates/dictate-engines/src"
-NO_CONFIG = ["stream.rs", "filter.rs", "gain.rs", "engine", CORE_CRATE, ENGINES_CRATE]
-NO_ENV = ["engine", "stream.rs", "filter.rs", "gain.rs", "preroll.rs", CORE_CRATE, ENGINES_CRATE]
+FINISH_CRATE = "crates/dictate-finish/src"
+NO_CONFIG = ["stream.rs", "filter.rs", "gain.rs", "engine", CORE_CRATE, ENGINES_CRATE, FINISH_CRATE]
+NO_ENV = ["engine", "stream.rs", "filter.rs", "gain.rs", "preroll.rs", CORE_CRATE, ENGINES_CRATE, FINISH_CRATE]
 # The rule is "no configuration in a core module": the type in any position (`&Config`, `&mut Config`, by value,
 # `Arc<Config>`). Constants of `config` (`MAX_GAIN_DB_LIMIT`) are not the type. One use is allowed: the filter test
 # takes the default blocklist from `Config::default().blocklist` (no value of a configuration is passed on).
