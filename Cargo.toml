@@ -10,8 +10,8 @@ description = "Local live dictation for niri on Wayland (whisper.cpp, CUDA)"
 # `cargo build`, `cargo test` and `cargo clippy` at the root cover every member, as before the split covered every file.
 [workspace]
 resolver = "2"
-members = [".", "crates/dictate-ai", "crates/dictate-config", "crates/dictate-core", "crates/dictate-egui-kit", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-gtk-kit", "crates/dictate-guard", "crates/dictate-hotkey", "crates/dictate-models", "crates/dictate-net", "crates/dictate-protocol", "crates/dictate-settings", "crates/dictate-ui"]
-default-members = [".", "crates/dictate-ai", "crates/dictate-config", "crates/dictate-core", "crates/dictate-egui-kit", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-gtk-kit", "crates/dictate-guard", "crates/dictate-hotkey", "crates/dictate-models", "crates/dictate-net", "crates/dictate-protocol", "crates/dictate-settings", "crates/dictate-ui"]
+members = [".", "crates/dictate-ai", "crates/dictate-ai-config", "crates/dictate-config", "crates/dictate-core", "crates/dictate-egui-kit", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-gtk-kit", "crates/dictate-guard", "crates/dictate-hotkey", "crates/dictate-models", "crates/dictate-net", "crates/dictate-protocol", "crates/dictate-settings", "crates/dictate-ui"]
+default-members = [".", "crates/dictate-ai", "crates/dictate-ai-config", "crates/dictate-config", "crates/dictate-core", "crates/dictate-egui-kit", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-gtk-kit", "crates/dictate-guard", "crates/dictate-hotkey", "crates/dictate-models", "crates/dictate-net", "crates/dictate-protocol", "crates/dictate-settings", "crates/dictate-ui"]
 
 [workspace.package]
 version = "0.4.0"
@@ -57,8 +57,6 @@ libpulse-binding = "2"
 libpulse-simple-binding = "2"
 signal-hook = "0.4"
 url = "2"
-# Graphem-Grenzen für gestreamte KI-Antworten
-unicode-segmentation = "1"
 libc = "0.2"
 symphonia = { version = "0.6", default-features = false, features = ["wav", "pcm", "flac", "mp3", "ogg", "vorbis", "isomp4", "aac", "mkv"] }
 rubato = "5"

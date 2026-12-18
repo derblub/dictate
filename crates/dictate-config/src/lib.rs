@@ -144,9 +144,10 @@ pub struct VocabularyCfg {
 
 pub use dictate_finish::ProfileCfg;
 
-// The AI configuration, the provider presets and the fixed prompts live in the leaf crate `dictate-ai` (phase 1, block 3c);
-// the old paths stay.
-pub use dictate_ai::{
+// The AI configuration, the provider presets and the fixed prompts live in the leaf crate `dictate-ai-config` (phase 1,
+// block 3c, split from `dictate-ai` in block 8: this crate must not link the provider client and its network crates); the
+// old paths stay.
+pub use dictate_ai_config::{
     ai_preset, builtin_mode, formality_line, is_superseded_mode_prompt, length_budget_note, parse_endpoint, refine_max_chars, refine_target_chars, with_guard,
     with_length_budget, AiCfg, AiPreset, Endpoint, ADDRESS_AUTO, AI_PRESETS, ANTHROPIC_DEFAULT_MODEL, ASK_FRAME, BUDGET_STATED_PERCENT, BUILTIN_MODES,
     FORMALITY, INPUT_GUARD, OLLAMA_DEFAULT_MODEL, PROMPT_CLEAN, PROMPT_EMAIL, PROMPT_REFINE, PROMPT_TO_DE, PROMPT_TO_EN, REFINE_GROWTH, REFINE_HARD_PERCENT,

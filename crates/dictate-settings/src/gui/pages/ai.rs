@@ -29,7 +29,7 @@
 
 use crate::config::{ai_preset, builtin_mode, AI_PRESETS, BUILTIN_MODES};
 use crate::gui::{layout_log, net::Tag, theme::*, widgets::*, App};
-use dictate_ai::INPUT_GUARD;
+use dictate_ai_config::INPUT_GUARD;
 use egui::Ui;
 use serde_json::json;
 
@@ -292,7 +292,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
 }
 
-/// Hinweis auf den festen Schutzrahmen vor jedem Modus- und Aktions-Prompt (`dictate_ai::INPUT_GUARD`), der Wortlaut
+/// Hinweis auf den festen Schutzrahmen vor jedem Modus- und Aktions-Prompt (`dictate_ai_config::INPUT_GUARD`), der Wortlaut
 /// aufklappbar. `salt` trennt den Klappzustand je Seite.
 pub fn guard_note(ui: &mut Ui, salt: &str, note: &str) {
     let id = ui.scope_id().with(salt);

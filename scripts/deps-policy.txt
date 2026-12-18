@@ -27,8 +27,8 @@
 # set, a `#` after a rule, a crate outside the workspace, `onnx` for a crate without it) and a policy without rules fail
 # the step; nothing is skipped (tests: tests/deps/run.sh).
 # A rule is added in the block of the plan that makes it true and never relaxed afterwards. The rules marked "from
-# block 3", "from block 4", "from block 5" and "from block 7" in the plan exist so far (two rules of block 7 start later, see
-# the front ends below); each later block adds its own.
+# block 3", "from block 4", "from block 5", "from block 7" and "from block 8" in the plan exist so far; each later block
+# adds its own.
 
 # --- dictate-core: the speech core. No other dictate-* crate, no engine, no audio server, no UI or compositor, no
 # network, no configuration file and no signal handling (from block 4).
@@ -216,12 +216,78 @@ dictate-guard  deny  dictate-*
 # --- dictate-net: the one HTTP/1.1 client. It links no other dictate-* crate (from block 3).
 dictate-net  deny  dictate-*
 
-# --- dictate-ai: AI configuration, presets and prompts. It never links the dictation core, the engines, the local text
-# finishing or the wire protocol (from block 3). Those crates arrive in blocks 4, 5 and 7; the rules hold from today.
+# --- dictate-ai-config: the network-free part of the AI (the section `[ai]` `AiCfg`, the presets, the fixed prompts with
+# INPUT_GUARD and ASK_FRAME), split from `dictate-ai` in block 8 so that the configuration and the front ends can link the AI
+# types without the provider client. Feature unification is the reason it is a crate and not a feature: in the unified
+# build of the workspace (set `workspace`, and `cargo build` of all members) a `client` feature of `dictate-ai` that any
+# member turns on would put `dictate-net` into every crate that links `dictate-ai` (planted in block 8: `dictate-config links
+# dictate-net (rule: dictate-config deny dictate-net; feature set: workspace)`). It links no other dictate crate, no network,
+# no UI and no audio server. Allow list (from block 8): serde with its derive macro, and `url` (`parse_endpoint` reads a host
+# as the HTTP client does) with its IDNA and Unicode tables; measured with `cargo tree -e normal,build,dev` in every set,
+# 33 packages. A new entry needs the plan.
+dictate-ai-config  deny  dictate-*
+dictate-ai-config  deny  rustls*
+dictate-ai-config  deny  socket2
+dictate-ai-config  deny  httparse
+dictate-ai-config  deny  webpki-roots
+dictate-ai-config  deny  libpulse*
+dictate-ai-config  deny  gtk4*
+dictate-ai-config  deny  niri-ipc
+dictate-ai-config  deny  wayland-*
+dictate-ai-config  deny  eframe
+dictate-ai-config  deny  egui
+dictate-ai-config  allow  serde
+dictate-ai-config  allow  serde_core
+dictate-ai-config  allow  serde_derive
+dictate-ai-config  allow  proc-macro2
+dictate-ai-config  allow  quote
+dictate-ai-config  allow  syn
+dictate-ai-config  allow  unicode-ident
+dictate-ai-config  allow  url
+dictate-ai-config  allow  form_urlencoded
+dictate-ai-config  allow  percent-encoding
+dictate-ai-config  allow  idna
+dictate-ai-config  allow  idna_adapter
+dictate-ai-config  allow  utf8_iter
+dictate-ai-config  allow  icu_collections
+dictate-ai-config  allow  icu_locale_core
+dictate-ai-config  allow  icu_normalizer
+dictate-ai-config  allow  icu_normalizer_data
+dictate-ai-config  allow  icu_properties
+dictate-ai-config  allow  icu_properties_data
+dictate-ai-config  allow  icu_provider
+dictate-ai-config  allow  potential_utf
+dictate-ai-config  allow  displaydoc
+dictate-ai-config  allow  litemap
+dictate-ai-config  allow  smallvec
+dictate-ai-config  allow  stable_deref_trait
+dictate-ai-config  allow  synstructure
+dictate-ai-config  allow  tinystr
+dictate-ai-config  allow  writeable
+dictate-ai-config  allow  yoke
+dictate-ai-config  allow  yoke-derive
+dictate-ai-config  allow  zerofrom
+dictate-ai-config  allow  zerofrom-derive
+dictate-ai-config  allow  zerotrie
+dictate-ai-config  allow  zerovec
+dictate-ai-config  allow  zerovec-derive
+
+# --- dictate-ai: the provider client (from block 8: ask, structured answer, model list, streamed deltas, capability caches)
+# over `dictate-net`; it re-exports `dictate-ai-config`. It never links the dictation core, the engines, the local text
+# finishing or the wire protocol (from block 3), and never the configuration of dictation or a UI crate (from block 8): a
+# tool links it and must not reach dictation internals through it.
 dictate-ai  deny  dictate-core
 dictate-ai  deny  dictate-engines
 dictate-ai  deny  dictate-finish
 dictate-ai  deny  dictate-protocol
+dictate-ai  deny  dictate-config
+dictate-ai  deny  dictate-models
+dictate-ai  deny  gtk4*
+dictate-ai  deny  niri-ipc
+dictate-ai  deny  wayland-*
+dictate-ai  deny  eframe
+dictate-ai  deny  egui
+dictate-ai  deny  libpulse*
 
 # --- dictate (root): the service and CLI link no UI crate (from block 3). Since block 7 the root package has no front end
 # (dictate-ui, dictate-settings and dictate-hotkey are packages of their own), so the rule holds in every feature set.
@@ -292,12 +358,12 @@ dictate-protocol  deny  eframe
 dictate-protocol  deny  egui
 
 # --- dictate-config: the configuration of dictation (from block 7). No network (so not `dictate-net` and no TLS crate), no
-# UI, no engine, no speech core, no audio server, no tool crate. It links the AI types of `dictate-ai` (the section `[ai]`
-# stays typed until the tool block of the AI rewriting, block 8; today `dictate-ai` has no network code), the profile type
-# of `dictate-finish`, the catalogue `dictate-models` and the overlay payload of `dictate-protocol`. Block 8 must keep
-# `dictate-net` out of this tree (plan, block 8: the client behind a cargo feature these crates do not enable, or the
-# section opaque).
+# UI, no engine, no speech core, no audio server, no tool crate. It links the AI types of `dictate-ai-config` (the section
+# `[ai]` stays typed until block 12), the profile type of `dictate-finish`, the catalogue `dictate-models` and the overlay
+# payload of `dictate-protocol`. Since block 8 the provider client `dictate-ai` is a crate of its own with the network, so
+# the configuration denies it as well (from block 8).
 dictate-config  deny  dictate-net
+dictate-config  deny  dictate-ai
 dictate-config  deny  dictate-core
 dictate-config  deny  dictate-engines
 dictate-config  deny  dictate-ui
@@ -321,10 +387,9 @@ dictate-config  deny  eframe
 dictate-config  deny  egui
 
 # --- The front ends (from block 7). They never link the speech core or the engines, and none of them the network except the
-# settings window (model downloads, `dictate-net`). Two rules of section 2.1 start later and are not in this file yet:
-# `dictate-ai` for `dictate-ui` (block 8 on the opaque route, block 12 on the feature route) and for `dictate-settings`
-# (block 12), because the typed configuration links the AI types until the `[ai]` section is opaque and the tool pages have
-# left the settings window (plan, blocks 7, 8 and 12).
+# settings window (model downloads, `dictate-net`). The rule `dictate-ai` for `dictate-ui` and `dictate-settings`, which block 7
+# deferred, starts in block 8: the typed configuration and the AI page of the settings window link only the network-free
+# `dictate-ai-config`, and `ai_models` and `ai_test` go to `dictate-text` through the daemon (plan, block 8).
 # No allow lists: GTK and egui bring large trees, and `dictate-guard` has dev dependencies of its own that the workspace
 # tree would count.
 
@@ -365,6 +430,7 @@ dictate-egui-kit  deny  niri-ipc
 dictate-ui  deny  dictate-core
 dictate-ui  deny  dictate-engines
 dictate-ui  deny  dictate-net
+dictate-ui  deny  dictate-ai
 dictate-ui  deny  dictate-egui-kit
 dictate-ui  deny  dictate-settings
 dictate-ui  deny  rustls*
@@ -382,6 +448,7 @@ dictate-ui  deny  egui
 dictate-settings  deny  dictate-core
 dictate-settings  deny  dictate-engines
 dictate-settings  deny  dictate-ui
+dictate-settings  deny  dictate-ai
 dictate-settings  deny  whisper-rs*
 dictate-settings  deny  ort
 dictate-settings  deny  libpulse*

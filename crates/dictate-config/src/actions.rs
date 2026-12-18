@@ -30,7 +30,7 @@
 //! (`actions::catalog`) until the tool block of the text actions.
 
 use crate::ACTION_PROMPTS;
-use dictate_ai::{builtin_mode, REFINE_MODE};
+use dictate_ai_config::{builtin_mode, REFINE_MODE};
 use serde::Serialize;
 
 /// Was mit dem Ergebnis geschieht.

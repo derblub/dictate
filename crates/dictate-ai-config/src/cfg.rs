@@ -35,7 +35,7 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AiCfg {
-    /// Anbieter-Vorauswahl (siehe `pipeline::ai::PRESETS`); leer = benutzerdefiniert nach `provider`
+    /// Anbieter-Vorauswahl (siehe `dictate_ai::client::PRESETS`); leer = benutzerdefiniert nach `provider`
     pub preset: String,
     /// Protokoll: `ollama` | `openai` | `anthropic`
     pub provider: String,
@@ -240,7 +240,7 @@ impl AiCfg {
         protocol == "anthropic" && model.trim().to_ascii_lowercase().starts_with("claude-") && self.check_model(model) == Ok(None)
     }
 
-    /// Fertiger System-Prompt des Modus `mode` für den Aufruf (`pipeline::ai::rewrite_as`, Textaktionen `mode:<name>`):
+    /// Fertiger System-Prompt des Modus `mode` für den Aufruf (`dictate_ai::client::rewrite_as`, Textaktionen `mode:<name>`):
     /// der feste Schutzrahmen [`crate::INPUT_GUARD`] und dahinter [`AiCfg::system_prompt`], auch bei eigenen Modi. `None` bei
     /// unbekanntem oder leerem Modus.
     pub fn mode_prompt(&self, mode: &str) -> Option<String> {

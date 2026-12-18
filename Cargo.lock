@@ -746,12 +746,23 @@ dependencies = [
  "symphonia",
  "tracing",
  "tracing-subscriber",
- "unicode-segmentation",
  "url",
 ]
 
 [[package]]
 name = "dictate-ai"
+version = "0.4.0"
+dependencies = [
+ "dictate-ai-config",
+ "dictate-net",
+ "dirs",
+ "serde_json",
+ "tracing",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "dictate-ai-config"
 version = "0.4.0"
 dependencies = [
  "serde",
@@ -763,7 +774,7 @@ name = "dictate-config"
 version = "0.4.0"
 dependencies = [
  "anyhow",
- "dictate-ai",
+ "dictate-ai-config",
  "dictate-finish",
  "dictate-models",
  "dictate-protocol",
@@ -876,7 +887,7 @@ name = "dictate-settings"
 version = "0.4.0"
 dependencies = [
  "anyhow",
- "dictate-ai",
+ "dictate-ai-config",
  "dictate-config",
  "dictate-egui-kit",
  "dictate-gtk-kit",

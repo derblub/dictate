@@ -24,30 +24,17 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! `dictate-ai`: the AI part that dictate, the settings window and the text tools share and that needs neither a network
-//! stack nor a UI (phase 1, block 3c of `PLAN-phase-1-core-split.md`).
+//! `dictate-ai`: the AI provider client of dictate (phase 1, block 8 of `PLAN-phase-1-core-split.md`): ask, the structured
+//! answer, the model list, streamed deltas, the cancel flag and the capability caches, over the one HTTP client of
+//! `dictate-net`. Moved unchanged from `src/pipeline/ai.rs` of the root crate, which re-exports it under that path until
+//! block 11.
 //!
-//! - [`AiCfg`] with [`AiPreset`] (`AI_PRESETS`, [`ai_preset`]) and [`parse_endpoint`]: the section `[ai]` of the
-//!   configuration, its resolution (protocol, base URL, model) and its checks.
-//! - The prompts: [`INPUT_GUARD`] in front of every mode and action prompt ([`with_guard`] is the only place that inserts
-//!   it), [`ASK_FRAME`] for the question of the command palette, the default prompts of the modes, the length note
-//!   and the form of address.
-//! - [`replace_tokens`]: the token limit for an answer of a given length.
-//!
-//! The code moved here unchanged from `src/config.rs` and `src/actions/mod.rs`; the root crate `dictate` still offers it
-//! under the old paths (`config::AiCfg`, `config::INPUT_GUARD`, `pipeline::ai::with_guard`, `actions::replace_tokens`).
-//! The provider client (`pipeline::ai`) stays in the root crate until a later block.
+//! The network-free part (the `[ai]` section `AiCfg`, the presets and the fixed prompts with `INPUT_GUARD` and
+//! `ASK_FRAME`) is the crate `dictate-ai-config`; this crate re-exports all of it, so every program that calls a provider
+//! links one crate and `INPUT_GUARD` has one definition. The configuration and the front ends link only
+//! `dictate-ai-config` and so no network crate (`scripts/deps-policy.txt`).
 
-mod cfg;
-mod preset;
-mod prompts;
-#[cfg(test)]
-mod tests;
+pub mod client;
 
-pub use cfg::{builtin_mode, is_superseded_mode_prompt, AiCfg, BUILTIN_MODES};
-pub use preset::{ai_preset, parse_endpoint, AiPreset, Endpoint, AI_PRESETS, ANTHROPIC_DEFAULT_MODEL, OLLAMA_DEFAULT_MODEL};
-pub use prompts::{
-    formality_line, length_budget_note, refine_max_chars, refine_target_chars, replace_tokens, with_guard, with_length_budget, ADDRESS_AUTO, ASK_FRAME,
-    BUDGET_STATED_PERCENT, FORMALITY, INPUT_GUARD, PROMPT_CLEAN, PROMPT_EMAIL, PROMPT_REFINE, PROMPT_TO_DE, PROMPT_TO_EN, REFINE_GROWTH, REFINE_HARD_PERCENT,
-    REFINE_MODE,
-};
+pub use client::*;
+pub use dictate_ai_config::*;
