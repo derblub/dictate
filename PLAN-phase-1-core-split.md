@@ -133,15 +133,16 @@ The forbidden column is the end state. Rules marked with a block number become a
 | `dictate-finish` | lib | Local final text: voice commands for text input, punctuation, corrections, shortcuts, vocabulary prompt, profile selection by app id. No AI, no program start | `serde`, `serde_json` (no other dictate crate since block 7: `tail_chars` is a copy of the one in the core, tested against it) | network, UI, Pulse, `dictate-core` (from block 7), `dictate-engines`, `dictate-ai` (from block 5) |
 | `dictate-guard` | lib | Secret filter, `SecretText`, `wipe`, fenced code ranges, the panic hook without content (`panic_report`, since block 7: daemon, overlay and settings window share it) | `std`, `serde` | network, UI, every other `dictate-*` crate (from block 3) |
 | `dictate-net` | lib | The one HTTP/1.1 client (today `src/http.rs`): rustls with webpki roots, cancellable connect, no "ignore certificate" | `rustls`, `webpki-roots`, `httparse`, `socket2`, `libc`, `url` | every `dictate-*` crate (from block 3) |
-| `dictate-ai` | lib | Provider client: ask, structured answer, model list, streamed deltas, cancel flag, capability caches; `INPUT_GUARD`, `ASK_FRAME`, `AiCfg` | `dictate-net`, `dictate-guard`, `serde`, `serde_json` | `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-protocol` (from block 3) |
+| `dictate-ai` | lib | Provider client: ask, structured answer, model list, streamed deltas, cancel flag, capability caches (since block 8); re-exports `dictate-ai-config`, so a tool links one AI crate | `dictate-ai-config`, `dictate-net`, `serde_json`, `dirs` (`~/` in the key path), `unicode-segmentation` (grapheme boundaries of streamed answers) | `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-protocol` (from block 3); `dictate-config`, `dictate-models`, UI, Pulse (from block 8) |
+| `dictate-ai-config` | lib | The network-free part of the AI: `AiCfg` (the section `[ai]`), presets, `INPUT_GUARD`, `ASK_FRAME`, the default prompts of the modes, `BUILTIN_MODES` and the list of superseded prompts (PR #76). Split from `dictate-ai` in block 8 (see the decision there), so that the configuration and the front ends link the AI types without the network | `serde`, `url` | every `dictate-*` crate, network, UI, Pulse; allow list (from block 8) |
 | `dictate-protocol` | lib | Wire types of the dictation socket (JSON lines), socket path, client, the control socket of the overlay (`ctl`, shared with `dictate-hotkey`); also the wire types `Source` (`act_grab`) and `OverlayCfg` (the `overlay` event), which block 7 moved here | `serde`, `serde_json`, `anyhow`, `dictate-guard` | network (`dictate-net`, `url`, TLS crates), UI, engines, the core, the configuration, every tool crate (from block 7) |
-| `dictate-config` | lib | Dictation configuration: types, defaults, validation, reload kinds, file location, migration logic; the catalogue of the built-in text actions (`actions::BUILTIN`, next to `ACTION_PROMPTS`). Tool sections stay typed as before until their tool block, then opaque TOML (block 12 at the latest); the `[ai]` section is typed through `dictate-ai` until block 8 (see the decision in block 7) | `serde`, `serde_json`, `toml`, `toml_edit`, `serde_path_to_error`, `dirs`, `url`, `dictate-models`, `dictate-protocol`, `dictate-finish` (profile type), `dictate-ai` (until block 8) | network (`dictate-net`, TLS crates), UI, engines, the core, Pulse, every tool crate (from block 7) |
+| `dictate-config` | lib | Dictation configuration: types, defaults, validation, reload kinds, file location, migration logic; the catalogue of the built-in text actions (`actions::BUILTIN`, next to `ACTION_PROMPTS`). Tool sections stay typed as before until their tool block, then opaque TOML (block 12 at the latest); the `[ai]` section is typed through `dictate-ai-config` until block 12 (see the decisions in blocks 7 and 8) | `serde`, `serde_json`, `toml`, `toml_edit`, `serde_path_to_error`, `dirs`, `url`, `dictate-models`, `dictate-protocol`, `dictate-finish` (profile type), `dictate-ai-config` (until block 12) | network (`dictate-net`, TLS crates), `dictate-ai` (from block 8), UI, engines, the core, Pulse, every tool crate (from block 7) |
 | `dictate-models` | lib | Model catalogue and file checks without loading anything (`CATALOG`, `Engine`, `find`, `default_vad_entry`, `Accepts`: what an engine kind takes, the one table behind the hints of the settings window and the capabilities of the engines); features `cuda` and `onnx` say how the build was made. The SHA-256 check stays in `dictate-settings` | `serde_json`, `dirs` | every other `dictate-*` crate, `whisper-rs`, `ort`, network, UI, Pulse (from block 7) |
 | `dictate-gtk-kit` | lib | Pieces of the Linux front ends that more than one program shares. Block 7 moved the colour palette, the pixel wave and the file helpers (no GTK needed, so the settings window links them without a GTK library); GTK code (layer-shell panel, keys, lock, markdown view) joins when a second GTK program needs it, in the blocks of the tools. **When GTK code moves in, the GTK parts go behind a cargo feature that `dictate-settings` and `dictate-egui-kit` do not enable, or the kit splits into a plain kit and a GTK kit** (those two deny `gtk4*`; the block that moves the code does that and relaxes no rule) | `serde_json`, `libc`; later `gtk4`, `gtk4-layer-shell`, `wayland-*`, `dictate-guard` | `dictate-core`, `dictate-engines`, `dictate-ai`, `dictate-protocol` (from block 7) |
 | `dictate-egui-kit` | lib | Theme, fonts, widgets, file watcher and layout trace of the settings windows | `egui`, `skrifa`, `dirs`, `libc`, `dictate-gtk-kit` (palette and wave) | as `dictate-gtk-kit` (from block 7) |
 | `dictate` (root) | bin + lib | Linux service and CLI: Pulse capture, pre-roll ring, socket server, history, bench, file transcription, simulate, dictation config, migration command | `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-protocol`, `dictate-guard`, `libpulse*`, `signal-hook`, `toml*`, `dirs`, `symphonia`, `rubato`, `hound` | `gtk4*`, `egui`, `eframe`, `niri-ipc` (from block 3); every tool crate (from block 8); `dictate-ai`, `dictate-net`, `rustls`, `socket2`, `httparse`, `webpki-roots` (from block 11) |
-| `dictate-ui` | bin (with a library of its parts without GTK, for the unit tests and for the tests of the root package that need both sides of a wire format) | Overlay, hold to talk, text output into the focused field | `dictate-protocol`, `dictate-config`, `dictate-gtk-kit`, `dictate-guard`, `gtk4*`, `niri-ipc`, `wayland-*` | `dictate-core`, `dictate-engines`, `dictate-net` (from block 7); `dictate-ai` (**not block 7**: the typed configuration links the AI types until the `[ai]` section turns opaque; **from block 8** on the opaque route of block 8, **from block 12** on its feature route, see block 8 and block 12); every tool crate (from block 8) |
-| `dictate-settings` | bin | Settings window of dictation only | `dictate-protocol`, `dictate-config`, `dictate-models`, `dictate-egui-kit`, `dictate-gtk-kit`, `dictate-guard` (filter kinds on the Actions page), `dictate-net` (model downloads only, separate from recognition), `dictate-ai` (until block 12: the window keeps the pages of the tools, section 2.4) | `dictate-core`, `dictate-engines`, every tool crate (from block 7); `dictate-ai` (**from block 12**, when the tool pages have left the window) |
+| `dictate-ui` | bin (with a library of its parts without GTK, for the unit tests and for the tests of the root package that need both sides of a wire format) | Overlay, hold to talk, text output into the focused field | `dictate-protocol`, `dictate-config`, `dictate-gtk-kit`, `dictate-guard`, `gtk4*`, `niri-ipc`, `wayland-*` | `dictate-core`, `dictate-engines`, `dictate-net` (from block 7); `dictate-ai` (**from block 8**: the typed configuration links only `dictate-ai-config`, see block 8); every tool crate (from block 8) |
+| `dictate-settings` | bin | Settings window of dictation only | `dictate-protocol`, `dictate-config`, `dictate-models`, `dictate-egui-kit`, `dictate-gtk-kit`, `dictate-guard` (filter kinds on the Actions page), `dictate-net` (model downloads only, separate from recognition), `dictate-ai-config` (until block 12: the window keeps the pages of the tools, section 2.4) | `dictate-core`, `dictate-engines`, every tool crate (from block 7); `dictate-ai` (**from block 8**: the AI page needs only the types of `dictate-ai-config`, `ai_models` and `ai_test` go through the daemon to `dictate-text`); `dictate-ai-config` (from block 12, when the tool pages have left the window) |
 | `dictate-hotkey` | bin | Short-lived client for niri bindings | `std`, `dictate-protocol` | everything else (from block 7) |
 | `dictate-text` | bin | AI rewriting of the final text of a dictation session (D1, D2) | `dictate-ai`, `dictate-guard`, `dictate-gtk-kit`, `dictate-egui-kit` | `dictate`, `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-protocol`, the other tools (from block 8) |
 | `dictate-actions` | bin | Text actions on PRIMARY with preview (D1) | as `dictate-text` | as `dictate-text` (from block 9) |
@@ -632,7 +633,9 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   deny rule that is true today. **Two rules start later and are written where they become active:** `dictate-ui` denies
   `dictate-ai` from block 8 (opaque route) or from block 12 (feature route, see block 8), `dictate-settings` from block 12 (the window keeps the tool pages until then, section 2.4). A rule
   that starts later is not a rule that is weakened: nothing the policy file holds is relaxed afterwards. Block 8 has to keep
-  `dictate-net` out of `dictate-config`, `dictate-ui` and `dictate-protocol`, see there.
+  `dictate-net` out of `dictate-config`, `dictate-ui` and `dictate-protocol`, see there. **Changed by block 8:** neither
+  route held, so the network-free AI part became the crate `dictate-ai-config`, and both rules (`dictate-ui` and
+  `dictate-settings` deny `dictate-ai`) start in block 8 (see the decision there).
 - **Rules active from this block (`scripts/deps-policy.txt`):** `dictate-models` (deny every dictate crate, engines, network, UI;
   allow list of nine packages), `dictate-protocol` (deny core, engines, finish, models, configuration, AI, net, every tool
   and front end, network, UI), `dictate-config` (deny net, core, engines, every tool and front end, network, UI, Pulse),
@@ -657,6 +660,23 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   typed through `dictate-ai`, so the rule does not start here: it starts in block 12, where the section turns opaque
   (see the acceptance there). Block 8 states in its result which way it took and, with the first, copies this line into
   the Block 12 acceptance as a fixed item.
+- **Decision (18.12.2026, confirmed by nox): a third way, the crate `dictate-ai-config`.** Neither way above holds:
+  - The feature route breaks the rule it should keep. Planted (`dictate-ai` with an optional `dictate-net` behind a
+    feature `client`, the root package enabling it), `scripts/check-deps.sh` fails with `dictate-config links dictate-net
+    (rule: dictate-config deny dictate-net; feature set: workspace)`, path `dictate-net <- dictate-ai <- dictate-config <-
+    dictate-ui`. The set `workspace` reads the unified build of all members, and cargo unifies features there, as
+    `cargo build` of all members does: the overlay binary would really link the network crates. Limiting the rule to
+    the other sets would relax it.
+  - The opaque route is block 12 work: it moves the AI checks of `Config::validate` and `validate_new`, the file form of
+    the modes (`expand_modes`, `keep_only_overrides`, the superseded prompts of PR #76) and the three `model_for(&AiCfg)`
+    out of the configuration, and the tests of block 1 (`tests/characterisation_tools.rs` and others set `c.ai.*`) would
+    change beyond import paths.
+  - Chosen: the network-free part of `dictate-ai` (`AiCfg`, presets, prompts with `INPUT_GUARD` and `ASK_FRAME`,
+    `BUILTIN_MODES`, the superseded prompts) is the crate `dictate-ai-config` (a rename of the block 3c crate, with an allow
+    list); `dictate-ai` is the provider client and re-exports it, so `INPUT_GUARD` keeps one definition and a tool links one
+    AI crate. `dictate-config` and the settings window link `dictate-ai-config`; the rules `dictate-config`, `dictate-ui`
+    and `dictate-settings` deny `dictate-ai` start in this block (`dictate-protocol` denies it since block 7), and the
+    deny rules for `dictate-net` stay as they are. The section `[ai]` stays typed until block 12.
 - **Goal:** new binary `dictate-text` with its own socket and socket unit, user unit with network access and sandbox; it serves `rewrite`, `ai_models` and `ai_test`. Dictation hands the final text of a session with an AI mode
   (profile `ai_mode` or `ai.default_mode`) to `dictate-text` and types the answer; if the program is missing or fails,
   dictation types the local text unchanged and shows a notice (D2). `ai_models` and `ai_test` are forwarded. The text
@@ -667,7 +687,8 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
 - **Acceptance:** dictation with an AI mode works through `dictate-text` against the mock HTTP server; without it the
   local text is typed and the notice shown; INPUT_GUARD and "no `temperature`" tests green in their new place; no text
   in any log on either side; the rules of `scripts/deps-policy.txt` that deny `dictate-net` for `dictate-config`,
-  `dictate-ui` and `dictate-protocol` stay green after the client moved (planted-edge check as in block 7).
+  `dictate-ui` and `dictate-protocol` stay green after the client moved, and the new rules (`dictate-ai-config`, and
+  `dictate-ai` denied for `dictate-config`, `dictate-ui` and `dictate-settings`) hold (planted-edge check as in block 7).
 - **Check:** `scripts/check.sh --only fmt,deps,licenses,clippy,unit,wayland`, plus `tests/systemd/probe.py dictate`,
   `tests/systemd/probe.py dictate-text`, `tests/systemd/programs.py` and
   `systemd-analyze --user security --offline=yes systemd/dictate-text.service`.
@@ -754,12 +775,11 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   blocks 8 to 11 are respected, an inline secret-like value is refused with a message; `SetConfig` writes only
   `dictate.toml` after migration; every tool reads provider, endpoint, key path and default model from `ai.toml` and only
   its model override from its own file; two writers of `ai.toml` at once (two settings windows, tested with two
-  processes) lose no change and never leave a half-written file; no key and no key path appears in a tool file; the rule
-  `dictate-settings` denies `dictate-ai` starts in this block (it was deferred from block 7: until now the window keeps
-  the tool pages and reads the typed AI section, section 2.4), so the window reads `ai.toml` through its own page over plain
-  values (D6) and links no AI crate; and the rule `dictate-ui` denies `dictate-ai` is active at the end of this block, started
-  here if block 8 took the feature route (the section is opaque now, so the overlay has no reason left to link `dictate-ai`),
-  started in block 8 on the opaque route.
+  processes) lose no change and never leave a half-written file; no key and no key path appears in a tool file; the rules
+  `dictate-settings` and `dictate-ui` deny `dictate-ai` hold since block 8 (block 8 split the network-free AI part into
+  `dictate-ai-config`), and in this block both also deny `dictate-ai-config`: the window reads `ai.toml` through its own page
+  over plain values (D6) and links no AI crate, and the section is opaque now, so the overlay has no reason left to link
+  the AI types.
 - **Check:** `scripts/check.sh --only fmt,deps,clippy,unit,gui`.
 - **Review:** security review (secrets, file permissions, migration).
 - **Risk:** migration and four page moves in one block; split into 12a (migration) and 12b (settings windows) before

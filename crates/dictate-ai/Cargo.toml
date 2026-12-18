@@ -4,13 +4,18 @@
 
 [package]
 name = "dictate-ai"
-description = "AI configuration, provider presets and the fixed prompts of dictate (no network code, no UI)"
+description = "AI provider client of dictate (ask, structured answer, model list, streamed deltas); re-exports dictate-ai-config"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
-# parse_endpoint reads the host the same way the HTTP client of dictate-net does
-url = "2"
+dictate-ai-config = { path = "../dictate-ai-config" }
+dictate-net = { path = "../dictate-net" }
+serde_json = "1"
+tracing = "0.1"
+# the home directory for `~/` in api_key_file
+dirs = "7"
+# grapheme boundaries of streamed answers
+unicode-segmentation = "1"

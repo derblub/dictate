@@ -11,7 +11,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-dictate-ai = { path = "../dictate-ai" }
+dictate-ai-config = { path = "../dictate-ai-config" }
 dictate-finish = { path = "../dictate-finish" }
 dictate-models = { path = "../dictate-models" }
 dictate-protocol = { path = "../dictate-protocol" }

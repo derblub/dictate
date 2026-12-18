@@ -42,7 +42,7 @@ pub struct AiPreset {
     pub default_model: &'static str,
 }
 
-/// Vorgabemodell für Claude: schnell und günstig genug fürs Diktat (Denk-Parameter in `pipeline::ai`, `Thinking`).
+/// Vorgabemodell für Claude: schnell und günstig genug fürs Diktat (Denk-Parameter in `dictate_ai::client`, `Thinking`).
 pub const ANTHROPIC_DEFAULT_MODEL: &str = "claude-haiku-5-5";
 /// Vorgabemodell für Ollama (Empfehlung im README).
 pub const OLLAMA_DEFAULT_MODEL: &str = "qwen2.5:7b-instruct";
