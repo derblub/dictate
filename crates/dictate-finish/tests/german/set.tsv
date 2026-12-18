@@ -18,8 +18,9 @@
 # - version 1 (18.12.2026, block G2): rows p07-p41, m01-m12, a12, a14-a16, a23, a80-a96, g01-g08, n73 and n74 for the new
 #   commands 8 to 20 (4.1), the pause-comma rule, the gender glue (D4) and two findings of the G3 re-check (R1, R4). CH
 #   rows hold the guillemets and Swiss spelling; `*` rows have no ß in their output. No expectation changed.
-# - version 1 (18.12.2026, review of PR #84): rows g09-g16, q01-q10, m13-m16, a97-a102 and n75-n82; m08 changed (the
-#   recognizer comma before a spoken dash is dropped).
+# - version 1 (18.12.2026, review of PR #84): rows g09-g16, q01-q10, m13-m16, a97-a107 and n75-n82; m08 changed (the
+#   recognizer comma before a spoken dash is dropped); p30 and a93 changed (B1, decision of Daniel: `drei Punkte` is no
+#   command any more, it stays words).
 id	region	class	input	expected	decision	note
 p01	*	punct	Das ist erledigt Punkt	Das ist erledigt.		
 p02	AT	punct	Das passt Beistrich danke	Das passt, danke		Beistrich: Austrian form of the comma
@@ -222,7 +223,7 @@ p26	DE,AT	punct	Er sagte Gänsefüsschen auf hallo Gänsefüsschen zu	Er sagte �
 p27	*	punct	Die Liste Klammer öffnen Stand Mai Klammer schließen ist fertig	Die Liste (Stand Mai) ist fertig		
 p28	*	punct	Die Liste Klammer öffnen Stand Mai Klammer schliessen ist fertig	Die Liste (Stand Mai) ist fertig		Swiss spelling of the phrase
 p29	*	punct	Die Liste runde Klammer auf Stand Mai runde Klammer zu ist fertig	Die Liste (Stand Mai) ist fertig		
-p30	*	punct	Und dann drei Punkte	Und dann …		drei Punkte at the end
+p30	*	punct	Und dann Auslassungspunkte Ende	Und dann … Ende		Auslassungspunkte in the middle of a sentence
 p31	*	punct	info At-Zeichen beispiel Punkt org	info@beispiel.org		
 p32	*	punct	info At Zeichen beispiel Punkt org	info@beispiel.org		recognizer spelling of At-Zeichen
 p33	*	punct	Der Satz ist zu Ende Punkt Und dann Auslassungspunkte Ende	Der Satz ist zu Ende. Und dann … Ende		a capital after the ellipsis stays as written
@@ -255,7 +256,7 @@ g06	*	gender	Die Lehrer Doppelpunkt Innen	Die Lehrer:innen	D4	at the end of the 
 g07	*	gender	Die Lehrer:innen kommen	Die Lehrer:innen kommen	D4	a form the recognizer already wrote stays
 g08	*	gender	Liebe Leute Doppelpunkt in der Schule	Liebe Leute: in der Schule	D4	the singular is never a gender mark
 a80	*	ambiguity	Die Klammer auf dem Tisch ist rot	Die Klammer auf dem Tisch ist rot		rule 6 for a bracket phrase
-a81	*	ambiguity	Es gibt drei Punkte zu klären	Es gibt drei Punkte zu klären		drei Punkte counts only at the end or before a sentence mark
+a81	*	ambiguity	Es gibt drei Punkte zu klären	Es gibt drei Punkte zu klären		`drei Punkte` is no command (B1: removed from the table)
 a82	*	ambiguity	Das sind die drei Punkte	Das sind die drei Punkte		rule 6: plural determiner before drei Punkte
 a83	*	ambiguity	Der Schrägstrich fehlt	Der Schrägstrich fehlt		
 a84	*	ambiguity	Das Sternchen fehlt	Das Sternchen fehlt		
@@ -267,7 +268,7 @@ a89	*	ambiguity	Das At-Zeichen fehlt	Das At-Zeichen fehlt
 a90	*	ambiguity	Der Klammeraffe fehlt	Der Klammeraffe fehlt		
 a91	*	ambiguity	Die Anführungszeichen unten fehlen	Die Anführungszeichen unten fehlen		plural determiner before a two-word phrase
 a92	*	ambiguity	Ein Gänsefüsschen auf dem Blatt	Ein Gänsefüsschen auf dem Blatt		
-a93	*	ambiguity	Und dann drei Punkte zu klären	Und dann drei Punkte zu klären		minimal pair of p30
+a93	*	ambiguity	Und dann drei Punkte	Und dann drei Punkte		`drei Punkte` at the end stays words
 a94	*	ambiguity	Das ist die eckige Klammer auf dem Tisch	Das ist die eckige Klammer auf dem Tisch		adjective between the determiner and the noun
 a95	*	ambiguity	Hallo Klammer auf Stand Mai Klammer zu Ende	Hallo (Stand Mai) Ende		minimal pair of a80: a capital word before the phrase
 a96	*	ambiguity	Wir brauchen die Sternchen	Wir brauchen die Sternchen		plural of a diminutive
@@ -312,3 +313,8 @@ n79	*	number	Die Nummer ist null sieben drei zwei eins zwei drei vier fünf zwan
 n80	AT	number	Die Nummer ist null eins sieben eins zwölf vierunddreißig sechsundfünfzig siebzig	Die Nummer ist 017112345670	D3	Vienna number in pairs stays one digit string
 n81	DE	number	Die Nummer ist null eins sieben eins zwölf vierunddreißig sechsundfünfzig siebzig	Die Nummer ist 0171 12 34 56 70	D3	the German mobile list groups it
 n82	AT	number	Die Nummer ist null sechs sechs vier zwölf vierunddreißig sechsundfünfzig zwanzig Leute	Die Nummer ist 0664 12 34 56 20 Leute	D3	a whole number does not take a count after it
+a103	*	ambiguity	Die Mannschaft holte drei Punkte.	Die Mannschaft holte drei Punkte.		review of PR #84, B1
+a104	*	ambiguity	Bitte beachte folgende drei Punkte.	Bitte beachte folgende drei Punkte.		B1
+a105	*	ambiguity	Das Spiel endete zwei zu eins und wir haben drei Punkte.	Das Spiel endete zwei zu eins und wir haben drei Punkte.		B1
+a106	*	ambiguity	Wir brauchen noch drei Punkte?	Wir brauchen noch drei Punkte?		B1
+a107	*	ambiguity	Er holte drei Punkte	Er holte drei Punkte		B1

@@ -191,7 +191,7 @@ into the table; an unverified form stays out.
 | 10 | closing quote | Anführungszeichen zu, Anführungszeichen oben, Anführung zu, Gänsefüßchen zu | | Gänsefüsschen zu | `“` | `»` | new |
 | 11 | opening bracket | Klammer auf, Klammer öffnen, runde Klammer auf | | | `(` glued right | same | new |
 | 12 | closing bracket | Klammer zu, Klammer schließen, runde Klammer zu | | Klammer schliessen | `)` glued left | same | new |
-| 13 | ellipsis | Auslassungspunkte, drei Punkte | | | ` …` (U+2026) | same | new |
+| 13 | ellipsis | Auslassungspunkte | | | ` …` (U+2026) | same | new |
 | 14 | slash | Schrägstrich | | | `/` glued | same | new |
 | 15 | apostrophe | Apostroph | Hochkomma (verify) | | `'` glued | same | new |
 | 16 | asterisk | Sternchen | | | `*` | same | new; gender use in 4.6 |
@@ -558,8 +558,9 @@ header; no block logs text (the existing privacy tests stay green).
     a spoken `Komma` carries `KEEP` and stays. A sentence mark the recognizer hung on the closing phrase
     (`Klammer zu.`) moves behind the closing mark instead of vanishing.
   - Rule 6 covers all new noun phrases (head noun = last capitalised word of the phrase; plural of `…zeichen` and
-    `…chen`). `drei Punkte` is the ellipsis only at the end of a dictation or before a sentence mark
-    (`Rule::EllipsisEnd`), because "Es gibt drei Punkte zu klären" is an ordinary sentence.
+    `…chen`). `drei Punkte` was a phrase of 4.1 line 13 and is no command any more (review of PR #84, B1, decided by
+    Daniel on 18.12.2026): "Er holte drei Punkte." lost words, and no guard separates the phrase from an ordinary noun
+    phrase at the end of a sentence. Only `Auslassungspunkte` (and `dot dot dot`) types `…`; rows a81, a93, a103 to a107.
   - Gender glue (D4): `Rule::GenderGlue`.
   - R1: in region AT the German mobile list no longer starts pair collection (a Vienna landline `01 71…`); in DE
     nothing changes (the number is then a valid German mobile number, and an Austrian number spoken in pairs stays one
@@ -651,6 +652,7 @@ State of 18.12.2026: D1 to D9 and D11 decided by Daniel; D10 decided by nox (fol
 Decided on 18.12.2026 with the start of G2 (all as proposed):
 
 - **Euro in CH (D2 extended):** `EUR 24.90` in region CH, like `CHF 24.90` (G4; the G3 proposal of 4.3 is now fixed).
+- **`drei Punkte` leaves the command table** (review of PR #84, B1; Daniel): it is ordinary text; `Auslassungspunkte` and `dot dot dot` stay (G2).
 - **Austrian mobile numbers of 10 digits** stay accepted as older numbers (nox, review of PR #81; `MOBILE_AT`).
 
 Decided by Daniel on 18.12.2026 (review of PR #79, block G1):

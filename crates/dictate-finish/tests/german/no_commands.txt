@@ -70,3 +70,5 @@ Schließe die Klammer zu Hause.
 Mit Apostroph schreibt man das.
 Das steht in Anführungszeichen oben im Text.
 Sie schreibt es ohne Unterstrich.
+Die Mannschaft holte drei Punkte.
+Bitte beachte folgende drei Punkte.

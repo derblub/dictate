@@ -63,7 +63,6 @@
 //! `innen` stays lowercase ([`Rule::GenderGlue`]); never generated, only when spoken.
 //!
 //! Rule 6 also covers the phrases of block G2 (`die Klammer auf der Seite`, `der Schrägstrich fehlt`, `die Sternchen`).
-//! `drei Punkte` has its own guard, [`Rule::EllipsisEnd`].
 //!
 //! Scratch (`alles löschen` and its variants) has its own guard (decision D7). It counts only at the end of the
 //! dictation or right before a sentence mark of the recognizer, and it is ordinary text
@@ -113,8 +112,6 @@ pub enum Rule {
     ScratchQuestion,
     /// Scratch never inside quotation marks („„Alles löschen!““)
     ScratchQuote,
-    /// `drei Punkte` is the ellipsis only at the end of the dictation or before a sentence mark of the recognizer
-    EllipsisEnd,
     /// D4, 4.6: `Doppelpunkt`, `Sternchen` and `Unterstrich` right before `innen` are a gender mark glued on both sides
     GenderGlue,
     /// 5.1 rule 6 extended: a command noun right after `mit`, `ohne`, `für` or `in` is a word
@@ -139,7 +136,6 @@ impl Rule {
         Rule::ScratchNegation,
         Rule::ScratchQuestion,
         Rule::ScratchQuote,
-        Rule::EllipsisEnd,
         Rule::GenderGlue,
         Rule::Preposition,
     ];
@@ -198,7 +194,6 @@ const HEAD_GENDER: &[(&str, Gender)] = &[
     ("gänsefüsschen", N),
     ("klammer", F),
     ("auslassungspunkte", Pl),
-    ("punkte", Pl),
     ("schrägstrich", M),
     ("apostroph", M),
     ("sternchen", N),
@@ -542,13 +537,6 @@ pub(crate) fn before_time(toks: &[Tok], i: usize) -> bool {
 pub(crate) fn agenda_item(toks: &[Tok], i: usize) -> bool {
     let after = i == 0 || (!toks[i - 1].trailing_mark && matches!(toks[i - 1].norm.as_str(), "zu" | "unter"));
     after && !toks[i].trailing_mark && toks.get(i + 1).is_some_and(number)
-}
-
-/// `drei Punkte` at `end - 2..end` is ordinary text: it counts as the ellipsis only at the end of the dictation or right
-/// before a sentence mark of the recognizer („Es gibt drei Punkte zu klären“ is a sentence). `Auslassungspunkte` has
-/// no such guard.
-pub(crate) fn ellipsis_is_text(toks: &[Tok], end: usize) -> bool {
-    end < toks.len() && !ends_sentence(&toks[end - 1])
 }
 
 /// 4.6, decision D4: the word after the command at `i - 1` is `innen` (plural gender forms only; the singular `in` is

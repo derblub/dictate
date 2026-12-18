@@ -179,12 +179,7 @@ pub const COMMANDS: &[Command] = &[
         act: Act::Close(')'),
     },
     Command {
-        de: &["Auslassungspunkte", "drei Punkte"],
-        at: &[],
-        ch: &[],
-        en: &["ellipsis", "dot dot dot"],
-        effect: "Types … (with a space before)",
-        act: Act::Spaced('…'),
+        de: &["Auslassungspunkte"], at: &[], ch: &[], en: &["ellipsis", "dot dot dot"], effect: "Types … (with a space before)", act: Act::Spaced('…')
     },
     Command {
         de: &["Schrägstrich"],
@@ -398,8 +393,7 @@ impl Phrase {
             String::new()
         };
         let gender = rules::gender_of(&head);
-        // „drei“ of „drei Punkte“ is a number, no adjective
-        let adjectives = p.split_whitespace().take_while(|w| w.chars().next().is_some_and(char::is_lowercase) && *w != "drei").map(str::to_lowercase).collect();
+        let adjectives = p.split_whitespace().take_while(|w| w.chars().next().is_some_and(char::is_lowercase)).map(str::to_lowercase).collect();
         Phrase { words, cmd, german: true, gender, head, adjectives }
     }
 
@@ -679,9 +673,6 @@ fn is_word(toks: &[Tok], i: usize, p: &Phrase, all_lower: bool, rules: Rules) ->
             }
         }
     } else if (single_punct || new_noun_act(p.cmd.act)) && rules.on(Rule::EnglishArticle) && rules::english_article_before(toks, i) {
-        return true;
-    }
-    if p.german && p.cmd.act == Act::Spaced('…') && p.words[0] == "drei" && rules.on(Rule::EllipsisEnd) && rules::ellipsis_is_text(toks, i + p.len()) {
         return true;
     }
     p.cmd.act == Act::ScratchAll && (p.german || rules::ENGLISH_SCRATCH_GUARD) && rules::scratch_is_text(toks, i, i + p.len(), p.german, rules)

@@ -303,7 +303,7 @@ before a sentence mark:
 | "open quote", "close quote" ("Anführungszeichen auf", "Anführungszeichen zu"; also "Anführungszeichen unten" and "oben", "Anführung auf" and "zu", "Gänsefüßchen auf" and "zu") | `„` and `“`, glued to the quoted words; English phrases type `“` and `”` |
 | "open bracket", "close bracket" ("Klammer auf", "Klammer zu"; also "Klammer öffnen" and "schließen", "runde Klammer auf" and "zu") | `(` glued to the next word, `)` glued to the word before |
 | "open square bracket", "close square bracket" ("eckige Klammer auf", "eckige Klammer zu") | `[` and `]`, glued the same way |
-| "ellipsis" or "dot dot dot" ("Auslassungspunkte", "drei Punkte") | `…` with a space before it; "drei Punkte" counts only at the end of a dictation or before a sentence mark, because "drei Punkte zu klären" is an ordinary sentence |
+| "ellipsis" or "dot dot dot" ("Auslassungspunkte") | `…` with a space before it ("drei Punkte" is ordinary text: "Er holte drei Punkte") |
 | "slash" ("Schrägstrich"), "apostrophe" ("Apostroph"), "underscore" ("Unterstrich"), "at sign" ("At-Zeichen", "Klammeraffe") | `/`, `'`, `_`, `@`, glued to both neighbours (`ja/nein`, `wie geht's`, `max_test`, `info@beispiel.org`) |
 | "asterisk" ("Sternchen") | `*` glued to the word before |
 | "Doppelpunkt", "Sternchen" or "Unterstrich" right before "innen" ("Lehrer Doppelpunkt innen") | `Lehrer:innen`, `Lehrer*innen`, `Kolleg_innen`: a gender form is written only when you say it, and only the plural with "innen" (the singular "in" stays an ordinary colon) |
