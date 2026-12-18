@@ -405,7 +405,7 @@ impl CtlServer {
             Err(e) => return Err(format!("{}: {e}", path.display())),
         }
         let l = UnixListener::bind(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("{}: {e}", path.display()))?;
         std::thread::Builder::new()
             .name("ctl".into())
             .spawn(move || {
@@ -459,7 +459,8 @@ mod tests {
     use super::*;
 
     /// The control socket of the overlay executes no command of another uid (re-check of block 8): the server serves
-    /// only another uid than the one of this test, so the command of the test counts as one of another user.
+    /// only another uid than the one of this test, so the command of the test counts as one of another user. The socket
+    /// has mode 0600 in a directory of mode 0700.
     #[test]
     fn a_command_of_another_user_is_refused_and_not_executed() {
         let dir = std::env::temp_dir().join(format!("dictate-ui-ctl-other-{}", std::process::id()));
@@ -467,6 +468,9 @@ mod tests {
         let path = dir.join("ui.sock");
         let (tx, rx) = async_channel::unbounded::<Msg>();
         let server = CtlServer::bind_for(path.clone(), tx, protocol::peer::own_uid().wrapping_add(1)).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600, "the socket");
+        assert_eq!(mode(&dir), 0o700, "its directory");
         let sent = ctl::send(&path, UiCmd::Hold).unwrap();
         assert_eq!(sent, ctl::Sent::Refused(protocol::peer::REFUSED.to_string()));
         assert!(rx.try_recv().is_err(), "a refused command must not reach the main thread");

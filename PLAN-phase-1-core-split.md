@@ -758,7 +758,7 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   and about 450 lines leaving `daemon.rs`, the tests against both sides, units and probes; 9c a GTK program of its own).
   - **9a** (follow-ups of the block 8 re-check and the control sockets): R1 to R4, and the daemon's control socket and the
     overlay's `ui.sock` without a `/tmp` fallback, with the peer uid check at both ends (`dictate_protocol::peer`).
-    Status (18.12.2026, paused, draft PR #85): code complete. `check.sh` found two broken tests in `text_tool` (fixed,
+    Status (18.12.2026, PR #85): code complete. `check.sh` found two broken tests in `text_tool` (fixed,
     `cargo test --lib text_tool` green); `systemd-analyze --offline` unchanged (dictate-text 1.2, dictate-ui 1.4,
     dictate 5.9); mutation probes: without the daemon's `peer::accept` call, without `check_owner` in
     `text_tool::request_as` and without `peer::check` in the overlay's `CtlServer` the matching test fails each time.
