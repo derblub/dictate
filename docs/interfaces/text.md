@@ -34,9 +34,12 @@ Every reply has `ok`. With `"ok": false` it has `error`, a text for the user; wi
 
 | Request | Fields | Reply | Used by |
 |---|---|---|---|
-| `rewrite` | `mode` (name of an AI mode), `text` (the local final text) | `text`: the rewritten text | dictation, once per session with an AI mode |
-| `ai_test` | `mode`, `text` | `text` | the AI page of the settings window, forwarded by dictation |
-| `ai_models` | none | `models`: list of `{"name": ...}`; optional `note` when the list is the static one of the preset | the AI page, forwarded by dictation |
+| `rewrite` | `mode` (name of an AI mode), `text` (the local final text), optional `config` | `text`: the rewritten text | dictation, once per session with an AI mode |
+| `ai_test` | `mode`, `text`, optional `config` | `text` | the AI page of the settings window, forwarded by dictation |
+| `ai_models` | optional `config` | `models`: list of `{"name": ...}`; optional `note` when the list is the static one of the preset | the AI page, forwarded by dictation |
+
+`config` is the configuration file of the caller (see "Configuration" below); in `text.jsonl`, `$CONFIG` stands for the
+file the program reads.
 
 - `rewrite` and `ai_test` make the same provider call, which ends at the AI timeout of the mode for all its attempts
   together (a retry after a refused parameter included); then the reply is the timeout error. They differ only in the
@@ -65,6 +68,12 @@ Dictation and the program must read the same file, or the text could go to a pro
 - Without `DICTATE_TEXT_SOCKET`, dictation sends only when its own configuration file is the default one (the program
   of the session reads that). A daemon started with `dictate daemon --config FILE` types the local text and shows a
   fixed notice instead.
+- Each side computes the default file from its own environment, and the two can differ (a daemon started by hand with
+  another `XDG_CONFIG_HOME`). So without `DICTATE_TEXT_SOCKET` every request also carries `config`, the absolute path of
+  the daemon's file. The program compares it with the file it reads (the same path or the same file after resolving
+  links); if they differ, or the path cannot be resolved inside its sandbox, it answers
+  `{"ok": false, "error": "refused: dictate-text reads another configuration file than the request names",
+  "other_config": true}` without calling a provider, and dictation shows the notice of the other configuration file.
 - With `DICTATE_TEXT_SOCKET`, the caller names an instance of its own, so dictation sends to it whatever its file:
   `dictate-text serve --config FILE --socket PATH` together with `DICTATE_TEXT_SOCKET=PATH dictate daemon --config FILE`.
 

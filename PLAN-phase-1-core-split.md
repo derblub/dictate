@@ -753,6 +753,47 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   `systemd-analyze --user security --offline=yes systemd/dictate-actions.service`.
 - **Review:** security review (network, key file, new process). Opus and the security review were confirmed by Daniel on
   17.12.2026 (a new process with network access and the key file, like block 8).
+- **Preflight (18.12.2026): split in three pull requests, in this order.** The estimate of the whole block is far above
+  1,500 changed lines (9b alone about 2,000 to 2,500: a new crate with server, configuration and catalogue, the forward
+  and about 450 lines leaving `daemon.rs`, the tests against both sides, units and probes; 9c a GTK program of its own).
+  - **9a** (follow-ups of the block 8 re-check and the control sockets): R1 to R4, and the daemon's control socket and the
+    overlay's `ui.sock` without a `/tmp` fallback, with the peer uid check at both ends (`dictate_protocol::peer`).
+    Status (18.12.2026, PR #85): code complete. `check.sh` found two broken tests in `text_tool` (fixed,
+    `cargo test --lib text_tool` green); `systemd-analyze --offline` unchanged (dictate-text 1.2, dictate-ui 1.4,
+    dictate 5.9); mutation probes: without the daemon's `peer::accept` call, without `check_owner` in
+    `text_tool::request_as` and without `peer::check` in the overlay's `CtlServer` the matching test fails each time.
+    The next `check.sh` found the license header of `dictate_protocol::peer` incomplete (fixed, `license_headers`
+    green). Then green: `check.sh --only fmt,xref,deps,licenses,clippy,unit,wayland` (1103 s, wayland 590 ok), `gui`, and
+    `DICTATE_UI_UNDER_UNIT=1 check.sh --only wayland` (590 ok as without the unit, no uid refusal in the logs), and under
+    their units (`tests/systemd/under-unit.py`) `daemon_protocol` (27) and the overlay's `link` and `dictate_protocol`
+    tests. Ready for review.
+  - **9b, the program** `dictate-actions` with its socket, units, the five `act_*` requests, the forward, `docs/interfaces/actions.*`
+    and `tests/daemon_actions.rs` against the program directly and through the forward. Proposals of the preflight:
+    1. The catalogue of the built-in actions (`dictate_config::actions`: `BUILTIN`, `Output`, `covered_mode`) and
+       `ACTION_PROMPTS` move into `dictate-ai-config`, which `dictate-config` re-exports; `dictate-actions` reaches them
+       through `dictate-ai` without linking the configuration.
+    2. `dictate-actions` reads `[actions]`, `features.actions`, `language`, `palette.enabled` and `palette.model` of the
+       old file read-only with types of its own; a test of the root package (dev dependency, as for `dictate-text`)
+       compares them with `dictate-config` for sample files, defaults and bounds included. The `[ai]` reader of
+       `dictate-text` (`config::from_toml`) moves into `dictate-ai-config` as a function over a JSON value, so both tools
+       read the section the same way.
+    3. The socket server of `dictate-text` (bind with a lock file, mode 0600, socket activation, peer uid check,
+       connection slots, a deadline per line) is needed by all four tools; copying it is not acceptable. It needs a
+       home that every tool may link: a module of `dictate-guard` (with `libc`) or a new leaf crate. **Decision open**
+       (section 2.1 names no such crate).
+    4. The palette's sources of `act_grab` (`clipboard`, `question`) belong to the same request family and go to
+       `dictate-actions` too, until block 10 decides where the palette asks.
+    5. The forward relays line by line, `delta` lines included, and closes the tool connection when the client hangs
+       up; the target resolution of `text_tool` (uid check, the configuration file named in each request, the three
+       failures) is generalised for both tools instead of copied.
+    6. `diagnose` takes its own copy of `TargetKey`; the daemon loses `ActStore`, `Msg::ActCfg` and `Deps::act_ttl`.
+  - **9c, the panel** in `dictate-actions` with `dictate-actions open`, the KDL, `tests/wayland/actions.sh` and no `act`
+    module in `dictate-ui`. **Decisions open before it starts:** the panel's Replace types into the focused field, which
+    today the output thread of `dictate-ui` does (text back to the overlay over its socket, or an output of its own);
+    focus capture needs niri IPC, which section 2.1 allows only for the palette; the rule "one panel at a time" and the
+    clearing on session lock span two programs; the palette's handoff to the panel (`ask`, `explain_clipboard`) stays
+    in `dictate-ui` until block 10; the GTK parts of the panel need `dictate-gtk-kit` behind a feature or split (row of
+    the kit in section 2.1).
 
 ### Block 10: Tool: palette (`pal_*`)
 

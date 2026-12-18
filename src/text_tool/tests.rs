@@ -56,8 +56,10 @@ impl Drop for Dir {
     }
 }
 
-/// A fake program that reads one line, hands it out and answers with `reply` (no answer with `None`).
+/// A fake program that reads one line, hands it out and answers with `reply` (no answer with `None`). It takes over the
+/// socket file of an earlier fake at the same path.
 fn fake(sock: &Path, reply: Option<Value>) -> std::thread::JoinHandle<Value> {
+    let _ = std::fs::remove_file(sock);
     let l = UnixListener::bind(sock).unwrap();
     std::thread::spawn(move || {
         let (s, _) = l.accept().unwrap();
@@ -83,8 +85,9 @@ fn every_example_is_sent_and_read_as_the_examples_say() {
         let got = fake(&sock, Some(reply.clone()));
         let wait = Duration::from_secs(5);
         let outcome = if req["cmd"] == "rewrite" && req.get("text").is_some() {
-            // dictation builds the rewrite request itself
-            rewrite(&sock, req["mode"].as_str().unwrap(), req["text"].as_str().unwrap(), wait, None).map(|t| json!({"text": t}))
+            // dictation builds the rewrite request itself, naming the configuration file when the example does
+            let config = req.get("config").and_then(Value::as_str).map(Path::new);
+            rewrite_as(&sock, req["mode"].as_str().unwrap(), req["text"].as_str().unwrap(), config, wait, None).map(|t| json!({"text": t}))
         } else {
             // forwarded requests go out as the client sent them
             request(&sock, req, wait, None)
@@ -96,6 +99,7 @@ fn every_example_is_sent_and_read_as_the_examples_say() {
                 want.as_object_mut().unwrap().remove("ok");
                 assert_eq!(v, want, "{case}");
             }
+            (false, Err(Failure::OtherConfig)) if reply["other_config"] == true => {}
             (false, Err(Failure::Answer(m))) => assert_eq!(m, reply["error"].as_str().unwrap(), "{case}"),
             (_, o) => panic!("{case}: {o:?}"),
         }
@@ -151,9 +155,6 @@ fn the_wait_is_the_ai_timeout_of_the_mode_plus_grace() {
 
 #[test]
 fn nothing_goes_to_a_process_of_another_user() {
-    assert_eq!(check_owner(1000, 1000), Ok(()));
-    assert_eq!(check_owner(1001, 1000), Err(Failure::OtherUser));
-    assert_eq!(check_owner(0, 1000), Err(Failure::OtherUser));
     assert_eq!(Failure::OtherUser.event_message(), format!("AI rewriting skipped, raw text typed: {OTHER_USER}"));
     // the real check runs on every connection: a program of this user passes it
     let dir = Dir::new();
@@ -163,12 +164,55 @@ fn nothing_goes_to_a_process_of_another_user() {
     got.join().unwrap();
 }
 
+/// The check runs in [`request_as`] itself, before the first byte (re-check of block 8, R4): with another uid than the one
+/// of the fake program, the fake reads end of file and nothing else.
+#[test]
+fn the_uid_check_runs_before_anything_is_sent() {
+    let dir = Dir::new();
+    let sock = dir.0.join("dictate-text.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        let mut got = Vec::new();
+        std::io::Read::read_to_end(&mut s, &mut got).unwrap();
+        got
+    });
+    let other = crate::protocol::peer::own_uid().wrapping_add(1);
+    let req = json!({"cmd": "rewrite", "mode": "clean", "text": "hallo"});
+    assert_eq!(request_as(&sock, &req, Duration::from_secs(5), None, other), Err(Failure::OtherUser));
+    assert!(server.join().unwrap().is_empty(), "nothing may reach a process of another user");
+}
+
+/// The program of the session gets the daemon's configuration file with every request, and a refusal because it reads
+/// another file is the notice of [`OTHER_CONFIG`] (re-check of block 8, R3).
+#[test]
+fn requests_to_the_program_of_the_session_name_the_configuration_file() {
+    let dir = Dir::new();
+    let sock = dir.0.join("dictate-text.sock");
+    let config = dir.0.join("config.toml");
+    let target = Target::Session { sock: sock.clone(), config: config.clone() };
+    let got = fake(&sock, Some(json!({"ok": true, "text": "Hallo."})));
+    assert_eq!(target.rewrite("clean", "hallo", Duration::from_secs(5), None).unwrap(), "Hallo.");
+    assert_eq!(got.join().unwrap(), json!({"cmd": "rewrite", "mode": "clean", "text": "hallo", "config": config.to_str().unwrap()}));
+    let got = fake(&sock, Some(json!({"ok": true, "models": []})));
+    target.request(&json!({"cmd": "ai_models"}), Duration::from_secs(5), None).unwrap();
+    assert_eq!(got.join().unwrap(), json!({"cmd": "ai_models", "config": config.to_str().unwrap()}));
+    // the program reads another file: the fixed notice, the program's text is not shown
+    let got = fake(&sock, Some(json!({"ok": false, "error": "refused: another file", "other_config": true})));
+    assert_eq!(target.rewrite("clean", "hallo", Duration::from_secs(5), None), Err(Failure::OtherConfig));
+    got.join().unwrap();
+    // an instance named by DICTATE_TEXT_SOCKET gets no such field
+    let got = fake(&sock, Some(json!({"ok": true, "text": "Hallo."})));
+    Target::Socket(sock.clone()).rewrite("clean", "hallo", Duration::from_secs(5), None).unwrap();
+    assert!(got.join().unwrap().get("config").is_none());
+}
+
 #[test]
 fn the_target_follows_the_environment_and_the_configuration_file() {
     let default = Path::new("/home/u/.config/dictate/config.toml");
     let run = || Some(OsString::from("/run/user/1000"));
     let own = || Some(OsString::from("/run/user/1000/mine.sock"));
-    let session = Target::Socket(PathBuf::from("/run/user/1000/dictate-text.sock"));
+    let session = Target::Session { sock: PathBuf::from("/run/user/1000/dictate-text.sock"), config: default.to_path_buf() };
     // the default file: the program of the session
     assert_eq!(resolve(None, run(), Some(default), default), session);
     // another file, or none: never the program of the session, which reads the default file
@@ -187,7 +231,8 @@ fn the_target_follows_the_environment_and_the_configuration_file() {
     let file = dir.0.join("config.toml");
     std::fs::write(&file, "").unwrap();
     let other_name = dir.0.join(".").join("config.toml");
-    assert_eq!(resolve(None, run(), Some(&other_name), &file), session);
+    let canonical = std::fs::canonicalize(&file).unwrap();
+    assert_eq!(resolve(None, run(), Some(&other_name), &file), Target::Session { sock: PathBuf::from("/run/user/1000/dictate-text.sock"), config: canonical });
 }
 
 #[test]

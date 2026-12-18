@@ -7,3 +7,5 @@
 {"case":"unknown request","request":{"cmd":"act_run"},"reply":{"ok":false,"error":"unknown request"}}
 {"case":"missing field","request":{"cmd":"rewrite","mode":"clean"},"reply":{"ok":false,"error":"rewrite needs the string fields mode and text"}}
 {"case":"another user","peer":"other uid","request":{"cmd":"ai_models"},"reply":{"ok":false,"error":"refused: dictate-text serves only the user who runs it"}}
+{"case":"rewrite, the caller names the file this program reads","provider":{"status":200,"body":{"message":{"content":"Hallo, Welt."}}},"request":{"cmd":"rewrite","mode":"clean","text":"hallo welt","config":"$CONFIG"},"reply":{"ok":true,"text":"Hallo, Welt."}}
+{"case":"another configuration file","request":{"cmd":"rewrite","mode":"clean","text":"hallo welt","config":"/nowhere/dictate/config.toml"},"reply":{"ok":false,"error":"refused: dictate-text reads another configuration file than the request names","other_config":true}}

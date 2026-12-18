@@ -247,3 +247,29 @@ fn a_daemon_with_another_configuration_file_sends_nothing_to_the_program_of_the_
     assert_eq!(h.req(r#"{"cmd":"ai_test","mode":"clean","text":"hallo"}"#), json!({"ok": false, "error": dictate::text_tool::OTHER_CONFIG}));
     assert!(m.requests().is_empty());
 }
+
+/// The daemon reaches `dictate-text` as the program of the session (`Target::Session`, review of block 9a, N5) and the
+/// real program in this process checks the configuration file named in each request: the file it reads gives the AI
+/// text, another file is refused before the provider and dictation types the local text with the notice.
+#[test]
+fn the_program_of_the_session_rewrites_only_for_the_configuration_file_it_reads() {
+    for matching in [true, false] {
+        let m = Mock::start(|_| Resp::ok(json!({"message": {"content": "Hallo, Welt."}})));
+        let ctl = std::sync::Arc::new(Ctl::default());
+        *ctl.text_session.lock().unwrap() = Some(matching);
+        let h = Harness::start_with(cfg(&m.url, 2000), ctl);
+        h.wait_state("idle");
+        let mut s = h.subscribe();
+        s.until_state(State::Idle);
+        let ev = dictate(&h, &mut s, "hallo welt");
+        if matching {
+            assert!(errors(&ev).is_empty(), "{ev:?}");
+            assert_eq!(final_text(&ev), "Hallo, Welt. ");
+            assert_eq!(m.requests().len(), 1);
+        } else {
+            assert_eq!(final_text(&ev), "hallo welt ");
+            assert_eq!(errors(&ev), [format!("AI rewriting skipped, raw text typed: {}", dictate::text_tool::OTHER_CONFIG)]);
+            assert!(m.requests().is_empty(), "nothing may reach the provider");
+        }
+    }
+}

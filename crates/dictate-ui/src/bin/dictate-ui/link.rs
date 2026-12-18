@@ -35,7 +35,7 @@ use crate::sock_client::connect;
 use crate::ui::ctl::{self, UiCmd};
 use crate::ui::hold::DaemonCmd;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -165,7 +165,13 @@ fn daemon_request(c: DaemonCmd) -> Request {
 
 /// `dictate-ui cancel` ohne laufende Oberfläche: direkt an den Daemon (eine Aufnahme muss sich immer abbrechen lassen)
 pub fn cancel_direct() -> ExitCode {
-    let sock = protocol::socket_path();
+    let sock = match protocol::socket_path() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("dictate-ui: {e}");
+            return ExitCode::from(2);
+        }
+    };
     match request(&sock, &daemon_request(DaemonCmd::Cancel)) {
         Ok(Some(r)) if r.ok => ExitCode::SUCCESS,
         Ok(Some(r)) => {
@@ -351,27 +357,17 @@ pub struct CtlServer {
     _lock: std::fs::File,
 }
 
-/// Ordner des Sockets: anlegen (0700) oder prüfen, dass er dem User gehört, kein Symlink ist und nur ihm offensteht
-fn private_dir(dir: &Path) -> Result<(), String> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-    if !dir.exists() {
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    let m = std::fs::symlink_metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    // SAFETY: getuid hat keine Vorbedingungen
-    let uid = unsafe { libc::getuid() };
-    if !m.is_dir() || m.uid() != uid || m.mode() & 0o077 != 0 {
-        return Err(format!("{} must be a directory owned by you with mode 0700", dir.display()));
-    }
-    Ok(())
-}
-
 impl CtlServer {
     pub fn bind(path: PathBuf, tx: async_channel::Sender<Msg>) -> Result<CtlServer, String> {
+        CtlServer::bind_for(path, tx, protocol::peer::own_uid())
+    }
+
+    /// [`CtlServer::bind`] for clients of `uid` only: a command of another uid is answered with
+    /// `error` and [`protocol::peer::REFUSED`] and never executed (re-check of block 8; tests pass another uid)
+    pub fn bind_for(path: PathBuf, tx: async_channel::Sender<Msg>, uid: u32) -> Result<CtlServer, String> {
         use std::os::unix::fs::OpenOptionsExt;
         use std::os::unix::io::AsRawFd;
-        let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        private_dir(dir)?;
+        protocol::peer::private_dir(protocol::peer::parent_dir(&path))?;
         let mut lock_path = path.clone().into_os_string();
         lock_path.push(".lock");
         let lock = std::fs::OpenOptions::new()
@@ -386,14 +382,19 @@ impl CtlServer {
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             return Err(format!("another dictate-ui is running (lock {})", PathBuf::from(&lock_path).display()));
         }
-        // Mit der Sperre gehört ein vorhandener Socket keiner laufenden Oberfläche mehr
-        match std::fs::remove_file(&path) {
-            Ok(()) => debug!("replaced a stale socket {}", path.display()),
+        // Mit der Sperre gehört ein vorhandener Socket keiner laufenden Oberfläche mehr. Only a socket is removed, as in the
+        // daemon (review of block 9a, N3): a file or a link at the path is an error and stays
+        match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.file_type().is_socket() => {
+                std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                debug!("replaced a stale socket {}", path.display());
+            }
+            Ok(_) => return Err(format!("{} exists and is not a socket; it is not removed", path.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("{}: {e}", path.display())),
         }
         let l = UnixListener::bind(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("{}: {e}", path.display()))?;
         std::thread::Builder::new()
             .name("ctl".into())
             .spawn(move || {
@@ -401,6 +402,11 @@ impl CtlServer {
                     let Ok(s) = s else { continue };
                     let _ = s.set_read_timeout(Some(ctl::TIMEOUT));
                     let _ = s.set_write_timeout(Some(ctl::TIMEOUT));
+                    if protocol::peer::check(&s, uid).is_err() {
+                        warn!("refused a command of another user");
+                        let _ = writeln!(&s, "error {}", protocol::peer::REFUSED);
+                        continue;
+                    }
                     let mut line = String::new();
                     if BufReader::new(&s).take(256).read_line(&mut line).is_err() {
                         continue;
@@ -432,5 +438,57 @@ impl Drop for CtlServer {
 /// Beim Beenden (SIGTERM, Sitzungsende): läuft eine Aufnahme, wird sie abgebrochen, statt bis `max_listen_s` weiter
 /// aufzunehmen (ohne Oberfläche käme der Text nirgends an)
 pub fn cancel_on_exit() {
-    let _ = request(&protocol::socket_path(), &daemon_request(DaemonCmd::Cancel));
+    if let Ok(sock) = protocol::socket_path() {
+        let _ = request(&sock, &daemon_request(DaemonCmd::Cancel));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The control socket of the overlay executes no command of another uid (re-check of block 8): the server serves
+    /// only another uid than the one of this test, so the command of the test counts as one of another user. The socket
+    /// has mode 0600 in a directory of mode 0700.
+    #[test]
+    fn a_command_of_another_user_is_refused_and_not_executed() {
+        let dir = std::env::temp_dir().join(format!("dictate-ui-ctl-other-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("ui.sock");
+        let (tx, rx) = async_channel::unbounded::<Msg>();
+        let server = CtlServer::bind_for(path.clone(), tx, protocol::peer::own_uid().wrapping_add(1)).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600, "the socket");
+        assert_eq!(mode(&dir), 0o700, "its directory");
+        let sent = ctl::send(&path, UiCmd::Hold).unwrap();
+        assert_eq!(sent, ctl::Sent::Refused(protocol::peer::REFUSED.to_string()));
+        assert!(rx.try_recv().is_err(), "a refused command must not reach the main thread");
+        drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Only a stale socket at the path is replaced (review of block 9a, N3): a file or a link there is an error and stays.
+    #[test]
+    fn a_file_at_the_control_socket_path_is_never_removed() {
+        let dir = std::env::temp_dir().join(format!("dictate-ui-ctl-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        protocol::peer::private_dir(&dir).unwrap();
+        let file = dir.join("ui.sock");
+        std::fs::write(&file, "data").unwrap();
+        let link = dir.join("link.sock");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        for path in [&file, &link] {
+            let (tx, _rx) = async_channel::unbounded::<Msg>();
+            let e = CtlServer::bind(path.clone(), tx).err().expect("refused");
+            assert_eq!(e, format!("{} exists and is not a socket; it is not removed", path.display()));
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "data");
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        // a stale socket is replaced
+        let stale = dir.join("stale.sock");
+        drop(UnixListener::bind(&stale).unwrap());
+        let (tx, _rx) = async_channel::unbounded::<Msg>();
+        drop(CtlServer::bind(stale.clone(), tx).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

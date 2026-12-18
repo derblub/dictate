@@ -207,6 +207,8 @@ struct App {
     diag_origin: Option<(&'static str, String)>,
     /// Wem die laufende bzw. nächste Aufnahme gehört (Fenster oder Palette)
     voice: VoiceOwner,
+    /// The daemon's control socket, resolved once at start
+    sock: PathBuf,
 }
 
 type Shared = Rc<RefCell<App>>;
@@ -220,7 +222,9 @@ pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs) 
     let (tx, rx) = async_channel::unbounded::<Msg>();
     let tx_quit = tx.clone();
     let tx_media = tx.clone();
-    let _ctl = CtlServer::bind(ctl::socket_path(), tx.clone())?;
+    // both sockets only in $XDG_RUNTIME_DIR/dictate (or the override variables), never in a shared directory
+    let sock = protocol::socket_path()?;
+    let _ctl = CtlServer::bind(ctl::socket_path()?, tx.clone())?;
     // `app_id` der GTK-Fenster (GTK nimmt den Programmnamen): nur das Panel ist ein Fenster, das Overlay eine
     // Layer-Fläche mit eigenem Namensraum
     glib::set_prgname(Some(crate::panel::APP_ID));
@@ -229,9 +233,8 @@ pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs) 
     overlay.prepare();
     info!("GTK ready after {} ms", start.elapsed().as_millis());
 
-    let sock = protocol::socket_path();
     let cmd = Commander::spawn(sock.clone(), tx.clone());
-    link::spawn_listener(sock, tx.clone());
+    link::spawn_listener(sock.clone(), tx.clone());
 
     let open_keys: Arc<dyn Fn() -> Box<dyn KeySource> + Send + Sync> = match fake_keys {
         Some(p) => {
@@ -246,10 +249,10 @@ pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs) 
         }),
     };
     let out = Output::spawn(tx.clone(), open_keys.clone())?;
-    let act = Act::spawn(protocol::socket_path(), out.handle(), tx.clone());
+    let act = Act::spawn(sock.clone(), out.handle(), tx.clone());
     let back = tx.clone();
-    let diag_io = Diag::spawn(protocol::socket_path(), out.handle(), move |m| back.send_blocking(Msg::Diag(m)).is_ok());
-    let pal_io = PalIo::spawn(protocol::socket_path(), programs, tx.clone());
+    let diag_io = Diag::spawn(sock.clone(), out.handle(), move |m| back.send_blocking(Msg::Diag(m)).is_ok());
+    let pal_io = PalIo::spawn(sock.clone(), programs, tx.clone());
     let app: Shared = Rc::new(RefCell::new(App {
         hold: Hold::new(),
         state: State::Idle,
@@ -296,6 +299,7 @@ pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs) 
         act_origin: None,
         diag_origin: None,
         voice: VoiceOwner::new(),
+        sock: sock.clone(),
     }));
     // Klick auf den stehenden Hinweis (nur solange er steht, sonst nimmt das Overlay keine Klicks an)
     {
@@ -350,11 +354,11 @@ pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs) 
     }
     // Offenes Panel: Sitzung im Daemon löschen (Markierung und Antwort nicht liegen lassen)
     if app.borrow().panel.is_open() {
-        act::clear_now(&protocol::socket_path());
+        act::clear_now(&sock);
     }
     // Offene Diagnose: ebenso (Bericht und Antwort nicht liegen lassen)
     if app.borrow().diag.is_open() {
-        diag::clear_now(&protocol::socket_path());
+        diag::clear_now(&sock);
     }
     // Was wir pausiert haben, wieder abspielen (synchron und knapp; der Hauptthread läuft nicht mehr)
     app.borrow_mut().media.shutdown();
@@ -1028,7 +1032,7 @@ fn boot_ask_later(this: &Shared, after: Duration) {
             (a.tx.clone(), a.boot.asker.attempt())
         };
         info!("boot hint: asking (attempt {attempt})");
-        let sock = protocol::socket_path();
+        let sock = this.borrow().sock.clone();
         let spawned = std::thread::Builder::new().name("boot-hint".into()).spawn(move || {
             let ans = diag::boot_hint(&sock);
             let _ = tx.send_blocking(Msg::BootHint(ans));
