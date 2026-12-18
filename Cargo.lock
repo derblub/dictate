@@ -723,43 +723,31 @@ name = "dictate"
 version = "0.4.0"
 dependencies = [
  "anyhow",
- "async-channel",
  "clap",
  "dictate-ai",
+ "dictate-config",
  "dictate-core",
  "dictate-engines",
  "dictate-finish",
  "dictate-guard",
+ "dictate-models",
  "dictate-net",
+ "dictate-protocol",
+ "dictate-ui",
  "dirs",
- "eframe",
- "egui",
- "epaint_default_fonts",
- "gtk4",
- "gtk4-layer-shell",
  "hound",
- "image",
  "libc",
  "libpulse-binding",
  "libpulse-simple-binding",
- "niri-ipc",
  "rubato",
  "serde",
  "serde_json",
- "serde_path_to_error",
- "sha2",
  "signal-hook",
- "skrifa",
  "symphonia",
- "toml",
- "toml_edit",
  "tracing",
  "tracing-subscriber",
  "unicode-segmentation",
  "url",
- "wayland-client",
- "wayland-protocols",
- "wayland-protocols-misc",
 ]
 
 [[package]]
@@ -767,6 +755,24 @@ name = "dictate-ai"
 version = "0.4.0"
 dependencies = [
  "serde",
+ "url",
+]
+
+[[package]]
+name = "dictate-config"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "dictate-ai",
+ "dictate-finish",
+ "dictate-models",
+ "dictate-protocol",
+ "dirs",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "toml",
+ "toml_edit",
  "url",
 ]
 
@@ -779,15 +785,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "dictate-egui-kit"
+version = "0.4.0"
+dependencies = [
+ "dictate-gtk-kit",
+ "dirs",
+ "egui",
+ "epaint_default_fonts",
+ "libc",
+ "skrifa",
+]
+
+[[package]]
 name = "dictate-engines"
 version = "0.4.0"
 dependencies = [
  "anyhow",
  "dictate-core",
- "dirs",
+ "dictate-models",
  "ort",
  "serde",
- "serde_json",
  "tracing",
  "tracing-subscriber",
  "whisper-rs",
@@ -797,8 +814,15 @@ dependencies = [
 name = "dictate-finish"
 version = "0.4.0"
 dependencies = [
- "dictate-core",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "dictate-gtk-kit"
+version = "0.4.0"
+dependencies = [
+ "libc",
  "serde_json",
 ]
 
@@ -807,6 +831,21 @@ name = "dictate-guard"
 version = "0.4.0"
 dependencies = [
  "sha2",
+]
+
+[[package]]
+name = "dictate-hotkey"
+version = "0.4.0"
+dependencies = [
+ "dictate-protocol",
+]
+
+[[package]]
+name = "dictate-models"
+version = "0.4.0"
+dependencies = [
+ "dirs",
+ "serde_json",
 ]
 
 [[package]]
@@ -820,6 +859,65 @@ dependencies = [
  "socket2",
  "url",
  "webpki-roots",
+]
+
+[[package]]
+name = "dictate-protocol"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "dictate-guard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "dictate-settings"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "dictate-ai",
+ "dictate-config",
+ "dictate-egui-kit",
+ "dictate-gtk-kit",
+ "dictate-guard",
+ "dictate-models",
+ "dictate-net",
+ "dictate-protocol",
+ "dirs",
+ "eframe",
+ "egui",
+ "image",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "url",
+]
+
+[[package]]
+name = "dictate-ui"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "clap",
+ "dictate-config",
+ "dictate-gtk-kit",
+ "dictate-guard",
+ "dictate-protocol",
+ "gtk4",
+ "gtk4-layer-shell",
+ "libc",
+ "niri-ipc",
+ "serde",
+ "serde_json",
+ "signal-hook",
+ "tracing",
+ "tracing-subscriber",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-misc",
 ]
 
 [[package]]

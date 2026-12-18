@@ -319,7 +319,7 @@ def handle_cmd(conn, req):
             {"name": "alsa_input.pci-0000_00_1f.3.analog-stereo", "description": "Built-in Audio Analog Stereo", "default": True},
             {"name": "alsa_input.usb-Blue_Snowball-00.mono-fallback", "description": "Blue Snowball Mono", "default": False}]}
     if cmd == "list_models" and os.environ.get("MOCK_MODELS_REAL"):
-        # Katalogeintrag der Silero-VAD wie im Programm (Adresse und Prüfsumme aus src/models.rs), damit die Seite Model
+        # Katalogeintrag der Silero-VAD wie im Programm (Adresse und Prüfsumme aus crates/dictate-models/src/lib.rs), damit die Seite Model
         # ihn zu einer vorhandenen Datei im Modellordner des Harness zuordnet (model.sh)
         return {"ok": True,
                 "installed": [{"file": "ggml-silero-v5.1.2.bin", "size": 885098}],

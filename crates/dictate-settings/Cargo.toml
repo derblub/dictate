@@ -1,0 +1,45 @@
+# Copyright (C) 2026 Daniel Kurdoghlian
+# Pushing Pixels, Vienna <https://pushingpixels.at>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "dictate-settings"
+description = "Settings window of dictate (egui), without Whisper and without CUDA in the link"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "dictate-settings"
+path = "src/main.rs"
+
+[features]
+default = ["cuda"]
+# The model page and the checks of the configuration depend on how the build of the service is made (CUDA, ONNX): the
+# same feature names as the root package, forwarded to the catalogue. In one workspace build the features unify, so
+# `cargo build --no-default-features --features onnx` at the root sets them for the settings window as well; for a build
+# of this package alone (`cargo install --path crates/dictate-settings`) pass the same flags.
+cuda = ["dictate-models/cuda"]
+onnx = ["dictate-models/onnx"]
+
+[dependencies]
+dictate-ai = { path = "../dictate-ai" }
+dictate-config = { path = "../dictate-config" }
+dictate-egui-kit = { path = "../dictate-egui-kit" }
+dictate-gtk-kit = { path = "../dictate-gtk-kit" }
+dictate-guard = { path = "../dictate-guard" }
+dictate-models = { path = "../dictate-models" }
+dictate-net = { path = "../dictate-net" }
+dictate-protocol = { path = "../dictate-protocol" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+dirs = "7"
+url = "2"
+sha2 = "0.11"
+# Without `default_fonts` (U2, PLAN-lizenz.md): the window loads its fonts from the system (dictate-egui-kit)
+eframe = { version = "0.38", default-features = false, features = ["glow", "wayland", "clipboard"] }
+egui = { version = "0.38", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }

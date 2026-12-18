@@ -130,18 +130,18 @@ The forbidden column is the end state. Rules marked with a block number become a
 |---|---|---|---|---|
 | `dictate-core` | lib | Session: input queue, gain, VAD gating, phrase cutting, streaming agreement, final pass, cancel; `Recognizer` and `Vad` traits; level, partial, final and abort events with session number | `std`, `anyhow` or `thiserror`, `tracing` (facade), `unicode-segmentation` | every other `dictate-*` crate; `whisper-rs`, `ort`; `libpulse*`, `gtk4*`, `niri-ipc`, `wayland-*`, `eframe`, `egui`; `rustls`, `socket2`, `httparse`, `url`, `webpki-roots`; `dirs`, `toml*`; `signal-hook` (from block 4) |
 | `dictate-engines` | lib | Whisper (CPU or CUDA feature) and Parakeet (`onnx` feature) behind `Recognizer`; Silero VAD behind `Vad`; CUDA detection and fallback plan | `dictate-core`, `dictate-models`, `whisper-rs`, `ort` (optional), `sha2`, `anyhow`, `tracing`, `serde` | UI, compositor, Pulse and network crates as for the core; `dictate-finish` and every crate above it (from block 5) |
-| `dictate-finish` | lib | Local final text: voice commands for text input, punctuation, corrections, shortcuts, vocabulary prompt, profile selection by app id. No AI, no program start | `dictate-core` (types only), `serde`, `unicode-segmentation` | network, UI, Pulse, `dictate-engines`, `dictate-ai` (from block 5) |
-| `dictate-guard` | lib | Secret filter, `SecretText`, `wipe`, fenced code ranges | `std`, `serde` | network, UI, every other `dictate-*` crate (from block 3) |
+| `dictate-finish` | lib | Local final text: voice commands for text input, punctuation, corrections, shortcuts, vocabulary prompt, profile selection by app id. No AI, no program start | `serde`, `serde_json` (no other dictate crate since block 7: `tail_chars` is a copy of the one in the core, tested against it) | network, UI, Pulse, `dictate-core` (from block 7), `dictate-engines`, `dictate-ai` (from block 5) |
+| `dictate-guard` | lib | Secret filter, `SecretText`, `wipe`, fenced code ranges, the panic hook without content (`panic_report`, since block 7: daemon, overlay and settings window share it) | `std`, `serde` | network, UI, every other `dictate-*` crate (from block 3) |
 | `dictate-net` | lib | The one HTTP/1.1 client (today `src/http.rs`): rustls with webpki roots, cancellable connect, no "ignore certificate" | `rustls`, `webpki-roots`, `httparse`, `socket2`, `libc`, `url` | every `dictate-*` crate (from block 3) |
 | `dictate-ai` | lib | Provider client: ask, structured answer, model list, streamed deltas, cancel flag, capability caches; `INPUT_GUARD`, `ASK_FRAME`, `AiCfg` | `dictate-net`, `dictate-guard`, `serde`, `serde_json` | `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-protocol` (from block 3) |
-| `dictate-protocol` | lib | Wire types of the dictation socket (JSON lines), socket path, client | `serde`, `serde_json`, `dictate-guard` | network, UI, engines, every tool crate (from block 7) |
-| `dictate-config` | lib | Dictation configuration: types, defaults, validation, reload kinds, file location, migration logic; tool sections kept as opaque TOML until block 12 | `serde`, `toml`, `toml_edit`, `serde_path_to_error`, `dirs`, `dictate-models` | network, UI, engines, Pulse, every tool crate (from block 7) |
-| `dictate-models` | lib | Model catalogue and file checks without loading anything (`CATALOG`, `Engine`, `find`, `default_vad_entry`) | `serde`, `sha2` | `whisper-rs`, `ort`, network, UI, Pulse (from block 7) |
-| `dictate-gtk-kit` | lib | Shared GTK pieces of the Linux front ends: layer-shell panel, keys, lock, markdown view, file helpers, colour palette | `gtk4`, `gtk4-layer-shell`, `wayland-*`, `dictate-guard` | `dictate-core`, `dictate-engines`, `dictate-ai`, `dictate-protocol` (from block 7) |
-| `dictate-egui-kit` | lib | Theme, fonts and widgets of the settings windows (`src/gui/{theme,fonts,widgets}.rs`) | `eframe`, `egui`, `skrifa`, `image` | as `dictate-gtk-kit` (from block 7) |
+| `dictate-protocol` | lib | Wire types of the dictation socket (JSON lines), socket path, client, the control socket of the overlay (`ctl`, shared with `dictate-hotkey`); also the wire types `Source` (`act_grab`) and `OverlayCfg` (the `overlay` event), which block 7 moved here | `serde`, `serde_json`, `anyhow`, `dictate-guard` | network (`dictate-net`, `url`, TLS crates), UI, engines, the core, the configuration, every tool crate (from block 7) |
+| `dictate-config` | lib | Dictation configuration: types, defaults, validation, reload kinds, file location, migration logic; the catalogue of the built-in text actions (`actions::BUILTIN`, next to `ACTION_PROMPTS`). Tool sections stay typed as before until their tool block, then opaque TOML (block 12 at the latest); the `[ai]` section is typed through `dictate-ai` until block 8 (see the decision in block 7) | `serde`, `serde_json`, `toml`, `toml_edit`, `serde_path_to_error`, `dirs`, `url`, `dictate-models`, `dictate-protocol`, `dictate-finish` (profile type), `dictate-ai` (until block 8) | network (`dictate-net`, TLS crates), UI, engines, the core, Pulse, every tool crate (from block 7) |
+| `dictate-models` | lib | Model catalogue and file checks without loading anything (`CATALOG`, `Engine`, `find`, `default_vad_entry`, `Accepts`: what an engine kind takes, the one table behind the hints of the settings window and the capabilities of the engines); features `cuda` and `onnx` say how the build was made. The SHA-256 check stays in `dictate-settings` | `serde_json`, `dirs` | every other `dictate-*` crate, `whisper-rs`, `ort`, network, UI, Pulse (from block 7) |
+| `dictate-gtk-kit` | lib | Pieces of the Linux front ends that more than one program shares. Block 7 moved the colour palette, the pixel wave and the file helpers (no GTK needed, so the settings window links them without a GTK library); GTK code (layer-shell panel, keys, lock, markdown view) joins when a second GTK program needs it, in the blocks of the tools. **When GTK code moves in, the GTK parts go behind a cargo feature that `dictate-settings` and `dictate-egui-kit` do not enable, or the kit splits into a plain kit and a GTK kit** (those two deny `gtk4*`; the block that moves the code does that and relaxes no rule) | `serde_json`, `libc`; later `gtk4`, `gtk4-layer-shell`, `wayland-*`, `dictate-guard` | `dictate-core`, `dictate-engines`, `dictate-ai`, `dictate-protocol` (from block 7) |
+| `dictate-egui-kit` | lib | Theme, fonts, widgets, file watcher and layout trace of the settings windows | `egui`, `skrifa`, `dirs`, `libc`, `dictate-gtk-kit` (palette and wave) | as `dictate-gtk-kit` (from block 7) |
 | `dictate` (root) | bin + lib | Linux service and CLI: Pulse capture, pre-roll ring, socket server, history, bench, file transcription, simulate, dictation config, migration command | `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-protocol`, `dictate-guard`, `libpulse*`, `signal-hook`, `toml*`, `dirs`, `symphonia`, `rubato`, `hound` | `gtk4*`, `egui`, `eframe`, `niri-ipc` (from block 3); every tool crate (from block 8); `dictate-ai`, `dictate-net`, `rustls`, `socket2`, `httparse`, `webpki-roots` (from block 11) |
-| `dictate-ui` | bin | Overlay, hold to talk, text output into the focused field | `dictate-protocol`, `dictate-config`, `dictate-gtk-kit`, `dictate-guard`, `gtk4*`, `niri-ipc`, `wayland-*` | `dictate-core`, `dictate-engines`, `dictate-ai`, `dictate-net` (from block 7); every tool crate (from block 8) |
-| `dictate-settings` | bin | Settings window of dictation only | `dictate-protocol`, `dictate-config`, `dictate-models`, `dictate-egui-kit`, `dictate-net` (model downloads only, separate from recognition) | `dictate-core`, `dictate-ai`, every tool crate (from block 7) |
+| `dictate-ui` | bin (with a library of its parts without GTK, for the unit tests and for the tests of the root package that need both sides of a wire format) | Overlay, hold to talk, text output into the focused field | `dictate-protocol`, `dictate-config`, `dictate-gtk-kit`, `dictate-guard`, `gtk4*`, `niri-ipc`, `wayland-*` | `dictate-core`, `dictate-engines`, `dictate-net` (from block 7); `dictate-ai` (**not block 7**: the typed configuration links the AI types until the `[ai]` section turns opaque; **from block 8** on the opaque route of block 8, **from block 12** on its feature route, see block 8 and block 12); every tool crate (from block 8) |
+| `dictate-settings` | bin | Settings window of dictation only | `dictate-protocol`, `dictate-config`, `dictate-models`, `dictate-egui-kit`, `dictate-gtk-kit`, `dictate-guard` (filter kinds on the Actions page), `dictate-net` (model downloads only, separate from recognition), `dictate-ai` (until block 12: the window keeps the pages of the tools, section 2.4) | `dictate-core`, `dictate-engines`, every tool crate (from block 7); `dictate-ai` (**from block 12**, when the tool pages have left the window) |
 | `dictate-hotkey` | bin | Short-lived client for niri bindings | `std`, `dictate-protocol` | everything else (from block 7) |
 | `dictate-text` | bin | AI rewriting of the final text of a dictation session (D1, D2) | `dictate-ai`, `dictate-guard`, `dictate-gtk-kit`, `dictate-egui-kit` | `dictate`, `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-protocol`, the other tools (from block 8) |
 | `dictate-actions` | bin | Text actions on PRIMARY with preview (D1) | as `dictate-text` | as `dictate-text` (from block 9) |
@@ -179,7 +179,7 @@ pub struct SessionOptions {
     pub language: String, pub step_ms: u64, pub commit_silence_ms: u64, pub max_phrase_ms: u64,
     pub max_listen_s: u64, pub final_beam_size: usize, pub max_gain_db: u32, pub threads: usize,
     pub blocklist: Vec<String>, pub prompt: String, // vocabulary prompt prepared by dictate-finish
-    pub queue_blocks: usize,                         // bound of the input queue
+    pub queue_ms: u64,                               // bound of the input queue in audio time (block 6)
 }
 
 pub enum Event {
@@ -535,6 +535,55 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   - **N5, the public API is not UniFFI-shaped.** Every module is `pub`; `Session<T>`/`Ending<T>` are generic and take
     `self` by value; `audio_lost` is generic; `DecodeOpts<'a>` has a lifetime; `Recognizer` uses `anyhow::Result` and
     `Range<usize>`; `SessionOptions` uses `usize`. Plan a narrow non-generic facade for the bindings here or in block 5.
+- **Result (17.12.2026):** the engine thread of the service keeps loading, caching and the final text; per recording it
+  starts a `dictate_core::session::Session` over the prepared engine (`src/daemon/live.rs`). The cache keeps its entry
+  while a session borrows the engine (`Lent`, a second reference to the cached slot), so limits, idle unloading and the
+  list of loaded models are unchanged. The capture adapter `live::Feed` is fed by the capture and by the pre-roll head;
+  it holds the audio while the model loads (the capture starts at once, as before) and hands it to the session as one
+  block under the same lock the capture takes. The session's sink forwards previews and failed passes to the core
+  thread; an end the service did not ask for is reported with the messages of the old path (lost audio like a failed
+  capture, `EngineFailed`, a panic as "engine thread panicked"), and the core thread cancels as before. The old
+  streaming path of the engine thread (`Work::Audio`, backlog, pass counting, backoff) is deleted. `tests/core_vs_daemon.rs`
+  compares the bare session and the service each with the recorded fixtures of block 1 (with each other where no fixture
+  exists). Measurements, raw data and the CPU build used: `/home/data/stt-test/block6-s5/` (not in the repository).
+  - **S4:** the queue is counted in audio now (S5), so its channel is unbounded and `finish` sends `Work::Finish` without
+    ever waiting; it is queued behind every block fed before it, so the session still finishes with all of it. The
+    "finish requested" flag of the direction is not needed with an unbounded channel. Test
+    `finish_returns_at_once_behind_a_hanging_pass_and_keeps_the_text` (queue of two blocks, a hanging pass, three blocks
+    fed: `finish` returns while the pass hangs, the session ends with the text of all three).
+  - **S5:** `SessionOptions::queue_blocks` became `queue_ms`; an empty queue takes a block of any length (pre-roll head,
+    audio held during a model load), otherwise a block must fit. Measured worst pass on the CPU build
+    (`--no-default-features`, four threads, beam 1, i7-7700K, a 15-s phrase of the test set): final pass 25.1 s with
+    `large-v3-turbo-q5_0` (RTF 1.68), 23.2 s with `large-v3-turbo` (RTF 1.55); the longest preview 13.1 s; the warm-up
+    at load 24 s. Chosen bound: `QUEUE_MS = 120_000` (almost five times the worst pass). Because Whisper on this CPU is
+    slower than real time, the backlog of a long dictation grows beyond one pass; the service therefore raises the bound
+    to its own length limit plus 5 s (`core_options::service_session`, default 125 s), so a slow machine only delays
+    the text, as before. Capture during model loading stays in the adapter (`live::Feed`).
+  - **Review of #77 (F1 to F7, 17.12.2026):** once the end with text is asked for (stop, or a cut at a lost block), an
+    overrun or the third failed pass no longer aborts: the final pass runs and keeps the text, as the service did before
+    (F1, tests `an_overrun_after_the_stop_keeps_the_text`, `the_third_failed_pass_after_the_stop_keeps_the_text`).
+    Without a length limit (`max_listen_s = 0`) the service's queue has no bound, as before block 6, because passes over
+    a backlog grow on a machine slower than real time and can pass any fixed bound (F2). A block that does not fit no
+    longer aborts the session: it ends at the gap with the text before it (no guessing over the gap, nothing after it),
+    `feed` returns `QueueFull` once and `Ended` after that (no stream of wake-ups), and the service's adapter reports it
+    to the core thread at once (`Msg::AudioCut`), which shows the error and stops the recording; the text is typed when
+    the running pass ends. `AbortReason::AudioLost` remains for a capture that fails. `finalize_ms` again covers only
+    the final pass and the final stage (F4); a session panic resets the engine thread's recording state (F3). Memory is
+    bounded by the captured audio, not by the bound (F6).
+  - **N5 decision:** the narrow non-generic facade for UniFFI does not fall out of this block (the service needs the
+    generic `Session<T>` to lend a cached engine), so it is not built here. It belongs to the first native front end
+    after phase 1 (section 0, point 3), as a crate of its own over the core: one non-generic session type behind an
+    `Arc` with `&self` methods (`finish` and `cancel` return at once, the end arrives as an event), owned `Vec<f32>`
+    blocks, `u32`/`u64` options, string errors, and a recogniser loaded inside the facade instead of a trait object.
+- **Deviations found in block 6:** the length limit stays in the service in wall-clock time (the core session gets
+  `max_listen_s = 0`): counted in audio, a pre-roll head ends the session before the service stops listening and loses
+  the end of what was said. `simulate` and `bench` keep driving the streamer directly: they measure the streamer and
+  the engines, not the service, and moving them onto `Session` would change their numbers. A panic of the engine
+  inside a session reports "engine thread panicked: " with the fixed withheld text of `panic_report` instead of a
+  literal payload (the core never passes the payload on). Levels come from the capture side, as before; the session's
+  own `Level` events are not used by the service (a handed-over backlog would produce a burst of stale levels).
+- **For block 7:** `src/daemon/live.rs` depends only on the core and the `Msg` type of the daemon; it moves with the
+  daemon. Nothing of the wire protocol changed.
 
 ### Block 7: `dictate-protocol`, GTK and egui kits, no `#[path]`
 
@@ -551,6 +600,47 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
 - **Note from the review of 5b (N4):** the test `gui_fallback_table_in_sync` in `crates/dictate-finish/src/commands.rs`
   reads `src/gui/pages/commands.rs` with `include_str!("../../../src/gui/pages/commands.rs")`; the path must move with
   `src/gui` in this block (the test fails at compile time if it does not).
+- **Result (18.12.2026):** `rg '#\[path' src crates` finds test modules only. Where things went:
+  - `dictate-models` has the catalogue of `dictate-engines` (which re-exports it under the old path); new there is the table
+    `Accepts` (prompt and language hint per engine kind): the settings window needs it for its hints and must not link
+    `dictate-engines`, so the engines now build their `Capabilities` from it (one source). The features `cuda` and `onnx`
+    moved with the code that reads them (`cfg!`); `dictate-config` asks `default_model_id()` instead of its own `cfg!`.
+  - `dictate-protocol` has `protocol.rs`, the client (`sock_client.rs`) and the control socket of the overlay (`ctl`,
+    which `dictate-hotkey` includes). Two wire types came with it: `Source` (was `actions::store`) and `OverlayCfg` (was
+    `config.rs`; the configuration re-exports it). The plan allowed neither `config` nor `actions` below the protocol.
+  - `dictate-config` has `config.rs` and the catalogue `BUILTIN` (with `Output`, `covered_mode`), because the settings
+    window and the overlay read it without the daemon's prompt building (`src/actions/mod.rs` keeps `catalog`).
+  - `dictate-guard` took `panic_report` (the hook without content): the daemon, the overlay and the settings window use
+    it, and the two windows no longer link the root crate (they did before: `dictate::models`, `dictate::config`, `dictate::http`).
+  - `dictate-gtk-kit` (palette, wave, file helpers) and `dictate-egui-kit` (theme, fonts, widgets, watcher, layout trace) hold
+    what `dictate-ui` and `dictate-settings` shared through `#[path]`. The kit has no GTK code yet; the GTK-free parts of the
+    overlay stay in the library of the `dictate-ui` package, the GTK parts in its binary. The keys, lock, markdown and
+    panel modules move to the kit when a tool block needs them in a second program.
+  - `dictate-ui`, `dictate-settings` and `dictate-hotkey` are packages under `crates/` with the old binary names, so
+    `target/release/dictate-ui` and the units stay. The root package lost the features `gui` and `ui` and the front-end
+    dependencies: build with `cargo build --release` (all members) and install with `scripts/install.sh` (one `cargo install --path`
+    per package with one feature set, `--cpu` or `--cuda [--onnx]`; README). The settings window has the features `cuda` and `onnx` for a build of its own.
+- **Decision (trap 1, the configuration and the AI types; confirmed by nox on 18.12.2026):** a typed `Config` pulls
+  `dictate-ai` (`AiCfg`), `dictate-finish` (`ProfileCfg`) and, through it, `dictate-core` into every front end, which
+  section 2.1 forbids for `dictate-ui` and `dictate-settings` (core, AI, network). Today `dictate-ai` has no network code
+  (the client is still `pipeline/ai.rs`), so `dictate-config` can link it without network; the client moves in with block 8.
+  Chosen, with no new crate: (1) `dictate-config` keeps `[ai]` typed through `dictate-ai`, as "typed as today until their
+  tool block" says; (2) `dictate-finish` stops linking the core (it used one ten-line helper, `tail_chars`; the finish crate
+  has its own copy, `tests/tail_chars_copies.rs` runs both on multibyte text, grapheme clusters, the empty string, a count of
+  zero and a count larger than the text, and both copies point to each other and to the test); (3) `OverlayCfg` and
+  `Source` move into the protocol, `BUILTIN` into the configuration. Reason: smallest change that keeps behaviour and every
+  deny rule that is true today. **Two rules start later and are written where they become active:** `dictate-ui` denies
+  `dictate-ai` from block 8 (opaque route) or from block 12 (feature route, see block 8), `dictate-settings` from block 12 (the window keeps the tool pages until then, section 2.4). A rule
+  that starts later is not a rule that is weakened: nothing the policy file holds is relaxed afterwards. Block 8 has to keep
+  `dictate-net` out of `dictate-config`, `dictate-ui` and `dictate-protocol`, see there.
+- **Rules active from this block (`scripts/deps-policy.txt`):** `dictate-models` (deny every dictate crate, engines, network, UI;
+  allow list of nine packages), `dictate-protocol` (deny core, engines, finish, models, configuration, AI, net, every tool
+  and front end, network, UI), `dictate-config` (deny net, core, engines, every tool and front end, network, UI, Pulse),
+  `dictate-finish` (deny `dictate-core`; allow list without it), and for the front ends `dictate-ui` (deny core, engines,
+  net), `dictate-settings` (deny core, engines), `dictate-gtk-kit`, `dictate-egui-kit` and `dictate-hotkey` (see the file).
+- **For the release (block 13):** `packaging/aur/*` still build the pinned tag with `--features gui,ui`; the PKGBUILDs change
+  with the first release that contains this block (no `gui,ui`, all members built, binaries from `target/release`). The
+  commands of `.github/workflows/ci.yml` already changed.
 
 ### Block 8: Tool: AI rewriting (`dictate-text`)
 
@@ -559,6 +649,14 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   `dictate-guard` and `serde_json` as section 2.1 says; the root crate re-exports it under the old path until block 11.
   It has to happen here at the latest, because `dictate-text` must not link the root crate. If the preflight estimate of
   the block passes 1,500 changed lines, this step is its own pull request before the program.
+  **Condition from block 7:** `dictate-config`, `dictate-ui` and `dictate-protocol` must not link `dictate-net` once the
+  client sits in `dictate-ai` (the policy file denies it from block 7). Block 8 picks one way and says why: the client
+  behind a cargo feature of `dictate-ai` that those crates do not enable (the settings window, which may link the network,
+  enables it), or the `[ai]` section of `dictate-config` is opaque by then (and `dictate-ui` drops `dictate-ai`).
+  With the second way the rule `dictate-ui` denies `dictate-ai` starts in this block. With the first the section stays
+  typed through `dictate-ai`, so the rule does not start here: it starts in block 12, where the section turns opaque
+  (see the acceptance there). Block 8 states in its result which way it took and, with the first, copies this line into
+  the Block 12 acceptance as a fixed item.
 - **Goal:** new binary `dictate-text` with its own socket and socket unit, user unit with network access and sandbox; it serves `rewrite`, `ai_models` and `ai_test`. Dictation hands the final text of a session with an AI mode
   (profile `ai_mode` or `ai.default_mode`) to `dictate-text` and types the answer; if the program is missing or fails,
   dictation types the local text unchanged and shows a notice (D2). `ai_models` and `ai_test` are forwarded. The text
@@ -568,7 +666,8 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   `tests/systemd/*`, `tests/privacy_log.rs`.
 - **Acceptance:** dictation with an AI mode works through `dictate-text` against the mock HTTP server; without it the
   local text is typed and the notice shown; INPUT_GUARD and "no `temperature`" tests green in their new place; no text
-  in any log on either side.
+  in any log on either side; the rules of `scripts/deps-policy.txt` that deny `dictate-net` for `dictate-config`,
+  `dictate-ui` and `dictate-protocol` stay green after the client moved (planted-edge check as in block 7).
 - **Check:** `scripts/check.sh --only fmt,deps,licenses,clippy,unit,wayland`, plus `tests/systemd/probe.py dictate`,
   `tests/systemd/probe.py dictate-text`, `tests/systemd/programs.py` and
   `systemd-analyze --user security --offline=yes systemd/dictate-text.service`.
@@ -655,7 +754,12 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   blocks 8 to 11 are respected, an inline secret-like value is refused with a message; `SetConfig` writes only
   `dictate.toml` after migration; every tool reads provider, endpoint, key path and default model from `ai.toml` and only
   its model override from its own file; two writers of `ai.toml` at once (two settings windows, tested with two
-  processes) lose no change and never leave a half-written file; no key and no key path appears in a tool file.
+  processes) lose no change and never leave a half-written file; no key and no key path appears in a tool file; the rule
+  `dictate-settings` denies `dictate-ai` starts in this block (it was deferred from block 7: until now the window keeps
+  the tool pages and reads the typed AI section, section 2.4), so the window reads `ai.toml` through its own page over plain
+  values (D6) and links no AI crate; and the rule `dictate-ui` denies `dictate-ai` is active at the end of this block, started
+  here if block 8 took the feature route (the section is opaque now, so the overlay has no reason left to link `dictate-ai`),
+  started in block 8 on the opaque route.
 - **Check:** `scripts/check.sh --only fmt,deps,clippy,unit,gui`.
 - **Review:** security review (secrets, file permissions, migration).
 - **Risk:** migration and four page moves in one block; split into 12a (migration) and 12b (settings windows) before

@@ -26,7 +26,7 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
   auf stdout, nie in den Statistiken auf stderr. Test `tests/privacy_log.rs` (Marker `DICTATE-PRIVACY-MARKER-7f3a` durch Daemon,
   Streamer, KI-Client, Fehlerpfade).
 - Textaktionen: Markierung und Antworten nie loggen (auch nicht mit `DICTATE_DEBUG`), nie in `history.rs`. Nur PRIMARY,
-  nie CLIPBOARD lesen. Zwei Ausnahmen: (1) das Einfügen von `dictate-ui` (`src/bin/dictate-ui/clip.rs`) sichert
+  nie CLIPBOARD lesen. Zwei Ausnahmen: (1) das Einfügen von `dictate-ui` (`crates/dictate-ui/src/bin/dictate-ui/clip.rs`) sichert
   CLIPBOARD, um sie nach dem Einfügen unverändert zurückzulegen; Inhalt nur im Speicher dieses Prozesses, nie loggen,
   nie an Daemon oder KI (trägt sie `x-kde-passwordManagerHint: secret`, wird nur der Hinweis gelesen und getippt).
   (2) Absicht `explain_clipboard` der Befehlspalette: CLIPBOARD wird nur auf diese ausdrückliche Absicht gelesen, mit

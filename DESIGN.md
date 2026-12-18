@@ -19,7 +19,7 @@ das Zeichen im Logo. Ein Akzent (`primary`).
 - **Quelle:** Noctalia schreibt bei jedem Wechsel von Schema oder Modus über die Vorlage `noctalia/dictate.json.tmpl`
   (eingetragen in `~/.config/noctalia/config.toml` unter `[theme.templates.user.dictate]`) die Datei
   `~/.local/state/dictate/palette.json` (`$XDG_STATE_HOME`, im Test `DICTATE_PALETTE`). Einzige Quelle für Pfad,
-  Parser und Rückfall ist `src/ui/palette.rs`; das Einstellungsfenster bindet es per `#[path]` ein (Regel 2).
+  Parser und Rückfall ist `crates/dictate-gtk-kit/src/palette.rs`.
 - **Fremde Eingabe:** gelesen wird nur eine gewöhnliche Datei bis 64 KiB; fehlt sie, ist sie unlesbar oder fehlt eine
   der zehn gelesenen Rollen, gilt die eingebaute Palette **Tokyo Night dunkel** ganz (Grund im Log, nie Absturz).
 - **Live:** beide Programme beobachten den Ordner der Datei (Ersetzen per `rename`, Löschen, Neuanlage; Entprellung
@@ -46,12 +46,12 @@ das Zeichen im Logo. Ein Akzent (`primary`).
 | `error` | Fehlertext, Rahmen bei gefundenen Geheimnissen | Fehlermeldungen unter Feldern, Fehlerrahmen |
 
 Der Zwischenton der Welle (Abstand 1 zur Mitte) ist halb `primary`, halb `on_surface` (`Palette::mix`).
-Deckkräfte als Konstanten: `src/gui/theme.rs` (`CHIP_FILL`, `ROW_FILL`, `SELECTION_FILL`, `HOVER_STROKE`,
-`STATE_LAYER`), Töne der Welle in `src/ui/wave.rs` (`OFF_ALPHA` 12 %, `DASH_ALPHA` 40 %). Das Einstellungsfenster
-liest Farben nur über `theme::th()`; `Theme` ist die einzige Stelle, an der Rollen zu Farben werden.
+Deckkräfte als Konstanten: `crates/dictate-egui-kit/src/theme.rs` (`CHIP_FILL`, `ROW_FILL`, `SELECTION_FILL`, `HOVER_STROKE`,
+`STATE_LAYER`), Töne der Welle in `crates/dictate-gtk-kit/src/wave.rs` (`OFF_ALPHA` 12 %, `DASH_ALPHA` 40 %). Das
+Einstellungsfenster liest Farben nur über `theme::th()`; `Theme` ist die einzige Stelle, an der Rollen zu Farben werden.
 
 Auf gefüllten Akzentflächen steht in beiden Programmen `on_primary`, nie `surface` (Entscheidung 22; Test
-`text_on_the_accent_is_on_primary` in `src/bin/dictate-ui/panel.rs`).
+`text_on_the_accent_is_on_primary` in `crates/dictate-ui/src/bin/dictate-ui/panel.rs`).
 
 ### Kontrast
 
@@ -85,7 +85,7 @@ Abgeschaltete Bedienelemente (30 % bzw. 50 %) treten bewusst zurück und sind au
 
 ## Form und Raum
 
-- **Ecken** (L42, Konstanten in `src/ui/palette.rs`): `RADIUS` 12 für Overlay, Panels, Popups und das Fenster selbst,
+- **Ecken** (L42, Konstanten in `crates/dictate-gtk-kit/src/palette.rs`): `RADIUS` 12 für Overlay, Panels, Popups und das Fenster selbst,
   `RADIUS_CONTROL` 8 für Felder, Knöpfe und Zeilen, `RADIUS_CHIP` 4 für Chips und Kästchen; Pixel-Zellen 1. Die
   Fenster rundet niri über Regeln in `niri/dictate-binds.kdl` (`geometry-corner-radius 12`, `clip-to-geometry true`
   für `dictate-panel` und `dictate-settings`, `layer-rule` für das Overlay); KDL und Binary kommen nur zusammen auf
@@ -102,7 +102,7 @@ Abgeschaltete Bedienelemente (30 % bzw. 50 %) treten bewusst zurück und sind au
 - Karte `surface` mit der Deckkraft aus den Einstellungen (Transparenz aus = deckend), 1 px `outline_variant`, Ecken
   12, Innenabstand 16 px oben und unten, 24 px seitlich; Breite wächst bis `overlay.max_width` (Vorgabe 720, gekappt
   auf 90 % des Bildschirms), dann Umbruch, höchstens 3 Zeilen; Text `on_surface`, Tail `on_surface_variant`.
-- **Pixelwelle** (`src/ui/wave.rs`, einzige Quelle für Overlay und Vorschau): 7 Säulen, symmetrisch um die
+- **Pixelwelle** (`crates/dictate-gtk-kit/src/wave.rs`, einzige Quelle für Overlay und Vorschau): 7 Säulen, symmetrisch um die
   Mittelzeile, Höhen 1, 3 oder 5 Zellen, Zelle 6 px auf 8 px Raster, Ecke 1 px. Jede Säule hat ein festes Gewicht,
   Höhe = Gewicht × geglätteter Pegel. Mittelzeile `primary`; neue Zellen erscheinen im Akzent und gehen mit jedem
   Pegel-Event eine Stufe zu ihrem Ruheton (Mischung, dann `on_surface`). Warten (Laden, Endverarbeitung, Hinweise):
@@ -111,7 +111,7 @@ Abgeschaltete Bedienelemente (30 % bzw. 50 %) treten bewusst zurück und sind au
 
 ## Panels und Befehlspalette (`dictate-ui`)
 
-GTK-Fenster mit `app_id` `dictate-panel`, CSS aus den Rollen (`src/bin/dictate-ui/panel.rs`, `panel_css`): Grund
+GTK-Fenster mit `app_id` `dictate-panel`, CSS aus den Rollen (`crates/dictate-ui/src/bin/dictate-ui/panel.rs`, `panel_css`): Grund
 `surface`, Rand 1 px `outline_variant`, Ecken 12; Kopf mit Titel in `on_surface_variant` (0,85 em, 600), Zeilen
 40 px hoch mit Ecken 8, aktive Zeile `primary` 16 %, Kürzel als Chip (Mono 0,85 em, Rahmen `outline_variant`, Ecken
 4), Hauptknopf `primary` mit Text `on_primary`, Zweitknopf mit Rahmen, Vorschau- und Codeflächen `outline_variant` 45 %, Geheimnis-Warnung
@@ -143,7 +143,7 @@ mit Rahmen `error`. Markdown aus KI-Antworten: Überschriften 1,1 em 600, Zitat 
   dem eingestellten Abstand (ein Abstand, der das Overlay aus dem Bild schöbe, hält es am Rand). Gezeigt wird das
   Overlay bei langer Mitschrift (größte Breite, zwei Zeilen); Text als Balken (`on_surface`, Tail
   `on_surface_variant`), weil Schrift in diesem Maßstab unleserlich wäre. Welle mit festen mittleren Pegeln, kein
-  Zeitgeber. Maße, Welle und Töne aus `src/ui/wave.rs`, nicht abgeschrieben.
+  Zeitgeber. Maße, Welle und Töne aus `crates/dictate-gtk-kit/src/wave.rs`, nicht abgeschrieben.
 - Hinweisleiste „Daemon not running …“ auf `surface_container`, Text `on_surface`; kein Gelb.
 
 ## Logo und Marke
@@ -156,7 +156,7 @@ mit Rahmen `error`. Markdown aus KI-Antworten: Überschriften 1,1 em 600, Zitat 
   gleich den SVGs). Seitenleiste 16 px, About 36 px. Varianten mit Wellenformen und geschobenem Pixel sind verworfen
   (22.10.2026).
 - **Programm-Icon** bleibt fest: `assets/logo/icon.svg` und `icon-512.png` (Fenster-Icon, eingebunden in
-  `src/bin/dictate-settings.rs`; nach Änderung am SVG das PNG neu rendern). Icons werden nicht umgefärbt.
+  `crates/dictate-settings/src/main.rs`; nach Änderung am SVG das PNG neu rendern). Icons werden nicht umgefärbt.
   `assets/logo/glyph-on-dark.svg` und `lockup-on-dark.svg` sind die Vorlage für Zeichen und Lockup.
 - **Pushing Pixels** (V4): die Seite About nennt nur Text und Link („Daniel Kurdoghlian“, „Pushing Pixels, Vienna“,
   `pushingpixels.at`). Das Zeichen der Marke wird nirgends gezeigt und nie nachgezeichnet oder umgefärbt.

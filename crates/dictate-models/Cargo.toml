@@ -1,0 +1,21 @@
+# Copyright (C) 2026 Daniel Kurdoghlian
+# Pushing Pixels, Vienna <https://pushingpixels.at>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "dictate-models"
+description = "Model catalogue of dictate and the checks of model files, without loading anything (no engine, no network, no UI)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# The build has the CUDA backend; forwarded from `dictate-engines` and the root package, which use the same feature name
+cuda = []
+# The build has the ONNX Runtime engine; forwarded likewise
+onnx = []
+
+[dependencies]
+serde_json = "1"
+dirs = "7"

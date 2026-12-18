@@ -1,0 +1,1241 @@
+// Copyright (C) 2026 Daniel Kurdoghlian
+// Pushing Pixels, Vienna <https://pushingpixels.at>
+//
+// This program is free software; you can redistribute it and/or modify it
+// under the terms of the GNU General Public License as published by the Free
+// Software Foundation; either version 3 of the License, or (at your option)
+// any later version.
+//
+// This program is distributed in the hope that it will be useful, but
+// WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+// or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+// for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, see <https://www.gnu.org/licenses>.
+//
+// Additional permission under GNU GPL version 3 section 7
+//
+// If you modify this Program, or any covered work, by linking or combining
+// it with NVIDIA CUDA (the libraries of the NVIDIA CUDA Toolkit, such as
+// libcudart, libcublas and libcublasLt, and the CUDA driver library libcuda
+// of the NVIDIA driver) (or a modified version of that library), containing
+// parts covered by the terms of the NVIDIA CUDA Toolkit End User License
+// Agreement or the NVIDIA Driver License Agreement, the licensors of this
+// Program grant you additional permission to convey the resulting work.
+
+//! Einstellungsfenster `dictate-settings` (egui/eframe).
+
+pub mod downloads;
+pub mod dto;
+pub mod model_verification;
+pub mod net;
+pub mod pages;
+pub mod store;
+// theme, fonts and widgets of the settings window are shared through `dictate-egui-kit` (phase 1, block 7)
+pub use dictate_egui_kit::{layout_log, theme, widgets};
+
+use dictate_models as models;
+use downloads::{DlState, Job, Progress};
+use dto::Settings;
+use net::{reply_error, Msg, Net, Tag};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver};
+use std::time::{Duration, Instant};
+use theme::*;
+use widgets::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Page {
+    General,
+    Audio,
+    Model,
+    Recognition,
+    Overlay,
+    Commands,
+    Vocabulary,
+    Profiles,
+    Ai,
+    Actions,
+    Palette,
+    Diagnose,
+    History,
+    About,
+}
+
+impl Page {
+    pub const ALL: [Page; 14] = [
+        Page::General,
+        Page::Audio,
+        Page::Model,
+        Page::Recognition,
+        Page::Overlay,
+        Page::Commands,
+        Page::Vocabulary,
+        Page::Profiles,
+        Page::Ai,
+        Page::Actions,
+        Page::Palette,
+        Page::Diagnose,
+        Page::History,
+        Page::About,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Page::General => "General",
+            Page::Audio => "Audio",
+            Page::Model => "Model",
+            Page::Recognition => "Recognition",
+            Page::Overlay => "Overlay",
+            Page::Commands => "Voice commands",
+            Page::Vocabulary => "Vocabulary",
+            Page::Profiles => "Profiles",
+            Page::Ai => "AI",
+            Page::Actions => "Actions",
+            Page::Palette => "Palette",
+            Page::Diagnose => "Diagnose",
+            Page::History => "History",
+            Page::About => "About",
+        }
+    }
+
+    /// Name für `--page` (erstes Wort der Bezeichnung, klein)
+    pub fn arg(self) -> String {
+        self.label().to_lowercase().split(' ').next().unwrap_or_default().to_string()
+    }
+
+    pub fn from_arg(s: &str) -> Option<Page> {
+        Page::ALL.into_iter().find(|p| p.arg() == s)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DaemonEngine {
+    pub engine: String,
+    pub fallback: bool,
+    pub cuda_unavailable: bool,
+    pub reason: String,
+    pub model: String,
+}
+
+impl DaemonEngine {
+    pub fn from_value(v: &Value) -> Option<Self> {
+        let engine = v.get("engine").and_then(Value::as_str)?.trim();
+        if engine.is_empty() {
+            return None;
+        }
+        Some(DaemonEngine {
+            engine: engine.to_string(),
+            fallback: v.get("fallback").and_then(Value::as_bool).unwrap_or(false),
+            cuda_unavailable: v.get("cuda_unavailable").and_then(Value::as_bool).unwrap_or(false),
+            reason: v.get("reason").and_then(Value::as_str).unwrap_or_default().to_string(),
+            model: v.get("model").and_then(Value::as_str).unwrap_or_default().to_string(),
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Source {
+    pub name: String,
+    pub description: String,
+    pub is_default: bool,
+}
+
+/// Stand der Selbstprüfung eines Katalogeintrags
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verify {
+    /// Wird geprüft oder wartet darauf
+    Pending,
+    Done(model_verification::Verdict),
+}
+
+#[derive(Clone, Debug)]
+pub struct Installed {
+    pub file: String,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct CatalogItem {
+    pub id: String,
+    pub url: String,
+    pub sha256: String,
+    pub size: u64,
+    pub note: String,
+    pub spec: Option<&'static models::CatalogEntry>,
+}
+
+impl CatalogItem {
+    pub fn from_entry(entry: &'static models::CatalogEntry) -> Self {
+        let (url, sha256) = match entry.files {
+            [file] => (file.url.into(), file.sha256.into()),
+            _ => (String::new(), String::new()),
+        };
+        Self { id: entry.id.into(), url, sha256, size: entry.disk_bytes(), note: entry.note.into(), spec: Some(entry) }
+    }
+
+    pub fn builtin() -> Vec<Self> {
+        models::CATALOG.iter().map(Self::from_entry).collect()
+    }
+
+    fn from_reply(reply: &Value) -> Vec<Self> {
+        let Some(items) = reply.get("catalog").and_then(Value::as_array) else { return Vec::new() };
+        let mut catalog: Vec<_> = items
+            .iter()
+            .filter_map(|item| {
+                let string = |key| item.get(key).and_then(Value::as_str).unwrap_or_default();
+                let id = string("id");
+                let url = string("url");
+                let sha256 = string("sha256");
+                if id.is_empty() || models::find(id).is_some_and(|entry| entry.files.len() > 1) {
+                    return None;
+                }
+                let spec = models::find(id).filter(|entry| matches!(entry.files, [file] if file.url == url && file.sha256.eq_ignore_ascii_case(sha256)));
+                Some(Self {
+                    id: id.into(),
+                    url: url.into(),
+                    sha256: sha256.into(),
+                    size: item.get("size").and_then(Value::as_u64).unwrap_or_default(),
+                    note: string("note").into(),
+                    spec,
+                })
+            })
+            .collect();
+        catalog.extend(models::CATALOG.iter().filter(|entry| entry.files.len() > 1).map(Self::from_entry));
+        catalog
+    }
+
+    pub fn target_name(&self) -> Option<String> {
+        if self.spec.is_some_and(|entry| entry.files.len() > 1) {
+            return Some(self.id.clone());
+        }
+        downloads::file_name_from_url(&self.url)
+    }
+
+    pub fn has_checksum(&self) -> bool {
+        self.spec.is_some_and(|entry| entry.files.len() > 1) || downloads::sha256_valid(&self.sha256)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct HistoryEntry {
+    /// Kennung für `history_delete`
+    pub id: String,
+    pub ts: String,
+    pub app: String,
+    pub raw: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Status {
+    None,
+    Ok(String),
+    Err(String),
+}
+
+pub struct DlEntry {
+    pub progress: Progress,
+    pub job: Option<Job>,
+}
+
+#[derive(Default)]
+pub struct AiTest {
+    pub input: String,
+    pub output: Option<Result<String, String>>,
+    pub busy: bool,
+}
+
+pub struct App {
+    pub ctx: egui::Context,
+    pub net: Net,
+    rx: Receiver<Msg>,
+    pub page: Page,
+    pub saved: Settings,
+    pub edited: Settings,
+    pub loaded: bool,
+    pub online: bool,
+    pub applying: bool,
+    pub daemon_state: String,
+    /// Runtime speech engine choice and reason reported by the daemon in `get_config` (E6)
+    pub daemon_engine: Option<DaemonEngine>,
+    pub errors: HashMap<String, String>,
+    pub status: Status,
+    pub config_path: PathBuf,
+    pub sources: Vec<Source>,
+    pub installed: Vec<Installed>,
+    pub catalog: Vec<CatalogItem>,
+    pub ai_models: Result<Vec<String>, String>,
+    pub history: Vec<HistoryEntry>,
+    /// Befehlstabelle vom Daemon (de, en, effect); `None` = statische Tabelle der Seite
+    pub commands: Option<Vec<[String; 3]>>,
+    pub level_db: f32,
+    pub speech: bool,
+    /// Fehler des Daemons während der Pegelmessung (z. B. Quelle nicht zu öffnen)
+    pub meter_error: Option<String>,
+    meter_on: bool,
+    meter_sent: Instant,
+    pub downloads: HashMap<String, DlEntry>,
+    /// Selbstprüfung vorhandener Katalogdateien je Katalog-ID: nur Einträge, die beim Start installiert, aber ohne
+    /// Nachweis waren
+    pub verify: HashMap<&'static str, Verify>,
+    pub ai_test: AiTest,
+    pub profile_sel: usize,
+    pub confirm_clear: bool,
+    /// Seite History: Suchfeld (geht nur an den Daemon, wird nie gespeichert) und Anzeige „text“ oder „raw“
+    pub history_query: String,
+    pub history_show: String,
+    /// Seite Palette: Verlauf löschen wartet auf die Bestätigung; Ergebnis des letzten Knopfdrucks
+    pub pal_confirm: bool,
+    pub pal_notice: Option<(Tag, Status)>,
+    /// Palette und Schrift; färbt im laufenden Fenster um (L43)
+    theme: theme::Live,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, sock: PathBuf, start_page: Page) -> App {
+        let mut app = Self::with_context(cc.egui_ctx.clone(), sock, start_page);
+        app.net.spawn_subscriber();
+        // Nur hier, nie in `with_context` (Tests): die Prüfung liest und beschreibt das echte Modellverzeichnis
+        app.start_verification_in(models::CATALOG, models::models_dir());
+        app
+    }
+
+    /// Prüft vorhandene Katalogdateien ohne Nachweis im Hintergrund gegen die Prüfsummen des Katalogs und schreibt die
+    /// Nachweise (`model_verification::verify_installed_in`); die Silero-VAD (885 KB) ist sofort fertig. Läuft
+    /// einmal je Fenster: ein Fehlschlag (anderer SHA-256, nicht schreibbar) löst keine neue Prüfung aus.
+    pub fn start_verification_in(&mut self, entries: &'static [models::CatalogEntry], dir: PathBuf) {
+        let pending: Vec<&'static models::CatalogEntry> = entries.iter().filter(|entry| model_verification::needs_verification(entry, &dir)).collect();
+        if pending.is_empty() {
+            return;
+        }
+        for entry in &pending {
+            self.verify.insert(entry.id, Verify::Pending);
+        }
+        let (tx, ctx) = (self.net.sender(), self.ctx.clone());
+        let spawned = std::thread::Builder::new().name("dictate-verify".into()).spawn(move || {
+            // Im Hintergrund, ohne ein laufendes Diktat zu stören: nice 10 nur für diesen Thread (Linux: je Thread)
+            // SAFETY: setpriority mit `who` = 0 betrifft den aufrufenden Thread und hat keine Zeigerargumente.
+            unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            model_verification::verify_installed_in(entries, &dir, &cancel, |entry, verdict| {
+                if tx.send(Msg::Verified(entry.id, verdict)).is_ok() {
+                    ctx.request_repaint();
+                }
+            });
+        });
+        if spawned.is_err() {
+            // Ohne Thread bleibt es bei „Unverified“ statt ewig „Verifying…“
+            self.verify.clear();
+        }
+    }
+
+    pub fn with_context(ctx: egui::Context, sock: PathBuf, start_page: Page) -> App {
+        let theme = theme::Live::start(&ctx);
+        let (tx, rx) = channel();
+        let net = Net::new(sock, tx, ctx.clone());
+        App {
+            ctx,
+            net,
+            rx,
+            page: start_page,
+            saved: Settings::default(),
+            edited: Settings::default(),
+            loaded: false,
+            online: false,
+            applying: false,
+            daemon_state: String::new(),
+            daemon_engine: None,
+            errors: HashMap::new(),
+            status: Status::None,
+            config_path: store::config_path(),
+            sources: Vec::new(),
+            installed: Vec::new(),
+            catalog: CatalogItem::builtin(),
+            ai_models: Err(String::new()),
+            history: Vec::new(),
+            commands: None,
+            level_db: -80.0,
+            speech: false,
+            meter_error: None,
+            meter_on: false,
+            meter_sent: Instant::now(),
+            downloads: HashMap::new(),
+            verify: HashMap::new(),
+            ai_test: AiTest::default(),
+            profile_sel: 0,
+            confirm_clear: false,
+            history_query: String::new(),
+            history_show: "text".into(),
+            pal_confirm: false,
+            pal_notice: None,
+            theme,
+        }
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.edited != self.saved
+    }
+
+    pub fn err(&self, path: &str) -> Option<String> {
+        self.errors.get(path).cloned()
+    }
+
+    /// Index des Listeneintrags, an dem der Fehler hängt (`actions.terminal_classes.2` → 2).
+    pub fn err_index(&self, path: &str) -> Option<usize> {
+        error_index(&self.errors, path)
+    }
+
+    /// Fehler an `path` oder an einem Element darunter (`actions.terminal_classes` trifft auch
+    /// `actions.terminal_classes.2`, nicht aber `actions.terminal_classes_x`).
+    pub fn err_under(&self, path: &str) -> Option<String> {
+        error_under(&self.errors, path)
+    }
+
+    fn set_loaded(&mut self, s: Settings) {
+        if !self.dirty() || !self.loaded {
+            self.edited = s.clone();
+        }
+        self.saved = s;
+        self.loaded = true;
+    }
+
+    fn load_offline(&mut self) {
+        match store::load(&self.config_path) {
+            Ok(s) => self.set_loaded(s),
+            Err(e) => {
+                self.status = Status::Err(e);
+                self.loaded = true;
+            }
+        }
+        self.catalog = CatalogItem::builtin();
+        self.scan_models_dir();
+    }
+
+    /// Ohne Daemon: installierte Modelle direkt aus dem Verzeichnis lesen.
+    fn scan_models_dir(&mut self) {
+        if self.online {
+            return;
+        }
+        self.installed = models::installed_in(&models::models_dir()).into_iter().map(|entry| Installed { file: entry.file, size: entry.size }).collect();
+        self.add_installed_bundles();
+    }
+
+    fn add_installed_bundles(&mut self) {
+        let dir = models::models_dir();
+        self.installed.extend(installed_bundles_in(&dir));
+        self.installed.sort_by(|a, b| a.file.cmp(&b.file));
+    }
+
+    fn on_connected(&mut self, on: bool) {
+        let was = self.online;
+        self.online = on;
+        self.meter_on = false;
+        if on {
+            self.net.request(Tag::GetConfig, json!({"cmd":"get_config"}));
+            self.net.request(Tag::Sources, json!({"cmd":"list_sources"}));
+            self.net.request(Tag::Models, json!({"cmd":"list_models"}));
+            self.enter_page();
+        } else {
+            self.daemon_state.clear();
+            self.daemon_engine = None;
+            if was || !self.loaded {
+                self.load_offline();
+            }
+        }
+    }
+
+    /// Lädt den Verlauf neu, mit dem Suchbegriff des Feldes (leer = alles).
+    pub fn request_history(&self) {
+        let query = self.history_query.trim();
+        let req = if query.is_empty() { json!({"cmd":"history","limit":200}) } else { json!({"cmd":"history","limit":200,"query":query}) };
+        self.net.request(Tag::History, req);
+    }
+
+    /// Beim Betreten einer Seite nachladen, was sie braucht.
+    pub fn enter_page(&mut self) {
+        self.confirm_clear = false;
+        self.pal_confirm = false;
+        self.pal_notice = None;
+        if !self.online {
+            return;
+        }
+        match self.page {
+            Page::History => self.request_history(),
+            Page::Ai | Page::Actions | Page::Palette | Page::Diagnose => self.net.request(Tag::AiModels, json!({"cmd":"ai_models"})),
+            Page::Model | Page::Profiles => self.net.request(Tag::Models, json!({"cmd":"list_models"})),
+            Page::Commands => self.net.request(Tag::Commands, json!({"cmd":"commands"})),
+            _ => {}
+        }
+    }
+
+    pub fn goto(&mut self, p: Page) {
+        if self.page != p {
+            self.page = p;
+            self.enter_page();
+        }
+    }
+
+    pub fn apply(&mut self) {
+        self.errors.clear();
+        self.status = Status::None;
+        if self.online {
+            self.applying = true;
+            self.net.request(Tag::Apply, json!({"cmd":"set_config","config":self.edited.to_value()}));
+        } else {
+            match store::save(&self.config_path, &self.edited) {
+                Ok(()) => {
+                    self.saved = self.edited.clone();
+                    self.status = Status::Ok("Saved to the config file. Applies on the next daemon start.".into());
+                }
+                Err(e) => self.fail(e.msg, e.field),
+            }
+        }
+    }
+
+    pub fn revert(&mut self) {
+        self.edited = self.saved.clone();
+        self.errors.clear();
+        self.status = Status::None;
+    }
+
+    fn fail(&mut self, msg: String, field: Option<String>) {
+        if let Some(f) = field {
+            let key = normalize_path(&f);
+            self.errors.insert(key, msg.clone());
+        }
+        self.status = Status::Err(msg);
+    }
+
+    fn handle(&mut self, m: Msg) {
+        match m {
+            Msg::Connected(on) => self.on_connected(on),
+            Msg::Event(v) => self.on_event(v),
+            Msg::Reply { tag, res } => self.on_reply(tag, res),
+            Msg::Download(p) => self.on_download(p),
+            Msg::Verified(id, verdict) => {
+                self.verify.insert(id, Verify::Done(verdict));
+            }
+        }
+    }
+
+    fn on_event(&mut self, v: Value) {
+        match v.get("event").and_then(Value::as_str) {
+            Some("state") => {
+                let next = v.get("state").and_then(Value::as_str).unwrap_or("").to_string();
+                let settled = self.daemon_state == "loading" && matches!(next.as_str(), "idle" | "error");
+                self.daemon_state = next;
+                if settled && self.online {
+                    self.net.request(Tag::GetConfig, json!({"cmd":"get_config"}));
+                }
+            }
+            Some("level") => {
+                self.level_db = v.get("db").and_then(Value::as_f64).unwrap_or(-80.0) as f32;
+                self.speech = v.get("speech").and_then(Value::as_bool).unwrap_or(false);
+                self.meter_error = None;
+            }
+            Some("error") if self.meter_on => {
+                self.meter_error = v.get("msg").and_then(Value::as_str).map(str::to_string);
+            }
+            _ => {}
+        }
+    }
+
+    fn on_reply(&mut self, tag: Tag, res: Result<Value, String>) {
+        let v = match res {
+            Ok(v) => v,
+            Err(e) => {
+                match tag {
+                    Tag::Apply => {
+                        self.applying = false;
+                        self.fail(e, None);
+                    }
+                    Tag::AiModels => self.ai_models = Err(e),
+                    Tag::PalClear | Tag::PalRefresh => self.pal_notice = Some((tag.clone(), Status::Err(e))),
+                    Tag::AiTest => {
+                        self.ai_test.busy = false;
+                        self.ai_test.output = Some(Err(e));
+                    }
+                    _ => {}
+                }
+                return;
+            }
+        };
+        let failure = reply_error(&v);
+        match tag {
+            Tag::GetConfig => match (failure, v.get("config")) {
+                (Some((m, _)), _) => self.status = Status::Err(m),
+                (None, Some(c)) => match Settings::from_value(c.clone()) {
+                    Ok(s) => {
+                        if let Some(p) = v.get("path").and_then(Value::as_str) {
+                            self.config_path = PathBuf::from(p);
+                        }
+                        self.daemon_engine = v.get("engine").and_then(DaemonEngine::from_value);
+                        self.set_loaded(s);
+                    }
+                    Err(e) => self.status = Status::Err(format!("bad config from daemon: {e}")),
+                },
+                _ => {}
+            },
+            Tag::Apply => {
+                self.applying = false;
+                match failure {
+                    Some((m, f)) => self.fail(m, f),
+                    None => {
+                        self.saved = self.edited.clone();
+                        let model = v.get("reload").and_then(Value::as_str) == Some("model");
+                        self.status = Status::Ok(if model { "Applied. The model is reloading." } else { "Applied." }.into());
+                    }
+                }
+            }
+            Tag::Sources => {
+                self.sources = v
+                    .get("sources")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .map(|s| Source {
+                                name: s.get("name").and_then(Value::as_str).unwrap_or("").into(),
+                                description: s.get("description").and_then(Value::as_str).unwrap_or("").into(),
+                                is_default: s.get("default").and_then(Value::as_bool).unwrap_or(false),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+            }
+            Tag::Models => {
+                let s = |x: &Value, k: &str| x.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+                let n = |x: &Value, k: &str| x.get(k).and_then(Value::as_u64).unwrap_or(0);
+                self.installed = v
+                    .get("installed")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().map(|i| Installed { file: s(i, "file"), size: n(i, "size") }).collect())
+                    .unwrap_or_default();
+                self.add_installed_bundles();
+                self.catalog = CatalogItem::from_reply(&v);
+            }
+            Tag::AiModels => {
+                self.ai_models = match failure {
+                    Some((m, _)) => Err(m),
+                    None => {
+                        let arr = ["models", "tags", "data"]
+                            .iter()
+                            .find_map(|k| v.get(*k))
+                            .and_then(|m| m.as_array().cloned().or_else(|| m.get("models").and_then(Value::as_array).cloned()));
+                        Ok(arr
+                            .unwrap_or_default()
+                            .iter()
+                            .filter_map(|m| m.get("name").or_else(|| m.get("model")).and_then(Value::as_str).map(str::to_string))
+                            .collect())
+                    }
+                };
+            }
+            Tag::History => {
+                self.history = v
+                    .get("entries")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .map(|e| {
+                                let g = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+                                HistoryEntry { id: g("id"), ts: g("ts"), app: g("app"), raw: g("raw"), text: g("text") }
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+            }
+            Tag::Commands => {
+                // ältere Daemons kennen den Befehl nicht: dann bleibt die statische Tabelle
+                self.commands = v
+                    .get("commands")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().map(|e| ["de", "en", "effect"].map(|k| e.get(k).and_then(Value::as_str).unwrap_or("").to_string())).collect());
+            }
+            Tag::HistoryClear => {
+                self.history.clear();
+                self.confirm_clear = false;
+            }
+            Tag::HistoryDelete => {
+                if let Some((m, _)) = failure {
+                    self.status = Status::Err(m);
+                }
+                self.request_history();
+            }
+            Tag::PalClear | Tag::PalRefresh => {
+                self.pal_confirm = false;
+                let status = match failure {
+                    Some((m, _)) => Status::Err(m),
+                    None if tag == Tag::PalClear => Status::Ok("History cleared.".into()),
+                    None => Status::Ok("Apps and projects will be read again.".into()),
+                };
+                self.pal_notice = Some((tag, status));
+            }
+            Tag::AiTest => {
+                self.ai_test.busy = false;
+                self.ai_test.output = Some(match failure {
+                    Some((m, _)) => Err(m),
+                    None => Ok(v.get("text").and_then(Value::as_str).unwrap_or("").to_string()),
+                });
+            }
+        }
+    }
+
+    fn on_download(&mut self, p: Progress) {
+        let finished = !matches!(p.state, DlState::Running);
+        let done = matches!(p.state, DlState::Done);
+        if let Some(e) = self.downloads.get_mut(&p.id) {
+            e.progress = p;
+            if finished {
+                e.job = None;
+            }
+        }
+        if done {
+            if self.online {
+                self.net.request(Tag::Models, json!({"cmd":"list_models"}));
+                self.net.request(Tag::GetConfig, json!({"cmd":"get_config"}));
+            } else {
+                self.scan_models_dir();
+            }
+        }
+    }
+
+    pub fn start_download(&mut self, c: &CatalogItem) {
+        self.start_download_in(c, downloads::models_dir());
+    }
+
+    pub fn start_download_in(&mut self, c: &CatalogItem, dir: PathBuf) {
+        // Wie die Seite „Model“: nichts herunterladen, was diese Fassung nicht ausführen kann
+        if let Some(reason) = c.spec.and_then(|entry| models::engine_unavailable_here(entry.engine)) {
+            self.downloads.insert(
+                c.id.clone(),
+                DlEntry {
+                    progress: Progress { id: c.id.clone(), done: 0, total: c.size, state: DlState::Failed(format!("Not available: {reason}")) },
+                    job: None,
+                },
+            );
+            return;
+        }
+        let job = match c.spec {
+            Some(entry) if entry.files.len() > 1 => downloads::start_entry(entry, dir, self.net.sender(), self.ctx.clone()),
+            _ => downloads::start(c.id.clone(), c.url.clone(), c.sha256.clone(), c.size, dir, self.net.sender(), self.ctx.clone()),
+        };
+        self.downloads
+            .insert(c.id.clone(), DlEntry { progress: Progress { id: c.id.clone(), done: 0, total: c.size, state: DlState::Running }, job: Some(job) });
+    }
+
+    /// Startet fehlende Downloads aus `entries` in `dir` über `downloads::start` bzw. `start_entry`.
+    pub fn start_entries_in(&mut self, entries: &[&'static models::CatalogEntry], dir: &std::path::Path) -> Vec<&'static str> {
+        let mut started = Vec::new();
+        for &entry in entries {
+            if models::is_entry_installed_in(entry, dir) || self.downloads.get(entry.id).is_some_and(|e| e.job.is_some()) {
+                continue;
+            }
+            self.start_download_in(&CatalogItem::from_entry(entry), dir.to_path_buf());
+            started.push(entry.id);
+        }
+        started
+    }
+
+    /// Startet fehlende Downloads für Vorgabemodell und Silero-VAD in `dir`.
+    pub fn start_default_downloads_in(&mut self, dir: &std::path::Path) -> Vec<&'static str> {
+        let missing = models::missing_default_entries_in(dir);
+        self.start_entries_in(&missing, dir)
+    }
+
+    /// Startet fehlende Downloads für Vorgabemodell und Silero-VAD im Standardverzeichnis.
+    pub fn start_default_downloads(&mut self) -> Vec<&'static str> {
+        self.start_default_downloads_in(&downloads::models_dir())
+    }
+
+    /// Pegel nur messen, solange die Audio-Seite sichtbar und der Daemon da ist.
+    fn manage_meter(&mut self, ctx: &egui::Context) {
+        let visible = ctx.input(|i| i.viewport().minimized != Some(true)) && self.page == Page::Audio && self.online;
+        if visible {
+            // Der Daemon schließt das Mikrofon nach 60 s von selbst, deshalb vorher erneuern
+            if !self.meter_on || self.meter_sent.elapsed() > Duration::from_secs(45) {
+                self.net.meter(true);
+                self.meter_on = true;
+                self.meter_sent = Instant::now();
+                self.level_db = -80.0;
+                self.speech = false;
+                self.meter_error = None;
+            }
+            ctx.request_repaint_after(Duration::from_secs(46));
+        } else if self.meter_on {
+            self.net.meter(false);
+            self.meter_on = false;
+        }
+    }
+}
+
+/// Startseite ohne `--page`: `Model`, solange das konfigurierte Modell oder Silero-VAD fehlen.
+pub fn default_start_page(config_path: &std::path::Path) -> Page {
+    let cfg = if config_path.exists() { crate::config::Config::load(Some(config_path)).unwrap_or_default() } else { crate::config::Config::default() };
+    if models::configured_paths_present(&cfg.model_path(), &cfg.vad_model_path()) {
+        Page::General
+    } else {
+        Page::Model
+    }
+}
+
+/// Erkennung der Download-Ordner anhand der Komponenten, ohne die Dateien beim Anzeigen zu hashen.
+fn installed_bundles_in(dir: &std::path::Path) -> Vec<Installed> {
+    models::CATALOG
+        .iter()
+        .filter(|entry| entry.files.len() > 1 && models::is_entry_installed_in(entry, dir))
+        .map(|entry| Installed { file: entry.id.into(), size: entry.disk_bytes() })
+        .collect()
+}
+
+/// `profiles[2].name` -> `profiles.2.name`
+pub fn normalize_path(p: &str) -> String {
+    p.replace('[', ".").replace(']', "")
+}
+
+/// Siehe [`App::err_index`]; `errors` hat Schlüssel nach [`normalize_path`].
+fn error_index(errors: &HashMap<String, String>, path: &str) -> Option<usize> {
+    let prefix = format!("{path}.");
+    errors.keys().find_map(|k| k.strip_prefix(&prefix).and_then(|rest| rest.parse().ok()))
+}
+
+/// Siehe [`App::err_under`].
+fn error_under(errors: &HashMap<String, String>, path: &str) -> Option<String> {
+    errors.get(path).cloned().or_else(|| {
+        let prefix = format!("{path}.");
+        errors.iter().filter(|(k, _)| k.starts_with(&prefix)).min_by(|a, b| a.0.cmp(b.0)).map(|(_, m)| m.clone())
+    })
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        while let Ok(m) = self.rx.try_recv() {
+            self.handle(m);
+        }
+        self.theme.poll(ctx);
+        self.manage_meter(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        use egui::{Frame, Margin, Panel};
+        Panel::left("sidebar")
+            .exact_size(240.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::new().fill(th().sidebar).inner_margin(Margin { left: 0, right: 0, top: 32, bottom: 24 }))
+            .show(ui, |ui| self.sidebar(ui));
+
+        if !self.online {
+            Panel::top("banner").show_separator_line(false).frame(Frame::new().fill(th().raised).inner_margin(Margin::symmetric(48, 12))).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    pixel(ui, 8.0, th().soft);
+                    ui.label(body("Daemon not running. Changes apply on the next start."));
+                });
+            });
+        }
+
+        // Auf About gibt es nichts zu speichern
+        if self.page != Page::About {
+            Panel::bottom("actions").show_separator_line(false).frame(Frame::new().fill(th().surface).inner_margin(Margin::symmetric(48, 16))).show(ui, |ui| {
+                hairline(ui);
+                ui.add_space(8.0);
+                self.action_bar(ui);
+            });
+        }
+
+        egui::CentralPanel::default().frame(Frame::new().fill(th().surface).inner_margin(Margin { left: 48, right: 48, top: 40, bottom: 0 })).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ui.set_max_width(720.0);
+                ui.set_width(ui.available_width().min(720.0));
+                self.page_content(ui);
+                ui.add_space(24.0);
+            });
+        });
+        layout_log::flush();
+        self.theme.painted(ui);
+    }
+}
+
+impl App {
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(0.0);
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            // Logo nach Vorlage V3: Pixelzeichen aus Rollen, Wortmarke als Text (keine Versalien mehr)
+            logo(ui, 16.0);
+        });
+        ui.add_space(24.0);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let mut go = None;
+        for p in Page::ALL {
+            let item = sidebar_item(ui, p.label(), self.page == p);
+            layout_log::note(ui, || format!("nav:{}", p.arg()), &item);
+            if item.clicked() {
+                go = Some(p);
+            }
+        }
+        if let Some(p) = go {
+            self.goto(p);
+        }
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+            ui.horizontal(|ui| {
+                ui.add_space(24.0);
+                let (c, label) = if self.online {
+                    (
+                        th().accent,
+                        format!("{} {}", "Daemon running", if self.daemon_state.is_empty() { String::new() } else { format!("({})", self.daemon_state) }),
+                    )
+                } else {
+                    (th().soft, "Daemon stopped".to_string())
+                };
+                ui.add_space(0.0);
+                pixel(ui, 8.0, c);
+                ui.label(small(label.trim().to_string()));
+            });
+        });
+    }
+
+    fn action_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 16.0;
+            let dirty = self.dirty();
+            let apply = primary_button(ui, "Apply", dirty && !self.applying);
+            layout_log::note(ui, || "apply".into(), &apply);
+            if apply.clicked() {
+                self.apply();
+            }
+            let revert = ui.add_enabled_ui(dirty, |ui| secondary_button(ui, "Revert")).inner;
+            layout_log::note(ui, || "revert".into(), &revert);
+            if revert.clicked() {
+                self.revert();
+            }
+            match self.status.clone() {
+                Status::Err(m) => {
+                    ui.add(egui::Label::new(text(m, Size::Small, egui::FontFamily::Proportional, th().error)).truncate());
+                }
+                Status::Ok(m) if !dirty => {
+                    pixel(ui, 8.0, th().accent);
+                    ui.label(small(m));
+                }
+                _ if dirty => {
+                    pixel(ui, 8.0, th().soft);
+                    ui.label(small("Unsaved changes"));
+                }
+                _ => {}
+            }
+        });
+    }
+
+    fn page_content(&mut self, ui: &mut egui::Ui) {
+        if !self.loaded {
+            ui.label(secondary("Loading settings…"));
+            return;
+        }
+        match self.page {
+            Page::General => pages::general::show(self, ui),
+            Page::Audio => pages::audio::show(self, ui),
+            Page::Model => pages::model::show(self, ui),
+            Page::Recognition => pages::recognition::show(self, ui),
+            Page::Overlay => pages::overlay::show(self, ui),
+            Page::Commands => pages::commands::show(self, ui),
+            Page::Vocabulary => pages::vocabulary::show(self, ui),
+            Page::Profiles => pages::profiles::show(self, ui),
+            Page::Ai => pages::ai::show(self, ui),
+            Page::Actions => pages::actions::show(self, ui),
+            Page::Palette => pages::palette::show(self, ui),
+            Page::Diagnose => pages::diagnose::show(self, ui),
+            Page::History => pages::history::show(self, ui),
+            Page::About => pages::about::show(self, ui),
+        }
+    }
+}
+
+/// Seitenleisten-Eintrag wie `.dp-row` im Panel von `dictate-ui`: Zeile 40 px, 12 px eingerückt, Ecken 8; aktiv und
+/// beim Hover Akzent 16 % darunter und Text statt Nebentext, aktiv dazu ein 7-px-Akzentpixel vor dem Text.
+fn sidebar_item(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
+    let (cell, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let rect = cell.shrink2(egui::vec2(12.0, 0.0));
+    let t = th();
+    let p = ui.painter();
+    let hot = active || resp.hovered();
+    if hot {
+        p.rect_filled(rect, CONTROL, t.accent_a(ROW_FILL));
+    }
+    let x = cell.left() + 24.0;
+    if active {
+        let px = egui::Rect::from_center_size(egui::pos2(x + 3.5, rect.center().y), egui::vec2(7.0, 7.0));
+        p.rect_filled(px, egui::CornerRadius::same(1), t.accent);
+    }
+    let color = if hot { t.text } else { t.soft };
+    p.text(egui::pos2(x + 19.0, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::new(Size::Body.px(), egui::FontFamily::Proportional), color);
+    if resp.has_focus() {
+        p.rect_stroke(rect, CONTROL, egui::Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
+    }
+    resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_reply_adds_builtin_bundle_and_keeps_legacy_downloads() {
+        let reply = json!({"catalog": [
+            {"id":"legacy", "url":"https://example.test/legacy.bin", "sha256":"", "size":5},
+            {"id":"parakeet-tdt-0.6b-v3-int8", "url":"https://example.test/ignored.bin"}
+        ]});
+        let catalog = CatalogItem::from_reply(&reply);
+        assert_eq!(catalog.len(), 2);
+        let legacy = &catalog[0];
+        assert!(!legacy.has_checksum());
+        assert_eq!(legacy.target_name().as_deref(), Some("legacy.bin"));
+        let bundle = &catalog[1];
+        assert!(bundle.has_checksum());
+        assert_eq!(bundle.target_name().as_deref(), Some("parakeet-tdt-0.6b-v3-int8"));
+        assert_eq!(bundle.spec.unwrap().files.len(), 4);
+        assert_eq!(bundle.size, 670_619_706);
+        assert!(CatalogItem::from_reply(&json!({"ok":false})).is_empty());
+    }
+
+    #[test]
+    fn installed_bundle_needs_every_expected_component() {
+        let dir = std::env::temp_dir().join(format!("dictate-installed-bundle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let entry = models::find("parakeet-tdt-0.6b-v3-int8").unwrap();
+        let target = dir.join(entry.id);
+        let stage = dir.join(format!(".{}.part-1-0", entry.id));
+        std::fs::create_dir_all(&stage).unwrap();
+        for file in entry.files {
+            std::fs::File::create(stage.join(file.name)).unwrap().set_len(file.size).unwrap();
+        }
+        assert!(installed_bundles_in(&dir).is_empty());
+        std::fs::rename(stage, &target).unwrap();
+        assert_eq!(installed_bundles_in(&dir)[0].file, entry.id);
+        let vocab = target.join("vocab.txt");
+        std::fs::write(&vocab, b"wrong size").unwrap();
+        assert!(installed_bundles_in(&dir).is_empty());
+        std::fs::remove_file(vocab).unwrap();
+        assert!(installed_bundles_in(&dir).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn list_errors_reach_the_field_and_the_entry() {
+        // so meldet der Daemon Fehler in Listen (`Config::validate`), so legt `fail` sie ab
+        let errors: HashMap<String, String> =
+            [(normalize_path("actions.terminal_classes[7]"), "empty".to_string()), (normalize_path("profiles[1].match_class[0]"), "empty class".to_string())]
+                .into();
+        assert_eq!(error_under(&errors, "actions.terminal_classes").as_deref(), Some("empty"));
+        assert_eq!(error_index(&errors, "actions.terminal_classes"), Some(7));
+        assert_eq!(error_under(&errors, "profiles.1.match_class").as_deref(), Some("empty class"));
+        assert_eq!(error_index(&errors, "profiles.1.match_class"), Some(0));
+        assert_eq!(error_under(&errors, "profiles.0.match_class"), None);
+        assert_eq!(error_under(&errors, "actions.terminal"), None, "only whole path segments match");
+        assert_eq!(error_index(&errors, "actions.prompts"), None);
+    }
+
+    #[test]
+    fn every_page_opens_by_name() {
+        for p in Page::ALL {
+            assert_eq!(Page::from_arg(p.label().to_lowercase().split(' ').next().unwrap()), Some(p));
+        }
+        assert_eq!(Page::from_arg("actions"), Some(Page::Actions));
+        // Bis W7 rief `palette_exec.lua` `dictate-settings --page palette` auf, unter niri ab W5 das Panel (Katalog: `SettingsPage::Palette`)
+        assert_eq!(Page::from_arg("palette"), Some(Page::Palette));
+        assert_eq!(Page::from_arg("diagnose"), Some(Page::Diagnose));
+        assert_eq!(Page::from_arg("voice"), Some(Page::Commands));
+    }
+
+    #[test]
+    fn builtin_catalog_loads_without_daemon() {
+        let builtin = CatalogItem::builtin();
+        assert_eq!(builtin.len(), models::CATALOG.len());
+        for (item, entry) in builtin.iter().zip(models::CATALOG) {
+            assert_eq!(item.id, entry.id);
+            assert_eq!(item.size, entry.disk_bytes());
+            assert!(item.has_checksum(), "{}", item.id);
+            assert!(item.target_name().is_some(), "{}", item.id);
+            assert_eq!(item.spec.map(|s| s.id), Some(entry.id));
+        }
+
+        let dir = std::env::temp_dir().join(format!("dictate-gui-offline-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::General);
+        app.config_path = dir.join("config.toml");
+        assert_eq!(app.catalog.len(), models::CATALOG.len());
+        app.catalog.clear();
+        app.on_connected(false);
+        assert!(app.loaded);
+        assert!(!app.online);
+        assert_eq!(app.catalog.len(), models::CATALOG.len());
+        assert!(app.catalog.iter().any(|item| item.id == models::default_model_id()));
+        assert!(app.catalog.iter().any(|item| item.id == models::SILERO_VAD_ID));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn start_entries_in_downloads_model_and_vad_over_downloads_start() {
+        use sha2::{Digest, Sha256};
+        use std::io::{Read, Write};
+
+        let serve = |body: Vec<u8>| -> u16 {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                for mut stream in listener.incoming().flatten() {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf);
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = stream.write_all(&body);
+                }
+            });
+            port
+        };
+        let sha_hex = |b: &[u8]| -> String { b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join("") };
+        let digest = |b: &[u8]| -> &'static str { Box::leak(sha_hex(&Sha256::digest(b)).into_boxed_str()) };
+
+        let p1 = serve(b"encoder".to_vec());
+        let p2 = serve(b"vocab".to_vec());
+        let pv = serve(b"silero-vad".to_vec());
+        let bundle_entry: &'static models::CatalogEntry = Box::leak(Box::new(models::CatalogEntry {
+            id: "default-bundle-fixture",
+            files: Box::leak(Box::new([
+                models::CatalogFile {
+                    name: "encoder-model.int8.onnx",
+                    url: Box::leak(format!("http://127.0.0.1:{p1}/encoder-model.int8.onnx").into_boxed_str()),
+                    sha256: digest(b"encoder"),
+                    size: 7,
+                },
+                models::CatalogFile {
+                    name: "vocab.txt",
+                    url: Box::leak(format!("http://127.0.0.1:{p2}/vocab.txt").into_boxed_str()),
+                    sha256: digest(b"vocab"),
+                    size: 5,
+                },
+            ])),
+            // Ein Ordner mit mehreren Dateien wie Parakeet, aber ohne dessen Engine: der Download läuft in jeder Fassung
+            engine: models::Engine::Whisper,
+            ..*models::find(models::PARAKEET_INT8_ID).unwrap()
+        }));
+        let vad_entry: &'static models::CatalogEntry = Box::leak(Box::new(models::CatalogEntry {
+            id: "silero-fixture",
+            files: Box::leak(Box::new([models::CatalogFile {
+                name: "ggml-silero-fixture.bin",
+                url: Box::leak(format!("http://127.0.0.1:{pv}/ggml-silero-fixture.bin").into_boxed_str()),
+                sha256: digest(b"silero-vad"),
+                size: 10,
+            }])),
+            ..*models::default_vad_entry()
+        }));
+
+        let dir = std::env::temp_dir().join(format!("dictate-gui-default-dl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::Model);
+        let entries = [bundle_entry, vad_entry];
+        assert_eq!(app.start_entries_in(&entries, &dir), vec!["default-bundle-fixture", "silero-fixture"]);
+        // Solange beide laufen, startet ein zweiter Aufruf nichts doppelt.
+        assert!(app.start_entries_in(&entries, &dir).is_empty());
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Ok(msg) = app.rx.recv_timeout(Duration::from_millis(50)) {
+                app.handle(msg);
+            }
+            let finished = entries.iter().all(|e| matches!(app.downloads.get(e.id), Some(d) if matches!(d.progress.state, DlState::Done) && d.job.is_none()));
+            if finished {
+                break;
+            }
+        }
+        for entry in entries {
+            let dl = app.downloads.get(entry.id).unwrap();
+            assert!(matches!(dl.progress.state, DlState::Done), "{}: {:?}", entry.id, dl.progress.state);
+            assert!(dl.job.is_none());
+            assert!(models::is_entry_installed_in(entry, &dir), "{}", entry.id);
+        }
+        assert!(dir.join(bundle_entry.id).join(".dictate-verified.json").is_file());
+        assert!(dir.join(".ggml-silero-fixture.bin.dictate-verified.json").is_file());
+        assert!(app.start_entries_in(&entries, &dir).is_empty());
+
+        // Sind Vorgabemodell und Silero-VAD schon vorhanden, startet auch start_default_downloads_in nichts.
+        for entry in [models::default_entry(), models::default_vad_entry()] {
+            let base = if entry.files.len() > 1 {
+                let sub = dir.join(entry.id);
+                std::fs::create_dir_all(&sub).unwrap();
+                sub
+            } else {
+                dir.clone()
+            };
+            for file in entry.files {
+                std::fs::File::create(base.join(file.name)).unwrap().set_len(file.size).unwrap();
+            }
+        }
+        assert!(app.start_default_downloads_in(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_start_page_opens_model_until_configured_models_exist() {
+        let dir = std::env::temp_dir().join(format!("dictate-gui-start-page-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let model = dir.join("model.bin");
+        let vad = dir.join("vad.bin");
+        let cfg = dir.join("config.toml");
+        std::fs::write(&cfg, format!("model = \"{}\"\nvad_model = \"{}\"\n", model.display(), vad.display())).unwrap();
+        assert_eq!(default_start_page(&cfg), Page::Model);
+        std::fs::write(&model, b"model").unwrap();
+        assert_eq!(default_start_page(&cfg), Page::Model);
+        std::fs::write(&vad, b"vad").unwrap();
+        assert_eq!(default_start_page(&cfg), Page::General);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_check_verifies_existing_files_and_reports_each_entry() {
+        use sha2::Digest as _;
+        let dir = std::env::temp_dir().join(format!("dictate-gui-selfcheck-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let body: &[u8] = b"a model that was downloaded before the receipts existed";
+        let file = models::CatalogFile {
+            name: "ggml-selfcheck.bin",
+            url: "https://huggingface.co/fixture",
+            sha256: Box::leak(model_verification::hex(&sha2::Sha256::digest(body)).into_boxed_str()),
+            size: body.len() as u64,
+        };
+        let entries: &'static [models::CatalogEntry] =
+            Box::leak(Box::new([models::CatalogEntry { id: "selfcheck", files: Box::leak(Box::new([file])), ..*models::find("silero-v5.1.2").unwrap() }]));
+        std::fs::write(dir.join(file.name), body).unwrap();
+
+        let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::Model);
+        app.start_verification_in(entries, dir.clone());
+        assert_eq!(app.verify.get("selfcheck"), Some(&Verify::Pending), "the label says Verifying until the thread reports");
+        let rx_msg = app.rx.recv_timeout(Duration::from_secs(10)).expect("the check reports back");
+        app.handle(rx_msg);
+        assert_eq!(app.verify.get("selfcheck"), Some(&Verify::Done(model_verification::Verdict::Verified)));
+        assert!(model_verification::verified_against(&dir.join(file.name), &entries[0]));
+
+        // Ein zweites Fenster (oder ein Neustart) hasht nichts mehr: kein Eintrag wartet
+        let mut again = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::Model);
+        again.start_verification_in(entries, dir.clone());
+        assert!(again.verify.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parakeet_download_is_refused_without_onnx() {
+        if models::onnx_available() {
+            return;
+        }
+        let mut app = App::with_context(egui::Context::default(), PathBuf::from("/nonexistent/dictate.sock"), Page::Model);
+        let parakeet = CatalogItem::from_entry(models::find(models::PARAKEET_INT8_ID).unwrap());
+        app.start_download_in(&parakeet, std::env::temp_dir().join("dictate-never-created"));
+        let entry = &app.downloads[models::PARAKEET_INT8_ID];
+        assert!(entry.job.is_none());
+        assert!(matches!(&entry.progress.state, DlState::Failed(m) if m.contains("no ONNX support")));
+    }
+}

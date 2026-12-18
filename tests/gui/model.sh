@@ -23,7 +23,7 @@ check() { # name, ist, soll
 
 models=$XDG_DATA_HOME/dictate/models
 [[ $models == "$NESTED_DIR"/* ]] || { echo "FAIL  models dir outside the harness"; exit 1; }
-python3 - "$models" "$GUI_ROOT/src/models.rs" <<'PY' || { echo "FAIL  fixtures"; exit 1; }
+python3 - "$models" "$GUI_ROOT/crates/dictate-models/src/lib.rs" <<'PY' || { echo "FAIL  fixtures"; exit 1; }
 import os, re, sys
 models, src = sys.argv[1], open(sys.argv[2]).read()
 os.makedirs(os.path.join(models, "parakeet-tdt-0.6b-v3-int8"), exist_ok=True)

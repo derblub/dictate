@@ -425,6 +425,73 @@
     "raw": "Grüße aus Köln Punkt Ärger über Öl"
   },
   {
+    "app": "editor",
+    "config": {
+      "profiles": [
+        {
+          "language": "en",
+          "match_class": [
+            "editor"
+          ],
+          "model": "parakeet-tdt-0.6b-v3-int8",
+          "name": "english"
+        }
+      ]
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": "english",
+      "text": "hello, world. "
+    },
+    "group": "voice commands",
+    "name": "english commands with language en on a parakeet profile",
+    "raw": "Hello comma world period"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Hello comma world period "
+    },
+    "group": "voice commands",
+    "name": "english single words stay words under the default german config",
+    "raw": "Hello comma world period"
+  },
+  {
+    "config": {
+      "language": "en"
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": ""
+    },
+    "group": "voice commands",
+    "name": "english scratch at the end discards the dictation",
+    "raw": "I went to the store scratch that"
+  },
+  {
+    "config": {
+      "language": "en"
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "I went to the mall "
+    },
+    "group": "voice commands",
+    "name": "english scratch in the middle keeps only what follows",
+    "raw": "I went to the store scratch that I went to the mall"
+  },
+  {
     "expect": {
       "ai_mode": null,
       "backspaces": 12,

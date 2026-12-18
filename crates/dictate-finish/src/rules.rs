@@ -68,7 +68,8 @@
 //! - right after a subject pronoun that agrees with the verb form („ich lösche alles“, „dass sie alles löschen“),
 //! - right before a question mark („alles löschen?“) and inside quotation marks („„Alles löschen!““).
 //!
-//! The English scratch phrases use the same guard with English lists while [`ENGLISH_SCRATCH_GUARD`] is on.
+//! The English scratch phrases count everywhere (Daniel, 18.12.2026); the English lists below stay for
+//! [`ENGLISH_SCRATCH_GUARD`].
 
 use crate::commands::Tok;
 use crate::numbers;
@@ -129,10 +130,10 @@ impl Rule {
     ];
 }
 
-/// Whether the English scratch phrases („scratch that“, „delete everything“) get the scratch guard. Open question to
-/// Daniel (review of PR #79, S6): if D7 does not cover English, set this to `false` and English scratch counts
-/// everywhere, as before.
-pub const ENGLISH_SCRATCH_GUARD: bool = true;
+/// Whether the English scratch phrases („scratch that“, „delete everything“) get the scratch guard. Daniel decided on
+/// 18.12.2026 (review of PR #79, S6) that D7 covers only German: English scratch counts everywhere, as before, and
+/// discards everything dictated before it.
+pub const ENGLISH_SCRATCH_GUARD: bool = false;
 
 /// Rules switched off; empty in production. Only the rule-coverage test switches rules off.
 #[derive(Debug, Clone, Copy, Default)]

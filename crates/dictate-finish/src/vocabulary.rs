@@ -30,7 +30,23 @@
 //! Leerzeichen in der Quelle passt auf beliebigen Leerraum im Text. Längere Quellen gewinnen vor kürzeren.
 
 use crate::KEEP;
-use dictate_core::stream::tail_chars;
+
+/// End of `s` with at most `max` characters, starting at a word boundary (the whole string if it is short enough).
+///
+/// A copy of `dictate_core::stream::tail_chars`: this crate must not link the core (the settings window and the overlay
+/// reach it through the configuration and may not link the speech core either, `scripts/deps-policy.txt`). The test
+/// `tests/tail_chars_copies.rs` of the root package runs both with the same input; change both copies together.
+pub fn tail_chars(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max {
+        return s.to_string();
+    }
+    let tail: String = s.chars().skip(n - max).collect();
+    match tail.find(' ') {
+        Some(i) => tail[i + 1..].to_string(),
+        None => tail,
+    }
+}
 
 /// Höchstlänge des festen Prompt-Teils (`initial_prompt` + Begriffe) in Zeichen.
 pub const PROMPT_MAX_CHARS: usize = 200;
