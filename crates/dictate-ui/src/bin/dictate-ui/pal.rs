@@ -47,7 +47,6 @@
 //! Zeilen werden überschrieben, gelesene Werte reisen in [`Wiped`]. Ins Log nur Bahn, Dauer, Art des Fehlers, Absicht und
 //! Art des Ergebnisses.
 
-use dictate_guard::{wipe, SecretText};
 use crate::diag::Wiped;
 use crate::link::Msg;
 use crate::pal_host::NiriHost;
@@ -56,6 +55,7 @@ use crate::sock_client::{Conn, ReadErr};
 use crate::ui::cmdpal::Lane;
 use crate::ui::diag_panel::CallErr;
 use crate::ui::pal_exec::{self, Candidate, ExecCtx, Outcome, Programs};
+use dictate_guard::{wipe, SecretText};
 use std::collections::HashSet;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};

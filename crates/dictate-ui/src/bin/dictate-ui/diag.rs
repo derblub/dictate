@@ -41,11 +41,11 @@
 //! und Symptom gehen nie ins Log und nie in argv: gesendete Zeilen werden überschrieben, gelesene Werte reisen in
 //! [`Wiped`] (beim Freigeben überschrieben). Ins Log nur Name des Aufrufs, Dauer und Art des Fehlers.
 
-use dictate_guard::{wipe, SecretText};
 use crate::output::OutTx;
 use crate::sock_client::{wipe_value, Conn, ReadErr};
 use crate::ui::boot_hint::Answer;
 use crate::ui::diag_panel::{Call, CallErr};
+use dictate_guard::{wipe, SecretText};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::os::unix::net::UnixStream;

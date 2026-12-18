@@ -36,13 +36,13 @@
 //! [`grab`]), die Frage (`question`) kommt aus dem Panel. Markierung, Zwischenablage, Frage, Antworten und kopierter
 //! Text gehen nie ins Log und nie in argv; gesendete und gelesene Zeilen werden überschrieben.
 
-use dictate_guard::{wipe, SecretText};
-use dictate_protocol::Source;
 use crate::link::Msg;
 use crate::output::OutTx;
 use crate::protocol::Request;
 use crate::sock_client::{wipe_value, Conn, ReadErr, ReplyLine};
 use crate::ui::panel::{self, GrabInfo, RunEv, DAEMON_DOWN};
+use dictate_guard::{wipe, SecretText};
+use dictate_protocol::Source;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

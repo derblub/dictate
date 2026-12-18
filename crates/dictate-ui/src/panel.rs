@@ -59,10 +59,10 @@
 //! Aus der Palette geöffnet, meldet [`Effect::Chosen`] einmal je Öffnung das erste Ergebnis (Häufigkeit `pal_chosen`,
 //! wie `on_success` in Lua; Lesart L34).
 
-use dictate_guard::wipe;
-pub use dictate_protocol::Source;
 use crate::gate::{Gate, IDLE};
 use crate::markdown::DiffPiece;
+use dictate_guard::wipe;
+pub use dictate_protocol::Source;
 use std::time::{Duration, Instant};
 
 /// Der Wartezustand beim Lesen der Markierung erscheint erst nach dieser Zeit (kurze Grabs ohne Flackern)

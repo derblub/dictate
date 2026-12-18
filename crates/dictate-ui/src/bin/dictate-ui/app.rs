@@ -38,8 +38,6 @@
 //! `final` dieser Sitzung gehen an den Automaten statt an Overlay und Ausgabe, ausgeführt wird nie.
 
 use crate::act::{self, Act, ActMsg};
-use dictate_guard::{wipe, SecretText};
-use dictate_protocol::Source as TextSource;
 use crate::diag::{self, Diag, DiagMsg};
 use crate::link::{self, Commander, CtlServer, Msg};
 use crate::lock::Logind;
@@ -63,6 +61,8 @@ use crate::ui::palette::{self, Palette, Source};
 use crate::ui::panel::{Effect, Panel, Phase};
 use crate::ui::view::{self, NoticeKind};
 use crate::ui::voice_owner::{Route, VoiceOwner};
+use dictate_guard::{wipe, SecretText};
+use dictate_protocol::Source as TextSource;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use std::cell::RefCell;

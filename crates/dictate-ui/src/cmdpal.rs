@@ -57,11 +57,11 @@
 //!
 //! Eingabe, Kandidaten (Fenstertitel, Programme) und Antworten nie loggen; beim Schließen werden sie überschrieben.
 
-use dictate_guard::wipe;
 use crate::diag_panel::CallErr;
 use crate::gate::{Gate, IDLE};
 use crate::pal_exec::{Candidate, Class, ExecPrefs};
 use crate::panel::Mods;
+use dictate_guard::wipe;
 use serde_json::Value;
 use std::time::{Duration, Instant};
 

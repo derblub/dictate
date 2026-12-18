@@ -71,7 +71,8 @@ pub fn gtk_font() -> Spec {
     let Some(path) = settings_ini_path() else {
         return default_spec("no XDG_CONFIG_HOME and no HOME".into());
     };
-    let text = match dictate_gtk_kit::fsutil::read_regular(&path, MAX_INI).and_then(|b| String::from_utf8(b).map_err(|_| format!("{} is not UTF-8", path.display())))
+    let text = match dictate_gtk_kit::fsutil::read_regular(&path, MAX_INI)
+        .and_then(|b| String::from_utf8(b).map_err(|_| format!("{} is not UTF-8", path.display())))
     {
         Ok(t) => t,
         Err(e) => return default_spec(e),

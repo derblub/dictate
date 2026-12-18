@@ -46,12 +46,12 @@
 //! Zwischenablage vorher leer, ist sie danach wieder leer. Übernimmt ein anderes Programm die Zwischenablage, bevor
 //! zurückgelegt ist (der User kopiert etwas), bleibt dessen Inhalt.
 
-use crate::selection::{MAX_BYTES, TIMEOUT};
-use dictate_guard::SecretText;
 use crate::config::ACTIONS_MAX_CHARS;
 use crate::primary::{decode, TEXT_TYPES as PRIMARY_TYPES};
+use crate::selection::{MAX_BYTES, TIMEOUT};
 use crate::ui::panel::CLIPBOARD_PASSWORD;
 use crate::wl::{set_nonblocking, Items, Secret, Vkbd, Wl, HINT};
+use dictate_guard::SecretText;
 use std::io::ErrorKind;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::sync::Arc;

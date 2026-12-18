@@ -28,11 +28,11 @@
 //! Seite AI; hier stehen Modell, Grenzen, Geheimnisfilter, Antwortsprache, Terminals und die Prompts der eingebauten
 //! Aktionen (Katalog `crate::actions::BUILTIN`, Arten des Filters `crate::actions::secrets::KINDS`).
 
-use dictate_config::actions::{covered_mode, Output, BUILTIN};
-use dictate_guard::secrets;
 use crate::config::{ACTIONS_MAX_CHARS, ACTIONS_MAX_TIMEOUT_MS};
 use crate::gui::pages::{ai::guard_note, general::LANGUAGES};
 use crate::gui::{theme::*, widgets::*, App, Page};
+use dictate_config::actions::{covered_mode, Output, BUILTIN};
+use dictate_guard::secrets;
 use egui::Ui;
 
 pub fn show(app: &mut App, ui: &mut Ui) {

@@ -39,7 +39,6 @@
 //!
 //! Ins Log nur Wege, Zahlen und Zeiten, nie Text.
 
-use dictate_guard::SecretText;
 use crate::clip::{self, CtrlV, Outcome};
 use crate::link::Msg;
 use crate::niri;
@@ -48,6 +47,7 @@ use crate::ui::keys::KeySource;
 use crate::ui::output::{self, Job, OutCfg, Piece, Route, Target};
 use crate::ui::view::NoticeKind;
 use crate::wl::{poll_fds, Vkbd, Wl};
+use dictate_guard::SecretText;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;

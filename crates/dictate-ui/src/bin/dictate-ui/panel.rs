@@ -48,11 +48,11 @@
 //!
 //! Text der Markierung und der Antwort nie loggen.
 
-use dictate_guard::SecretText;
 use crate::link::Msg;
 use crate::ui::markdown::{self, Block, Look};
 use crate::ui::palette::{Palette, RADIUS, RADIUS_CHIP, RADIUS_CONTROL};
 use crate::ui::panel::{noun, plural, Item, ItemKind, Mods, Panel, Phase, Scroll, Source as TextSource};
+use dictate_guard::SecretText;
 use gtk::prelude::*;
 use gtk::{gdk, glib, pango};
 use std::cell::RefCell;

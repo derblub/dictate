@@ -41,9 +41,9 @@
 //!
 //! Klartext lebt nur im Speicher der Sitzung; Zwischentexte mit Marken werden überschrieben ([`Notes`] beim Freigeben).
 
-use dictate_guard::wipe;
 use crate::diag_panel::PhSpan;
 use crate::markdown::{self, Block, Span};
+use dictate_guard::wipe;
 
 /// Marken im privaten Bereich (Unicode), die eine Spanne im Text vertreten
 pub const PH_OPEN: char = '\u{E000}';

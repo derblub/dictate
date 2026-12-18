@@ -365,8 +365,12 @@ pub fn check_profile_cuda(model_path: &Path, env: &CudaFallbackEnv) -> Option<St
 }
 
 /// Capabilities of the Whisper engine.
-pub const WHISPER_CAPABILITIES: Capabilities =
-    Capabilities { vocabulary_prompt: models::WHISPER_ACCEPTS.vocabulary_prompt, language_hint: models::WHISPER_ACCEPTS.language_hint, preview_window: None, warmup: true };
+pub const WHISPER_CAPABILITIES: Capabilities = Capabilities {
+    vocabulary_prompt: models::WHISPER_ACCEPTS.vocabulary_prompt,
+    language_hint: models::WHISPER_ACCEPTS.language_hint,
+    preview_window: None,
+    warmup: true,
+};
 
 /// Capabilities of the Parakeet ONNX engine (CPU, automatic language detection, no prompt hint, 2 s preview window).
 pub const PARAKEET_CAPABILITIES: Capabilities = Capabilities {

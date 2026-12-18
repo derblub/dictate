@@ -38,11 +38,11 @@
 //! Trägt die Markierung den Hinweis `x-kde-passwordManagerHint: secret`, wird sie nicht gelesen (wie die
 //! Zwischenablage nach Entscheidung 10). Inhalt nie loggen, nur Längen.
 
-use crate::selection::{MAX_BYTES, TIMEOUT};
-use dictate_guard::{wipe_bytes, SecretText};
 use crate::clip::read_offer;
 use crate::config::ACTIONS_MAX_CHARS;
+use crate::selection::{MAX_BYTES, TIMEOUT};
 use crate::wl::{Wl, HINT};
+use dictate_guard::{wipe_bytes, SecretText};
 use std::time::Instant;
 use tracing::debug;
 

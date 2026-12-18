@@ -46,10 +46,10 @@
 //! werden beim Schließen überschrieben und nie geloggt; Kennungen der Bedienelemente nennen nur Indizes (`unit:3`,
 //! `item:4`, `check:2`, `ev:1:2`), Abschnitte ihre Kennung `S<n>`.
 
-use dictate_guard::{wipe, SecretText};
-use dictate_protocol::Request;
 use crate::gate::Gate;
 use crate::panel::{plural, Item, ItemKind, Mods, Scroll, DAEMON_DOWN, SHOW_DELAY};
+use dictate_guard::{wipe, SecretText};
+use dictate_protocol::Request;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
