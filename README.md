@@ -443,7 +443,10 @@ the text without AI and the overlay says that `dictate-text` is not installed, n
 the command that fixes it.
 
 A daemon started with `dictate daemon --config FILE` does not send text to the `dictate-text` of the session, which
-reads the default file and could use another provider: it types the text without AI and says so. To rewrite with the
+reads the default file and could use another provider: it types the text without AI and says so. The same holds when
+the daemon and `dictate-text` see different default files (for example a daemon started by hand with another
+`XDG_CONFIG_HOME`): every request names the daemon's file, and `dictate-text` refuses a request that names another file
+than its own before it calls a provider. To rewrite with the
 `[ai]` section of `FILE`, start an instance of your own and point the daemon at it:
 
 ```bash
@@ -788,7 +791,9 @@ The most important keys:
   `language`, `ai_mode` and, since the next release, `model`; see
   [Voice commands, vocabulary and profiles](#voice-commands-vocabulary-and-profiles).
 - **AI post-processing:** `[ai]` with `preset`, `endpoint`, `model`, `api_key_file` (a file with your key, mode 0600;
-  the key never goes into `config.toml`), `timeout_ms` (4000), `default_mode`, `formality` and `[ai.mode_models]`; see
+  the key never goes into `config.toml`; it must lie outside `$XDG_RUNTIME_DIR` and `/tmp`, for example under
+  `~/.config`, because the sandbox of `dictate-text` cannot read either; a secret manager that places keys under
+  `$XDG_RUNTIME_DIR` needs a copy or a path elsewhere), `timeout_ms` (4000), `default_mode`, `formality` and `[ai.mode_models]`; see
   [AI post-processing](#ai-post-processing).
 - **History:** `history.retention_days` (7) and `history.max_entries` (200).
 
@@ -871,6 +876,15 @@ Environment variables:
 | `DICTATE_LOG` | log filter in `tracing` syntax (for example `debug`), replaces the default level |
 | `DICTATE_NO_FALLBACK=1` | no automatic switch to Parakeet when CUDA is missing (since the next release, see [Models and engines](#automatic-fallback-without-cuda)) |
 | `DICTATE_SOCKET` | path of the daemon's control socket instead of `$XDG_RUNTIME_DIR/dictate/control.sock` |
+| `DICTATE_UI_SOCKET` | path of the overlay's control socket (the hotkey commands) instead of `$XDG_RUNTIME_DIR/dictate/ui.sock` |
+| `DICTATE_SETTINGS_LOCK` | path of the settings window's lock file (one window at a time) instead of `$XDG_RUNTIME_DIR/dictate/settings.lock` |
+
+The sockets lie only in `$XDG_RUNTIME_DIR` (or where these variables say); without it the daemon, the overlay and the
+settings window do not start, and they never fall back to a shared directory such as `/tmp`. A path named by one of
+these variables must lie in a directory that you own and that nobody else may enter (mode 0700; a missing directory is
+created that way), so `DICTATE_SOCKET=/tmp/x.sock` is refused; a bare file name counts as the working directory. Both
+ends of every connection check that the other process runs as the same user: a client sends nothing to a socket of
+another user, and the daemon and the overlay answer a client of another user only with a refusal.
 
 ### Transcribing audio files
 
