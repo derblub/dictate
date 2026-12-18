@@ -172,7 +172,7 @@ the architecture before building, for example `CMAKE_CUDA_ARCHITECTURES=86` for 
 ### From source
 
 ```bash
-for p in . crates/dictate-ui crates/dictate-hotkey crates/dictate-settings; do cargo install --path "$p" --locked; done   # installs dictate, dictate-ui, dictate-hotkey and dictate-settings to ~/.cargo/bin
+scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey and dictate-settings to ~/.cargo/bin
 
 cp systemd/dictate.service systemd/dictate-ui.service ~/.config/systemd/user/
 systemctl --user enable --now dictate.service dictate-ui.service
@@ -181,9 +181,11 @@ cp niri/dictate-binds.kdl ~/.config/niri/
 # then add to ~/.config/niri/config.kdl:  include "dictate-binds.kdl"
 ```
 
-This build has Whisper on CUDA only. Add `--features onnx` to the commands for `.` and `crates/dictate-settings` to build Parakeet in as well, like the AUR package `dictate`;
-that needs the system library ONNX Runtime (see [Models and engines](#parakeet-on-the-cpu)). The shortcuts start `dictate-hotkey` and `dictate-ui` by name, so `~/.cargo/bin` must be in the `PATH` of your niri
-session.
+This build has Whisper on CUDA only. Use `scripts/install.sh --onnx` to build Parakeet in as well, like the AUR package `dictate`;
+that needs the system library ONNX Runtime (see [Models and engines](#parakeet-on-the-cpu)). The script installs all four
+programs with one feature set. `dictate` and `dictate-settings` must be built with the same features, or the settings
+window and the service disagree about the default model and about Parakeet. The shortcuts start `dictate-hotkey` and
+`dictate-ui` by name, so `~/.cargo/bin` must be in the `PATH` of your niri session.
 
 The first CUDA build takes several minutes. It compiles whisper.cpp for the GPU in the machine that builds it (CMake
 finds `nvcc` through `PATH` or `CUDA_PATH`). To build for other cards, for example on a machine without a GPU, set
@@ -191,8 +193,11 @@ the compute capabilities in the environment, such as `CMAKE_CUDA_ARCHITECTURES=8
 a different `nvcc`. Cargo does not notice a later change to these variables: run `cargo clean -p whisper-rs-sys`
 before building again.
 
-Without an NVIDIA GPU or the CUDA toolkit, build the variant that the package `dictate-cpu` ships: the install commands above with `--no-default-features --features onnx` for `.` and `crates/dictate-settings` (the Cargo feature `cuda` is on by default). It defaults to
-Parakeet on the CPU. Without `onnx` as well (`--no-default-features`), only Whisper is available, and
+Without an NVIDIA GPU or the CUDA toolkit, build the variant that the package `dictate-cpu` ships: `scripts/install.sh
+--cpu` (it passes `--no-default-features --features onnx` to `dictate` and `dictate-settings`; the Cargo feature `cuda` is
+on by default). It defaults to
+Parakeet on the CPU. Without `onnx` as well (`--no-default-features` on the `cargo install` commands of the script for `.` and
+`crates/dictate-settings`, by hand), only Whisper is available, and
 it runs on the CPU, which is slow with the large model.
 
 `dictate-binds.kdl` and `dictate-ui` belong together: install a new version of one only together with the matching

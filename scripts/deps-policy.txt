@@ -225,6 +225,9 @@ dictate-ai  deny  dictate-protocol
 
 # --- dictate (root): the service and CLI link no UI crate (from block 3). Since block 7 the root package has no front end
 # (dictate-ui, dictate-settings and dictate-hotkey are packages of their own), so the rule holds in every feature set.
+# These rules read normal dependencies only (`cargo tree -e normal`): dev dependencies are not checked. The root package
+# has `dictate-ui` as a dev dependency (tests that need both sides of a wire format), so its test binaries link GTK while
+# `dictate deny gtk4*` stays green; the rules say what the shipped service and CLI link, not what its tests link.
 dictate  deny  gtk4*
 dictate  deny  gtk4-layer-shell*
 dictate  deny  niri-ipc
@@ -319,12 +322,16 @@ dictate-config  deny  egui
 
 # --- The front ends (from block 7). They never link the speech core or the engines, and none of them the network except the
 # settings window (model downloads, `dictate-net`). Two rules of section 2.1 start later and are not in this file yet:
-# `dictate-ai` for `dictate-ui` (block 8) and for `dictate-settings` (block 12), because the typed configuration links the
-# AI types until the `[ai]` section is opaque and the tool pages have left the settings window (plan, block 7 and 8).
+# `dictate-ai` for `dictate-ui` (block 8 on the opaque route, block 12 on the feature route) and for `dictate-settings`
+# (block 12), because the typed configuration links the AI types until the `[ai]` section is opaque and the tool pages have
+# left the settings window (plan, blocks 7, 8 and 12).
 # No allow lists: GTK and egui bring large trees, and `dictate-guard` has dev dependencies of its own that the workspace
 # tree would count.
 
-# dictate-gtk-kit: palette, wave and file helpers; no core, engine, AI client or wire protocol (plan 2.1).
+# dictate-gtk-kit: palette, wave and file helpers; no core, engine, AI client or wire protocol (plan 2.1). It has no GTK
+# code yet. When GTK code moves in, the kit splits or the GTK parts go behind a cargo feature that `dictate-settings` and
+# `dictate-egui-kit` do not enable (plan 2.1); no rule below is relaxed for it (`dictate-egui-kit` and `dictate-settings`
+# deny `gtk4*`).
 dictate-gtk-kit  deny  dictate-core
 dictate-gtk-kit  deny  dictate-engines
 dictate-gtk-kit  deny  dictate-ai
@@ -380,8 +387,19 @@ dictate-settings  deny  ort
 dictate-settings  deny  libpulse*
 dictate-settings  deny  gtk4*
 dictate-settings  deny  niri-ipc
+dictate-settings  deny  dictate-text
+dictate-settings  deny  dictate-actions
+dictate-settings  deny  dictate-palette
+dictate-settings  deny  dictate-diagnose
 
 # dictate-hotkey: a short-lived client of the control socket. Everything else of dictate is forbidden, and no UI, no network.
+dictate-hotkey  deny  dictate
+dictate-hotkey  deny  dictate-ui
+dictate-hotkey  deny  dictate-settings
+dictate-hotkey  deny  dictate-text
+dictate-hotkey  deny  dictate-actions
+dictate-hotkey  deny  dictate-palette
+dictate-hotkey  deny  dictate-diagnose
 dictate-hotkey  deny  dictate-core
 dictate-hotkey  deny  dictate-engines
 dictate-hotkey  deny  dictate-finish

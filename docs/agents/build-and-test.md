@@ -9,7 +9,7 @@ Bau und Hitze), unverändert verschoben.
 scripts/check.sh --list        # Prüfschritte: fmt xref deps licenses clippy unit wayland gui speech gpu (billig zuerst)
 scripts/check.sh --only fmt,clippy,unit   # nur betroffene Schritte; ohne --only alles, Abbruch beim ersten Fehler
 cargo build --release          # Toolchain 1.95.0 über rust-toolchain.toml (eframe 0.37); Default-Toolchain 1.91 bleibt
-for p in . crates/dictate-ui crates/dictate-hotkey crates/dictate-settings; do cargo install --path "$p" --locked; done   # installiert dictate, dictate-ui, dictate-hotkey und dictate-settings nach ~/.cargo/bin
+scripts/install.sh             # (--cpu, --cuda --onnx; --dry-run zeigt die Befehle) installiert dictate, dictate-ui, dictate-hotkey und dictate-settings nach ~/.cargo/bin
 sudo systemctl --user -M blub@.host restart dictate dictate-ui   # aus einer Claude-Shell geht systemctl --user nur so
 ```
 
