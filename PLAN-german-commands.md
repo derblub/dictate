@@ -235,7 +235,7 @@ that the recognizer already wrote are never turned back into words; mixed forms 
 | units | sieben Komma zwei Kilometer | number formatted, unit word unchanged (`7,2 Kilometer`) | same | D2 |
 | ordinal date | am zweiten Jänner, am fünften Mai | `am 2. Jänner`, `am 5. Mai` | same | |
 | year | zweitausendachtundzwanzig | `2028` (never grouped) | same | |
-| time with minutes | acht Uhr fünfzehn | `8:15` | `8.15 Uhr` (Federal Chancellery, GTR Rz. 61: „um 11.30 Uhr“) | D2 |
+| time with minutes | acht Uhr fünfzehn | `8:15` | `8.15 Uhr` (Federal Chancellery, Schreibweisungen Rn. 533; GTR Rz. 61) | D2 |
 | full hour | vierzehn Uhr, acht Uhr | `14 Uhr`, `8 Uhr` (a time overrides the rule for small numbers) | same | |
 | colloquial time | halb neun, viertel nach acht, dreiviertel acht | words stay | same | |
 | digit string | null sechs sechs vier eins zwei drei vier fünf sechs sieben | AT `0664 1234567`, DE `0171 1234567`: one space after a mobile prefix of the region whose length fits its numbering plan; groups spoken after the prefix stay groups (`0664 12 34 56`); otherwise one digit string | own prefixes (`079 1234567`) | D3 |
@@ -253,6 +253,11 @@ digits (BAKOM, SR 784.101.113/2.2, 5.5.3). The lists are not shared between DE a
 Vienna numbers (`01 71…`) and every Austrian prefix the start of a German area code (`06502`, `0661`, `069`), at
 overlapping lengths, and a wrong grouping shows a wrong area code. So until the region option (G4) the service, which
 fills DE, writes an Austrian mobile number as one digit string.
+
+Swiss time: the Federal Chancellery's „Schreibweisungen“ (2022), Rn. 533: „Zwischen den Stunden und den Minuten steht
+ein Punkt (kein Doppelpunkt)“, examples `7.33 Uhr`, `14.30 Uhr`; its „Gesetzestechnische Richtlinien“ (GTR, 5 June
+2026), Rz. 61, write „um 11.30 Uhr“. Euro in CH as `EUR 24.90` follows `CHF 24.90` and is a proposal of G3; D2 names
+only francs.
 
 In `auto` (4.2) the stage changes only spoken German number words; the recognizer's digits, `%` and `8.15 Uhr` stay as
 they are, so English text keeps `1200 Euro` and `50%` (review of PR #81, S8). Digits beside a spoken `Komma`, `Punkt`

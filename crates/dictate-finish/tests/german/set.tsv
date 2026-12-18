@@ -139,7 +139,7 @@ n16	DE,AT	number	Das kostet 24 Euro 90.	Das kostet 24,90 €.	D2	Whisper-like
 n17	*	number	Das ist der dritte Versuch	Das ist der dritte Versuch		ordinals only before a month
 n18	DE,AT	number	Es waren fünfundzwanzigtausend Leute da	Es waren 25.000 Leute da	D2	
 n19	CH	number	Es waren fünfundzwanzigtausend Leute da	Es waren 25'000 Leute da	D2	CH twin of n18
-n20	CH	number	Der Bus fährt um acht Uhr fünfzehn	Der Bus fährt um 8.15 Uhr	D2	CH time, plan 4.3 (Bundeskanzlei, GTR Rz. 61: um 11.30 Uhr)
+n20	CH	number	Der Bus fährt um acht Uhr fünfzehn	Der Bus fährt um 8.15 Uhr	D2	CH time, plan 4.3 (Federal Chancellery, Schreibweisungen Rn. 533)
 n21	DE,AT	number	Das kostet 19 Euro neunundneunzig	Das kostet 19,99 €	D2	mixed form
 n22	*	number	Wir bleiben 4 Tage	Wir bleiben 4 Tage		recognizer digits never become words
 n23	*	number	Es kamen dreizehn Gäste	Es kamen 13 Gäste	D2	
