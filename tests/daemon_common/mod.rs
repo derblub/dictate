@@ -34,6 +34,7 @@ use dictate::daemon::{run_with_text_socket, Backend, Deps, Session, Timings};
 use dictate::protocol::{Event, State};
 use dictate::stream::Partial;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -380,11 +381,12 @@ impl Harness {
             palette_env: ctl.palette_env.lock().unwrap().clone(),
             diagnose: ctl.diag.lock().unwrap().clone().unwrap_or_else(dictate::diagnose::service::DiagDeps::unavailable),
         };
-        let text_sock = dir.join("run/dictate-text.sock");
+        // its own runtime directory: `run/` belongs to the daemon, which creates it with mode 0700 itself
+        let text_sock = dir.join("text-run/dictate-text.sock");
+        std::fs::DirBuilder::new().mode(0o700).create(text_sock.parent().unwrap()).unwrap();
         let text = (!ctl.no_text_tool.load(Ordering::SeqCst)).then(|| {
             let text_cfg = dir.join("text/config.toml");
             std::fs::create_dir_all(text_cfg.parent().unwrap()).unwrap();
-            std::fs::create_dir_all(text_sock.parent().unwrap()).unwrap();
             // only the section [ai], in its file form: the rest of a test configuration may be invalid on purpose
             let mut ai = serde_json::to_value(&cfg.ai).unwrap();
             let removed: Vec<&str> = dictate::config::BUILTIN_MODES.iter().map(|(n, _)| *n).filter(|n| !cfg.ai.modes.contains_key(*n)).collect();
