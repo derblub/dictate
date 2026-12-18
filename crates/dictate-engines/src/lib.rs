@@ -31,7 +31,8 @@
 //! Phrasen, Prompt und Festschreiben verwaltet. Was eine Engine kann, sagt [`Capabilities`]: Der Aufrufer gibt
 //! Vokabular-Prompt und Sprachhinweis nur an Engines weiter, die sie auswerten.
 
-pub mod models;
+/// The model catalogue lives in the leaf crate `dictate-models` (phase 1, block 7); the old path stays.
+pub use dictate_models as models;
 #[cfg(feature = "onnx")]
 mod parakeet;
 mod whisper;

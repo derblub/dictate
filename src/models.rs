@@ -24,7 +24,7 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! The model catalogue and the file checks live in `dictate-engines` (phase 1, block 5 of
+//! The model catalogue and the file checks live in the leaf crate `dictate-models` (phase 1, block 7 of
 //! `PLAN-phase-1-core-split.md`); this path stays for existing callers.
 
-pub use dictate_engines::models::*;
+pub use dictate_models::*;

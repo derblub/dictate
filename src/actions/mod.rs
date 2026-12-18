@@ -28,7 +28,7 @@
 //!
 //! Eingebaute Aktionen (Prompts in `actions.prompts` editierbar), danach bei `actions.include_ai_modes` die KI-Modi
 //! aus `ai.modes` auf den Tasten 1..9 (ohne den Modus, den eine eingebaute Aktion unverändert abdeckt, siehe
-//! [`Builtin::mode`]). Vor jedem Prompt steht derselbe feste, nicht editierbare Schutzrahmen wie bei
+//! [`dictate_config::actions::Builtin::mode`]). Vor jedem Prompt steht derselbe feste, nicht editierbare Schutzrahmen wie bei
 //! den KI-Modi ([`dictate_ai::INPUT_GUARD`]); Antwort-Aktionen bekommen am Ende die Antwortsprache.
 
 pub mod diff;
@@ -37,116 +37,18 @@ pub mod store;
 
 // The secret filter and the code ranges live in the leaf crate `dictate-guard` (phase 1, block 3); the old paths stay.
 // The binaries that include this file by path use only part of it.
-use crate::config::{Config, ACTION_PROMPTS};
+use crate::config::Config;
+// The catalogue of the built-in actions lives in `dictate-config` (phase 1, block 7), because the settings window and the
+// overlay read it without linking this module, which builds the prompts.
+pub use dictate_config::actions::{covered_mode, Output, BUILTIN};
 // The prompt guard and the fixed prompts live in the leaf crate `dictate-ai` (phase 1, block 3c); `replace_tokens` stays
 // reachable under the old path.
 #[allow(unused_imports)]
 pub use dictate_ai::replace_tokens;
-use dictate_ai::{builtin_mode, refine_max_chars, refine_target_chars, with_guard, with_length_budget, ASK_FRAME, REFINE_MODE};
+use dictate_ai::{refine_max_chars, refine_target_chars, with_guard, with_length_budget, ASK_FRAME, REFINE_MODE};
 #[allow(unused_imports)]
 pub use dictate_guard::{markdown, secrets};
 use serde::Serialize;
-
-/// Was mit dem Ergebnis geschieht.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Output {
-    /// Anzeigen (kopierbar)
-    Answer,
-    /// Darf die Markierung ersetzen (außer in Terminals)
-    Replace,
-}
-
-impl Output {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Output::Answer => "answer",
-            Output::Replace => "replace",
-        }
-    }
-}
-
-/// Eingebaute Aktion mit Vorgabe-Prompt.
-pub struct Builtin {
-    pub key: char,
-    pub name: &'static str,
-    pub label: &'static str,
-    pub output: Output,
-    pub prompt: &'static str,
-    /// Die Antwort ist ein ausgearbeiteter, deutlich längerer Text ([`refine_max_chars`] statt etwa Eingabelänge)
-    pub grows: bool,
-    /// Eingebauter KI-Modus mit derselben Aufgabe und demselben Vorgabe-Prompt; solange der Modus unverändert ist,
-    /// steht er nicht ein zweites Mal als `mode:<name>` im Menü
-    pub mode: Option<&'static str>,
-    /// Änderungen gegenüber der Markierung standardmäßig markieren ([`diff::words`]); nur bei [`Output::Replace`]
-    /// sinnvoll. Aus bei Übersetzungen (jedes Wort ist neu) und bei Refine prompt (der Text wird neu geschrieben).
-    pub marks: bool,
-}
-
-/// Catalog of the built-in actions. Name and default prompt come from [`ACTION_PROMPTS`], the default of
-/// `actions.prompts` in the configuration, in the same order.
-pub const BUILTIN: [Builtin; 6] = [
-    Builtin {
-        key: 'e',
-        name: ACTION_PROMPTS[0].0,
-        label: "Explain",
-        output: Output::Answer,
-        grows: false,
-        mode: None,
-        marks: false,
-        prompt: ACTION_PROMPTS[0].1,
-    },
-    Builtin {
-        key: 't',
-        name: ACTION_PROMPTS[1].0,
-        label: "Translate DE ↔ EN",
-        output: Output::Replace,
-        grows: false,
-        mode: None,
-        marks: false,
-        prompt: ACTION_PROMPTS[1].1,
-    },
-    Builtin {
-        key: 'r',
-        name: ACTION_PROMPTS[2].0,
-        label: "Rephrase",
-        output: Output::Replace,
-        grows: false,
-        mode: None,
-        marks: true,
-        prompt: ACTION_PROMPTS[2].1,
-    },
-    Builtin {
-        key: 'p',
-        name: ACTION_PROMPTS[3].0,
-        label: "Refine prompt",
-        output: Output::Replace,
-        grows: true,
-        mode: Some(REFINE_MODE),
-        marks: false,
-        prompt: ACTION_PROMPTS[3].1,
-    },
-    Builtin {
-        key: 'a',
-        name: ACTION_PROMPTS[4].0,
-        label: "Analyze error",
-        output: Output::Answer,
-        grows: false,
-        mode: None,
-        marks: false,
-        prompt: ACTION_PROMPTS[4].1,
-    },
-    Builtin {
-        key: 'c',
-        name: ACTION_PROMPTS[5].0,
-        label: "Explain code",
-        output: Output::Answer,
-        grows: false,
-        mode: None,
-        marks: false,
-        prompt: ACTION_PROMPTS[5].1,
-    },
-];
 
 /// Höchstens so viele KI-Modi (Tasten 1..9).
 pub const MAX_MODES: usize = 9;
@@ -165,16 +67,16 @@ pub struct Action {
     /// Fertiger System-Prompt inklusive festem Zusatz
     #[serde(skip)]
     pub prompt: String,
-    /// Siehe [`Builtin::grows`]; KI-Modi prüfen ihre Länge selbst (`pipeline::ai::rewrite_as`)
+    /// Siehe [`dictate_config::actions::Builtin::grows`]; KI-Modi prüfen ihre Länge selbst (`pipeline::ai::rewrite_as`)
     #[serde(skip)]
     pub grows: bool,
-    /// Siehe [`Builtin::marks`]; KI-Modi ja, außer den Übersetzungsmodi ([`TRANSLATION_MODES`]) und `prompt`
+    /// Siehe [`dictate_config::actions::Builtin::marks`]; KI-Modi ja, außer den Übersetzungsmodi ([`TRANSLATION_MODES`]) und `prompt`
     #[serde(skip)]
     pub marks: bool,
 }
 
 impl Action {
-    /// System-Prompt für eine Anfrage mit `chars` Zeichen Markierung: bei einer wachsenden Aktion ([`Builtin::grows`])
+    /// System-Prompt für eine Anfrage mit `chars` Zeichen Markierung: bei einer wachsenden Aktion ([`dictate_config::actions::Builtin::grows`])
     /// mit dem festen Längenzusatz [`dictate_ai::length_budget_note`] am Ende (dasselbe Limit wie beim Modus
     /// `prompt` im Diktat, [`refine_target_chars`]), sonst [`Action::prompt`]. KI-Modi laufen über `rewrite_as` und
     /// bekommen ihn dort.
@@ -187,7 +89,7 @@ impl Action {
     }
 }
 
-/// Eingebaute KI-Modi, die übersetzen: ihr Ergebnis wird nicht markiert (siehe [`Builtin::marks`])
+/// Eingebaute KI-Modi, die übersetzen: ihr Ergebnis wird nicht markiert (siehe [`dictate_config::actions::Builtin::marks`])
 pub const TRANSLATION_MODES: [&str; 2] = ["to_en", "to_de"];
 
 /// Markiert ein KI-Modus seine Änderungen? Ja, außer beim Übersetzen und beim Modus `prompt` (wie Refine prompt:
@@ -328,13 +230,6 @@ pub fn catalog(cfg: &Config) -> Vec<Action> {
         }
     }
     out
-}
-
-/// Steht der KI-Modus `name` mit dem Prompt `prompt` schon als eingebaute Aktion im Menü? Ja, wenn eine Aktion ihn
-/// abdeckt ([`Builtin::mode`]) und sein Prompt wortgleich die Vorgabe ist; ein geänderter Modus ist eine eigene Aufgabe
-/// und erscheint als `mode:<name>`. So bleiben die Tasten der übrigen Modi gleich und nichts steht doppelt im Menü.
-pub fn covered_mode(name: &str, prompt: &str) -> bool {
-    BUILTIN.iter().any(|b| b.mode == Some(name)) && builtin_mode(name).is_some_and(|p| p.trim() == prompt.trim())
 }
 
 /// Längengrenze der Antwort in Tokens für `pipeline::ai::ask` bei `chars` Zeichen Eingabe.

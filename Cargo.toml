@@ -10,8 +10,8 @@ description = "Local live dictation for niri on Wayland (whisper.cpp, CUDA)"
 # `cargo build`, `cargo test` and `cargo clippy` at the root cover every member, as before the split covered every file.
 [workspace]
 resolver = "2"
-members = [".", "crates/dictate-ai", "crates/dictate-core", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-guard", "crates/dictate-net"]
-default-members = [".", "crates/dictate-ai", "crates/dictate-core", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-guard", "crates/dictate-net"]
+members = [".", "crates/dictate-ai", "crates/dictate-config", "crates/dictate-core", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-guard", "crates/dictate-models", "crates/dictate-net", "crates/dictate-protocol"]
+default-members = [".", "crates/dictate-ai", "crates/dictate-config", "crates/dictate-core", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-guard", "crates/dictate-models", "crates/dictate-net", "crates/dictate-protocol"]
 
 [workspace.package]
 version = "0.4.0"
@@ -48,20 +48,23 @@ required-features = ["ui"]
 default = ["gui", "ui", "cuda"]
 # whisper.cpp with the CUDA backend (E2, PLAN-features.md). On by default, so the standard build is unchanged. Without it
 # (`--no-default-features --features gui,ui`) whisper.cpp is built for the CPU only and needs no CUDA toolkit.
-cuda = ["dictate-engines/cuda"]
+cuda = ["dictate-engines/cuda", "dictate-models/cuda"]
 # ONNX Runtime engine for Parakeet TDT v3 (E3, PLAN-features.md). Off by default: it links the system library
 # `libonnxruntime` (Arch package `onnxruntime`), which the standard build neither needs nor requires. Orthogonal to `cuda`.
-onnx = ["dictate-engines/onnx"]
+onnx = ["dictate-engines/onnx", "dictate-models/onnx"]
 gui = ["dep:eframe", "dep:egui", "dep:sha2", "dep:image", "dep:skrifa"]
 ui = ["dep:gtk", "dep:gtk4-layer-shell", "dep:async-channel", "dep:niri-ipc", "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-misc"]
 
 [dependencies]
 dictate-ai = { path = "crates/dictate-ai" }
+dictate-config = { path = "crates/dictate-config" }
 dictate-core = { path = "crates/dictate-core" }
 dictate-engines = { path = "crates/dictate-engines" }
 dictate-finish = { path = "crates/dictate-finish" }
 dictate-guard = { path = "crates/dictate-guard" }
+dictate-models = { path = "crates/dictate-models" }
 dictate-net = { path = "crates/dictate-net" }
+dictate-protocol = { path = "crates/dictate-protocol" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }

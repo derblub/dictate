@@ -30,9 +30,9 @@
 //! sich die CLI-Clients für AwesomeWM. Darum nur `protocol` und `actions::store` als Abhängigkeiten, nie `engine`,
 //! `daemon`, `pipeline` oder `http` (`dictate-ui` linkt weder Whisper noch CUDA).
 
-use crate::actions::store::{wipe, SecretText};
-use crate::protocol::DELTA_KEY;
+use crate::DELTA_KEY;
 use anyhow::{Context, Result};
+use dictate_guard::{wipe, SecretText};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;

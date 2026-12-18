@@ -51,15 +51,9 @@
 #[allow(dead_code)]
 #[path = "../../actions/mod.rs"]
 mod actions;
-#[allow(dead_code)]
-#[path = "../../config.rs"]
-mod config;
-#[allow(dead_code)]
-#[path = "../../protocol.rs"]
-mod protocol;
-#[allow(dead_code)]
-#[path = "../../sock_client.rs"]
-mod sock_client;
+use dictate_config as config;
+use dictate_protocol as protocol;
+use dictate_protocol::client as sock_client;
 #[allow(dead_code)]
 #[path = "../../ui/mod.rs"]
 mod ui;

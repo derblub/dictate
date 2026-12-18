@@ -27,7 +27,7 @@
 # set, a `#` after a rule, a crate outside the workspace, `onnx` for a crate without it) and a policy without rules fail
 # the step; nothing is skipped (tests: tests/deps/run.sh).
 # A rule is added in the block of the plan that makes it true and never relaxed afterwards. The rules marked "from
-# block 3", "from block 4" and "from block 5" in the plan exist so far; each later block adds its own.
+# block 3", "from block 4", "from block 5" and "from block 7" in the plan exist so far; each later block adds its own.
 
 # --- dictate-core: the speech core. No other dictate-* crate, no engine, no audio server, no UI or compositor, no
 # network, no configuration file and no signal handling (from block 4).
@@ -67,7 +67,7 @@ dictate-core  allow  unicode-ident
 dictate-core  allow  log  workspace
 
 # --- dictate-engines: Whisper, Parakeet, Silero VAD, the model catalogue and the fallback plan (from block 5). No other
-# dictate-* crate than the core (the later `dictate-models` joins in block 7), no UI, compositor, audio server or network
+# dictate-* crate than the core and the model catalogue `dictate-models` (block 7), no UI, compositor, audio server or network
 # crate, and never the local text finishing or the AI client above it.
 dictate-engines  deny  dictate-finish
 dictate-engines  deny  dictate-ai
@@ -92,6 +92,7 @@ dictate-engines  deny  webpki-roots
 # also one that only a version bump brings in, needs the plan and a look at what it links.
 # the core, the error type, the tracing facade (tracing-attributes is a proc macro) and the subscriber of the one test with what it needs
 dictate-engines  allow  dictate-core
+dictate-engines  allow  dictate-models
 dictate-engines  allow  anyhow
 dictate-engines  allow  tracing
 dictate-engines  allow  tracing-core
@@ -161,9 +162,12 @@ dictate-engines  allow  pkg-config  onnx
 dictate-engines  allow  pkg-config  all-features
 dictate-engines  allow  pkg-config  workspace
 
-# --- dictate-finish: the local final text (from block 5). It links the core and nothing else of dictate, and no engine,
-# no AI client, no network, no UI, no audio server. Its tree is small, so it has an allow list: the core with what it
-# brings, serde and serde_json (the profile type and the command table) with their helpers. A new entry needs the plan.
+# --- dictate-finish: the local final text (from block 5). It links no other dictate crate (since block 7 not even the core:
+# the settings window and the overlay reach it through the configuration), and no engine,
+# no AI client, no network, no UI, no audio server. Its tree is small, so it has an allow list: serde and serde_json (the
+# profile type and the command table) with their helpers, anyhow and the tracing facade the sources still name. A new
+# entry needs the plan.
+dictate-finish  deny  dictate-core
 dictate-finish  deny  dictate-engines
 dictate-finish  deny  dictate-ai
 dictate-finish  deny  dictate-net
@@ -174,7 +178,6 @@ dictate-finish  deny  libpulse*
 dictate-finish  deny  gtk4*
 dictate-finish  deny  whisper-rs*
 dictate-finish  deny  ort
-dictate-finish  allow  dictate-core
 dictate-finish  allow  anyhow
 dictate-finish  allow  tracing
 dictate-finish  allow  tracing-core
@@ -227,3 +230,89 @@ dictate  deny  gtk4-layer-shell*  no-default
 dictate  deny  niri-ipc  no-default
 dictate  deny  egui  no-default
 dictate  deny  eframe  no-default
+
+# --- dictate-models: the model catalogue and the checks of model files (from block 7). It links no other dictate crate and
+# nothing that loads, runs or downloads a model: no engine, no network, no UI, no audio server. The tree is closed (the
+# catalogue as JSON and the data directory), so it has an allow list; a new entry needs the plan.
+dictate-models  deny  dictate-*
+dictate-models  deny  whisper-rs*
+dictate-models  deny  ort
+dictate-models  deny  ort-sys
+dictate-models  deny  rustls*
+dictate-models  deny  socket2
+dictate-models  deny  httparse
+dictate-models  deny  url
+dictate-models  deny  webpki-roots
+dictate-models  deny  libpulse*
+dictate-models  deny  gtk4*
+dictate-models  deny  niri-ipc
+dictate-models  deny  wayland-*
+dictate-models  deny  eframe
+dictate-models  deny  egui
+dictate-models  allow  serde_json
+dictate-models  allow  serde_core
+dictate-models  allow  itoa
+dictate-models  allow  memchr
+dictate-models  allow  zmij
+dictate-models  allow  dirs
+dictate-models  allow  dirs-sys
+dictate-models  allow  option-ext
+dictate-models  allow  libc
+
+# --- dictate-protocol: the wire types of the dictation socket and their client (from block 7). It links the secret type of
+# `dictate-guard` and nothing else of dictate: no configuration, no engine, no core, no AI client, no network, no UI, no
+# tool crate. No allow list: `dictate-guard` is a workspace member with dev dependencies of its own (a hashing crate for its
+# tests), which the unified workspace tree would count against an allow list of the protocol.
+dictate-protocol  deny  dictate-core
+dictate-protocol  deny  dictate-engines
+dictate-protocol  deny  dictate-finish
+dictate-protocol  deny  dictate-models
+dictate-protocol  deny  dictate-config
+dictate-protocol  deny  dictate-ai
+dictate-protocol  deny  dictate-net
+dictate-protocol  deny  dictate-ui
+dictate-protocol  deny  dictate-settings
+dictate-protocol  deny  dictate-text
+dictate-protocol  deny  dictate-actions
+dictate-protocol  deny  dictate-palette
+dictate-protocol  deny  dictate-diagnose
+dictate-protocol  deny  rustls*
+dictate-protocol  deny  socket2
+dictate-protocol  deny  httparse
+dictate-protocol  deny  url
+dictate-protocol  deny  webpki-roots
+dictate-protocol  deny  libpulse*
+dictate-protocol  deny  gtk4*
+dictate-protocol  deny  niri-ipc
+dictate-protocol  deny  wayland-*
+dictate-protocol  deny  eframe
+dictate-protocol  deny  egui
+
+# --- dictate-config: the configuration of dictation (from block 7). No network (so not `dictate-net` and no TLS crate), no
+# UI, no engine, no speech core, no audio server, no tool crate. It links the AI types of `dictate-ai` (the section `[ai]`
+# stays typed until the tool block of the AI rewriting, block 8; today `dictate-ai` has no network code), the profile type
+# of `dictate-finish`, the catalogue `dictate-models` and the overlay payload of `dictate-protocol`. Block 8 must keep
+# `dictate-net` out of this tree (plan, block 8: the client behind a cargo feature these crates do not enable, or the
+# section opaque).
+dictate-config  deny  dictate-net
+dictate-config  deny  dictate-core
+dictate-config  deny  dictate-engines
+dictate-config  deny  dictate-ui
+dictate-config  deny  dictate-settings
+dictate-config  deny  dictate-text
+dictate-config  deny  dictate-actions
+dictate-config  deny  dictate-palette
+dictate-config  deny  dictate-diagnose
+dictate-config  deny  whisper-rs*
+dictate-config  deny  ort
+dictate-config  deny  ort-sys
+dictate-config  deny  rustls*
+dictate-config  deny  socket2
+dictate-config  deny  httparse
+dictate-config  deny  webpki-roots
+dictate-config  deny  libpulse*
+dictate-config  deny  gtk4*
+dictate-config  deny  niri-ipc
+dictate-config  deny  wayland-*
+dictate-config  deny  eframe
+dictate-config  deny  egui

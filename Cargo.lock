@@ -726,11 +726,14 @@ dependencies = [
  "async-channel",
  "clap",
  "dictate-ai",
+ "dictate-config",
  "dictate-core",
  "dictate-engines",
  "dictate-finish",
  "dictate-guard",
+ "dictate-models",
  "dictate-net",
+ "dictate-protocol",
  "dirs",
  "eframe",
  "egui",
@@ -771,6 +774,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "dictate-config"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "dictate-ai",
+ "dictate-finish",
+ "dictate-models",
+ "dictate-protocol",
+ "dirs",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "toml",
+ "toml_edit",
+ "url",
+]
+
+[[package]]
 name = "dictate-core"
 version = "0.4.0"
 dependencies = [
@@ -784,10 +805,9 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "dictate-core",
- "dirs",
+ "dictate-models",
  "ort",
  "serde",
- "serde_json",
  "tracing",
  "tracing-subscriber",
  "whisper-rs",
@@ -797,7 +817,6 @@ dependencies = [
 name = "dictate-finish"
 version = "0.4.0"
 dependencies = [
- "dictate-core",
  "serde",
  "serde_json",
 ]
@@ -807,6 +826,14 @@ name = "dictate-guard"
 version = "0.4.0"
 dependencies = [
  "sha2",
+]
+
+[[package]]
+name = "dictate-models"
+version = "0.4.0"
+dependencies = [
+ "dirs",
+ "serde_json",
 ]
 
 [[package]]
@@ -820,6 +847,16 @@ dependencies = [
  "socket2",
  "url",
  "webpki-roots",
+]
+
+[[package]]
+name = "dictate-protocol"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "dictate-guard",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

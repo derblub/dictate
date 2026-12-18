@@ -30,6 +30,8 @@
 //! Fehlermeldungen den Feldpfad, z. B. `ai.timeout_ms`), geschrieben über `toml_edit` (Kommentare des Users bleiben
 //! erhalten, es landen nur Schlüssel in der Datei, die vom Default abweichen oder schon dort stehen).
 
+pub mod actions;
+
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -93,50 +95,8 @@ impl Default for FeaturesCfg {
     }
 }
 
-/// Wird als `overlay`-Event an `dictate-ui` gestreamt.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct OverlayCfg {
-    /// `bottom` | `top`
-    pub position: String,
-    pub max_width: u32,
-    /// An: der Hintergrund des Overlays nimmt `opacity`; aus: deckend. Unter Wayland gibt es immer Alpha. Ältere Dateien
-    /// tragen die X11-Modi `auto` | `argb` | `window` | `none`: `none` heißt aus, die übrigen an
-    /// ([`transparency_compat`]); beim nächsten Speichern steht dort nur noch eine Abweichung als Wahrheitswert.
-    #[serde(deserialize_with = "transparency_compat")]
-    pub transparency: bool,
-    pub opacity: f64,
-    pub bottom_margin: u32,
-}
-
-impl Default for OverlayCfg {
-    fn default() -> Self {
-        OverlayCfg { position: "bottom".into(), max_width: 720, transparency: true, opacity: 0.8, bottom_margin: 48 }
-    }
-}
-
-/// `overlay.transparency`: Wahrheitswert, oder einer der alten X11-Modi bis W7 (`none` = aus, `auto`, `argb`,
-/// `window` = an). Andere Texte sind ein Fehler.
-fn transparency_compat<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bool, D::Error> {
-    struct Flag;
-    impl serde::de::Visitor<'_> for Flag {
-        type Value = bool;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("true or false")
-        }
-        fn visit_bool<E: serde::de::Error>(self, b: bool) -> std::result::Result<bool, E> {
-            Ok(b)
-        }
-        fn visit_str<E: serde::de::Error>(self, m: &str) -> std::result::Result<bool, E> {
-            match m {
-                "none" => Ok(false),
-                "auto" | "argb" | "window" => Ok(true),
-                _ => Err(E::custom("must be true or false")),
-            }
-        }
-    }
-    d.deserialize_any(Flag)
-}
+// `OverlayCfg` is the payload of the `overlay` event; it lives in `dictate-protocol` since phase 1, block 7
+pub use dictate_protocol::OverlayCfg;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -185,8 +145,7 @@ pub struct VocabularyCfg {
 pub use dictate_finish::ProfileCfg;
 
 // The AI configuration, the provider presets and the fixed prompts live in the leaf crate `dictate-ai` (phase 1, block 3c);
-// the old paths stay. The binaries that include this file by path use only part of them.
-#[allow(unused_imports)]
+// the old paths stay.
 pub use dictate_ai::{
     ai_preset, builtin_mode, formality_line, is_superseded_mode_prompt, length_budget_note, parse_endpoint, refine_max_chars, refine_target_chars, with_guard,
     with_length_budget, AiCfg, AiPreset, Endpoint, ADDRESS_AUTO, AI_PRESETS, ANTHROPIC_DEFAULT_MODEL, ASK_FRAME, BUDGET_STATED_PERCENT, BUILTIN_MODES,
@@ -467,7 +426,7 @@ impl PaletteCfg {
 /// Vorgabe für `diagnose.temp_log_dir`: leer, also kein Temperaturprotokoll (die Probe `temps_tail` meldet „nicht
 /// eingerichtet“). Ein Logger ist kein Teil von dictate; wer einen hat, trägt dessen Ordner ein. `config.rs` steht auch
 /// im Einstellungsfenster und in den schlanken Clients, die `crate::diagnose` nicht einbinden; `diagnose::probes::fs`
-/// übernimmt den Wert ([`crate::diagnose::probes::DEFAULT_TEMP_LOG_DIR`]).
+/// übernimmt den Wert (`diagnose::probes::DEFAULT_TEMP_LOG_DIR` of the root package).
 pub const DIAGNOSE_DEFAULT_TEMP_LOG_DIR: &str = "";
 /// Vorgabemodell der Diagnose bei einem Claude-Server (`PLAN-diagnose.md`, Antwort 3): ein Bericht von bis zu 192 KiB
 /// mit Ursachen und Belegen braucht mehr als das Vorgabemodell des Diktats
@@ -711,9 +670,8 @@ pub struct Config {
     pub diagnose: DiagnoseCfg,
 }
 
-// The binaries that include this file by `#[path]` use different subsets of the names.
-#[allow(unused_imports)]
-pub use dictate_engines::models::{
+// The model constants and path helpers stay reachable under the old path.
+pub use dictate_models::{
     default_model_id, expand_tilde, is_parakeet_path, models_dir, no_onnx_message, onnx_available, parakeet_int8_path, NO_ONNX, PARAKEET_INT8_ID,
     SILERO_VAD_FILE, SILERO_VAD_ID, WHISPER_DEFAULT_ID,
 };
@@ -728,7 +686,7 @@ fn default_model_entry_path(name: &str) -> String {
 
 /// Standardmodell der gebauten Fassung. Explizite Pfade in der Konfiguration gehen vor.
 pub fn default_model() -> String {
-    if cfg!(all(feature = "onnx", not(feature = "cuda"))) {
+    if default_model_id() == PARAKEET_INT8_ID {
         parakeet_int8_path().display().to_string()
     } else {
         default_model_entry_path("ggml-large-v3-turbo-q5_0.bin")
@@ -737,7 +695,7 @@ pub fn default_model() -> String {
 
 /// Lege das für Parakeet ebenfalls benötigte VAD-Modell zum Katalogordner.
 pub fn default_vad_model() -> String {
-    if cfg!(all(feature = "onnx", not(feature = "cuda"))) {
+    if default_model_id() == PARAKEET_INT8_ID {
         models_dir().join(SILERO_VAD_FILE).display().to_string()
     } else {
         default_model_entry_path(SILERO_VAD_FILE)
@@ -1593,9 +1551,9 @@ mod tests {
 
     #[test]
     fn default_paths_match_the_model_catalogue() {
-        use dictate_engines::models::{find, parakeet_int8_path};
+        use dictate_models::{find, parakeet_int8_path};
         let c = Config::default();
-        if cfg!(all(feature = "onnx", not(feature = "cuda"))) {
+        if default_model_id() == PARAKEET_INT8_ID {
             assert_eq!(c.model_path(), parakeet_int8_path());
         } else {
             assert!(c.model.ends_with(find("large-v3-turbo-q5_0").unwrap().files[0].name));

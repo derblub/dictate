@@ -44,11 +44,94 @@
 //! `diag_collect` und `diag_check` stehen Zwischenzeilen `{"progress":{…}}` (je Probe `start` und `end`); Clients lesen
 //! wie bei `delta` bis zur ersten Zeile mit `"ok"`. Bei `"enabled": false` in `[diagnose]` antworten alle mit einem Fehler.
 
-use crate::actions::store::SecretText;
-use crate::config::OverlayCfg;
+pub mod client;
+
+use dictate_guard::SecretText;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
+
+/// Woher der Text einer Sitzung kommt. Entscheidet, welche Aktionen auf ihr laufen dürfen, welcher Schalter gilt und
+/// welche Regel für Geheimnisse (PLAN-palette.md, Aufgabe 9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Source {
+    /// Markierung (PRIMARY) über Mod+i: Katalog der Textaktionen, Schalter `features.actions`
+    #[default]
+    Selection,
+    /// CLIPBOARD, nur auf die ausdrückliche Absicht `explain_clipboard` der Befehlspalette (Vorschau vor dem Senden)
+    Clipboard,
+    /// Frage aus der Befehlspalette (Absicht `ask`)
+    Question,
+}
+
+impl Source {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Source::Selection => "selection",
+            Source::Clipboard => "clipboard",
+            Source::Question => "question",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Source> {
+        match s {
+            "selection" => Some(Source::Selection),
+            "clipboard" => Some(Source::Clipboard),
+            "question" => Some(Source::Question),
+            _ => None,
+        }
+    }
+
+    /// Gehört die Sitzung der Befehlspalette (Schalter `palette.enabled`, Modell `palette.model`)?
+    pub fn is_palette(self) -> bool {
+        self != Source::Selection
+    }
+}
+
+/// Wird als `overlay`-Event an `dictate-ui` gestreamt.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OverlayCfg {
+    /// `bottom` | `top`
+    pub position: String,
+    pub max_width: u32,
+    /// An: der Hintergrund des Overlays nimmt `opacity`; aus: deckend. Unter Wayland gibt es immer Alpha. Ältere Dateien
+    /// tragen die X11-Modi `auto` | `argb` | `window` | `none`: `none` heißt aus, die übrigen an
+    /// ([`transparency_compat`]); beim nächsten Speichern steht dort nur noch eine Abweichung als Wahrheitswert.
+    #[serde(deserialize_with = "transparency_compat")]
+    pub transparency: bool,
+    pub opacity: f64,
+    pub bottom_margin: u32,
+}
+
+impl Default for OverlayCfg {
+    fn default() -> Self {
+        OverlayCfg { position: "bottom".into(), max_width: 720, transparency: true, opacity: 0.8, bottom_margin: 48 }
+    }
+}
+
+/// `overlay.transparency`: Wahrheitswert, oder einer der alten X11-Modi bis W7 (`none` = aus, `auto`, `argb`,
+/// `window` = an). Andere Texte sind ein Fehler.
+fn transparency_compat<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bool, D::Error> {
+    struct Flag;
+    impl serde::de::Visitor<'_> for Flag {
+        type Value = bool;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("true or false")
+        }
+        fn visit_bool<E: serde::de::Error>(self, b: bool) -> std::result::Result<bool, E> {
+            Ok(b)
+        }
+        fn visit_str<E: serde::de::Error>(self, m: &str) -> std::result::Result<bool, E> {
+            match m {
+                "none" => Ok(false),
+                "auto" | "argb" | "window" => Ok(true),
+                _ => Err(E::custom("must be true or false")),
+            }
+        }
+    }
+    d.deserialize_any(Flag)
+}
 
 /// Umgebung der Sitzung des Aufrufers (des Panels; bis W7 das aus Awesome gestartete CLI), soweit sie die Programmliste der Befehlspalette
 /// bestimmt. Der Dienst läuft unter systemd mit kürzerer Umgebung (kein `XDG_DATA_DIRS`, kein Desktop, anderer `PATH`);
@@ -191,7 +274,7 @@ pub enum Request {
     ActGrab {
         text: SecretText,
         app: Option<String>,
-        source: crate::actions::store::Source,
+        source: Source,
     },
     /// Aktion `action` (`explain`, `mode:clean` …) auf der Markierung `id` ausführen. Antwort
     /// `{"ok":true,"text":"…","output":"answer","truncated":false}`, Abbruch `{"ok":false,"error":"Cancelled",
@@ -552,8 +635,8 @@ impl Request {
                     text: SecretText::new(text),
                     app: raw.app.map(|a| a.trim().to_string()).filter(|a| !a.is_empty()),
                     source: match raw.source.as_deref() {
-                        None => crate::actions::store::Source::Selection,
-                        Some(s) => crate::actions::store::Source::parse(s).ok_or("act_grab \"source\" must be \"selection\", \"clipboard\" or \"question\"")?,
+                        None => Source::Selection,
+                        Some(s) => Source::parse(s).ok_or("act_grab \"source\" must be \"selection\", \"clipboard\" or \"question\"")?,
                     },
                 },
                 None => return Err("act_grab needs \"text\"".into()),
@@ -645,7 +728,7 @@ impl Request {
                 // Text ohne Umweg über `Value` (eine Kopie weniger)
                 let mut t = serde_json::to_string(text.as_str()).expect("String serialisierbar");
                 let mut extra = app.as_ref().map(|a| format!(",\"app\":{}", Value::String(a.clone()))).unwrap_or_default();
-                if *source != crate::actions::store::Source::Selection {
+                if *source != Source::Selection {
                     extra.push_str(&format!(",\"source\":\"{}\"", source.as_str()));
                 }
                 // passend angelegt: kein Umkopieren beim Wachsen, das unüberschriebene Reste ließe
@@ -654,7 +737,7 @@ impl Request {
                 line.push_str(&t);
                 line.push_str(&extra);
                 line.push('}');
-                crate::actions::store::wipe(&mut t);
+                dictate_guard::wipe(&mut t);
                 return line;
             }
             Request::ActRun { id, action } => return cmd_line("act_run", &[("id", json!(id)), ("action", json!(action))]),
@@ -912,7 +995,7 @@ mod tests {
     /// dem Quelltext. Kommt ein Feld hinzu, schlägt er an (sonst gäbe serde bei falschem Typ nur die allgemeine Meldung).
     #[test]
     fn request_fields_match_raw_request() {
-        let src = include_str!("protocol.rs");
+        let src = include_str!("lib.rs");
         let body = src.split("struct RawRequest {").nth(1).expect("struct RawRequest");
         let body = &body[..body.find("\n}\n").expect("end of RawRequest")];
         let mut fields: Vec<(String, String)> = Vec::new();
@@ -1018,7 +1101,6 @@ mod tests {
 
     #[test]
     fn parse_act_requests() {
-        use crate::actions::store::Source;
         use Request::*;
         let grab = |t: &str, app: Option<&str>| ActGrab { text: SecretText::new(t.into()), app: app.map(str::to_string), source: Source::Selection };
         let cases = [

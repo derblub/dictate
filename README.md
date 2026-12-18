@@ -703,7 +703,7 @@ when measuring Whisper (`dictate bench` always disables automatic fallback so it
 
 Settings live in `~/.config/dictate/config.toml` and are easiest to change in the settings window (`dictate-settings`,
 `Mod+Ctrl+Shift+E`), which writes only values that differ from the defaults. Every key is optional, unknown keys are an
-error; the full list with defaults is in `src/config.rs`.
+error; the full list with defaults is in `crates/dictate-config/src/lib.rs`.
 
 The settings window has one page per area:
 

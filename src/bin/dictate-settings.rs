@@ -32,9 +32,7 @@
 #[allow(dead_code)]
 #[path = "../actions/mod.rs"]
 mod actions;
-#[allow(dead_code)]
-#[path = "../config.rs"]
-mod config;
+use dictate_config as config;
 #[path = "../gui/mod.rs"]
 mod gui;
 /// Palette von Noctalia und Pixelwelle des Overlays aus derselben Quelle wie `dictate-ui` (Pfad, Parser, Rückfall,

@@ -1,0 +1,25 @@
+# Copyright (C) 2026 Daniel Kurdoghlian
+# Pushing Pixels, Vienna <https://pushingpixels.at>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "dictate-config"
+description = "Configuration of dictate: types, defaults, validation, reload kinds, file location (no network, no UI, no engine)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+dictate-ai = { path = "../dictate-ai" }
+dictate-finish = { path = "../dictate-finish" }
+dictate-models = { path = "../dictate-models" }
+dictate-protocol = { path = "../dictate-protocol" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1.2"
+toml_edit = { version = "0.25", features = ["serde"] }
+serde_path_to_error = "0.1"
+dirs = "7"
+url = "2"
