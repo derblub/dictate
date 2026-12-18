@@ -322,8 +322,8 @@ pub struct Harness {
     /// Socket von `dictate-text` (privat im Testordner; fehlt mit `Ctl::no_text_tool`)
     pub text_sock: PathBuf,
     handle: Option<JoinHandle<Result<()>>>,
-    /// `dictate-text` im selben Prozess, nur über seinen Socket erreicht; liest `[ai]` aus `text/config.toml`, der
-    /// Konfiguration beim Start (der Daemon schreibt `set_config` nicht dorthin)
+    /// `dictate-text` im selben Prozess, nur über seinen Socket erreicht; liest `[ai]` aus `text/config.toml`, dem
+    /// Abschnitt der Konfiguration beim Start (der Daemon schreibt `set_config` nicht dorthin)
     text: Option<dictate_text::server::Running>,
 }
 
@@ -385,7 +385,11 @@ impl Harness {
             let text_cfg = dir.join("text/config.toml");
             std::fs::create_dir_all(text_cfg.parent().unwrap()).unwrap();
             std::fs::create_dir_all(text_sock.parent().unwrap()).unwrap();
-            cfg.save(&text_cfg).unwrap();
+            // only the section [ai], in its file form: the rest of a test configuration may be invalid on purpose
+            let mut ai = serde_json::to_value(&cfg.ai).unwrap();
+            let removed: Vec<&str> = dictate::config::BUILTIN_MODES.iter().map(|(n, _)| *n).filter(|n| !cfg.ai.modes.contains_key(*n)).collect();
+            ai["removed_modes"] = serde_json::json!(removed);
+            std::fs::write(&text_cfg, toml::to_string(&serde_json::json!({ "ai": ai })).unwrap()).unwrap();
             dictate_text::server::Running::start(&text_sock, dictate_text::server::Options::new(text_cfg)).unwrap()
         });
         let (s2, ts) = (sock.clone(), text_sock.clone());

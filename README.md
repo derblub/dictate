@@ -409,7 +409,8 @@ overwritten; use full-disk encryption if that matters to you.
 Optional. The AI call runs in a separate program, `dictate-text`, which starts on first use through its socket unit
 (`systemctl --user enable --now dictate-text.socket`; from source, copy `systemd/dictate-text.socket` and
 `systemd/dictate-text.service` to `~/.config/systemd/user/` first). Only this program reads the API key file and talks
-to the provider; it reads the `[ai]` section of `~/.config/dictate/config.toml` and has no other access. Without it,
+to the provider; it reads the `[ai]` section of `~/.config/dictate/config.toml`, sees the home directory read-only and
+cannot write anywhere. Without it,
 dictation types the text without AI and the overlay says that `dictate-text` is not installed, not enabled or not
 running. Built-in modes: `clean`, `email`, `to_en`, `to_de` and `prompt`. `prompt` turns a dictated request to an AI
 assistant into a structured one (goal, context, requirements, output format, open points; same language as the input,

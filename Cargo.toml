@@ -68,6 +68,8 @@ dictate-ui = { path = "crates/dictate-ui" }
 # The daemon tests run the AI rewriting program in-process (`dictate_text::server::Running`) and talk to it only over its
 # socket, as dictation does; no type of it is used (plan, block 8: neither side links the other's types)
 dictate-text = { path = "crates/dictate-text" }
+# writes the section [ai] for that program in the test harness
+toml = "1.2"
 
 [profile.release]
 opt-level = 3

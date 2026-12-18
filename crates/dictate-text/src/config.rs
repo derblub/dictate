@@ -52,9 +52,19 @@ pub fn from_toml(text: &str) -> Result<AiCfg, String> {
     let mut v = serde_json::to_value(ai).map_err(|e| format!("ai: {e}"))?;
     let Some(section) = v.as_object_mut() else { return Err("ai: must be a table".into()) };
     dictate_ai::expand_modes(section).map_err(|e| e.to_string())?;
-    let cfg: AiCfg = serde_json::from_value(v).map_err(|e| format!("ai: {e}"))?;
+    let cfg: AiCfg = serde_json::from_value(v).map_err(|e| type_error(&e))?;
     cfg.check().map_err(|e| e.to_string())?;
     Ok(cfg)
+}
+
+/// The error of serde for `[ai]` without the value it quotes (`invalid type: string "...", expected u64`): an unknown key
+/// keeps its name, any other error says only that a key has the wrong kind of value.
+fn type_error(e: &serde_json::Error) -> String {
+    let msg = e.to_string();
+    match msg.strip_prefix("unknown field `").and_then(|rest| rest.split_once('`')) {
+        Some((key, _)) if key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => format!("ai: unknown field `{key}`"),
+        _ => "ai: a key has a value of the wrong type (see the settings window or the README for the keys of [ai])".into(),
+    }
 }
 
 #[cfg(test)]
@@ -86,5 +96,9 @@ mod tests {
         assert!(e.starts_with("ai: unknown field"), "{e}");
         let e = from_toml("[ai\nkey = \"value_in_file\"").unwrap_err();
         assert!(!e.contains("value_in_file"), "{e}");
+        let e = from_toml("[ai]\ntimeout_ms = \"value_in_file\"\n").unwrap_err();
+        assert!(e.starts_with("ai: a key has a value of the wrong type"), "{e}");
+        let e = from_toml("[ai]\nmodes = { clean = 1 }\n").unwrap_err();
+        assert!(!e.contains("clean = 1"), "{e}");
     }
 }

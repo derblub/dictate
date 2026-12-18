@@ -78,10 +78,17 @@ fn main() -> ExitCode {
 
     let opts = dictate_text::server::Options::new(config);
     let stop = Arc::new(AtomicBool::new(false));
-    if let Some(listener) = dictate_text::server::activated() {
-        tracing::info!("serving the socket of dictate-text.socket");
-        dictate_text::server::serve(listener, opts, stop);
-        return ExitCode::SUCCESS;
+    match dictate_text::server::activated() {
+        Ok(Some(listener)) => {
+            tracing::info!("serving the socket of dictate-text.socket");
+            dictate_text::server::serve(listener, opts, stop);
+            return ExitCode::SUCCESS;
+        }
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("dictate-text: {e}");
+            return ExitCode::FAILURE;
+        }
     }
     match dictate_text::server::bind(&socket) {
         Ok((listener, _lock)) => {

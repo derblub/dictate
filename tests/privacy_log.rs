@@ -29,7 +29,8 @@
 //!
 //! A synthetic marker travels through every layer that handles dictated text, each with its own suffix so a leak
 //! names the layer: the real `Streamer` (partial and final passes, mock engine), the daemon (partial, final, raw
-//! speech, history, palette dictation, `ai_test`), the AI correction against an HTTP mock and the error paths (a server
+//! speech, history, palette dictation, `ai_test`), the AI correction through `dictate-text` (in-process, over its socket)
+//! against an HTTP mock and the error paths (a server
 //! that quotes the text in its error, a panic in the engine thread, panics that quote a value). The test asserts once
 //! at the end and lists every leaking layer; before that it proves that the text did flow (events and results carry
 //! the marker) and that the capture is not empty (debug lines of each layer are in it).
@@ -261,7 +262,8 @@ fn dictated_text_never_reaches_any_log_even_with_debug() {
     let log = log();
 
     // the capture is not empty: each layer wrote its debug lines (the test would see a leak)
-    for line in ["partial pass", "final pass", "final: ", "partial: ", "ai clean: ", "panicked at"] {
+    // `rewrite: ` and `rewrite done` are written by dictate-text, which these tests run in-process (phase 1, block 8)
+    for line in ["partial pass", "final pass", "final: ", "partial: ", "ai clean: ", "rewrite: ", "rewrite done", "panicked at"] {
         assert!(log.contains(line), "the capture has no line with {line:?}:\n{log}");
     }
     let layers = [

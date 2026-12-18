@@ -89,25 +89,39 @@ pub fn bind(path: &Path) -> std::io::Result<(UnixListener, std::fs::File)> {
     Ok((listener, lock))
 }
 
-/// The listening socket that systemd passed (`dictate-text.socket`, `LISTEN_PID`/`LISTEN_FDS`, descriptor 3), if any. The
-/// two variables are removed, so nothing started later sees them.
-pub fn activated() -> Option<UnixListener> {
+/// The listening socket that systemd passed (`dictate-text.socket`, `LISTEN_PID`/`LISTEN_FDS`, descriptor 3): `Ok(None)`
+/// without socket activation (no `LISTEN_PID` of this process). Passed sockets that are not exactly one listening Unix
+/// socket are an error: binding the path instead would replace the socket that systemd owns. The variables are removed,
+/// so nothing started later sees them.
+pub fn activated() -> Result<Option<UnixListener>, String> {
     use std::os::fd::FromRawFd;
-    let pid: u32 = std::env::var("LISTEN_PID").ok()?.parse().ok()?;
-    let fds: u32 = std::env::var("LISTEN_FDS").ok()?.parse().ok()?;
+    let pid = std::env::var("LISTEN_PID").ok();
+    let fds = std::env::var("LISTEN_FDS").ok();
     // SAFETY: the variables are read above and nothing else reads the environment on another thread at start
     unsafe {
         std::env::remove_var("LISTEN_PID");
         std::env::remove_var("LISTEN_FDS");
         std::env::remove_var("LISTEN_FDNAMES");
     }
-    if pid != std::process::id() || fds != 1 {
-        return None;
+    // as sd_listen_fds: variables meant for another process (LISTEN_PID differs) are not ours
+    if pid.and_then(|p| p.parse::<u32>().ok()) != Some(std::process::id()) {
+        return Ok(None);
     }
-    // SAFETY: systemd passes the listening socket as descriptor 3 and nothing else owns it
+    if fds.as_deref() != Some("1") {
+        return Err(format!("socket activation passed {} sockets, dictate-text takes exactly one", fds.as_deref().unwrap_or("no")));
+    }
+    // SAFETY: descriptor 3 is the passed socket; getsockopt only reads its type and listening state into valid integers
     unsafe {
+        let (mut kind, mut listening): (libc::c_int, libc::c_int) = (0, 0);
+        let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        let ok_kind = libc::getsockopt(3, libc::SOL_SOCKET, libc::SO_DOMAIN, (&raw mut kind).cast(), &mut len) == 0 && kind == libc::AF_UNIX;
+        len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        let ok_listen = libc::getsockopt(3, libc::SOL_SOCKET, libc::SO_ACCEPTCONN, (&raw mut listening).cast(), &mut len) == 0 && listening == 1;
+        if !(ok_kind && ok_listen) {
+            return Err("socket activation passed no listening Unix socket (Accept=no, ListenStream= a path)".into());
+        }
         libc::fcntl(3, libc::F_SETFD, libc::FD_CLOEXEC);
-        Some(UnixListener::from_raw_fd(3))
+        Ok(Some(UnixListener::from_raw_fd(3)))
     }
 }
 
