@@ -45,9 +45,9 @@
 //! - Ordinal before a month: `am zweiten Jänner` → `am 2. Jänner`. Month names (`Jänner`, `Feber`) are never changed.
 //! - Rule 2 of `Punkt`: between two numbers, the right one not followed by `Uhr` → `2.1`, `192.168.0.1`.
 //! - `Strich` between two numbers → `2028-05`.
-//! - Spoken digit strings (`null sechs fünf null …`): one digit string, with one space after a known mobile prefix of
-//!   DE or AT (in CH of CH) (D3: `0650 987654`). A string is at least two digits starting with `null`, or at least four digits
-//!   that are not counting (`eins zwei drei vier` stays).
+//! - Spoken digit strings (`null sechs fünf null …`): one digit string, with one space after a known mobile prefix
+//!   (D3: `0650 987654`; DE and AT prefixes in DE and AT, CH prefixes in CH). A string is at least two digits starting
+//!   with `null`, or at least four digits that are not counting (`eins zwei drei vier` stays).
 
 use crate::lang::Region;
 use crate::rules::{Rule, Rules};
