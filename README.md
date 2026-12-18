@@ -429,7 +429,10 @@ the text without AI and the overlay says that `dictate-text` is not installed, n
 the command that fixes it.
 
 A daemon started with `dictate daemon --config FILE` does not send text to the `dictate-text` of the session, which
-reads the default file and could use another provider: it types the text without AI and says so. To rewrite with the
+reads the default file and could use another provider: it types the text without AI and says so. The same holds when
+the daemon and `dictate-text` see different default files (for example a daemon started by hand with another
+`XDG_CONFIG_HOME`): every request names the daemon's file, and `dictate-text` refuses a request that names another file
+than its own before it calls a provider. To rewrite with the
 `[ai]` section of `FILE`, start an instance of your own and point the daemon at it:
 
 ```bash

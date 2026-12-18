@@ -38,7 +38,10 @@
 //! Text goes only to a program of the same user that reads the same configuration file (review of block 8, S1 and S4):
 //! the socket lies in `$XDG_RUNTIME_DIR` (no fallback into a shared directory), the uid of the process behind it is
 //! checked before anything is sent ([`check_owner`]), and a daemon that runs with another configuration file than the
-//! default one does not rewrite through the program of the session, which reads the default file ([`resolve`]).
+//! default one does not rewrite through the program of the session, which reads the default file ([`resolve`]). The
+//! default file is computed from the environment of each process, which can differ (a daemon started by hand with
+//! another `XDG_CONFIG_HOME`, re-check of block 8, R3): so every request to the program of the session names the
+//! daemon's file (`config`), and the program refuses it, before it calls a provider, when it reads another one.
 
 use dictate_ai::CancelFlag;
 use serde_json::{json, Value};
@@ -79,8 +82,11 @@ pub const SOCKET_NAME: &str = "dictate-text.sock";
 /// Where dictation sends AI rewriting, or why it does not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
-    /// The socket of the program
+    /// The socket of an instance that the caller named (`DICTATE_TEXT_SOCKET`)
     Socket(PathBuf),
+    /// The program of the session at `sock`; every request names `config`, the daemon's configuration file (canonical
+    /// where it exists), and the program refuses it when it reads another file
+    Session { sock: PathBuf, config: PathBuf },
     /// Nothing is sent; the local text is typed and the error event names this failure
     Off(Failure),
 }
@@ -90,6 +96,11 @@ impl Target {
     pub fn request(&self, req: &Value, wait: Duration, cancel: Option<&CancelFlag>) -> Result<Value, Failure> {
         match self {
             Target::Socket(p) => request(p, req, wait, cancel),
+            Target::Session { sock, config } => {
+                let mut req = req.clone();
+                name_config(&mut req, config);
+                request(sock, &req, wait, cancel)
+            }
             Target::Off(f) => Err(f.clone()),
         }
     }
@@ -97,9 +108,17 @@ impl Target {
     /// [`rewrite`] through the socket, or the failure without sending anything.
     pub fn rewrite(&self, mode: &str, text: &str, wait: Duration, cancel: Option<&CancelFlag>) -> Result<String, Failure> {
         match self {
-            Target::Socket(p) => rewrite(p, mode, text, wait, cancel),
+            Target::Socket(p) => rewrite_as(p, mode, text, None, wait, cancel),
+            Target::Session { sock, config } => rewrite_as(sock, mode, text, Some(config), wait, cancel),
             Target::Off(f) => Err(f.clone()),
         }
+    }
+}
+
+/// Puts the field `config` (the daemon's configuration file) into a request object.
+fn name_config(req: &mut Value, config: &Path) {
+    if let Some(o) = req.as_object_mut() {
+        o.insert("config".into(), Value::String(config.to_string_lossy().into_owned()));
     }
 }
 
@@ -115,18 +134,20 @@ pub fn target(config: Option<&Path>) -> Target {
 ///   `dictate-text serve --config FILE --socket PATH`), so the configuration file does not matter.
 /// - Otherwise the program of the session at `$XDG_RUNTIME_DIR/dictate-text.sock`, which reads the default configuration
 ///   file. A daemon with another file ([`OTHER_CONFIG`]) or without a file does not use it: its provider, endpoint and
-///   modes could differ, and the text would go to a provider that another file chose.
+///   modes could differ, and the text would go to a provider that another file chose. Since both sides compute the
+///   default file from their own environment, the requests name the daemon's file and the program checks it as well
+///   ([`Target::Session`]).
 /// - Without an absolute `XDG_RUNTIME_DIR` there is no private place for the socket ([`NO_RUNTIME_DIR`]); a shared
 ///   directory such as `/tmp` is never used.
 pub fn resolve(own_socket: Option<OsString>, runtime_dir: Option<OsString>, config: Option<&Path>, default_config: &Path) -> Target {
     if let Some(p) = own_socket.filter(|p| !p.is_empty()) {
         return Target::Socket(PathBuf::from(p));
     }
-    if !config.is_some_and(|c| same_file(c, default_config)) {
+    let Some(config) = config.filter(|c| same_file(c, default_config)) else {
         return Target::Off(Failure::OtherConfig);
-    }
+    };
     match runtime_dir.map(PathBuf::from).filter(|d| d.is_absolute()) {
-        Some(dir) => Target::Socket(dir.join(SOCKET_NAME)),
+        Some(dir) => Target::Session { sock: dir.join(SOCKET_NAME), config: std::fs::canonicalize(config).unwrap_or_else(|_| config.to_path_buf()) },
         None => Target::Off(Failure::NoRuntimeDir),
     }
 }
@@ -209,6 +230,12 @@ impl Failure {
 /// Sends one request line to the program at `sock` and returns its reply object (`ok` true). Sends only to a process of
 /// the same user ([`check_owner`]). Waits at most `wait` for the answer and gives up at once when `cancel` is set.
 pub fn request(sock: &Path, req: &Value, wait: Duration, cancel: Option<&CancelFlag>) -> Result<Value, Failure> {
+    // SAFETY: getuid has no preconditions
+    request_as(sock, req, wait, cancel, unsafe { libc::getuid() })
+}
+
+/// [`request`] to a program that must run as `own_uid` (tests pass another uid than their own to see the refusal).
+pub fn request_as(sock: &Path, req: &Value, wait: Duration, cancel: Option<&CancelFlag>, own_uid: u32) -> Result<Value, Failure> {
     let mut stream = match UnixStream::connect(sock) {
         Ok(s) => s,
         Err(e) if e.kind() == ErrorKind::NotFound => return Err(Failure::Missing),
@@ -216,8 +243,7 @@ pub fn request(sock: &Path, req: &Value, wait: Duration, cancel: Option<&CancelF
         Err(e) => return Err(Failure::Other(e.to_string())),
     };
     let peer = peer_uid(&stream).map_err(|e| Failure::Other(format!("no peer credentials: {e}")))?;
-    // SAFETY: getuid has no preconditions
-    check_owner(peer, unsafe { libc::getuid() })?;
+    check_owner(peer, own_uid)?;
     stream.set_write_timeout(Some(WRITE)).map_err(|e| Failure::Other(e.to_string()))?;
     let mut line = req.to_string();
     line.push('\n');
@@ -231,6 +257,10 @@ pub fn request(sock: &Path, req: &Value, wait: Duration, cancel: Option<&CancelF
             o.remove("ok");
         }
         return Ok(v);
+    }
+    // the program reads another configuration file than the one the request names: nothing went to a provider
+    if v.get("other_config") == Some(&Value::Bool(true)) {
+        return Err(Failure::OtherConfig);
     }
     match v.get("error").and_then(Value::as_str) {
         Some(m) => Err(Failure::Answer(m.to_string())),
@@ -273,7 +303,15 @@ fn read_reply(stream: &mut UnixStream, wait: Duration, cancel: Option<&CancelFla
 
 /// The `rewrite` request of one dictation session: the answer text, or the failure.
 pub fn rewrite(sock: &Path, mode: &str, text: &str, wait: Duration, cancel: Option<&CancelFlag>) -> Result<String, Failure> {
+    rewrite_as(sock, mode, text, None, wait, cancel)
+}
+
+/// [`rewrite`], naming the daemon's configuration file `config` when the target is the program of the session.
+fn rewrite_as(sock: &Path, mode: &str, text: &str, config: Option<&Path>, wait: Duration, cancel: Option<&CancelFlag>) -> Result<String, Failure> {
     let mut req = json!({"cmd": "rewrite", "mode": mode, "text": text});
+    if let Some(c) = config {
+        name_config(&mut req, c);
+    }
     let r = request(sock, &req, wait, cancel);
     if let Some(Value::String(t)) = req.get_mut("text") {
         dictate_guard::wipe(t);
