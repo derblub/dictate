@@ -310,6 +310,14 @@ before a sentence mark:
 Single English words in this table work only in English dictation. Settings › Voice commands lists the exact phrases. After the commands, the text passes the vocabulary, the profile and
 the optional AI mode, in that order.
 
+**Numbers** (on by default: `features.format_numbers`, Settings › Voice commands › Numbers) writes spoken German
+numbers as digits, with or without voice commands: 0 to 12 stay words in running text, larger numbers become digits
+("fünfundvierzig" → `45`, `18.000`), amounts `24,90 €`, times `8:15` and full hours `14 Uhr`, percent `50 %`, dates
+before a month `am 2. Mai`, and spoken phone numbers one digit string, with a space after a mobile prefix
+(`0171 1234567`). Digits the recognizer wrote stay digits. In English dictation nothing changes; with
+`language = "auto"` only spoken German numbers change, so English text keeps `1200 Euro` and `50%`.
+"Punkt" and "Komma" between two numbers join them (`2.1`, `7,2`), also with voice commands off.
+
 **Vocabulary** (`features.vocabulary`, on by default, Settings › Vocabulary): `vocabulary.terms` are given to Whisper as
 a hint for words it keeps getting wrong, and `vocabulary.replacements` replace whole words after recognition, whatever
 the case. Parakeet takes no hints (`vocabulary.terms` has no effect there), but the replacements apply with every engine.
@@ -758,7 +766,7 @@ The most important keys:
   (terms as a hint for Whisper), `blocklist` (phrases that are dropped when Whisper invents them).
 - **Output:** `[typing]` with `output` (`paste`, see [Output](#output)), `delay_ms` (12, the pause after each typed
   keystroke), `trailing_space` (`true`) and `keyboard_only_app_ids`.
-- **Switches:** `[features]` with `voice_commands` (`true`), `vocabulary` (`true`), `profiles` (`true`), `ai` (`false`),
+- **Switches:** `[features]` with `voice_commands` (`true`), `format_numbers` (`true`), `vocabulary` (`true`), `profiles` (`true`), `ai` (`false`),
   `actions` (`false`), `history` (`false`, see [History](#history)), `pause_media` (`true`, see
   [Pause media while you dictate](#pause-media-while-you-dictate)) and `preroll` (`false`, see
   [Lead-in](#lead-in-keep-the-microphone-open)).

@@ -32,11 +32,11 @@
       "backspaces": 0,
       "error": null,
       "profile": null,
-      "text": "eins, zwei. Drei? Vier! Fünf: sechs; sieben "
+      "text": "rot, grün. Blau? Gelb! Weiß: schwarz; grau "
     },
     "group": "voice commands",
     "name": "every spoken punctuation mark, german",
-    "raw": "eins Komma zwei Punkt drei Fragezeichen vier Ausrufezeichen fünf Doppelpunkt sechs Semikolon sieben"
+    "raw": "rot Komma grün Punkt blau Fragezeichen gelb Ausrufezeichen weiß Doppelpunkt schwarz Semikolon grau"
   },
   {
     "config": {
@@ -1859,5 +1859,57 @@
     "group": "profiles",
     "name": "an empty app id counts as none",
     "raw": "hallo welt"
+  },
+  {
+    "config": {
+      "features": {
+        "voice_commands": false
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Es kommen 13 Gäste um 8:15 Komma sagt er "
+    },
+    "group": "numbers",
+    "name": "numbers on, voice commands off",
+    "raw": "Es kommen dreizehn Gäste um acht Uhr fünfzehn Komma sagt er"
+  },
+  {
+    "config": {
+      "features": {
+        "format_numbers": false
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Es kommen dreizehn Gäste um acht Uhr fünfzehn, sagt er "
+    },
+    "group": "numbers",
+    "name": "voice commands on, numbers off",
+    "raw": "Es kommen dreizehn Gäste um acht Uhr fünfzehn Komma sagt er"
+  },
+  {
+    "config": {
+      "features": {
+        "format_numbers": false,
+        "voice_commands": false
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Es kommen dreizehn Gäste um acht Uhr fünfzehn Komma sagt er "
+    },
+    "group": "numbers",
+    "name": "voice commands and numbers off",
+    "raw": "Es kommen dreizehn Gäste um acht Uhr fünfzehn Komma sagt er"
   }
 ]

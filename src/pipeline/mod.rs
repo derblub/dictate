@@ -70,6 +70,7 @@ pub fn process_with(
 ) -> Output {
     let opts = dictate_finish::FinishOptions {
         voice_commands: cfg.features.voice_commands,
+        format_numbers: cfg.features.format_numbers,
         vocabulary: cfg.features.vocabulary,
         replacements: &cfg.vocabulary.replacements,
         profiles_enabled: cfg.features.profiles,
