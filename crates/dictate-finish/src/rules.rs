@@ -43,9 +43,11 @@
 //!   - Nouns whose plural equals the singular (`Fragezeichen`) also agree with plural determiners („die
 //!     Fragezeichen“, „ein paar Fragezeichen“).
 //!   - Not an adjective: adverbs of a stop list („das heute Fragezeichen“), an adverbial superlative after `am` („am
-//!     besten Komma“), „zum einen/anderen“, and a verb at the end of a clause with an auxiliary or modal verb („ich will
-//!     den sehen Punkt“, „hast du dem geschrieben Fragezeichen“). A hyphen between two adjectives with the same ending
-//!     joins them („der deutsche Bindestrich französische Vertrag“).
+//!     besten Komma“), „zum einen/anderen“, and a past participle after a form of `haben` or `sein` right before an
+//!     unpunctuated phrase at the end of a clause („hast du dem geschrieben Fragezeichen“). An infinitive cannot be told
+//!     from an -en adjective without a lexicon, so „ich will den sehen Punkt“ stays a word (row a47, a known limit). A
+//!     hyphen between two adjectives with the same ending, before a noun, joins them („der deutsche Bindestrich
+//!     französische Vertrag“).
 //! - 8 otherwise: command.
 //!
 //! Rules 2, 3, 4 and 7 need numbers or domain names and come with the number stage.
@@ -54,7 +56,8 @@
 //! dictation or right before a sentence mark of the recognizer, and it is ordinary text
 //! - after a modal or auxiliary verb of the same clause (the whole clause when the recognizer wrote marks, otherwise
 //!   three words back),
-//! - after a negation of the same clause („bitte nicht alles löschen“, „auf keinen Fall alles löschen“),
+//! - right after a negation („bitte nicht alles löschen“, „auf keinen Fall alles löschen“; „das ist nicht gut alles
+//!   löschen“ discards),
 //! - right after a subject pronoun that agrees with the verb form („ich lösche alles“, „dass sie alles löschen“),
 //! - right before a question mark („alles löschen?“) and inside quotation marks („„Alles löschen!““).
 //!
@@ -177,7 +180,6 @@ fn determiner(w: &str) -> &'static [(Gender, &'static str)] {
     const ZUR: &[(Gender, &str)] = &[(F, "en")];
     const INS: &[(Gender, &str)] = &[(N, "e")];
     const STRONG_PL: &[(Gender, &str)] = &[(Pl, "e"), (Pl, "en")];
-    const ALLE: &[(Gender, &str)] = &[(Pl, "en")];
     match w {
         "der" => DER,
         "die" => DIE,
@@ -189,11 +191,12 @@ fn determiner(w: &str) -> &'static [(Gender, &'static str)] {
         "zur" => ZUR,
         "ins" | "ans" | "aufs" | "durchs" | "fürs" | "ums" => INS,
         // plural quantifiers („ein paar Fragezeichen“)
-        "paar" | "einige" | "viele" | "mehrere" | "wenige" => STRONG_PL,
-        "alle" | "beide" | "beiden" | "allen" => ALLE,
+        // „alle“, „allen“, „beide“ and „viele“ are left out: before a spoken mark they are mostly pronouns („Hallo
+        // an alle Ausrufezeichen“, „Danke euch allen Ausrufezeichen“)
+        "paar" | "einige" | "mehrere" | "wenige" => STRONG_PL,
         _ => {
             const WEAK: &[&str] = &["dies", "jed", "jen", "welch"];
-            const MIXED: &[&str] = &["ein", "kein", "mein", "dein", "unser", "euer", "eur"];
+            const MIXED: &[&str] = &["ein", "kein", "mein", "dein", "sein", "ihr", "unser", "euer", "eur"];
             if let Some(stem) = WEAK.iter().find(|s| w.starts_with(**s)) {
                 return match &w[stem.len()..] {
                     "er" => DER,
@@ -208,7 +211,8 @@ fn determiner(w: &str) -> &'static [(Gender, &'static str)] {
                 // „unser“ itself is the bare form, „unsere“ etc. carry the ending; „ein“ has no plural
                 let singular = *stem == "ein";
                 return match &w[stem.len()..] {
-                    "" if *stem != "eur" => EIN,
+                    // bare „sein“ is also the verb, bare „ihr“ also the pronoun („kommt ihr Fragezeichen“)
+                    "" if !matches!(*stem, "eur" | "sein" | "ihr") => EIN,
                     "e" if singular => EINE,
                     "e" => KEINE,
                     "en" if singular => EINEN,
@@ -230,7 +234,6 @@ const NOT_ADJECTIVES: &[&str] = &[
     "gerne",
     "schade",
     "alleine",
-    "lange",
     "bitte",
     "gerade",
     "ohne",
@@ -268,21 +271,9 @@ const NOT_ADJECTIVES: &[&str] = &[
     "denen",
     "deren",
     "dessen",
-    "ihre",
-    "ihren",
-    "ihrem",
-    "ihrer",
-    "ihres",
-    "seine",
-    "seinen",
-    "seinem",
-    "seiner",
-    "seines",
     "selber",
     "jeder",
     "sehr",
-    "gleiche",
-    "ebene",
 ];
 
 /// A word that can be an inflected adjective: lowercase, letters only, ending in -e, -en, -er, -es or -em, not on
@@ -295,10 +286,20 @@ fn adjective_like(t: &Tok) -> bool {
         && !NOT_ADJECTIVES.contains(&t.norm.as_str())
 }
 
-/// Auxiliary and modal verbs: with one of them in the clause, a lowercase -en word at the end of the clause is a verb
-/// („ich will den sehen“, „ich habe dem geholfen“).
+/// Forms of `haben` and `sein`: with one of them in the clause, a past participle at the end of the clause is a verb
+/// („ich habe dem geholfen“).
 const DE_AUXILIARIES: &[&str] =
     &["habe", "hast", "hat", "haben", "habt", "hatte", "hattest", "hatten", "bin", "bist", "ist", "sind", "seid", "war", "warst", "waren"];
+
+/// A strong past participle such as „geschrieben“, „geholfen“: `ge…en`, but not an inflected weak participle
+/// („gesuchten“), an inflected strong one („geschriebenen“) or a common adjective ending („gemeinsamen“,
+/// „gewöhnlichen“, „geringen“).
+fn participle(w: &str) -> bool {
+    w.starts_with("ge")
+        && w.ends_with("en")
+        && w.chars().count() > 5
+        && !["ten", "enen", "lichen", "samen", "igen", "ischen", "baren"].iter().any(|e| w.ends_with(e))
+}
 
 /// Ordinals that stay adjectives after `am` although they end in -sten („am ersten Punkt“).
 const ORDINALS_STEN: &[&str] = &["ersten", "letzten", "nächsten"];
@@ -369,12 +370,14 @@ fn adverbial(toks: &[Tok], det: usize, end: usize, outer: &[&str], hyphen: bool)
     if d == "zum" && matches!(outer, ["einen"] | ["anderen"]) {
         return true;
     }
-    // „ich will den sehen Punkt“, „hast du dem geschrieben Fragezeichen“: an -en verb at the end of a clause with an
-    // auxiliary or modal verb
+    // „hast du dem geschrieben Fragezeichen“: a past participle after a form of `haben` or `sein`, right before an
+    // unpunctuated phrase at the end of a clause. With a mark from the recognizer („Ich bin beim nächsten Punkt.“,
+    // „Hast du den wichtigen Punkt?“) or an -en adjective („Ich habe den wichtigen Punkt“) it stays a noun phrase
     if outer.len() == 1
-        && nearest.ends_with("en")
+        && participle(nearest)
+        && !toks[end - 1].trailing_mark
         && ends_clause(toks, end - 1)
-        && clause_before(toks, det).iter().any(|t| DE_AUXILIARIES.contains(&t.norm.as_str()) || DE_MODALS.contains(&t.norm.as_str()))
+        && clause_before(toks, det).iter().any(|t| DE_AUXILIARIES.contains(&t.norm.as_str()))
     {
         return true;
     }
@@ -382,7 +385,9 @@ fn adverbial(toks: &[Tok], det: usize, end: usize, outer: &[&str], hyphen: bool)
     if hyphen {
         if let Some(next) = toks.get(end) {
             let ending = ["en", "er", "es", "em", "e"].iter().find(|e| nearest.ends_with(**e));
-            if !toks[end - 1].trailing_mark && adjective_like(next) && ending.is_some_and(|e| next.norm.ends_with(e)) {
+            // a noun must follow, or the -e word is a finite verb („Der kurze Bindestrich fehlte hier“)
+            let noun_after = toks.get(end + 1).is_some_and(|t| t.orig.chars().next().is_some_and(char::is_uppercase));
+            if !toks[end - 1].trailing_mark && !next.trailing_mark && adjective_like(next) && noun_after && ending.is_some_and(|e| next.norm.ends_with(e)) {
                 return true;
             }
         }
@@ -496,7 +501,7 @@ const DE_MODALS: &[&str] = &[
 /// English modal verbs and the infinitive marker.
 const EN_MODALS: &[&str] = &["should", "must", "can", "could", "will", "would", "might", "may", "shall", "to", "let's", "lets"];
 /// German negations; a word starting with `kein` counts too („auf keinen Fall“).
-const DE_NEGATIONS: &[&str] = &["nicht", "nie", "niemals", "nichts"];
+const DE_NEGATIONS: &[&str] = &["nicht", "nie", "niemals"];
 const EN_NEGATIONS: &[&str] = &["not", "don't", "never", "no"];
 /// Subject pronouns that agree with the verb form of a German scratch phrase: „ich lösch(e) alles“, „wir/sie …
 /// alles löschen“. „es“ is no subject here („vergiss es lösch alles“).
@@ -545,7 +550,12 @@ pub(crate) fn scratch_is_text(toks: &[Tok], start: usize, end: usize, german: bo
     if rules.on(Rule::ScratchModal) && window.iter().any(|t| modals.contains(&t.norm.as_str())) {
         return true;
     }
-    if rules.on(Rule::ScratchNegation) && window.iter().any(|t| negations.contains(&t.norm.as_str()) || (german && t.norm.starts_with("kein"))) {
+    // Only right before the phrase: „bitte nicht alles löschen“, „auf keinen Fall alles löschen“; „das ist nicht gut
+    // alles löschen“ discards
+    let before = &clause[clause.len().saturating_sub(3)..];
+    let negated =
+        before.last().is_some_and(|t| negations.contains(&t.norm.as_str())) || (german && before.iter().map(|t| t.norm.as_str()).eq(["auf", "keinen", "fall"]));
+    if rules.on(Rule::ScratchNegation) && negated {
         return true;
     }
     false

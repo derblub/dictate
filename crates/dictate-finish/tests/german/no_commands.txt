@@ -50,3 +50,7 @@ Ich sehe keine Fragezeichen.
 Wir haben ein paar Fragezeichen.
 Ich habe den großen Punkt gesehen.
 Wir treffen uns am ersten Punkt der Liste.
+Wir sind an einem toten Punkt.
+Ich habe den wichtigen Punkt.
+Der lange Bindestrich fehlt.
+Sie hat ihren Punkt gemacht.

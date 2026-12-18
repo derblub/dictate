@@ -5,7 +5,7 @@
 # the version.
 # Changes:
 # - version 1 (17.12.2026, block G1): seed rows of section 6.2 that need no new commands, numbers or regional output;
-#   rows l05-l07, e06-e19 and a24-a53 for the rules of block G1 and the review of PR #79. Decisions D1, D6 and D7 as
+#   rows l05-l07, e06-e20 and a24-a62 for the rules of block G1 and the reviews of PR #79. Decisions D1, D6 and D7 as
 #   decided on 17.12.2026.
 id	region	class	input	expected	decision	note
 p01	*	punct	Das ist erledigt Punkt	Das ist erledigt.		
@@ -76,10 +76,20 @@ a43	*	ambiguity	Das mag ich am meisten Punkt	Das mag ich am meisten.		adverbial 
 a44	*	ambiguity	Wir treffen uns am ersten Punkt der Liste	Wir treffen uns am ersten Punkt der Liste		minimal pair of a43: ordinal
 a45	*	ambiguity	Erledigst du das heute Fragezeichen	Erledigst du das heute?		adverb stop list (S2)
 a46	*	ambiguity	Ich finde das schade Komma aber egal	Ich finde das schade, aber egal		adverb stop list (S2)
-a47	*	ambiguity	Ich will den sehen Punkt	Ich will den sehen.		verb at the clause end after a modal (S2)
+a47	*	ambiguity	Ich will den sehen Punkt	Ich will den sehen Punkt		limit of the rules: an infinitive reads like an -en adjective (re-check R1)
 a48	*	ambiguity	Hast du dem geschrieben Fragezeichen	Hast du dem geschrieben?		participle after an auxiliary (S2)
 a49	*	ambiguity	Ich habe den großen Punkt gesehen	Ich habe den großen Punkt gesehen		minimal pair of a47: the noun phrase goes on
 a50	*	ambiguity	der deutsche Bindestrich französische Vertrag	der deutsche-französische Vertrag		hyphen between two adjectives (S2)
 a51	*	ambiguity	Der kurze Bindestrich fehlt	Der kurze Bindestrich fehlt		minimal pair of a50
 a52	*	ambiguity	Zum einen Komma zum anderen Komma das passt	Zum einen, zum anderen, das passt		zum einen, zum anderen (S2)
 a53	*	ambiguity	Das ist kein Wunder Punkt	Das ist kein Wunder.		idiom words must be lowercase (S3)
+e20	*	edit	Das ist nicht gut alles löschen		D7	a negation counts only right before the phrase (re-check R5)
+a54	*	ambiguity	Ich bin beim nächsten Punkt.	Ich bin beim nächsten Punkt.		noun phrase before a recognizer mark (re-check R1)
+a55	*	ambiguity	Hast du den wichtigen Punkt?	Hast du den wichtigen Punkt?		noun phrase in a question (re-check R1)
+a56	*	ambiguity	Gefunden wurde ein Toter Punkt	Gefunden wurde ein Toter.		idiom words must be lowercase: Toter is a noun here (re-check R6)
+a57	*	ambiguity	Hallo an alle Ausrufezeichen	Hallo an alle!		alle is a pronoun (re-check R2)
+a58	*	ambiguity	Danke euch allen Ausrufezeichen	Danke euch allen!		allen is a pronoun (re-check R2)
+a59	*	ambiguity	Das ist das gleiche Komma wie vorhin	Das ist das gleiche Komma wie vorhin		gleiche is an adjective (re-check R3)
+a60	*	ambiguity	Der kurze Bindestrich fehlte hier	Der kurze Bindestrich fehlte hier		fehlte is a verb, no hyphen join (re-check R3)
+a61	*	ambiguity	Er hat seinen Punkt gemacht	Er hat seinen Punkt gemacht		possessive sein… (re-check R4)
+a62	*	ambiguity	Kommt ihr Fragezeichen	Kommt ihr?		bare ihr is a pronoun (re-check R4)
