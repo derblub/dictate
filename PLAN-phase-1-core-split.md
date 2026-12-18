@@ -764,9 +764,9 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
     `text_tool::request_as` and without `peer::check` in the overlay's `CtlServer` the matching test fails each time.
     The next `check.sh` found the license header of `dictate_protocol::peer` incomplete (fixed, `license_headers`
     green). Then green: `check.sh --only fmt,xref,deps,licenses,clippy,unit,wayland` (1103 s, wayland 590 ok), `gui`, and
-    `DICTATE_UI_UNDER_UNIT=1 check.sh --only wayland` (590 ok as without the unit, no uid refusal in the logs). Next: the
-    test binaries `daemon_protocol` under `dictate` and the overlay's `link` and `dictate_protocol::peer` tests under
-    `dictate-ui` (`tests/systemd/under-unit.py`), then ready for review.
+    `DICTATE_UI_UNDER_UNIT=1 check.sh --only wayland` (590 ok as without the unit, no uid refusal in the logs), and under
+    their units (`tests/systemd/under-unit.py`) `daemon_protocol` (27) and the overlay's `link` and `dictate_protocol`
+    tests. Ready for review.
   - **9b, the program** `dictate-actions` with its socket, units, the five `act_*` requests, the forward, `docs/interfaces/actions.*`
     and `tests/daemon_actions.rs` against the program directly and through the forward. Proposals of the preflight:
     1. The catalogue of the built-in actions (`dictate_config::actions`: `BUILTIN`, `Output`, `covered_mode`) and
