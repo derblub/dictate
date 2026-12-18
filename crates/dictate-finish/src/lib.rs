@@ -233,7 +233,7 @@ fn number_mode(opts: &FinishOptions, lang: Lang) -> Option<numbers::Mode> {
 
 /// Vocabulary keys as the number stage writes them, where that differs (`Ubuntu vierundzwanzig` → `Ubuntu 24`), with
 /// their replacement. Without them a key with number words from 13 on would never match again.
-fn number_keys<'a>(replacements: &'a BTreeMap<String, String>, mode: Option<numbers::Mode>, lang: Lang) -> Vec<(String, &'a String)> {
+fn number_keys(replacements: &BTreeMap<String, String>, mode: Option<numbers::Mode>, lang: Lang) -> Vec<(String, &String)> {
     let Some(mode) = mode else { return Vec::new() };
     replacements
         .iter()

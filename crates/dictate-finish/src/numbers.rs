@@ -760,7 +760,7 @@ impl<'w, 'a> Parser<'w, 'a> {
                 let unit_after = self.joinable(e) && small_word(&self.w[e].norm);
                 // „hundert Euro zwei Jahre lang“: one bare digit before a noun is a count
                 let count = bare && self.noun(e);
-                if (!with_und || unit_after) && (unit_after || !(self.unit_word(e) || count)) {
+                if unit_after || (!with_und && !self.unit_word(e) && !count) {
                     cents = Some(format!("{c:02}"));
                     end = if unit_after { e + 1 } else { e };
                 }

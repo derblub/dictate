@@ -473,7 +473,7 @@ fn label(t: &Tok) -> bool {
 fn tld(t: &Tok, label: &Tok) -> bool {
     let core = t.orig.trim_end_matches(|c: char| !c.is_alphanumeric());
     let capitalised = |o: &str| o.starts_with(char::is_uppercase) && o.chars().any(char::is_lowercase);
-    TLDS.contains(&t.norm.as_str()) && (core.chars().all(char::is_lowercase) || (core.chars().all(char::is_uppercase) && !capitalised(&label.orig)))
+    TLDS.contains(&t.norm.as_str()) && (core.chars().all(char::is_lowercase) || (core.chars().all(char::is_uppercase) && !capitalised(label.orig)))
 }
 
 /// The rest of a domain name from `k` on: a top-level domain, or a label and another `Punkt` (`www Punkt beispiel
