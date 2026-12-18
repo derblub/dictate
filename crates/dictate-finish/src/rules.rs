@@ -48,9 +48,16 @@
 //!     from an -en adjective without a lexicon, so „ich will den sehen Punkt“ stays a word (row a47, a known limit). A
 //!     hyphen between two adjectives with the same ending, before a noun, joins them („der deutsche Bindestrich
 //!     französische Vertrag“).
+//! - 2 between two numbers, the right one not followed by `Uhr`: glued `.` (`2.1`); the same for `Komma` (decimal
+//!   comma `7,2`) and `Strich` (`2028-05`). These three run in the number stage ([`numbers`](crate::numbers)) before
+//!   the command pass ([`Rule::NumberPoint`], [`Rule::DecimalComma`], [`Rule::NumberDash`]).
+//! - 3 before a top-level domain of [`TLDS`] and after a word without a mark: glued `.`, the domain lowercase, no
+//!   capital after it ([`Rule::Domain`]).
+//! - 4 before a time (`Punkt acht Uhr`, `Punkt 8:15`): word ([`Rule::PointBeforeTime`]). A bare number after `Punkt`
+//!   does not count („fertig Punkt zwei Dinge fehlen“ ends a sentence).
+//! - 7 after `zu` or `unter`, or at the start of the dictation, and before a number (`zu Punkt drei`): word, an agenda
+//!   item ([`Rule::AgendaItem`]).
 //! - 8 otherwise: command.
-//!
-//! Rules 2, 3, 4 and 7 need numbers or domain names and come with the number stage.
 //!
 //! Scratch (`alles löschen` and its variants) has its own guard (decision D7). It counts only at the end of the
 //! dictation or right before a sentence mark of the recognizer, and it is ordinary text
@@ -64,10 +71,23 @@
 //! The English scratch phrases use the same guard with English lists while [`ENGLISH_SCRATCH_GUARD`] is on.
 
 use crate::commands::Tok;
+use crate::numbers;
 
 /// A rule that can turn a command phrase into an ordinary word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rule {
+    /// German, 5.1 rule 2 of `Punkt`: between two numbers a glued `.` (number stage)
+    NumberPoint,
+    /// German, 5.1 rule 2 of `Komma`: between two numbers a decimal comma (number stage)
+    DecimalComma,
+    /// German, 5.1 `Strich`: between two numbers a glued `-` (number stage)
+    NumberDash,
+    /// German, 5.1 rule 3: `Punkt` before a top-level domain is a glued `.`
+    Domain,
+    /// German, 5.1 rule 4: `Punkt` before a time is a word
+    PointBeforeTime,
+    /// German, 5.1 rule 7: `Punkt` after `zu`, `unter` or at the start, before a number, is a word
+    AgendaItem,
     /// German, 5.1 rule 5: the word is part of a fixed idiom
     Idiom,
     /// German, 5.1 rule 6: a determiner agreeing in gender or number, possibly with adjectives between
@@ -91,6 +111,12 @@ pub enum Rule {
 impl Rule {
     /// Every rule, for the rule-coverage test.
     pub const ALL: &'static [Rule] = &[
+        Rule::NumberPoint,
+        Rule::DecimalComma,
+        Rule::NumberDash,
+        Rule::Domain,
+        Rule::PointBeforeTime,
+        Rule::AgendaItem,
         Rule::Idiom,
         Rule::Determiner,
         Rule::EnglishArticle,
@@ -432,6 +458,59 @@ pub(crate) fn in_idiom(toks: &[Tok], i: usize) -> bool {
     })
 }
 
+/// Top-level domains of rule 3. Left out on purpose: domains that are German or English words (`es`, `in`, `so`,
+/// `to`, `it`, `be`, `me`, `info`, `app`).
+pub const TLDS: &[&str] = &["at", "de", "ch", "li", "lu", "eu", "com", "org", "net", "io", "dev", "nl", "fr", "uk", "edu", "gov"];
+
+/// A label of a domain name as written: letters, digits and hyphens.
+fn label(t: &Tok) -> bool {
+    !t.orig.is_empty() && t.orig.chars().all(|c| c.is_alphanumeric() || c == '-')
+}
+
+/// A top-level domain as the recognizer writes it: lowercase or all capitals, never capitalised („Punkt De facto“).
+fn tld(t: &Tok) -> bool {
+    let core = t.orig.trim_end_matches(|c: char| !c.is_alphanumeric());
+    TLDS.contains(&t.norm.as_str()) && (core.chars().all(char::is_lowercase) || core.chars().all(char::is_uppercase))
+}
+
+/// The rest of a domain name from `k` on: a top-level domain, or a label and another `Punkt` (`www Punkt beispiel
+/// Punkt at`), at most three labels.
+fn domain_rest(toks: &[Tok], k: usize, depth: usize) -> bool {
+    let Some(t) = toks.get(k) else { return false };
+    if tld(t) {
+        return true;
+    }
+    depth < 2 && label(t) && toks.get(k + 1).is_some_and(|p| p.norm == "punkt" && !p.trailing_mark) && domain_rest(toks, k + 2, depth + 1)
+}
+
+/// Rule 3: the `Punkt` at `i` joins a domain name (`beispiel Punkt at` → `beispiel.at`).
+pub(crate) fn domain_at(toks: &[Tok], i: usize) -> bool {
+    i > 0 && !toks[i - 1].trailing_mark && label(&toks[i - 1]) && !toks[i].trailing_mark && domain_rest(toks, i + 1, 0)
+}
+
+/// The token is a number: digits (also from the number stage) or a German cardinal word.
+fn number(t: &Tok) -> bool {
+    numbers::is_number(&t.norm)
+}
+
+/// Rule 4: the `Punkt` at `i` stands before a time: a number followed by `Uhr`, or a time the number stage wrote
+/// (`8:15`).
+pub(crate) fn before_time(toks: &[Tok], i: usize) -> bool {
+    if toks[i].trailing_mark {
+        return false;
+    }
+    let Some(next) = toks.get(i + 1) else { return false };
+    let written_time = next.norm.starts_with(|c: char| c.is_ascii_digit()) && next.norm.contains(':');
+    number(next) && (written_time || (!next.trailing_mark && toks.get(i + 2).is_some_and(|t| t.norm == "uhr")))
+}
+
+/// Rule 7: the `Punkt` at `i` names an agenda item: after `zu` or `unter` (or first in the dictation) and before a
+/// number.
+pub(crate) fn agenda_item(toks: &[Tok], i: usize) -> bool {
+    let after = i == 0 || (!toks[i - 1].trailing_mark && matches!(toks[i - 1].norm.as_str(), "zu" | "unter"));
+    after && !toks[i].trailing_mark && toks.get(i + 1).is_some_and(number)
+}
+
 /// English articles before a single punctuation word („the period“, „a comma“).
 const EN_ARTICLES: &[&str] = &["the", "a", "an"];
 
@@ -514,7 +593,10 @@ const OPENING_QUOTES: &[char] = &['„', '“', '"', '«', '»', '‚', '\'', '�
 
 /// Sentence marks of the recognizer after which a scratch phrase counts (D7).
 fn ends_sentence(t: &Tok) -> bool {
-    t.orig.trim_end_matches(['"', '\'', '“', '”', '»', '«', ')']).ends_with(['.', '!', '?', '…'])
+    let core = t.orig.trim_end_matches(['"', '\'', '“', '”', '»', '«', ')']);
+    // A mark the number stage wrote (`2.` of a date) is no sentence end
+    let mut rev = core.chars().rev();
+    matches!(rev.next(), Some('.' | '!' | '?' | '…')) && rev.next() != Some(crate::KEEP)
 }
 
 /// Scratch guard: the scratch phrase at `start..end` is ordinary text. `german` selects the word lists.

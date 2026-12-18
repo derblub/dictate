@@ -7,6 +7,9 @@
 # - version 1 (17.12.2026, block G1): seed rows of section 6.2 that need no new commands, numbers or regional output;
 #   rows l05-l07, e06-e20 and a24-a62 for the rules of block G1 and the reviews of PR #79. Decisions D1, D6 and D7 as
 #   decided on 17.12.2026.
+# - version 1 (18.12.2026, block G3): rows n01-n52, a02, a04, a07, a09, a11 and a63-a77 for numbers (section 4.3,
+#   D2, D3) and rules 2, 3, 4 and 7. A CH run of every * row must not contain ß, so l07, a05, a30, a49 and n18 now run
+#   in DE and AT, each with a CH twin (l08, a75, a76, a77, n19). No expectation changed.
 id	region	class	input	expected	decision	note
 p01	*	punct	Das ist erledigt Punkt	Das ist erledigt.		
 p02	AT	punct	Das passt Beistrich danke	Das passt, danke		Beistrich: Austrian form of the comma
@@ -20,7 +23,7 @@ l03	*	layout	Sehr geehrte Damen und Herren Komma neuer Absatz ich schreibe Ihnen
 l04	*	layout	Die neue Zeile ist leer	Die neue Zeile ist leer		rule 6 for a multi-word phrase
 l05	*	layout	Ein neuer Absatz beginnt hier	Ein neuer Absatz beginnt hier		rule 6, mixed declension
 l06	*	layout	Der Satz endet neuer Absatz hier geht es weiter	Der Satz endet\n\nHier geht es weiter		minimal pair of l05
-l07	*	layout	Liebe Grüße, neue Zeile, Anna.	Liebe Grüße,\nAnna.	D6	Whisper-like; a capital the recognizer wrote stays
+l07	DE,AT	layout	Liebe Grüße, neue Zeile, Anna.	Liebe Grüße,\nAnna.	D6	Whisper-like; a capital the recognizer wrote stays
 e01	*	edit	Das ist falsch lösch das letzte Wort richtig	Das ist richtig		
 e02	*	edit	Alles Unsinn alles löschen			scratch at the end
 e03	*	edit	Wir müssen alles löschen, was alt ist.	Wir müssen alles löschen, was alt ist.	D7	comma is no sentence mark
@@ -35,7 +38,7 @@ e11	*	edit	Ich werde den Bericht mitbringen alles löschen		D7	a modal verb more
 e12	*	edit	Das sollten wir alles löschen	Das sollten wir alles löschen	D7	modal verb within three words
 a01	*	ambiguity	Der Punkt ist wichtig	Der Punkt ist wichtig		
 a03	*	ambiguity	Wir kommen später an Punkt	Wir kommen später an.		an is a verb particle, not an English article
-a05	*	ambiguity	Das ist ein großes Fragezeichen	Das ist ein großes Fragezeichen		
+a05	DE,AT	ambiguity	Das ist ein großes Fragezeichen	Das ist ein großes Fragezeichen		
 a06	*	ambiguity	Punkt für Punkt gehen wir das durch	Punkt für Punkt gehen wir das durch		
 a08	*	ambiguity	Wir fangen um drei an Punkt danach essen wir	Wir fangen um drei an. Danach essen wir		
 a10	*	ambiguity	Hier fehlt kein Komma	Hier fehlt kein Komma		
@@ -52,7 +55,7 @@ a26	*	ambiguity	Er redet ohne Punkt und Komma	Er redet ohne Punkt und Komma
 a27	*	ambiguity	Das ist ein Test. Punkt.	Das ist ein Test.		a recognizer mark ends the noun phrase
 a28	*	ambiguity	Das war ein langer Tag Punkt	Das war ein langer Tag.		
 a29	*	ambiguity	Wir werden das sehen Komma dann reden wir	Wir werden das sehen, dann reden wir		adjective ending must fit the determiner
-a30	*	ambiguity	das ist ein großes fragezeichen	das ist ein großes?		lowercase-only input: one word of look-back (plan 5.1 rule 6)
+a30	DE,AT	ambiguity	das ist ein großes fragezeichen	das ist ein großes?		lowercase-only input: one word of look-back (plan 5.1 rule 6)
 a31	*	ambiguity	Wir haben einen toten Punkt erreicht	Wir haben einen toten Punkt erreicht		
 a32	*	ambiguity	Toter Punkt erreicht	Toter Punkt erreicht		idiom without a determiner
 a33	AT	ambiguity	Hier fehlt ein Beistrich	Hier fehlt ein Beistrich		
@@ -78,7 +81,7 @@ a45	*	ambiguity	Erledigst du das heute Fragezeichen	Erledigst du das heute?		adv
 a46	*	ambiguity	Ich finde das schade Komma aber egal	Ich finde das schade, aber egal		adverb stop list (S2)
 a47	*	ambiguity	Ich will den sehen Punkt	Ich will den sehen Punkt		limit of the rules: an infinitive reads like an -en adjective (re-check R1)
 a48	*	ambiguity	Hast du dem geschrieben Fragezeichen	Hast du dem geschrieben?		participle after an auxiliary (S2)
-a49	*	ambiguity	Ich habe den großen Punkt gesehen	Ich habe den großen Punkt gesehen		minimal pair of a47: the noun phrase goes on
+a49	DE,AT	ambiguity	Ich habe den großen Punkt gesehen	Ich habe den großen Punkt gesehen		minimal pair of a47: the noun phrase goes on
 a50	*	ambiguity	der deutsche Bindestrich französische Vertrag	der deutsche-französische Vertrag		hyphen between two adjectives (S2)
 a51	*	ambiguity	Der kurze Bindestrich fehlt	Der kurze Bindestrich fehlt		minimal pair of a50
 a52	*	ambiguity	Zum einen Komma zum anderen Komma das passt	Zum einen, zum anderen, das passt		zum einen, zum anderen (S2)
@@ -93,3 +96,74 @@ a59	*	ambiguity	Das ist das gleiche Komma wie vorhin	Das ist das gleiche Komma w
 a60	*	ambiguity	Der kurze Bindestrich fehlte hier	Der kurze Bindestrich fehlte hier		fehlte is a verb, no hyphen join (re-check R3)
 a61	*	ambiguity	Er hat seinen Punkt gemacht	Er hat seinen Punkt gemacht		possessive sein… (re-check R4)
 a62	*	ambiguity	Kommt ihr Fragezeichen	Kommt ihr?		bare ihr is a pronoun (re-check R4)
+l08	CH	layout	Liebe Grüsse, neue Zeile, Anna.	Liebe Grüsse,\nAnna.	D6	CH twin of l07
+a75	CH	ambiguity	Das ist ein grosses Fragezeichen	Das ist ein grosses Fragezeichen		CH twin of a05
+a76	CH	ambiguity	das ist ein grosses fragezeichen	das ist ein grosses?		CH twin of a30
+a77	CH	ambiguity	Ich habe den grossen Punkt gesehen	Ich habe den grossen Punkt gesehen		CH twin of a49
+a02	*	ambiguity	Wir treffen uns Punkt acht Uhr	Wir treffen uns Punkt 8 Uhr		rule 4
+a04	*	ambiguity	Die Seite ist beispiel Punkt at	Die Seite ist beispiel.at		rule 3
+a07	*	ambiguity	Wir kommen zu Punkt drei der Liste	Wir kommen zu Punkt drei der Liste		rule 7
+a09	*	ambiguity	Es waren zwei Komma dann gingen wir	Es waren zwei, dann gingen wir		rule 2 of Komma needs a number on both sides
+a11	*	ambiguity	Unterm Strich passt es	Unterm Strich passt es		Strich only between two numbers
+a63	DE,AT	ambiguity	Wir treffen uns Punkt acht Uhr fünfzehn	Wir treffen uns Punkt 8:15	D2	rule 4 before a time with minutes
+a64	*	ambiguity	Das war's Punkt acht Leute kommen	Das war's. Acht Leute kommen		minimal pair of a02: a bare number after Punkt
+a65	*	ambiguity	Mehr steht auf www Punkt beispiel Punkt de	Mehr steht auf www.beispiel.de		rule 3, two labels
+a66	*	ambiguity	Das ist erledigt Punkt De facto passt es	Das ist erledigt. De facto passt es		minimal pair of a04: a capitalised word is no domain
+a67	*	ambiguity	Unter Punkt fünf steht mehr	Unter Punkt fünf steht mehr		rule 7 after unter
+a68	*	ambiguity	Punkt zwei ist erledigt	Punkt zwei ist erledigt		rule 7 at the start of the dictation
+a69	*	ambiguity	Wir fangen an Punkt drei Leute fehlen	Wir fangen an. Drei Leute fehlen		minimal pair of a07
+a70	*	ambiguity	Die Werte sind zwei Komma fünf und drei	Die Werte sind 2,5 und drei		rule 2 of Komma
+a71	*	ambiguity	Das ist ein Strich in der Landschaft	Das ist ein Strich in der Landschaft		minimal pair of a72
+a72	*	ambiguity	Lies Seite drei Strich vier	Lies Seite 3-4		Strich between two numbers
+n01	DE,AT	number	Das kostet vierundzwanzig Euro neunzig	Das kostet 24,90 €	D2	
+n02	DE,AT	number	Die Miete beträgt tausendzweihundertfünfzig Euro	Die Miete beträgt 1.250 €	D2	amounts always grouped
+n03	CH	number	Das Velo kostet zweitausendvierhundert Franken fünfzig	Das Velo kostet CHF 2'400.50	D2	
+n04	*	number	Die Strecke ist sieben Komma zwei Kilometer lang	Die Strecke ist 7,2 Kilometer lang		
+n05	*	number	Wir bleiben vier Tage	Wir bleiben vier Tage	D2	
+n06	*	number	Das Treffen ist um vierzehn Uhr	Das Treffen ist um 14 Uhr		
+n07	DE,AT	number	Der Bus fährt um acht Uhr fünfzehn	Der Bus fährt um 8:15	D2	
+n08	*	number	Wir treffen uns um viertel neun	Wir treffen uns um viertel neun		
+n09	AT	number	Das ist am zweiten Jänner	Das ist am 2. Jänner		
+n10	*	number	Am fünften Mai zweitausendachtundzwanzig geht es los	Am 5. Mai 2028 geht es los		
+n11	*	number	Sie ist neunzehnhundertneunundneunzig geboren	Sie ist 1999 geboren		
+n12	AT	number	Die Nummer ist null sechs fünf null neun acht sieben sechs fünf vier	Die Nummer ist 0650 987654	D3	
+n13	*	number	Ticket zweitausendachtundzwanzig Strich null fünf ist offen	Ticket 2028-05 ist offen		
+n14	*	number	Das sind fünfzig Prozent	Das sind 50 %	D2	
+n15	*	number	Version zwei Punkt eins ist fertig	Version 2.1 ist fertig		
+n16	DE,AT	number	Das kostet 24 Euro 90.	Das kostet 24,90 €.	D2	Whisper-like
+n17	*	number	Das ist der dritte Versuch	Das ist der dritte Versuch		ordinals only before a month
+n18	DE,AT	number	Es waren fünfundzwanzigtausend Leute da	Es waren 25.000 Leute da	D2	
+n19	CH	number	Es waren fünfundzwanzigtausend Leute da	Es waren 25'000 Leute da	D2	CH twin of n18
+n20	CH	number	Der Bus fährt um acht Uhr fünfzehn	Der Bus fährt um 8.15 Uhr	D2	CH time, plan 4.3 (verify)
+n21	DE,AT	number	Das kostet 19 Euro neunundneunzig	Das kostet 19,99 €	D2	mixed form
+n22	*	number	Wir bleiben 4 Tage	Wir bleiben 4 Tage		recognizer digits never become words
+n23	*	number	Es kamen dreizehn Gäste	Es kamen 13 Gäste	D2	
+n24	*	number	Wir brauchen zwölf Stühle	Wir brauchen zwölf Stühle	D2	
+n25	*	number	Das sind zweitausendfünfhundert Schritte	Das sind 2500 Schritte	D2	four digits are not grouped
+n26	DE,AT	number	Der Bus fährt um 8 Uhr 15	Der Bus fährt um 8:15	D2	Whisper-like
+n27	DE,AT	number	Um 14.30 Uhr geht es los	Um 14:30 geht es los	D2	Whisper-like
+n28	*	number	Das sind 50 Prozent	Das sind 50 %	D2	Whisper-like
+n29	DE	number	Die Nummer ist null eins sieben zwei eins zwei drei vier fünf sechs sieben	Die Nummer ist 0172 1234567	D3	
+n30	CH	number	Die Nummer ist null sieben neun eins zwei drei vier fünf sechs sieben	Die Nummer ist 079 1234567	D3	
+n31	AT	number	Die Nummer ist null eins fünf drei vier fünf sechs sieben	Die Nummer ist 01534567	D3	no mobile prefix: one digit string
+n32	AT	number	Wir kommen am dritten Feber	Wir kommen am 3. Feber		Feber stays
+n33	*	number	Die Strecke ist 7 Komma 2 Kilometer lang	Die Strecke ist 7,2 Kilometer lang		mixed form
+n34	*	number	Die Adresse ist hundertzweiundneunzig Punkt hundertachtundsechzig Punkt null Punkt eins	Die Adresse ist 192.168.0.1		
+n35	*	number	Es gibt fünf Prozent Rabatt	Es gibt 5 % Rabatt	D2	a percent sign needs digits
+n36	*	number	Version 2 Punkt 1 ist fertig	Version 2.1 ist fertig		Whisper-like
+n37	*	number	Lies Seite zwölf Strich dreizehn	Lies Seite 12-13		
+n38	*	number	Er kommt um halb neun	Er kommt um halb neun		
+n39	*	number	Tausend Dank für alles	Tausend Dank für alles		
+n40	*	number	Ich zähle eins zwei drei vier	Ich zähle eins zwei drei vier		counting is no digit string
+n41	DE,AT	number	Das Ticket kostet zwölf Euro und fünfzig Cent	Das Ticket kostet 12,50 €	D2	
+n42	*	number	Am einunddreißigsten Dezember feiern wir	Am 31. Dezember feiern wir		
+n43	*	number	Wir treffen uns Punkt acht Uhr Punkt	Wir treffen uns Punkt 8 Uhr.		rule 4, then a command
+n44	CH	number	Das kostet vierundzwanzig Euro neunzig	Das kostet EUR 24.90	D2	euro in CH (not fixed by D2)
+n45	DE,AT	number	Das kostet 24,90 Euro	Das kostet 24,90 €	D2	Whisper-like
+n46	*	number	Das sind 50% mehr	Das sind 50 % mehr	D2	Whisper-like
+n47	DE,AT	number	Der Zug fährt um ein Uhr dreißig	Der Zug fährt um 1:30	D2	ein is the number before Uhr
+n48	*	number	Ich kaufe eine Uhr	Ich kaufe eine Uhr		minimal pair of n47
+n49	*	number	Es kamen ein paar tausend Leute	Es kamen ein paar tausend Leute		a vague quantity stays words
+n50	*	number	Es ist zwanzig nach acht	Es ist zwanzig nach acht		colloquial time stays words
+n51	DE,AT	number	Das Auto kostet 1.200,50 Euro	Das Auto kostet 1.200,50 €	D2	Whisper-like grouped amount
+n52	*	number	Akte zweitausendneunzehn Strich null siebzig liegt bereit	Akte 2019-070 liegt bereit		leading zeros before a number

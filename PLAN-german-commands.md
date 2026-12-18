@@ -549,6 +549,16 @@ header; no block logs text (the existing privacy tests stay green).
 | M6 | Size, latency and accuracy of a small punctuation model | only if 5.3 says so | GPU/CPU run |
 | M7 | Local TTS voices for AT and CH, and their licences | survey before G5 | none |
 
+Results so far:
+
+- **M4 after G3 (18.12.2026):** the B5 dictation now also holds three sentences with numbers, so G1's numbers are no
+  baseline for it. Same text on blub, release build, 1,000 runs: G1 head `379eb38` p50 50 µs, p99 90–108 µs; G3 p50
+  132 µs, p99 186–205 µs (two runs each). Under the 1 ms budget of B5.
+- **B2 after G3 (18.12.2026, private, local stage only, scoring of run 2):** G1 head 16.8 %, 18.1 %, 6 of 18 exact,
+  number class 32 word errors. G3 with region AT: 3.4 %, 3.8 %, 15 of 18, number class 0. G3 with region DE (what the
+  service fills until G4): 4.2 %, 4.5 %, 14 of 18, number class 2 (an Austrian mobile prefix is not grouped in DE, D3).
+  The 8 word errors left are `Klammer auf`/`zu` (G2), `Sankt` (G4) and the stage direction of the script.
+
 ## 9. Decisions for Daniel
 
 State of 17.12.2026: D1, D2, D3, D6 and D7 decided by Daniel; D4, D5 and D8 to D10 open.

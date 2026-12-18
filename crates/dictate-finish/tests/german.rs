@@ -42,6 +42,8 @@ const ALL_REGIONS: [Region; 3] = [Region::De, Region::At, Region::Ch];
 struct Row {
     id: String,
     regions: Vec<Region>,
+    /// Region `*`: the row runs in DE, AT and CH, and the CH run must not contain `ß` (section 6.1)
+    all_regions: bool,
     class: String,
     input: String,
     expected: String,
@@ -66,7 +68,15 @@ fn rows() -> Vec<Row> {
             let c: Vec<&str> = l.split('\t').collect();
             assert_eq!(c.len(), 7, "row needs 7 columns: {l:?}");
             let regions = if c[1] == "*" { ALL_REGIONS.to_vec() } else { c[1].split(',').map(|r| region(r.trim())).collect() };
-            Row { id: c[0].into(), regions, class: c[2].into(), input: c[3].into(), expected: c[4].replace("\\n", "\n"), decision: c[5].into() }
+            Row {
+                id: c[0].into(),
+                regions,
+                all_regions: c[1] == "*",
+                class: c[2].into(),
+                input: c[3].into(),
+                expected: c[4].replace("\\n", "\n"),
+                decision: c[5].into(),
+            }
         })
         .collect();
     let mut ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
@@ -120,7 +130,8 @@ fn set_rows_exact() {
             let got = text(apply(&r.input, german(reg)));
             let e = per_class.entry(r.class.as_str()).or_default();
             e.0 += 1;
-            if got != r.expected {
+            let swiss_eszett = r.all_regions && reg == Region::Ch && got.contains('ß');
+            if got != r.expected || swiss_eszett {
                 e.1 += 1;
                 report
                     .push_str(&format!("{} [{reg:?}] class {}\n  input    {:?}\n  expected {:?}\n  actual   {:?}\n", r.id, r.class, r.input, r.expected, got));

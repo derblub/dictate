@@ -27,7 +27,7 @@
 //! Nachbearbeitung zwischen `Streamer::finish` und dem `final`-Event.
 //!
 //! Reihenfolge (jeder Schritt nur bei eingeschaltetem Feature bzw. wenn das Profil ihn verlangt):
-//! 1. Sprachbefehle ([`commands`])
+//! 1. Sprachbefehle ([`commands`]); in German dictation the number stage ([`numbers`]) runs first
 //! 2. Vokabular-Ersetzungen ([`vocabulary`]; die Begriffe gehen schon vorher in den Whisper-Prompt)
 //! 3. Profil ([`profile`]): Satzzeichen, Anfangsbuchstabe
 //! 4. KI: der Aufrufer reicht den Schritt als `rewrite` an [`process`]
@@ -38,6 +38,7 @@
 
 pub mod commands;
 pub mod lang;
+pub mod numbers;
 pub mod profile;
 pub mod rules;
 pub mod vocabulary;

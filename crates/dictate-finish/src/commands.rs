@@ -51,12 +51,17 @@
 //! phrases (`Beistrich` in Austria) only in their region. Whether a phrase is a command or an ordinary word decides
 //! [`rules`](crate::rules) with the context lists of the phrase's own language. The phrase tables are built once.
 //!
+//! Numbers: in German dictation and in `auto` the number stage ([`numbers`]) writes numbers, dates, times and
+//! amounts first, so `Punkt`, `Komma` and `Strich` between two numbers never reach this pass, and rules 4 and 7 see the
+//! written numbers. Marks the number stage wrote carry [`KEEP`] and are no recognizer marks.
+//!
 //! Beobachtet mit large-v3-turbo (22.10.2026, Testsätze unter `/home/data/stt-test/v2c/`): „Testpunkt“ und
 //! „Satzausrufezeichen“ (Befehl an das Wort davor geklebt), „Neuzeile“, „löscht das letzte Wort“, Kommas und Punkte
 //! rund um Befehlswörter („Question mark, new paragraph, regards.“).
 
 use super::KEEP;
 use crate::lang::{Lang, Language, Region};
+use crate::numbers;
 use crate::rules::{self, Rule, Rules};
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -181,7 +186,14 @@ fn edge_trim(w: &str) -> &str {
 }
 
 fn tokens(s: &str) -> Vec<Tok<'_>> {
-    s.split_whitespace().map(|w| Tok { orig: w, norm: edge_trim(w).to_lowercase(), trailing_mark: w.chars().last().is_some_and(is_mark) }).collect()
+    s.split_whitespace()
+        .map(|w| {
+            // A mark with [`KEEP`] before it comes from the number stage (`2.` of a date), not from the recognizer
+            let mut rev = w.chars().rev();
+            let trailing_mark = matches!((rev.next(), rev.next()), (Some(c), before) if is_mark(c) && before != Some(KEEP));
+            Tok { orig: w, norm: edge_trim(w).to_lowercase(), trailing_mark }
+        })
+        .collect()
 }
 
 /// One spoken form of a command, normalised for matching.
@@ -289,6 +301,8 @@ struct Out {
     glue: bool,
     /// Nächstes Wort groß beginnen
     cap: bool,
+    /// Next word lowercase (a label of a domain name, rule 3)
+    lower: bool,
 }
 
 impl Out {
@@ -301,13 +315,30 @@ impl Out {
         if !self.s.is_empty() && !self.s.ends_with('\n') && !self.glue {
             self.s.push(' ');
         }
-        if self.cap {
+        if self.lower {
+            self.s.push_str(&w.to_lowercase());
+        } else if self.cap {
             self.s.push_str(&capitalize(w));
         } else {
             self.s.push_str(w);
         }
         self.glue = false;
         self.cap = false;
+        self.lower = false;
+    }
+
+    /// Rule 3: a glued `.` inside a domain name; the label before it and the one after it are lowercase.
+    fn domain_dot(&mut self) {
+        self.trim_spaces();
+        let start = self.s.rfind([' ', '\n']).map_or(0, |k| k + 1);
+        let label = self.s[start..].to_lowercase();
+        self.s.truncate(start);
+        self.s.push_str(&label);
+        self.s.push(KEEP);
+        self.s.push('.');
+        self.glue = true;
+        self.cap = false;
+        self.lower = true;
     }
 
     /// Letztes Zeichen ist ein Satzzeichen von Whisper (nicht aus einem Befehl)?
@@ -397,6 +428,13 @@ pub fn apply_without(raw: &str, lang: Lang, off: &[Rule]) -> Outcome {
 fn is_word(toks: &[Tok], i: usize, p: &Phrase, all_lower: bool, rules: Rules) -> bool {
     let single_punct = p.len() == 1 && matches!(p.cmd.act, Act::Punct(_));
     if p.german {
+        let point = single_punct && p.cmd.act == Act::Punct('.');
+        if point && rules.on(Rule::PointBeforeTime) && rules::before_time(toks, i) {
+            return true;
+        }
+        if point && rules.on(Rule::AgendaItem) && rules::agenda_item(toks, i) {
+            return true;
+        }
         if single_punct && rules.on(Rule::Idiom) && rules::in_idiom(toks, i) {
             return true;
         }
@@ -414,10 +452,11 @@ fn is_word(toks: &[Tok], i: usize, p: &Phrase, all_lower: bool, rules: Rules) ->
 }
 
 fn apply_with(raw: &str, lang: Lang, rules: Rules) -> Outcome {
-    let toks = tokens(raw);
-    let table = Table::get(lang);
     // Rule 6 reads capitalisation; without any capital letter only the word right before a phrase counts
     let all_lower = !raw.chars().any(char::is_uppercase);
+    let numbered = if lang.language == Language::English { raw.into() } else { numbers::rewrite(raw, lang.region, rules) };
+    let toks = tokens(&numbered);
+    let table = Table::get(lang);
     // „rückgängig“ zählt nur als einziges Diktat
     if !toks.is_empty() {
         if let Some(p) = table.match_at(&toks, 0) {
@@ -430,7 +469,14 @@ fn apply_with(raw: &str, lang: Lang, rules: Rules) -> Outcome {
     let mut i = 0;
     while i < toks.len() {
         let t = &toks[i];
-        let m = table.match_at(&toks, i).filter(|p| p.cmd.act != Act::Undo && !is_word(&toks, i, p, all_lower, rules));
+        let found = table.match_at(&toks, i).filter(|p| p.cmd.act != Act::Undo);
+        // Rule 3 comes before the rules that make `Punkt` a word
+        if found.is_some_and(|p| p.german && p.len() == 1 && p.cmd.act == Act::Punct('.')) && rules.on(Rule::Domain) && rules::domain_at(&toks, i) {
+            out.domain_dot();
+            i += 1;
+            continue;
+        }
+        let m = found.filter(|p| !is_word(&toks, i, p, all_lower, rules));
         match m {
             Some(p) => {
                 i += p.len();
