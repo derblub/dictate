@@ -263,6 +263,22 @@ fn a_request_line_has_one_deadline_however_its_bytes_arrive() {
         }
     }
     assert!(matches!(lines.next(Duration::from_secs(1)), Next::End));
+
+    // a line longer than MAX_LINE, with or without its newline, is refused
+    for newline in [false, true] {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let writer = std::thread::spawn(move || {
+            let mut long = vec![b'x'; MAX_LINE + 1];
+            if newline {
+                long.push(b'\n');
+            }
+            let _ = client.write_all(&long);
+        });
+        let mut lines = Lines { stream: server, pending: Vec::new() };
+        assert!(matches!(lines.next(Duration::from_secs(5)), Next::TooLong), "newline: {newline}");
+        drop(lines);
+        writer.join().unwrap();
+    }
 }
 
 #[test]
