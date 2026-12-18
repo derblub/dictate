@@ -98,6 +98,7 @@
       "web_search_url": "string"
     },
     "profiles": [],
+    "region": "string",
     "source": "string",
     "step_ms": "number",
     "support_url": "string",

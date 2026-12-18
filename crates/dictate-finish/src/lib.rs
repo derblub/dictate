@@ -28,10 +28,13 @@
 //!
 //! Reihenfolge (jeder Schritt nur bei eingeschaltetem Feature bzw. wenn das Profil ihn verlangt):
 //! 1. Sprachbefehle ([`commands`]); in German dictation the number stage ([`numbers`]) runs first
-//! 2. Vokabular-Ersetzungen ([`vocabulary`]; die Begriffe gehen schon vorher in den Whisper-Prompt)
-//! 3. Profil ([`profile`]): Satzzeichen, Anfangsbuchstabe
-//! 4. KI: der Aufrufer reicht den Schritt als `rewrite` an [`process`]
-//! 5. Leerzeichen am Ende (Profil vor `typing.trailing_space`)
+//! 2. Regional spelling and the built-in lists ([`spelling`]): `ß` → `ss` in Switzerland, `Sankt` → `St.` before a
+//!    listed place, the Denglisch spellings; always with the region of the configuration
+//! 3. Vokabular-Ersetzungen ([`vocabulary`]; die Begriffe gehen schon vorher in den Whisper-Prompt); the user's own
+//!    replacements come after step 2 and win
+//! 4. Profil ([`profile`]): Satzzeichen, Anfangsbuchstabe
+//! 5. KI: der Aufrufer reicht den Schritt als `rewrite` an [`process`]
+//! 6. Leerzeichen am Ende (Profil vor `typing.trailing_space`)
 //!
 //! Der Verlauf (`history`, im Hauptpaket) wird erst im Kern geschrieben, wenn das `final`-Event wirklich mit Text rausgeht
 //! (ein `cancel` während `finalizing` verwirft das Ergebnis noch).
@@ -41,6 +44,7 @@ pub mod lang;
 pub mod numbers;
 pub mod profile;
 pub mod rules;
+pub mod spelling;
 pub mod vocabulary;
 
 pub use lang::{Lang, Language, Region};
@@ -196,17 +200,22 @@ pub fn process(opts: &FinishOptions, raw: &str, app: Option<&str>, last_typed: O
     } else {
         raw.trim().to_string()
     };
-    // 2. Vokabular; ein Schlüssel mit Zahlwörtern passt auch in der Form, die die Zahlenstufe schreibt
+    // 2. Regional spelling and the built-in lists, before the vocabulary so that the user's replacements win
+    if let std::borrow::Cow::Owned(spelled) = spelling::apply(&text, lang) {
+        text = spelled;
+    }
+    // 3. Vokabular; ein Schlüssel mit Zahlwörtern, `ß` in der Schweiz oder einer Schreibweise der Listen passt auch in
+    //    der Form, die die Stufen davor schreiben
     if opts.vocabulary && !opts.replacements.is_empty() {
-        let keys = number_keys(opts.replacements, numbers, lang);
+        let keys = stage_keys(opts.replacements, numbers, lang);
         text = vocabulary::replace(&text, opts.replacements.iter().chain(keys.iter().map(|(k, v)| (k, *v))));
     }
-    // 3. Profil
+    // 4. Profil
     if let Some(p) = prof {
         text = profile::apply(&text, p);
     }
     text.retain(|c| c != KEEP);
-    // 4. KI: bei Fehler oder Timeout bleibt der Text wie er ist und `error` meldet es
+    // 5. KI: bei Fehler oder Timeout bleibt der Text wie er ist und `error` meldet es
     if let (Some(rewrite), Some(mode)) = (rewrite, out.ai_mode.as_deref()) {
         if !text.trim().is_empty() {
             match rewrite(mode, &text) {
@@ -217,7 +226,7 @@ pub fn process(opts: &FinishOptions, raw: &str, app: Option<&str>, last_typed: O
         }
     }
 
-    // 5. Leerzeichen am Ende; nach einem Umbruch keins
+    // 6. Leerzeichen am Ende; nach einem Umbruch keins
     if profile::trailing_space(opts.trailing_space, prof) && !text.is_empty() && !text.ends_with('\n') {
         text.push(' ');
     }
@@ -235,14 +244,18 @@ fn number_mode(opts: &FinishOptions, lang: Lang) -> Option<numbers::Mode> {
     }
 }
 
-/// Vocabulary keys as the number stage writes them, where that differs (`Ubuntu vierundzwanzig` → `Ubuntu 24`), with
-/// their replacement. Without them a key with number words from 13 on would never match again.
-fn number_keys(replacements: &BTreeMap<String, String>, mode: Option<numbers::Mode>, lang: Lang) -> Vec<(String, &String)> {
-    let Some(mode) = mode else { return Vec::new() };
+/// Vocabulary keys as the stages before the vocabulary write them, where that differs (`Ubuntu vierundzwanzig` →
+/// `Ubuntu 24`, `Straße` → `Strasse` in Switzerland, `E Mail` → `E-Mail`), with their replacement. Without them a key
+/// the user wrote the way it is spoken would never match again, and the built-in stages would win over the user.
+fn stage_keys(replacements: &BTreeMap<String, String>, mode: Option<numbers::Mode>, lang: Lang) -> Vec<(String, &String)> {
     replacements
         .iter()
         .filter_map(|(k, v)| {
-            let written: String = numbers::rewrite(k, lang.region, mode, rules::Rules::default()).chars().filter(|&c| c != KEEP).collect();
+            let numbered: String = match mode {
+                Some(mode) => numbers::rewrite(k, lang.region, mode, rules::Rules::default()).chars().filter(|&c| c != KEEP).collect(),
+                None => k.clone(),
+            };
+            let written: String = spelling::apply(&numbered, lang).chars().filter(|&c| c != KEEP).collect();
             (written != *k && !replacements.contains_key(&written)).then_some((written, v))
         })
         .collect()
@@ -325,6 +338,67 @@ mod tests {
         // A digit key needs the whole number: `Paragraf 13` is no match in `Paragraf 130`
         assert_eq!(process(&opts, "Paragraf hundertdreißig", None, None, None).text, "Paragraf 130");
         assert_eq!(process(&opts, "Seite hundertdreißig", None, None, None).text, "Anhang");
+    }
+
+    fn region_options<'a>(replacements: &'a BTreeMap<String, String>, region: Region) -> FinishOptions<'a> {
+        FinishOptions { lang: Lang { language: Language::German, region }, ..options(replacements, true, "de") }
+    }
+
+    /// G4: the region reaches the finish stage; `ß` becomes `ss` after the commands in Switzerland only, and the quotes,
+    /// the currency and the time follow the region.
+    #[test]
+    fn region_selects_spelling_and_outputs() {
+        let replacements = BTreeMap::new();
+        let raw = "Liebe Grüße Komma sie sagte Anführungszeichen auf Das kostet vierundzwanzig Euro neunzig Anführungszeichen zu";
+        let de = process(&region_options(&replacements, Region::De), raw, None, None, None).text;
+        let at = process(&region_options(&replacements, Region::At), raw, None, None, None).text;
+        let ch = process(&region_options(&replacements, Region::Ch), raw, None, None, None).text;
+        assert_eq!(de, "Liebe Grüße, sie sagte „Das kostet 24,90 €“");
+        assert_eq!(at, de);
+        assert_eq!(ch, "Liebe Grüsse, sie sagte «Das kostet EUR 24.90»");
+        // The Swiss spelling also applies with the voice commands off
+        let off = FinishOptions { voice_commands: false, ..region_options(&replacements, Region::Ch) };
+        assert_eq!(process(&off, "Liebe Grüße aus der Straße", None, None, None).text, "Liebe Grüsse aus der Strasse");
+    }
+
+    /// G4, D5 and the plan 4.4: the user's own replacements win over the Swiss spelling and over the Denglisch list, in
+    /// both ways of writing the key (as spoken and as the stage writes it) and for their own value.
+    #[test]
+    fn user_vocabulary_wins_over_the_built_in_spelling() {
+        let pairs = |p: &[(&str, &str)]| p.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<String, String>>();
+        let ch = |r: &BTreeMap<String, String>, raw: &str| process(&region_options(r, Region::Ch), raw, None, None, None).text;
+        let de = |r: &BTreeMap<String, String>, raw: &str| process(&region_options(r, Region::De), raw, None, None, None).text;
+        // CH rule alone
+        let none = BTreeMap::new();
+        assert_eq!(ch(&none, "Die Straße ist groß"), "Die Strasse ist gross");
+        // A key with `ß` still matches in Switzerland and its value keeps its `ß`
+        let r = pairs(&[("Straße", "Straße (Gasse)")]);
+        assert_eq!(ch(&r, "Die Straße ist groß"), "Die Straße (Gasse) ist gross");
+        assert_eq!(de(&r, "Die Straße ist groß"), "Die Straße (Gasse) ist groß");
+        // A key written the Swiss way matches too
+        let r = pairs(&[("Strasse", "Straße")]);
+        assert_eq!(ch(&r, "Die Straße ist groß"), "Die Straße ist gross");
+        // Denglisch: the key as spoken, the key as written, and a value that undoes the list
+        for key in ["E Mail", "E-Mail"] {
+            let r = pairs(&[(key, "Email")]);
+            assert_eq!(de(&r, "Ich schicke dir eine E Mail"), "Ich schicke dir eine Email", "key {key:?}");
+        }
+        let r = pairs(&[("Merge Request", "Merge Request")]);
+        assert_eq!(de(&r, "Der Merge Request ist offen"), "Der Merge Request ist offen");
+        assert_eq!(de(&none, "Der Merge Request ist offen"), "Der Merge-Request ist offen");
+        // The list of places
+        let r = pairs(&[("Sankt Gallen", "Sankt Gallen (SG)")]);
+        assert_eq!(de(&r, "Wir fahren nach Sankt Gallen"), "Wir fahren nach Sankt Gallen (SG)");
+    }
+
+    /// G4: the dot of `St.` carries the command marker, so the profile `strip` of terminals keeps it.
+    #[test]
+    fn saint_dot_survives_the_strip_profile() {
+        let replacements = BTreeMap::new();
+        let terminal = ProfileCfg { name: "term".into(), match_class: vec!["kitty".into()], punctuation: "strip".into(), ..ProfileCfg::default() };
+        let profiles = [terminal];
+        let opts = FinishOptions { profiles_enabled: true, profiles: &profiles, ..region_options(&replacements, Region::De) };
+        assert_eq!(process(&opts, "Wir fahren nach Sankt Gallen.", Some("kitty"), None, None).text.trim_end(), "wir fahren nach St. Gallen");
     }
 
     /// Review of G3, S8: in `auto` only spoken German number words change.

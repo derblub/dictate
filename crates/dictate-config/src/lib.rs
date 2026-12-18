@@ -155,7 +155,7 @@ pub struct VocabularyCfg {
     pub replacements: BTreeMap<String, String>,
 }
 
-pub use dictate_finish::ProfileCfg;
+pub use dictate_finish::{ProfileCfg, Region};
 
 // The AI configuration, the provider presets and the fixed prompts live in the leaf crate `dictate-ai-config` (phase 1,
 // block 3c, split from `dictate-ai` in block 8: this crate must not link the provider client and its network crates); the
@@ -643,6 +643,22 @@ impl DiagnoseCfg {
     }
 }
 
+/// The value of `region` that follows the system locale (the default).
+pub const REGION_AUTO: &str = "auto";
+/// The values of `region`.
+pub const REGIONS: [&str; 4] = [REGION_AUTO, "DE", "AT", "CH"];
+
+/// The locale the process runs in: `LC_ALL`, then `LC_MESSAGES`, then `LANG` (the first one that is set and not
+/// empty), empty without any. Only the locale name is read, nothing else of the environment.
+pub fn system_locale() -> String {
+    ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|k| std::env::var(k).ok()).find(|v| !v.trim().is_empty()).unwrap_or_default()
+}
+
+/// The region of the system locale (`de_AT.UTF-8` → AT, `de_CH` → CH, anything else → DE).
+pub fn system_region() -> Region {
+    Region::from_locale(&system_locale())
+}
+
 /// Standard und Obergrenze für `max_gain_db` (Verstärkung leiser Eingänge, `gain.rs`)
 pub const DEFAULT_MAX_GAIN_DB: u32 = 30;
 pub const MAX_GAIN_DB_LIMIT: u32 = 40;
@@ -653,6 +669,10 @@ pub struct Config {
     pub model: String,
     pub vad_model: String,
     pub language: String,
+    /// Region of the German voice commands and spelling (decision D5): `DE`, `AT`, `CH`, or `auto` (the default) for
+    /// the region of the system locale (`de_AT`, `de_CH`, otherwise DE). `CH` writes `ss` for `ß`, Swiss quotes and
+    /// numbers; `AT` and `CH` add their own command words. Read it with [`Config::region`].
+    pub region: String,
     /// Pulse-Quelle, leer = Default
     pub source: String,
     /// Höchste automatische Verstärkung leiser Eingänge vor VAD und Whisper in dB, 0 = aus (`gain.rs`)
@@ -722,6 +742,7 @@ impl Default for Config {
             model: default_model(),
             vad_model: default_vad_model(),
             language: "de".into(),
+            region: REGION_AUTO.into(),
             source: String::new(),
             max_gain_db: DEFAULT_MAX_GAIN_DB,
             threads: 4,
@@ -874,6 +895,7 @@ impl Config {
         if !lang_ok(&self.language) {
             return err("language", format!("must be \"auto\" or a language code like \"de\", got \"{}\"", self.language));
         }
+        one_of("region", &self.region, &REGIONS)?;
         range("threads", self.threads, 1, 64)?;
         range("max_gain_db", self.max_gain_db, 0, MAX_GAIN_DB_LIMIT)?;
         range("step_ms", self.step_ms, 20, 5000)?;
@@ -1108,6 +1130,18 @@ impl Config {
 
     pub fn model_path(&self) -> PathBuf {
         expand_tilde(&self.model)
+    }
+
+    /// The region of the voice commands and spelling for the locale `locale`: the key `region`, or with `auto` the
+    /// region of the locale (decision D5). A value that is none of the four cannot pass [`Config::validate`] and counts
+    /// as `auto`.
+    pub fn region_in(&self, locale: &str) -> Region {
+        Region::from_code(&self.region).unwrap_or_else(|| Region::from_locale(locale))
+    }
+
+    /// [`Config::region_in`] for the locale of this process.
+    pub fn region(&self) -> Region {
+        self.region_in(&system_locale())
     }
 
     /// Clone of this config pointing at `model` (used for per-profile model loading and checks).
@@ -1897,6 +1931,53 @@ format_numbers = \"yes\"
         let text = c.render_toml("").unwrap();
         assert!(text.contains("format_numbers = false"), "{text}");
         assert_eq!(Config::from_toml(&text).unwrap(), c);
+    }
+
+    /// G4, decision D5: `region` is DE, AT or CH, and `auto` (the default) follows the system locale; an old file without
+    /// the key still loads, only a deviation is saved, and a change takes effect at once (no model reload).
+    #[test]
+    fn region_key_defaults_to_the_locale_and_only_a_deviation_is_saved() {
+        assert_eq!(Config::default().region, "auto");
+        // an old file without the key
+        let old = Config::from_toml("language = \"de\"\nthreads = 4\n").unwrap();
+        assert_eq!(old.region, "auto");
+        assert_eq!(old.region_in("de_AT.UTF-8"), Region::At);
+        assert_eq!(old.region_in("de_CH.UTF-8"), Region::Ch);
+        assert_eq!(old.region_in("de_DE.UTF-8"), Region::De);
+        assert_eq!(old.region_in("en_US.UTF-8"), Region::De);
+        assert_eq!(old.region_in(""), Region::De);
+        // an explicit value wins over the locale, in every case
+        for (value, want) in [("DE", Region::De), ("AT", Region::At), ("CH", Region::Ch)] {
+            let c = Config::from_toml(&format!("region = \"{value}\"\n")).unwrap();
+            assert_eq!(c.region_in("de_AT.UTF-8"), want);
+            assert_eq!(c.region_in("de_CH.UTF-8"), want);
+            assert_eq!(c.region_in(""), want);
+        }
+        // only the four values; the error names the key
+        assert_eq!(field_of("region = \"FR\""), "region");
+        assert_eq!(field_of("region = \"ch\""), "region");
+        assert_eq!(field_of("region = \"\""), "region");
+        assert!(Config::from_toml("region = 3").is_err());
+        // only a deviation is saved
+        assert!(!Config::default().render_toml("").unwrap().contains("region"));
+        let c = Config { region: "CH".into(), ..Config::default() };
+        let text = c.render_toml("").unwrap();
+        assert!(text.contains("region = \"CH\""), "{text}");
+        assert_eq!(Config::from_toml(&text).unwrap(), c);
+        // back to the default: the file gives the default again
+        let back = Config { region: "auto".into(), ..c };
+        assert_eq!(Config::from_toml(&back.render_toml(&text).unwrap()).unwrap().region, "auto");
+        // a new region is live, no model reload
+        assert_eq!(reload_kind(&Config::default(), &back), ReloadKind::Live);
+        assert_eq!(reload_kind(&Config::default(), &Config { region: "AT".into(), ..Config::default() }), ReloadKind::Live);
+    }
+
+    /// `system_locale` takes `LC_ALL` before `LC_MESSAGES` before `LANG`; the mapping itself is `Region::from_locale`.
+    #[test]
+    fn system_region_is_a_region() {
+        // The environment of the test run is whatever it is; only the shape is fixed here
+        let locale = system_locale();
+        assert_eq!(system_region(), Region::from_locale(&locale));
     }
 
     /// F5 Schritt 3: der Vorlauf-Puffer (Mikrofon dauerhaft offen) ist aus, bis der User ihn einschaltet; ein Wechsel

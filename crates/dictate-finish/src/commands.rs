@@ -419,6 +419,9 @@ struct Out {
     /// The quotes opened by commands and not closed yet: whether each one is a German phrase, so the closing quote
     /// matches the opening one (`„hallo“`, never `„hallo”`)
     quotes: Vec<bool>,
+    /// Where the last closing quote of a command ended in `s` (just behind the quote), for N-c of the review of PR #84
+    /// ([`Out::open_quote`])
+    last_close: Option<usize>,
 }
 
 impl Out {
@@ -540,6 +543,32 @@ impl Out {
         self.glued(c, false, true);
     }
 
+    /// An opening quote. A recognizer comma right before it is a pause and is dropped (`Er sagte „ja“`), except in the
+    /// middle of direct speech: after a closing quote and its comma, an accompanying clause of a few words and the
+    /// comma behind it is grammar (`„Komm“, rief sie, „schnell“`, N-c of the review of PR #84).
+    fn open_quote(&mut self, c: char) {
+        if !self.accompanying_comma_before() {
+            self.drop_pause_comma();
+        }
+        self.glued(c, false, true);
+    }
+
+    /// The text ends with `…“, clause,` where the first comma stayed behind a closing quote and the clause is up to
+    /// six words without a sentence mark, a colon, a bracket, a quote or a line break.
+    fn accompanying_comma_before(&self) -> bool {
+        let Some(close) = self.last_close.filter(|&k| self.s.is_char_boundary(k)) else { return false };
+        let head = &self.s[..close];
+        let Some(rest) = self.s[close..].strip_prefix(',') else { return false };
+        let closed_by_command = head.chars().rev().nth(1) == Some(KEEP) && head.ends_with(['“', '”', '»']);
+        let clause = rest.trim_matches(' ');
+        let Some(clause) = clause.strip_suffix(',') else { return false };
+        let words = clause.split(' ').filter(|w| !w.is_empty()).count();
+        closed_by_command
+            && self.ends_with_whisper_mark()
+            && (1..=6).contains(&words)
+            && !clause.contains(['.', '?', '!', ':', ';', '\n', KEEP, '(', ')', '[', ']', '„', '“', '”', '«', '»', ','])
+    }
+
     /// A closing bracket: glued to the word before. A sentence mark the recognizer hung on the command
     /// (`Klammer zu.`) moves behind the closing mark; a pause comma there is dropped like the one before.
     fn close(&mut self, c: char, mark: Option<char>) {
@@ -559,6 +588,7 @@ impl Out {
         self.drop_pause_comma();
         let inside = self.s.trim_end_matches(' ').chars().next_back().filter(|c| matches!(c, '.' | '?' | '!'));
         self.glued(c, true, false);
+        self.last_close = Some(self.s.len());
         match mark {
             Some(',') => {
                 self.s.push(',');
@@ -746,7 +776,7 @@ fn apply_with(raw: &str, lang: Lang, number_mode: Option<numbers::Mode>, rules: 
                     Act::Quote { open } => {
                         if open {
                             out.quotes.push(p.german);
-                            out.open(quote_glyph(true, p.german, lang.region));
+                            out.open_quote(quote_glyph(true, p.german, lang.region));
                         } else {
                             // The closing quote follows the opening one, also when the phrases differ in language
                             let german = out.quotes.pop().unwrap_or(p.german);

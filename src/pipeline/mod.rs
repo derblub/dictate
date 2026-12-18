@@ -77,7 +77,9 @@ pub fn process_with(
         profiles: &cfg.profiles,
         trailing_space: cfg.typing.trailing_space,
         default_ai_mode: &cfg.ai.default_mode,
-        lang: dictate_finish::Lang::from_code(&cfg.language),
+        // Region (decision D5): the key `region`, or with `auto` the system locale; the commands, quotes, numbers and
+        // spelling of Austria and Switzerland all hang on it
+        lang: dictate_finish::Lang::from_code(&cfg.language).with_region(cfg.region()),
     };
     let mut rewrite = |mode: &str, input: &str| match text.rewrite(mode, input, crate::text_tool::rewrite_wait(&cfg.ai, mode), cancel) {
         Ok(t) => Rewrite::Text(t),
@@ -192,6 +194,21 @@ mod tests {
         assert_eq!(p(&c, "Ich nutze Post Gress Punkt", None, None).text, "Ich nutze PostgreSQL. ");
         c.features.vocabulary = false;
         assert_eq!(p(&c, "Ich nutze Post Gress Punkt", None, None).text, "Ich nutze Post Gress. ");
+    }
+
+    /// G4, decision D5: the configuration key `region` reaches the finish stage. The same spoken text in DE, AT and CH
+    /// (quotes, currency, spelling, the regional comma word), and `auto` follows the locale.
+    #[test]
+    fn region_reaches_the_finish_stage() {
+        let raw = "Liebe Grüße Beistrich er sagte Anführungszeichen auf Das kostet vierundzwanzig Euro neunzig Anführungszeichen zu";
+        let with = |region: &str| Config { region: region.into(), ..Config::default() };
+        assert_eq!(p(&with("DE"), raw, None, None).text, "Liebe Grüße Beistrich er sagte „Das kostet 24,90 €“ ");
+        assert_eq!(p(&with("AT"), raw, None, None).text, "Liebe Grüße, er sagte „Das kostet 24,90 €“ ");
+        assert_eq!(p(&with("CH"), raw, None, None).text, "Liebe Grüsse Beistrich er sagte «Das kostet EUR 24.90» ");
+        // `auto` is the region of the locale, the key stays out of the way of an explicit value
+        let auto = with("auto");
+        assert_eq!(auto.region_in("de_CH.UTF-8"), crate::config::Region::Ch);
+        assert_eq!(with("AT").region_in("de_CH.UTF-8"), crate::config::Region::At);
     }
 
     #[test]

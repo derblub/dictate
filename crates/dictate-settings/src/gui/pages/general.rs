@@ -24,6 +24,7 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
+use crate::config::Region;
 use crate::gui::pages::model as model_page;
 use crate::gui::theme::*;
 use crate::gui::{layout_log, widgets::*, App};
@@ -60,9 +61,26 @@ const SHORTCUTS: [(&str, &str); 8] = [
     ("Mod+Alt+Space", "Command palette"),
 ];
 
+/// Hint of General › Region.
+const REGION_HINT: &str = "For German dictation. Switzerland writes ss instead of ß, uses « » and numbers like CHF 1'200.50; Austria and Switzerland add their own command words (\"Beistrich\"). Automatic follows the system locale (de_AT, de_CH, otherwise Germany).";
+
+/// Options of General › Region; `Automatic` names the region the locale gives.
+fn region_options(locale: &str) -> Vec<(String, String)> {
+    let named = |region: Region| match region {
+        Region::De => "Germany",
+        Region::At => "Austria",
+        Region::Ch => "Switzerland",
+    };
+    let auto = format!("Automatic ({})", named(Region::from_locale(locale)));
+    let mut opts = vec![(crate::config::REGION_AUTO.to_string(), auto)];
+    opts.extend([Region::De, Region::At, Region::Ch].map(|r| (r.code().to_string(), format!("{} ({})", named(r), r.code()))));
+    opts
+}
+
 pub fn show(app: &mut App, ui: &mut Ui) {
     page_header(ui, "General", "Language and typing. Everything else lives on its own page.");
     let (e_lang, e_delay, e_support) = (app.err("language"), app.err("typing.delay_ms"), app.err("support_url"));
+    let e_region = app.err("region");
     let (e_output, e_kb) = (app.err("typing.output"), app.err_under("typing.keyboard_only_app_ids"));
     let bad_kb = app.err_index("typing.keyboard_only_app_ids");
     let profile_uses_whisper = model_page::any_profile_uses_engine(&app.edited, Engine::Whisper);
@@ -76,6 +94,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         let lang_hint = model_page::global_language_hint(&s.model, profile_uses_whisper);
         field(ui, "Spoken language", Some(lang_hint), e_lang.as_deref(), |ui, e| {
             combo(ui, "lang", &mut s.language, &opts, 360.0, e);
+        });
+        let region_opts = region_options(&crate::config::system_locale());
+        field(ui, "Region", Some(REGION_HINT), e_region.as_deref(), |ui, e| {
+            combo(ui, "region", &mut s.region, &region_opts, 360.0, e);
         });
     });
 
