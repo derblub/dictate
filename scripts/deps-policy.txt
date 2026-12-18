@@ -27,7 +27,8 @@
 # set, a `#` after a rule, a crate outside the workspace, `onnx` for a crate without it) and a policy without rules fail
 # the step; nothing is skipped (tests: tests/deps/run.sh).
 # A rule is added in the block of the plan that makes it true and never relaxed afterwards. The rules marked "from
-# block 3", "from block 4", "from block 5" and "from block 7" in the plan exist so far; each later block adds its own.
+# block 3", "from block 4", "from block 5" and "from block 7" in the plan exist so far (two rules of block 7 start later, see
+# the front ends below); each later block adds its own.
 
 # --- dictate-core: the speech core. No other dictate-* crate, no engine, no audio server, no UI or compositor, no
 # network, no configuration file and no signal handling (from block 4).
@@ -222,14 +223,13 @@ dictate-ai  deny  dictate-engines
 dictate-ai  deny  dictate-finish
 dictate-ai  deny  dictate-protocol
 
-# --- dictate (root): the service and CLI link no UI crate (from block 3). The root package still builds the binaries
-# dictate-ui and dictate-settings behind the features `ui` and `gui` until block 7 moves them out, so the rule holds for
-# the build without default features, which is the service and the CLI.
-dictate  deny  gtk4*  no-default
-dictate  deny  gtk4-layer-shell*  no-default
-dictate  deny  niri-ipc  no-default
-dictate  deny  egui  no-default
-dictate  deny  eframe  no-default
+# --- dictate (root): the service and CLI link no UI crate (from block 3). Since block 7 the root package has no front end
+# (dictate-ui, dictate-settings and dictate-hotkey are packages of their own), so the rule holds in every feature set.
+dictate  deny  gtk4*
+dictate  deny  gtk4-layer-shell*
+dictate  deny  niri-ipc
+dictate  deny  egui
+dictate  deny  eframe
 
 # --- dictate-models: the model catalogue and the checks of model files (from block 7). It links no other dictate crate and
 # nothing that loads, runs or downloads a model: no engine, no network, no UI, no audio server. The tree is closed (the
@@ -316,3 +316,88 @@ dictate-config  deny  niri-ipc
 dictate-config  deny  wayland-*
 dictate-config  deny  eframe
 dictate-config  deny  egui
+
+# --- The front ends (from block 7). They never link the speech core or the engines, and none of them the network except the
+# settings window (model downloads, `dictate-net`). Two rules of section 2.1 start later and are not in this file yet:
+# `dictate-ai` for `dictate-ui` (block 8) and for `dictate-settings` (block 12), because the typed configuration links the
+# AI types until the `[ai]` section is opaque and the tool pages have left the settings window (plan, block 7 and 8).
+# No allow lists: GTK and egui bring large trees, and `dictate-guard` has dev dependencies of its own that the workspace
+# tree would count.
+
+# dictate-gtk-kit: palette, wave and file helpers; no core, engine, AI client or wire protocol (plan 2.1).
+dictate-gtk-kit  deny  dictate-core
+dictate-gtk-kit  deny  dictate-engines
+dictate-gtk-kit  deny  dictate-ai
+dictate-gtk-kit  deny  dictate-protocol
+dictate-gtk-kit  deny  dictate-net
+dictate-gtk-kit  deny  dictate-config
+dictate-gtk-kit  deny  rustls*
+dictate-gtk-kit  deny  socket2
+dictate-gtk-kit  deny  httparse
+dictate-gtk-kit  deny  whisper-rs*
+dictate-gtk-kit  deny  ort
+dictate-gtk-kit  deny  libpulse*
+
+# dictate-egui-kit: theme, fonts and widgets of the settings windows; as the other kit, and no GTK.
+dictate-egui-kit  deny  dictate-core
+dictate-egui-kit  deny  dictate-engines
+dictate-egui-kit  deny  dictate-ai
+dictate-egui-kit  deny  dictate-protocol
+dictate-egui-kit  deny  dictate-net
+dictate-egui-kit  deny  dictate-config
+dictate-egui-kit  deny  rustls*
+dictate-egui-kit  deny  socket2
+dictate-egui-kit  deny  httparse
+dictate-egui-kit  deny  whisper-rs*
+dictate-egui-kit  deny  ort
+dictate-egui-kit  deny  libpulse*
+dictate-egui-kit  deny  gtk4*
+dictate-egui-kit  deny  niri-ipc
+
+# dictate-ui: the overlay. No speech core, no engine, no network, no audio server and no egui.
+dictate-ui  deny  dictate-core
+dictate-ui  deny  dictate-engines
+dictate-ui  deny  dictate-net
+dictate-ui  deny  dictate-egui-kit
+dictate-ui  deny  dictate-settings
+dictate-ui  deny  rustls*
+dictate-ui  deny  socket2
+dictate-ui  deny  httparse
+dictate-ui  deny  webpki-roots
+dictate-ui  deny  whisper-rs*
+dictate-ui  deny  ort
+dictate-ui  deny  libpulse*
+dictate-ui  deny  eframe
+dictate-ui  deny  egui
+
+# dictate-settings: the settings window. No speech core, no engine, no GTK, no compositor client library of the overlay and no
+# audio server. It links `dictate-net` for the model downloads (plan 2.1), which is why it has no network rule.
+dictate-settings  deny  dictate-core
+dictate-settings  deny  dictate-engines
+dictate-settings  deny  dictate-ui
+dictate-settings  deny  whisper-rs*
+dictate-settings  deny  ort
+dictate-settings  deny  libpulse*
+dictate-settings  deny  gtk4*
+dictate-settings  deny  niri-ipc
+
+# dictate-hotkey: a short-lived client of the control socket. Everything else of dictate is forbidden, and no UI, no network.
+dictate-hotkey  deny  dictate-core
+dictate-hotkey  deny  dictate-engines
+dictate-hotkey  deny  dictate-finish
+dictate-hotkey  deny  dictate-models
+dictate-hotkey  deny  dictate-config
+dictate-hotkey  deny  dictate-ai
+dictate-hotkey  deny  dictate-net
+dictate-hotkey  deny  dictate-gtk-kit
+dictate-hotkey  deny  dictate-egui-kit
+dictate-hotkey  deny  rustls*
+dictate-hotkey  deny  socket2
+dictate-hotkey  deny  httparse
+dictate-hotkey  deny  url
+dictate-hotkey  deny  libpulse*
+dictate-hotkey  deny  gtk4*
+dictate-hotkey  deny  niri-ipc
+dictate-hotkey  deny  wayland-*
+dictate-hotkey  deny  eframe
+dictate-hotkey  deny  egui

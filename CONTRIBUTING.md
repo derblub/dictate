@@ -107,7 +107,7 @@ own session.
 - **Privacy:** never log what the user says or selects, clipboard contents, AI answers, diagnosis reports or probe
   output, not even in debug logs. Existing tests check parts of this.
 - **No shell:** programs are started with an argument vector, never through `sh -c` or similar; tests in
-  `src/bin/dictate-ui/` enforce this.
+  `crates/dictate-ui/src/bin/dictate-ui/` enforce this.
 - **Dependencies:** a new or updated crate changes `Cargo.lock`; then run `python3 scripts/third-party-licenses.py` and
   commit the regenerated `THIRD-PARTY-LICENSES.txt`. Only licenses compatible with GPL-3.0-or-later can be added to
   `deny.toml`. dictate bundles no fonts.

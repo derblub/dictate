@@ -9,7 +9,7 @@ Bau und Hitze), unverändert verschoben.
 scripts/check.sh --list        # Prüfschritte: fmt xref deps licenses clippy unit wayland gui speech gpu (billig zuerst)
 scripts/check.sh --only fmt,clippy,unit   # nur betroffene Schritte; ohne --only alles, Abbruch beim ersten Fehler
 cargo build --release          # Toolchain 1.95.0 über rust-toolchain.toml (eframe 0.37); Default-Toolchain 1.91 bleibt
-cargo install --path . --locked                       # installiert dictate, dictate-settings und dictate-ui nach ~/.cargo/bin
+for p in . crates/dictate-ui crates/dictate-hotkey crates/dictate-settings; do cargo install --path "$p" --locked; done   # installiert dictate, dictate-ui, dictate-hotkey und dictate-settings nach ~/.cargo/bin
 sudo systemctl --user -M blub@.host restart dictate dictate-ui   # aus einer Claude-Shell geht systemctl --user nur so
 ```
 
@@ -39,13 +39,13 @@ die Schritte laufen, die ihre Änderung berührt; die volle Suite (ca. 25 min, g
 |---|---|
 | Rust-Logik (Daemon, Pipeline, Protokoll, Aktionen) | `fmt,clippy,unit` |
 | Workspace, Kisten unter `crates/` oder Abhängigkeiten zwischen ihnen (`scripts/deps-policy.txt`, `scripts/check-deps.sh`) | `fmt,xref,deps,licenses,clippy,unit`; `deps` allein: `scripts/check.sh --only deps` oder `scripts/check-deps.sh --list` für die Regeln |
-| Abhängigkeiten (`Cargo.toml`, `Cargo.lock`, Features) oder Toolchain; Drittlizenzen (`licenses/`, `deny.toml`) | vorher `scripts/third-party-licenses.py`, dann `fmt,licenses,clippy,unit` (bei `src/gui` oder egui/eframe dazu `gui` und `--bin dictate-settings`) |
-| Einstellungsfenster (`src/gui/`: Seiten, Thema, Schrift, Beobachter, Logo) | `fmt,clippy,gui`, dazu `cargo test --release --bin dictate-settings` (Kontrast, Schrift, `watch.rs`, Logo, Vorschau; `gui` baut nur und klickt) |
-| Gemeinsame Teile von Overlay und Einstellungsfenster (`src/ui/wave.rs`, `src/ui/palette.rs`, `src/ui/fsutil.rs`) | `fmt,clippy,gui,wayland`, dazu `--bin dictate-settings`, `--bin dictate-ui`, `--lib ui::` |
+| Abhängigkeiten (`Cargo.toml`, `Cargo.lock`, Features) oder Toolchain; Drittlizenzen (`licenses/`, `deny.toml`) | vorher `scripts/third-party-licenses.py`, dann `fmt,licenses,clippy,unit` (bei `crates/dictate-settings`, `crates/dictate-egui-kit` oder egui/eframe dazu `gui` und `--bin dictate-settings`) |
+| Einstellungsfenster (`crates/dictate-settings/src/gui/` und `crates/dictate-egui-kit/`: Seiten, Thema, Schrift, Beobachter, Logo) | `fmt,clippy,gui`, dazu `cargo test --release --bin dictate-settings` (Kontrast, Schrift, `watch.rs`, Logo, Vorschau; `gui` baut nur und klickt) |
+| Gemeinsame Teile von Overlay und Einstellungsfenster (`crates/dictate-gtk-kit/src/{wave,palette,fsutil}.rs`) | `fmt,clippy,gui,wayland`, dazu `--bin dictate-settings`, `-p dictate-ui`, `-p dictate-gtk-kit` |
 | Audio, Engine, Streaming, Pipeline-Text | `fmt,clippy,unit,speech` (`gpu` bei Engine/Streaming/Audio) |
 | Diagnose (Rust: Katalog, Proben, Filter, KI, Dienst) | `fmt,clippy,unit` |
 | Units (`systemd/*.service`) und alles, was `dictate` oder `dictate-ui` als Kindprozess startet (Katalog der Diagnose, Kurzläufer der Palette) | `tests/systemd/probe.py dictate`, `tests/systemd/probe.py dictate-ui`, `tests/systemd/programs.py` (je unter 1 min, lesend, nicht in `check.sh`: sie brauchen den User-Manager), `systemd-analyze --user security --offline=yes systemd/<unit>.service`; bei `dictate-ui.service` dazu `DICTATE_UI_UNDER_UNIT=1 tests/wayland/run.sh`, bei `dictate.service` die GPU-Tests über `tests/systemd/under-unit.py dictate -- <Test-Binary> --ignored …` |
-| Wayland-Oberfläche und Textausgabe (`src/ui/`, `src/bin/dictate-ui/`, `niri/dictate-binds.kdl`; die KDL auch `gui`, dort prüft `tests/gui/lib.sh` das Schweben von `dictate-settings`). `wayland` = `tests/wayland/run.sh` mit `output.sh`, `actions.sh`, `diagnose.sh` (Diagnose-Panel, Boot-Hinweis), `palette.sh` (Befehlspalette gegen Mock und Fake-Programme, P1–P27), `lock.sh`, `logout.sh` (P28, beendet das verschachtelte niri, darum zuletzt) | `fmt,clippy,unit,wayland` (gezielt statt `unit`: `cargo test --release --bin dictate-ui` (2 s) **und** `--lib ui::…`, bei `src/ui/pal_*`/`cmdpal*` auch `--lib palette::ui_mirror` und `--lib ui::cmdpal`; nur `--lib` ließ `sources_stay_apart` vier Commits lang rot) |
+| Wayland-Oberfläche und Textausgabe (`crates/dictate-ui/`, `niri/dictate-binds.kdl`; die KDL auch `gui`, dort prüft `tests/gui/lib.sh` das Schweben von `dictate-settings`). `wayland` = `tests/wayland/run.sh` mit `output.sh`, `actions.sh`, `diagnose.sh` (Diagnose-Panel, Boot-Hinweis), `palette.sh` (Befehlspalette gegen Mock und Fake-Programme, P1–P27), `lock.sh`, `logout.sh` (P28, beendet das verschachtelte niri, darum zuletzt) | `fmt,clippy,unit,wayland` (gezielt statt `unit`: `cargo test --release -p dictate-ui` (Binary **und** Bibliothek, 2 s), bei `crates/dictate-ui/src/pal_*`/`cmdpal*` auch `--lib palette::ui_mirror`; nur die Bibliothek ließ `sources_stay_apart` vier Commits lang rot) |
 
 - **Testsatz:** `tests/speech/testset.tsv`, Aufnahmen des Users unter `$DICTATE_TEST_ROOT/audio/testset/<id>.wav`
   (nur er nimmt auf: `scripts/record-testset.sh` braucht ein Terminal). Schwellen und harte Prüfungen in
@@ -57,7 +57,7 @@ die Schritte laufen, die ihre Änderung berührt; die volle Suite (ca. 25 min, g
 
 - **Wayland-Tests** nur im verschachtelten niri (`tests/wayland/nested/harness.sh`: kopfloses sway, eigener
   Laufzeitordner unter `$DICTATE_TEST_ROOT/wl-run`), nie gegen die echte Sitzung, nie `niri msg` an das echte niri,
-  keine uinput-Geräte; `dictate-ui` liest den Tastenzustand dort aus einer Datei (`--fake-keys`). `src/ui/keys.rs`
+  keine uinput-Geräte; `dictate-ui` liest den Tastenzustand dort aus einer Datei (`--fake-keys`). `crates/dictate-ui/src/keys.rs`
   darf Eingabegeräte nur mit `ioctl` (`EVIOCGKEY`, `EVIOCGBIT`) abfragen, nie lesen (Test im Modul). Der System-Bus ist
   in jedem Wayland-Test ein privater `dbus-daemon` im Laufzeitordner (`DBUS_SYSTEM_BUS_ADDRESS`, `XDG_SESSION_ID`
   entfernt; `run.sh` bricht ohne ihn ab), darauf ein falsches logind (`tests/wayland/fake-logind`) für
@@ -66,7 +66,7 @@ die Schritte laufen, die ihre Änderung berührt; die volle Suite (ca. 25 min, g
   niri, gemeinsame Teile in `tests/gui/lib.sh`: Ausgabe 2600x1950 bei 1,625 (erst ab dieser Höhe öffnet niri das
   schwebende Fenster in voller Größe 1180x860; `gui_start` prüft Größe und Schweben, bevor geklickt wird), Belegung
   `us` (der Injektor drückt evdev-Codes an US-Positionen), eine Raste des Mausrads 40 Pixel. Klickziele seit W6
-  Block B aus dem Lage-Log des Fensters (`src/gui/layout_log.rs`, nur mit `DICTATE_DEBUG`, das `gui_start` setzt;
+  Block B aus dem Lage-Log des Fensters (`crates/dictate-egui-kit/src/layout_log.rs`, nur mit `DICTATE_DEBUG`, das `gui_start` setzt;
   `gclick_id`, `gui_reveal`, `gui_spot` in `lib.sh`), nie feste Zahlen; ein neues Ziel braucht ein
   `layout_log::note` mit fester ID (nie aus Inhalten). Fixtures unter `tests/gui/fixtures/` (Schrift über
   `gtk-4.0/settings.ini`, nach Messpunkt M1 die einzige Quelle von GTK 4 unter niri; Palette dunkel/hell als
