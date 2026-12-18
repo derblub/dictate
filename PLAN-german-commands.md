@@ -245,10 +245,12 @@ that the recognizer already wrote are never turned back into words; mixed forms 
 Month names include `Jänner` and `Feber` (AT) and are never replaced by `Januar` or `Februar`.
 
 Phone numbers (D3, review of PR #81): each region groups only its own mobile prefixes, each with the lengths of its
-numbering plan, the leading `0` included. DE: (0)15 twelve digits (Bundesnetzagentur, „Länge der Rufnummernblöcke
-(Mobile Dienste)“), (0)16 and (0)17 eleven or twelve; no German area code starts with `01` (Bundesnetzagentur, „Länge
-von Ortsnetzrufnummern“). AT: ten to 13 digits (RTR, KEM-V 2009 § 61: a three-digit mobile code and seven to nine
-digits, ten for older numbers; the mobile ranges hold no landline). CH: `068`, `069`, `072`, `073`, `075` to `079`, ten
+numbering plan, the leading `0` included. DE: (0)15, (0)16 and (0)17 are the numbers for mobile services
+(Bundesnetzagentur, numbering overview); (0)15 twelve digits („Länge der Rufnummernblöcke (Mobile Dienste)“), (0)16
+and (0)17 eleven or twelve (the lengths in use; not in that list). AT: KEM-V 2009 § 61 (1), a three-digit mobile
+code from 650–653, 655, 657, 659–661, 663–699 and seven to nine digits, so 11 to 13; ten digits are accepted as an
+assumption for older numbers (not in § 61; the ranges hold no landline, so the grouping cannot show a wrong area
+code; for Daniel). CH: `068`, `069`, `072`, `073`, `075` to `079`, ten
 digits (BAKOM, SR 784.101.113/2.2, 5.5.3). The lists are not shared between DE and AT: a German prefix is the start of
 Vienna numbers (`01 71…`) and every Austrian prefix the start of a German area code (`06502`, `0661`, `069`), at
 overlapping lengths, and a wrong grouping shows a wrong area code. So until the region option (G4) the service, which

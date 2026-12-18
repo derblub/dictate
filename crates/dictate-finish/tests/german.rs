@@ -180,25 +180,32 @@ fn no_command_corpus_unchanged() {
     assert!(bad.is_empty(), "{} false commands\n{}", bad.len(), bad.join("\n"));
 }
 
+/// Rows whose text differs in `auto`: there the number stage leaves the recognizer's digits, `%` and times as they
+/// are (review of PR #81, S8). Row id and the text in `auto`, the same in every region of the row.
+const AUTO_DIFFERS: &[(&str, &str)] = &[
+    ("n16", "Das kostet 24 Euro 90."),
+    // Only the spoken cents change
+    ("n21", "Das kostet 19 Euro 99"),
+    ("n26", "Der Bus fährt um 8 Uhr 15"),
+    ("n27", "Um 14.30 Uhr geht es los"),
+    ("n28", "Das sind 50 Prozent"),
+    ("n45", "Das kostet 24,90 Euro"),
+    ("n46", "Das sind 50% mehr"),
+    ("n51", "Das Auto kostet 1.200,50 Euro"),
+];
+
 /// With `language = "auto"` both tables are active and each context list applies to its own phrases, so every row
-/// that does not depend on D1 (English single words) and every corpus line give the same text as in German dictation.
-/// Rows with the recognizer's digits are the exception: in `auto` the number stage leaves them as they are (review S8),
-/// so there every digit token of the input must still be in the output.
+/// that does not depend on D1 (English single words) and every corpus line give the same text as in German dictation,
+/// except the rows of [`AUTO_DIFFERS`].
 #[test]
 fn set_and_corpus_hold_in_auto() {
     let mut bad = Vec::new();
     let both = |region| Lang { language: Language::Both, region };
     for r in rows().into_iter().filter(|r| !r.decision.contains("D1")) {
+        let expected = AUTO_DIFFERS.iter().find(|(id, _)| *id == r.id).map_or(r.expected.as_str(), |(_, t)| t);
         for &reg in &r.regions {
             let got = text(apply(&r.input, both(reg)));
-            if r.input.contains(|c: char| c.is_ascii_digit()) {
-                let digits = r.input.split_whitespace().map(|t| t.trim_end_matches(['.', ',', '!', '?'])).filter(|t| t.contains(|c: char| c.is_ascii_digit()));
-                if let Some(t) = digits.into_iter().find(|t| !got.contains(t)) {
-                    bad.push(format!("{} [{reg:?}] {:?} -> {got:?} (lost {t:?})", r.id, r.input));
-                }
-                continue;
-            }
-            if got != r.expected {
+            if got != expected {
                 bad.push(format!("{} [{reg:?}] {:?} -> {got:?}", r.id, r.input));
             }
         }

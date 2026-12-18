@@ -133,7 +133,8 @@ pub fn set_first_case(text: &str, on: bool) -> String {
     let Some(start) = text.find(|c: char| c.is_alphanumeric()) else {
         return text.to_string();
     };
-    if !text[start..].starts_with(char::is_alphabetic) {
+    // A number, or a word the number stage wrote (`CHF 24.90`): marked characters keep their case
+    if !text[start..].starts_with(char::is_alphabetic) || text[..start].ends_with(KEEP) {
         return text.to_string();
     }
     let word_end = text[start..].find(|c: char| !c.is_alphanumeric()).map(|i| start + i).unwrap_or(text.len());
@@ -203,5 +204,9 @@ mod tests {
             assert_eq!(set_first_case(text, on), text, "{text}");
         }
         assert_eq!(set_first_case("„13 Gäste", false), "„13 Gäste");
+        let chf: String = "CHF".chars().flat_map(|c| [KEEP, c]).collect();
+        assert_eq!(set_first_case(&format!("{chf} 24.90 kostet das"), false).replace(KEEP, ""), "CHF 24.90 kostet das");
+        // A spoken opening quote carries KEEP; the word after it is still the first word
+        assert_eq!(set_first_case(&format!("{KEEP}„hallo"), true), format!("{KEEP}„Hallo"));
     }
 }

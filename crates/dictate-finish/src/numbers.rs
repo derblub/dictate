@@ -182,17 +182,17 @@ struct Mobile {
     max: usize,
 }
 
-/// Germany. Source: Bundesnetzagentur, „Länge der Rufnummernblöcke (Mobile Dienste)“: numbers in (0)15 have eleven
-/// digits without the `0`. (0)16 and (0)17 are not in that list; numbers in use have ten or eleven digits. Area codes
-/// have two to five digits after the `0` and none starts with `1` (Bundesnetzagentur, „Länge von
-/// Ortsnetzrufnummern“), so in Germany a mobile prefix cannot be a landline.
+/// Germany. Sources: Bundesnetzagentur, numbering overview: (0)15, (0)16 and (0)17 are numbers for mobile services,
+/// so in Germany a mobile prefix cannot be a landline; „Länge der Rufnummernblöcke (Mobile Dienste)“: numbers in (0)15
+/// have eleven digits without the `0`. (0)16 and (0)17 are not in that list; numbers in use have ten or eleven.
 const MOBILE_DE: &[Mobile] = &[
     Mobile { prefixes: &["0151", "0152", "0155", "0157", "0159"], min: 12, max: 12 },
     Mobile { prefixes: &["0160", "0162", "0163", "0170", "0171", "0172", "0173", "0174", "0175", "0176", "0177", "0178", "0179"], min: 11, max: 12 },
 ];
-/// Austria. Source: RTR, KEM-V 2009 § 61 (mobile numbers: a three-digit code from the ranges 650–653, 655, 657,
-/// 659–661 and 663–699 and a subscriber number of seven to nine digits; a national number has at most 13 digits).
-/// Ten digits are accepted for older six-digit subscriber numbers: no Austrian landline lies in these ranges.
+/// Austria. Source: KEM-V 2009 § 61 (1): „Mobile Rufnummern bestehen aus einer dreistelligen Bereichskennzahl und
+/// einer sieben- bis neunstelligen Teilnehmernummer“, in the ranges 650–653, 655, 657, 659–661 and 663–699; that is 11
+/// to 13 digits. Ten digits (a six-digit subscriber number) are an assumption, not in § 61: the ranges hold no landline,
+/// so grouping a shorter number cannot show a wrong area code.
 const MOBILE_AT: &[Mobile] =
     &[Mobile { prefixes: &["0650", "0660", "0661", "0664", "0670", "0676", "0677", "0678", "0680", "0681", "0688", "0699"], min: 10, max: 13 }];
 /// Switzerland. Source: BAKOM, SR 784.101.113/2.2, section 5.5.3 (mobile numbers `0yz abc xxxx`, yz = 68, 69, 72, 73,
@@ -299,6 +299,8 @@ struct Parser<'w, 'a> {
     region: Region,
     mode: Mode,
     rules: Rules<'w>,
+    /// The text has no capital letter, so a noun cannot be told by its case
+    all_lower: bool,
 }
 
 /// Separator of thousands (D2).
@@ -373,7 +375,7 @@ impl<'w, 'a> Parser<'w, 'a> {
     /// Word `k` continues the expression and is capitalised: the recognizer writes nouns so, and a small number
     /// before one is a count („zwei Leute“), not minutes or cents.
     fn noun(&self, k: usize) -> bool {
-        self.joinable(k) && self.w[k].core.starts_with(char::is_uppercase)
+        self.joinable(k) && (self.all_lower || self.w[k].core.starts_with(char::is_uppercase))
     }
 
     /// A run of spoken digits at `i` is a digit string: two or more starting with `null` and not only zeros, or five
@@ -633,7 +635,7 @@ impl<'w, 'a> Parser<'w, 'a> {
             while self.joinable(end) {
                 let (next, g) = if digit_word(&self.w[end].norm).is_some() {
                     self.digit_run(end)
-                } else if let Some(v) = self.w[end].card.filter(|v| (10..=99).contains(v)) {
+                } else if let Some(v) = self.w[end].card.filter(|v| (10..=999).contains(v)) {
                     (end + 1, v.to_string())
                 } else {
                     break;
@@ -678,7 +680,9 @@ impl<'w, 'a> Parser<'w, 'a> {
         if i > 0 && self.joinable(i) {
             let colloquial = match self.w[i - 1].norm.as_str() {
                 "halb" | "viertel" | "dreiviertel" => true,
-                "nach" | "vor" => i >= 2 && self.joinable(i - 1) && is_number(&self.w[i - 2].norm),
+                "nach" | "vor" => {
+                    i >= 2 && self.joinable(i - 1) && (is_number(&self.w[i - 2].norm) || matches!(self.w[i - 2].norm.as_str(), "viertel" | "dreiviertel"))
+                }
                 _ => false,
             };
             if colloquial {
@@ -698,15 +702,13 @@ impl<'w, 'a> Parser<'w, 'a> {
         }
     }
 
-    /// Minutes after `Uhr` at `k`: the index of their last word and the value. `Minuten` after them belongs to the
-    /// time; one bare digit before a noun is a count („um acht Uhr zwei Leute“).
+    /// Minutes after `Uhr` at `k`: the index of their last word and the value. Not before `Minuten`, and one bare digit
+    /// before a noun is a count („um acht Uhr zwei Leute“).
     fn minutes(&self, k: usize) -> Option<(usize, u64)> {
         let (end, m, bare) = self.small_part(k)?;
-        if m > 59 || self.unit_word(end) {
+        // „acht Uhr dreißig Minuten“ may be a time or a duration after it: the words stay numbers, no time
+        if m > 59 || self.unit_word(end) || self.is(end, "minuten") {
             return None;
-        }
-        if self.is(end, "minuten") {
-            return Some((end, m));
         }
         (!(bare && self.noun(end))).then_some((end - 1, m))
     }
@@ -800,7 +802,8 @@ pub(crate) fn rewrite<'r>(raw: &'r str, region: Region, mode: Mode, rules: Rules
     if !words.iter().any(numeric) {
         return Cow::Borrowed(raw);
     }
-    let p = Parser { w: &words, region, mode, rules };
+    let all_lower = !raw.chars().any(char::is_uppercase);
+    let p = Parser { w: &words, region, mode, rules, all_lower };
     let mut out = String::with_capacity(raw.len() * 2);
     let mut changed = false;
     let mut i = 0;
@@ -1019,8 +1022,9 @@ mod tests {
         assert_eq!(run(at, Region::De), "0664123456");
         assert_eq!(run("null eins sieben eins zwölf vierunddreißig sechsundfünfzig achtundsiebzig", Region::De), "0171 12 34 56 78");
         assert_eq!(run("null sechs sechs vier eins zwei drei vierundvierzig fünfundfünfzig", Region::At), "0664 123 44 55");
+        assert_eq!(run("null sechs sechs vier hundertdreiundzwanzig fünfundvierzig siebenundsechzig", Region::At), "0664 123 45 67");
         // A whole number does not take a count after it
-        assert_eq!(run("null sechs sechs vier zwölf vierunddreißig sechsundfünfzig zwanzig Leute", Region::At), "0664 12 34 56 20 Leute");
+        assert_eq!(run("null sechs sechs vier zwölf vierunddreißig sechsundfünfzig zwölf Leute", Region::At), "0664 12 34 56 zwölf Leute");
         assert_eq!(run("null sechs sechs vier eins zwei drei vier fünf sechs sieben zwanzig", Region::At), "0664 1234567 20");
         // Too short for a number with this prefix: the words stay
         assert_eq!(run("null sechs sechs vier zwölf Leute", Region::At), "0664 zwölf Leute");
@@ -1032,7 +1036,12 @@ mod tests {
         assert_eq!(run("ab neun Uhr drei Termine", Region::Ch), "ab 9 Uhr drei Termine");
         assert_eq!(run("um acht Uhr fünf treffen wir uns", Region::De), "um 8:05 treffen wir uns");
         assert_eq!(run("um acht Uhr null zwei Leute", Region::De), "um 8:02 Leute");
-        assert_eq!(run("um acht Uhr dreißig Minuten", Region::De), "um 8:30");
+        assert_eq!(run("um acht Uhr dreißig Minuten", Region::De), "um 8 Uhr 30 Minuten");
+        assert_eq!(run("um acht Uhr fünf Minuten Pause", Region::De), "um 8 Uhr fünf Minuten Pause");
+        // Without any capital letter every word after a bare digit may be the noun
+        assert_eq!(run("um acht uhr zwei leute", Region::De), "um 8 uhr zwei leute");
+        assert_eq!(run("hundert euro zwei jahre lang", Region::De), "100 € zwei jahre lang");
+        assert_eq!(run("um acht uhr fünf", Region::De), "um 8:05");
         assert_eq!(run("Wir zahlen hundert Euro zwei Jahre lang", Region::De), "Wir zahlen 100 € zwei Jahre lang");
         assert_eq!(run("zwanzig Euro drei Cent", Region::De), "20,03 €");
         assert_eq!(run("zwanzig Euro null fünf", Region::De), "20,05 €");
@@ -1043,6 +1052,7 @@ mod tests {
     fn colloquial_and_mixed_forms() {
         assert_eq!(run("um halb neun Uhr", Region::De), "um halb neun Uhr");
         assert_eq!(run("zwanzig nach acht Uhr", Region::De), "zwanzig nach acht Uhr");
+        assert_eq!(run("Viertel nach acht Uhr", Region::De), "Viertel nach acht Uhr");
         assert_eq!(run("nach vierzehn Uhr", Region::De), "nach 14 Uhr");
         assert_eq!(run("2 Tausend Leute", Region::De), "2 Tausend Leute");
         assert_eq!(run("die ersten August Tage", Region::De), "die ersten August Tage");

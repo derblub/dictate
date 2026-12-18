@@ -12,7 +12,7 @@
 #   DE and AT, each with a CH twin in Swiss spelling (l08, a75, a76, a77); n18 runs in DE and AT because CH groups
 #   with an apostrophe (CH twin n19); n12 runs in DE and AT (D3 groups the AT and DE prefixes in both). No expectation
 #   changed.
-# - version 1 (18.12.2026, review of PR #81): rows n53-n70, a78 and a79. n12 runs in AT only, because each region now
+# - version 1 (18.12.2026, review of PR #81): rows n53-n72, a78 and a79. n12 runs in AT only, because each region now
 #   groups only its own mobile prefixes (an Austrian prefix is a German area code); n20 names its source. No
 #   expectation changed.
 id	region	class	input	expected	decision	note
@@ -185,10 +185,12 @@ n62	*	number	Im Jahr zwanzig zwanzig war alles anders	Im Jahr 2020 war alles and
 n63	*	number	Es waren zwölf Punkt Zwei Tage später kam er	Es waren zwölf. Zwei Tage später kam er		a capitalised number word starts a sentence
 n64	*	number	Das ist null acht fünfzehn	Das ist 08/15		
 n65	*	number	Um halb neun Uhr geht es los	Um halb neun Uhr geht es los		colloquial time stays words
-n66	DE,AT	number	Wir treffen uns um acht Uhr dreißig Minuten	Wir treffen uns um 8:30	D2	
+n66	*	number	Wir treffen uns um acht Uhr dreißig Minuten	Wir treffen uns um 8 Uhr 30 Minuten	D2	a time or a duration: no time
 n67	*	number	Es kommen 2 Tausend Leute	Es kommen 2 Tausend Leute		Whisper-like mixed form stays
 n68	*	number	Die ersten August Tage sind warm	Die ersten August Tage sind warm		plural ordinal, no date
 n69	*	number	Eins zwei eins zwei Test	Eins zwei eins zwei Test		four digits without a cue word stay words
 n70	*	number	Die PIN ist vier sieben eins zwei	Die PIN ist 4712		four digits after a cue word
 a78	*	ambiguity	Ich warte auf Brüssel Punkt EU und USA streiten	Ich warte auf Brüssel. EU und USA streiten		rule 3: a capitalised label before an all-capital TLD
 a79	*	ambiguity	Die Seite ist beispiel Punkt AT	Die Seite ist beispiel.at		rule 3: all-capital TLD after a lowercase label
+n71	*	number	Es ist Viertel nach acht Uhr	Es ist Viertel nach acht Uhr		colloquial time stays words
+n72	*	number	wir treffen uns um acht uhr zwei leute kommen mit	wir treffen uns um 8 uhr zwei leute kommen mit	D2	without capitals every word may be the noun
