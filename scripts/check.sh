@@ -16,6 +16,9 @@
 #   deps    tests/deps/run.sh (tests of the check itself), then scripts/check-deps.sh: no workspace crate links a
 #           package that scripts/deps-policy.txt forbids for it (cargo tree, offline, no build; phase 1 plan, section
 #           2.2); a few seconds
+#   recorder Unit-Tests des Empfängers für Testdiktate vom Handy (tests/speech/test_recorder_server.py: Ids, Format,
+#           Größe, Header, Pfade, Dateirechte, Log); nur Python, unter 2 s. Die App unter android/testrecorder baut
+#           Gradle, nicht dieses Skript (android/testrecorder/README.md)
 #   licenses cargo deny --workspace check licenses (alle Mitglieder; Erlaubnisliste in deny.toml) und THIRD-PARTY-LICENSES.txt passend zu
 #           Cargo.lock und Toolchain (scripts/third-party-licenses.py --check); offline, ohne Build, unter 2 s
 #   clippy  cargo clippy --release --all-targets, Warnungen sind Fehler (alle Mitglieder des Workspace, `default-members`)
@@ -80,6 +83,7 @@ need_nested() {
 
 step_fmt() { cargo fmt --all --check -- --color never; }
 step_xref() { python3 scripts/module-xref.py --check; }
+step_recorder() { python3 -I tests/speech/test_recorder_server.py; }
 step_deps() { tests/deps/run.sh && scripts/check-deps.sh; }
 step_licenses() {
   need cargo-deny || return 1
@@ -127,9 +131,9 @@ step_gpu() {
 }
 
 # name, in der Reihenfolge, in der sie laufen (billig zuerst)
-steps=(fmt xref deps licenses clippy unit wayland gui speech gpu)
+steps=(fmt xref deps recorder licenses clippy unit wayland gui speech gpu)
 # Schritte ohne gemeinsame Sperre (je unter etwa 2 s, kein Build)
-cheap_steps=" fmt xref deps licenses "
+cheap_steps=" fmt xref deps recorder licenses "
 
 # Gemeinsame Sperre des Rechners nehmen (siehe Kopf): einmal je Lauf, wartend; Deskriptor 8 bleibt offen, die Kinder
 # erben ihn, die Sperre fällt mit dem letzten Prozess. Danach läuft dieser Prozess und jedes Kind mit `nice -n 10`.
