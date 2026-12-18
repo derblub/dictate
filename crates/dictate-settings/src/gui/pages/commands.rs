@@ -29,7 +29,7 @@ use egui::Ui;
 
 /// Rückfall, wenn kein Daemon läuft; sonst kommt die Tabelle per `{"cmd":"commands"}` aus der Pipeline
 /// (`src/pipeline/commands.rs`, dort die Quelle der Wahrheit).
-const COMMANDS: [(&str, &str, &str); 13] = [
+const COMMANDS: [(&str, &str, &str); 26] = [
     ("neue Zeile", "new line", "Line break"),
     ("neuer Absatz", "new paragraph", "Blank line"),
     ("Komma", "comma", "Types ,"),
@@ -39,6 +39,19 @@ const COMMANDS: [(&str, &str, &str); 13] = [
     ("Doppelpunkt", "colon", "Types :"),
     ("Semikolon", "semicolon", "Types ;"),
     ("Bindestrich", "hyphen", "Types - (no spaces)"),
+    ("Gedankenstrich", "em dash", "Types – (with spaces)"),
+    ("Anführungszeichen auf", "open quote", "Opening quote „ (CH «)"),
+    ("Anführungszeichen zu", "close quote", "Closing quote “ (CH »)"),
+    ("Klammer auf", "open bracket", "Types ( attached to the next word"),
+    ("Klammer zu", "close bracket", "Types ) attached to the word before"),
+    ("Auslassungspunkte", "ellipsis", "Types … (with a space before)"),
+    ("Schrägstrich", "slash", "Types / (no spaces)"),
+    ("Apostroph", "apostrophe", "Types ' (no spaces)"),
+    ("Sternchen", "asterisk", "Types * attached to the word before"),
+    ("Unterstrich", "underscore", "Types _ (no spaces)"),
+    ("At-Zeichen", "at sign", "Types @ (no spaces)"),
+    ("eckige Klammer auf", "open square bracket", "Types [ attached to the next word"),
+    ("eckige Klammer zu", "close square bracket", "Types ] attached to the word before"),
     ("lösch das letzte Wort", "delete last word", "Removes the last word of this dictation"),
     ("alles löschen", "scratch that", "Discards this dictation so far"),
     ("rückgängig", "undo that", "Deletes the previous dictation (say it alone)"),

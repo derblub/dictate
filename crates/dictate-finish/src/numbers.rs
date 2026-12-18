@@ -216,9 +216,18 @@ fn mobile_prefix(d: &str, lists: &[Mobile]) -> Option<&'static str> {
     lists.iter().find_map(|m| m.prefixes.iter().find(|p| d.starts_with(**p) && (m.min..=m.max).contains(&d.len())).copied())
 }
 
-/// The shortest valid length for a number starting with a mobile prefix of any region, if it starts with one.
-fn known_prefix_min(d: &str) -> Option<usize> {
-    [MOBILE_DE, MOBILE_AT, MOBILE_CH].iter().flat_map(|l| l.iter()).filter(|m| m.prefixes.iter().any(|p| d.starts_with(p))).map(|m| m.min).min()
+/// The shortest valid length for a number starting with a mobile prefix that pair collection (`phone`) takes seriously
+/// in `region`, if it starts with one: the own region's prefixes and those of the other regions, so that a number
+/// spoken in pairs stays one digit string (an Austrian number in Germany, which the service fills until the region
+/// option exists). In Austria the German list is left out: a German mobile prefix is the start of a Vienna landline
+/// number (`01 71…`), and pair collection after it swallows a count that follows a number of nine digits („… fünf sechs
+/// zwanzig Leute“; review of PR #81, R1).
+fn known_prefix_min(d: &str, region: Region) -> Option<usize> {
+    let lists: &[&[Mobile]] = match region {
+        Region::At => &[MOBILE_AT, MOBILE_CH],
+        _ => &[MOBILE_DE, MOBILE_AT, MOBILE_CH],
+    };
+    lists.iter().flat_map(|l| l.iter()).filter(|m| m.prefixes.iter().any(|p| d.starts_with(p))).map(|m| m.min).min()
 }
 
 /// Words that announce a code or number; after them four spoken digits are a digit string (`PIN vier sieben eins zwei`).
@@ -630,7 +639,7 @@ impl<'w, 'a> Parser<'w, 'a> {
         let mut groups: Vec<String> = Vec::new();
         let mut end = e;
         // Groups only while the number is still too short for its prefix: a whole number stays clear of a count after it
-        if let Some(min) = known_prefix_min(run).filter(|min| run.len() < *min) {
+        if let Some(min) = known_prefix_min(run, self.region).filter(|min| run.len() < *min) {
             let mut len = run.len();
             while self.joinable(end) {
                 let (next, g) = if digit_word(&self.w[end].norm).is_some() {
@@ -649,7 +658,7 @@ impl<'w, 'a> Parser<'w, 'a> {
                 end = next;
             }
             let all = format!("{run}{}", groups.concat());
-            if known_prefix_min(&all).is_none_or(|m| all.len() < m) {
+            if known_prefix_min(&all, self.region).is_none_or(|m| all.len() < m) {
                 // Not a whole number: the groups stay words
                 groups.clear();
                 end = e;
