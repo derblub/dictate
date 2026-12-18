@@ -45,6 +45,7 @@ struct Row {
     class: String,
     input: String,
     expected: String,
+    decision: String,
 }
 
 fn region(code: &str) -> Region {
@@ -65,7 +66,7 @@ fn rows() -> Vec<Row> {
             let c: Vec<&str> = l.split('\t').collect();
             assert_eq!(c.len(), 7, "row needs 7 columns: {l:?}");
             let regions = if c[1] == "*" { ALL_REGIONS.to_vec() } else { c[1].split(',').map(|r| region(r.trim())).collect() };
-            Row { id: c[0].into(), regions, class: c[2].into(), input: c[3].into(), expected: c[4].replace("\\n", "\n") }
+            Row { id: c[0].into(), regions, class: c[2].into(), input: c[3].into(), expected: c[4].replace("\\n", "\n"), decision: c[5].into() }
         })
         .collect();
     let mut ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
@@ -166,6 +167,45 @@ fn no_command_corpus_unchanged() {
         }
     }
     assert!(bad.is_empty(), "{} false commands\n{}", bad.len(), bad.join("\n"));
+}
+
+/// With `language = "auto"` both tables are active and each context list applies to its own phrases, so every row
+/// that does not depend on D1 (English single words) and every corpus line give the same text as in German dictation.
+#[test]
+fn set_and_corpus_hold_in_auto() {
+    let mut bad = Vec::new();
+    let both = |region| Lang { language: Language::Both, region };
+    for r in rows().into_iter().filter(|r| !r.decision.contains("D1")) {
+        for &reg in &r.regions {
+            let got = text(apply(&r.input, both(reg)));
+            if got != r.expected {
+                bad.push(format!("{} [{reg:?}] {:?} -> {got:?}", r.id, r.input));
+            }
+        }
+    }
+    for line in NO_COMMANDS.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+        let got = text(apply(line, both(Region::De)));
+        if got != line {
+            bad.push(format!("corpus {line:?} -> {got:?}"));
+        }
+    }
+    assert!(bad.is_empty(), "{} differences in auto\n{}", bad.len(), bad.join("\n"));
+}
+
+/// Every idiom of rule 5 appears in a row or corpus line that keeps it as words, so a wrong or dead entry shows up
+/// (review of PR #79, N4).
+#[test]
+fn every_idiom_is_exercised() {
+    let kept: Vec<String> = rows()
+        .into_iter()
+        .filter(|r| r.input == r.expected)
+        .map(|r| r.input)
+        .chain(NO_COMMANDS.lines().filter(|l| !l.starts_with('#')).map(str::to_string))
+        .map(|s| s.to_lowercase())
+        .collect();
+    for idiom in dictate_finish::rules::idioms() {
+        assert!(kept.iter().any(|s| s.contains(&idiom)), "no unchanged row or corpus line uses the idiom {idiom:?}");
+    }
 }
 
 /// Switching any rule off must break at least one row; a rule no row needs is dead or untested (section 5.4). The

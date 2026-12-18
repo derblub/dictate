@@ -5,7 +5,8 @@
 # the version.
 # Changes:
 # - version 1 (17.12.2026, block G1): seed rows of section 6.2 that need no new commands, numbers or regional output;
-#   rows l05-l07, e06-e12 and a24-a35 for the rules of block G1. Decisions D1, D6 and D7 as decided on 17.12.2026.
+#   rows l05-l07, e06-e19 and a24-a53 for the rules of block G1 and the review of PR #79. Decisions D1, D6 and D7 as
+#   decided on 17.12.2026.
 id	region	class	input	expected	decision	note
 p01	*	punct	Das ist erledigt Punkt	Das ist erledigt.		
 p02	AT	punct	Das passt Beistrich danke	Das passt, danke		Beistrich: Austrian form of the comma
@@ -57,3 +58,28 @@ a32	*	ambiguity	Toter Punkt erreicht	Toter Punkt erreicht		idiom without a deter
 a33	AT	ambiguity	Hier fehlt ein Beistrich	Hier fehlt ein Beistrich		
 a34	*	ambiguity	Am Punkt kommen wir nicht vorbei	Am Punkt kommen wir nicht vorbei		contracted preposition
 a35	*	ambiguity	Das Wetter ist gut Komma wir gehen	Das Wetter ist gut, wir gehen		
+e13	*	edit	Bitte nicht alles löschen.	Bitte nicht alles löschen.	D7	negation (review S4)
+e14	*	edit	Ich will heute endlich mal alles löschen.	Ich will heute endlich mal alles löschen.	D7	punctuated: the modal window is the whole clause (S4)
+e15	*	edit	Auf keinen Fall alles löschen.	Auf keinen Fall alles löschen.	D7	negation with kein… (S4)
+e16	*	edit	Alles löschen?	Alles löschen?	D7	a question mark after the phrase (S4)
+e17	*	edit	Er sagte: „Alles löschen!“ Dann ging er.	Er sagte: „Alles löschen!“ Dann ging er.	D7	quoted (S4)
+e18	*	edit	Vergiss es lösch alles		D7	es is no subject of lösch (S6)
+e19	*	edit	Ich hoffe, dass sie alles löschen.	Ich hoffe, dass sie alles löschen.	D7	subject agrees with löschen (S6)
+a36	*	ambiguity	Die Fragezeichen sind weg Punkt	Die Fragezeichen sind weg.		plural equals singular (S1)
+a37	*	ambiguity	Mit den Fragezeichen am Ende stimmt etwas nicht	Mit den Fragezeichen am Ende stimmt etwas nicht		dative plural (S1)
+a38	*	ambiguity	Das sind die Ausrufezeichen	Das sind die Ausrufezeichen		plural (S1)
+a39	*	ambiguity	Ich habe ein paar Fragezeichen	Ich habe ein paar Fragezeichen		quantifier paar (N5)
+a40	*	ambiguity	Das sind keine Fragezeichen	Das sind keine Fragezeichen		plural (S1)
+a41	*	ambiguity	Ist das alles Fragezeichen	Ist das alles?		minimal pair: alles is no determiner
+a42	*	ambiguity	Wer ist die Fragezeichen	Wer ist die Fragezeichen		limit of the rules: die as a pronoun before a plural-like noun
+a43	*	ambiguity	Das mag ich am meisten Punkt	Das mag ich am meisten.		adverbial superlative after am (S2)
+a44	*	ambiguity	Wir treffen uns am ersten Punkt der Liste	Wir treffen uns am ersten Punkt der Liste		minimal pair of a43: ordinal
+a45	*	ambiguity	Erledigst du das heute Fragezeichen	Erledigst du das heute?		adverb stop list (S2)
+a46	*	ambiguity	Ich finde das schade Komma aber egal	Ich finde das schade, aber egal		adverb stop list (S2)
+a47	*	ambiguity	Ich will den sehen Punkt	Ich will den sehen.		verb at the clause end after a modal (S2)
+a48	*	ambiguity	Hast du dem geschrieben Fragezeichen	Hast du dem geschrieben?		participle after an auxiliary (S2)
+a49	*	ambiguity	Ich habe den großen Punkt gesehen	Ich habe den großen Punkt gesehen		minimal pair of a47: the noun phrase goes on
+a50	*	ambiguity	der deutsche Bindestrich französische Vertrag	der deutsche-französische Vertrag		hyphen between two adjectives (S2)
+a51	*	ambiguity	Der kurze Bindestrich fehlt	Der kurze Bindestrich fehlt		minimal pair of a50
+a52	*	ambiguity	Zum einen Komma zum anderen Komma das passt	Zum einen, zum anderen, das passt		zum einen, zum anderen (S2)
+a53	*	ambiguity	Das ist kein Wunder Punkt	Das ist kein Wunder.		idiom words must be lowercase (S3)

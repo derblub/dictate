@@ -27,23 +27,38 @@
 //! Context rules that decide whether a command phrase is a command or an ordinary word
 //! (`PLAN-german-commands.md`, section 5.1).
 //!
-//! Every rule reads at most a few words around the phrase and uses static lists, so the command stage stays linear in
-//! the number of words. Each rule has a [`Rule`] value so a test can switch it off and prove that a row of the German
-//! test set needs it (rule coverage, section 5.4).
+//! Every rule reads a few words around the phrase (at most one clause) and uses static lists, so the command stage
+//! stays linear in the number of words. Each rule has a [`Rule`] value so a test can switch it off and prove that a row
+//! of the German test set needs it (rule coverage, section 5.4).
 //!
 //! German rules, in the order of section 5.1 as far as they exist without number handling:
 //! - 1 `wörtlich` before the phrase: handled by the `Literal` command itself.
-//! - 5 a fixed idiom (`Punkt für Punkt`, `ohne Punkt und Komma`): word ([`Rule::Idiom`]).
-//! - 6 a German determiner, quantifier or contracted preposition that agrees in gender with the command noun, with up to
-//!   two adjectives between them whose ending fits the determiner: word ([`Rule::Determiner`]). A capitalised word
-//!   between them is a noun and ends the look-back; in lowercase-only input only the word right before counts.
+//! - 5 a fixed idiom (`Punkt für Punkt`, `ohne Punkt und Komma`, `toter Punkt`): word ([`Rule::Idiom`]). The other
+//!   words of the idiom must be written lowercase by the recognizer unless they start a sentence („kein Wunder Punkt“
+//!   is a sentence end).
+//! - 6 a German determiner, quantifier or contracted preposition that agrees in gender or number with the command noun,
+//!   with up to two adjectives between them whose ending fits the determiner: word ([`Rule::Determiner`]).
+//!   - A capitalised word between them is a noun and ends the look-back; in lowercase-only input only the word right
+//!     before counts.
+//!   - Nouns whose plural equals the singular (`Fragezeichen`) also agree with plural determiners („die
+//!     Fragezeichen“, „ein paar Fragezeichen“).
+//!   - Not an adjective: adverbs of a stop list („das heute Fragezeichen“), an adverbial superlative after `am` („am
+//!     besten Komma“), „zum einen/anderen“, and a verb at the end of a clause with an auxiliary or modal verb („ich will
+//!     den sehen Punkt“, „hast du dem geschrieben Fragezeichen“). A hyphen between two adjectives with the same ending
+//!     joins them („der deutsche Bindestrich französische Vertrag“).
 //! - 8 otherwise: command.
 //!
 //! Rules 2, 3, 4 and 7 need numbers or domain names and come with the number stage.
 //!
-//! Scratch (`alles löschen` and its variants) has its own guard (decision D7): it counts only at the end of the
-//! dictation or right before a sentence mark of the recognizer, never within three words after a modal or auxiliary
-//! verb of the same clause and never right after a subject pronoun (then the phrase is a conjugated verb: „ich lösche alles“).
+//! Scratch (`alles löschen` and its variants) has its own guard (decision D7). It counts only at the end of the
+//! dictation or right before a sentence mark of the recognizer, and it is ordinary text
+//! - after a modal or auxiliary verb of the same clause (the whole clause when the recognizer wrote marks, otherwise
+//!   three words back),
+//! - after a negation of the same clause („bitte nicht alles löschen“, „auf keinen Fall alles löschen“),
+//! - right after a subject pronoun that agrees with the verb form („ich lösche alles“, „dass sie alles löschen“),
+//! - right before a question mark („alles löschen?“) and inside quotation marks („„Alles löschen!““).
+//!
+//! The English scratch phrases use the same guard with English lists while [`ENGLISH_SCRATCH_GUARD`] is on.
 
 use crate::commands::Tok;
 
@@ -52,22 +67,43 @@ use crate::commands::Tok;
 pub enum Rule {
     /// German, 5.1 rule 5: the word is part of a fixed idiom
     Idiom,
-    /// German, 5.1 rule 6: a determiner agreeing in gender, possibly with adjectives between
+    /// German, 5.1 rule 6: a determiner agreeing in gender or number, possibly with adjectives between
     Determiner,
     /// English: an article right before a single punctuation word („the period“)
     EnglishArticle,
     /// D7: scratch only at the end of the dictation or before a sentence mark of the recognizer
     ScratchEnd,
-    /// 5.1: scratch never shortly after a modal or auxiliary verb in the same clause („wir müssen heute alles löschen“)
+    /// 5.1: scratch never after a modal or auxiliary verb in the same clause („wir müssen heute alles löschen“)
     ScratchModal,
-    /// Scratch never right after a subject pronoun („ich lösche alles“)
+    /// Scratch never right after a subject pronoun that agrees with the verb form („ich lösche alles“)
     ScratchSubject,
+    /// Scratch never after a negation in the same clause („bitte nicht alles löschen“)
+    ScratchNegation,
+    /// Scratch never right before a question mark („alles löschen?“)
+    ScratchQuestion,
+    /// Scratch never inside quotation marks („„Alles löschen!““)
+    ScratchQuote,
 }
 
 impl Rule {
     /// Every rule, for the rule-coverage test.
-    pub const ALL: &'static [Rule] = &[Rule::Idiom, Rule::Determiner, Rule::EnglishArticle, Rule::ScratchEnd, Rule::ScratchModal, Rule::ScratchSubject];
+    pub const ALL: &'static [Rule] = &[
+        Rule::Idiom,
+        Rule::Determiner,
+        Rule::EnglishArticle,
+        Rule::ScratchEnd,
+        Rule::ScratchModal,
+        Rule::ScratchSubject,
+        Rule::ScratchNegation,
+        Rule::ScratchQuestion,
+        Rule::ScratchQuote,
+    ];
 }
+
+/// Whether the English scratch phrases („scratch that“, „delete everything“) get the scratch guard. Open question to
+/// Daniel (review of PR #79, S6): if D7 does not cover English, set this to `false` and English scratch counts
+/// everywhere, as before.
+pub const ENGLISH_SCRATCH_GUARD: bool = true;
 
 /// Rules switched off; empty in production. Only the rule-coverage test switches rules off.
 #[derive(Debug, Clone, Copy, Default)]
@@ -81,15 +117,17 @@ impl Rules<'_> {
     }
 }
 
-/// Grammatical gender of a command noun.
+/// Grammatical gender of a command noun, or the plural.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gender {
     M,
     F,
     N,
+    /// Plural; only for nouns whose plural equals the singular ([`plural_same`])
+    Pl,
 }
 
-use Gender::{F, M, N};
+use Gender::{Pl, F, M, N};
 
 /// Gender of the head noun (the last word, lowercase) of a German command phrase that is also an ordinary noun.
 /// Every German punctuation, hyphen and break phrase must have an entry (unit test in `commands.rs`).
@@ -115,21 +153,31 @@ pub fn gender_of(head: &str) -> Option<Gender> {
     HEAD_GENDER.iter().find(|(w, _)| *w == head).map(|(_, g)| *g)
 }
 
-/// Determiners and the gender and adjective ending each one allows in the singular (any case): „der“ is masculine
-/// nominative (der neue Punkt) or feminine genitive and dative (der neuen Zeile).
+/// The plural of the head noun is the same word („die Fragezeichen“): every `…zeichen`.
+pub fn plural_same(head: &str) -> bool {
+    head.ends_with("zeichen")
+}
+
+/// Determiners and the gender and adjective ending each one allows (any case): „der“ is masculine nominative (der neue
+/// Punkt), feminine genitive and dative (der neuen Zeile) or genitive plural (der neuen Fragezeichen).
 fn determiner(w: &str) -> &'static [(Gender, &'static str)] {
-    // Weak declension after definite-like words, mixed declension after ein-like words
-    const DER: &[(Gender, &str)] = &[(M, "e"), (F, "en")];
-    const DIE: &[(Gender, &str)] = &[(F, "e")];
+    // Weak declension after definite-like words, mixed declension after ein-like words, strong after quantifiers
+    const DER: &[(Gender, &str)] = &[(M, "e"), (F, "en"), (Pl, "en")];
+    const DIE: &[(Gender, &str)] = &[(F, "e"), (Pl, "en")];
     const DAS: &[(Gender, &str)] = &[(N, "e")];
-    const DEN: &[(Gender, &str)] = &[(M, "en")];
+    const DEN: &[(Gender, &str)] = &[(M, "en"), (Pl, "en")];
     const DEM: &[(Gender, &str)] = &[(M, "en"), (N, "en")];
     const DIESES: &[(Gender, &str)] = &[(N, "e"), (M, "en"), (N, "en")];
     const EIN: &[(Gender, &str)] = &[(M, "er"), (N, "es")];
     const EINE: &[(Gender, &str)] = &[(F, "e")];
+    const EINEN: &[(Gender, &str)] = &[(M, "en")];
     const EINER: &[(Gender, &str)] = &[(F, "en")];
+    const KEINE: &[(Gender, &str)] = &[(F, "e"), (Pl, "en")];
+    const KEINER: &[(Gender, &str)] = &[(F, "en"), (Pl, "en")];
     const ZUR: &[(Gender, &str)] = &[(F, "en")];
     const INS: &[(Gender, &str)] = &[(N, "e")];
+    const STRONG_PL: &[(Gender, &str)] = &[(Pl, "e"), (Pl, "en")];
+    const ALLE: &[(Gender, &str)] = &[(Pl, "en")];
     match w {
         "der" => DER,
         "die" => DIE,
@@ -140,6 +188,9 @@ fn determiner(w: &str) -> &'static [(Gender, &'static str)] {
         "am" | "beim" | "im" | "vom" | "zum" => DEM,
         "zur" => ZUR,
         "ins" | "ans" | "aufs" | "durchs" | "fürs" | "ums" => INS,
+        // plural quantifiers („ein paar Fragezeichen“)
+        "paar" | "einige" | "viele" | "mehrere" | "wenige" => STRONG_PL,
+        "alle" | "beide" | "beiden" | "allen" => ALLE,
         _ => {
             const WEAK: &[&str] = &["dies", "jed", "jen", "welch"];
             const MIXED: &[&str] = &["ein", "kein", "mein", "dein", "unser", "euer", "eur"];
@@ -154,13 +205,17 @@ fn determiner(w: &str) -> &'static [(Gender, &'static str)] {
                 };
             }
             if let Some(stem) = MIXED.iter().find(|s| w.starts_with(**s)) {
-                // „unser“ itself is the bare form, „unsere“ etc. carry the ending
+                // „unser“ itself is the bare form, „unsere“ etc. carry the ending; „ein“ has no plural
+                let singular = *stem == "ein";
                 return match &w[stem.len()..] {
                     "" if *stem != "eur" => EIN,
-                    "e" => EINE,
+                    "e" if singular => EINE,
+                    "e" => KEINE,
+                    "en" if singular => EINEN,
                     "en" => DEN,
                     "em" | "es" => DEM,
-                    "er" => EINER,
+                    "er" if singular => EINER,
+                    "er" => KEINER,
                     _ => &[],
                 };
             }
@@ -169,16 +224,112 @@ fn determiner(w: &str) -> &'static [(Gender, &'static str)] {
     }
 }
 
-/// A word that can be an inflected adjective: lowercase, letters only, ending in -e, -en, -er, -es or -em.
+/// Lowercase words ending like an adjective that are adverbs, prepositions, conjunctions or pronouns.
+const NOT_ADJECTIVES: &[&str] = &[
+    "heute",
+    "gerne",
+    "schade",
+    "alleine",
+    "lange",
+    "bitte",
+    "gerade",
+    "ohne",
+    "eben",
+    "oben",
+    "unten",
+    "hinten",
+    "vorne",
+    "innen",
+    "außen",
+    "neben",
+    "morgen",
+    "selten",
+    "immer",
+    "wieder",
+    "weiter",
+    "aber",
+    "oder",
+    "später",
+    "früher",
+    "lieber",
+    "eher",
+    "sicher",
+    "unter",
+    "über",
+    "hinter",
+    "außer",
+    "gegen",
+    "danke",
+    "irgendwie",
+    "wie",
+    "nie",
+    "sie",
+    "ihnen",
+    "denen",
+    "deren",
+    "dessen",
+    "ihre",
+    "ihren",
+    "ihrem",
+    "ihrer",
+    "ihres",
+    "seine",
+    "seinen",
+    "seinem",
+    "seiner",
+    "seines",
+    "selber",
+    "jeder",
+    "sehr",
+    "gleiche",
+    "ebene",
+];
+
+/// A word that can be an inflected adjective: lowercase, letters only, ending in -e, -en, -er, -es or -em, not on
+/// the stop list.
 fn adjective_like(t: &Tok) -> bool {
     let w = t.orig;
-    w.chars().next().is_some_and(char::is_lowercase) && w.chars().all(char::is_alphabetic) && ["e", "en", "er", "es", "em"].iter().any(|e| w.ends_with(e))
+    w.chars().next().is_some_and(char::is_lowercase)
+        && w.chars().all(char::is_alphabetic)
+        && ["e", "en", "er", "es", "em"].iter().any(|e| w.ends_with(e))
+        && !NOT_ADJECTIVES.contains(&t.norm.as_str())
 }
 
-/// Rule 6: the German phrase starting at `start` reads as a noun phrase. `gender` is the gender of its head noun and
-/// `inner_adjs` its own leading adjectives in lowercase („neue“ of „neue Zeile“). `all_lower` is true when the whole
-/// dictation has no capital letter; then no adjective outside the phrase is accepted.
-pub(crate) fn determiner_before(toks: &[Tok], start: usize, gender: Gender, inner_adjs: &[&str], all_lower: bool) -> bool {
+/// Auxiliary and modal verbs: with one of them in the clause, a lowercase -en word at the end of the clause is a verb
+/// („ich will den sehen“, „ich habe dem geholfen“).
+const DE_AUXILIARIES: &[&str] =
+    &["habe", "hast", "hat", "haben", "habt", "hatte", "hattest", "hatten", "bin", "bist", "ist", "sind", "seid", "war", "warst", "waren"];
+
+/// Ordinals that stay adjectives after `am` although they end in -sten („am ersten Punkt“).
+const ORDINALS_STEN: &[&str] = &["ersten", "letzten", "nächsten"];
+
+/// The token at `k` is the last word of its clause: the end of the dictation, a mark of the recognizer on it, or a
+/// capitalised word after it (a new sentence in unpunctuated text).
+fn ends_clause(toks: &[Tok], k: usize) -> bool {
+    toks[k].trailing_mark || toks.get(k + 1).is_none_or(|t| t.orig.chars().next().is_some_and(char::is_uppercase))
+}
+
+/// The clause before `start`, back to the last mark of the recognizer.
+fn clause_before<'t, 'a>(toks: &'t [Tok<'a>], start: usize) -> &'t [Tok<'a>] {
+    let n = toks[..start].iter().rev().take_while(|t| !t.trailing_mark).count();
+    &toks[start - n..start]
+}
+
+/// Rule 6: the German phrase at `start..end` reads as a noun phrase. `gender` is the gender of its head noun,
+/// `plural` whether that noun also reads as a plural, `inner_adjs` its own leading adjectives in lowercase („neue“ of
+/// „neue Zeile“) and `hyphen` whether the phrase is the hyphen command. `all_lower` is true when the whole dictation
+/// has no capital letter; then no adjective outside the phrase is accepted.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn determiner_before(
+    toks: &[Tok],
+    start: usize,
+    end: usize,
+    gender: Gender,
+    plural: bool,
+    inner_adjs: &[&str],
+    hyphen: bool,
+    all_lower: bool,
+) -> bool {
     let max_outer = if all_lower { 0 } else { 2 };
     let mut outer: Vec<&str> = Vec::new();
     let mut j = start;
@@ -192,7 +343,9 @@ pub(crate) fn determiner_before(toks: &[Tok], start: usize, gender: Gender, inne
         }
         let forms = determiner(&t.norm);
         if !forms.is_empty() {
-            return forms.iter().any(|(g, ending)| *g == gender && outer.iter().chain(inner_adjs.iter()).all(|a| a.ends_with(ending)));
+            let agrees =
+                forms.iter().any(|(g, ending)| (*g == gender || (plural && *g == Pl)) && outer.iter().chain(inner_adjs.iter()).all(|a| a.ends_with(ending)));
+            return agrees && !adverbial(toks, j, end, &outer, hyphen);
         }
         if outer.len() < max_outer && adjective_like(t) {
             outer.push(&t.norm);
@@ -203,30 +356,73 @@ pub(crate) fn determiner_before(toks: &[Tok], start: usize, gender: Gender, inne
     false
 }
 
-/// Rule 5: fixed idioms in which a punctuation word is an ordinary word (lowercase, word by word).
-const IDIOMS: &[&[&str]] = &[
-    &["punkt", "für", "punkt"],
-    &["ohne", "punkt", "und", "komma"],
-    &["toter", "punkt"],
-    &["toten", "punkt"],
-    &["wunder", "punkt"],
-    &["wunden", "punkt"],
-    &["springende", "punkt"],
-    &["springenden", "punkt"],
-    &["schwacher", "punkt"],
-    &["schwachen", "punkt"],
-];
+/// The words between the determiner at `det` and the phrase ending at `end` are not adjectives of the phrase's noun
+/// after all. `outer` holds them, nearest first.
+fn adverbial(toks: &[Tok], det: usize, end: usize, outer: &[&str], hyphen: bool) -> bool {
+    let Some(&nearest) = outer.first() else { return false };
+    let d = toks[det].norm.as_str();
+    // „am besten Komma“, „am meisten Punkt“: adverbial superlative
+    if d == "am" && outer.iter().any(|a| a.ends_with("sten") && !ORDINALS_STEN.contains(a)) {
+        return true;
+    }
+    // „zum einen Komma zum anderen Komma“
+    if d == "zum" && matches!(outer, ["einen"] | ["anderen"]) {
+        return true;
+    }
+    // „ich will den sehen Punkt“, „hast du dem geschrieben Fragezeichen“: an -en verb at the end of a clause with an
+    // auxiliary or modal verb
+    if outer.len() == 1
+        && nearest.ends_with("en")
+        && ends_clause(toks, end - 1)
+        && clause_before(toks, det).iter().any(|t| DE_AUXILIARIES.contains(&t.norm.as_str()) || DE_MODALS.contains(&t.norm.as_str()))
+    {
+        return true;
+    }
+    // „der deutsche Bindestrich französische Vertrag“: the hyphen joins two adjectives with the same ending
+    if hyphen {
+        if let Some(next) = toks.get(end) {
+            let ending = ["en", "er", "es", "em", "e"].iter().find(|e| nearest.ends_with(**e));
+            if !toks[end - 1].trailing_mark && adjective_like(next) && ending.is_some_and(|e| next.norm.ends_with(e)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Rule 5: fixed idioms in which a punctuation word is an ordinary word (lowercase, word by word). Idioms that rule 6
+/// already covers („der springende Punkt“, „einen wunden Punkt“) are not listed.
+const IDIOMS: &[&[&str]] = &[&["punkt", "für", "punkt"], &["ohne", "punkt", "und", "komma"], &["toter", "punkt"]];
+
+/// The idioms of rule 5, for the per-entry coverage test.
+#[doc(hidden)]
+pub fn idioms() -> impl Iterator<Item = String> {
+    IDIOMS.iter().map(|i| i.join(" "))
+}
+
+/// The token at `k` starts a sentence: the first token, or one after a sentence mark of the recognizer.
+fn sentence_start(toks: &[Tok], k: usize) -> bool {
+    k == 0 || ends_sentence(&toks[k - 1])
+}
 
 /// Rule 5: the token at `i` is part of an idiom of [`IDIOMS`].
 pub(crate) fn in_idiom(toks: &[Tok], i: usize) -> bool {
     let w = toks[i].norm.as_str();
     IDIOMS.iter().any(|idiom| {
         idiom.iter().enumerate().filter(|(_, x)| **x == w).any(|(k, _)| {
-            i >= k
-                && i - k + idiom.len() <= toks.len()
-                && toks[i - k..i - k + idiom.len()].iter().zip(idiom.iter()).all(|(t, x)| t.norm == *x)
+            if i < k || i - k + idiom.len() > toks.len() {
+                return false;
+            }
+            let span = i - k..i - k + idiom.len();
+            span.clone().zip(idiom.iter()).all(|(m, x)| {
+                let t = &toks[m];
+                // The other words must be lowercase as written unless they start a sentence: „kein Wunder Punkt“ is
+                // the noun „Wunder“ and a sentence end
+                let case_ok = matches!(*x, "punkt" | "komma") || sentence_start(toks, m) || t.orig.chars().next().is_some_and(char::is_lowercase);
+                t.norm == *x && case_ok
+            })
                 // a recognizer mark inside the idiom breaks it
-                && toks[i - k..i - k + idiom.len() - 1].iter().all(|t| !t.trailing_mark)
+                && toks[span.start..span.end - 1].iter().all(|t| !t.trailing_mark)
         })
     })
 }
@@ -238,10 +434,10 @@ pub(crate) fn english_article_before(toks: &[Tok], i: usize) -> bool {
     i > 0 && !toks[i - 1].trailing_mark && EN_ARTICLES.contains(&toks[i - 1].norm.as_str())
 }
 
-/// How many words before a scratch phrase the modal guard reads.
-const MODAL_WINDOW: usize = 3;
+/// How many words before a scratch phrase the modal and negation guards read in unpunctuated input.
+const UNPUNCTUATED_WINDOW: usize = 3;
 
-/// German modal and auxiliary verb forms; scratch shortly after one in the same clause is ordinary text.
+/// German modal and auxiliary verb forms; scratch after one in the same clause is ordinary text.
 const DE_MODALS: &[&str] = &[
     "muss",
     "musst",
@@ -299,9 +495,17 @@ const DE_MODALS: &[&str] = &[
 ];
 /// English modal verbs and the infinitive marker.
 const EN_MODALS: &[&str] = &["should", "must", "can", "could", "will", "would", "might", "may", "shall", "to", "let's", "lets"];
-/// Subject pronouns: right before a scratch phrase they make it a conjugated verb.
-const DE_SUBJECTS: &[&str] = &["ich", "du", "er", "sie", "es", "wir", "ihr", "man"];
+/// German negations; a word starting with `kein` counts too („auf keinen Fall“).
+const DE_NEGATIONS: &[&str] = &["nicht", "nie", "niemals", "nichts"];
+const EN_NEGATIONS: &[&str] = &["not", "don't", "never", "no"];
+/// Subject pronouns that agree with the verb form of a German scratch phrase: „ich lösch(e) alles“, „wir/sie …
+/// alles löschen“. „es“ is no subject here („vergiss es lösch alles“).
+const DE_SUBJECTS_FIRST_PERSON: &[&str] = &["ich"];
+const DE_SUBJECTS_PLURAL: &[&str] = &["wir", "sie"];
 const EN_SUBJECTS: &[&str] = &["i", "you", "he", "she", "we", "they"];
+
+/// Opening quotation marks.
+const OPENING_QUOTES: &[char] = &['„', '“', '"', '«', '»', '‚', '\'', '‹'];
 
 /// Sentence marks of the recognizer after which a scratch phrase counts (D7).
 fn ends_sentence(t: &Tok) -> bool {
@@ -310,20 +514,39 @@ fn ends_sentence(t: &Tok) -> bool {
 
 /// Scratch guard: the scratch phrase at `start..end` is ordinary text. `german` selects the word lists.
 pub(crate) fn scratch_is_text(toks: &[Tok], start: usize, end: usize, german: bool, rules: Rules) -> bool {
-    if rules.on(Rule::ScratchEnd) && end < toks.len() && !ends_sentence(&toks[end - 1]) {
+    let last = &toks[end - 1];
+    if rules.on(Rule::ScratchEnd) && end < toks.len() && !ends_sentence(last) {
         return true;
     }
-    let (modals, subjects) = if german { (DE_MODALS, DE_SUBJECTS) } else { (EN_MODALS, EN_SUBJECTS) };
+    // „Alles löschen?“ asks, it does not order
+    if rules.on(Rule::ScratchQuestion) && last.orig.trim_end_matches(['"', '\'', '“', '”', '»', '«', ')']).ends_with('?') {
+        return true;
+    }
+    // „Er sagte: „Alles löschen!““: quoted, not said to dictate
+    let first = &toks[start];
+    let quoted = first.orig.starts_with(OPENING_QUOTES) || (start > 0 && toks[start - 1].orig.chars().all(|c| OPENING_QUOTES.contains(&c)));
+    if rules.on(Rule::ScratchQuote) && quoted {
+        return true;
+    }
+    let subjects: &[&str] = match (german, first.norm.starts_with("lösch")) {
+        (true, true) => DE_SUBJECTS_FIRST_PERSON,
+        (true, false) => DE_SUBJECTS_PLURAL,
+        (false, _) => EN_SUBJECTS,
+    };
     if rules.on(Rule::ScratchSubject) && start > 0 && !toks[start - 1].trailing_mark && subjects.contains(&toks[start - 1].norm.as_str()) {
         return true;
     }
-    if rules.on(Rule::ScratchModal) {
-        // At most three words back (section 5.1), and not past a mark of the recognizer: the word carrying it ends the
-        // clause before. Unpunctuated text is one long clause, so a wider look-back would block a real scratch
-        let clause = toks[..start].iter().rev().take(MODAL_WINDOW).take_while(|t| !t.trailing_mark).count();
-        if toks[start - clause..start].iter().any(|t| modals.contains(&t.norm.as_str())) {
-            return true;
-        }
+    // With marks from the recognizer the clause reaches back to the last mark; unpunctuated text is one long clause,
+    // so there only three words count (a wider look-back would block a real scratch)
+    let punctuated = toks.iter().any(|t| t.trailing_mark);
+    let clause = clause_before(toks, start);
+    let window = if punctuated { clause } else { &clause[clause.len().saturating_sub(UNPUNCTUATED_WINDOW)..] };
+    let (modals, negations) = if german { (DE_MODALS, DE_NEGATIONS) } else { (EN_MODALS, EN_NEGATIONS) };
+    if rules.on(Rule::ScratchModal) && window.iter().any(|t| modals.contains(&t.norm.as_str())) {
+        return true;
+    }
+    if rules.on(Rule::ScratchNegation) && window.iter().any(|t| negations.contains(&t.norm.as_str()) || (german && t.norm.starts_with("kein"))) {
+        return true;
     }
     false
 }

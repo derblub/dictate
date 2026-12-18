@@ -42,7 +42,7 @@ const COMMANDS: [(&str, &str, &str); 13] = [
     ("lösch das letzte Wort", "delete last word", "Removes the last word of this dictation"),
     ("alles löschen", "scratch that", "Discards this dictation so far"),
     ("rückgängig", "undo that", "Deletes the previous dictation (say it alone)"),
-    ("wörtlich …", "literally …", "Types the next word as it is, e.g. \"literally comma\""),
+    ("wörtlich …", "literally …", "Types the next word as it is, e.g. \"wörtlich Komma\""),
 ];
 
 pub fn show(app: &mut App, ui: &mut Ui) {
@@ -54,7 +54,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     };
     group(ui, "Commands", |ui| {
         ui.horizontal(|ui| {
-            for (w, l) in [(200.0f32, "German"), (200.0, "English"), (0.0, "Effect")] {
+            for (w, l) in [(200.0f32, "German dictation"), (200.0, "English dictation"), (0.0, "Effect")] {
                 cell(ui, egui::vec2(f32::max(w, 40.0), 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.label(group_label(l));
                 });
@@ -74,6 +74,11 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
         hairline(ui);
         ui.add_space(8.0);
-        ui.add(egui::Label::new(small("Case and punctuation do not matter. Say \"literally\" first to type a command word as it is.")).wrap());
+        ui.add(
+            egui::Label::new(small(
+                "Case and punctuation do not matter. The dictation language selects the column; in German dictation English phrases of several words work too, English single words are typed as words. Say \"wörtlich\" (\"literally\") first to type a command word as it is.",
+            ))
+            .wrap(),
+        );
     });
 }

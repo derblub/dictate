@@ -182,6 +182,18 @@
       "backspaces": 0,
       "error": null,
       "profile": null,
+      "text": "das war Unsinn alles löschen Neuer Anfang "
+    },
+    "group": "voice commands",
+    "name": "scratch in the middle of a sentence is text",
+    "raw": "das war Unsinn alles löschen Neuer Anfang"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
       "text": ""
     },
     "group": "voice commands",

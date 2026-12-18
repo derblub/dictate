@@ -147,7 +147,7 @@ pub const COMMANDS: &[Command] = &[
         effect: "Deletes the previous dictation (say it alone)",
         act: Act::Undo,
     },
-    Command { de: &["wörtlich"], at: &[], ch: &[], en: &["literally"], effect: "Types the next word as it is, e.g. \"literally comma\"", act: Act::Literal },
+    Command { de: &["wörtlich"], at: &[], ch: &[], en: &["literally"], effect: "Types the next word as it is, e.g. \"wörtlich Komma\"", act: Act::Literal },
 ];
 
 /// Glieder an das Wort davor geklebter Befehle, die Whisper so schreibt („Satzausrufezeichen“). Nur lange,
@@ -402,14 +402,15 @@ fn is_word(toks: &[Tok], i: usize, p: &Phrase, all_lower: bool, rules: Rules) ->
         }
         if let (Some(g), true) = (p.gender, rules.on(Rule::Determiner)) {
             let adjectives: Vec<&str> = p.adjectives.iter().map(String::as_str).collect();
-            if rules::determiner_before(toks, i, g, &adjectives, all_lower) {
+            let plural = rules::plural_same(p.words.last().expect("phrase has words"));
+            if rules::determiner_before(toks, i, i + p.len(), g, plural, &adjectives, p.cmd.act == Act::Hyphen, all_lower) {
                 return true;
             }
         }
     } else if single_punct && rules.on(Rule::EnglishArticle) && rules::english_article_before(toks, i) {
         return true;
     }
-    p.cmd.act == Act::ScratchAll && rules::scratch_is_text(toks, i, i + p.len(), p.german, rules)
+    p.cmd.act == Act::ScratchAll && (p.german || rules::ENGLISH_SCRATCH_GUARD) && rules::scratch_is_text(toks, i, i + p.len(), p.german, rules)
 }
 
 fn apply_with(raw: &str, lang: Lang, rules: Rules) -> Outcome {
