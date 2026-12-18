@@ -878,7 +878,11 @@ Environment variables:
 The sockets lie only in `$XDG_RUNTIME_DIR` (or where these variables say); without it the daemon, the overlay and the
 settings window do not start, and they never fall back to a shared directory such as `/tmp`. A path named by one of
 these variables must lie in a directory that you own and that nobody else may enter (mode 0700; a missing directory is
-created that way), so `DICTATE_SOCKET=/tmp/x.sock` is refused; a bare file name counts as the working directory. Both
+created that way), so `DICTATE_SOCKET=/tmp/x.sock` is refused; a bare file name counts as the working directory. Only
+that directory is checked, not the ones above it: do not point these variables (or `DICTATE_TEXT_SOCKET` and
+`dictate-text --socket`) below a directory that another user may write, such as `/tmp/theirs/mine/x.sock`, where that
+user could swap your directory between the check and the start (the clients still check the uid of the process behind a
+socket, so this can at most stop dictate from starting). Both
 ends of every connection check that the other process runs as the same user: a client sends nothing to a socket of
 another user, and the daemon and the overlay answer a client of another user only with a refusal.
 

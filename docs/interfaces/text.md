@@ -13,7 +13,9 @@ answers with the example replies.
   instance). The socket unit `dictate-text.socket` listens there and starts `dictate-text.service` on the first
   connection; without socket activation the program binds the path itself (`dictate-text serve --socket PATH`). Without
   `DICTATE_TEXT_SOCKET` and without an absolute `XDG_RUNTIME_DIR` there is no socket: the program exits with an error,
-  and dictation types the local text (below). A shared directory such as `/tmp` is never used.
+  and dictation types the local text (below). A shared directory such as `/tmp` is never used: a path the program binds
+  itself must lie in a directory that the user owns with mode 0700 (created so if missing; only that directory is
+  checked, not the ones above it), as for the other sockets of dictate (`dictate-socket`, plan block 9).
 - Mode 0600 from the moment the socket exists. The program reads the peer credentials of every connection
   (`SO_PEERCRED`) and answers a connection of another uid with the fixed error
   `refused: dictate-text serves only the user who runs it`, then closes it. Dictation reads the credentials of the

@@ -213,6 +213,30 @@ dictate-guard  deny  eframe
 dictate-guard  deny  egui
 dictate-guard  deny  dictate-*
 
+# --- dictate-socket: the socket server and the peer checks that every program shares (from block 9): the private
+# directory of a socket or lock file, the uid of the other end (`SO_PEERCRED`), and the server of the tools (mode 0600
+# from the start, lock file, socket activation, uid check, connection slots, one deadline per line). A leaf crate, so
+# that the protocol and every tool may link it instead of copying it (review of block 9a, N6): it links only
+# `dictate-guard` (to wipe lines after use), `serde_json`, `libc` and `tracing`; never a program, the configuration, the
+# network, a UI or the audio server. Allow list, measured with `cargo tree -e normal,build,dev` in every set.
+dictate-socket  allow  dictate-guard
+dictate-socket  allow  serde_json
+dictate-socket  allow  serde_core
+dictate-socket  allow  itoa
+dictate-socket  allow  memchr
+dictate-socket  allow  zmij
+dictate-socket  allow  libc
+dictate-socket  allow  tracing
+dictate-socket  allow  tracing-core
+dictate-socket  allow  tracing-attributes
+dictate-socket  allow  pin-project-lite
+dictate-socket  allow  once_cell
+dictate-socket  allow  proc-macro2
+dictate-socket  allow  quote
+dictate-socket  allow  syn
+dictate-socket  allow  unicode-ident
+dictate-socket  allow  log  workspace
+
 # --- dictate-net: the one HTTP/1.1 client. It links no other dictate-* crate (from block 3).
 dictate-net  deny  dictate-*
 
