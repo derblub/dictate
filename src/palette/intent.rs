@@ -685,8 +685,8 @@ mod tests {
     /// klein). Kommt eine Seite hinzu, schlägt er an und `SettingsPage` muss mitwachsen.
     #[test]
     fn settings_pages_match_the_settings_window() {
-        let src = include_str!("../gui/mod.rs");
-        let body = src.split("pub fn label(self)").nth(1).expect("Page::label in src/gui/mod.rs");
+        let src = include_str!("../../crates/dictate-settings/src/gui/mod.rs");
+        let body = src.split("pub fn label(self)").nth(1).expect("Page::label in crates/dictate-settings/src/gui/mod.rs");
         let body = &body[..body.find("\n    }\n").expect("end of Page::label")];
         let mut args: Vec<String> = Vec::new();
         for line in body.lines() {
@@ -694,7 +694,7 @@ mod tests {
             let label = label.split('"').next().unwrap_or_default();
             args.push(label.to_lowercase().split(' ').next().unwrap_or_default().to_string());
         }
-        assert!(args.len() >= 12, "could not read the pages from src/gui/mod.rs: {args:?}");
+        assert!(args.len() >= 12, "could not read the pages from crates/dictate-settings/src/gui/mod.rs: {args:?}");
         assert_eq!(args, SettingsPage::NAMES, "SettingsPage and gui::Page differ");
     }
 }

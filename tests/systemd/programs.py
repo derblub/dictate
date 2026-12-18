@@ -8,7 +8,7 @@
 
 Die Kindprozesse erben die Härtung: unter `dictate.service` die Programme der Linux-Diagnose (eine argv je Programm
 des Katalogs `src/diagnose/argv.rs`, dieselben festen Vorlagen), unter `dictate-ui.service` die Kurzläufer der
-Befehlspalette (`src/bin/dictate-ui/pal_host.rs`), hier nur in lesenden Aufrufen. Jeder Befehl läuft einmal als
+Befehlspalette (`crates/dictate-ui/src/bin/dictate-ui/pal_host.rs`), hier nur in lesenden Aufrufen. Jeder Befehl läuft einmal als
 flüchtige Unit ohne Härtung und einmal mit; verglichen werden Rückgabewert, Fehlerausgabe und Ausgabe. Eine Zeile je
 Befehl: `same` (gleich), `varies` (gleich bis auf Ziffern und Zeilenfolge: Zähler, Zeiten, Messwerte), `DIFFERENT`
 (anderer Rückgabewert oder anderer Text, etwa eine fehlende Prozesszuordnung). Weicht der Text ab, läuft der Befehl

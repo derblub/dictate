@@ -32,7 +32,6 @@
 //! den KI-Modi ([`dictate_ai::INPUT_GUARD`]); Antwort-Aktionen bekommen am Ende die Antwortsprache.
 
 pub mod diff;
-pub mod selection;
 pub mod store;
 
 // The secret filter and the code ranges live in the leaf crate `dictate-guard` (phase 1, block 3); the old paths stay.

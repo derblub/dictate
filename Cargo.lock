@@ -723,7 +723,6 @@ name = "dictate"
 version = "0.4.0"
 dependencies = [
  "anyhow",
- "async-channel",
  "clap",
  "dictate-ai",
  "dictate-config",
@@ -734,35 +733,21 @@ dependencies = [
  "dictate-models",
  "dictate-net",
  "dictate-protocol",
+ "dictate-ui",
  "dirs",
- "eframe",
- "egui",
- "epaint_default_fonts",
- "gtk4",
- "gtk4-layer-shell",
  "hound",
- "image",
  "libc",
  "libpulse-binding",
  "libpulse-simple-binding",
- "niri-ipc",
  "rubato",
  "serde",
  "serde_json",
- "serde_path_to_error",
- "sha2",
  "signal-hook",
- "skrifa",
  "symphonia",
- "toml",
- "toml_edit",
  "tracing",
  "tracing-subscriber",
  "unicode-segmentation",
  "url",
- "wayland-client",
- "wayland-protocols",
- "wayland-protocols-misc",
 ]
 
 [[package]]
@@ -800,6 +785,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dictate-egui-kit"
+version = "0.4.0"
+dependencies = [
+ "dictate-gtk-kit",
+ "dirs",
+ "egui",
+ "epaint_default_fonts",
+ "libc",
+ "skrifa",
+]
+
+[[package]]
 name = "dictate-engines"
 version = "0.4.0"
 dependencies = [
@@ -822,10 +819,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "dictate-gtk-kit"
+version = "0.4.0"
+dependencies = [
+ "libc",
+ "serde_json",
+]
+
+[[package]]
 name = "dictate-guard"
 version = "0.4.0"
 dependencies = [
  "sha2",
+]
+
+[[package]]
+name = "dictate-hotkey"
+version = "0.4.0"
+dependencies = [
+ "dictate-protocol",
 ]
 
 [[package]]
@@ -857,6 +869,55 @@ dependencies = [
  "dictate-guard",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "dictate-settings"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "dictate-ai",
+ "dictate-config",
+ "dictate-egui-kit",
+ "dictate-gtk-kit",
+ "dictate-guard",
+ "dictate-models",
+ "dictate-net",
+ "dictate-protocol",
+ "dirs",
+ "eframe",
+ "egui",
+ "image",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "url",
+]
+
+[[package]]
+name = "dictate-ui"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "clap",
+ "dictate-config",
+ "dictate-gtk-kit",
+ "dictate-guard",
+ "dictate-protocol",
+ "gtk4",
+ "gtk4-layer-shell",
+ "libc",
+ "niri-ipc",
+ "serde",
+ "serde_json",
+ "signal-hook",
+ "tracing",
+ "tracing-subscriber",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-misc",
 ]
 
 [[package]]

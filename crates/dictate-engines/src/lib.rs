@@ -365,11 +365,16 @@ pub fn check_profile_cuda(model_path: &Path, env: &CudaFallbackEnv) -> Option<St
 }
 
 /// Capabilities of the Whisper engine.
-pub const WHISPER_CAPABILITIES: Capabilities = Capabilities { vocabulary_prompt: true, language_hint: true, preview_window: None, warmup: true };
+pub const WHISPER_CAPABILITIES: Capabilities =
+    Capabilities { vocabulary_prompt: models::WHISPER_ACCEPTS.vocabulary_prompt, language_hint: models::WHISPER_ACCEPTS.language_hint, preview_window: None, warmup: true };
 
 /// Capabilities of the Parakeet ONNX engine (CPU, automatic language detection, no prompt hint, 2 s preview window).
-pub const PARAKEET_CAPABILITIES: Capabilities =
-    Capabilities { vocabulary_prompt: false, language_hint: false, preview_window: Some(Duration::from_secs(2)), warmup: true };
+pub const PARAKEET_CAPABILITIES: Capabilities = Capabilities {
+    vocabulary_prompt: models::PARAKEET_ACCEPTS.vocabulary_prompt,
+    language_hint: models::PARAKEET_ACCEPTS.language_hint,
+    preview_window: Some(Duration::from_secs(2)),
+    warmup: true,
+};
 
 /// Capabilities for a catalog/runtime engine kind.
 pub const fn capabilities_for_engine(engine: models::Engine) -> Capabilities {

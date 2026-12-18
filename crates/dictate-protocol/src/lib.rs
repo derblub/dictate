@@ -45,6 +45,7 @@
 //! wie bei `delta` bis zur ersten Zeile mit `"ok"`. Bei `"enabled": false` in `[diagnose]` antworten alle mit einem Fehler.
 
 pub mod client;
+pub mod ctl;
 
 use dictate_guard::SecretText;
 use serde::{Deserialize, Serialize};

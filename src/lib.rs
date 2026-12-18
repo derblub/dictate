@@ -42,7 +42,8 @@ pub mod gain;
 pub use dictate_net as http;
 pub mod models;
 pub mod palette;
-pub mod panic_report;
+/// The panic report without content lives in `dictate-guard` (phase 1, block 7), shared with the front ends; the old path stays.
+pub use dictate_guard::panic_report;
 pub mod pipeline;
 pub mod preroll;
 pub mod private_file;
@@ -53,5 +54,4 @@ pub use dictate_protocol as protocol;
 pub mod segment;
 pub mod simulate;
 pub mod stream;
-pub mod ui;
 pub mod wav;

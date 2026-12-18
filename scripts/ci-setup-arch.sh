@@ -20,7 +20,7 @@
 # libonnxruntime.pc, gegen die `ort` mit dem Feature `pkg-config` linkt; nichts Vorkompiliertes beim Bau).
 #
 # DICTATE_CI_NO_CUDA=1 (Job `cpu` in ci.yml, E2 in PLAN-features.md): ohne das Paket `cuda` und ohne Stub, für den Bau
-# mit `--no-default-features --features gui,ui`.
+# mit `--no-default-features`.
 set -euo pipefail
 
 [[ -f /etc/arch-release ]] || { echo "FAILED: not an Arch Linux container" >&2; exit 1; }

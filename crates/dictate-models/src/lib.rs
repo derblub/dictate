@@ -46,6 +46,34 @@ pub fn no_onnx_message() -> String {
     format!("The configured speech model cannot run: {NO_ONNX}. Choose a Whisper model, or install a build with ONNX support (the Arch packages dictate and dictate-cpu have it)")
 }
 
+/// Was eine Engine-Art vom Aufrufer annimmt: die Tabelle, aus der das Einstellungsfenster seine Hinweise ableitet und aus
+/// der `dictate-engines` die Fähigkeiten seiner Engines bildet (eine Quelle, kein zweiter Satz von Werten).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Accepts {
+    /// Die Engine wertet einen Prompt (Vokabular-Begriffe, Ende des festgeschriebenen Texts) aus.
+    pub vocabulary_prompt: bool,
+    /// Die Engine nimmt eine feste Sprache (Konfiguration, Profil) entgegen; sonst erkennt sie die Sprache selbst.
+    pub language_hint: bool,
+}
+
+/// Whisper nimmt Prompt und Sprache an.
+pub const WHISPER_ACCEPTS: Accepts = Accepts { vocabulary_prompt: true, language_hint: true };
+/// Parakeet erkennt die Sprache selbst und kennt keinen Prompt.
+pub const PARAKEET_ACCEPTS: Accepts = Accepts { vocabulary_prompt: false, language_hint: false };
+
+/// Was die Engine-Art annimmt (das VAD-Modell wie Whisper, es wird nie als Erkennungsmodell gewählt).
+pub const fn accepts_for_engine(engine: Engine) -> Accepts {
+    match engine {
+        Engine::Parakeet => PARAKEET_ACCEPTS,
+        Engine::Whisper | Engine::SileroVad => WHISPER_ACCEPTS,
+    }
+}
+
+/// Was das Modell an diesem Pfad annimmt, ohne eine Engine zu laden.
+pub fn accepts_for_path(path: &std::path::Path) -> Accepts {
+    accepts_for_engine(engine_for_path(path))
+}
+
 /// Ob die Modellangabe ein Parakeet-Modell meint: ein Ordner (die vier ONNX-Dateien), auch ein noch nicht
 /// heruntergeladener Katalogordner. Alles andere ist eine Whisper-Datei.
 pub fn is_parakeet_path(model: &std::path::Path) -> bool {

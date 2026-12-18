@@ -1,0 +1,47 @@
+# Copyright (C) 2026 Daniel Kurdoghlian
+# Pushing Pixels, Vienna <https://pushingpixels.at>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "dictate-ui"
+description = "Wayland overlay of dictate for niri: hold to talk, text output into the focused field (GTK 4, layer shell)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# The library holds the parts without GTK and without Wayland (state machines, logic of the text output, the model of
+# the overlay) for the unit tests; the binary `dictate-ui` is in src/bin/dictate-ui/.
+[lib]
+name = "dictate_ui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dictate-ui"
+path = "src/bin/dictate-ui/main.rs"
+
+[dependencies]
+dictate-config = { path = "../dictate-config" }
+dictate-gtk-kit = { path = "../dictate-gtk-kit" }
+dictate-guard = { path = "../dictate-guard" }
+dictate-protocol = { path = "../dictate-protocol" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+libc = "0.2"
+signal-hook = "0.4"
+# dictate-ui: system GTK 4.24 and gtk4-layer-shell 1.3 (as spike S4, `spikes/wayland-gtk`)
+gtk = { package = "gtk4", version = "0.11.5", features = ["v4_24"] }
+gtk4-layer-shell = { version = "0.9.0", features = ["v1_3"] }
+async-channel = "2"
+# Text output of dictate-ui (W2): own Wayland connection in the output thread for the virtual keyboard
+# (zwp_virtual_keyboard_v1), the input method (zwp_input_method_v2) and the clipboard (ext_data_control_v1); versions as
+# in spikes S2/S3 (they are in the lock file through eframe/winit anyway). niri-ipc pinned exactly to the niri version
+# (as niri-coach): focused window for terminal detection and profile
+niri-ipc = "=26.4.0"
+wayland-client = "=0.31.15"
+wayland-protocols = { version = "=0.32.13", features = ["client", "staging"] }
+wayland-protocols-misc = { version = "=0.3.12", features = ["client"] }

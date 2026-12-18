@@ -1,0 +1,18 @@
+# Copyright (C) 2026 Daniel Kurdoghlian
+# Pushing Pixels, Vienna <https://pushingpixels.at>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "dictate-hotkey"
+description = "Short-lived client for the recording bindings of niri (hold, toggle); only std and the control socket of dictate-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+dictate-protocol = { path = "../dictate-protocol" }
+
+[[bin]]
+name = "dictate-hotkey"
+path = "src/main.rs"

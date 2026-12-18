@@ -1,0 +1,15 @@
+# Copyright (C) 2026 Daniel Kurdoghlian
+# Pushing Pixels, Vienna <https://pushingpixels.at>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "dictate-gtk-kit"
+description = "Pieces of the Linux front ends that more than one program shares: colour palette, wave of the overlay, file helpers (no GTK code yet)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde_json = "1"
+libc = "0.2"

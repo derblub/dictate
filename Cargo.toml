@@ -10,8 +10,8 @@ description = "Local live dictation for niri on Wayland (whisper.cpp, CUDA)"
 # `cargo build`, `cargo test` and `cargo clippy` at the root cover every member, as before the split covered every file.
 [workspace]
 resolver = "2"
-members = [".", "crates/dictate-ai", "crates/dictate-config", "crates/dictate-core", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-guard", "crates/dictate-models", "crates/dictate-net", "crates/dictate-protocol"]
-default-members = [".", "crates/dictate-ai", "crates/dictate-config", "crates/dictate-core", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-guard", "crates/dictate-models", "crates/dictate-net", "crates/dictate-protocol"]
+members = [".", "crates/dictate-ai", "crates/dictate-config", "crates/dictate-core", "crates/dictate-egui-kit", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-gtk-kit", "crates/dictate-guard", "crates/dictate-hotkey", "crates/dictate-models", "crates/dictate-net", "crates/dictate-protocol", "crates/dictate-settings", "crates/dictate-ui"]
+default-members = [".", "crates/dictate-ai", "crates/dictate-config", "crates/dictate-core", "crates/dictate-egui-kit", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-gtk-kit", "crates/dictate-guard", "crates/dictate-hotkey", "crates/dictate-models", "crates/dictate-net", "crates/dictate-protocol", "crates/dictate-settings", "crates/dictate-ui"]
 
 [workspace.package]
 version = "0.4.0"
@@ -26,34 +26,14 @@ path = "src/lib.rs"
 name = "dictate"
 path = "src/main.rs"
 
-[[bin]]
-name = "dictate-settings"
-path = "src/bin/dictate-settings.rs"
-required-features = ["gui"]
-
-# Wayland-Oberfläche (PLAN-wayland.md): Overlay, Halten zum Sprechen, später Panels und Ausgabe. Schlank wie
-# früher dictate-palette (Module per Pfad, ohne Whisper/CUDA), GTK 4 und gtk4-layer-shell aus dem System
-[[bin]]
-name = "dictate-ui"
-path = "src/bin/dictate-ui/main.rs"
-required-features = ["ui"]
-
-# Short-lived client for niri recording bindings. Only uses std and the existing UI socket protocol.
-[[bin]]
-name = "dictate-hotkey"
-path = "src/bin/dictate-hotkey.rs"
-required-features = ["ui"]
-
 [features]
-default = ["gui", "ui", "cuda"]
+default = ["cuda"]
 # whisper.cpp with the CUDA backend (E2, PLAN-features.md). On by default, so the standard build is unchanged. Without it
-# (`--no-default-features --features gui,ui`) whisper.cpp is built for the CPU only and needs no CUDA toolkit.
+# (`--no-default-features`) whisper.cpp is built for the CPU only and needs no CUDA toolkit.
 cuda = ["dictate-engines/cuda", "dictate-models/cuda"]
 # ONNX Runtime engine for Parakeet TDT v3 (E3, PLAN-features.md). Off by default: it links the system library
 # `libonnxruntime` (Arch package `onnxruntime`), which the standard build neither needs nor requires. Orthogonal to `cuda`.
 onnx = ["dictate-engines/onnx", "dictate-models/onnx"]
-gui = ["dep:eframe", "dep:egui", "dep:sha2", "dep:image", "dep:skrifa"]
-ui = ["dep:gtk", "dep:gtk4-layer-shell", "dep:async-channel", "dep:niri-ipc", "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-misc"]
 
 [dependencies]
 dictate-ai = { path = "crates/dictate-ai" }
@@ -69,9 +49,6 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-toml = "1.2"
-toml_edit = { version = "0.25", features = ["serde"] }
-serde_path_to_error = "0.1"
 hound = "3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -79,38 +56,17 @@ dirs = "7"
 libpulse-binding = "2"
 libpulse-simple-binding = "2"
 signal-hook = "0.4"
-# Ohne `default_fonts` (U2, PLAN-lizenz.md): keine Schrift von egui im Binary (Hack, Ubuntu Light, Icons), das Fenster
-# lädt seine Schriften vom System (src/gui/fonts.rs, theme::install)
-eframe = { version = "0.38", optional = true, default-features = false, features = ["glow", "wayland", "clipboard"] }
-egui = { version = "0.38", optional = true, default-features = false }
-# Schriftdateien vor dem Laden prüfen (egui bricht mit panic ab, wenn sich eine Datei nicht lesen lässt; Lesart L41 in
-# PLAN-wayland.md 6h): dieselbe Version wie in epaint, steht über egui ohnehin im Lockfile
-skrifa = { version = "0.49", optional = true, default-features = false, features = ["std"] }
 url = "2"
-# Graphem-Grenzen für gestreamte KI-Antworten (steht über egui ohnehin im Lockfile)
+# Graphem-Grenzen für gestreamte KI-Antworten
 unicode-segmentation = "1"
 libc = "0.2"
-sha2 = { version = "0.11", optional = true }
-# dictate-ui (Feature `ui`): System-GTK 4.24 und gtk4-layer-shell 1.3 (wie Spike S4, `spikes/wayland-gtk`)
-gtk = { package = "gtk4", version = "0.11.5", features = ["v4_24"], optional = true }
-gtk4-layer-shell = { version = "0.9.0", features = ["v1_3"], optional = true }
-async-channel = { version = "2", optional = true }
-# Textausgabe von dictate-ui (W2): eigene Wayland-Verbindung im Ausgabe-Thread für die virtuelle Tastatur
-# (zwp_virtual_keyboard_v1), die Eingabemethode (zwp_input_method_v2) und die Zwischenablage (ext_data_control_v1);
-# Versionen wie in den Spikes S2/S3 (stehen über eframe/winit ohnehin im Lockfile). niri-ipc exakt auf die niri-Version
-# gepinnt (wie niri-coach): fokussiertes Fenster für Terminal-Erkennung und Profil
-niri-ipc = { version = "=26.4.0", optional = true }
-wayland-client = { version = "=0.31.15", optional = true }
-wayland-protocols = { version = "=0.32.13", features = ["client", "staging"], optional = true }
-wayland-protocols-misc = { version = "=0.3.12", features = ["client"], optional = true }
-image = { version = "0.25", optional = true, default-features = false, features = ["png"] }
 symphonia = { version = "0.6", default-features = false, features = ["wav", "pcm", "flac", "mp3", "ogg", "vorbis", "isomp4", "aac", "mkv"] }
 rubato = "5"
 
 [dev-dependencies]
-# Echte Schriftbytes für die Tests der Schriftprüfung (src/gui/fonts.rs, theme.rs); nur Testbau, das Binary bleibt ohne
-# `default_fonts` (eine Test-Abhängigkeit schaltet das Feature von epaint nicht ein)
-epaint_default_fonts = "0.38"
+# The tests that need both sides of a wire format or a front-end type read them from the overlay's library (its parts
+# without GTK: `palette::ui_mirror`, `tests/daemon_actions.rs`, `tests/daemon_palette.rs`)
+dictate-ui = { path = "crates/dictate-ui" }
 
 [profile.release]
 opt-level = 3
