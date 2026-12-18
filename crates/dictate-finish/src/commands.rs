@@ -415,13 +415,18 @@ pub fn capitalize(w: &str) -> String {
 
 /// Wendet die Sprachbefehle auf den Rohtext an.
 pub fn apply(raw: &str, lang: Lang) -> Outcome {
-    apply_with(raw, lang, Rules::default())
+    apply_numbers(raw, lang, numbers::mode(lang.language))
+}
+
+/// [`apply`] with the number stage in `numbers` (`None`: off, `features.format_numbers = false`).
+pub fn apply_numbers(raw: &str, lang: Lang, numbers: Option<numbers::Mode>) -> Outcome {
+    apply_with(raw, lang, numbers, Rules::default())
 }
 
 /// [`apply`] with some context rules switched off; only for the rule-coverage test of the German test set.
 #[doc(hidden)]
 pub fn apply_without(raw: &str, lang: Lang, off: &[Rule]) -> Outcome {
-    apply_with(raw, lang, Rules { off })
+    apply_with(raw, lang, numbers::mode(lang.language), Rules { off })
 }
 
 /// The phrase at `i` is an ordinary word in its context (section 5.1 of the German plan).
@@ -451,10 +456,10 @@ fn is_word(toks: &[Tok], i: usize, p: &Phrase, all_lower: bool, rules: Rules) ->
     p.cmd.act == Act::ScratchAll && (p.german || rules::ENGLISH_SCRATCH_GUARD) && rules::scratch_is_text(toks, i, i + p.len(), p.german, rules)
 }
 
-fn apply_with(raw: &str, lang: Lang, rules: Rules) -> Outcome {
+fn apply_with(raw: &str, lang: Lang, number_mode: Option<numbers::Mode>, rules: Rules) -> Outcome {
     // Rule 6 reads capitalisation; without any capital letter only the word right before a phrase counts
     let all_lower = !raw.chars().any(char::is_uppercase);
-    let numbered = match numbers::mode(lang.language) {
+    let numbered = match number_mode {
         Some(mode) => numbers::rewrite(raw, lang.region, mode, rules),
         None => raw.into(),
     };

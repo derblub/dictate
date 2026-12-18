@@ -224,6 +224,11 @@ Inverse text normalisation (spoken number words to digits) inside `dictate-finis
 pass so that `Komma`, `Punkt` and `Strich` can see number context. Every character it produces carries `KEEP`. Digits
 that the recognizer already wrote are never turned back into words; mixed forms (`19 Euro neunundneunzig`) are handled.
 
+The stage has its own switch `features.format_numbers` (on by default; Settings › Voice commands › Numbers) and runs
+with voice commands on or off (D11). With both on it runs right before the command pass, so rules 2, 4 and 7 of 5.1
+see its numbers; with voice commands off it runs alone on the raw text; with numbers off the command pass sees the
+words (`acht Uhr` stays words; rules 4 and 7 also read number words, rule 2 of `Punkt` and `Komma` needs the stage).
+
 | Class | Spoken | Output DE/AT (default) | Output CH (default) | Decision |
 |---|---|---|---|---|
 | small cardinals 0–12 in running text | vier Tage | words stay | same | D2 |
@@ -586,7 +591,7 @@ Results so far:
 
 ## 9. Decisions for Daniel
 
-State of 17.12.2026: D1, D2, D3, D6 and D7 decided by Daniel; D4, D5 and D8 to D10 open.
+State of 18.12.2026: D1, D2, D3, D6, D7 and D11 decided by Daniel; D4, D5 and D8 to D10 open.
 
 | # | Question | Proposal | State |
 |---|---|---|---|
@@ -600,3 +605,4 @@ State of 17.12.2026: D1, D2, D3, D6 and D7 decided by Daniel; D4, D5 and D8 to D
 | D8 | Built-in Denglisch spelling list on by default in German | yes, user vocabulary wins | open |
 | D9 | A "capitalise next word" editing command | not in this block | open |
 | D10 | Whether the AI prompts must also keep AT and CH words and spellings | follow-up for the AI tool, not part of this block | open |
+| D11 | Numbers tied to `voice_commands` (review of PR #81, S9) | own switch | **decided 18.12.:** numbers are formatted also with voice commands off, with their own switch `features.format_numbers`, on by default, on the settings page next to the voice commands (G3) |

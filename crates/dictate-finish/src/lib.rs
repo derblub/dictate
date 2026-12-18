@@ -121,6 +121,8 @@ pub struct Output {
 pub struct FinishOptions<'a> {
     /// Voice commands for text input (`features.voice_commands`)
     pub voice_commands: bool,
+    /// Spoken numbers as digits, amounts, times and dates (`features.format_numbers`), with or without voice commands
+    pub format_numbers: bool,
     /// Vocabulary replacements (`features.vocabulary`)
     pub vocabulary: bool,
     /// Whole-word replacements (`vocabulary.replacements`)
@@ -171,9 +173,10 @@ pub fn process(opts: &FinishOptions, raw: &str, app: Option<&str>, last_typed: O
         None => opts.lang,
     };
 
-    // 1. Sprachbefehle (mit der Zahlenstufe davor)
+    // 1. Sprachbefehle, mit der Zahlenstufe davor (Regeln 2, 4 und 7 lesen ihre Zahlen); ohne Befehle die Zahlenstufe allein
+    let numbers = number_mode(opts, lang);
     let mut text = if opts.voice_commands {
-        match commands::apply(&raw, lang) {
+        match commands::apply_numbers(&raw, lang, numbers) {
             commands::Outcome::Undo => match last_typed {
                 Some(t) if t.undoable(app) => {
                     out.keys = vec!["BackSpace".to_string(); t.count.min(UNDO_MAX_KEYS)];
@@ -188,12 +191,14 @@ pub fn process(opts: &FinishOptions, raw: &str, app: Option<&str>, last_typed: O
             },
             commands::Outcome::Text(t) => t,
         }
+    } else if let Some(mode) = numbers {
+        numbers::rewrite(raw.trim(), lang.region, mode, rules::Rules::default()).into_owned()
     } else {
         raw.trim().to_string()
     };
     // 2. Vokabular; ein Schlüssel mit Zahlwörtern passt auch in der Form, die die Zahlenstufe schreibt
     if opts.vocabulary && !opts.replacements.is_empty() {
-        let keys = number_keys(opts.replacements, number_mode(opts, lang), lang);
+        let keys = number_keys(opts.replacements, numbers, lang);
         text = vocabulary::replace(&text, opts.replacements.iter().chain(keys.iter().map(|(k, v)| (k, *v))));
     }
     // 3. Profil
@@ -220,11 +225,10 @@ pub fn process(opts: &FinishOptions, raw: &str, app: Option<&str>, last_typed: O
     out
 }
 
-/// Whether the number stage runs, and how much of it. It runs inside the command pass (rules 4 and 7 read the numbers
-/// it writes), so only with voice commands (S9 of the G3 review: open, Daniel decides; a separate switch changes only
-/// this function and where the stage is called).
+/// Whether the number stage runs, and how much of it: its own switch `features.format_numbers` (decision of
+/// 18.12.2026, review S9), with or without voice commands, and the dictation language ([`numbers::mode`]).
 fn number_mode(opts: &FinishOptions, lang: Lang) -> Option<numbers::Mode> {
-    if opts.voice_commands {
+    if opts.format_numbers {
         numbers::mode(lang.language)
     } else {
         None
@@ -274,6 +278,7 @@ mod tests {
         let profiles = [english];
         let opts = FinishOptions {
             voice_commands: true,
+            format_numbers: true,
             vocabulary: false,
             replacements: &replacements,
             profiles_enabled: true,
@@ -291,6 +296,7 @@ mod tests {
     fn options<'a>(replacements: &'a BTreeMap<String, String>, voice_commands: bool, code: &str) -> FinishOptions<'a> {
         FinishOptions {
             voice_commands,
+            format_numbers: true,
             vocabulary: true,
             replacements,
             profiles_enabled: false,
@@ -310,8 +316,11 @@ mod tests {
             .collect();
         let opts = options(&replacements, true, "de");
         assert_eq!(process(&opts, "Ubuntu vierundzwanzig und Paragraf dreizehn", None, None, None).text, "Ubuntu-LTS und § 13");
-        // Without voice commands the number stage does not run (S9 open) and the key matches the words
-        let words = options(&replacements, false, "de");
+        // Without voice commands the number stage runs on its own switch, and the keys still match
+        let no_commands = options(&replacements, false, "de");
+        assert_eq!(process(&no_commands, "Ubuntu vierundzwanzig und Paragraf dreizehn", None, None, None).text, "Ubuntu-LTS und § 13");
+        // Without the number stage the key matches the words
+        let words = FinishOptions { format_numbers: false, ..opts };
         assert_eq!(process(&words, "Ubuntu vierundzwanzig und Paragraf dreizehn", None, None, None).text, "Ubuntu-LTS und Paragraf dreizehn");
         // A digit key needs the whole number: `Paragraf 13` is no match in `Paragraf 130`
         assert_eq!(process(&opts, "Paragraf hundertdreißig", None, None, None).text, "Paragraf 130");
@@ -325,5 +334,31 @@ mod tests {
         let opts = options(&replacements, true, "auto");
         assert_eq!(process(&opts, "It costs 1200 Euro and is 50% more", None, None, None).text, "It costs 1200 Euro and is 50% more");
         assert_eq!(process(&opts, "Es kommen dreizehn Gäste", None, None, None).text, "Es kommen 13 Gäste");
+    }
+
+    /// Decision of 18.12.2026 (review S9): numbers have their own switch, independent of voice commands. Rows: voice
+    /// commands, number formatting, raw text, text.
+    #[test]
+    fn numbers_and_commands_switch_apart() {
+        let replacements = BTreeMap::new();
+        let raw = "Es kommen dreizehn Gäste um acht Uhr fünfzehn Komma sagt er";
+        for (voice_commands, format_numbers, want) in [
+            (true, true, "Es kommen 13 Gäste um 8:15, sagt er"),
+            (false, true, "Es kommen 13 Gäste um 8:15 Komma sagt er"),
+            (true, false, "Es kommen dreizehn Gäste um acht Uhr fünfzehn, sagt er"),
+            (false, false, "Es kommen dreizehn Gäste um acht Uhr fünfzehn Komma sagt er"),
+        ] {
+            let opts = FinishOptions { format_numbers, ..options(&replacements, voice_commands, "de") };
+            let got = process(&opts, raw, None, None, None).text;
+            assert_eq!(got, want, "voice_commands {voice_commands}, format_numbers {format_numbers}");
+        }
+        // Rule 4 of `Punkt` still sees the numbers when both are on; without numbers `acht` is a word
+        let both = options(&replacements, true, "de");
+        assert_eq!(process(&both, "Wir treffen uns Punkt acht Uhr", None, None, None).text, "Wir treffen uns Punkt 8 Uhr");
+        let commands_only = FinishOptions { format_numbers: false, ..both };
+        assert_eq!(process(&commands_only, "Wir treffen uns Punkt acht Uhr", None, None, None).text, "Wir treffen uns Punkt acht Uhr");
+        // Without commands a mark the stage wrote stays, nothing else is touched
+        let numbers_only = options(&replacements, false, "de");
+        assert_eq!(process(&numbers_only, "  am zweiten Mai  ", None, None, None).text, "am 2. Mai");
     }
 }

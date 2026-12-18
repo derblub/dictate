@@ -1792,5 +1792,57 @@
     "group": "profiles",
     "name": "an empty app id counts as none",
     "raw": "hallo welt"
+  },
+  {
+    "config": {
+      "features": {
+        "voice_commands": false
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Es kommen 13 Gäste um 8:15 Komma sagt er "
+    },
+    "group": "numbers",
+    "name": "numbers on, voice commands off",
+    "raw": "Es kommen dreizehn Gäste um acht Uhr fünfzehn Komma sagt er"
+  },
+  {
+    "config": {
+      "features": {
+        "format_numbers": false
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Es kommen dreizehn Gäste um acht Uhr fünfzehn, sagt er "
+    },
+    "group": "numbers",
+    "name": "voice commands on, numbers off",
+    "raw": "Es kommen dreizehn Gäste um acht Uhr fünfzehn Komma sagt er"
+  },
+  {
+    "config": {
+      "features": {
+        "format_numbers": false,
+        "voice_commands": false
+      }
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Es kommen dreizehn Gäste um acht Uhr fünfzehn Komma sagt er "
+    },
+    "group": "numbers",
+    "name": "voice commands and numbers off",
+    "raw": "Es kommen dreizehn Gäste um acht Uhr fünfzehn Komma sagt er"
   }
 ]

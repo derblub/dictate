@@ -71,6 +71,9 @@ fn err<T>(field: impl Into<String>, msg: impl Into<String>) -> Result<T, ConfigE
 #[serde(default, deny_unknown_fields)]
 pub struct FeaturesCfg {
     pub voice_commands: bool,
+    /// Gesprochene Zahlen als Ziffern, Beträge, Uhrzeiten und Daten (`PLAN-german-commands.md` 4.3), auch ohne
+    /// Sprachbefehle. An (Entscheidung Daniel, 18.12.2026), auch für bestehende Dateien ohne den Schlüssel.
+    pub format_numbers: bool,
     pub vocabulary: bool,
     /// Datenschutz: aus, bis der User es einschaltet
     pub history: bool,
@@ -89,7 +92,17 @@ pub struct FeaturesCfg {
 
 impl Default for FeaturesCfg {
     fn default() -> Self {
-        FeaturesCfg { voice_commands: true, vocabulary: true, history: false, profiles: true, ai: false, actions: false, pause_media: true, preroll: false }
+        FeaturesCfg {
+            voice_commands: true,
+            format_numbers: true,
+            vocabulary: true,
+            history: false,
+            profiles: true,
+            ai: false,
+            actions: false,
+            pause_media: true,
+            preroll: false,
+        }
     }
 }
 
@@ -1952,6 +1965,43 @@ email = "e"
         // zurück auf die Vorgabe: die Datei ergibt wieder die Vorgabe (ein vorhandener Schlüssel darf stehen bleiben)
         c.features.pause_media = true;
         assert_eq!(Config::from_toml(&c.render_toml(&text).unwrap()).unwrap(), Config::default());
+    }
+
+    /// Review S9 von PR #81 (Entscheidung Daniel, 18.12.2026): `features.format_numbers` ist ohne Schlüssel an, auch in
+    /// einer bestehenden Datei, und unabhängig von `voice_commands`; nur die Abweichung wird gespeichert
+    #[test]
+    fn format_numbers_defaults_on_and_only_a_deviation_is_saved() {
+        assert!(FeaturesCfg::default().format_numbers && Config::default().features.format_numbers);
+        assert!(Config::from_toml("").unwrap().features.format_numbers);
+        let old = Config::from_toml(
+            "[features]
+voice_commands = false
+history = true
+",
+        )
+        .unwrap();
+        assert!(old.features.format_numbers && !old.features.voice_commands);
+        assert!(
+            !Config::from_toml(
+                "[features]
+format_numbers = false
+"
+            )
+            .unwrap()
+            .features
+            .format_numbers
+        );
+        assert!(Config::from_toml(
+            "[features]
+format_numbers = \"yes\"
+"
+        )
+        .is_err());
+        let mut c = Config::default();
+        c.features.format_numbers = false;
+        let text = c.render_toml("").unwrap();
+        assert!(text.contains("format_numbers = false"), "{text}");
+        assert_eq!(Config::from_toml(&text).unwrap(), c);
     }
 
     /// F5 Schritt 3: der Vorlauf-Puffer (Mikrofon dauerhaft offen) ist aus, bis der User ihn einschaltet; ein Wechsel

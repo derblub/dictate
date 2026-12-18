@@ -55,6 +55,7 @@
     "features": {
       "actions": "bool",
       "ai": "bool",
+      "format_numbers": "bool",
       "history": "bool",
       "pause_media": "bool",
       "preroll": "bool",

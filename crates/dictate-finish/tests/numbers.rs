@@ -177,6 +177,7 @@ fn strip_profile_keeps_formatted_numbers() {
     ] {
         let opts = FinishOptions {
             voice_commands: true,
+            format_numbers: true,
             vocabulary: false,
             replacements: &replacements,
             profiles_enabled: true,

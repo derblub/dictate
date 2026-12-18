@@ -59,6 +59,7 @@ fn local_stage_p99_for_300_words() {
     let replacements = BTreeMap::new();
     let opts = FinishOptions {
         voice_commands: true,
+        format_numbers: true,
         vocabulary: true,
         replacements: &replacements,
         profiles_enabled: false,
