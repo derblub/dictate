@@ -22,8 +22,8 @@ Usage:
     recorder_server.py start KIT              transient user unit dictate-recorder plus `tailscale serve` on :8447
     recorder_server.py stop                   remove exactly that serve entry and the unit
 
-`start` and `stop` change only the :8447 entry of the serve config, through `sudo -n tailscale serve` (on blub the
-config holds a path handler, and then only root may change it); every other entry stays as it is.
+`start` and `stop` change only the :8447 entry of the serve config, through `sudo -n tailscale serve` (once the
+config holds a path handler, only root may change it); every other entry stays as it is.
 """
 
 import argparse
@@ -53,8 +53,8 @@ SERVE_PORT = 8447
 SYSTEMCTL = "/usr/bin/systemctl"
 SYSTEMD_RUN = "/usr/bin/systemd-run"
 TAILSCALE = "tailscale"
-# Changing the serve config needs root on blub once the config holds a path handler (the APK share on :8443), so the
-# two changing calls go through `sudo -n` (never asks for a password; fails instead). Status reads need no root.
+# Changing the serve config needs root once it holds a path handler (a served folder), so the two changing calls go
+# through `sudo -n` (never asks for a password; fails instead). Status reads need no root.
 SUDO = ["/usr/bin/sudo", "-n"]
 
 
