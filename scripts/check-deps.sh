@@ -25,8 +25,10 @@
 #                 (`cargo tree --workspace --all-features --no-dedupe`): catches a package that reaches the crate only
 #                 because another member turns on a feature of the crate or of a shared dependency.
 # Features are additive, so `all-features` covers every feature combination of the crate itself, and `workspace` every
-# combination that any member can switch on. Edges: a crate without an allow list is checked with `-e normal` (normal
-# dependencies: no build or dev dependencies); a crate with an allow list with `-e normal,build,dev`, so that its
+# combination that any member can switch on. Edges: a crate without an allow list is checked with `-e normal,build`
+# (normal dependencies and build dependencies, whose build scripts run on the build machine; since the review of block 8,
+# N8); its dev dependencies are not checked, because they are linked only into its tests, never into a program. A crate
+# with an allow list is checked with `-e normal,build,dev`, so that its
 # tests, its build script and the build scripts of its dependencies cannot bring in anything unlisted either (both its
 # deny and its allow rules see that tree). Always for the host platform (cargo tree default). The package pattern is a
 # shell glob on the package name as cargo prints it (`gtk4*`, `dictate-*`); `-` and `_` are different characters, `|`
@@ -119,7 +121,7 @@ flags_of() {
 }
 
 has_allow() { printf '%s' "$rules" | awk -v c="$1" '$1 == c && $2 == "allow" { found = 1 } END { exit !found }'; }
-edges_of() { if has_allow "$1"; then echo normal,build,dev; else echo normal; fi; }
+edges_of() { if has_allow "$1"; then echo normal,build,dev; else echo normal,build; fi; }
 
 # "name vX.Y.Z (source)" lines -> "name version" lines, the crate itself and duplicates dropped
 packages_of() { tail -n +2 | awk '{ sub(/^v/, "", $2); print $1, $2 }' | sort -u; }

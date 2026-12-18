@@ -28,27 +28,37 @@
 //! connection one after the other. Only the user who runs the program may connect: the socket has mode 0600 and every
 //! connection is checked with `SO_PEERCRED`; one of another uid gets a fixed error and is closed. A request is handled
 //! on the thread of its connection; if the client hangs up during a provider call, the call is cancelled (the cancel flag
-//! of `dictate-ai`), as dictation cancels a session.
+//! of `dictate-ai`), as dictation cancels a session. A rewrite ends at the AI timeout of the call, for all its attempts
+//! together.
+//!
+//! Limits (review of block 8, N4): at most [`MAX_CONNECTIONS`] connections at a time, one deadline ([`IDLE`]) for each
+//! whole request line however its bytes arrive, a write timeout for each reply.
 
 use dictate_ai::{AiError, CancelFlag};
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
 /// Longest request line in bytes (the newline not counted). A dictation session gives far less; a longer line is refused.
 pub const MAX_LINE: usize = 1 << 20;
-/// A connection that sends nothing for this long is closed.
-const IDLE: Duration = Duration::from_secs(120);
+/// Time for each request line, from the moment the server waits for it until its newline; then the connection is closed.
+pub const IDLE: Duration = Duration::from_secs(120);
+/// Longest wait for the client to take a reply line.
+const WRITE: Duration = Duration::from_secs(10);
+/// Connections served at the same time; one more gets [`BUSY`] and is closed.
+pub const MAX_CONNECTIONS: usize = 16;
 
 /// Fixed answer to a connection of another user.
 pub const REFUSED: &str = "refused: dictate-text serves only the user who runs it";
+/// Fixed answer when [`MAX_CONNECTIONS`] are open.
+pub const BUSY: &str = "busy: dictate-text serves too many connections";
 
 /// What the server needs besides the socket.
 #[derive(Debug, Clone)]
@@ -68,7 +78,9 @@ impl Options {
 }
 
 /// Binds `path` without socket activation: a lock file next to it (`<path>.lock`, held as long as the returned file lives)
-/// makes the program single, a stale socket is replaced only under the lock, and the socket gets mode 0600.
+/// makes the program single, and the socket has mode 0600 from the start ([`bind_0600`]). Under the lock a stale socket
+/// is replaced, but never a socket that someone listens on (the one of `dictate-text.socket`, whose instance holds no
+/// lock) and never anything that is not a socket (review of block 8, N2 and N3).
 pub fn bind(path: &Path) -> std::io::Result<(UnixListener, std::fs::File)> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut lock_path = path.as_os_str().to_owned();
@@ -79,14 +91,60 @@ pub fn bind(path: &Path) -> std::io::Result<(UnixListener, std::fs::File)> {
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Err(std::io::Error::other(format!("another dictate-text is running (lock {})", PathBuf::from(lock_path).display())));
     }
-    match std::fs::remove_file(path) {
-        Ok(()) => debug!("replaced a stale socket {}", path.display()),
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_socket() => {
+            // connecting to the socket of dictate-text.socket starts its service once; that one serves an empty connection
+            if UnixStream::connect(path).is_ok() {
+                return Err(std::io::Error::other(format!(
+                    "{} is served already (by dictate-text.socket?); stop that first or pass another --socket",
+                    path.display()
+                )));
+            }
+            std::fs::remove_file(path)?;
+            debug!("replaced a stale socket {}", path.display());
+        }
+        Ok(_) => return Err(std::io::Error::other(format!("{} exists and is not a socket; it is not removed", path.display()))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    let listener = UnixListener::bind(path)?;
+    let listener = bind_0600(path)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     Ok((listener, lock))
+}
+
+/// A listening socket at `path` that has mode 0600 from the moment it exists (review of block 8, N1): the mode is set on
+/// the socket before `bind`, and Linux creates the file with that mode less the umask. A umask of 0177 around `bind` would
+/// do the same, but the umask belongs to the whole process and would change the files that other threads create meanwhile
+/// (the tests run the server inside other programs).
+fn bind_0600(path: &Path) -> std::io::Result<UnixListener> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = path.as_os_str().as_bytes();
+    // SAFETY: sockaddr_un is plain data; all zero is a valid value
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if bytes.is_empty() || bytes.len() >= addr.sun_path.len() || bytes.contains(&0) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "the socket path is empty or too long"));
+    }
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (d, s) in addr.sun_path.iter_mut().zip(bytes) {
+        *d = *s as libc::c_char;
+    }
+    let len = (std::mem::size_of::<libc::sa_family_t>() + bytes.len() + 1) as libc::socklen_t;
+    // SAFETY: socket has no preconditions; a non-negative result is a new descriptor that nothing else owns
+    let raw = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    if raw < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `raw` is the descriptor just created
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    // SAFETY: a valid descriptor, and `addr`/`len` describe a valid sockaddr_un with a NUL-terminated path
+    let ok = unsafe {
+        libc::fchmod(fd.as_raw_fd(), 0o600) == 0 && libc::bind(fd.as_raw_fd(), (&raw const addr).cast(), len) == 0 && libc::listen(fd.as_raw_fd(), 128) == 0
+    };
+    if !ok {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(UnixListener::from(fd))
 }
 
 /// The listening socket that systemd passed (`dictate-text.socket`, `LISTEN_PID`/`LISTEN_FDS`, descriptor 3): `Ok(None)`
@@ -125,22 +183,48 @@ pub fn activated() -> Result<Option<UnixListener>, String> {
     }
 }
 
-/// Accepts connections until `stop` is set (checked after each connection; [`Running`] wakes the loop with one).
+/// Accepts connections until `stop` is set (checked after each connection; [`Running`] wakes the loop with one). Each
+/// connection has a thread; beyond [`MAX_CONNECTIONS`] open ones a connection gets [`BUSY`] and is closed.
 pub fn serve(listener: UnixListener, opts: Options, stop: Arc<AtomicBool>) {
     let opts = Arc::new(opts);
+    let open = Arc::new(AtomicUsize::new(0));
     for conn in listener.incoming() {
         if stop.load(Ordering::SeqCst) {
             return;
         }
         match conn {
             Ok(stream) => {
+                let _ = stream.set_write_timeout(Some(WRITE));
+                let Some(slot) = Slot::take(&open) else {
+                    warn!("{MAX_CONNECTIONS} connections open, one more refused");
+                    let _ = write_line(&stream, &err(BUSY));
+                    continue;
+                };
                 let o = opts.clone();
-                if let Err(e) = std::thread::Builder::new().name("dictate-text-conn".into()).spawn(move || connection(stream, &o)) {
+                if let Err(e) = std::thread::Builder::new().name("dictate-text-conn".into()).spawn(move || {
+                    let _slot = slot;
+                    connection(stream, &o)
+                }) {
                     warn!("no thread for a connection: {e}");
                 }
             }
             Err(e) => warn!("accept: {e}"),
         }
+    }
+}
+
+/// One of the [`MAX_CONNECTIONS`] places, given back when dropped (also when the thread cannot start).
+struct Slot(Arc<AtomicUsize>);
+
+impl Slot {
+    fn take(open: &Arc<AtomicUsize>) -> Option<Slot> {
+        open.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < MAX_CONNECTIONS).then_some(n + 1)).ok().map(|_| Slot(open.clone()))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -206,20 +290,17 @@ fn connection(stream: UnixStream, opts: &Options) {
             return;
         }
     }
-    let _ = stream.set_read_timeout(Some(IDLE));
     let Ok(read) = stream.try_clone() else { return };
-    let mut reader = BufReader::new(read);
+    let mut lines = Lines { stream: read, pending: Vec::new() };
     loop {
-        let mut line = Vec::new();
-        match reader.by_ref().take(MAX_LINE as u64 + 1).read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {}
-        }
-        if line.last() != Some(&b'\n') && line.len() > MAX_LINE {
-            dictate_guard::wipe_bytes(&mut line);
-            let _ = write_line(&stream, &err("request too long"));
-            return;
-        }
+        let mut line = match lines.next(IDLE) {
+            Next::Line(l) => l,
+            Next::TooLong => {
+                let _ = write_line(&stream, &err("request too long"));
+                return;
+            }
+            Next::End => return,
+        };
         let reply = handle(&line, opts, || stream.try_clone().ok());
         dictate_guard::wipe_bytes(&mut line);
         match reply {
@@ -231,6 +312,64 @@ fn connection(stream: UnixStream, opts: &Options) {
             // cancelled because the client hung up: nobody to answer
             None => return,
         }
+    }
+}
+
+/// Request lines of one connection: one deadline per line, counted from the moment the server waits for it, however the
+/// client spreads its bytes. Bytes after a newline wait for the next line; everything read is wiped after use.
+struct Lines {
+    stream: UnixStream,
+    pending: Vec<u8>,
+}
+
+enum Next {
+    /// A line with its newline (without one if the client closed after it)
+    Line(Vec<u8>),
+    /// Longer than [`MAX_LINE`]
+    TooLong,
+    /// Closed, an error, or the deadline passed
+    End,
+}
+
+impl Lines {
+    fn next(&mut self, limit: Duration) -> Next {
+        let deadline = Instant::now() + limit;
+        let mut chunk = vec![0u8; 8192];
+        let next = loop {
+            if let Some(end) = self.pending.iter().position(|&b| b == b'\n') {
+                if end > MAX_LINE {
+                    break Next::TooLong;
+                }
+                let line = self.pending[..=end].to_vec();
+                let rest = self.pending[end + 1..].to_vec();
+                dictate_guard::wipe_bytes(&mut self.pending);
+                self.pending = rest;
+                break Next::Line(line);
+            }
+            if self.pending.len() > MAX_LINE {
+                break Next::TooLong;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() || self.stream.set_read_timeout(Some(left)).is_err() {
+                break Next::End;
+            }
+            match self.stream.read(&mut chunk) {
+                // the last request may come without a newline before the client closes
+                Ok(0) if self.pending.is_empty() => break Next::End,
+                Ok(0) => break Next::Line(std::mem::take(&mut self.pending)),
+                Ok(n) => self.pending.extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break Next::End,
+            }
+        };
+        dictate_guard::wipe_bytes(&mut chunk);
+        next
+    }
+}
+
+impl Drop for Lines {
+    fn drop(&mut self) {
+        dictate_guard::wipe_bytes(&mut self.pending);
     }
 }
 
@@ -302,7 +441,9 @@ pub fn handle(line: &[u8], opts: &Options, peer: impl Fn() -> Option<UnixStream>
 
 /// `rewrite` (the final text of a dictation session) and `ai_test` (the test of the settings window): the same call as
 /// before the split (`rewrite_with`), with the error text each caller showed: the event text without server text for
-/// `rewrite`, the full text for the settings window.
+/// `rewrite`, the full text for the settings window. The AI timeout of the call ([`dictate_ai::call_timeout_ms`]) is one
+/// deadline for all attempts together (a retry after a refused parameter included), so the answer comes before dictation
+/// stops waiting (review of block 8, N5).
 fn rewrite(cmd: &str, mode: &str, text: &str, opts: &Options, peer: &impl Fn() -> Option<UnixStream>) -> Option<Value> {
     let cfg = match crate::config::load(&opts.config) {
         Ok(c) => c,
@@ -310,9 +451,15 @@ fn rewrite(cmd: &str, mode: &str, text: &str, opts: &Options, peer: &impl Fn() -
         Err(e) => return Some(err(format!("configuration: {e}"))),
     };
     let cancel: CancelFlag = Arc::new(AtomicBool::new(false));
-    let _watch = peer().and_then(|s| HangupWatch::start(s, cancel.clone()));
-    let started = std::time::Instant::now();
+    let timeout_ms = dictate_ai::call_timeout_ms(&cfg, mode);
+    let started = Instant::now();
+    let watch = Watch::start(peer(), cancel.clone(), started + Duration::from_millis(timeout_ms));
     let r = dictate_ai::rewrite_with(&cfg, mode, text, Some(&cancel));
+    let r = match r {
+        Err(AiError::Cancelled) if watch.as_ref().is_some_and(Watch::timed_out) => Err(AiError::Timeout(timeout_ms)),
+        other => other,
+    };
+    drop(watch);
     debug!(target: "dictate_text", "{cmd}: {} chars in, {} ms", text.chars().count(), started.elapsed().as_millis());
     match r {
         Ok(t) => Some(json!({"ok": true, "text": t})),
@@ -325,46 +472,63 @@ fn rewrite(cmd: &str, mode: &str, text: &str, opts: &Options, peer: &impl Fn() -
     }
 }
 
-/// Sets the cancel flag when the client closes the connection while a call runs (as the daemon does for `pal_ask`).
-struct HangupWatch {
+/// Sets the cancel flag while a call runs when the client closes the connection (as the daemon does for `pal_ask`) or
+/// when the deadline of the call passes (then [`Watch::timed_out`] is true).
+struct Watch {
     done: Arc<AtomicBool>,
+    timed_out: Arc<AtomicBool>,
 }
 
-impl HangupWatch {
-    fn start(stream: UnixStream, cancel: CancelFlag) -> Option<HangupWatch> {
-        let done = Arc::new(AtomicBool::new(false));
-        let d = done.clone();
-        std::thread::Builder::new().name("dictate-text-hangup".into()).spawn(move || watch_hangup(&stream, &cancel, &d)).ok()?;
-        Some(HangupWatch { done })
+impl Watch {
+    fn start(stream: Option<UnixStream>, cancel: CancelFlag, deadline: Instant) -> Option<Watch> {
+        let (done, timed_out) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (d, t) = (done.clone(), timed_out.clone());
+        std::thread::Builder::new().name("dictate-text-watch".into()).spawn(move || watch(stream, &cancel, &d, deadline, &t)).ok()?;
+        Some(Watch { done, timed_out })
+    }
+
+    fn timed_out(&self) -> bool {
+        self.timed_out.load(Ordering::Relaxed)
     }
 }
 
-impl Drop for HangupWatch {
+impl Drop for Watch {
     fn drop(&mut self) {
         self.done.store(true, Ordering::Relaxed);
     }
 }
 
-fn watch_hangup(stream: &UnixStream, cancel: &CancelFlag, done: &AtomicBool) {
+fn watch(mut stream: Option<UnixStream>, cancel: &CancelFlag, done: &AtomicBool, deadline: Instant, timed_out: &AtomicBool) {
     while !done.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
+        if Instant::now() >= deadline {
+            timed_out.store(true, Ordering::Relaxed);
+            cancel.store(true, Ordering::Relaxed);
+            return;
+        }
+        let Some(s) = stream.as_ref() else {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        };
         // Without `events`, poll reports only POLLHUP, POLLERR and POLLNVAL: data the client sends early does not wake it,
         // and a closed AF_UNIX connection sets POLLHUP even with unread data.
-        let mut p = libc::pollfd { fd: stream.as_raw_fd(), events: 0, revents: 0 };
+        let mut p = libc::pollfd { fd: s.as_raw_fd(), events: 0, revents: 0 };
         // SAFETY: a valid pollfd; the connection lives as long as this thread
         let n = unsafe { libc::poll(&mut p, 1, 50) };
         if n < 0 {
-            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                continue;
+            if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                stream = None;
             }
-            return;
+            continue;
         }
         if n == 0 {
             continue;
         }
         if p.revents & (libc::POLLHUP | libc::POLLERR) != 0 {
             cancel.store(true, Ordering::Relaxed);
+            return;
         }
-        return;
+        // anything else (POLLNVAL): no hang-up to watch any more, the deadline still holds
+        stream = None;
     }
 }
 

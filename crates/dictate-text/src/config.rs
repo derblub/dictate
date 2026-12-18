@@ -34,7 +34,9 @@ use dictate_ai::AiCfg;
 use std::path::Path;
 
 /// Reads `[ai]` from `path`. A missing file or a file without the section gives the defaults, as the daemon does with
-/// a missing file. Errors name the file and the field, never a value of the file.
+/// a missing file. Errors name the file and the field. They may quote a mode name or a value (as `Config::validate` did
+/// before the split), but never a key, and never an endpoint: the endpoint checks give fixed texts, so credentials in an
+/// endpoint are not repeated. TOML syntax errors and type errors quote nothing of the file.
 pub fn load(path: &Path) -> Result<AiCfg, String> {
     let text = match std::fs::read_to_string(path) {
         Ok(s) => s,

@@ -42,19 +42,45 @@
 pub mod config;
 pub mod server;
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 /// Socket of the program: `DICTATE_TEXT_SOCKET` if set, else `$XDG_RUNTIME_DIR/dictate-text.sock` (the socket unit
-/// `dictate-text.socket` listens there).
-pub fn socket_path() -> PathBuf {
-    if let Some(p) = std::env::var_os("DICTATE_TEXT_SOCKET").filter(|p| !p.is_empty()) {
-        return PathBuf::from(p);
+/// `dictate-text.socket` listens there). Without either there is no private place for the socket: an error, never a
+/// shared directory such as `/tmp`, where another user could take the path first (review of block 8, S1).
+pub fn socket_path() -> Result<PathBuf, String> {
+    socket_path_from(std::env::var_os("DICTATE_TEXT_SOCKET"), std::env::var_os("XDG_RUNTIME_DIR"))
+}
+
+/// [`socket_path`] from the values of `DICTATE_TEXT_SOCKET` and `XDG_RUNTIME_DIR`.
+pub fn socket_path_from(own: Option<OsString>, runtime_dir: Option<OsString>) -> Result<PathBuf, String> {
+    if let Some(p) = own.filter(|p| !p.is_empty()) {
+        return Ok(PathBuf::from(p));
     }
-    let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("dictate-text.sock")
+    match runtime_dir.map(PathBuf::from).filter(|d| d.is_absolute()) {
+        Some(dir) => Ok(dir.join("dictate-text.sock")),
+        None => Err("XDG_RUNTIME_DIR is not set; start dictate-text in the user session, or pass --socket PATH".into()),
+    }
 }
 
 /// The configuration file of dictation, `~/.config/dictate/config.toml` (as `Config::default_path` of `dictate-config`).
 pub fn default_config_path() -> PathBuf {
     dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("dictate/config.toml")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_socket_lies_in_the_runtime_directory_and_never_in_a_shared_one() {
+        let own = Some(OsString::from("/x/own.sock"));
+        let run = Some(OsString::from("/run/user/1000"));
+        assert_eq!(socket_path_from(own.clone(), None).unwrap(), PathBuf::from("/x/own.sock"));
+        assert_eq!(socket_path_from(own, run.clone()).unwrap(), PathBuf::from("/x/own.sock"));
+        assert_eq!(socket_path_from(Some(OsString::new()), run).unwrap(), PathBuf::from("/run/user/1000/dictate-text.sock"));
+        assert!(socket_path_from(None, None).unwrap_err().contains("XDG_RUNTIME_DIR is not set"));
+        assert!(socket_path_from(None, Some(OsString::new())).is_err());
+        assert!(socket_path_from(None, Some(OsString::from("relative/dir"))).is_err());
+    }
 }

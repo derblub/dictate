@@ -7,6 +7,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- AI rewriting of dictated text runs in a program of its own, `dictate-text`, started by its socket unit; the daemon
+  sends it the final text over a private socket and types the answer. Install it with `scripts/install.sh` and copy its
+  units as the README says (`systemd/dictate-text.socket` and `systemd/dictate-text.service` to
+  `~/.config/systemd/user/`), then run `systemctl --user daemon-reload` and
+  `systemctl --user enable --now dictate-text.socket`. Without it, a session with an AI mode types the local text and
+  the notice names this step. `dictate-text` reads the same `[ai]` section and key file as before. A daemon started with
+  `--config FILE` rewrites only through an instance of its own: `dictate-text serve --config FILE --socket PATH`, and
+  `DICTATE_TEXT_SOCKET=PATH` for the daemon.
+
 - Building from source: `dictate-ui`, `dictate-hotkey` and `dictate-settings` are packages of their own in the workspace
   (under `crates/`), and the Cargo features `gui` and `ui` are gone. `cargo build --release` still builds all four
   programs, and the binary names and the units are the same. `scripts/install.sh` installs all four with one feature set (`--cuda`

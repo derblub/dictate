@@ -43,6 +43,15 @@ ProcSubset=pid
 KeyringMode=private
 RestrictRealtime=yes
 MemoryDenyWriteExecute=yes
+# The runtime directory holds the session bus, the socket of the systemd manager, agents (ssh, gpg) and the sockets of
+# the desktop. The program needs none of them, its own socket comes as descriptor 3, so it cannot reach them; neither the
+# system bus. Name lookups through systemd-resolved (/run/systemd/resolve) stay reachable.
+InaccessiblePaths=%t
+InaccessiblePaths=-/run/dbus
+# Limits: at most 16 connections at a time, each with its thread, a watch thread during a call and a thread for the
+# name lookup; a request line is at most 1 MiB, a reply at most a few MiB
+TasksMax=128
+MemoryMax=256M
 # A crash must not leave a core dump with the text of a request or the key
 LimitCORE=0
 CapabilityBoundingSet=

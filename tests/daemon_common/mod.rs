@@ -30,7 +30,7 @@
 use anyhow::Result;
 use dictate::audio::{AudioSource, Capture};
 use dictate::config::Config;
-use dictate::daemon::{run_with_text_socket, Backend, Deps, Session, Timings};
+use dictate::daemon::{run_with_text_target, Backend, Deps, Session, Timings};
 use dictate::protocol::{Event, State};
 use dictate::stream::Partial;
 use std::io::{BufRead, BufReader, Write};
@@ -91,6 +91,8 @@ pub struct Ctl {
     pub state_files: Mutex<Vec<(String, String)>>,
     /// Ohne das Programm `dictate-text`: sein Socket fehlt (phase 1, block 8)
     pub no_text_tool: AtomicBool,
+    /// The daemon sends nothing to `dictate-text` and names this case (`text_tool::Target::Off`; the program still runs)
+    pub text_off: Mutex<Option<dictate::text_tool::Failure>>,
     /// Per-model tracking for E5 multi-engine cache tests
     pub loaded_models: Mutex<Vec<PathBuf>>,
     pub unloaded_models: Mutex<Vec<PathBuf>>,
@@ -394,8 +396,12 @@ impl Harness {
             std::fs::write(&text_cfg, toml::to_string(&serde_json::json!({ "ai": ai })).unwrap()).unwrap();
             dictate_text::server::Running::start(&text_sock, dictate_text::server::Options::new(text_cfg)).unwrap()
         });
-        let (s2, ts) = (sock.clone(), text_sock.clone());
-        let handle = std::thread::spawn(move || run_with_text_socket(cfg, cp, &s2, deps, timings, ts, false));
+        let target = match ctl.text_off.lock().unwrap().clone() {
+            Some(f) => dictate::text_tool::Target::Off(f),
+            None => dictate::text_tool::Target::Socket(text_sock.clone()),
+        };
+        let s2 = sock.clone();
+        let handle = std::thread::spawn(move || run_with_text_target(cfg, cp, &s2, deps, timings, target, false));
         let t = Instant::now();
         while UnixStream::connect(&sock).is_err() {
             assert!(t.elapsed() < Duration::from_secs(5), "daemon did not come up");

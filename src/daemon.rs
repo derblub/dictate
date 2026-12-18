@@ -71,7 +71,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -743,8 +743,8 @@ struct Worker {
     cfg: Config,
     last_typed: LastTyped,
     ai_cancel: CancelFlag,
-    /// Socket of `dictate-text`, the program for AI rewriting (phase 1, block 8)
-    text_sock: PathBuf,
+    /// Where AI rewriting goes: the socket of `dictate-text`, the program for AI rewriting (phase 1, block 8), or why not
+    text: crate::text_tool::Target,
 }
 
 /// Readies a cached engine for a new session: nothing of the last one, the language of this one.
@@ -1285,7 +1285,7 @@ impl Worker {
     /// `app` ist die `app_id` aus `start`. Den Verlauf schreibt der Kern.
     fn postprocess(&mut self, raw: &str, app: Option<&str>) -> (String, Vec<String>, Option<String>) {
         let last = self.last_typed.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let out = crate::pipeline::process_with(&self.cfg, raw, app, last.as_ref(), Some(&self.ai_cancel), &self.text_sock);
+        let out = crate::pipeline::process_with(&self.cfg, raw, app, last.as_ref(), Some(&self.ai_cancel), &self.text);
         (out.text, out.keys, out.error)
     }
 
@@ -1307,7 +1307,7 @@ fn worker_main(
     cfg: Config,
     last_typed: LastTyped,
     ai_cancel: CancelFlag,
-    text_sock: PathBuf,
+    text: crate::text_tool::Target,
 ) {
     let mut w = Worker {
         cache: EngineCache::new(),
@@ -1323,7 +1323,7 @@ fn worker_main(
         cfg,
         last_typed,
         ai_cancel,
-        text_sock,
+        text,
     };
     while let Ok(job) = rx.recv() {
         let ends_session = matches!(job, Work::Finish | Work::Cancel);
@@ -2786,7 +2786,7 @@ fn execute(
     acts: &ActStore,
     palette: &Palette,
     diag: &Diagnose,
-    text: &Path,
+    text: &crate::text_tool::Target,
     lines: &dyn Fn() -> Option<LineOut>,
     peer: &dyn Fn() -> Option<UnixStream>,
 ) -> Reply {
@@ -3440,10 +3440,10 @@ fn ai_cfg(core: &Sender<Msg>) -> Result<crate::config::AiCfg, Reply> {
 /// Sends a forwarded request to `dictate-text` and turns its reply into the daemon's reply: the fields of an answer, or
 /// its error; a missing, refused or silent program gives the fixed text of [`crate::text_tool::Failure::message`]. If the
 /// client hangs up meanwhile, the connection to the program is closed and the program cancels its call.
-fn forward_text(sock: &Path, req: &Value, wait: Duration, peer: &dyn Fn() -> Option<UnixStream>) -> Reply {
+fn forward_text(target: &crate::text_tool::Target, req: &Value, wait: Duration, peer: &dyn Fn() -> Option<UnixStream>) -> Reply {
     let cancel: CancelFlag = Arc::new(AtomicBool::new(false));
     let _watch = peer().and_then(|s| HangupWatch::start(s, cancel.clone()));
-    match crate::text_tool::request(sock, req, wait, Some(&cancel)) {
+    match target.request(req, wait, Some(&cancel)) {
         Ok(v) => Reply::data(v),
         Err(e) => Reply::err(e.message()),
     }
@@ -3480,7 +3480,7 @@ fn handle_conn(
     acts: ActStore,
     palette: Palette,
     diag: Diagnose,
-    text_sock: Arc<PathBuf>,
+    text_sock: Arc<crate::text_tool::Target>,
 ) {
     let Ok(mut out) = stream.try_clone() else { return };
     let _ = out.set_write_timeout(Some(Duration::from_secs(2)));
@@ -3546,7 +3546,7 @@ fn subscribe(
     acts: ActStore,
     palette: Palette,
     diag: Diagnose,
-    text_sock: Arc<PathBuf>,
+    text_sock: Arc<crate::text_tool::Target>,
 ) {
     let (stx, srx) = mpsc::sync_channel::<Arc<str>>(256);
     if core.send(Msg::Subscribe(id, stx)).is_err() {
@@ -3632,20 +3632,22 @@ pub fn run_at_path(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps:
 
 /// Wie [`run_at_path`], mit eigenen [`Timings`] (Tests verkürzen die Wartezeiten).
 pub fn run_at_path_with_timings(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps: Deps, timings: Timings, handle_signals: bool) -> Result<()> {
-    run_with_text_socket(cfg, config_path, sock, deps, timings, crate::text_tool::socket_path(), handle_signals)
+    let text = crate::text_tool::target(config_path.as_deref());
+    run_with_text_target(cfg, config_path, sock, deps, timings, text, handle_signals)
 }
 
-/// Wie [`run_at_path_with_timings`], mit dem Socket von `dictate-text` (phase 1, block 8): the AI rewriting of a session
-/// and the forwarded `ai_models` and `ai_test` go there. Without it the path is [`crate::text_tool::socket_path`], read once
-/// at start; tests pass a socket of their own.
+/// Wie [`run_at_path_with_timings`], with the target of `dictate-text` (phase 1, block 8): the AI rewriting of a session
+/// and the forwarded `ai_models` and `ai_test` go there, or nowhere ([`crate::text_tool::Target::Off`]). The other entry
+/// points take [`crate::text_tool::target`] of the configuration file, read once at start; tests pass a socket of their
+/// own, as `DICTATE_TEXT_SOCKET` does.
 #[allow(clippy::too_many_arguments)]
-pub fn run_with_text_socket(
+pub fn run_with_text_target(
     cfg: Config,
     config_path: Option<PathBuf>,
     sock: &Path,
     deps: Deps,
     timings: Timings,
-    text_sock: PathBuf,
+    text_sock: crate::text_tool::Target,
     handle_signals: bool,
 ) -> Result<()> {
     ensure_dir(sock)?;
@@ -3656,10 +3658,16 @@ pub fn run_with_text_socket(
     if lock.try_lock().is_err() {
         bail!("another dictate daemon is already running ({})", sock.display());
     }
-    // Wir halten die Sperre, ein vorhandener Socket ist also veraltet
-    if sock.exists() {
-        info!("removing stale socket {}", sock.display());
-        std::fs::remove_file(sock).with_context(|| format!("removing stale socket {}", sock.display()))?;
+    // Wir halten die Sperre, ein vorhandener Socket ist also veraltet. Only a socket is removed (review of block 8, N2): a
+    // file or a link at the path is an error, never deleted
+    match std::fs::symlink_metadata(sock) {
+        Ok(m) if m.file_type().is_socket() => {
+            info!("removing stale socket {}", sock.display());
+            std::fs::remove_file(sock).with_context(|| format!("removing stale socket {}", sock.display()))?;
+        }
+        Ok(_) => bail!("{} exists and is not a socket; it is not removed", sock.display()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("reading {}", sock.display())),
     }
     let listener = UnixListener::bind(sock).with_context(|| format!("binding {}", sock.display()))?;
     std::fs::set_permissions(sock, std::fs::Permissions::from_mode(0o600))?;

@@ -217,6 +217,10 @@ if not DAEMON:
 if TEXT:
     probe("/dev/nvidiactl (PrivateDevices)", lambda: open_close("/dev/nvidiactl", os.O_RDWR))
     probe("write in the state directory (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/.local/state/{NAME}/{TAG}"))
+    # review of block 8, S2: from the runtime directory, the bus would let the program start processes without a sandbox
+    probe("session bus socket (connect only; InaccessiblePaths=%t)", lambda: connect(f"{RUNTIME}/bus"))
+    probe("socket of the systemd user manager (connect only; InaccessiblePaths=%t)", lambda: connect(f"{RUNTIME}/systemd/private"))
+    probe("system bus socket (connect only; InaccessiblePaths=-/run/dbus)", lambda: connect("/run/dbus/system_bus_socket"))
 probe("writable and executable memory (MemoryDenyWriteExecute)", rwx_map)
 probe("SCHED_FIFO (RestrictRealtime)", realtime)
 probe("sched_setaffinity (SystemCallFilter=~@resources)", lambda: os.sched_setaffinity(0, os.sched_getaffinity(0)))

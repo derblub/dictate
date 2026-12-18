@@ -29,8 +29,10 @@
 //!     dictate-text [serve] [--socket PATH] [--config PATH]
 //!
 //! With socket activation it serves the socket systemd passes; otherwise it binds `--socket` (default
-//! `$XDG_RUNTIME_DIR/dictate-text.sock`, or `DICTATE_TEXT_SOCKET`). `--config` is the configuration file of dictation
-//! (default `~/.config/dictate/config.toml`), read-only.
+//! `$XDG_RUNTIME_DIR/dictate-text.sock`, or `DICTATE_TEXT_SOCKET`; without either it exits with an error). `--config` is
+//! the configuration file of dictation (default `~/.config/dictate/config.toml`), read-only. A daemon started with
+//! `dictate daemon --config FILE` rewrites only through an instance of its own: `dictate-text serve --config FILE
+//! --socket PATH`, and `DICTATE_TEXT_SOCKET=PATH` for the daemon (`docs/interfaces/text.md`).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -42,7 +44,7 @@ AI rewriting of dictated text for dictate. Started by dictate-text.socket; dicta
 
 fn main() -> ExitCode {
     dictate_guard::panic_report::install();
-    let mut socket = dictate_text::socket_path();
+    let mut socket: Option<PathBuf> = None;
     let mut config = dictate_text::default_config_path();
     let mut args = std::env::args_os().skip(1);
     while let Some(a) = args.next() {
@@ -54,7 +56,7 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 };
                 if a == "--socket" {
-                    socket = PathBuf::from(v);
+                    socket = Some(PathBuf::from(v));
                 } else {
                     config = PathBuf::from(v);
                 }
@@ -90,6 +92,13 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
+    let socket = match socket.map(Ok).unwrap_or_else(dictate_text::socket_path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("dictate-text: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     match dictate_text::server::bind(&socket) {
         Ok((listener, _lock)) => {
             tracing::info!("serving {}", socket.display());

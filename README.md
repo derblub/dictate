@@ -415,10 +415,19 @@ overwritten; use full-disk encryption if that matters to you.
 Optional. The AI call runs in a separate program, `dictate-text`, which starts on first use through its socket unit
 (`systemctl --user enable --now dictate-text.socket`; from source, copy `systemd/dictate-text.socket` and
 `systemd/dictate-text.service` to `~/.config/systemd/user/` first). Only this program reads the API key file and talks
-to the provider; it reads the `[ai]` section of `~/.config/dictate/config.toml`, sees the home directory read-only and
-cannot write anywhere. Without it,
-dictation types the text without AI and the overlay says that `dictate-text` is not installed, not enabled or not
-running. Built-in modes: `clean`, `email`, `to_en`, `to_de` and `prompt`. `prompt` turns a dictated request to an AI
+to the provider; it reads the `[ai]` section of `~/.config/dictate/config.toml`, sees the home directory read-only,
+cannot write anywhere and cannot reach the session bus or the other sockets of the session. Without it, dictation types
+the text without AI and the overlay says that `dictate-text` is not installed, not enabled or not running, and names
+the command that fixes it.
+
+A daemon started with `dictate daemon --config FILE` does not send text to the `dictate-text` of the session, which
+reads the default file and could use another provider: it types the text without AI and says so. To rewrite with the
+`[ai]` section of `FILE`, start an instance of your own and point the daemon at it:
+
+```bash
+dictate-text serve --config FILE --socket "$XDG_RUNTIME_DIR/my-dictate-text.sock"
+DICTATE_TEXT_SOCKET="$XDG_RUNTIME_DIR/my-dictate-text.sock" dictate daemon --config FILE
+``` Built-in modes: `clean`, `email`, `to_en`, `to_de` and `prompt`. `prompt` turns a dictated request to an AI
 assistant into a structured one (goal, context, requirements, output format, open points; same language as the input,
 nothing invented, never executed; only "goal" is mandatory, the other sections appear only with content from the
 text). Only `email` and `prompt` may produce line breaks. `prompt` aims at two to three times the length of the input;

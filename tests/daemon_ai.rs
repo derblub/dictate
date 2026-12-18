@@ -228,3 +228,22 @@ fn a_socket_without_dictate_text_behind_it_says_not_running() {
     assert_eq!(errors(&ev), [format!("AI rewriting skipped, raw text typed: {}", dictate::text_tool::NOT_RUNNING)]);
     assert!(m.requests().is_empty());
 }
+
+#[test]
+fn a_daemon_with_another_configuration_file_sends_nothing_to_the_program_of_the_session() {
+    // what text_tool::target gives a daemon with `--config FILE` and without DICTATE_TEXT_SOCKET (review of block 8, S4);
+    // the program runs and could answer, but no text reaches it or the provider
+    let m = Mock::start(|_| Resp::ok(json!({"message": {"content": "Hallo, Welt."}})));
+    let ctl = std::sync::Arc::new(Ctl::default());
+    *ctl.text_off.lock().unwrap() = Some(dictate::text_tool::Failure::OtherConfig);
+    let h = Harness::start_with(cfg(&m.url, 2000), ctl);
+    h.wait_state("idle");
+    let mut s = h.subscribe();
+    s.until_state(State::Idle);
+    let ev = dictate(&h, &mut s, "hallo welt");
+    assert_eq!(final_text(&ev), "hallo welt ");
+    assert_eq!(errors(&ev), [format!("AI rewriting skipped, raw text typed: {}", dictate::text_tool::OTHER_CONFIG)]);
+    assert!(m.requests().is_empty());
+    assert_eq!(h.req(r#"{"cmd":"ai_test","mode":"clean","text":"hallo"}"#), json!({"ok": false, "error": dictate::text_tool::OTHER_CONFIG}));
+    assert!(m.requests().is_empty());
+}

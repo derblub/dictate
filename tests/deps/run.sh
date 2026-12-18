@@ -7,7 +7,8 @@
 # Generates a small workspace of path crates in a temporary folder (no registry, works offline), copies the script
 # under test into its `scripts/` and runs it against one policy file per case. Each case plants one way the step could
 # pass falsely (review of PR #68: S1 malformed rules, S2 missing or empty policy, S3 edges behind a feature or through
-# another member; review of block 4: packages outside an allow list, among them a dev-dependency) or is a control. Prints one line per case; exit 1 if any case fails.
+# another member; review of block 4: packages outside an allow list, among them a dev-dependency; review of block 8, N8:
+# a build-dependency of a crate without an allow list) or is a control. Prints one line per case; exit 1 if any case fails.
 #
 # Usage: tests/deps/run.sh [script]   (default scripts/check-deps.sh; another script shows which cases it would miss)
 set -euo pipefail
@@ -17,12 +18,13 @@ script=$(realpath -- "${1:-$repo/scripts/check-deps.sh}")
 fx=$(mktemp -d "${TMPDIR:-/tmp}/dictate-deps-test.XXXXXX")
 trap 'rm -rf -- "$fx"' EXIT
 
-# crate name, [dependencies] lines, [features] lines, [dev-dependencies] lines (optional)
+# crate name, [dependencies] lines, [features] lines, [dev-dependencies] lines (optional), [build-dependencies] lines
+# (optional)
 crate() {
   mkdir -p "$fx/$1/src"
   : >"$fx/$1/src/lib.rs"
-  printf '[package]\nname = "%s"\nversion = "0.1.0"\nedition = "2021"\npublish = false\n\n[dependencies]\n%s\n\n[features]\n%s\n\n[dev-dependencies]\n%s\n' \
-    "$1" "$2" "$3" "${4:-}" >"$fx/$1/Cargo.toml"
+  printf '[package]\nname = "%s"\nversion = "0.1.0"\nedition = "2021"\npublish = false\n\n[dependencies]\n%s\n\n[features]\n%s\n\n[dev-dependencies]\n%s\n\n[build-dependencies]\n%s\n' \
+    "$1" "$2" "$3" "${4:-}" "${5:-}" >"$fx/$1/Cargo.toml"
 }
 # a: q only behind the feature `extra` (neither default nor onnx)
 crate a 'q = { path = "../q", optional = true }' 'extra = ["dep:q"]'
@@ -33,10 +35,12 @@ crate c 'p = { path = "../p" }' ''
 crate d 'q = { path = "../q", optional = true }' 'onnx = ["dep:q"]'
 # e: p as a normal dependency (r behind p only in the workspace build, where b turns on f), q only for its tests
 crate e 'p = { path = "../p" }' '' 'q = { path = "../q" }'
+# f: q only for its build script, r only for its tests (no allow list: build edges count, dev edges do not)
+crate f '' '' 'r = { path = "../r" }' 'q = { path = "../q" }'
 crate p 'r = { path = "../r", optional = true }' 'f = ["dep:r"]'
 crate q '' ''
 crate r '' ''
-printf '[workspace]\nresolver = "2"\nmembers = ["a", "b", "c", "d", "e", "p", "q", "r"]\n' >"$fx/Cargo.toml"
+printf '[workspace]\nresolver = "2"\nmembers = ["a", "b", "c", "d", "e", "f", "p", "q", "r"]\n' >"$fx/Cargo.toml"
 # same toolchain as the repository (rustup has no default toolchain in CI, the folder lies outside the repository)
 cp -- "$repo/rust-toolchain.toml" "$fx/"
 mkdir -p "$fx/scripts"
@@ -89,6 +93,10 @@ case_ "S3 edge behind a non-default feature" 1 "a links q (rule: a deny q; featu
 case_ "S3 edge switched on by another member" 1 "c links r (rule: c deny r; feature set: workspace)" 'c deny r'
 case_ "S3 onnx set means the onnx feature" 1 "feature set: onnx" 'd deny q onnx'
 case_ "S3 a rule holds only in its set" 0 "deps: ok" 'd deny q no-default'
+# build edges (review of block 8, N8): a build script runs at build time, so a crate without an allow list may not
+# reach a denied package through it; dev edges stay allowed there (tests are not linked into the program)
+case_ "N8 a build-dependency is checked" 1 "f links q (rule: f deny q; feature set: no-default)" 'f deny q'
+case_ "N8 a dev-dependency is not checked without an allow list" 0 "deps: ok" 'f deny r'
 # allow lists (review of block 4, S1): a crate with one allow rule links only listed packages, its tests included
 case_ "allow: everything listed passes" 0 "deps: ok" $'e allow p\ne allow q\ne allow r workspace'
 case_ "allow: --list prints allow rules" 0 "e allow p (every feature set)" 'e allow p' --list

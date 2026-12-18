@@ -163,7 +163,10 @@ it makes true, so the step is green after every block and never relaxed afterwar
 set and the path from `cargo tree -i <package> -p <crate>`. CI runs it in the `lint` job. Since the review of block 4 a crate
 can also have an allow list (`crate  allow  package-pattern`): then every package of its tree, its build and dev
 dependencies included (`-e normal,build,dev`), must be listed; `dictate-core` has one, because deny rules alone let
-unnamed UI or audio crates and dev dependencies through. The format in full is in the header of the policy file.
+unnamed UI or audio crates and dev dependencies through. Since the review of block 8 (N8) a crate without an allow list
+is checked with `-e normal,build`: a build dependency runs its build script on the build machine, so a deny rule holds
+for it too; dev dependencies stay allowed there, because they are linked only into the crate's tests. The format in
+full is in the header of the policy file.
 
 ### 2.3 Public API sketches
 
@@ -703,7 +706,7 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   - Dictation: `pipeline::process_with` sends `rewrite` to the socket and waits for the AI timeout of the mode plus two
     seconds (`dictate_ai::call_timeout_ms`); the three failures of section 2.4 give fixed notices (`src/text_tool.rs`).
     `ai_models` and `ai_test` are forwarded with the same texts. The daemon takes the socket at start
-    (`daemon::run_with_text_socket`; the old entry points use the default path).
+    (`daemon::run_with_text_target`; the old entry points resolve it with `text_tool::target`, see the review below).
   - Interface: `docs/interfaces/text.md` and `text.jsonl`; the program runs every example against a mock provider, the
     client every example against a fake program. Units `systemd/dictate-text.{socket,service}`, score 1.2 OK;
     `probe.py dictate-text` added to the probes with its own needed list. `scripts/install.sh` installs the program.
@@ -713,6 +716,22 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   - Left for later blocks: the daemon keeps the network for the palette, the diagnosis and the text actions (blocks 9 to
     11); the AUR packages install `dictate-text` and its units with block 13; the AI page stays in the settings window
     until block 12.
+- **Review of #82 and #83 (18.12.2026), fixed in #83:**
+  - S1: the client reads the uid behind the socket (`SO_PEERCRED`) and sends nothing to another user
+    (`text_tool::check_owner`); neither side falls back to `/tmp` without `XDG_RUNTIME_DIR` (dictation types the local
+    text with a fixed notice, `dictate-text` exits with an error).
+  - S2: `dictate-text.service` cannot reach the runtime directory (`InaccessiblePaths=%t`: session bus, systemd manager,
+    agents, desktop sockets) nor the system bus; `probe.py dictate-text` shows the bus probes denied.
+  - S4: without `DICTATE_TEXT_SOCKET`, a daemon with another configuration file than the default one does not rewrite
+    through the program of the session (which reads the default file) and types the local text with a fixed notice;
+    with `DICTATE_TEXT_SOCKET` the caller names its own instance (`dictate-text serve --config FILE --socket PATH`).
+  - Nits: the socket has mode 0600 from the start, only a socket is ever removed (also in the daemon), a listening socket
+    is never replaced, at most 16 connections, one deadline per request line and write timeouts, `TasksMax` and
+    `MemoryMax`, one deadline for all attempts of a rewrite, build dependencies in the deps check (section 2.2), test
+    daemons never reach the program of the session.
+- **For the release (block 13):** no release from `main` before block 13 without an adjusted PKGBUILD. The PKGBUILDs of
+  0.4.0 install neither `dictate-text` nor its units, so a user of an AI mode would lose the rewriting after an update;
+  `CHANGELOG.md` (Unreleased) names the step for an installation from source.
 
 ### Block 9: Tool: text actions (`dictate-actions`)
 
@@ -821,7 +840,9 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
 - **Acceptance:** `systemd-analyze` score of `dictate.service` lower than before (both numbers in the PR); each PKGBUILD
   builds in the `archlinux:latest` container following `docs/agents/release.md` (under the host lock, CUDA with one
   architecture); `.SRCINFO` only from `makepkg --printsrcinfo`; installing only `dictate` or only `dictate-cpu` gives
-  working dictation with no other unit; leak check of `docs/agents/release.md` clean.
+  working dictation with no other unit; leak check of `docs/agents/release.md` clean; the PKGBUILD installs
+  `dictate-text` with `dictate-text.socket` and `dictate-text.service` (block 8), and an update from 0.4.0 with an AI
+  mode keeps rewriting, or its notice and `dictate.install` name a command that works.
 - **Check:** `scripts/check.sh --only fmt,deps,licenses,clippy,unit`, plus every systemd test of
   `docs/agents/systemd.md` and the container builds.
 - **Review:** security review (unit rights).

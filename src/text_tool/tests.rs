@@ -25,7 +25,8 @@
 // Program grant you additional permission to convey the resulting work.
 
 //! Dictation's side of `docs/interfaces/text.jsonl`: a fake program answers with the example replies; dictation must send
-//! the example requests and read the replies as the examples mean them. Plus the three failures of plan section 2.4.
+//! the example requests and read the replies as the examples mean them. Plus the three failures of plan section 2.4, the
+//! owner check and the choice of the target (review of block 8, S1 and S4).
 
 use super::*;
 use std::io::{BufRead, BufReader};
@@ -146,4 +147,62 @@ fn the_wait_is_the_ai_timeout_of_the_mode_plus_grace() {
     let ai = dictate_ai::AiCfg { timeout_ms: 4000, ..Default::default() };
     assert_eq!(rewrite_wait(&ai, "clean"), Duration::from_millis(4000) + GRACE);
     assert_eq!(rewrite_wait(&ai, dictate_ai::REFINE_MODE), Duration::from_millis(20_000) + GRACE);
+}
+
+#[test]
+fn nothing_goes_to_a_process_of_another_user() {
+    assert_eq!(check_owner(1000, 1000), Ok(()));
+    assert_eq!(check_owner(1001, 1000), Err(Failure::OtherUser));
+    assert_eq!(check_owner(0, 1000), Err(Failure::OtherUser));
+    assert_eq!(Failure::OtherUser.event_message(), format!("AI rewriting skipped, raw text typed: {OTHER_USER}"));
+    // the real check runs on every connection: a program of this user passes it
+    let dir = Dir::new();
+    let sock = dir.0.join("dictate-text.sock");
+    let got = fake(&sock, Some(json!({"ok": true, "text": "Hallo."})));
+    assert_eq!(rewrite(&sock, "clean", "hallo", Duration::from_secs(5), None).unwrap(), "Hallo.");
+    got.join().unwrap();
+}
+
+#[test]
+fn the_target_follows_the_environment_and_the_configuration_file() {
+    let default = Path::new("/home/u/.config/dictate/config.toml");
+    let run = || Some(OsString::from("/run/user/1000"));
+    let own = || Some(OsString::from("/run/user/1000/mine.sock"));
+    let session = Target::Socket(PathBuf::from("/run/user/1000/dictate-text.sock"));
+    // the default file: the program of the session
+    assert_eq!(resolve(None, run(), Some(default), default), session);
+    // another file, or none: never the program of the session, which reads the default file
+    assert_eq!(resolve(None, run(), Some(Path::new("/tmp/x.toml")), default), Target::Off(Failure::OtherConfig));
+    assert_eq!(resolve(None, run(), None, default), Target::Off(Failure::OtherConfig));
+    // DICTATE_TEXT_SOCKET names an instance of the caller's own, whatever the file
+    assert_eq!(resolve(own(), run(), Some(Path::new("/tmp/x.toml")), default), Target::Socket(PathBuf::from("/run/user/1000/mine.sock")));
+    assert_eq!(resolve(own(), None, None, default), Target::Socket(PathBuf::from("/run/user/1000/mine.sock")));
+    assert_eq!(resolve(Some(OsString::new()), run(), Some(default), default), session);
+    // no private runtime directory: no socket, never a shared directory
+    assert_eq!(resolve(None, None, Some(default), default), Target::Off(Failure::NoRuntimeDir));
+    assert_eq!(resolve(None, Some(OsString::new()), Some(default), default), Target::Off(Failure::NoRuntimeDir));
+    assert_eq!(resolve(None, Some(OsString::from("run/user")), Some(default), default), Target::Off(Failure::NoRuntimeDir));
+    // the same file under another path name counts as the default file
+    let dir = Dir::new();
+    let file = dir.0.join("config.toml");
+    std::fs::write(&file, "").unwrap();
+    let other_name = dir.0.join(".").join("config.toml");
+    assert_eq!(resolve(None, run(), Some(&other_name), &file), session);
+}
+
+#[test]
+fn a_target_that_is_off_sends_nothing_and_names_its_case() {
+    for (f, text) in [(Failure::OtherConfig, OTHER_CONFIG), (Failure::NoRuntimeDir, NO_RUNTIME_DIR)] {
+        let t = Target::Off(f.clone());
+        assert_eq!(t.rewrite("clean", "hallo", Duration::from_secs(1), None), Err(f.clone()));
+        assert_eq!(t.request(&json!({"cmd": "ai_models"}), Duration::from_secs(1), None), Err(f.clone()));
+        assert_eq!(f.event_message(), format!("AI rewriting skipped, raw text typed: {text}"));
+    }
+}
+
+#[test]
+fn the_notices_name_a_step_that_works() {
+    assert!(MISSING.contains("systemctl --user enable --now dictate-text.socket"), "{MISSING}");
+    assert!(!MISSING.contains("package"), "{MISSING}");
+    assert!(NOT_RUNNING.contains("systemctl --user restart dictate-text.socket"), "{NOT_RUNNING}");
 }

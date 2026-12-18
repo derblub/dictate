@@ -45,22 +45,29 @@ pub use dictate_finish::commands;
 pub use dictate_finish::{grapheme_count, Output, Rewrite, Typed, KEEP, UNDO_MAX_KEYS, UNDO_WINDOW};
 
 use crate::config::Config;
-use std::path::Path;
 #[cfg(test)]
 use std::time::{Duration, Instant};
 
 /// Verarbeitet den Rohtext (`dictate_finish::process`) und führt den KI-Schritt aus, falls ein Modus gilt. `app` ist die
 /// `app_id` aus `start`, `last_typed` das zuletzt getippte Diktat (für „rückgängig“), `cancel` bricht einen laufenden
-/// KI-Aufruf ab. Kein Text kommt in ein Log, auch nicht mit `DICTATE_DEBUG`. Der KI-Schritt geht an `dictate-text` am
-/// Socket [`crate::text_tool::socket_path`]; [`process_with`] nimmt einen anderen.
+/// KI-Aufruf ab. Kein Text kommt in ein Log, auch nicht mit `DICTATE_DEBUG`. The AI step goes to
+/// [`crate::text_tool::target`] without a configuration file: only to an instance named by `DICTATE_TEXT_SOCKET`, never
+/// to the program of the session (review of block 8, N7); [`process_with`] takes another target.
 pub fn process(cfg: &Config, raw: &str, app: Option<&str>, last_typed: Option<&Typed>, cancel: Option<&ai::CancelFlag>) -> Output {
-    process_with(cfg, raw, app, last_typed, cancel, &crate::text_tool::socket_path())
+    process_with(cfg, raw, app, last_typed, cancel, &crate::text_tool::target(None))
 }
 
-/// [`process`] with the socket of `dictate-text` (phase 1, block 8, decision D2): the final text of a session with an AI
+/// [`process`] with the target of `dictate-text` (phase 1, block 8, decision D2): the final text of a session with an AI
 /// mode goes there and the answer is typed; when the program is missing, refuses, does not answer in time or answers with
 /// an error, the local text stays and the `error` event says why ([`crate::text_tool::Failure::event_message`]).
-pub fn process_with(cfg: &Config, raw: &str, app: Option<&str>, last_typed: Option<&Typed>, cancel: Option<&ai::CancelFlag>, text_sock: &Path) -> Output {
+pub fn process_with(
+    cfg: &Config,
+    raw: &str,
+    app: Option<&str>,
+    last_typed: Option<&Typed>,
+    cancel: Option<&ai::CancelFlag>,
+    text: &crate::text_tool::Target,
+) -> Output {
     let opts = dictate_finish::FinishOptions {
         voice_commands: cfg.features.voice_commands,
         vocabulary: cfg.features.vocabulary,
@@ -71,7 +78,7 @@ pub fn process_with(cfg: &Config, raw: &str, app: Option<&str>, last_typed: Opti
         default_ai_mode: &cfg.ai.default_mode,
         lang: dictate_finish::Lang::from_code(&cfg.language),
     };
-    let mut rewrite = |mode: &str, text: &str| match crate::text_tool::rewrite(text_sock, mode, text, crate::text_tool::rewrite_wait(&cfg.ai, mode), cancel) {
+    let mut rewrite = |mode: &str, input: &str| match text.rewrite(mode, input, crate::text_tool::rewrite_wait(&cfg.ai, mode), cancel) {
         Ok(t) => Rewrite::Text(t),
         Err(crate::text_tool::Failure::Cancelled) => Rewrite::Cancelled,
         Err(e) => Rewrite::Failed(e.event_message()),
