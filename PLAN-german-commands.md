@@ -568,6 +568,30 @@ header; no block logs text (the existing privacy tests stay green).
   - Left out (not verifiable as regional, see the PR): `Trennstrich` (AT), `Hochkomma` (AT), `Zeilenwechsel` (CH).
     Verified: `Beistrich` (AT, Duden), `Rufzeichen` (AT, Duden), `Ausrufzeichen` (AT and CH, Duden). The last two
     stay in the German list of every region as G1 merged them; the 4.1 table lists them under AT.
+  - **Review of PR #84 (18.12.2026), fixes in the same PR:**
+    - S1: a gender mark needs a person noun before it (`Lehrer`, `Kolleg`, an ending `-er`, `-ent`, `-ant`, `-ist`,
+      `-eur`, `-or`, `-ling`, or a short stem list; capitalised, or any word in lowercase-only input). `Hinweis
+      Doppelpunkt innen bitte` and `Um acht Uhr Doppelpunkt innen` stay ordinary text. A recognizer pause comma before
+      the command is dropped (`Die Lehrer, Doppelpunkt innen`). This narrows D4 as stated in 4.6; Daniel to confirm.
+    - S2: after a closing quote the recognizer comma stays when an accompanying clause follows (the next word is
+      lowercase and no conjunction: `„Ja“, sagte er.`); after a closing bracket it is dropped as before (p12). The
+      grammatical comma after a bracket (`Wenn du Zeit hast (morgen) komm vorbei`) stays a known limit for G4 (q09).
+      4.1 said "right after a closing one" without distinction; Daniel to confirm.
+    - S3: the recognizer comma before a spoken dash is dropped (m08 changed); before an ellipsis it stays (for G4).
+    - S4, S5, N2: no second period behind a quote that already ends with `.`, `?` or `!`; after `?“` and `!“` the next
+      word keeps the recognizer's case; a `?` or `!` the recognizer hung on an ellipsis stays, a period goes.
+    - S6/R1: pair collection no longer depends on the region. A group before a capitalised noun is a count and is not
+      taken (also in a number that is still too short), and a collected number must have a length that some numbering
+      plan allows (`06912345620` is no number). The German mobile list is back for every region, so a Vienna number in
+      pairs stays one digit string in AT; Fulda, Frankfurt, Wels and Linz landlines followed by a count stay correct in
+      every region (n75 to n82).
+    - S7: the settings page names the other forms, the gender forms and the missing region; the README sentence fits.
+    - S8: a command noun right after `mit`, `ohne`, `für` or `in` is a word (`Rule::Preposition`; not for line breaks).
+      Numbers before a command noun (`Mein Kind hat drei Sternchen`) and a bare verb object (`Sie bekommt Sternchen`)
+      stay known limits: `um acht Fragezeichen` is a real command.
+    - N1: the English phrase of the dash is `en dash` (it types U+2013). N4: a closing quote follows its opening one.
+      N5: the latency text holds quotes, brackets, a gender form, a slash and an ellipsis. N6: the English article
+      rule covers the new multi-word phrases. N7 (`Klammer auf dem Tisch` at the start of a dictation) stays a limit.
   - For G4: R2 as a word rule, R3 (`im Jahr zwanzig dreißig Fälle` → `2030`), English quote glyphs per region
     (straight or typographic), whether the ellipsis and the dash may take a recognizer comma before them.
 
@@ -606,6 +630,9 @@ Results so far:
   baseline for it. Same text on blub, release build, 1,000 runs: G1 head `379eb38` p50 50 µs, p99 90–108 µs; G3 p50
   132 µs, p99 186–205 µs (two runs each). Under the 1 ms budget of B5. After the review fixes of PR #81: p50 133 µs,
   p99 189–230 µs (two runs).
+- **M4 after the review fixes of PR #84 (18.12.2026):** the B5 dictation now holds three G2 sentences (quotes,
+  brackets, gender form, slash, ellipsis), so it is no baseline for G2's numbers. Same text on blub, release build,
+  1,000 runs: p50 147 and 156 µs, p99 191 and 284 µs (two runs). Under the 1 ms budget of B5.
 - **M4 after G2 (18.12.2026):** same text on blub, release build, 1,000 runs, two runs: p50 141 µs, p99 256 and 261
   µs. Before G2 on the same tree (one run, the host was busy with another build): p50 135 µs, p99 278 µs. Under the
   1 ms budget of B5.
