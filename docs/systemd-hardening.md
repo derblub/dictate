@@ -8,6 +8,7 @@ works under them. This page says which options are in, which are out and why, an
 |---|---|---|
 | `dictate.service` (`systemd-analyze --user security --offline=yes`) | 9.2 UNSAFE | 5.9 MEDIUM |
 | `dictate-ui.service` | 9.2 UNSAFE | 1.4 OK |
+| `dictate-text.service` (new in phase 1, block 8, 2026-12-18) | – | 1.2 OK |
 
 The installed units before the change scored 9.4 when asked from the running user manager; the offline figure is the
 one that can be repeated on the unit files alone.
@@ -42,6 +43,25 @@ directory `$XDG_RUNTIME_DIR/dictate` with its control socket. The runtime direct
 settings window, so it is kept when the unit stops (`RuntimeDirectoryPreserve=yes`).
 `LimitCORE=0` (not a sandbox option) keeps a crash of the overlay from writing a core dump that would contain the last
 dictation, which `dictate-ui paste-last` holds in memory for 30 minutes.
+
+**`dictate-text.service`** (with `dictate-text.socket`, which starts it on the first connection) runs the AI rewriting of
+dictated text. It starts no other program and writes no file, so it gets every option of the overlay, and more:
+`PrivateDevices`, `PrivateIPC`, `ProtectProc=invisible`, `ProcSubset=pid` and `MemoryDenyWriteExecute`. It reads the
+configuration and the API key file (the home directory is read-only), answers on the socket systemd passes and connects
+to the AI provider. Address families: `AF_UNIX AF_INET AF_INET6`. `AF_UNIX` would reach every socket of the session in
+the runtime directory (the session bus, which can start processes without a sandbox, the systemd user manager, ssh and
+gpg agents, the desktop), so `InaccessiblePaths=%t` and `InaccessiblePaths=-/run/dbus` close it and the system bus; the
+program needs nothing there, its own socket comes as descriptor 3, and name lookups through systemd-resolved
+(`/run/systemd/resolve`) stay reachable. `TasksMax=128` and `MemoryMax=256M` bound it (at most 16 connections, each with
+a thread, a watch thread during a call and one for the name lookup). `LimitCORE=0` keeps a crash from writing a core
+dump with the text of a request or the key. Measured with `tests/systemd/probe.py dictate-text`: every needed probe
+(reading a file in the configuration directory, TCP sockets, a connection to a provider on 127.0.0.1, name lookup)
+stays allowed, and `/dev/nvidiactl`, `AF_NETLINK`, writing the state directory, the session bus, the socket of the
+systemd user manager and the system bus are denied (`EACCES`). The tests of the program pass under the unit
+(`tests/systemd/under-unit.py dictate-text -- <test binary>`), and the host name of a provider (`api.anthropic.com`)
+resolves there.
+Dictation (`dictate.service`) keeps its network for now: the palette, the diagnosis and the text actions still call
+the provider from the daemon until their own blocks (9 to 11).
 
 ## Left out, and why
 

@@ -430,6 +430,33 @@ fn single_instance_stale_socket_and_cleanup() {
 }
 
 #[test]
+fn a_file_at_the_socket_path_is_never_removed() {
+    // only a stale socket is replaced; a file or a link there is an error and stays (review of block 8, N2)
+    use dictate::daemon::{run_at, Deps};
+    let dir = temp_dir();
+    let file = dir.join("control.sock");
+    std::fs::write(&file, "data").unwrap();
+    let link = dir.join("link.sock");
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    for path in [&file, &link] {
+        let ctl = std::sync::Arc::new(Ctl::default());
+        let deps = Deps {
+            backend: std::sync::Arc::new(MockBackend(ctl.clone())),
+            audio: std::sync::Arc::new(MockAudio(ctl)),
+            history: temp_dir().join("history.jsonl"),
+            act_ttl: dictate::actions::store::TTL,
+            palette_env: None,
+            diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
+        };
+        let err = run_at(quick_cfg(), path, deps, false).unwrap_err();
+        assert!(err.to_string().contains("is not a socket"), "{err}");
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "data");
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn hanging_audio_thread_does_not_block_core_and_stale_blocks_are_dropped() {
     let h = Harness::start(quick_cfg());
     h.wait_state("idle");

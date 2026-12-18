@@ -134,7 +134,7 @@ The forbidden column is the end state. Rules marked with a block number become a
 | `dictate-guard` | lib | Secret filter, `SecretText`, `wipe`, fenced code ranges, the panic hook without content (`panic_report`, since block 7: daemon, overlay and settings window share it) | `std`, `serde` | network, UI, every other `dictate-*` crate (from block 3) |
 | `dictate-net` | lib | The one HTTP/1.1 client (today `src/http.rs`): rustls with webpki roots, cancellable connect, no "ignore certificate" | `rustls`, `webpki-roots`, `httparse`, `socket2`, `libc`, `url` | every `dictate-*` crate (from block 3) |
 | `dictate-ai` | lib | Provider client: ask, structured answer, model list, streamed deltas, cancel flag, capability caches (since block 8); re-exports `dictate-ai-config`, so a tool links one AI crate | `dictate-ai-config`, `dictate-net`, `serde_json`, `dirs` (`~/` in the key path), `unicode-segmentation` (grapheme boundaries of streamed answers) | `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-protocol` (from block 3); `dictate-config`, `dictate-models`, UI, Pulse (from block 8) |
-| `dictate-ai-config` | lib | The network-free part of the AI: `AiCfg` (the section `[ai]`), presets, `INPUT_GUARD`, `ASK_FRAME`, the default prompts of the modes, `BUILTIN_MODES` and the list of superseded prompts (PR #76). Split from `dictate-ai` in block 8 (see the decision there), so that the configuration and the front ends link the AI types without the network | `serde`, `url` | every `dictate-*` crate, network, UI, Pulse; allow list (from block 8) |
+| `dictate-ai-config` | lib | The network-free part of the AI: `AiCfg` (the section `[ai]`), presets, `INPUT_GUARD`, `ASK_FRAME`, the default prompts of the modes, `BUILTIN_MODES` and the list of superseded prompts (PR #76). Split from `dictate-ai` in block 8 (see the decision there), so that the configuration and the front ends link the AI types without the network | `serde`, `serde_json` (`expand_modes`, since block 8), `url` | every `dictate-*` crate, network, UI, Pulse; allow list (from block 8) |
 | `dictate-protocol` | lib | Wire types of the dictation socket (JSON lines), socket path, client, the control socket of the overlay (`ctl`, shared with `dictate-hotkey`); also the wire types `Source` (`act_grab`) and `OverlayCfg` (the `overlay` event), which block 7 moved here | `serde`, `serde_json`, `anyhow`, `dictate-guard` | network (`dictate-net`, `url`, TLS crates), UI, engines, the core, the configuration, every tool crate (from block 7) |
 | `dictate-config` | lib | Dictation configuration: types, defaults, validation, reload kinds, file location, migration logic; the catalogue of the built-in text actions (`actions::BUILTIN`, next to `ACTION_PROMPTS`). Tool sections stay typed as before until their tool block, then opaque TOML (block 12 at the latest); the `[ai]` section is typed through `dictate-ai-config` until block 12 (see the decisions in blocks 7 and 8) | `serde`, `serde_json`, `toml`, `toml_edit`, `serde_path_to_error`, `dirs`, `url`, `dictate-models`, `dictate-protocol`, `dictate-finish` (profile type), `dictate-ai-config` (until block 12) | network (`dictate-net`, TLS crates), `dictate-ai` (from block 8), UI, engines, the core, Pulse, every tool crate (from block 7) |
 | `dictate-models` | lib | Model catalogue and file checks without loading anything (`CATALOG`, `Engine`, `find`, `default_vad_entry`, `Accepts`: what an engine kind takes, the one table behind the hints of the settings window and the capabilities of the engines); features `cuda` and `onnx` say how the build was made. The SHA-256 check stays in `dictate-settings` | `serde_json`, `dirs` | every other `dictate-*` crate, `whisper-rs`, `ort`, network, UI, Pulse (from block 7) |
@@ -163,7 +163,10 @@ it makes true, so the step is green after every block and never relaxed afterwar
 set and the path from `cargo tree -i <package> -p <crate>`. CI runs it in the `lint` job. Since the review of block 4 a crate
 can also have an allow list (`crate  allow  package-pattern`): then every package of its tree, its build and dev
 dependencies included (`-e normal,build,dev`), must be listed; `dictate-core` has one, because deny rules alone let
-unnamed UI or audio crates and dev dependencies through. The format in full is in the header of the policy file.
+unnamed UI or audio crates and dev dependencies through. Since the review of block 8 (N8) a crate without an allow list
+is checked with `-e normal,build`: a build dependency runs its build script on the build machine, so a deny rule holds
+for it too; dev dependencies stay allowed there, because they are linked only into the crate's tests. The format in
+full is in the header of the policy file.
 
 ### 2.3 Public API sketches
 
@@ -693,6 +696,42 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   `tests/systemd/probe.py dictate-text`, `tests/systemd/programs.py` and
   `systemd-analyze --user security --offline=yes systemd/dictate-text.service`.
 - **Review:** security review (network, key file, new process).
+- **Result (18.12.2026):** two pull requests, #82 (first step: `dictate-ai` client, `dictate-ai-config`) and the program on top.
+  - `crates/dictate-text`: library (server, configuration) and binary. Socket `$XDG_RUNTIME_DIR/dictate-text.sock`
+    (`DICTATE_TEXT_SOCKET` overrides it on both sides), mode 0600, `SO_PEERCRED` against the uid of the process (another
+    uid gets a fixed refusal), a lock file next to the socket without socket activation, `LISTEN_FDS` with
+    `dictate-text.socket`. It reads `[ai]` of the old configuration file again for every request, through the same
+    `expand_modes` and `AiCfg::check` as the configuration (both moved into `dictate-ai-config`, which therefore links
+    `serde_json`). The text of a request is wiped after use; a hang-up cancels the provider call.
+  - Dictation: `pipeline::process_with` sends `rewrite` to the socket and waits for the AI timeout of the mode plus two
+    seconds (`dictate_ai::call_timeout_ms`); the three failures of section 2.4 give fixed notices (`src/text_tool.rs`).
+    `ai_models` and `ai_test` are forwarded with the same texts. The daemon takes the socket at start
+    (`daemon::run_with_text_target`; the old entry points resolve it with `text_tool::target`, see the review below).
+  - Interface: `docs/interfaces/text.md` and `text.jsonl`; the program runs every example against a mock provider, the
+    client every example against a fake program. Units `systemd/dictate-text.{socket,service}`, score 1.2 OK;
+    `probe.py dictate-text` added to the probes with its own needed list. `scripts/install.sh` installs the program.
+  - Deviations: `dictate-ai` links `dirs`, `tracing` and `unicode-segmentation` (the client needed them before) and not
+    `dictate-guard` (the client does not use it; `dictate-text` does). The tests of the root package run the program
+    in-process through a dev dependency and reach it only over its socket. The program does not exit when idle.
+  - Left for later blocks: the daemon keeps the network for the palette, the diagnosis and the text actions (blocks 9 to
+    11); the AUR packages install `dictate-text` and its units with block 13; the AI page stays in the settings window
+    until block 12.
+- **Review of #82 and #83 (18.12.2026), fixed in #83:**
+  - S1: the client reads the uid behind the socket (`SO_PEERCRED`) and sends nothing to another user
+    (`text_tool::check_owner`); neither side falls back to `/tmp` without `XDG_RUNTIME_DIR` (dictation types the local
+    text with a fixed notice, `dictate-text` exits with an error).
+  - S2: `dictate-text.service` cannot reach the runtime directory (`InaccessiblePaths=%t`: session bus, systemd manager,
+    agents, desktop sockets) nor the system bus; `probe.py dictate-text` shows the bus probes denied.
+  - S4: without `DICTATE_TEXT_SOCKET`, a daemon with another configuration file than the default one does not rewrite
+    through the program of the session (which reads the default file) and types the local text with a fixed notice;
+    with `DICTATE_TEXT_SOCKET` the caller names its own instance (`dictate-text serve --config FILE --socket PATH`).
+  - Nits: the socket has mode 0600 from the start, only a socket is ever removed (also in the daemon), a listening socket
+    is never replaced, at most 16 connections, one deadline per request line and write timeouts, `TasksMax` and
+    `MemoryMax`, one deadline for all attempts of a rewrite, build dependencies in the deps check (section 2.2), test
+    daemons never reach the program of the session.
+- **For the release (block 13):** no release from `main` before block 13 without an adjusted PKGBUILD. The PKGBUILDs of
+  0.4.0 install neither `dictate-text` nor its units, so a user of an AI mode would lose the rewriting after an update;
+  `CHANGELOG.md` (Unreleased) names the step for an installation from source.
 
 ### Block 9: Tool: text actions (`dictate-actions`)
 
@@ -801,7 +840,9 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
 - **Acceptance:** `systemd-analyze` score of `dictate.service` lower than before (both numbers in the PR); each PKGBUILD
   builds in the `archlinux:latest` container following `docs/agents/release.md` (under the host lock, CUDA with one
   architecture); `.SRCINFO` only from `makepkg --printsrcinfo`; installing only `dictate` or only `dictate-cpu` gives
-  working dictation with no other unit; leak check of `docs/agents/release.md` clean.
+  working dictation with no other unit; leak check of `docs/agents/release.md` clean; the PKGBUILD installs
+  `dictate-text` with `dictate-text.socket` and `dictate-text.service` (block 8), and an update from 0.4.0 with an AI
+  mode keeps rewriting, or its notice and `dictate.install` name a command that works.
 - **Check:** `scripts/check.sh --only fmt,deps,licenses,clippy,unit`, plus every systemd test of
   `docs/agents/systemd.md` and the container builds.
 - **Review:** security review (unit rights).

@@ -1,0 +1,15 @@
+# Socket of dictate-text, the AI rewriting of dictated text (a separate program of dictate). systemd listens here and
+# starts dictate-text.service on the first connection, so the program does not run until dictation needs it. Without
+# this unit, dictation types the local text and says that dictate-text is not installed or not enabled.
+# Interface: docs/interfaces/text.md in the repository, https://github.com/derblub/dictate/blob/main/docs/interfaces/text.md
+
+[Unit]
+Description=dictate - socket of the AI rewriting (dictate-text)
+
+[Socket]
+ListenStream=%t/dictate-text.sock
+SocketMode=0600
+Accept=no
+
+[Install]
+WantedBy=sockets.target

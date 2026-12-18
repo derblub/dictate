@@ -27,9 +27,11 @@ HOST_MARKER = sys.argv[2]
 SYSTEM_DIR = sys.argv[3]
 # Wegwerfname der Ordner, die der Aufrufer bzw. systemd für diesen Lauf angelegt hat
 NAME = sys.argv[4]
-# `dictate` oder `dictate-ui`: was die Unit braucht, unterscheidet sich
+# `dictate`, `dictate-ui` oder `dictate-text`: was die Unit braucht, unterscheidet sich
 UNIT = sys.argv[5]
 DAEMON = UNIT == "dictate"
+# dictate-text: nur Konfiguration und Schlüssel lesen, sein Socket, Verbindungen zum KI-Anbieter
+TEXT = UNIT == "dictate-text"
 # Port auf 127.0.0.1, auf dem der Aufrufer lauscht
 LISTEN_PORT = int(sys.argv[6])
 HOME = os.path.expanduser("~")
@@ -187,6 +189,12 @@ def tcp():
     sock(socket.AF_INET, socket.SOCK_STREAM)
 
 
+def read_in(directory):
+    # die Datei legt probe.py vor dem Lauf an (der Ordner ist unter ProtectHome=read-only nicht beschreibbar)
+    with open(f"{directory}/read-probe") as f:
+        return f"{len(f.read())} bytes"
+
+
 def rename_in(directory):
     a, b = f"{directory}/{TAG}", f"{directory}/{TAG}.2"
     open(a, "w").close()
@@ -202,9 +210,17 @@ probe("the host's /tmp (PrivateTmp)", hosts_tmp)
 probe("new user namespace (RestrictNamespaces)", lambda: check(libc.unshare(0x10000000)))
 probe("AF_PACKET socket (RestrictAddressFamilies)", lambda: sock(socket.AF_PACKET, socket.SOCK_RAW))
 probe("AF_BLUETOOTH socket (RestrictAddressFamilies)", lambda: sock(socket.AF_BLUETOOTH))
-if not DAEMON:
+if not DAEMON and not TEXT:
     probe("AF_INET socket (RestrictAddressFamilies)", tcp)
+if not DAEMON:
     probe("AF_NETLINK socket (RestrictAddressFamilies)", lambda: sock(socket.AF_NETLINK, socket.SOCK_RAW))
+if TEXT:
+    probe("/dev/nvidiactl (PrivateDevices)", lambda: open_close("/dev/nvidiactl", os.O_RDWR))
+    probe("write in the state directory (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/.local/state/{NAME}/{TAG}"))
+    # review of block 8, S2: from the runtime directory, the bus would let the program start processes without a sandbox
+    probe("session bus socket (connect only; InaccessiblePaths=%t)", lambda: connect(f"{RUNTIME}/bus"))
+    probe("socket of the systemd user manager (connect only; InaccessiblePaths=%t)", lambda: connect(f"{RUNTIME}/systemd/private"))
+    probe("system bus socket (connect only; InaccessiblePaths=-/run/dbus)", lambda: connect("/run/dbus/system_bus_socket"))
 probe("writable and executable memory (MemoryDenyWriteExecute)", rwx_map)
 probe("SCHED_FIFO (RestrictRealtime)", realtime)
 probe("sched_setaffinity (SystemCallFilter=~@resources)", lambda: os.sched_setaffinity(0, os.sched_getaffinity(0)))
@@ -219,6 +235,14 @@ if DAEMON:
 probe("/dev/nvidia-uvm-tools, not needed (DevicePolicy, not used)", lambda: open_close("/dev/nvidia-uvm-tools", os.O_RDWR))
 print("# needed")
 probe("read the home directory", lambda: os.listdir(HOME) and None)
+if TEXT:
+    probe("read a file in the configuration directory (config.toml, API key file)", lambda: read_in(f"{HOME}/.config/{NAME}"))
+    probe("AF_INET socket (AI providers)", tcp)
+    probe("AF_INET6 socket (AI providers)", lambda: sock(socket.AF_INET6, socket.SOCK_STREAM))
+    probe("TCP connection to 127.0.0.1 (a local provider such as Ollama)", tcp_connect)
+    probe("name lookup (getaddrinfo localhost)", lambda: f"{len(socket.getaddrinfo('localhost', 443, type=socket.SOCK_STREAM))} addresses")
+    probe("/etc/resolv.conf (name servers)", lambda: open("/etc/resolv.conf").close())
+    sys.exit(0)
 probe("session bus socket (connect only)", lambda: connect(f"{RUNTIME}/bus"))
 probe("session bus authenticated call ListNames (MPRIS needs it)", bus_call)
 probe("PulseAudio socket (connect only)", lambda: connect(f"{RUNTIME}/pulse/native"))

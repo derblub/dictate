@@ -10,8 +10,8 @@ description = "Local live dictation for niri on Wayland (whisper.cpp, CUDA)"
 # `cargo build`, `cargo test` and `cargo clippy` at the root cover every member, as before the split covered every file.
 [workspace]
 resolver = "2"
-members = [".", "crates/dictate-ai", "crates/dictate-ai-config", "crates/dictate-config", "crates/dictate-core", "crates/dictate-egui-kit", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-gtk-kit", "crates/dictate-guard", "crates/dictate-hotkey", "crates/dictate-models", "crates/dictate-net", "crates/dictate-protocol", "crates/dictate-settings", "crates/dictate-ui"]
-default-members = [".", "crates/dictate-ai", "crates/dictate-ai-config", "crates/dictate-config", "crates/dictate-core", "crates/dictate-egui-kit", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-gtk-kit", "crates/dictate-guard", "crates/dictate-hotkey", "crates/dictate-models", "crates/dictate-net", "crates/dictate-protocol", "crates/dictate-settings", "crates/dictate-ui"]
+members = [".", "crates/dictate-ai", "crates/dictate-ai-config", "crates/dictate-config", "crates/dictate-core", "crates/dictate-egui-kit", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-gtk-kit", "crates/dictate-guard", "crates/dictate-hotkey", "crates/dictate-models", "crates/dictate-net", "crates/dictate-protocol", "crates/dictate-settings", "crates/dictate-text", "crates/dictate-ui"]
+default-members = [".", "crates/dictate-ai", "crates/dictate-ai-config", "crates/dictate-config", "crates/dictate-core", "crates/dictate-egui-kit", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-gtk-kit", "crates/dictate-guard", "crates/dictate-hotkey", "crates/dictate-models", "crates/dictate-net", "crates/dictate-protocol", "crates/dictate-settings", "crates/dictate-text", "crates/dictate-ui"]
 
 [workspace.package]
 version = "0.4.0"
@@ -65,6 +65,11 @@ rubato = "5"
 # The tests that need both sides of a wire format or a front-end type read them from the overlay's library (its parts
 # without GTK: `palette::ui_mirror`, `tests/daemon_actions.rs`, `tests/daemon_palette.rs`)
 dictate-ui = { path = "crates/dictate-ui" }
+# The daemon tests run the AI rewriting program in-process (`dictate_text::server::Running`) and talk to it only over its
+# socket, as dictation does; no type of it is used (plan, block 8: neither side links the other's types)
+dictate-text = { path = "crates/dictate-text" }
+# writes the section [ai] for that program in the test harness
+toml = "1.2"
 
 [profile.release]
 opt-level = 3

@@ -1,0 +1,91 @@
+# Interface: dictation and `dictate-text`
+
+`dictate-text` is the separate program for AI rewriting (phase 1, block 8 of `PLAN-phase-1-core-split.md`, decisions D1
+and D2). Dictation (`dictate daemon`) hands it the final text of a session with an AI mode and types the answer. This
+file is the whole contract between the two; neither side links the other's types. The example lines are in
+[text.jsonl](text.jsonl), and both sides test against them: `crates/dictate-text/src/server/tests.rs` runs every example
+against the program and a mock provider, `src/text_tool/tests.rs` runs dictation's client against a fake program that
+answers with the example replies.
+
+## Socket
+
+- Path: `$XDG_RUNTIME_DIR/dictate-text.sock`; `DICTATE_TEXT_SOCKET` overrides it on both sides (tests, a second
+  instance). The socket unit `dictate-text.socket` listens there and starts `dictate-text.service` on the first
+  connection; without socket activation the program binds the path itself (`dictate-text serve --socket PATH`). Without
+  `DICTATE_TEXT_SOCKET` and without an absolute `XDG_RUNTIME_DIR` there is no socket: the program exits with an error,
+  and dictation types the local text (below). A shared directory such as `/tmp` is never used.
+- Mode 0600 from the moment the socket exists. The program reads the peer credentials of every connection
+  (`SO_PEERCRED`) and answers a connection of another uid with the fixed error
+  `refused: dictate-text serves only the user who runs it`, then closes it. Dictation reads the credentials of the
+  program before it sends anything and sends nothing to a process of another uid.
+- Binding the path itself, the program takes a lock file next to the socket (`<path>.lock`), replaces a stale socket,
+  but never a socket that someone listens on (the one of `dictate-text.socket`) and never a file that is not a socket.
+- JSON lines: one request object per line (UTF-8, at most 1 MiB), one reply object per request, in order. A connection
+  may carry several requests; dictation opens one per request. Each request line must be complete within two minutes
+  from the moment the program waits for it, otherwise the connection is closed. At most 16 connections are served at a
+  time; one more gets `busy: dictate-text serves too many connections` and is closed.
+- Text crosses the interface only over the socket: never as an argument, an environment variable or a file. Neither side
+  writes it to a log (only sizes, kinds and fixed messages), also not with `DICTATE_DEBUG` or `DICTATE_LOG=debug`. The
+  program wipes the text of a request after use.
+
+## Requests
+
+Every reply has `ok`. With `"ok": false` it has `error`, a text for the user; with `"ok": true` the fields below.
+
+| Request | Fields | Reply | Used by |
+|---|---|---|---|
+| `rewrite` | `mode` (name of an AI mode), `text` (the local final text) | `text`: the rewritten text | dictation, once per session with an AI mode |
+| `ai_test` | `mode`, `text` | `text` | the AI page of the settings window, forwarded by dictation |
+| `ai_models` | none | `models`: list of `{"name": ...}`; optional `note` when the list is the static one of the preset | the AI page, forwarded by dictation |
+
+- `rewrite` and `ai_test` make the same provider call, which ends at the AI timeout of the mode for all its attempts
+  together (a retry after a refused parameter included); then the reply is the timeout error. They differ only in the
+  error text: `rewrite` answers with the
+  text of dictation's error event, which never quotes the provider (`AI timeout, raw text typed`, `AI error: HTTP 404
+  (model or address not found)`); `ai_test` answers with the full error for the settings window.
+- Any other `cmd` gets `unknown request`; a missing `mode` or `text` gets `<cmd> needs the string fields mode and text`; a
+  line that is no JSON object gets a fixed error that names the position, never the content.
+- Cancel: if the client closes the connection while a provider call runs, the program cancels the call and answers
+  nothing. Dictation does this when the user cancels the session during `finalizing`.
+
+## Configuration
+
+Until block 12 the program reads the section `[ai]` of the configuration file of dictation
+(`~/.config/dictate/config.toml`, or `dictate-text serve --config PATH`), read-only, again for every request: provider,
+endpoint, model, `api_key_file`, `timeout_ms`, the modes and their models, the form of address. It reads the file form
+of the modes with the same function as dictation (`dictate_ai::expand_modes`) and applies the same checks
+(`AiCfg::check`). The settings window writes the file through the daemon as before, so the section has one writer. The
+key is read from `api_key_file` for each call, by this program only, and goes only to the provider.
+
+Errors about the configuration name the file and the field. They may quote a mode name or a value of the file, but
+never a key, and never an endpoint: the checks of the endpoint (for example one with credentials in it) give fixed texts.
+
+Dictation and the program must read the same file, or the text could go to a provider that another file chose:
+
+- Without `DICTATE_TEXT_SOCKET`, dictation sends only when its own configuration file is the default one (the program
+  of the session reads that). A daemon started with `dictate daemon --config FILE` types the local text and shows a
+  fixed notice instead.
+- With `DICTATE_TEXT_SOCKET`, the caller names an instance of its own, so dictation sends to it whatever its file:
+  `dictate-text serve --config FILE --socket PATH` together with `DICTATE_TEXT_SOCKET=PATH dictate daemon --config FILE`.
+
+## Dictation's side
+
+- A session whose profile has an `ai_mode`, or with `ai.default_mode` set, and `features.ai` on: after the local
+  finishing (voice commands, vocabulary, profile) dictation sends `rewrite` and waits up to the AI timeout of the mode
+  plus two seconds (the program ends the call at the AI timeout and answers with the timeout error).
+- When no answer comes, the local text is typed and the `error` event names the case (plan section 2.4):
+  - socket path missing: `AI rewriting skipped, raw text typed: dictate-text is not installed or not enabled (install
+    its units as the README says, then: systemctl --user enable --now dictate-text.socket)`
+  - connection refused: `... dictate-text is installed but not running (systemctl --user restart dictate-text.socket)`
+  - no answer in time: `... dictate-text is installed but did not answer in time (unit dictate-text.service)`
+  - error answer: the program's `error`, unchanged (`AI timeout, raw text typed`, `AI error: ...`).
+  - Without sending anything:
+    - the socket belongs to another uid: `... the socket of dictate-text belongs to another user, nothing was sent
+      (check DICTATE_TEXT_SOCKET)`
+    - neither `DICTATE_TEXT_SOCKET` nor `XDG_RUNTIME_DIR`: `... dictate-text cannot be reached: XDG_RUNTIME_DIR is not
+      set (start dictate in the user session, or set DICTATE_TEXT_SOCKET)`
+    - another configuration file without `DICTATE_TEXT_SOCKET`: `... dictate runs with another configuration file than
+      dictate-text reads (start dictate-text serve --config FILE --socket PATH and set DICTATE_TEXT_SOCKET=PATH for
+      dictate)`
+- `ai_test` and `ai_models` on the dictation socket are forwarded to the program line by line (transition release,
+  plan section 2.4 and D5); with the program missing, the reply is `{"ok": false, "error": <the text of the case>}`.

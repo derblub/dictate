@@ -190,3 +190,60 @@ fn cancel_during_the_ai_call_returns_without_waiting_for_the_timeout() {
     let ev = dictate(&h, &mut s, "zweites");
     assert_eq!(final_text(&ev).trim(), "Zweites.");
 }
+
+// --- dictate-text missing or not running (phase 1, block 8, decision D2; plan section 2.4) --------------------------
+
+fn ready_without_text_tool(c: Config) -> (Harness, Sub) {
+    let ctl = std::sync::Arc::new(Ctl::default());
+    ctl.no_text_tool.store(true, std::sync::atomic::Ordering::SeqCst);
+    let h = Harness::start_with(c, ctl);
+    h.wait_state("idle");
+    let mut s = h.subscribe();
+    s.until_state(State::Idle);
+    (h, s)
+}
+
+#[test]
+fn without_dictate_text_the_local_text_is_typed_and_the_notice_says_not_installed() {
+    let m = Mock::start(|_| Resp::ok(json!({"message": {"content": "Hallo, Welt."}})));
+    let (h, mut s) = ready_without_text_tool(cfg(&m.url, 2000));
+    let ev = dictate(&h, &mut s, "hallo welt");
+    assert_eq!(final_text(&ev), "hallo welt ");
+    assert_eq!(errors(&ev), [format!("AI rewriting skipped, raw text typed: {}", dictate::text_tool::MISSING)]);
+    // dictation itself never calls the provider
+    assert!(m.requests().is_empty());
+    // the forwarded requests of the settings window say the same
+    assert_eq!(h.req(r#"{"cmd":"ai_models"}"#), json!({"ok": false, "error": dictate::text_tool::MISSING}));
+    assert_eq!(h.req(r#"{"cmd":"ai_test","mode":"clean","text":"hallo"}"#), json!({"ok": false, "error": dictate::text_tool::MISSING}));
+}
+
+#[test]
+fn a_socket_without_dictate_text_behind_it_says_not_running() {
+    let m = Mock::start(|_| Resp::ok(json!({"message": {"content": "Hallo, Welt."}})));
+    let (h, mut s) = ready_without_text_tool(cfg(&m.url, 2000));
+    // a socket file that nobody listens on (a stopped program that left its socket)
+    drop(std::os::unix::net::UnixListener::bind(&h.text_sock).unwrap());
+    let ev = dictate(&h, &mut s, "hallo welt");
+    assert_eq!(final_text(&ev), "hallo welt ");
+    assert_eq!(errors(&ev), [format!("AI rewriting skipped, raw text typed: {}", dictate::text_tool::NOT_RUNNING)]);
+    assert!(m.requests().is_empty());
+}
+
+#[test]
+fn a_daemon_with_another_configuration_file_sends_nothing_to_the_program_of_the_session() {
+    // what text_tool::target gives a daemon with `--config FILE` and without DICTATE_TEXT_SOCKET (review of block 8, S4);
+    // the program runs and could answer, but no text reaches it or the provider
+    let m = Mock::start(|_| Resp::ok(json!({"message": {"content": "Hallo, Welt."}})));
+    let ctl = std::sync::Arc::new(Ctl::default());
+    *ctl.text_off.lock().unwrap() = Some(dictate::text_tool::Failure::OtherConfig);
+    let h = Harness::start_with(cfg(&m.url, 2000), ctl);
+    h.wait_state("idle");
+    let mut s = h.subscribe();
+    s.until_state(State::Idle);
+    let ev = dictate(&h, &mut s, "hallo welt");
+    assert_eq!(final_text(&ev), "hallo welt ");
+    assert_eq!(errors(&ev), [format!("AI rewriting skipped, raw text typed: {}", dictate::text_tool::OTHER_CONFIG)]);
+    assert!(m.requests().is_empty());
+    assert_eq!(h.req(r#"{"cmd":"ai_test","mode":"clean","text":"hallo"}"#), json!({"ok": false, "error": dictate::text_tool::OTHER_CONFIG}));
+    assert!(m.requests().is_empty());
+}

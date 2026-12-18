@@ -19,3 +19,8 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben. Details: [syste
   Unit. (5) Flüchtige Test-Units nie mit den Verzeichnis-Direktiven unter dem Namen `dictate` (systemd fasst sonst
   die Ordner der laufenden Dienste an) und nie mit der Umgebung des User-Managers (das ist die echte Sitzung):
   `tests/systemd/unit.py` regelt beides. Kein `MemoryDenyWriteExecute` für `dictate-ui` (NVIDIA-OpenGL-Treiber).
+  (6) `dictate-text.service` (Phase 1, Block 8) startet keine Kinder und hat darum auch die Namespace-Optionen; seine
+  Pflichtproben in `tests/systemd/inside.py` (Konfiguration lesen, TCP, Namensauflösung) zeigt `probe.py dictate-text`.
+  Eine neue Lese- oder Netzquelle des Programms braucht dort eine Probe. `%t` und `/run/dbus` sind für das Programm
+  unzugänglich (`InaccessiblePaths`, Review Block 8, S2); die Bus-Proben unter „options“ müssen verweigert bleiben.
+  Braucht es je etwas unter `%t`, ist das eine neue Entscheidung, keine Lockerung nebenbei.

@@ -30,10 +30,11 @@
 use anyhow::Result;
 use dictate::audio::{AudioSource, Capture};
 use dictate::config::Config;
-use dictate::daemon::{run_at_path_with_timings, Backend, Deps, Session, Timings};
+use dictate::daemon::{run_with_text_target, Backend, Deps, Session, Timings};
 use dictate::protocol::{Event, State};
 use dictate::stream::Partial;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -88,6 +89,10 @@ pub struct Ctl {
     pub diag: Mutex<Option<dictate::diagnose::service::DiagDeps>>,
     /// Dateien im Zustandsordner (`state/dictate/<Name>`, neben `history.jsonl`), angelegt vor dem Start des Daemons
     pub state_files: Mutex<Vec<(String, String)>>,
+    /// Ohne das Programm `dictate-text`: sein Socket fehlt (phase 1, block 8)
+    pub no_text_tool: AtomicBool,
+    /// The daemon sends nothing to `dictate-text` and names this case (`text_tool::Target::Off`; the program still runs)
+    pub text_off: Mutex<Option<dictate::text_tool::Failure>>,
     /// Per-model tracking for E5 multi-engine cache tests
     pub loaded_models: Mutex<Vec<PathBuf>>,
     pub unloaded_models: Mutex<Vec<PathBuf>>,
@@ -317,7 +322,12 @@ pub struct Harness {
     /// Konfigurationsdatei des Daemons (nur bei `start_with_file`)
     pub cfg_path: Option<PathBuf>,
     pub ctl: Arc<Ctl>,
+    /// Socket von `dictate-text` (privat im Testordner; fehlt mit `Ctl::no_text_tool`)
+    pub text_sock: PathBuf,
     handle: Option<JoinHandle<Result<()>>>,
+    /// `dictate-text` im selben Prozess, nur über seinen Socket erreicht; liest `[ai]` aus `text/config.toml`, dem
+    /// Abschnitt der Konfiguration beim Start (der Daemon schreibt `set_config` nicht dorthin)
+    text: Option<dictate_text::server::Running>,
 }
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -373,14 +383,31 @@ impl Harness {
             palette_env: ctl.palette_env.lock().unwrap().clone(),
             diagnose: ctl.diag.lock().unwrap().clone().unwrap_or_else(dictate::diagnose::service::DiagDeps::unavailable),
         };
+        // its own runtime directory: `run/` belongs to the daemon, which creates it with mode 0700 itself
+        let text_sock = dir.join("text-run/dictate-text.sock");
+        std::fs::DirBuilder::new().mode(0o700).create(text_sock.parent().unwrap()).unwrap();
+        let text = (!ctl.no_text_tool.load(Ordering::SeqCst)).then(|| {
+            let text_cfg = dir.join("text/config.toml");
+            std::fs::create_dir_all(text_cfg.parent().unwrap()).unwrap();
+            // only the section [ai], in its file form: the rest of a test configuration may be invalid on purpose
+            let mut ai = serde_json::to_value(&cfg.ai).unwrap();
+            let removed: Vec<&str> = dictate::config::BUILTIN_MODES.iter().map(|(n, _)| *n).filter(|n| !cfg.ai.modes.contains_key(*n)).collect();
+            ai["removed_modes"] = serde_json::json!(removed);
+            std::fs::write(&text_cfg, toml::to_string(&serde_json::json!({ "ai": ai })).unwrap()).unwrap();
+            dictate_text::server::Running::start(&text_sock, dictate_text::server::Options::new(text_cfg)).unwrap()
+        });
+        let target = match ctl.text_off.lock().unwrap().clone() {
+            Some(f) => dictate::text_tool::Target::Off(f),
+            None => dictate::text_tool::Target::Socket(text_sock.clone()),
+        };
         let s2 = sock.clone();
-        let handle = std::thread::spawn(move || run_at_path_with_timings(cfg, cp, &s2, deps, timings, false));
+        let handle = std::thread::spawn(move || run_with_text_target(cfg, cp, &s2, deps, timings, target, false));
         let t = Instant::now();
         while UnixStream::connect(&sock).is_err() {
             assert!(t.elapsed() < Duration::from_secs(5), "daemon did not come up");
             std::thread::sleep(Duration::from_millis(5));
         }
-        Harness { sock, dir, cfg_path, ctl, handle: Some(handle) }
+        Harness { sock, dir, cfg_path, ctl, text_sock, handle: Some(handle), text }
     }
 
     /// Verlaufsdatei dieses Daemons
@@ -443,6 +470,8 @@ impl Drop for Harness {
                 let _ = h.join();
             }
         }
+        // before the directory goes: the server wakes its accept loop with a connection to its socket
+        drop(self.text.take());
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }

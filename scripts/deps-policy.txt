@@ -222,9 +222,10 @@ dictate-net  deny  dictate-*
 # build of the workspace (set `workspace`, and `cargo build` of all members) a `client` feature of `dictate-ai` that any
 # member turns on would put `dictate-net` into every crate that links `dictate-ai` (planted in block 8: `dictate-config links
 # dictate-net (rule: dictate-config deny dictate-net; feature set: workspace)`). It links no other dictate crate, no network,
-# no UI and no audio server. Allow list (from block 8): serde with its derive macro, and `url` (`parse_endpoint` reads a host
-# as the HTTP client does) with its IDNA and Unicode tables; measured with `cargo tree -e normal,build,dev` in every set,
-# 33 packages. A new entry needs the plan.
+# no UI and no audio server. Allow list (from block 8): serde with its derive macro, serde_json (the section as a JSON value,
+# `expand_modes`, which `dictate-text` shares with the configuration), and `url` (`parse_endpoint` reads a host as the HTTP
+# client does) with its IDNA and Unicode tables; measured with `cargo tree -e normal,build,dev` in every set, 37 packages.
+# A new entry needs the plan.
 dictate-ai-config  deny  dictate-*
 dictate-ai-config  deny  rustls*
 dictate-ai-config  deny  socket2
@@ -237,6 +238,10 @@ dictate-ai-config  deny  wayland-*
 dictate-ai-config  deny  eframe
 dictate-ai-config  deny  egui
 dictate-ai-config  allow  serde
+dictate-ai-config  allow  serde_json
+dictate-ai-config  allow  itoa
+dictate-ai-config  allow  memchr
+dictate-ai-config  allow  zmij
 dictate-ai-config  allow  serde_core
 dictate-ai-config  allow  serde_derive
 dictate-ai-config  allow  proc-macro2
@@ -299,6 +304,12 @@ dictate  deny  gtk4-layer-shell*
 dictate  deny  niri-ipc
 dictate  deny  egui
 dictate  deny  eframe
+# A tool never links dictation and dictation never links a tool (from block 8; section 2.1). The root package runs
+# `dictate-text` in its tests only (a dev dependency, which these rules do not read).
+dictate  deny  dictate-text
+dictate  deny  dictate-actions
+dictate  deny  dictate-palette
+dictate  deny  dictate-diagnose
 
 # --- dictate-models: the model catalogue and the checks of model files (from block 7). It links no other dictate crate and
 # nothing that loads, runs or downloads a model: no engine, no network, no UI, no audio server. The tree is closed (the
@@ -431,6 +442,7 @@ dictate-ui  deny  dictate-core
 dictate-ui  deny  dictate-engines
 dictate-ui  deny  dictate-net
 dictate-ui  deny  dictate-ai
+dictate-ui  deny  dictate-text
 dictate-ui  deny  dictate-egui-kit
 dictate-ui  deny  dictate-settings
 dictate-ui  deny  rustls*
@@ -486,3 +498,28 @@ dictate-hotkey  deny  niri-ipc
 dictate-hotkey  deny  wayland-*
 dictate-hotkey  deny  eframe
 dictate-hotkey  deny  egui
+
+# --- dictate-text: the program for AI rewriting (from block 8). A tool links the shared leaf crates (`dictate-ai`,
+# `dictate-guard`, later the kits) and never dictation, its internals or another tool (section 2.1). No UI, no audio
+# server: it has no window yet (its settings stay in the settings window until block 12).
+dictate-text  deny  dictate
+dictate-text  deny  dictate-core
+dictate-text  deny  dictate-engines
+dictate-text  deny  dictate-finish
+dictate-text  deny  dictate-protocol
+dictate-text  deny  dictate-config
+dictate-text  deny  dictate-models
+dictate-text  deny  dictate-ui
+dictate-text  deny  dictate-settings
+dictate-text  deny  dictate-hotkey
+dictate-text  deny  dictate-actions
+dictate-text  deny  dictate-palette
+dictate-text  deny  dictate-diagnose
+dictate-text  deny  whisper-rs*
+dictate-text  deny  ort
+dictate-text  deny  libpulse*
+dictate-text  deny  gtk4*
+dictate-text  deny  niri-ipc
+dictate-text  deny  wayland-*
+dictate-text  deny  eframe
+dictate-text  deny  egui

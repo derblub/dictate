@@ -733,6 +733,7 @@ dependencies = [
  "dictate-models",
  "dictate-net",
  "dictate-protocol",
+ "dictate-text",
  "dictate-ui",
  "dirs",
  "hound",
@@ -744,6 +745,7 @@ dependencies = [
  "serde_json",
  "signal-hook",
  "symphonia",
+ "toml",
  "tracing",
  "tracing-subscriber",
  "url",
@@ -766,6 +768,7 @@ name = "dictate-ai-config"
 version = "0.4.0"
 dependencies = [
  "serde",
+ "serde_json",
  "url",
 ]
 
@@ -904,6 +907,20 @@ dependencies = [
  "serde_json",
  "sha2",
  "url",
+]
+
+[[package]]
+name = "dictate-text"
+version = "0.4.0"
+dependencies = [
+ "dictate-ai",
+ "dictate-guard",
+ "dirs",
+ "libc",
+ "serde_json",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
