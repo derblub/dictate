@@ -235,8 +235,9 @@ GTK applications; it ships no fonts of its own.
    Silero VAD model is missing, it opens on **Model** with a **Download default model** banner (Whisper
    `large-v3-turbo-q5_0` for `dictate`, Parakeet for `dictate-cpu`); every file is checked against its SHA-256 checksum.
    Pressing `Mod+E` or `Mod+Shift+E` before that also opens this page.
-3. Set your language under **General**. The spoken language defaults to German (`language = "de"`); Parakeet detects
-   the language itself.
+3. Set your language under **General**. The spoken language defaults to German (`language = "de"`). It selects the
+   voice commands with every model; Whisper also uses it for recognition, while Parakeet detects the spoken language
+   itself.
 4. Put the cursor in any text field, hold `Mod+E`, speak and let go. The overlay shows the words while you talk, and the
    final text lands in the field a moment after you release the key.
 5. If it went wrong: `Mod+Ctrl+E` cancels a dictation that is running and writes nothing, saying "undo that" as a
@@ -660,7 +661,7 @@ A build with `onnx` and without `cuda` defaults to the Parakeet int8 catalog fol
 Parakeet in the CUDA build, open **Model**, download `parakeet-tdt-0.6b-v3-int8`, select it under **Installed** with
 **Use** and apply the change.
 
-Two more differences from Whisper: a fixed `language` has no effect, because Parakeet detects the language itself, and a
+Two more differences from Whisper: a fixed `language` does not steer recognition, because Parakeet detects the language itself (it still selects the voice commands), and a
 one-word recording such as "Ja." may come back as "Yeah."; and Parakeet has no streaming mode, so the live preview
 re-decodes only the last two seconds and keeps the earlier words fixed. The final pass over a phrase always sees all of
 it. On an Intel i7-7700K with four threads a 20 s recording takes 1.3 to 1.5 s and the engine needs about 1.7 GB of RAM; a preview

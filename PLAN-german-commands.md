@@ -553,6 +553,16 @@ header; no block logs text (the existing privacy tests stay green).
 
 State of 17.12.2026: D1, D2, D3, D6 and D7 decided by Daniel; D4, D5 and D8 to D10 open.
 
+Decided by Daniel on 18.12.2026 (review of PR #79, block G1):
+
+- **Command language on every engine (review B1):** the `language` setting (or a profile's own `language`) selects the
+  voice commands with every model, also with Parakeet, which ignores it for recognition. The settings hint and the
+  README say so. With the default `language = "de"`, English single words stay words (D1) also when Parakeet
+  recognises English speech.
+- **English scratch (review S6):** D7 covers only the German scratch phrases. English "scratch that" and "delete
+  everything" count everywhere as before and discard everything dictated before them
+  (`rules::ENGLISH_SCRATCH_GUARD = false`).
+
 | # | Question | Proposal | State |
 |---|---|---|---|
 | D1 | English command phrases in German dictation | multi-word English phrases stay, single English words only in English dictation | **decided 17.12.:** English single words such as "comma" stay words in German dictation; English multi-word commands stay commands (G1) |
