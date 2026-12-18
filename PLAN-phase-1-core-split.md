@@ -760,10 +760,10 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
     overlay's `ui.sock` without a `/tmp` fallback, with the peer uid check at both ends (`dictate_protocol::peer`).
     Status (18.12.2026, paused, draft PR #85): code complete. `check.sh` found two broken tests in `text_tool` (fixed,
     `cargo test --lib text_tool` green); `systemd-analyze --offline` unchanged (dictate-text 1.2, dictate-ui 1.4,
-    dictate 5.9); mutation probe of the daemon's `peer::accept` call: the test fails as it should. Next: the mutation
-    probes of `check_owner` in `text_tool::request_as` and of `peer::check` in the overlay's `CtlServer`, the full
-    `check.sh` again (unit stopped at the first failure, wayland not reached), the tests of daemon and overlay under
-    their units (`tests/systemd/under-unit.py`, new `getsockopt` call), then ready for review.
+    dictate 5.9); mutation probes: without the daemon's `peer::accept` call, without `check_owner` in
+    `text_tool::request_as` and without `peer::check` in the overlay's `CtlServer` the matching test fails each time.
+    Next: the full `check.sh` again (unit stopped at the first failure, wayland not reached), the tests of daemon and
+    overlay under their units (`tests/systemd/under-unit.py`, new `getsockopt` call), then ready for review.
   - **9b, the program** `dictate-actions` with its socket, units, the five `act_*` requests, the forward, `docs/interfaces/actions.*`
     and `tests/daemon_actions.rs` against the program directly and through the forward. Proposals of the preflight:
     1. The catalogue of the built-in actions (`dictate_config::actions`: `BUILTIN`, `Output`, `covered_mode`) and
