@@ -136,7 +136,13 @@ fn every_rust_file_carries_the_license_header() {
     assert_covers(
         &found.rust,
         170,
-        &["src/lib.rs", "crates/dictate-ui/src/bin/dictate-ui/main.rs", "spikes/wayland-gtk/src/main.rs", "tests/wayland/nested/src/main.rs", "tests/license_headers.rs"],
+        &[
+            "src/lib.rs",
+            "crates/dictate-ui/src/bin/dictate-ui/main.rs",
+            "spikes/wayland-gtk/src/main.rs",
+            "tests/wayland/nested/src/main.rs",
+            "tests/license_headers.rs",
+        ],
         ".rs files",
     );
     let missing: Vec<String> = found
