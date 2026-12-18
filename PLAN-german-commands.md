@@ -562,9 +562,8 @@ header; no block logs text (the existing privacy tests stay green).
     Daniel on 18.12.2026): "Er holte drei Punkte." lost words, and no guard separates the phrase from an ordinary noun
     phrase at the end of a sentence. Only `Auslassungspunkte` (and `dot dot dot`) types `…`; rows a81, a93, a103 to a107.
   - Gender glue (D4): `Rule::GenderGlue`.
-  - R1: in region AT the German mobile list no longer starts pair collection (a Vienna landline `01 71…`); in DE
-    nothing changes (the number is then a valid German mobile number, and an Austrian number spoken in pairs stays one
-    digit string). R4: `ein Uhr Problem` → `1 Uhr Problem` is what 4.3 defines (full hour, n47): pinned by n74. R2:
+  - R1: first fix and its replacement: see the S6/R1 bullet of the review fixes below (the German mobile list is
+    back for every region). R4: `ein Uhr Problem` → `1 Uhr Problem` is what 4.3 defines (full hour, n47): pinned by n74. R2:
     pinned by a unit test: with numbers off, 4.3 says rule 2 needs the stage. R3: the plan does not define it.
   - Left out (not verifiable as regional, see the PR): `Trennstrich` (AT), `Hochkomma` (AT), `Zeilenwechsel` (CH).
     Verified: `Beistrich` (AT, Duden), `Rufzeichen` (AT, Duden), `Ausrufzeichen` (AT and CH, Duden). The last two
@@ -593,6 +592,18 @@ header; no block logs text (the existing privacy tests stay green).
     - N1: the English phrase of the dash is `en dash` (it types U+2013). N4: a closing quote follows its opening one.
       N5: the latency text holds quotes, brackets, a gender form, a slash and an ellipsis. N6: the English article
       rule covers the new multi-word phrases. N7 (`Klammer auf dem Tisch` at the start of a dictation) stays a limit.
+  - **Re-check of PR #84 (18.12.2026), fixes in the same PR:**
+    - I1: `Rule::Preposition` applies only to the G2 nouns and the hyphen. After `mit`, `in` or `für` a spoken
+      `Punkt`, `Komma` or `Fragezeichen` stays a command, because `mit` is also the verb particle (`Kommst du mit
+      Fragezeichen` → `Kommst du mit?`, rows a108 to a113). `Mit Punkt und Komma` → `Mit. Und,` stays the G1 limit.
+    - S-a: the count guard of pair collection fires only for the first group, so `0171 12 34 56 70 Leute` keeps its
+      number (n83 to n86); a number that is complete already refuses a count by its length.
+    - S-b: no gender mark after a noun with `das`, `dem`, `im`, `am`, `ein…` and similar before it (`im Winter`, `das
+      Zimmer`), after a short list of non-person nouns and first names (`Keller`, `Fehler`, `Peter`), and the stems
+      `Köch` and `Beamt` are on the list (g17 to g24). `der` stays allowed (genitive plural). Everything else that ends
+      like a person noun stays a limit.
+    - N-a: `em dash` is a second English phrase of the dash; it types `–` like `en dash`.
+    - Left for G4: a recognizer comma before a second opening quote (`rief sie „schnell“`), with q09.
   - For G4: R2 as a word rule, R3 (`im Jahr zwanzig dreißig Fälle` → `2030`), English quote glyphs per region
     (straight or typographic), whether the ellipsis and the dash may take a recognizer comma before them.
 

@@ -667,7 +667,9 @@ impl<'w, 'a> Parser<'w, 'a> {
                 // A group before a noun is a count („… fünf sechs zwanzig Leute“), also in a number that is still too
                 // short: the Vienna landline `01 71 …` has nine digits and starts like a German mobile number. A
                 // group of single digits stays (`null sieben neun … sieben Leute` is not touched here)
-                let count = self.card_group(end) && self.count_noun(next);
+                // Only the first group: after groups in pairs the number may well end before a noun (`0171 12 34 56 70
+                // Leute`), and a number that is complete already refuses a count by its length below
+                let count = groups.is_empty() && self.card_group(end) && self.count_noun(next);
                 // Past the shortest length, a number before a noun is a count as well
                 if len + g.len() > 13 || (len >= min && self.noun(next)) || count {
                     break;

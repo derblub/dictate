@@ -21,6 +21,7 @@
 # - version 1 (18.12.2026, review of PR #84): rows g09-g16, q01-q10, m13-m16, a97-a107 and n75-n82; m08 changed (the
 #   recognizer comma before a spoken dash is dropped); p30 and a93 changed (B1, decision of Daniel: `drei Punkte` is no
 #   command any more, it stays words).
+# - version 1 (18.12.2026, re-check of PR #84): rows a108-a113, n83-n86 and g17-g24. No expectation changed.
 id	region	class	input	expected	decision	note
 p01	*	punct	Das ist erledigt Punkt	Das ist erledigt.		
 p02	AT	punct	Das passt Beistrich danke	Das passt, danke		Beistrich: Austrian form of the comma
@@ -318,3 +319,21 @@ a104	*	ambiguity	Bitte beachte folgende drei Punkte.	Bitte beachte folgende drei
 a105	*	ambiguity	Das Spiel endete zwei zu eins und wir haben drei Punkte.	Das Spiel endete zwei zu eins und wir haben drei Punkte.		B1
 a106	*	ambiguity	Wir brauchen noch drei Punkte?	Wir brauchen noch drei Punkte?		B1
 a107	*	ambiguity	Er holte drei Punkte	Er holte drei Punkte		B1
+a108	*	ambiguity	Kommst du mit Fragezeichen	Kommst du mit?		verb particle mit before a spoken mark stays a command (re-check of PR #84, I1)
+a109	*	ambiguity	Ich komme mit Punkt	Ich komme mit.		I1
+a110	*	ambiguity	Ich nehme dich mit Punkt Neuer Absatz Bis bald	Ich nehme dich mit.\n\nBis bald		I1
+a111	*	ambiguity	Kommst du heute mit Fragezeichen Ich hoffe es Punkt	Kommst du heute mit? Ich hoffe es.		I1
+a112	*	ambiguity	Kommst du mit Komma oder bleibst du	Kommst du mit, oder bleibst du		I1
+a113	*	ambiguity	Ich bin dabei und mache mit Ausrufezeichen	Ich bin dabei und mache mit!		I1
+n83	DE	number	Die Nummer ist null eins sieben eins zwölf vierunddreißig sechsundfünfzig siebzig Leute	Die Nummer ist 0171 12 34 56 70 Leute	D3	pairs before a noun stay one number (re-check of PR #84, S-a)
+n84	DE	number	Die Nummer ist null eins fünf eins zwölf vierunddreißig sechsundfünfzig siebzig Minuten	Die Nummer ist 0151 12 34 56 70 Minuten	D3	S-a
+n85	DE	number	Die Nummer ist null eins sieben eins zwölf vierunddreißig sechsundfünfzig zwanzig Uhr	Die Nummer ist 0171 12 34 56 20 Uhr	D3	S-a
+n86	AT	number	Die Nummer ist null sechs sechs vier zwölf vierunddreißig sechsundfünfzig Euro	Die Nummer ist 0664 12 34 56 Euro	D3	S-a
+g17	*	gender	Der Keller Doppelpunkt innen ist es feucht	Der Keller: innen ist es feucht	D4	not a person noun (re-check of PR #84, S-b)
+g18	*	gender	Im Winter Doppelpunkt innen ist es warm	Im Winter: innen ist es warm	D4	S-b: a singular preposition before the noun
+g19	*	gender	Der Fehler Doppelpunkt innen ist das Kabel lose	Der Fehler: innen ist das Kabel lose	D4	S-b
+g20	*	gender	Hallo Peter Doppelpunkt innen ist alles fertig	Hallo Peter: innen ist alles fertig	D4	S-b: a first name
+g21	*	gender	Das Zimmer Doppelpunkt innen ist es dunkel	Das Zimmer: innen ist es dunkel	D4	S-b
+g22	*	gender	Die Köch Doppelpunkt innen kommen	Die Köch:innen kommen	D4	S-b: a stem the first fix missed
+g23	*	gender	Die Beamt Sternchen innen kommen	Die Beamt*innen kommen	D4	S-b
+g24	*	gender	Die Meinung der Lehrer Doppelpunkt innen	Die Meinung der Lehrer:innen	D4	genitive plural with der

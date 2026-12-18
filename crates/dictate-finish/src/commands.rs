@@ -145,7 +145,7 @@ pub const COMMANDS: &[Command] = &[
     Command { de: &["Doppelpunkt"], at: &[], ch: &[], en: &["colon"], effect: "Types :", act: Act::Punct(':') },
     Command { de: &["Semikolon", "Strichpunkt"], at: &[], ch: &[], en: &["semicolon"], effect: "Types ;", act: Act::Punct(';') },
     Command { de: &["Bindestrich"], at: &[], ch: &[], en: &["hyphen", "dash"], effect: "Types - (no spaces)", act: Act::Hyphen },
-    Command { de: &["Gedankenstrich"], at: &[], ch: &[], en: &["en dash"], effect: "Types – (with spaces)", act: Act::Spaced('–') },
+    Command { de: &["Gedankenstrich"], at: &[], ch: &[], en: &["en dash", "em dash"], effect: "Types – (with spaces)", act: Act::Spaced('–') },
     Command {
         de: &["Anführungszeichen auf", "Anführungszeichen unten", "Anführung auf", "Gänsefüßchen auf"],
         at: &[],
@@ -662,7 +662,9 @@ fn is_word(toks: &[Tok], i: usize, p: &Phrase, all_lower: bool, rules: Rules) ->
             return true;
         }
         // „mit Sternchen bitte“, „in Anführungszeichen oben“: right after a preposition that takes a noun
-        if noun_like(p.cmd.act) && !matches!(p.cmd.act, Act::Break(_)) && rules.on(Rule::Preposition) && rules::after_preposition(toks, i) {
+        // Only the nouns of block G2 and the hyphen: after `mit`, `in` or `für` a spoken `Punkt` or `Fragezeichen` is
+        // mostly a command (`Kommst du mit Fragezeichen`, the verb particle of `mitkommen`)
+        if (new_noun_act(p.cmd.act) || p.cmd.act == Act::Hyphen) && rules.on(Rule::Preposition) && rules::after_preposition(toks, i) {
             return true;
         }
         if let (Some(g), true) = (p.gender, rules.on(Rule::Determiner)) {
@@ -715,7 +717,8 @@ fn apply_with(raw: &str, lang: Lang, number_mode: Option<numbers::Mode>, rules: 
                     Act::Punct(c @ ':') | Act::Glue { c: c @ ('*' | '_'), .. } => Some(c),
                     _ => None,
                 };
-                let person = i > p.len() && rules::person_noun(&toks[i - p.len() - 1], all_lower);
+                let noun_at = i.checked_sub(p.len() + 1);
+                let person = noun_at.is_some_and(|k| rules::person_noun(&toks[k], k.checked_sub(1).map(|j| &toks[j]), all_lower));
                 if let Some(c) =
                     gender_mark.filter(|_| p.german && rules.on(Rule::GenderGlue) && rules::gender_suffix(&toks, i) && person && out.ends_with_word())
                 {
@@ -1075,6 +1078,7 @@ mod tests {
             ("price asterisk see below", "price* see below"),
             ("Er open square bracket x close square bracket", "Er [x]"),
             ("Wait en dash what", "Wait – what"),
+            ("Wait em dash what", "Wait – what"),
             // the comma before an accompanying clause stays, one before a conjunction goes (review of PR #84, S2)
             ("Say open quote hello close quote, he said.", "Say “hello”, he said."),
             ("Say open quote hello close quote, and left", "Say “hello” and left"),
