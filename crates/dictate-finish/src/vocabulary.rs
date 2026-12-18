@@ -29,6 +29,7 @@
 //! Ersetzungen gelten nur für ganze Wörter (Unicode: „Öl“ trifft nicht „Öltank“), Groß/klein egal; ein
 //! Leerzeichen in der Quelle passt auf beliebigen Leerraum im Text. Längere Quellen gewinnen vor kürzeren.
 
+use crate::KEEP;
 use dictate_core::stream::tail_chars;
 
 /// Höchstlänge des festen Prompt-Teils (`initial_prompt` + Begriffe) in Zeichen.
@@ -43,11 +44,15 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric()
 }
 
-/// Passt `pat` (Zeichen) bei `text[i..]`? Liefert die Länge des Treffers in Zeichen.
+/// Passt `pat` (Zeichen) bei `text[i..]`? Liefert die Länge des Treffers in Zeichen. [`KEEP`] im Text zählt nicht:
+/// die Zahlenstufe markiert jede Ziffer, ein Schlüssel `Paragraf 13` passt trotzdem.
 fn match_len(text: &[char], i: usize, pat: &[char]) -> Option<usize> {
     let mut j = i;
     let mut k = 0;
     while k < pat.len() {
+        while j < text.len() && text[j] == KEEP {
+            j += 1;
+        }
         if pat[k].is_whitespace() {
             // Leerraum in der Quelle: mindestens ein Leerraumzeichen im Text
             if j >= text.len() || !text[j].is_whitespace() {
@@ -82,12 +87,13 @@ pub fn replace<'a>(text: &str, replacements: impl IntoIterator<Item = (&'a Strin
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     while i < chars.len() {
-        let at_start = i == 0 || !is_word(chars[i - 1]);
+        // Grenzen ohne [`KEEP`]: `1` in `KEEP 1 KEEP 3` steht mitten im Wort
+        let at_start = !chars[..i].iter().rev().find(|c| **c != KEEP).is_some_and(|c| is_word(*c));
         let hit = at_start
             .then(|| {
                 rules.iter().find_map(|(pat, rep)| {
                     let n = match_len(&chars, i, pat)?;
-                    let at_end = i + n == chars.len() || !is_word(chars[i + n]);
+                    let at_end = !chars[i + n..].iter().find(|c| **c != KEEP).is_some_and(|c| is_word(*c));
                     // Quelle, die selbst mit einem Nicht-Wortzeichen endet („C++“), braucht keine Grenze danach
                     (at_end || !is_word(pat[pat.len() - 1])).then_some((n, *rep))
                 })

@@ -182,6 +182,8 @@ fn no_command_corpus_unchanged() {
 
 /// With `language = "auto"` both tables are active and each context list applies to its own phrases, so every row
 /// that does not depend on D1 (English single words) and every corpus line give the same text as in German dictation.
+/// Rows with the recognizer's digits are the exception: in `auto` the number stage leaves them as they are (review S8),
+/// so there every digit token of the input must still be in the output.
 #[test]
 fn set_and_corpus_hold_in_auto() {
     let mut bad = Vec::new();
@@ -189,6 +191,13 @@ fn set_and_corpus_hold_in_auto() {
     for r in rows().into_iter().filter(|r| !r.decision.contains("D1")) {
         for &reg in &r.regions {
             let got = text(apply(&r.input, both(reg)));
+            if r.input.contains(|c: char| c.is_ascii_digit()) {
+                let digits = r.input.split_whitespace().map(|t| t.trim_end_matches(['.', ',', '!', '?'])).filter(|t| t.contains(|c: char| c.is_ascii_digit()));
+                if let Some(t) = digits.into_iter().find(|t| !got.contains(t)) {
+                    bad.push(format!("{} [{reg:?}] {:?} -> {got:?} (lost {t:?})", r.id, r.input));
+                }
+                continue;
+            }
             if got != r.expected {
                 bad.push(format!("{} [{reg:?}] {:?} -> {got:?}", r.id, r.input));
             }

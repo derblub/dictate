@@ -468,16 +468,19 @@ fn label(t: &Tok) -> bool {
 }
 
 /// A top-level domain as the recognizer writes it: lowercase or all capitals, never capitalised („Punkt De facto“).
-fn tld(t: &Tok) -> bool {
+/// All capitals only after a label that is not capitalised: `EU`, `UK` and `FR` are words more often than domains
+/// („Brüssel Punkt EU und USA“).
+fn tld(t: &Tok, label: &Tok) -> bool {
     let core = t.orig.trim_end_matches(|c: char| !c.is_alphanumeric());
-    TLDS.contains(&t.norm.as_str()) && (core.chars().all(char::is_lowercase) || core.chars().all(char::is_uppercase))
+    let capitalised = |o: &str| o.starts_with(char::is_uppercase) && o.chars().any(char::is_lowercase);
+    TLDS.contains(&t.norm.as_str()) && (core.chars().all(char::is_lowercase) || (core.chars().all(char::is_uppercase) && !capitalised(&label.orig)))
 }
 
 /// The rest of a domain name from `k` on: a top-level domain, or a label and another `Punkt` (`www Punkt beispiel
 /// Punkt at`), at most three labels.
 fn domain_rest(toks: &[Tok], k: usize, depth: usize) -> bool {
     let Some(t) = toks.get(k) else { return false };
-    if tld(t) {
+    if tld(t, &toks[k - 2]) {
         return true;
     }
     depth < 2 && label(t) && toks.get(k + 1).is_some_and(|p| p.norm == "punkt" && !p.trailing_mark) && domain_rest(toks, k + 2, depth + 1)

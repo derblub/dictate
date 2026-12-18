@@ -166,12 +166,13 @@ pub fn process(opts: &FinishOptions, raw: &str, app: Option<&str>, last_typed: O
     };
     let raw: String = raw.chars().filter(|&c| c != KEEP).collect();
 
-    // 1. Sprachbefehle
+    let lang = match prof.map(|p| p.language.trim()).filter(|l| !l.is_empty()) {
+        Some(code) => opts.lang.with_language(Language::from_code(code)),
+        None => opts.lang,
+    };
+
+    // 1. Sprachbefehle (mit der Zahlenstufe davor)
     let mut text = if opts.voice_commands {
-        let lang = match prof.map(|p| p.language.trim()).filter(|l| !l.is_empty()) {
-            Some(code) => opts.lang.with_language(Language::from_code(code)),
-            None => opts.lang,
-        };
         match commands::apply(&raw, lang) {
             commands::Outcome::Undo => match last_typed {
                 Some(t) if t.undoable(app) => {
@@ -190,9 +191,10 @@ pub fn process(opts: &FinishOptions, raw: &str, app: Option<&str>, last_typed: O
     } else {
         raw.trim().to_string()
     };
-    // 2. Vokabular
+    // 2. Vokabular; ein Schlüssel mit Zahlwörtern passt auch in der Form, die die Zahlenstufe schreibt
     if opts.vocabulary && !opts.replacements.is_empty() {
-        text = vocabulary::replace(&text, opts.replacements);
+        let keys = number_keys(opts.replacements, number_mode(opts, lang), lang);
+        text = vocabulary::replace(&text, opts.replacements.iter().chain(keys.iter().map(|(k, v)| (k, *v))));
     }
     // 3. Profil
     if let Some(p) = prof {
@@ -216,6 +218,30 @@ pub fn process(opts: &FinishOptions, raw: &str, app: Option<&str>, last_typed: O
     }
     out.text = text;
     out
+}
+
+/// Whether the number stage runs, and how much of it. It runs inside the command pass (rules 4 and 7 read the numbers
+/// it writes), so only with voice commands (S9 of the G3 review: open, Daniel decides; a separate switch changes only
+/// this function and where the stage is called).
+fn number_mode(opts: &FinishOptions, lang: Lang) -> Option<numbers::Mode> {
+    if opts.voice_commands {
+        numbers::mode(lang.language)
+    } else {
+        None
+    }
+}
+
+/// Vocabulary keys as the number stage writes them, where that differs (`Ubuntu vierundzwanzig` → `Ubuntu 24`), with
+/// their replacement. Without them a key with number words from 13 on would never match again.
+fn number_keys<'a>(replacements: &'a BTreeMap<String, String>, mode: Option<numbers::Mode>, lang: Lang) -> Vec<(String, &'a String)> {
+    let Some(mode) = mode else { return Vec::new() };
+    replacements
+        .iter()
+        .filter_map(|(k, v)| {
+            let written: String = numbers::rewrite(k, lang.region, mode, rules::Rules::default()).chars().filter(|&c| c != KEEP).collect();
+            (written != *k && !replacements.contains_key(&written)).then_some((written, v))
+        })
+        .collect()
 }
 
 /// Befehlstabelle für `{"cmd":"commands"}`.
@@ -260,5 +286,44 @@ mod tests {
         assert_eq!(process(&opts, "Hallo comma Welt", Some("other"), None, None).text, "Hallo comma Welt");
         // The profile's own language wins (the profile's defaults lowercase the first letter and add a space)
         assert_eq!(process(&opts, "Hello comma world", Some("editor"), None, None).text, "hello, world ");
+    }
+
+    fn options<'a>(replacements: &'a BTreeMap<String, String>, voice_commands: bool, code: &str) -> FinishOptions<'a> {
+        FinishOptions {
+            voice_commands,
+            vocabulary: true,
+            replacements,
+            profiles_enabled: false,
+            profiles: &[],
+            trailing_space: false,
+            default_ai_mode: "",
+            lang: Lang::from_code(code),
+        }
+    }
+
+    /// Review of G3, S7: a key with number words from 13 on, or with digits, still matches after the number stage.
+    #[test]
+    fn vocabulary_keys_with_numbers_still_match() {
+        let replacements: BTreeMap<String, String> = [("Ubuntu vierundzwanzig", "Ubuntu-LTS"), ("Paragraf 13", "§ 13"), ("Seite 130", "Anhang")]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let opts = options(&replacements, true, "de");
+        assert_eq!(process(&opts, "Ubuntu vierundzwanzig und Paragraf dreizehn", None, None, None).text, "Ubuntu-LTS und § 13");
+        // Without voice commands the number stage does not run (S9 open) and the key matches the words
+        let words = options(&replacements, false, "de");
+        assert_eq!(process(&words, "Ubuntu vierundzwanzig und Paragraf dreizehn", None, None, None).text, "Ubuntu-LTS und Paragraf dreizehn");
+        // A digit key needs the whole number: `Paragraf 13` is no match in `Paragraf 130`
+        assert_eq!(process(&opts, "Paragraf hundertdreißig", None, None, None).text, "Paragraf 130");
+        assert_eq!(process(&opts, "Seite hundertdreißig", None, None, None).text, "Anhang");
+    }
+
+    /// Review of G3, S8: in `auto` only spoken German number words change.
+    #[test]
+    fn auto_keeps_the_recognizers_digits() {
+        let replacements = BTreeMap::new();
+        let opts = options(&replacements, true, "auto");
+        assert_eq!(process(&opts, "It costs 1200 Euro and is 50% more", None, None, None).text, "It costs 1200 Euro and is 50% more");
+        assert_eq!(process(&opts, "Es kommen dreizehn Gäste", None, None, None).text, "Es kommen 13 Gäste");
     }
 }

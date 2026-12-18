@@ -250,6 +250,7 @@ enum Tok {
     N(String),
     Dot,
     Colon,
+    Comma,
     Gap,
 }
 
@@ -276,6 +277,7 @@ fn tokens(s: &str) -> Vec<Tok> {
         out.push(match c {
             '.' => Tok::Dot,
             ':' => Tok::Colon,
+            ',' => Tok::Comma,
             // Symbols the local stage writes for spoken words (`24,90 €`, `50 %`)
             '€' => Tok::W("euro".into()),
             '%' => Tok::W("prozent".into()),
@@ -288,15 +290,16 @@ fn tokens(s: &str) -> Vec<Tok> {
 
 /// Normalisierte Wörter: klein, ohne Satzzeichen, ohne Füllwörter, Ziffern als Zahlwörter. Erkennt „14.30 Uhr“ /
 /// „14:30 Uhr“ (→ „vierzehn uhr dreißig“), the local stage's time without `Uhr` („14:30“, decision D2 of
-/// `PLAN-german-commands.md`), `€` and `%` as words, Tausenderpunkte („1.249“) und Ordnungszahlen vor Monatsnamen
-/// („23. Oktober“); jede andere Ziffernfolge ist eine eigene Grundzahl („1,2,3“ → „eins zwei drei“).
+/// `PLAN-german-commands.md`), `€` and `%` as words, an amount with cents as spoken („24,90 €“ → „vierundzwanzig euro
+/// neunzig“), Tausenderpunkte („1.249“) und Ordnungszahlen vor Monatsnamen („23. Oktober“); jede andere Ziffernfolge
+/// ist eine eigene Grundzahl („1,2,3“ → „eins zwei drei“).
 fn words(s: &str) -> Vec<String> {
     let t = tokens(s);
     let next_word = |mut j: usize| -> Option<&str> {
         while j < t.len() {
             match &t[j] {
                 Tok::W(w) => return Some(w),
-                Tok::Gap | Tok::Dot => j += 1,
+                Tok::Gap | Tok::Dot | Tok::Comma => j += 1,
                 _ => return None,
             }
         }
@@ -350,6 +353,22 @@ fn words(s: &str) -> Vec<String> {
                             j += 2;
                         }
                         _ => break,
+                    }
+                }
+                // Betrag mit Cent: „24,90 €“, „1.200,50 Euro“ → „… euro fünfzig“, as spoken
+                if let (Some(Tok::Comma), Some(Tok::N(c))) = (t.get(j + 1), t.get(j + 2)) {
+                    if c.len() == 2 && next_word(j + 3) == Some("euro") {
+                        out.push(num(&digits));
+                        out.push("euro".into());
+                        if c != "00" {
+                            out.push(num(c));
+                        }
+                        i = j + 3;
+                        while !matches!(t.get(i), Some(Tok::W(_)) | None) {
+                            i += 1;
+                        }
+                        i += 1; // „euro“
+                        continue;
                     }
                 }
                 if j > i {
@@ -648,6 +667,9 @@ fn normalization_matches_spoken_form() {
     assert_eq!(words("um 14.00 Uhr"), ["um", "vierzehn", "uhr"]);
     assert_eq!(words("um 8:15"), ["um", "acht", "uhr", "fünfzehn"]);
     assert_eq!(words("50 % mehr"), ["fünfzig", "prozent", "mehr"]);
+    assert_eq!(words("kostet 24,90 €."), ["kostet", "vierundzwanzig", "euro", "neunzig"]);
+    assert_eq!(words("1.200,50 Euro"), ["tausendzweihundert", "euro", "fünfzig"]);
+    assert_eq!(words("12,00 €"), ["zwölf", "euro"]);
     assert_eq!(words("Ich schicke dir das, ähm, morgen"), ["ich", "schicke", "dir", "das", "morgen"]);
     assert_eq!(words("Feature-Flag, Python-Skript"), ["feature", "flag", "python", "skript"]);
     assert_eq!(words("v1.2"), ["v", "eins", "zwei"]);

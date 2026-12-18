@@ -127,11 +127,15 @@ pub fn strip_punctuation(text: &str) -> String {
 }
 
 /// Anfangsbuchstabe: groß bei `on`, sonst klein – aber nur bei einem normal geschriebenen Wort („Hallo“ → „hallo“,
-/// „PostgreSQL“ und „USB“ bleiben).
+/// „PostgreSQL“ und „USB“ bleiben). Beginnt der Text mit einer Zahl, bleibt er wie er ist: das Wort danach ist nicht
+/// das erste („13 Gäste“, „8:15 Treffen“, „50 % mehr“).
 pub fn set_first_case(text: &str, on: bool) -> String {
-    let Some(start) = text.find(|c: char| c.is_alphabetic()) else {
+    let Some(start) = text.find(|c: char| c.is_alphanumeric()) else {
         return text.to_string();
     };
+    if !text[start..].starts_with(char::is_alphabetic) {
+        return text.to_string();
+    }
     let word_end = text[start..].find(|c: char| !c.is_alphanumeric()).map(|i| start + i).unwrap_or(text.len());
     let word = &text[start..word_end];
     let mut cs = word.chars();
@@ -187,5 +191,17 @@ mod tests {
         assert_eq!(apply("äpfel", &p), "Äpfel");
         assert_eq!(apply("", &p), "");
         assert_eq!(set_first_case("\n\nhallo", true), "\n\nHallo");
+    }
+
+    #[test]
+    fn a_leading_number_keeps_the_next_word() {
+        // The number stage marks every character it writes; the word after the number is not the first word
+        for (text, on) in [("13 Gäste kommen", false), ("8:15 treffen wir uns", true), ("50 % mehr", true), ("2.1 ist fertig", true)] {
+            let marked: String = text.chars().take_while(|c| !c.is_alphabetic()).flat_map(|c| [KEEP, c]).collect();
+            let marked = marked + &text[text.find(char::is_alphabetic).unwrap()..];
+            assert_eq!(set_first_case(&marked, on).replace(KEEP, ""), text, "{text}");
+            assert_eq!(set_first_case(text, on), text, "{text}");
+        }
+        assert_eq!(set_first_case("„13 Gäste", false), "„13 Gäste");
     }
 }

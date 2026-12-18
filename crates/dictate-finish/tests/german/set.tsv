@@ -12,6 +12,9 @@
 #   DE and AT, each with a CH twin in Swiss spelling (l08, a75, a76, a77); n18 runs in DE and AT because CH groups
 #   with an apostrophe (CH twin n19); n12 runs in DE and AT (D3 groups the AT and DE prefixes in both). No expectation
 #   changed.
+# - version 1 (18.12.2026, review of PR #81): rows n53-n70, a78 and a79. n12 runs in AT only, because each region now
+#   groups only its own mobile prefixes (an Austrian prefix is a German area code); n20 names its source. No
+#   expectation changed.
 id	region	class	input	expected	decision	note
 p01	*	punct	Das ist erledigt Punkt	Das ist erledigt.		
 p02	AT	punct	Das passt Beistrich danke	Das passt, danke		Beistrich: Austrian form of the comma
@@ -128,7 +131,7 @@ n08	*	number	Wir treffen uns um viertel neun	Wir treffen uns um viertel neun
 n09	AT	number	Das ist am zweiten Jänner	Das ist am 2. Jänner		
 n10	*	number	Am fünften Mai zweitausendachtundzwanzig geht es los	Am 5. Mai 2028 geht es los		
 n11	*	number	Sie ist neunzehnhundertneunundneunzig geboren	Sie ist 1999 geboren		
-n12	DE,AT	number	Die Nummer ist null sechs fünf null neun acht sieben sechs fünf vier	Die Nummer ist 0650 987654	D3	
+n12	AT	number	Die Nummer ist null sechs fünf null neun acht sieben sechs fünf vier	Die Nummer ist 0650 987654	D3	
 n13	*	number	Ticket zweitausendachtundzwanzig Strich null fünf ist offen	Ticket 2028-05 ist offen		
 n14	*	number	Das sind fünfzig Prozent	Das sind 50 %	D2	
 n15	*	number	Version zwei Punkt eins ist fertig	Version 2.1 ist fertig		
@@ -136,7 +139,7 @@ n16	DE,AT	number	Das kostet 24 Euro 90.	Das kostet 24,90 €.	D2	Whisper-like
 n17	*	number	Das ist der dritte Versuch	Das ist der dritte Versuch		ordinals only before a month
 n18	DE,AT	number	Es waren fünfundzwanzigtausend Leute da	Es waren 25.000 Leute da	D2	
 n19	CH	number	Es waren fünfundzwanzigtausend Leute da	Es waren 25'000 Leute da	D2	CH twin of n18
-n20	CH	number	Der Bus fährt um acht Uhr fünfzehn	Der Bus fährt um 8.15 Uhr	D2	CH time, plan 4.3 (verify)
+n20	CH	number	Der Bus fährt um acht Uhr fünfzehn	Der Bus fährt um 8.15 Uhr	D2	CH time, plan 4.3 (Bundeskanzlei, GTR Rz. 61: um 11.30 Uhr)
 n21	DE,AT	number	Das kostet 19 Euro neunundneunzig	Das kostet 19,99 €	D2	mixed form
 n22	*	number	Wir bleiben 4 Tage	Wir bleiben 4 Tage		recognizer digits never become words
 n23	*	number	Es kamen dreizehn Gäste	Es kamen 13 Gäste	D2	
@@ -169,3 +172,23 @@ n49	*	number	Es kamen ein paar tausend Leute	Es kamen ein paar tausend Leute		a 
 n50	*	number	Es ist zwanzig nach acht	Es ist zwanzig nach acht		colloquial time stays words
 n51	DE,AT	number	Das Auto kostet 1.200,50 Euro	Das Auto kostet 1.200,50 €	D2	Whisper-like grouped amount
 n52	*	number	Akte zweitausendneunzehn Strich null siebzig liegt bereit	Akte 2019-070 liegt bereit		leading zeros before a number
+n53	AT	number	Die Nummer ist null eins sieben eins zwei drei vier fünf sechs	Die Nummer ist 017123456	D3	Vienna landline: no German mobile prefix in AT
+n54	DE	number	Die Nummer ist null eins sieben eins zwei drei vier fünf sechs	Die Nummer ist 017123456	D3	too short for a German mobile number
+n55	DE	number	Die Nummer ist null sechs fünf null zwei eins zwei drei vier fünf sechs	Die Nummer ist 06502123456	D3	German area code 06502: no Austrian prefix in DE
+n56	DE	number	Die Nummer ist null eins sieben eins eins zwei drei vier fünf sechs sieben	Die Nummer ist 0171 1234567	D3	
+n57	AT	number	Die Nummer ist null sechs sechs vier zwölf vierunddreißig sechsundfünfzig	Die Nummer ist 0664 12 34 56	D3	spoken in pairs
+n58	DE	number	Die Nummer ist null eins sieben eins zwölf vierunddreißig sechsundfünfzig achtundsiebzig	Die Nummer ist 0171 12 34 56 78	D3	spoken in pairs
+n59	*	number	Wir treffen uns um acht Uhr zwei Leute kommen mit	Wir treffen uns um 8 Uhr zwei Leute kommen mit	D2	a count after the hour
+n60	DE,AT	number	Wir zahlen hundert Euro zwei Jahre lang	Wir zahlen 100 € zwei Jahre lang	D2	a count after the amount
+n61	*	number	Ich brauche eins Komma zwei Komma drei	Ich brauche eins, zwei, drei		a list, no decimal
+n62	*	number	Im Jahr zwanzig zwanzig war alles anders	Im Jahr 2020 war alles anders		a year in two halves
+n63	*	number	Es waren zwölf Punkt Zwei Tage später kam er	Es waren zwölf. Zwei Tage später kam er		a capitalised number word starts a sentence
+n64	*	number	Das ist null acht fünfzehn	Das ist 08/15		
+n65	*	number	Um halb neun Uhr geht es los	Um halb neun Uhr geht es los		colloquial time stays words
+n66	DE,AT	number	Wir treffen uns um acht Uhr dreißig Minuten	Wir treffen uns um 8:30	D2	
+n67	*	number	Es kommen 2 Tausend Leute	Es kommen 2 Tausend Leute		Whisper-like mixed form stays
+n68	*	number	Die ersten August Tage sind warm	Die ersten August Tage sind warm		plural ordinal, no date
+n69	*	number	Eins zwei eins zwei Test	Eins zwei eins zwei Test		four digits without a cue word stay words
+n70	*	number	Die PIN ist vier sieben eins zwei	Die PIN ist 4712		four digits after a cue word
+a78	*	ambiguity	Ich warte auf Brüssel Punkt EU und USA streiten	Ich warte auf Brüssel. EU und USA streiten		rule 3: a capitalised label before an all-capital TLD
+a79	*	ambiguity	Die Seite ist beispiel Punkt AT	Die Seite ist beispiel.at		rule 3: all-capital TLD after a lowercase label

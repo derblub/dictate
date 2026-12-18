@@ -32,11 +32,11 @@
       "backspaces": 0,
       "error": null,
       "profile": null,
-      "text": "1,2. Drei? Vier! Fünf: sechs; sieben "
+      "text": "rot, grün. Blau? Gelb! Weiß: schwarz; grau "
     },
     "group": "voice commands",
     "name": "every spoken punctuation mark, german",
-    "raw": "eins Komma zwei Punkt drei Fragezeichen vier Ausrufezeichen fünf Doppelpunkt sechs Semikolon sieben"
+    "raw": "rot Komma grün Punkt blau Fragezeichen gelb Ausrufezeichen weiß Doppelpunkt schwarz Semikolon grau"
   },
   {
     "config": {

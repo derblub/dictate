@@ -454,7 +454,10 @@ fn is_word(toks: &[Tok], i: usize, p: &Phrase, all_lower: bool, rules: Rules) ->
 fn apply_with(raw: &str, lang: Lang, rules: Rules) -> Outcome {
     // Rule 6 reads capitalisation; without any capital letter only the word right before a phrase counts
     let all_lower = !raw.chars().any(char::is_uppercase);
-    let numbered = if lang.language == Language::English { raw.into() } else { numbers::rewrite(raw, lang.region, rules) };
+    let numbered = match numbers::mode(lang.language) {
+        Some(mode) => numbers::rewrite(raw, lang.region, mode, rules),
+        None => raw.into(),
+    };
     let toks = tokens(&numbered);
     let table = Table::get(lang);
     // „rückgängig“ zählt nur als einziges Diktat

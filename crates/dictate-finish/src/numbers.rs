@@ -45,11 +45,14 @@
 //! - Ordinal before a month: `am zweiten Jänner` → `am 2. Jänner`. Month names (`Jänner`, `Feber`) are never changed.
 //! - Rule 2 of `Punkt`: between two numbers, the right one not followed by `Uhr` → `2.1`, `192.168.0.1`.
 //! - `Strich` between two numbers → `2028-05`.
-//! - Spoken digit strings (`null sechs fünf null …`): one digit string, with one space after a known mobile prefix
-//!   (D3: `0650 987654`; DE and AT prefixes in DE and AT, CH prefixes in CH). A string is at least two digits starting
-//!   with `null`, or at least four digits that are not counting (`eins zwei drei vier` stays).
+//! - Spoken digit strings (`null sechs fünf null …`): one digit string, with one space after a mobile prefix of the
+//!   region when the length fits its numbering plan (D3: `0664 1234567`); groups spoken after the prefix stay groups
+//!   (`0664 12 34 56`). A string is at least two digits starting with `null` (not only zeros), or at least five digits
+//!   that are not counting up or down, or four after a word such as `PIN` or `Nummer`. `null acht fünfzehn` → `08/15`.
+//!
+//! [`mode`] decides whether the stage runs and how much of it: in `auto` only spoken German number words change.
 
-use crate::lang::Region;
+use crate::lang::{Language, Region};
 use crate::rules::{Rule, Rules};
 use crate::KEEP;
 use std::borrow::Cow;
@@ -172,16 +175,76 @@ const QUANTIFIERS: &[&str] = &["paar", "einige", "mehrere", "viele", "wenige", "
 const MONTHS: &[&str] =
     &["januar", "jänner", "februar", "feber", "märz", "april", "mai", "juni", "juli", "august", "september", "oktober", "november", "dezember"];
 
-/// Mobile prefixes (D3). After one of them the digit string gets one space. DE and AT use both lists (plan 4.3: one
-/// output for DE and AT), CH its own. Known collision: a Vienna number `01 5…` or a German area code `065…` that
-/// starts like a prefix of the other country is grouped too. Area codes that share the first digits in the same
-/// country (Salzburg `0662`) are not on the lists. Sources: DE, the mobile blocks (0)15, (0)16 and (0)17 of the
-/// Bundesnetzagentur („Mobile Dienste“); AT, the mobile prefixes the RTR tariff documents list as one group; CH, the
-/// mobile range 075 to 079 (BAKOM names 078 and 079 as mobile; 075 to 077 not checked against its allocation list).
-const MOBILE_DE: &[&str] =
-    &["0151", "0152", "0155", "0157", "0159", "0160", "0162", "0163", "0170", "0171", "0172", "0173", "0174", "0175", "0176", "0177", "0178", "0179"];
-const MOBILE_AT: &[&str] = &["0650", "0660", "0661", "0664", "0670", "0676", "0677", "0678", "0680", "0681", "0688", "0699"];
-const MOBILE_CH: &[&str] = &["075", "076", "077", "078", "079"];
+/// Mobile prefixes of one numbering plan and the length of a whole number with them, the leading `0` included (D3).
+struct Mobile {
+    prefixes: &'static [&'static str],
+    min: usize,
+    max: usize,
+}
+
+/// Germany. Source: Bundesnetzagentur, „Länge der Rufnummernblöcke (Mobile Dienste)“: numbers in (0)15 have eleven
+/// digits without the `0`. (0)16 and (0)17 are not in that list; numbers in use have ten or eleven digits. Area codes
+/// have two to five digits after the `0` and none starts with `1` (Bundesnetzagentur, „Länge von
+/// Ortsnetzrufnummern“), so in Germany a mobile prefix cannot be a landline.
+const MOBILE_DE: &[Mobile] = &[
+    Mobile { prefixes: &["0151", "0152", "0155", "0157", "0159"], min: 12, max: 12 },
+    Mobile { prefixes: &["0160", "0162", "0163", "0170", "0171", "0172", "0173", "0174", "0175", "0176", "0177", "0178", "0179"], min: 11, max: 12 },
+];
+/// Austria. Source: RTR, KEM-V 2009 § 61 (mobile numbers: a three-digit code from the ranges 650–653, 655, 657,
+/// 659–661 and 663–699 and a subscriber number of seven to nine digits; a national number has at most 13 digits).
+/// Ten digits are accepted for older six-digit subscriber numbers: no Austrian landline lies in these ranges.
+const MOBILE_AT: &[Mobile] =
+    &[Mobile { prefixes: &["0650", "0660", "0661", "0664", "0670", "0676", "0677", "0678", "0680", "0681", "0688", "0699"], min: 10, max: 13 }];
+/// Switzerland. Source: BAKOM, SR 784.101.113/2.2, section 5.5.3 (mobile numbers `0yz abc xxxx`, yz = 68, 69, 72, 73,
+/// 75 to 79).
+const MOBILE_CH: &[Mobile] = &[Mobile { prefixes: &["068", "069", "072", "073", "075", "076", "077", "078", "079"], min: 10, max: 10 }];
+
+/// The mobile prefixes of a region. Each region groups only its own: a German mobile prefix is also the start of
+/// Vienna numbers (`01 71…`), and every Austrian one the start of a German area code (`06502`, `0661` Fulda, `069`
+/// Frankfurt), with lengths that overlap. A wrong grouping would show a wrong area code, so they stay one digit
+/// string.
+fn mobile(region: Region) -> &'static [Mobile] {
+    match region {
+        Region::De => MOBILE_DE,
+        Region::At => MOBILE_AT,
+        Region::Ch => MOBILE_CH,
+    }
+}
+
+/// The prefix of `d` in `lists` whose length rule `d` meets.
+fn mobile_prefix(d: &str, lists: &[Mobile]) -> Option<&'static str> {
+    lists.iter().find_map(|m| m.prefixes.iter().find(|p| d.starts_with(**p) && (m.min..=m.max).contains(&d.len())).copied())
+}
+
+/// The shortest valid length for a number starting with a mobile prefix of any region, if it starts with one.
+fn known_prefix_min(d: &str) -> Option<usize> {
+    [MOBILE_DE, MOBILE_AT, MOBILE_CH].iter().flat_map(|l| l.iter()).filter(|m| m.prefixes.iter().any(|p| d.starts_with(p))).map(|m| m.min).min()
+}
+
+/// Words that announce a code or number; after them four spoken digits are a digit string (`PIN vier sieben eins zwei`).
+fn cue(norm: &str) -> bool {
+    norm.ends_with("nummer") || matches!(norm, "pin" | "puk" | "tan" | "code" | "durchwahl" | "telefon" | "handy" | "nr")
+}
+
+/// How much of the number stage runs (S8). This and the voice-commands switch in `lib.rs` are the only places that
+/// decide whether numbers are written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// German dictation: spoken numbers, and the recognizer's digits, `50%` and `8.15 Uhr` are tidied
+    Full,
+    /// `auto`: only spoken German number words change; the recognizer's digits, `%` and times stay as they are, so
+    /// English text keeps `1200 Euro` and `50%`
+    Spoken,
+}
+
+/// Whether the number stage runs for a dictation language, and how much of it.
+pub fn mode(language: Language) -> Option<Mode> {
+    match language {
+        Language::German => Some(Mode::Full),
+        Language::Both => Some(Mode::Spoken),
+        Language::English => None,
+    }
+}
 
 /// One word of the raw text: leading marks, core, trailing marks.
 struct Word<'a> {
@@ -234,6 +297,7 @@ struct Expr<'a> {
 struct Parser<'w, 'a> {
     w: &'w [Word<'a>],
     region: Region,
+    mode: Mode,
     rules: Rules<'w>,
 }
 
@@ -296,14 +360,6 @@ fn value(digits: &str) -> Option<u64> {
     (digits.len() <= 6).then(|| digits.parse().ok()).flatten()
 }
 
-/// A run of spoken digits counts as a digit string: two or more starting with `null`, or four or more that are not
-/// counting (`eins zwei drei vier`).
-fn is_digit_string(d: &str) -> bool {
-    let b = d.as_bytes();
-    let counting = b.windows(2).all(|p| p[1] == p[0] + 1);
-    (b.len() >= 2 && b[0] == b'0') || (b.len() >= 4 && !counting)
-}
-
 impl<'w, 'a> Parser<'w, 'a> {
     /// Word `k` exists and can continue an expression: no mark between it and the word before.
     fn joinable(&self, k: usize) -> bool {
@@ -312,6 +368,27 @@ impl<'w, 'a> Parser<'w, 'a> {
 
     fn is(&self, k: usize, norm: &str) -> bool {
         self.joinable(k) && self.w[k].norm == norm
+    }
+
+    /// Word `k` continues the expression and is capitalised: the recognizer writes nouns so, and a small number
+    /// before one is a count („zwei Leute“), not minutes or cents.
+    fn noun(&self, k: usize) -> bool {
+        self.joinable(k) && self.w[k].core.starts_with(char::is_uppercase)
+    }
+
+    /// A run of spoken digits at `i` is a digit string: two or more starting with `null` and not only zeros, or five
+    /// or more that are not counting up or down (`eins zwei drei vier fünf`), or four after a word such as `PIN`.
+    fn digit_string(&self, i: usize, d: &str) -> bool {
+        let b = d.as_bytes();
+        if b.iter().all(|c| *c == b'0') {
+            return false;
+        }
+        if b.len() >= 2 && b[0] == b'0' {
+            return true;
+        }
+        let counting = b.windows(2).all(|p| p[1] == p[0] + 1) || b.windows(2).all(|p| p[0] == p[1] + 1);
+        let cued = (i.saturating_sub(2)..i).any(|j| cue(&self.w[j].norm));
+        !counting && (b.len() >= 5 || (b.len() == 4 && cued))
     }
 
     /// `ein` as the number 1 before `Uhr`, a currency, `Prozent` or a decimal comma („ein Uhr dreißig“, „ein Euro
@@ -350,7 +427,11 @@ impl<'w, 'a> Parser<'w, 'a> {
     fn atom(&self, k: usize) -> Option<(usize, Num)> {
         let w = self.w.get(k)?;
         if let Some(n) = digits_token(w.core) {
-            return Some((k + 1, n));
+            // In `auto` the recognizer's digits stay as they are (S8), except beside a spoken `Komma`, `Punkt` or
+            // `Strich`, which are German words (`7 Komma 2` → `7,2`)
+            let joiner = |j: usize| matches!(self.w[j].norm.as_str(), "komma" | "punkt" | "strich");
+            let beside = (k > 0 && self.joinable(k) && joiner(k - 1)) || (self.joinable(k + 1) && joiner(k + 1));
+            return (self.mode == Mode::Full || beside).then_some((k + 1, n));
         }
         let (end, v) = self.spoken(k)?;
         Some((end, Num::Int { digits: v.to_string(), spoken: true, run: false }))
@@ -397,10 +478,27 @@ impl<'w, 'a> Parser<'w, 'a> {
         self.joinable(k) && matches!(self.w[k].norm.as_str(), "uhr" | "euro" | "franken" | "cent" | "rappen" | "prozent")
     }
 
+    /// Minutes or cents at `k`: `null fünf`, `fünfzehn`, `15`. Returns the end, the value, and whether it is one bare
+    /// digit (`zwei`, not `null zwei`), which may also count the noun after it.
+    fn small_part(&self, k: usize) -> Option<(usize, u64, bool)> {
+        if !self.joinable(k) {
+            return None;
+        }
+        let (e, d) = self.digit_run(k);
+        if d.len() == 2 && d.starts_with('0') {
+            return Some((e, value(&d)?, false));
+        }
+        match self.atom(k)? {
+            (e, Num::Int { digits, .. }) if digits.len() <= 2 => Some((e, value(&digits)?, digits.len() == 1)),
+            _ => None,
+        }
+    }
+
     fn expr(&self, i: usize) -> Option<Expr<'a>> {
         let w = &self.w[i];
-        // Ordinal before a month: „am zweiten Jänner“ → „am 2. Jänner“
-        if let Some(d) = w.ord.filter(|d| (1..=31).contains(d)) {
+        let prev = (i > 0 && self.joinable(i)).then(|| self.w[i - 1].norm.as_str());
+        // Ordinal before a month: „am zweiten Jänner“ → „am 2. Jänner“; „die ersten August-Tage“ is no date
+        if let Some(d) = w.ord.filter(|d| (1..=31).contains(d) && prev != Some("die")) {
             if self.joinable(i + 1) && MONTHS.contains(&self.w[i + 1].norm.as_str()) {
                 return Some(Expr { end: i + 1, pieces: vec![Piece::Made(format!("{d}."))], trail: w.trail });
             }
@@ -409,14 +507,20 @@ impl<'w, 'a> Parser<'w, 'a> {
         if let Some(t) = self.written_time(i) {
             return Some(t);
         }
+        // „null acht fünfzehn“ is the idiom, not a phone number
+        if w.norm == "null" && self.is(i + 1, "acht") && self.is(i + 2, "fünfzehn") && !(self.joinable(i + 3) && is_number(&self.w[i + 3].norm)) {
+            return Some(Expr { end: i + 3, pieces: vec![Piece::Made("08/15".into())], trail: self.w[i + 2].trail });
+        }
         let (mut k, mut num) = match self.one(i) {
             Some(one) => one,
             None => self.atom(i)?,
         };
         if matches!(w.norm.as_str(), "tausend" | "hundert") {
             // „tausend Dank“; „ein paar tausend Leute“, „mehrere hundert“ are no exact numbers
-            let quantifier = i > 0 && self.w[i - 1].trail.is_empty() && QUANTIFIERS.contains(&self.w[i - 1].norm.as_str());
-            if self.is(k, "dank") || quantifier {
+            let quantifier = prev.is_some_and(|p| QUANTIFIERS.contains(&p));
+            // „2 Tausend“: the recognizer's digit before it stays as it is
+            let digit_before = i > 0 && self.joinable(i) && digits_token(self.w[i - 1].core).is_some();
+            if self.is(k, "dank") || quantifier || digit_before {
                 return None;
             }
         }
@@ -425,26 +529,37 @@ impl<'w, 'a> Parser<'w, 'a> {
             return None;
         }
         // The recognizer's „50%“
-        if w.trail.starts_with('%') {
+        if self.mode == Mode::Full && w.trail.starts_with('%') {
             return Some(Expr { end: k, pieces: vec![Piece::Made(self.number(&num)), Piece::Made("%".into())], trail: &w.trail[1..] });
         }
         if let Num::Int { spoken: true, .. } = num {
             let (e, d) = self.digit_run(i);
-            if e > k && is_digit_string(&d) {
+            if e > k && self.digit_string(i, &d) {
                 k = e;
                 num = Num::Int { digits: d, spoken: true, run: true };
             }
         }
-        // Rule 2 of „Komma“: decimal comma between two numbers
+        // A year in two halves after „Jahr“: „im Jahr zwanzig zwanzig“ → 2020
+        if let Num::Int { digits, spoken: true, run: false } = &num {
+            let year = matches!(prev, Some("jahr" | "anno")) && k == i + 1 && (10..=99).contains(&value(digits).unwrap_or(0));
+            if let Some((e, low)) = year.then(|| self.part(k)).flatten().filter(|(_, d)| d.len() <= 2) {
+                return Some(Expr { end: e, pieces: vec![Piece::Made(format!("{digits}{low:0>2}"))], trail: self.w[e - 1].trail });
+            }
+        }
+        // Rule 2 of „Komma“: decimal comma between two numbers, not in a list („eins Komma zwei Komma drei“)
         if let Num::Int { digits, .. } = &num {
             if self.rules.on(Rule::DecimalComma) && self.is(k, "komma") {
                 if let Some((e, frac)) = self.part(k + 1) {
-                    num = Num::Dec { int: digits.clone(), frac };
-                    k = e;
+                    let list_after = self.is(e, "komma") && self.part(e + 1).is_some();
+                    let list_before = i >= 2 && self.is(i - 1, "komma") && self.joinable(i) && is_number(&self.w[i - 2].norm);
+                    if !list_after && !list_before {
+                        num = Num::Dec { int: digits.clone(), frac };
+                        k = e;
+                    }
                 }
             }
         }
-        if let Some(t) = self.time(&num, k) {
+        if let Some(t) = self.time(&num, i, k) {
             return Some(t);
         }
         if let Some(a) = self.amount(&num, k) {
@@ -463,7 +578,11 @@ impl<'w, 'a> Parser<'w, 'a> {
             }
         }
         let text = match &num {
-            Num::Int { digits, run: true, .. } => self.phone(digits),
+            Num::Int { digits, run: true, .. } => {
+                let (end, text) = self.phone(digits, k);
+                k = end;
+                text
+            }
             Num::Int { digits, spoken: true, .. } if value(digits).is_some_and(|v| v >= 13) => plain(digits, self.region),
             // A decimal the recognizer wrote stays as it is
             Num::Dec { .. } if k > i + 1 => self.number(&num),
@@ -489,7 +608,9 @@ impl<'w, 'a> Parser<'w, 'a> {
         let mut e = k;
         while self.is(e, joiner) {
             let Some((next, d)) = self.part(e + 1) else { break };
-            if joiner == "punkt" && self.is(next, "uhr") {
+            // „zwölf Punkt Zwei Tage“: a capitalised number word starts a sentence
+            let capital = !self.w[e + 1].core.starts_with(|c: char| c.is_ascii_digit()) && self.w[e + 1].core.starts_with(char::is_uppercase);
+            if joiner == "punkt" && (self.is(next, "uhr") || capital) {
                 break;
             }
             s.push(sep);
@@ -499,21 +620,70 @@ impl<'w, 'a> Parser<'w, 'a> {
         (e > k).then(|| Expr { end: e, pieces: vec![Piece::Made(s)], trail: self.w[e - 1].trail })
     }
 
-    /// A digit string, with one space after a known mobile prefix (D3).
-    fn phone(&self, d: &str) -> String {
-        let lists: &[&[&str]] = if self.region == Region::Ch { &[MOBILE_CH] } else { &[MOBILE_DE, MOBILE_AT] };
-        match lists.iter().flat_map(|l| l.iter()).find(|p| d.starts_with(**p) && d.len() >= p.len() + 4) {
-            Some(p) => format!("{} {}", &d[..p.len()], &d[p.len()..]),
-            None => d.to_string(),
+    /// The spoken digit string `run` ending at word `e`. After a mobile prefix of the region and a length its
+    /// numbering plan allows, one space after the prefix (D3); groups spoken after the prefix stay groups (S6:
+    /// „null sechs sechs vier zwölf vierunddreißig sechsundfünfzig“ → `0664 12 34 56`). Otherwise one digit string.
+    /// Returns the end and the text.
+    fn phone(&self, run: &str, e: usize) -> (usize, String) {
+        let mut groups: Vec<String> = Vec::new();
+        let mut end = e;
+        // Groups only while the number is still too short for its prefix: a whole number stays clear of a count after it
+        if let Some(min) = known_prefix_min(run).filter(|min| run.len() < *min) {
+            let mut len = run.len();
+            while self.joinable(end) {
+                let (next, g) = if digit_word(&self.w[end].norm).is_some() {
+                    self.digit_run(end)
+                } else if let Some(v) = self.w[end].card.filter(|v| (10..=99).contains(v)) {
+                    (end + 1, v.to_string())
+                } else {
+                    break;
+                };
+                // Past the shortest length, a number before a noun is a count („… sechsundfünfzig zwanzig Leute“)
+                if len + g.len() > 13 || (len >= min && self.noun(next)) {
+                    break;
+                }
+                len += g.len();
+                groups.push(g);
+                end = next;
+            }
+            let all = format!("{run}{}", groups.concat());
+            if known_prefix_min(&all).is_none_or(|m| all.len() < m) {
+                // Not a whole number: the groups stay words
+                groups.clear();
+                end = e;
+            }
+        }
+        let all = format!("{run}{}", groups.concat());
+        match mobile_prefix(&all, mobile(self.region)) {
+            Some(p) => {
+                let mut text = p.to_string();
+                for g in std::iter::once(&run[p.len()..]).chain(groups.iter().map(String::as_str)).filter(|g| !g.is_empty()) {
+                    text.push(' ');
+                    text.push_str(g);
+                }
+                (end, text)
+            }
+            None => (end, all),
         }
     }
 
     /// `acht Uhr fünfzehn` → `8:15` (CH `8.15 Uhr`), `vierzehn Uhr` → `14 Uhr`.
-    fn time(&self, num: &Num, k: usize) -> Option<Expr<'a>> {
+    fn time(&self, num: &Num, i: usize, k: usize) -> Option<Expr<'a>> {
         let Num::Int { digits, spoken, run: false } = num else { return None };
         let hour = value(digits).filter(|h| *h <= 24 && digits.len() <= 2)?;
         if !self.is(k, "uhr") {
             return None;
+        }
+        // „um halb neun Uhr“, „zwanzig nach acht Uhr“: a colloquial time stays words
+        if i > 0 && self.joinable(i) {
+            let colloquial = match self.w[i - 1].norm.as_str() {
+                "halb" | "viertel" | "dreiviertel" => true,
+                "nach" | "vor" => i >= 2 && self.joinable(i - 1) && is_number(&self.w[i - 2].norm),
+                _ => false,
+            };
+            if colloquial {
+                return None;
+            }
         }
         let uhr = &self.w[k];
         let minutes = self.minutes(k + 1);
@@ -528,25 +698,24 @@ impl<'w, 'a> Parser<'w, 'a> {
         }
     }
 
-    /// Minutes after `Uhr` at `k`: the index of their last word and the value.
+    /// Minutes after `Uhr` at `k`: the index of their last word and the value. `Minuten` after them belongs to the
+    /// time; one bare digit before a noun is a count („um acht Uhr zwei Leute“).
     fn minutes(&self, k: usize) -> Option<(usize, u64)> {
-        if !self.joinable(k) {
+        let (end, m, bare) = self.small_part(k)?;
+        if m > 59 || self.unit_word(end) {
             return None;
         }
-        let (e, d) = self.digit_run(k);
-        let (end, m) = if d.len() == 2 && d.starts_with('0') {
-            (e, value(&d)?)
-        } else {
-            match self.atom(k)? {
-                (e, Num::Int { digits, .. }) if digits.len() <= 2 => (e, value(&digits)?),
-                _ => return None,
-            }
-        };
-        (m <= 59 && !self.unit_word(end)).then_some((end - 1, m))
+        if self.is(end, "minuten") {
+            return Some((end, m));
+        }
+        (!(bare && self.noun(end))).then_some((end - 1, m))
     }
 
     /// The recognizer's `8.15 Uhr` or `8:15 Uhr` at `i`.
     fn written_time(&self, i: usize) -> Option<Expr<'a>> {
+        if self.mode != Mode::Full {
+            return None;
+        }
         let core = self.w[i].core;
         let (h, m) = core.split_once([':', '.'])?;
         let ok = (1..=2).contains(&h.len()) && m.len() == 2 && h.chars().chain(m.chars()).all(|c| c.is_ascii_digit());
@@ -585,11 +754,12 @@ impl<'w, 'a> Parser<'w, 'a> {
             // „Euro neunzig“, „Euro neunzig Cent“, „Euro und neunzig Cent“
             let with_und = self.is(end, "und");
             let at = if with_und { end + 1 } else { end };
-            if let Some((e, Num::Int { digits, .. })) = self.joinable(at).then(|| self.atom(at)).flatten() {
-                let ok_len = digits.len() <= 2;
+            if let Some((e, c, bare)) = self.small_part(at) {
                 let unit_after = self.joinable(e) && small_word(&self.w[e].norm);
-                if ok_len && (!with_und || unit_after) && (unit_after || !self.unit_word(e)) {
-                    cents = Some(format!("{:02}", value(&digits)?));
+                // „hundert Euro zwei Jahre lang“: one bare digit before a noun is a count
+                let count = bare && self.noun(e);
+                if (!with_und || unit_after) && (unit_after || !(self.unit_word(e) || count)) {
+                    cents = Some(format!("{c:02}"));
                     end = if unit_after { e + 1 } else { e };
                 }
             }
@@ -621,16 +791,16 @@ fn keep(s: &str, out: &mut String) {
     }
 }
 
-/// Writes the numbers of `raw` (section 4.3). `rules` can switch off rule 2 of `Punkt` and `Komma` and the `Strich`
+/// Writes the numbers of `raw` (section 4.3) in `mode`. `rules` can switch off rule 2 of `Punkt` and `Komma` and the `Strich`
 /// rule (rule-coverage test). Returns `raw` itself when nothing changes.
-pub(crate) fn rewrite<'r>(raw: &'r str, region: Region, rules: Rules) -> Cow<'r, str> {
+pub(crate) fn rewrite<'r>(raw: &'r str, region: Region, mode: Mode, rules: Rules) -> Cow<'r, str> {
     let words: Vec<Word> = raw.split_whitespace().map(Word::new).collect();
     let numeric =
         |w: &Word| w.card.is_some() || w.core.starts_with(|c: char| c.is_ascii_digit()) || matches!(w.norm.as_str(), "ein" | "einen") || w.ord.is_some();
     if !words.iter().any(numeric) {
         return Cow::Borrowed(raw);
     }
-    let p = Parser { w: &words, region, rules };
+    let p = Parser { w: &words, region, mode, rules };
     let mut out = String::with_capacity(raw.len() * 2);
     let mut changed = false;
     let mut i = 0;
@@ -685,7 +855,7 @@ mod tests {
     use super::*;
 
     fn run(s: &str, region: Region) -> String {
-        rewrite(s, region, Rules::default()).replace(KEEP, "")
+        rewrite(s, region, Mode::Full, Rules::default()).replace(KEEP, "")
     }
 
     #[test]
@@ -749,8 +919,8 @@ mod tests {
 
     #[test]
     fn marks_every_character() {
-        assert_eq!(rewrite("um acht Uhr fünfzehn", Region::De, Rules::default()), format!("um {KEEP}8{KEEP}:{KEEP}1{KEEP}5"));
-        assert!(matches!(rewrite("Hallo Welt", Region::De, Rules::default()), Cow::Borrowed(_)));
+        assert_eq!(rewrite("um acht Uhr fünfzehn", Region::De, Mode::Full, Rules::default()), format!("um {KEEP}8{KEEP}:{KEEP}1{KEEP}5"));
+        assert!(matches!(rewrite("Hallo Welt", Region::De, Mode::Full, Rules::default()), Cow::Borrowed(_)));
     }
 
     #[test]
@@ -811,15 +981,95 @@ mod tests {
 
     #[test]
     fn digit_strings() {
-        assert_eq!(run("null sechs fünf null neun acht sieben sechs fünf vier", Region::At), "0650 987654");
-        assert_eq!(run("null sechs fünf null neun acht sieben sechs fünf vier", Region::De), "0650 987654");
-        assert_eq!(run("null sechs fünf null neun acht sieben sechs fünf vier", Region::Ch), "0650987654");
-        assert_eq!(run("null eins fünf drei vier fünf sechs sieben", Region::At), "01534567");
-        assert_eq!(run("null eins fünf eins zwei drei vier fünf", Region::De), "0151 2345");
+        // Each region groups its own mobile prefixes, with a length its numbering plan allows (D3)
+        let at = "null sechs fünf null neun acht sieben sechs fünf vier drei";
+        assert_eq!(run(at, Region::At), "0650 9876543");
+        assert_eq!(run(at, Region::De), "06509876543");
+        assert_eq!(run(at, Region::Ch), "06509876543");
+        let de = "null eins sieben eins eins zwei drei vier fünf sechs sieben";
+        assert_eq!(run(de, Region::De), "0171 1234567");
+        assert_eq!(run(de, Region::At), "01711234567");
+        assert_eq!(run("null eins fünf eins eins zwei drei vier fünf sechs sieben acht", Region::De), "0151 12345678");
+        // Too short for a German mobile number: a Vienna number stays one string in both regions
+        let vienna = "null eins sieben eins zwei drei vier fünf sechs";
+        assert_eq!(run(vienna, Region::De), "017123456");
+        assert_eq!(run(vienna, Region::At), "017123456");
+        // A German area code that starts like an Austrian prefix
+        assert_eq!(run("null sechs fünf null zwei eins zwei drei vier fünf sechs", Region::De), "06502123456");
         assert_eq!(run("null sieben neun eins zwei drei vier fünf sechs sieben", Region::Ch), "079 1234567");
-        assert_eq!(run("vier sieben eins zwei", Region::De), "4712");
+        assert_eq!(run("null sieben fünf eins zwei drei vier fünf sechs sieben", Region::Ch), "075 1234567");
+        // Four digits only after a cue word, never counting up or down
+        assert_eq!(run("vier sieben eins zwei", Region::De), "vier sieben eins zwei");
+        assert_eq!(run("die PIN ist vier sieben eins zwei", Region::De), "die PIN ist 4712");
+        assert_eq!(run("vier sieben eins zwei fünf", Region::De), "47125");
+        assert_eq!(run("eins zwei eins zwei Test", Region::De), "eins zwei eins zwei Test");
+        assert_eq!(run("fünf vier drei zwei eins los", Region::De), "fünf vier drei zwei eins los");
         assert_eq!(run("eins zwei drei vier", Region::De), "eins zwei drei vier");
         assert_eq!(run("zwei drei Fragen", Region::De), "zwei drei Fragen");
+        // Only zeros are no digit string; the idiom
+        assert_eq!(run("null null", Region::De), "null null");
+        assert_eq!(run("das ist null acht fünfzehn", Region::De), "das ist 08/15");
+    }
+
+    #[test]
+    fn phone_numbers_in_groups() {
+        let at = "null sechs sechs vier zwölf vierunddreißig sechsundfünfzig";
+        assert_eq!(run(at, Region::At), "0664 12 34 56");
+        // In Germany the Austrian prefix is an area code: one digit string
+        assert_eq!(run(at, Region::De), "0664123456");
+        assert_eq!(run("null eins sieben eins zwölf vierunddreißig sechsundfünfzig achtundsiebzig", Region::De), "0171 12 34 56 78");
+        assert_eq!(run("null sechs sechs vier eins zwei drei vierundvierzig fünfundfünfzig", Region::At), "0664 123 44 55");
+        // A whole number does not take a count after it
+        assert_eq!(run("null sechs sechs vier zwölf vierunddreißig sechsundfünfzig zwanzig Leute", Region::At), "0664 12 34 56 20 Leute");
+        assert_eq!(run("null sechs sechs vier eins zwei drei vier fünf sechs sieben zwanzig", Region::At), "0664 1234567 20");
+        // Too short for a number with this prefix: the words stay
+        assert_eq!(run("null sechs sechs vier zwölf Leute", Region::At), "0664 zwölf Leute");
+    }
+
+    #[test]
+    fn counts_after_times_and_amounts() {
+        assert_eq!(run("um acht Uhr zwei Leute kommen", Region::De), "um 8 Uhr zwei Leute kommen");
+        assert_eq!(run("ab neun Uhr drei Termine", Region::Ch), "ab 9 Uhr drei Termine");
+        assert_eq!(run("um acht Uhr fünf treffen wir uns", Region::De), "um 8:05 treffen wir uns");
+        assert_eq!(run("um acht Uhr null zwei Leute", Region::De), "um 8:02 Leute");
+        assert_eq!(run("um acht Uhr dreißig Minuten", Region::De), "um 8:30");
+        assert_eq!(run("Wir zahlen hundert Euro zwei Jahre lang", Region::De), "Wir zahlen 100 € zwei Jahre lang");
+        assert_eq!(run("zwanzig Euro drei Cent", Region::De), "20,03 €");
+        assert_eq!(run("zwanzig Euro null fünf", Region::De), "20,05 €");
+        assert_eq!(run("zwanzig Euro neunzig Tage", Region::De), "20,90 € Tage");
+    }
+
+    #[test]
+    fn colloquial_and_mixed_forms() {
+        assert_eq!(run("um halb neun Uhr", Region::De), "um halb neun Uhr");
+        assert_eq!(run("zwanzig nach acht Uhr", Region::De), "zwanzig nach acht Uhr");
+        assert_eq!(run("nach vierzehn Uhr", Region::De), "nach 14 Uhr");
+        assert_eq!(run("2 Tausend Leute", Region::De), "2 Tausend Leute");
+        assert_eq!(run("die ersten August Tage", Region::De), "die ersten August Tage");
+        assert_eq!(run("am ersten August", Region::De), "am 1. August");
+        assert_eq!(run("Es waren zwölf Punkt Zwei Tage", Region::De), "Es waren zwölf Punkt Zwei Tage");
+        assert_eq!(run("Es waren vierzehn Punkt Zwei Tage", Region::De), "Es waren 14 Punkt Zwei Tage");
+    }
+
+    #[test]
+    fn lists_are_no_decimals() {
+        assert_eq!(run("eins Komma zwei Komma drei", Region::De), "eins Komma zwei Komma drei");
+        assert_eq!(run("vierzehn Komma fünfzehn Komma sechzehn", Region::De), "14 Komma 15 Komma 16");
+        assert_eq!(run("drei Komma fünf Komma das reicht", Region::De), "3,5 Komma das reicht");
+    }
+
+    #[test]
+    fn auto_changes_only_spoken_words() {
+        let spoken = |s: &str| rewrite(s, Region::De, Mode::Spoken, Rules::default()).replace(KEEP, "");
+        for s in ["It costs 1200 Euro and is 50% more", "The meeting is at 8.15 Uhr", "null null seven", "It is 24,90 Euro"] {
+            assert_eq!(spoken(s), s);
+        }
+        // `Komma` and `Punkt` are spoken German words, also between the recognizer's digits
+        assert_eq!(spoken("7 Komma 2 Kilometer und Version 2 Punkt 1"), "7,2 Kilometer und Version 2.1");
+        assert_eq!(spoken("dreizehn Leute zahlen zwanzig Euro"), "13 Leute zahlen 20 €");
+        assert_eq!(mode(Language::English), None);
+        assert_eq!(mode(Language::Both), Some(Mode::Spoken));
+        assert_eq!(mode(Language::German), Some(Mode::Full));
     }
 
     #[test]
@@ -828,6 +1078,8 @@ mod tests {
         assert_eq!(run("zweitausend fünfhundert", Region::De), "2500");
         assert_eq!(run("neunzehnhundert neunundneunzig", Region::De), "1999");
         assert_eq!(run("zwanzig zwanzig", Region::De), "20 20");
+        assert_eq!(run("im Jahr zwanzig zwanzig", Region::De), "im Jahr 2020");
+        assert_eq!(run("anno neunzehn null fünf", Region::De), "anno 1905");
         assert_eq!(run("hundert tausend", Region::De), "100.000");
     }
 }
