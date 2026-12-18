@@ -4,7 +4,7 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
 
 ## Fallen
 
-- Anthropic: kein `temperature` senden. Denk-Parameter je Modell (`Thinking` in `src/pipeline/ai.rs`, Tabelle in
+- Anthropic: kein `temperature` senden. Denk-Parameter je Modell (`Thinking` in `crates/dictate-ai/src/client.rs`, Tabelle in
   `SPEC-v2.md`): Sonnet 5.5 `between_tools` (`disabled` = HTTP 400), Opus 5.5/Fable nicht abschaltbar (`effort: low`,
   mehr `max_tokens`), Haiku 5.5/Opus 5/Sonnet 5 `disabled`, 4.x und älter nichts; unbekannte Modelle lernen aus der
   400-Meldung. Neue Modelle in die Tabelle eintragen (Skill `claude-api`). Der Schlüssel des Users liegt in
