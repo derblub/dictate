@@ -8,8 +8,10 @@
 #   rows l05-l07, e06-e20 and a24-a62 for the rules of block G1 and the reviews of PR #79. Decisions D1, D6 and D7 as
 #   decided on 17.12.2026.
 # - version 1 (18.12.2026, block G3): rows n01-n52, a02, a04, a07, a09, a11 and a63-a77 for numbers (section 4.3,
-#   D2, D3) and rules 2, 3, 4 and 7. A CH run of every * row must not contain ß, so l07, a05, a30, a49 and n18 now run
-#   in DE and AT, each with a CH twin (l08, a75, a76, a77, n19). No expectation changed.
+#   D2, D3) and rules 2, 3, 4 and 7. A CH run of every * row must not contain ß, so l07, a05, a30 and a49 now run in
+#   DE and AT, each with a CH twin in Swiss spelling (l08, a75, a76, a77); n18 runs in DE and AT because CH groups
+#   with an apostrophe (CH twin n19); n12 runs in DE and AT (D3 groups the AT and DE prefixes in both). No expectation
+#   changed.
 id	region	class	input	expected	decision	note
 p01	*	punct	Das ist erledigt Punkt	Das ist erledigt.		
 p02	AT	punct	Das passt Beistrich danke	Das passt, danke		Beistrich: Austrian form of the comma
@@ -126,7 +128,7 @@ n08	*	number	Wir treffen uns um viertel neun	Wir treffen uns um viertel neun
 n09	AT	number	Das ist am zweiten Jänner	Das ist am 2. Jänner		
 n10	*	number	Am fünften Mai zweitausendachtundzwanzig geht es los	Am 5. Mai 2028 geht es los		
 n11	*	number	Sie ist neunzehnhundertneunundneunzig geboren	Sie ist 1999 geboren		
-n12	AT	number	Die Nummer ist null sechs fünf null neun acht sieben sechs fünf vier	Die Nummer ist 0650 987654	D3	
+n12	DE,AT	number	Die Nummer ist null sechs fünf null neun acht sieben sechs fünf vier	Die Nummer ist 0650 987654	D3	
 n13	*	number	Ticket zweitausendachtundzwanzig Strich null fünf ist offen	Ticket 2028-05 ist offen		
 n14	*	number	Das sind fünfzig Prozent	Das sind 50 %	D2	
 n15	*	number	Version zwei Punkt eins ist fertig	Version 2.1 ist fertig		

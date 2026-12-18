@@ -46,7 +46,7 @@
 //! - Rule 2 of `Punkt`: between two numbers, the right one not followed by `Uhr` → `2.1`, `192.168.0.1`.
 //! - `Strich` between two numbers → `2028-05`.
 //! - Spoken digit strings (`null sechs fünf null …`): one digit string, with one space after a known mobile prefix of
-//!   the region (D3: `0650 987654`). A string is at least two digits starting with `null`, or at least four digits
+//!   DE or AT (in CH of CH) (D3: `0650 987654`). A string is at least two digits starting with `null`, or at least four digits
 //!   that are not counting (`eins zwei drei vier` stays).
 
 use crate::lang::Region;
@@ -172,10 +172,12 @@ const QUANTIFIERS: &[&str] = &["paar", "einige", "mehrere", "viele", "wenige", "
 const MONTHS: &[&str] =
     &["januar", "jänner", "februar", "feber", "märz", "april", "mai", "juni", "juli", "august", "september", "oktober", "november", "dezember"];
 
-/// Mobile prefixes per region (D3). After one of them the digit string gets one space; area codes that share the first
-/// digits (Salzburg `0662`, Vienna `01…`) are not on them. Sources: DE, the mobile blocks (0)15, (0)16 and (0)17 of the
+/// Mobile prefixes (D3). After one of them the digit string gets one space. DE and AT use both lists (plan 4.3: one
+/// output for DE and AT), CH its own. Known collision: a Vienna number `01 5…` or a German area code `065…` that
+/// starts like a prefix of the other country is grouped too. Area codes that share the first digits in the same
+/// country (Salzburg `0662`) are not on the lists. Sources: DE, the mobile blocks (0)15, (0)16 and (0)17 of the
 /// Bundesnetzagentur („Mobile Dienste“); AT, the mobile prefixes the RTR tariff documents list as one group; CH, the
-/// mobile range 075 to 079 of the Swiss numbering plan.
+/// mobile range 075 to 079 (BAKOM names 078 and 079 as mobile; 075 to 077 not checked against its allocation list).
 const MOBILE_DE: &[&str] =
     &["0151", "0152", "0155", "0157", "0159", "0160", "0162", "0163", "0170", "0171", "0172", "0173", "0174", "0175", "0176", "0177", "0178", "0179"];
 const MOBILE_AT: &[&str] = &["0650", "0660", "0661", "0664", "0670", "0676", "0677", "0678", "0680", "0681", "0688", "0699"];
@@ -497,14 +499,10 @@ impl<'w, 'a> Parser<'w, 'a> {
         (e > k).then(|| Expr { end: e, pieces: vec![Piece::Made(s)], trail: self.w[e - 1].trail })
     }
 
-    /// A digit string, with one space after a mobile prefix of the region (D3).
+    /// A digit string, with one space after a known mobile prefix (D3).
     fn phone(&self, d: &str) -> String {
-        let prefixes = match self.region {
-            Region::De => MOBILE_DE,
-            Region::At => MOBILE_AT,
-            Region::Ch => MOBILE_CH,
-        };
-        match prefixes.iter().find(|p| d.starts_with(**p) && d.len() >= p.len() + 4) {
+        let lists: &[&[&str]] = if self.region == Region::Ch { &[MOBILE_CH] } else { &[MOBILE_DE, MOBILE_AT] };
+        match lists.iter().flat_map(|l| l.iter()).find(|p| d.starts_with(**p) && d.len() >= p.len() + 4) {
             Some(p) => format!("{} {}", &d[..p.len()], &d[p.len()..]),
             None => d.to_string(),
         }
@@ -814,8 +812,9 @@ mod tests {
     #[test]
     fn digit_strings() {
         assert_eq!(run("null sechs fünf null neun acht sieben sechs fünf vier", Region::At), "0650 987654");
-        assert_eq!(run("null sechs fünf null neun acht sieben sechs fünf vier", Region::De), "0650987654");
-        assert_eq!(run("null eins fünf eins zwei drei vier fünf", Region::At), "01512345");
+        assert_eq!(run("null sechs fünf null neun acht sieben sechs fünf vier", Region::De), "0650 987654");
+        assert_eq!(run("null sechs fünf null neun acht sieben sechs fünf vier", Region::Ch), "0650987654");
+        assert_eq!(run("null eins fünf drei vier fünf sechs sieben", Region::At), "01534567");
         assert_eq!(run("null eins fünf eins zwei drei vier fünf", Region::De), "0151 2345");
         assert_eq!(run("null sieben neun eins zwei drei vier fünf sechs sieben", Region::Ch), "079 1234567");
         assert_eq!(run("vier sieben eins zwei", Region::De), "4712");
