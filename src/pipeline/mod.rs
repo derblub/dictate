@@ -69,6 +69,7 @@ pub fn process_with(cfg: &Config, raw: &str, app: Option<&str>, last_typed: Opti
         profiles: &cfg.profiles,
         trailing_space: cfg.typing.trailing_space,
         default_ai_mode: &cfg.ai.default_mode,
+        lang: dictate_finish::Lang::from_code(&cfg.language),
     };
     let mut rewrite = |mode: &str, text: &str| match crate::text_tool::rewrite(text_sock, mode, text, crate::text_tool::rewrite_wait(&cfg.ai, mode), cancel) {
         Ok(t) => Rewrite::Text(t),

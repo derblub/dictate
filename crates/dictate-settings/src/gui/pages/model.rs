@@ -54,11 +54,11 @@ pub(crate) fn any_profile_uses_engine(settings: &super::super::dto::Settings, en
 /// Hint for General › Language, reflecting whether the global model uses a fixed language hint.
 pub(crate) fn global_language_hint(global_model: &str, profile_uses_whisper: bool) -> &'static str {
     if models::accepts_for_path(&expand_tilde(global_model.trim())).language_hint {
-        "Used by the recognizer. A profile can override it per app."
+        "Used by the recognizer and for voice commands. A profile can override it per app."
     } else if profile_uses_whisper {
-        "Detected automatically by this model. Applies only to profiles using Whisper."
+        "Detected automatically by this model. Used for voice commands, and by the recognizer of profiles using Whisper."
     } else {
-        "Detected automatically by this model."
+        "Detected automatically by this model. Used for voice commands."
     }
 }
 
@@ -67,7 +67,7 @@ pub(crate) fn profile_language_hint(effective_model: &str) -> &'static str {
     if models::accepts_for_path(&expand_tilde(effective_model.trim())).language_hint {
         "Empty uses the global language."
     } else {
-        "Detected automatically by this model. Language override has no effect."
+        "Detected automatically by this model. Used for voice commands; empty uses the global language."
     }
 }
 
@@ -843,7 +843,7 @@ mod tests {
         // Whisper: full support, default hints unchanged.
         let ws = capabilities_summary(&w);
         assert!(ws.contains("Whisper") && ws.contains("fixed or auto") && ws.contains("supported"), "{ws}");
-        assert_eq!(global_language_hint(&w, false), "Used by the recognizer. A profile can override it per app.");
+        assert_eq!(global_language_hint(&w, false), "Used by the recognizer and for voice commands. A profile can override it per app.");
         assert_eq!(profile_language_hint(&w), "Empty uses the global language.");
         assert_eq!(vocabulary_terms_hint(&w, false, false), "Names and jargon. They go to the recognizer as a hint.");
         assert!(vocabulary_terms_hint(&w, false, true).contains("not used by profiles with Parakeet"));
@@ -856,6 +856,10 @@ mod tests {
         assert!(global_language_hint(&p, false).to_ascii_lowercase().contains("detected automatically"));
         assert!(global_language_hint(&p, true).contains("Whisper"));
         assert!(profile_language_hint(&p).to_ascii_lowercase().contains("detected automatically"));
+        // B1 (PR #79): the language also selects the voice commands on models without a language hint
+        for hint in [global_language_hint(&p, false), global_language_hint(&p, true), profile_language_hint(&p)] {
+            assert!(hint.contains("voice commands"), "{hint}");
+        }
         assert!(vocabulary_terms_hint(&p, false, false).to_ascii_lowercase().contains("not used by this model"));
         assert!(vocabulary_terms_hint(&p, true, false).contains("Whisper"));
         assert!(initial_prompt_hint(&p).to_ascii_lowercase().contains("not used by this model"));

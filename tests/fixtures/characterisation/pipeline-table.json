@@ -12,6 +12,9 @@
     "raw": "Hallo Komma wie geht es dir Fragezeichen neuer Absatz Bis bald"
   },
   {
+    "config": {
+      "language": "en"
+    },
     "expect": {
       "ai_mode": null,
       "backspaces": 0,
@@ -36,6 +39,9 @@
     "raw": "eins Komma zwei Punkt drei Fragezeichen vier Ausrufezeichen fünf Doppelpunkt sechs Semikolon sieben"
   },
   {
+    "config": {
+      "language": "en"
+    },
     "expect": {
       "ai_mode": null,
       "backspaces": 0,
@@ -120,6 +126,9 @@
     "raw": "Haus Bindestrich Tür"
   },
   {
+    "config": {
+      "language": "en"
+    },
     "expect": {
       "ai_mode": null,
       "backspaces": 0,
@@ -165,6 +174,18 @@
     },
     "group": "voice commands",
     "name": "scratch that discards the dictation so far",
+    "raw": "das war Unsinn alles löschen. Neuer Anfang"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "das war Unsinn alles löschen Neuer Anfang "
+    },
+    "group": "voice commands",
+    "name": "scratch in the middle of a sentence is text",
     "raw": "das war Unsinn alles löschen Neuer Anfang"
   },
   {
@@ -192,6 +213,9 @@
     "raw": "bitte schreib wörtlich Komma und weiter"
   },
   {
+    "config": {
+      "language": "en"
+    },
     "expect": {
       "ai_mode": null,
       "backspaces": 0,
@@ -257,7 +281,7 @@
       "backspaces": 0,
       "error": null,
       "profile": null,
-      "text": "Hallo,\nWie geht es "
+      "text": "Hallo,\nwie geht es "
     },
     "group": "voice commands",
     "name": "command word with whisper pause comma around it",
@@ -401,6 +425,73 @@
     "raw": "Grüße aus Köln Punkt Ärger über Öl"
   },
   {
+    "app": "editor",
+    "config": {
+      "profiles": [
+        {
+          "language": "en",
+          "match_class": [
+            "editor"
+          ],
+          "model": "parakeet-tdt-0.6b-v3-int8",
+          "name": "english"
+        }
+      ]
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": "english",
+      "text": "hello, world. "
+    },
+    "group": "voice commands",
+    "name": "english commands with language en on a parakeet profile",
+    "raw": "Hello comma world period"
+  },
+  {
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "Hello comma world period "
+    },
+    "group": "voice commands",
+    "name": "english single words stay words under the default german config",
+    "raw": "Hello comma world period"
+  },
+  {
+    "config": {
+      "language": "en"
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": ""
+    },
+    "group": "voice commands",
+    "name": "english scratch at the end discards the dictation",
+    "raw": "I went to the store scratch that"
+  },
+  {
+    "config": {
+      "language": "en"
+    },
+    "expect": {
+      "ai_mode": null,
+      "backspaces": 0,
+      "error": null,
+      "profile": null,
+      "text": "I went to the mall "
+    },
+    "group": "voice commands",
+    "name": "english scratch in the middle keeps only what follows",
+    "raw": "I went to the store scratch that I went to the mall"
+  },
+  {
     "expect": {
       "ai_mode": null,
       "backspaces": 12,
@@ -446,6 +537,9 @@
     "raw": "mach das rückgängig"
   },
   {
+    "config": {
+      "language": "en"
+    },
     "expect": {
       "ai_mode": null,
       "backspaces": 0,

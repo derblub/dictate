@@ -1,0 +1,56 @@
+# No-command corpus (PLAN-german-commands.md, section 5.4): synthetic German sentences that use command words as
+# ordinary words. Every line must pass the command stage unchanged in DE, AT and CH. One sentence per line.
+Der Punkt ist wichtig für uns alle.
+Das bringt es auf den Punkt.
+Wir haben einen toten Punkt erreicht.
+Das ist der springende Punkt.
+Er redet ohne Punkt und Komma.
+Ein Komma fehlt hier.
+Jedes Komma zählt.
+Die nächste Zeile ist leer.
+In der neuen Zeile steht nichts.
+Eine neue Zeile beginnt hier.
+Der neue Absatz ist zu lang.
+Im nächsten Absatz steht mehr.
+Einen neuen Absatz schreibe ich morgen.
+Die Klammer hält nicht.
+Unterm Strich passt es.
+Das Zeichen ist gut zu sehen.
+Wir müssen alles löschen, was alt ist.
+Wir müssen heute alles löschen.
+Ich lösche alles morgen.
+Kann ich alles löschen?
+Alles löschen und neu anfangen, das wäre schön.
+Das Fragezeichen am Ende fehlt.
+Ein Fragezeichen bleibt.
+Der Doppelpunkt fehlt.
+Mein Bindestrich ist zu kurz.
+Das Semikolon ist selten.
+Ein großes Ausrufezeichen steht da.
+Am Punkt kommen wir nicht vorbei.
+Zum Punkt drei kommen wir später.
+Den Zeilenumbruch sieht man nicht.
+Das Rufzeichen steht am Ende.
+Der Strichpunkt fehlt.
+Dieser Punkt ist erledigt.
+Welches Komma meinst du?
+Unser Absatz ist kurz.
+Beim Punkt zwei hakt es.
+Ins Komma passt nichts.
+Sie setzt den Beistrich richtig.
+Das ist ein schwacher Punkt der Planung.
+Wir gehen Punkt für Punkt vor.
+Die Fragezeichen am Rand sind zu groß.
+Ich habe die Ausrufezeichen entfernt.
+Mit den Fragezeichen stimmt etwas nicht.
+Der Rest der Fragezeichen fehlt.
+Diese Fragezeichen stören.
+Meine Ausrufezeichen sind weg.
+Ich sehe keine Fragezeichen.
+Wir haben ein paar Fragezeichen.
+Ich habe den großen Punkt gesehen.
+Wir treffen uns am ersten Punkt der Liste.
+Wir sind an einem toten Punkt.
+Ich habe den wichtigen Punkt.
+Der lange Bindestrich fehlt.
+Sie hat ihren Punkt gemacht.
