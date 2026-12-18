@@ -46,6 +46,71 @@
       "en": "hyphen"
     },
     {
+      "de": "Gedankenstrich",
+      "effect": "Types – (with spaces)",
+      "en": "en dash"
+    },
+    {
+      "de": "Anführungszeichen auf",
+      "effect": "Opening quote „ (English: “)",
+      "en": "open quote"
+    },
+    {
+      "de": "Anführungszeichen zu",
+      "effect": "Closing quote “ (English: ”)",
+      "en": "close quote"
+    },
+    {
+      "de": "Klammer auf",
+      "effect": "Types ( attached to the next word",
+      "en": "open bracket"
+    },
+    {
+      "de": "Klammer zu",
+      "effect": "Types ) attached to the word before",
+      "en": "close bracket"
+    },
+    {
+      "de": "Auslassungspunkte",
+      "effect": "Types … (with a space before)",
+      "en": "ellipsis"
+    },
+    {
+      "de": "Schrägstrich",
+      "effect": "Types / (no spaces)",
+      "en": "slash"
+    },
+    {
+      "de": "Apostroph",
+      "effect": "Types ' (no spaces)",
+      "en": "apostrophe"
+    },
+    {
+      "de": "Sternchen",
+      "effect": "Types * attached to the word before",
+      "en": "asterisk"
+    },
+    {
+      "de": "Unterstrich",
+      "effect": "Types _ (no spaces)",
+      "en": "underscore"
+    },
+    {
+      "de": "At-Zeichen",
+      "effect": "Types @ (no spaces)",
+      "en": "at sign"
+    },
+    {
+      "de": "eckige Klammer auf",
+      "effect": "Types [ attached to the next word",
+      "en": "open square bracket"
+    },
+    {
+      "de": "eckige Klammer zu",
+      "effect": "Types ] attached to the word before",
+      "en": "close square bracket"
+    },
+    {
       "de": "lösch das letzte Wort",
       "effect": "Removes the last word of this dictation",
       "en": "delete last word"
