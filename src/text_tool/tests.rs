@@ -56,8 +56,10 @@ impl Drop for Dir {
     }
 }
 
-/// A fake program that reads one line, hands it out and answers with `reply` (no answer with `None`).
+/// A fake program that reads one line, hands it out and answers with `reply` (no answer with `None`). It takes over the
+/// socket file of an earlier fake at the same path.
 fn fake(sock: &Path, reply: Option<Value>) -> std::thread::JoinHandle<Value> {
+    let _ = std::fs::remove_file(sock);
     let l = UnixListener::bind(sock).unwrap();
     std::thread::spawn(move || {
         let (s, _) = l.accept().unwrap();
@@ -83,8 +85,9 @@ fn every_example_is_sent_and_read_as_the_examples_say() {
         let got = fake(&sock, Some(reply.clone()));
         let wait = Duration::from_secs(5);
         let outcome = if req["cmd"] == "rewrite" && req.get("text").is_some() {
-            // dictation builds the rewrite request itself
-            rewrite(&sock, req["mode"].as_str().unwrap(), req["text"].as_str().unwrap(), wait, None).map(|t| json!({"text": t}))
+            // dictation builds the rewrite request itself, naming the configuration file when the example does
+            let config = req.get("config").and_then(Value::as_str).map(Path::new);
+            rewrite_as(&sock, req["mode"].as_str().unwrap(), req["text"].as_str().unwrap(), config, wait, None).map(|t| json!({"text": t}))
         } else {
             // forwarded requests go out as the client sent them
             request(&sock, req, wait, None)
