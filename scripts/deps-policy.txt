@@ -236,6 +236,18 @@ dictate-socket  allow  quote
 dictate-socket  allow  syn
 dictate-socket  allow  unicode-ident
 dictate-socket  allow  log  workspace
+# In the unified tree of the workspace (set `workspace`) cargo lists the dev dependency of the member `dictate-guard`
+# (`sha2`, the checksum of the EFF wordlist in its tests) below every crate that links it; it is never linked into
+# `dictate-socket`. Only in that set:
+dictate-socket  allow  sha2  workspace
+dictate-socket  allow  digest  workspace
+dictate-socket  allow  block-buffer  workspace
+dictate-socket  allow  crypto-common  workspace
+dictate-socket  allow  hybrid-array  workspace
+dictate-socket  allow  typenum  workspace
+dictate-socket  allow  const-oid  workspace
+dictate-socket  allow  cpufeatures  workspace
+dictate-socket  allow  cfg-if  workspace
 
 # --- dictate-net: the one HTTP/1.1 client. It links no other dictate-* crate (from block 3).
 dictate-net  deny  dictate-*
