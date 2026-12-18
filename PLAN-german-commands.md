@@ -230,19 +230,33 @@ that the recognizer already wrote are never turned back into words; mixed forms 
 | cardinals from 13 | fünfundvierzig | `45` | same | D2 |
 | thousands, plain | zweitausendfünfhundert, achtzehntausend | `2500` (4 digits not grouped), `18.000` (grouped from 5 digits) | `2500`, `18'000` | D2 |
 | decimal comma | sieben Komma zwei | `7,2` | `7,2` | |
-| amount with currency | tausendzweihundert Euro fünfzig | `1.200,50 €` | `CHF 1'200.50` (Franken, Rappen) | D2 |
+| amount with currency | tausendzweihundert Euro fünfzig | `1.200,50 €` | `CHF 1'200.50` (Franken, Rappen); euro as `EUR 24.90` (proposal of G3, not fixed by D2) | D2 |
 | percent | fünfzig Prozent | `50 %` | `50 %` | D2 |
 | units | sieben Komma zwei Kilometer | number formatted, unit word unchanged (`7,2 Kilometer`) | same | D2 |
 | ordinal date | am zweiten Jänner, am fünften Mai | `am 2. Jänner`, `am 5. Mai` | same | |
 | year | zweitausendachtundzwanzig | `2028` (never grouped) | same | |
-| time with minutes | acht Uhr fünfzehn | `8:15` | `8.15 Uhr` (verify) | D2 |
+| time with minutes | acht Uhr fünfzehn | `8:15` | `8.15 Uhr` (Federal Chancellery, GTR Rz. 61: „um 11.30 Uhr“) | D2 |
 | full hour | vierzehn Uhr, acht Uhr | `14 Uhr`, `8 Uhr` (a time overrides the rule for small numbers) | same | |
 | colloquial time | halb neun, viertel nach acht, dreiviertel acht | words stay | same | |
-| digit string | null sechs fünf null neun acht sieben sechs fünf vier | `0650 987654` (grouped after a known mobile prefix) | own prefixes | D3 |
+| digit string | null sechs sechs vier eins zwei drei vier fünf sechs sieben | AT `0664 1234567`, DE `0171 1234567`: one space after a mobile prefix of the region whose length fits its numbering plan; groups spoken after the prefix stay groups (`0664 12 34 56`); otherwise one digit string | own prefixes (`079 1234567`) | D3 |
 | numbers with `Strich` | zweitausendachtundzwanzig Strich null fünf | `2028-05` | same | |
 | version and address numbers | zwei Punkt eins | `2.1` | same | |
 
 Month names include `Jänner` and `Feber` (AT) and are never replaced by `Januar` or `Februar`.
+
+Phone numbers (D3, review of PR #81): each region groups only its own mobile prefixes, each with the lengths of its
+numbering plan, the leading `0` included. DE: (0)15 twelve digits (Bundesnetzagentur, „Länge der Rufnummernblöcke
+(Mobile Dienste)“), (0)16 and (0)17 eleven or twelve; no German area code starts with `01` (Bundesnetzagentur, „Länge
+von Ortsnetzrufnummern“). AT: ten to 13 digits (RTR, KEM-V 2009 § 61: a three-digit mobile code and seven to nine
+digits, ten for older numbers; the mobile ranges hold no landline). CH: `068`, `069`, `072`, `073`, `075` to `079`, ten
+digits (BAKOM, SR 784.101.113/2.2, 5.5.3). The lists are not shared between DE and AT: a German prefix is the start of
+Vienna numbers (`01 71…`) and every Austrian prefix the start of a German area code (`06502`, `0661`, `069`), at
+overlapping lengths, and a wrong grouping shows a wrong area code. So until the region option (G4) the service, which
+fills DE, writes an Austrian mobile number as one digit string.
+
+In `auto` (4.2) the stage changes only spoken German number words; the recognizer's digits, `%` and `8.15 Uhr` stay as
+they are, so English text keeps `1200 Euro` and `50%` (review of PR #81, S8). Digits beside a spoken `Komma`, `Punkt`
+or `Strich` still join (`7 Komma 2` → `7,2`).
 
 ### 4.4 Austrian and Swiss vocabulary and spelling
 
@@ -553,11 +567,15 @@ Results so far:
 
 - **M4 after G3 (18.12.2026):** the B5 dictation now also holds three sentences with numbers, so G1's numbers are no
   baseline for it. Same text on blub, release build, 1,000 runs: G1 head `379eb38` p50 50 µs, p99 90–108 µs; G3 p50
-  132 µs, p99 186–205 µs (two runs each). Under the 1 ms budget of B5.
+  132 µs, p99 186–205 µs (two runs each). Under the 1 ms budget of B5. After the review fixes of PR #81: p50 133 µs,
+  p99 189–230 µs (two runs).
 - **B2 after G3 (18.12.2026, private, local stage only, scoring of run 2):** G1 head 16.8 %, 18.1 %, 6 of 18 exact,
   number class 32 word errors. G3 in region DE (what the service fills until G4) and AT alike: 3.4 %, 3.8 %, 15 of
   18, number class 0. The 8 word errors left are `Klammer auf`/`zu` (G2), `Sankt` (G4) and the stage direction of the
   script.
+- **B2 after the review fixes of PR #81 (18.12.2026, same scoring):** region DE 4.2 %, 4.5 %, 14 of 18, number class
+  2: the Austrian mobile number stays one digit string in DE, because each region groups only its own prefixes (4.3).
+  Region AT unchanged: 3.4 %, 3.8 %, 15 of 18, number class 0. With the region option (G4) AT users get the AT result.
 
 ## 9. Decisions for Daniel
 
