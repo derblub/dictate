@@ -39,9 +39,10 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-/// Verbindung zum Socket; `None`, wenn kein Daemon lauscht (Socket fehlt oder lehnt ab)
+/// Verbindung zum Socket; `None`, wenn kein Daemon lauscht (Socket fehlt oder lehnt ab). Only to a process of this user
+/// ([`crate::peer::connect`]): a socket of another user is an error, and nothing is sent to it.
 pub fn connect(sock: &Path) -> Result<Option<UnixStream>> {
-    match UnixStream::connect(sock) {
+    match crate::peer::connect(sock) {
         Ok(s) => Ok(Some(s)),
         Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused) => Ok(None),
         Err(e) => Err(e).with_context(|| format!("connecting to {}", sock.display())),

@@ -31,7 +31,7 @@
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -106,7 +106,8 @@ impl Net {
             }
         };
         loop {
-            match UnixStream::connect(&self.sock) {
+            // only to a daemon of this user (re-check of block 8)
+            match dictate_protocol::peer::connect(&self.sock) {
                 Ok(mut s) => {
                     if writeln!(s, "{}", json!({"cmd":"subscribe"})).is_err() {
                         std::thread::sleep(Duration::from_secs(2));
@@ -153,8 +154,8 @@ impl Net {
     }
 }
 
-fn roundtrip(sock: &PathBuf, cmd: &Value, timeout_s: u64) -> Result<Value, String> {
-    let mut s = UnixStream::connect(sock).map_err(|e| format!("daemon not reachable: {e}"))?;
+fn roundtrip(sock: &Path, cmd: &Value, timeout_s: u64) -> Result<Value, String> {
+    let mut s = dictate_protocol::peer::connect(sock).map_err(|e| format!("daemon not reachable: {e}"))?;
     s.set_read_timeout(Some(Duration::from_secs(timeout_s))).ok();
     s.set_write_timeout(Some(Duration::from_secs(5))).ok();
     writeln!(s, "{cmd}").map_err(|e| e.to_string())?;

@@ -382,6 +382,7 @@ impl Harness {
             act_ttl,
             palette_env: ctl.palette_env.lock().unwrap().clone(),
             diagnose: ctl.diag.lock().unwrap().clone().unwrap_or_else(dictate::diagnose::service::DiagDeps::unavailable),
+            client_uid: dictate::daemon::ClientUid::own(),
         };
         // its own runtime directory: `run/` belongs to the daemon, which creates it with mode 0700 itself
         let text_sock = dir.join("text-run/dictate-text.sock");

@@ -165,7 +165,13 @@ fn daemon_request(c: DaemonCmd) -> Request {
 
 /// `dictate-ui cancel` ohne laufende Oberfläche: direkt an den Daemon (eine Aufnahme muss sich immer abbrechen lassen)
 pub fn cancel_direct() -> ExitCode {
-    let sock = protocol::socket_path();
+    let sock = match protocol::socket_path() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("dictate-ui: {e}");
+            return ExitCode::from(2);
+        }
+    };
     match request(&sock, &daemon_request(DaemonCmd::Cancel)) {
         Ok(Some(r)) if r.ok => ExitCode::SUCCESS,
         Ok(Some(r)) => {
@@ -368,6 +374,12 @@ fn private_dir(dir: &Path) -> Result<(), String> {
 
 impl CtlServer {
     pub fn bind(path: PathBuf, tx: async_channel::Sender<Msg>) -> Result<CtlServer, String> {
+        CtlServer::bind_for(path, tx, protocol::peer::own_uid())
+    }
+
+    /// [`CtlServer::bind`] for clients of `uid` only: a command of another uid is answered with
+    /// `error` and [`protocol::peer::REFUSED`] and never executed (re-check of block 8; tests pass another uid)
+    pub fn bind_for(path: PathBuf, tx: async_channel::Sender<Msg>, uid: u32) -> Result<CtlServer, String> {
         use std::os::unix::fs::OpenOptionsExt;
         use std::os::unix::io::AsRawFd;
         let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -401,6 +413,11 @@ impl CtlServer {
                     let Ok(s) = s else { continue };
                     let _ = s.set_read_timeout(Some(ctl::TIMEOUT));
                     let _ = s.set_write_timeout(Some(ctl::TIMEOUT));
+                    if protocol::peer::check(&s, uid).is_err() {
+                        warn!("refused a command of another user");
+                        let _ = writeln!(&s, "error {}", protocol::peer::REFUSED);
+                        continue;
+                    }
                     let mut line = String::new();
                     if BufReader::new(&s).take(256).read_line(&mut line).is_err() {
                         continue;
@@ -432,5 +449,28 @@ impl Drop for CtlServer {
 /// Beim Beenden (SIGTERM, Sitzungsende): läuft eine Aufnahme, wird sie abgebrochen, statt bis `max_listen_s` weiter
 /// aufzunehmen (ohne Oberfläche käme der Text nirgends an)
 pub fn cancel_on_exit() {
-    let _ = request(&protocol::socket_path(), &daemon_request(DaemonCmd::Cancel));
+    if let Ok(sock) = protocol::socket_path() {
+        let _ = request(&sock, &daemon_request(DaemonCmd::Cancel));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The control socket of the overlay executes no command of another uid (re-check of block 8): the server serves
+    /// only another uid than the one of this test, so the command of the test counts as one of another user.
+    #[test]
+    fn a_command_of_another_user_is_refused_and_not_executed() {
+        let dir = std::env::temp_dir().join(format!("dictate-ui-ctl-other-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("ui.sock");
+        let (tx, rx) = async_channel::unbounded::<Msg>();
+        let server = CtlServer::bind_for(path.clone(), tx, protocol::peer::own_uid().wrapping_add(1)).unwrap();
+        let sent = ctl::send(&path, UiCmd::Hold).unwrap();
+        assert_eq!(sent, ctl::Sent::Refused(protocol::peer::REFUSED.to_string()));
+        assert!(rx.try_recv().is_err(), "a refused command must not reach the main thread");
+        drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

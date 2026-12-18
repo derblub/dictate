@@ -46,6 +46,7 @@
 
 pub mod client;
 pub mod ctl;
+pub mod peer;
 
 use dictate_guard::SecretText;
 use serde::{Deserialize, Serialize};
@@ -941,13 +942,10 @@ impl Event {
     }
 }
 
-/// Steuer-Socket: `$DICTATE_SOCKET`, sonst `$XDG_RUNTIME_DIR/dictate/control.sock`.
-pub fn socket_path() -> PathBuf {
-    if let Some(p) = std::env::var_os("DICTATE_SOCKET").filter(|p| !p.is_empty()) {
-        return PathBuf::from(p);
-    }
-    let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("dictate/control.sock")
+/// Control socket of the daemon: `$DICTATE_SOCKET`, else `$XDG_RUNTIME_DIR/dictate/control.sock`. Without either an
+/// error ([`peer::NO_RUNTIME_DIR`]), never a shared directory such as `/tmp` (re-check of block 8).
+pub fn socket_path() -> Result<PathBuf, String> {
+    peer::socket_path_from(std::env::var_os("DICTATE_SOCKET"), std::env::var_os("XDG_RUNTIME_DIR"), "control.sock")
 }
 
 #[cfg(test)]

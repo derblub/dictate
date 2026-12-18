@@ -38,22 +38,18 @@ use dictate_gtk_kit as ui;
 use std::io::Write;
 use std::path::PathBuf;
 
-fn runtime_dir() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("dictate")
-}
-
-fn socket_path() -> PathBuf {
-    if let Some(p) = std::env::var_os("DICTATE_SOCKET").filter(|p| !p.is_empty()) {
-        return PathBuf::from(p);
-    }
-    runtime_dir().join("control.sock")
-}
-
-/// Lock-Datei, solange der Prozess lebt (Freigabe beim Beenden durch das Betriebssystem).
+/// Lock-Datei, solange der Prozess lebt (Freigabe beim Beenden durch das Betriebssystem). `DICTATE_SETTINGS_LOCK` names
+/// it; else it lies in `$XDG_RUNTIME_DIR/dictate` (mode 0700), never in a shared directory (re-check of block 8).
 fn single_instance() -> Result<std::fs::File, String> {
-    let dir = runtime_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let path = std::env::var_os("DICTATE_SETTINGS_LOCK").map(PathBuf::from).unwrap_or_else(|| dir.join("settings.lock"));
+    let path = match std::env::var_os("DICTATE_SETTINGS_LOCK").filter(|p| !p.is_empty()) {
+        Some(p) => PathBuf::from(p),
+        None => {
+            use std::os::unix::fs::DirBuilderExt;
+            let dir = dictate_protocol::peer::runtime_dir()?;
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            dir.join("settings.lock")
+        }
+    };
     let mut f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).read(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     match f.try_lock() {
         Ok(()) => {
@@ -97,7 +93,14 @@ fn main() -> eframe::Result<()> {
         viewport = viewport.with_icon(i);
     }
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    let sock = socket_path();
+    // the daemon's socket only in $XDG_RUNTIME_DIR/dictate or at DICTATE_SOCKET; the connections check its uid
+    let sock = match dictate_protocol::socket_path() {
+        Ok(s) => s,
+        Err(m) => {
+            eprintln!("dictate-settings: {m}");
+            std::process::exit(1);
+        }
+    };
     let r = eframe::run_native("dictate-settings", options, Box::new(move |cc| Ok(Box::new(gui::App::new(cc, sock, start)))));
     drop(lock);
     r

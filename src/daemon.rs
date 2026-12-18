@@ -66,7 +66,7 @@ use dictate_core::session::SessionId;
 use live::{EngineSlot, Feed};
 
 mod live;
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -231,6 +231,29 @@ pub struct Deps {
     pub palette_env: Option<crate::palette::sources::DesktopEnv>,
     /// Diagnose: Kontext der Proben, Identität, Sperre der Sammlungen, Lebensdauer der Sitzung (Tests: Fixtures)
     pub diagnose: DiagDeps,
+    /// The uid a client must run as (re-check of block 8): the uid of this process; a connection of another uid gets only
+    /// [`protocol::peer::REFUSED`]. Tests set another uid to see the refusal, and their own again to stop the daemon.
+    pub client_uid: ClientUid,
+}
+
+/// The uid a client of the daemon must run as, see [`Deps::client_uid`].
+#[derive(Clone)]
+pub struct ClientUid(Arc<std::sync::atomic::AtomicU32>);
+
+impl ClientUid {
+    /// The uid of this process
+    pub fn own() -> ClientUid {
+        ClientUid(Arc::new(std::sync::atomic::AtomicU32::new(protocol::peer::own_uid())))
+    }
+
+    /// From now on only connections of `uid` are served
+    pub fn set(&self, uid: u32) {
+        self.0.store(uid, Ordering::SeqCst);
+    }
+
+    pub fn get(&self) -> u32 {
+        self.0.load(Ordering::SeqCst)
+    }
 }
 
 impl Deps {
@@ -243,6 +266,7 @@ impl Deps {
             act_ttl: act_store::TTL,
             palette_env: None,
             diagnose: DiagDeps::system(),
+            client_uid: ClientUid::own(),
         }
     }
 }
@@ -254,7 +278,8 @@ type LastTyped = Arc<Mutex<Option<Typed>>>;
 /// Echter Betrieb: Standard-Socket, SIGTERM/SIGINT beenden sauber. `config_path` ist die TOML-Datei, in die
 /// `set_config` schreibt und aus der `reload` liest.
 pub fn run(cfg: Config, config_path: Option<PathBuf>, allow_fallback: bool) -> Result<()> {
-    run_at_path(cfg, config_path, &protocol::socket_path(), Deps::real(allow_fallback), true)
+    let sock = protocol::socket_path().map_err(|e| anyhow!(e))?;
+    run_at_path(cfg, config_path, &sock, Deps::real(allow_fallback), true)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -2703,14 +2728,22 @@ impl Core {
 // ---------------------------------------------------------------------------------------------------------------
 // Socket
 
+/// The directory of the socket: created with mode 0700, or an existing one that this user owns (re-check of block 8: a
+/// directory that another user created first is an error, never used). The directory `dictate` is set to 0700.
 fn ensure_dir(path: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
     let Some(dir) = path.parent() else { return Ok(()) };
     if dir.as_os_str().is_empty() {
         return Ok(());
     }
     if !dir.exists() {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).with_context(|| format!("creating {}", dir.display()))?;
-    } else if dir.file_name().is_some_and(|n| n == "dictate") {
+    }
+    let m = std::fs::symlink_metadata(dir).with_context(|| format!("reading {}", dir.display()))?;
+    if !m.is_dir() || m.uid() != protocol::peer::own_uid() {
+        bail!("{} must be a directory owned by you (it is not used)", dir.display());
+    }
+    if dir.file_name().is_some_and(|n| n == "dictate") {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
@@ -3728,6 +3761,7 @@ pub fn run_with_text_target(
         let (stopping, core_tx) = (stopping.clone(), tx.clone());
         let ids = Arc::new(AtomicU64::new(1));
         let audio = deps.audio.clone();
+        let client_uid = deps.client_uid.clone();
         let palette = palette.clone();
         let text = Arc::new(text_sock);
         std::thread::Builder::new().name("dictate-accept".into()).spawn(move || {
@@ -3740,6 +3774,11 @@ pub fn run_with_text_target(
                     std::thread::sleep(Duration::from_millis(50));
                     continue;
                 };
+                // a client of another user gets only the refusal, before a line of it is read (re-check of block 8)
+                if !protocol::peer::accept(&conn, client_uid.get()) {
+                    warn!("refused a connection of another user");
+                    continue;
+                }
                 let (core_tx, ids, audio, acts, palette, diag, text) =
                     (core_tx.clone(), ids.clone(), audio.clone(), acts.clone(), palette.clone(), diag.clone(), text.clone());
                 let _ =

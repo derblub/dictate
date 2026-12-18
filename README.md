@@ -862,6 +862,12 @@ Environment variables:
 | `DICTATE_LOG` | log filter in `tracing` syntax (for example `debug`), replaces the default level |
 | `DICTATE_NO_FALLBACK=1` | no automatic switch to Parakeet when CUDA is missing (since the next release, see [Models and engines](#automatic-fallback-without-cuda)) |
 | `DICTATE_SOCKET` | path of the daemon's control socket instead of `$XDG_RUNTIME_DIR/dictate/control.sock` |
+| `DICTATE_UI_SOCKET` | path of the overlay's control socket (the hotkey commands) instead of `$XDG_RUNTIME_DIR/dictate/ui.sock` |
+
+The sockets lie only in `$XDG_RUNTIME_DIR` (or where these variables say); without it the daemon, the overlay and the
+settings window do not start, and they never fall back to a shared directory such as `/tmp`. Both ends of every
+connection check that the other process runs as the same user: a client sends nothing to a socket of another user, and
+the daemon and the overlay answer a client of another user only with a refusal.
 
 ### Transcribing audio files
 

@@ -392,6 +392,7 @@ fn single_instance_stale_socket_and_cleanup() {
         act_ttl: dictate::actions::store::TTL,
         palette_env: None,
         diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
+        client_uid: dictate::daemon::ClientUid::own(),
     };
     let err = run_at(quick_cfg(), &h.sock, deps, false).unwrap_err();
     assert!(err.to_string().contains("already running"), "{err}");
@@ -414,6 +415,7 @@ fn single_instance_stale_socket_and_cleanup() {
         act_ttl: dictate::actions::store::TTL,
         palette_env: None,
         diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
+        client_uid: dictate::daemon::ClientUid::own(),
     };
     let s2 = sock.clone();
     let t = std::thread::spawn(move || run_at(quick_cfg(), &s2, deps, false));
@@ -447,12 +449,52 @@ fn a_file_at_the_socket_path_is_never_removed() {
             act_ttl: dictate::actions::store::TTL,
             palette_env: None,
             diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
+            client_uid: dictate::daemon::ClientUid::own(),
         };
         let err = run_at(quick_cfg(), path, deps, false).unwrap_err();
         assert!(err.to_string().contains("is not a socket"), "{err}");
     }
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "data");
     assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A client of another uid gets only the refusal and no request of it is served (re-check of block 8): the daemon serves
+/// only another uid than the one of this test, so every connection counts as one of another user.
+#[test]
+fn a_client_of_another_user_is_refused() {
+    use dictate::daemon::{run_at, ClientUid, Deps};
+    let dir = temp_dir();
+    let sock = dir.join("control.sock");
+    let ctl = std::sync::Arc::new(Ctl::default());
+    let client_uid = ClientUid::own();
+    client_uid.set(dictate::protocol::peer::own_uid().wrapping_add(1));
+    let deps = Deps {
+        backend: std::sync::Arc::new(MockBackend(ctl.clone())),
+        audio: std::sync::Arc::new(MockAudio(ctl)),
+        history: dir.join("history.jsonl"),
+        act_ttl: dictate::actions::store::TTL,
+        palette_env: None,
+        diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
+        client_uid: client_uid.clone(),
+    };
+    let s2 = sock.clone();
+    let t = std::thread::spawn(move || run_at(quick_cfg(), &s2, deps, false));
+    let t0 = Instant::now();
+    while std::os::unix::net::UnixStream::connect(&sock).is_err() {
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // `shutdown` is refused like every request: the daemon keeps running
+    let refused = format!(r#"{{"error":"{}","ok":false}}"#, dictate::protocol::peer::REFUSED);
+    assert_eq!(raw_cmd(&sock, "shutdown"), refused);
+    assert_eq!(raw_cmd(&sock, "status"), refused);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!t.is_finished(), "a refused shutdown must not stop the daemon");
+    // the own uid again: served
+    client_uid.set(dictate::protocol::peer::own_uid());
+    assert!(raw_cmd(&sock, "shutdown").contains(r#""ok":true"#));
+    t.join().unwrap().unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
 
