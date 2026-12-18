@@ -235,8 +235,9 @@ GTK applications; it ships no fonts of its own.
    Silero VAD model is missing, it opens on **Model** with a **Download default model** banner (Whisper
    `large-v3-turbo-q5_0` for `dictate`, Parakeet for `dictate-cpu`); every file is checked against its SHA-256 checksum.
    Pressing `Mod+E` or `Mod+Shift+E` before that also opens this page.
-3. Set your language under **General**. The spoken language defaults to German (`language = "de"`); Parakeet detects
-   the language itself.
+3. Set your language under **General**. The spoken language defaults to German (`language = "de"`). It selects the
+   voice commands with every model; Whisper also uses it for recognition, while Parakeet detects the spoken language
+   itself.
 4. Put the cursor in any text field, hold `Mod+E`, speak and let go. The overlay shows the words while you talk, and the
    final text lands in the field a moment after you release the key.
 5. If it went wrong: `Mod+Ctrl+E` cancels a dictation that is running and writes nothing, saying "undo that" as a
@@ -284,8 +285,13 @@ nothing was dictated) the overlay says "Nothing to paste". A process cannot rule
 ### Voice commands, vocabulary and profiles
 
 **Voice commands** (on by default: `features.voice_commands`, Settings › Voice commands) turn spoken words into edits
-instead of text. They work in German and English, ignore case and the punctuation that Whisper puts around them, and
-apply to one dictation:
+instead of text. They ignore case and the punctuation that Whisper puts around them, and apply to one dictation. The
+dictation language (`language`, or a profile's own `language`) selects the phrases: in German dictation the German
+phrases work, and English phrases of several words ("new line", "question mark", "undo that") keep working, while
+English single words ("comma", "period", "colon", "dash", "undo", "literally") are typed as words. In English dictation
+only the English phrases work; with `language = "auto"` both do. German command words also stay words where the
+sentence uses them as nouns ("Der Punkt ist wichtig"), and "alles löschen" counts only at the end of a dictation or
+before a sentence mark:
 
 | Say (German in brackets) | Effect |
 |---|---|
@@ -296,9 +302,9 @@ apply to one dictation:
 | "delete last word" ("letztes Wort löschen") | removes the last word of this dictation |
 | "scratch that" or "delete everything" ("alles löschen") | discards this dictation so far |
 | "undo that" or "undo" ("rückgängig") | said on its own: deletes the previous dictation with Backspace, only in the same application and within 30 s (in another application or later it is typed as the word; without a previous dictation dictate reports "Nothing to undo") |
-| "literally" ("wörtlich") | types the next word as spoken, such as "literally comma" |
+| "literally" ("wörtlich") | types the next word as spoken, such as "literally comma" or "wörtlich Komma" |
 
-Settings › Voice commands lists the exact phrases. After the commands, the text passes the vocabulary, the profile and
+Single English words in this table work only in English dictation. Settings › Voice commands lists the exact phrases. After the commands, the text passes the vocabulary, the profile and
 the optional AI mode, in that order.
 
 **Vocabulary** (`features.vocabulary`, on by default, Settings › Vocabulary): `vocabulary.terms` are given to Whisper as
@@ -655,7 +661,7 @@ A build with `onnx` and without `cuda` defaults to the Parakeet int8 catalog fol
 Parakeet in the CUDA build, open **Model**, download `parakeet-tdt-0.6b-v3-int8`, select it under **Installed** with
 **Use** and apply the change.
 
-Two more differences from Whisper: a fixed `language` has no effect, because Parakeet detects the language itself, and a
+Two more differences from Whisper: a fixed `language` does not steer recognition, because Parakeet detects the language itself (it still selects the voice commands), and a
 one-word recording such as "Ja." may come back as "Yeah."; and Parakeet has no streaming mode, so the live preview
 re-decodes only the last two seconds and keeps the earlier words fixed. The final pass over a phrase always sees all of
 it. On an Intel i7-7700K with four threads a 20 s recording takes 1.3 to 1.5 s and the engine needs about 1.7 GB of RAM; a preview

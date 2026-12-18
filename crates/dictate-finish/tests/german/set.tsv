@@ -1,0 +1,95 @@
+# version 1 (17.12.2026)
+# German test set of the local stage (PLAN-german-commands.md, section 6). Synthetic sentences written for the set.
+# Columns: id, region (* = DE, AT and CH; or a comma list), class, input, expected (\n = line break, <undo> = undo),
+# decision (D-ids the expectation depends on), note. Ids are never reused or renumbered; a changed expectation raises
+# the version.
+# Changes:
+# - version 1 (17.12.2026, block G1): seed rows of section 6.2 that need no new commands, numbers or regional output;
+#   rows l05-l07, e06-e20 and a24-a62 for the rules of block G1 and the reviews of PR #79. Decisions D1, D6 and D7 as
+#   decided on 17.12.2026.
+id	region	class	input	expected	decision	note
+p01	*	punct	Das ist erledigt Punkt	Das ist erledigt.		
+p02	AT	punct	Das passt Beistrich danke	Das passt, danke		Beistrich: Austrian form of the comma
+p03	*	punct	Kommst du morgen Fragezeichen	Kommst du morgen?		
+p04	AT	punct	Super Rufzeichen	Super!		
+p05	*	punct	Bitte mitbringen Doppelpunkt Stifte Komma Papier	Bitte mitbringen: Stifte, Papier		
+p06	*	punct	Es regnet Strichpunkt wir bleiben	Es regnet; wir bleiben		
+l01	*	layout	Hallo neue Zeile Welt	Hallo\nWelt		
+l02	*	layout	Ende Punkt neuer Absatz weiter geht's	Ende.\n\nWeiter geht's		
+l03	*	layout	Sehr geehrte Damen und Herren Komma neuer Absatz ich schreibe Ihnen	Sehr geehrte Damen und Herren,\n\nich schreibe Ihnen	D6	letter style
+l04	*	layout	Die neue Zeile ist leer	Die neue Zeile ist leer		rule 6 for a multi-word phrase
+l05	*	layout	Ein neuer Absatz beginnt hier	Ein neuer Absatz beginnt hier		rule 6, mixed declension
+l06	*	layout	Der Satz endet neuer Absatz hier geht es weiter	Der Satz endet\n\nHier geht es weiter		minimal pair of l05
+l07	*	layout	Liebe Grüße, neue Zeile, Anna.	Liebe Grüße,\nAnna.	D6	Whisper-like; a capital the recognizer wrote stays
+e01	*	edit	Das ist falsch lösch das letzte Wort richtig	Das ist richtig		
+e02	*	edit	Alles Unsinn alles löschen			scratch at the end
+e03	*	edit	Wir müssen alles löschen, was alt ist.	Wir müssen alles löschen, was alt ist.	D7	comma is no sentence mark
+e04	*	edit	rückgängig	<undo>		
+e05	*	edit	Bitte wörtlich Punkt schreiben	Bitte Punkt schreiben		
+e06	*	edit	Wir müssen heute alles löschen.	Wir müssen heute alles löschen.	D7	modal verb in the clause
+e07	*	edit	Ich lösche alles.	Ich lösche alles.	D7	subject pronoun before the phrase
+e08	*	edit	Das ist Müll, alles löschen. Neuer Text.	Neuer Text.	D7	before a sentence mark of the recognizer
+e09	*	edit	Alles löschen und neu anfangen	Alles löschen und neu anfangen	D7	in the middle of a sentence
+e10	*	edit	Das stimmt so nicht. Lösch alles!		D7	imperative before a sentence mark
+e11	*	edit	Ich werde den Bericht mitbringen alles löschen		D7	a modal verb more than three words back does not block
+e12	*	edit	Das sollten wir alles löschen	Das sollten wir alles löschen	D7	modal verb within three words
+a01	*	ambiguity	Der Punkt ist wichtig	Der Punkt ist wichtig		
+a03	*	ambiguity	Wir kommen später an Punkt	Wir kommen später an.		an is a verb particle, not an English article
+a05	*	ambiguity	Das ist ein großes Fragezeichen	Das ist ein großes Fragezeichen		
+a06	*	ambiguity	Punkt für Punkt gehen wir das durch	Punkt für Punkt gehen wir das durch		
+a08	*	ambiguity	Wir fangen um drei an Punkt danach essen wir	Wir fangen um drei an. Danach essen wir		
+a10	*	ambiguity	Hier fehlt kein Komma	Hier fehlt kein Komma		
+a13	*	ambiguity	Der Doppelpunkt fehlt	Der Doppelpunkt fehlt		
+a17	DE	ambiguity	Das ist mein Dash Board	Das ist mein Dash Board	D1	
+a18	*	ambiguity	Wir sehen uns um 8 Uhr. Punkt.	Wir sehen uns um 8 Uhr.		
+a19	*	ambiguity	Ende des Satzes Punkt	Ende des Satzes.		a capitalised noun ends the look-back
+a20	*	ambiguity	Ich nehme das Punkt	Ich nehme das.		gender: das is not masculine
+a21	*	ambiguity	Was ist das Fragezeichen	Was ist das Fragezeichen		limit of the rules, plan 2.2 item 11
+a22	*	ambiguity	Das ist fertig Punkt zwei Dinge fehlen noch	Das ist fertig. Zwei Dinge fehlen noch		
+a24	*	ambiguity	Ich sehe den Punkt nicht	Ich sehe den Punkt nicht		
+a25	*	ambiguity	Das Komma fehlt	Das Komma fehlt		
+a26	*	ambiguity	Er redet ohne Punkt und Komma	Er redet ohne Punkt und Komma		
+a27	*	ambiguity	Das ist ein Test. Punkt.	Das ist ein Test.		a recognizer mark ends the noun phrase
+a28	*	ambiguity	Das war ein langer Tag Punkt	Das war ein langer Tag.		
+a29	*	ambiguity	Wir werden das sehen Komma dann reden wir	Wir werden das sehen, dann reden wir		adjective ending must fit the determiner
+a30	*	ambiguity	das ist ein großes fragezeichen	das ist ein großes?		lowercase-only input: one word of look-back (plan 5.1 rule 6)
+a31	*	ambiguity	Wir haben einen toten Punkt erreicht	Wir haben einen toten Punkt erreicht		
+a32	*	ambiguity	Toter Punkt erreicht	Toter Punkt erreicht		idiom without a determiner
+a33	AT	ambiguity	Hier fehlt ein Beistrich	Hier fehlt ein Beistrich		
+a34	*	ambiguity	Am Punkt kommen wir nicht vorbei	Am Punkt kommen wir nicht vorbei		contracted preposition
+a35	*	ambiguity	Das Wetter ist gut Komma wir gehen	Das Wetter ist gut, wir gehen		
+e13	*	edit	Bitte nicht alles löschen.	Bitte nicht alles löschen.	D7	negation (review S4)
+e14	*	edit	Ich will heute endlich mal alles löschen.	Ich will heute endlich mal alles löschen.	D7	punctuated: the modal window is the whole clause (S4)
+e15	*	edit	Auf keinen Fall alles löschen.	Auf keinen Fall alles löschen.	D7	negation with kein… (S4)
+e16	*	edit	Alles löschen?	Alles löschen?	D7	a question mark after the phrase (S4)
+e17	*	edit	Er sagte: „Alles löschen!“ Dann ging er.	Er sagte: „Alles löschen!“ Dann ging er.	D7	quoted (S4)
+e18	*	edit	Vergiss es lösch alles		D7	es is no subject of lösch (S6)
+e19	*	edit	Ich hoffe, dass sie alles löschen.	Ich hoffe, dass sie alles löschen.	D7	subject agrees with löschen (S6)
+a36	*	ambiguity	Die Fragezeichen sind weg Punkt	Die Fragezeichen sind weg.		plural equals singular (S1)
+a37	*	ambiguity	Mit den Fragezeichen am Ende stimmt etwas nicht	Mit den Fragezeichen am Ende stimmt etwas nicht		dative plural (S1)
+a38	*	ambiguity	Das sind die Ausrufezeichen	Das sind die Ausrufezeichen		plural (S1)
+a39	*	ambiguity	Ich habe ein paar Fragezeichen	Ich habe ein paar Fragezeichen		quantifier paar (N5)
+a40	*	ambiguity	Das sind keine Fragezeichen	Das sind keine Fragezeichen		plural (S1)
+a41	*	ambiguity	Ist das alles Fragezeichen	Ist das alles?		minimal pair: alles is no determiner
+a42	*	ambiguity	Wer ist die Fragezeichen	Wer ist die Fragezeichen		limit of the rules: die as a pronoun before a plural-like noun
+a43	*	ambiguity	Das mag ich am meisten Punkt	Das mag ich am meisten.		adverbial superlative after am (S2)
+a44	*	ambiguity	Wir treffen uns am ersten Punkt der Liste	Wir treffen uns am ersten Punkt der Liste		minimal pair of a43: ordinal
+a45	*	ambiguity	Erledigst du das heute Fragezeichen	Erledigst du das heute?		adverb stop list (S2)
+a46	*	ambiguity	Ich finde das schade Komma aber egal	Ich finde das schade, aber egal		adverb stop list (S2)
+a47	*	ambiguity	Ich will den sehen Punkt	Ich will den sehen Punkt		limit of the rules: an infinitive reads like an -en adjective (re-check R1)
+a48	*	ambiguity	Hast du dem geschrieben Fragezeichen	Hast du dem geschrieben?		participle after an auxiliary (S2)
+a49	*	ambiguity	Ich habe den großen Punkt gesehen	Ich habe den großen Punkt gesehen		minimal pair of a47: the noun phrase goes on
+a50	*	ambiguity	der deutsche Bindestrich französische Vertrag	der deutsche-französische Vertrag		hyphen between two adjectives (S2)
+a51	*	ambiguity	Der kurze Bindestrich fehlt	Der kurze Bindestrich fehlt		minimal pair of a50
+a52	*	ambiguity	Zum einen Komma zum anderen Komma das passt	Zum einen, zum anderen, das passt		zum einen, zum anderen (S2)
+a53	*	ambiguity	Das ist kein Wunder Punkt	Das ist kein Wunder.		idiom words must be lowercase (S3)
+e20	*	edit	Das ist nicht gut alles löschen		D7	a negation counts only right before the phrase (re-check R5)
+a54	*	ambiguity	Ich bin beim nächsten Punkt.	Ich bin beim nächsten Punkt.		noun phrase before a recognizer mark (re-check R1)
+a55	*	ambiguity	Hast du den wichtigen Punkt?	Hast du den wichtigen Punkt?		noun phrase in a question (re-check R1)
+a56	*	ambiguity	Gefunden wurde ein Toter Punkt	Gefunden wurde ein Toter.		idiom words must be lowercase: Toter is a noun here (re-check R6)
+a57	*	ambiguity	Hallo an alle Ausrufezeichen	Hallo an alle!		alle is a pronoun (re-check R2)
+a58	*	ambiguity	Danke euch allen Ausrufezeichen	Danke euch allen!		allen is a pronoun (re-check R2)
+a59	*	ambiguity	Das ist das gleiche Komma wie vorhin	Das ist das gleiche Komma wie vorhin		gleiche is an adjective (re-check R3)
+a60	*	ambiguity	Der kurze Bindestrich fehlte hier	Der kurze Bindestrich fehlte hier		fehlte is a verb, no hyphen join (re-check R3)
+a61	*	ambiguity	Er hat seinen Punkt gemacht	Er hat seinen Punkt gemacht		possessive sein… (re-check R4)
+a62	*	ambiguity	Kommt ihr Fragezeichen	Kommt ihr?		bare ihr is a pronoun (re-check R4)

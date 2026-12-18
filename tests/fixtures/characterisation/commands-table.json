@@ -62,7 +62,7 @@
     },
     {
       "de": "wörtlich …",
-      "effect": "Types the next word as it is, e.g. \"literally comma\"",
+      "effect": "Types the next word as it is, e.g. \"wörtlich Komma\"",
       "en": "literally …"
     }
   ],

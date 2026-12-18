@@ -551,15 +551,27 @@ header; no block logs text (the existing privacy tests stay green).
 
 ## 9. Decisions for Daniel
 
-| # | Question | Proposal |
-|---|---|---|
-| D1 | English command phrases in German dictation | multi-word English phrases stay, single English words only in English dictation |
-| D2 | Number style: words up to twelve in running text; thousands separator from five digits (always with currency); time `8:15` without `Uhr` (as in the December references) or `8:15 Uhr`; `€` after the amount; CH `CHF 1'200.50` with apostrophe; percent with a space | as written in 4.3 |
-| D3 | Group phone numbers after a known mobile prefix per region | yes, AT, DE and CH mobile prefixes only, otherwise one digit string |
-| D4 | Spoken gender forms (`:innen`, `*innen`, `_innen`); singular forms (`:in`) | plural forms as in 4.6, never generated; singular forms not supported (collide with the preposition `in`) |
-| D5 | Source of the region | key in the dictation configuration, default from the system locale (`de_AT`, `de_CH`, otherwise DE) |
-| D6 | Next line after a comma and a break starts lowercase (letter style) | yes; changes one existing test |
-| D7 | Scratch only at the end of a dictation or before a recognizer mark | yes (5.1) |
-| D8 | Built-in Denglisch spelling list on by default in German | yes, user vocabulary wins |
-| D9 | A "capitalise next word" editing command | not in this block |
-| D10 | Whether the AI prompts must also keep AT and CH words and spellings | follow-up for the AI tool, not part of this block |
+State of 17.12.2026: D1, D2, D3, D6 and D7 decided by Daniel; D4, D5 and D8 to D10 open.
+
+Decided by Daniel on 18.12.2026 (review of PR #79, block G1):
+
+- **Command language on every engine (review B1):** the `language` setting (or a profile's own `language`) selects the
+  voice commands with every model, also with Parakeet, which ignores it for recognition. The settings hint and the
+  README say so. With the default `language = "de"`, English single words stay words (D1) also when Parakeet
+  recognises English speech.
+- **English scratch (review S6):** D7 covers only the German scratch phrases. English "scratch that" and "delete
+  everything" count everywhere as before and discard everything dictated before them
+  (`rules::ENGLISH_SCRATCH_GUARD = false`).
+
+| # | Question | Proposal | State |
+|---|---|---|---|
+| D1 | English command phrases in German dictation | multi-word English phrases stay, single English words only in English dictation | **decided 17.12.:** English single words such as "comma" stay words in German dictation; English multi-word commands stay commands (G1) |
+| D2 | Number style: words up to twelve in running text; thousands separator from five digits (always with currency); time `8:15` without `Uhr` (as in the December references) or `8:15 Uhr`; `€` after the amount; CH `CHF 1'200.50` with apostrophe; percent with a space | as written in 4.3 | **decided 17.12.:** as in 4.3; the time is `8:15` without `Uhr` (G3) |
+| D3 | Group phone numbers after a known mobile prefix per region | yes, AT, DE and CH mobile prefixes only, otherwise one digit string | **decided 17.12.:** yes, after a known AT, DE or CH mobile prefix only; otherwise one digit string (G3) |
+| D4 | Spoken gender forms (`:innen`, `*innen`, `_innen`); singular forms (`:in`) | plural forms as in 4.6, never generated; singular forms not supported (collide with the preposition `in`) | open |
+| D5 | Source of the region | key in the dictation configuration, default from the system locale (`de_AT`, `de_CH`, otherwise DE) | open |
+| D6 | Next line after a comma and a break starts lowercase (letter style) | yes; changes one existing test | **decided 17.12.:** yes; `whisper_mark_before_paragraph_stays` changes with it (G1) |
+| D7 | Scratch only at the end of a dictation or before a recognizer mark | yes (5.1) | **decided 17.12.:** scratch counts only at the end of a dictation or before a sentence mark of the recognizer; in the middle of a sentence it is text (G1) |
+| D8 | Built-in Denglisch spelling list on by default in German | yes, user vocabulary wins | open |
+| D9 | A "capitalise next word" editing command | not in this block | open |
+| D10 | Whether the AI prompts must also keep AT and CH words and spellings | follow-up for the AI tool, not part of this block | open |

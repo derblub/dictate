@@ -37,8 +37,12 @@
 //! (ein `cancel` während `finalizing` verwirft das Ergebnis noch).
 
 pub mod commands;
+pub mod lang;
 pub mod profile;
+pub mod rules;
 pub mod vocabulary;
+
+pub use lang::{Lang, Language, Region};
 
 pub use profile::ProfileCfg;
 use std::collections::BTreeMap;
@@ -127,6 +131,8 @@ pub struct FinishOptions<'a> {
     pub trailing_space: bool,
     /// AI mode when the profile has none (`ai.default_mode`; empty = none)
     pub default_ai_mode: &'a str,
+    /// Dictation language (`language`; a profile's own `language` overrides it) and region of the voice commands
+    pub lang: Lang,
 }
 
 /// Answer of the AI step the caller runs between the profile and the trailing space.
@@ -161,7 +167,11 @@ pub fn process(opts: &FinishOptions, raw: &str, app: Option<&str>, last_typed: O
 
     // 1. Sprachbefehle
     let mut text = if opts.voice_commands {
-        match commands::apply(&raw) {
+        let lang = match prof.map(|p| p.language.trim()).filter(|l| !l.is_empty()) {
+            Some(code) => opts.lang.with_language(Language::from_code(code)),
+            None => opts.lang,
+        };
+        match commands::apply(&raw, lang) {
             commands::Outcome::Undo => match last_typed {
                 Some(t) if t.undoable(app) => {
                     out.keys = vec!["BackSpace".to_string(); t.count.min(UNDO_MAX_KEYS)];
@@ -228,5 +238,26 @@ mod tests {
         assert_eq!(grapheme_count("\u{2764}\u{FE0F}"), 1);
         assert_eq!(grapheme_count(""), 0);
         assert_eq!(Typed::new("ab\n", None).count, 3);
+    }
+
+    #[test]
+    fn profile_language_selects_the_commands() {
+        let replacements = BTreeMap::new();
+        let english = ProfileCfg { name: "en".into(), match_class: vec!["editor".into()], language: "en".into(), ..ProfileCfg::default() };
+        let profiles = [english];
+        let opts = FinishOptions {
+            voice_commands: true,
+            vocabulary: false,
+            replacements: &replacements,
+            profiles_enabled: true,
+            profiles: &profiles,
+            trailing_space: false,
+            default_ai_mode: "",
+            lang: Lang::from_code("de"),
+        };
+        // German dictation: the English single word is a word (D1)
+        assert_eq!(process(&opts, "Hallo comma Welt", Some("other"), None, None).text, "Hallo comma Welt");
+        // The profile's own language wins (the profile's defaults lowercase the first letter and add a space)
+        assert_eq!(process(&opts, "Hello comma world", Some("editor"), None, None).text, "hello, world ");
     }
 }
