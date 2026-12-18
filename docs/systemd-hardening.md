@@ -60,6 +60,16 @@ stays allowed, and `/dev/nvidiactl`, `AF_NETLINK`, writing the state directory, 
 systemd user manager and the system bus are denied (`EACCES`). The tests of the program pass under the unit
 (`tests/systemd/under-unit.py dictate-text -- <test binary>`), and the host name of a provider (`api.anthropic.com`)
 resolves there.
+Two limits remain. The API key file must lie outside `$XDG_RUNTIME_DIR` (closed by `InaccessiblePaths=%t`) and outside
+`/tmp` (`PrivateTmp`): a key that a secret manager places there (as some Home Manager modules do, also behind a symlink
+from `~/.config`) is unreadable for the program, which then reports `AI error: cannot read API key file …: Permission
+denied`. And abstract Unix sockets stay reachable: they belong to the network namespace, not to a path, so
+`InaccessiblePaths` does not cover them, and `PrivateNetwork` would take the provider away. Measured under the unit:
+`@/tmp/.X11-unix/X0` of Xwayland (or xwayland-satellite) accepts the connection (re-check of block 8, R1; whether the X
+server then accepts a client without a cookie was not tried against the real session). Using it needs code execution
+in the program first. Closing it would take Landlock scoping (`LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET`, Landlock ABI 6,
+Linux 6.12) in the program right after it takes its socket; that is open and needs its own test, it is not part of the
+unit.
 Dictation (`dictate.service`) keeps its network for now: the palette, the diagnosis and the text actions still call
 the provider from the daemon until their own blocks (9 to 11).
 

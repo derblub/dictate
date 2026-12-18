@@ -777,7 +777,9 @@ The most important keys:
   `language`, `ai_mode` and, since the next release, `model`; see
   [Voice commands, vocabulary and profiles](#voice-commands-vocabulary-and-profiles).
 - **AI post-processing:** `[ai]` with `preset`, `endpoint`, `model`, `api_key_file` (a file with your key, mode 0600;
-  the key never goes into `config.toml`), `timeout_ms` (4000), `default_mode`, `formality` and `[ai.mode_models]`; see
+  the key never goes into `config.toml`; it must lie outside `$XDG_RUNTIME_DIR` and `/tmp`, for example under
+  `~/.config`, because the sandbox of `dictate-text` cannot read either; a secret manager that places keys under
+  `$XDG_RUNTIME_DIR` needs a copy or a path elsewhere), `timeout_ms` (4000), `default_mode`, `formality` and `[ai.mode_models]`; see
   [AI post-processing](#ai-post-processing).
 - **History:** `history.retention_days` (7) and `history.max_entries` (200).
 
