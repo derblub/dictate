@@ -36,34 +36,72 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
-/// Without an absolute `XDG_RUNTIME_DIR` there is no private place for the sockets.
-pub const NO_RUNTIME_DIR: &str =
-    "XDG_RUNTIME_DIR is not set or not an absolute path: dictate keeps its sockets only there (start it in the user session, or set DICTATE_SOCKET and DICTATE_UI_SOCKET)";
+/// Without an absolute `XDG_RUNTIME_DIR` there is no private place for the sockets; [`no_runtime_dir`] adds the variable
+/// that names a path instead.
+pub const NO_RUNTIME_DIR: &str = "XDG_RUNTIME_DIR is not set or not an absolute path: dictate keeps its sockets only there";
+
+/// [`NO_RUNTIME_DIR`] with the variable `var` that names the path of this program instead (`DICTATE_SOCKET`,
+/// `DICTATE_UI_SOCKET`, `DICTATE_SETTINGS_LOCK`).
+pub fn no_runtime_dir(var: &str) -> String {
+    format!("{NO_RUNTIME_DIR} (start it in the user session, or set {var} to a path in a directory of mode 0700 that you own)")
+}
 /// A client found a process of another user behind the socket and sent nothing.
 pub const OTHER_USER: &str = "the socket belongs to a process of another user, nothing was sent";
 /// The only line a server writes to a client of another user before it closes the connection.
 pub const REFUSED: &str = "refused: dictate serves only the user who runs it";
 
-/// `$XDG_RUNTIME_DIR/dictate`, the directory of the control sockets, from the environment.
-pub fn runtime_dir() -> Result<PathBuf, String> {
-    runtime_dir_from(std::env::var_os("XDG_RUNTIME_DIR"))
+/// `$XDG_RUNTIME_DIR/dictate`, the directory of the control sockets, from the environment; the error names `var`
+/// ([`no_runtime_dir`]).
+pub fn runtime_dir(var: &str) -> Result<PathBuf, String> {
+    runtime_dir_from(std::env::var_os("XDG_RUNTIME_DIR"), var)
 }
 
 /// [`runtime_dir`] from the value of `XDG_RUNTIME_DIR`: only an absolute path counts, never a fallback.
-pub fn runtime_dir_from(xdg_runtime_dir: Option<OsString>) -> Result<PathBuf, String> {
+pub fn runtime_dir_from(xdg_runtime_dir: Option<OsString>, var: &str) -> Result<PathBuf, String> {
     match xdg_runtime_dir.map(PathBuf::from).filter(|d| d.is_absolute()) {
         Some(d) => Ok(d.join("dictate")),
-        None => Err(NO_RUNTIME_DIR.into()),
+        None => Err(no_runtime_dir(var)),
     }
 }
 
-/// A socket path: the value of the override variable if set and not empty (tests and private instances name their own),
-/// else `name` in [`runtime_dir_from`].
-pub fn socket_path_from(own: Option<OsString>, xdg_runtime_dir: Option<OsString>, name: &str) -> Result<PathBuf, String> {
+/// A socket path: the value of the override variable `var` (`own`) if set and not empty (tests and private instances name
+/// their own), else `name` in [`runtime_dir_from`].
+pub fn socket_path_from(var: &str, own: Option<OsString>, xdg_runtime_dir: Option<OsString>, name: &str) -> Result<PathBuf, String> {
     if let Some(p) = own.filter(|p| !p.is_empty()) {
         return Ok(PathBuf::from(p));
     }
-    runtime_dir_from(xdg_runtime_dir).map(|d| d.join(name))
+    runtime_dir_from(xdg_runtime_dir, var).map(|d| d.join(name))
+}
+
+/// The directory a socket or lock file at `path` lies in; a bare file name lies in the working directory `.` (review of
+/// block 9a, N2), which is checked like any other.
+pub fn parent_dir(path: &Path) -> &Path {
+    match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    }
+}
+
+/// The directory of a socket or lock file of dictate: created with mode 0700 if missing, else it must be a directory (not a
+/// symbolic link) that this user owns and that is closed to everyone else (mode 0700 or narrower). Anything else is an
+/// error and the directory is not used: in a directory that another user owns or may write, that user could place or
+/// replace the socket, or a link in place of a lock file (review of block 9a, N1). The daemon, the overlay and the
+/// settings window all check their directory here.
+pub fn private_dir(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let refused = || format!("{} must be a directory owned by you with mode 0700 (it is not used)", dir.display());
+    let m = match std::fs::symlink_metadata(dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
+            std::fs::symlink_metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?
+        }
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    };
+    if !m.is_dir() || m.uid() != own_uid() || m.mode() & 0o077 != 0 {
+        return Err(refused());
+    }
+    Ok(())
 }
 
 /// The uid of this process.
@@ -135,14 +173,52 @@ mod tests {
     #[test]
     fn the_sockets_lie_only_in_the_runtime_directory() {
         let run = Some(OsString::from("/run/user/1000"));
-        assert_eq!(runtime_dir_from(run.clone()).unwrap(), PathBuf::from("/run/user/1000/dictate"));
-        assert_eq!(socket_path_from(None, run.clone(), "control.sock").unwrap(), PathBuf::from("/run/user/1000/dictate/control.sock"));
-        assert_eq!(socket_path_from(Some(OsString::from("/x/c.sock")), None, "control.sock").unwrap(), PathBuf::from("/x/c.sock"));
-        assert_eq!(socket_path_from(Some(OsString::new()), run, "ui.sock").unwrap(), PathBuf::from("/run/user/1000/dictate/ui.sock"));
+        let v = "DICTATE_SOCKET";
+        assert_eq!(runtime_dir_from(run.clone(), v).unwrap(), PathBuf::from("/run/user/1000/dictate"));
+        assert_eq!(socket_path_from(v, None, run.clone(), "control.sock").unwrap(), PathBuf::from("/run/user/1000/dictate/control.sock"));
+        assert_eq!(socket_path_from(v, Some(OsString::from("/x/c.sock")), None, "control.sock").unwrap(), PathBuf::from("/x/c.sock"));
+        assert_eq!(socket_path_from(v, Some(OsString::new()), run, "ui.sock").unwrap(), PathBuf::from("/run/user/1000/dictate/ui.sock"));
         for bad in [None, Some(OsString::new()), Some(OsString::from("relative/run"))] {
-            assert_eq!(socket_path_from(None, bad.clone(), "control.sock").unwrap_err(), NO_RUNTIME_DIR);
-            assert!(runtime_dir_from(bad).is_err());
+            // the message names the variable of this program
+            let e = socket_path_from("DICTATE_UI_SOCKET", None, bad.clone(), "ui.sock").unwrap_err();
+            assert!(e.starts_with(NO_RUNTIME_DIR) && e.contains("set DICTATE_UI_SOCKET to") && !e.contains("DICTATE_SOCKET"), "{e}");
+            assert_eq!(runtime_dir_from(bad, "DICTATE_SETTINGS_LOCK").unwrap_err(), no_runtime_dir("DICTATE_SETTINGS_LOCK"));
         }
+    }
+
+    /// The directory of a socket or lock file (review of block 9a, N1 and N2): created with 0700, used only if this user
+    /// owns it, it is no link and nobody else may enter it; a bare file name lies in `.`, which is checked too.
+    #[test]
+    fn a_socket_directory_is_private_or_not_used() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir("private");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        // missing: created with 0700, the missing parents too
+        let new = d.join("a/b");
+        private_dir(&new).unwrap();
+        assert_eq!(mode(&new), 0o700);
+        // open to others: refused and left as it is
+        let open = d.join("open");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(private_dir(&open).unwrap_err(), format!("{} must be a directory owned by you with mode 0700 (it is not used)", open.display()));
+        assert_eq!(mode(&open), 0o755);
+        // a link to a private directory, and a file: refused
+        let link = d.join("link");
+        std::os::unix::fs::symlink(&new, &link).unwrap();
+        assert!(private_dir(&link).is_err());
+        let file = d.join("file");
+        std::fs::write(&file, "").unwrap();
+        assert!(private_dir(&file).is_err());
+        // a directory of another user (root's `/`, unless the test runs as root)
+        if own_uid() != 0 {
+            assert!(private_dir(Path::new("/")).is_err());
+        }
+        // a bare file name lies in the working directory
+        assert_eq!(parent_dir(Path::new("c.sock")), Path::new("."));
+        assert_eq!(parent_dir(Path::new("/x/c.sock")), Path::new("/x"));
+        assert_eq!(parent_dir(Path::new("x/c.sock")), Path::new("x"));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// A client that finds a process of another uid behind the socket sends nothing: the server reads end of file.

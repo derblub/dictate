@@ -37,7 +37,7 @@
 //!
 //! Text goes only to a program of the same user that reads the same configuration file (review of block 8, S1 and S4):
 //! the socket lies in `$XDG_RUNTIME_DIR` (no fallback into a shared directory), the uid of the process behind it is
-//! checked before anything is sent ([`check_owner`]), and a daemon that runs with another configuration file than the
+//! checked before anything is sent ([`crate::protocol::peer::check`]), and a daemon that runs with another configuration file than the
 //! default one does not rewrite through the program of the session, which reads the default file ([`resolve`]). The
 //! default file is computed from the environment of each process, which can differ (a daemon started by hand with
 //! another `XDG_CONFIG_HOME`, re-check of block 8, R3): so every request to the program of the session names the
@@ -47,7 +47,6 @@ use dictate_ai::CancelFlag;
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::io::{ErrorKind, Read, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -157,27 +156,6 @@ fn same_file(a: &Path, b: &Path) -> bool {
     a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
 }
 
-/// The process behind the socket must run as the same user as dictation; otherwise nothing is sent to it.
-pub fn check_owner(peer_uid: u32, own_uid: u32) -> Result<(), Failure> {
-    if peer_uid == own_uid {
-        Ok(())
-    } else {
-        Err(Failure::OtherUser)
-    }
-}
-
-/// The uid of the process that serves the connection (`SO_PEERCRED`).
-fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
-    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: `cred` and `len` are valid for writing and `len` is the size of `cred`
-    let rc = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut cred).cast(), &mut len) };
-    if rc != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(cred.uid)
-}
-
 /// Why a request did not give an answer of the program.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
@@ -228,10 +206,9 @@ impl Failure {
 }
 
 /// Sends one request line to the program at `sock` and returns its reply object (`ok` true). Sends only to a process of
-/// the same user ([`check_owner`]). Waits at most `wait` for the answer and gives up at once when `cancel` is set.
+/// the same user ([`crate::protocol::peer::check`]). Waits at most `wait` for the answer and gives up at once when `cancel` is set.
 pub fn request(sock: &Path, req: &Value, wait: Duration, cancel: Option<&CancelFlag>) -> Result<Value, Failure> {
-    // SAFETY: getuid has no preconditions
-    request_as(sock, req, wait, cancel, unsafe { libc::getuid() })
+    request_as(sock, req, wait, cancel, crate::protocol::peer::own_uid())
 }
 
 /// [`request`] to a program that must run as `own_uid` (tests pass another uid than their own to see the refusal).
@@ -242,8 +219,12 @@ pub fn request_as(sock: &Path, req: &Value, wait: Duration, cancel: Option<&Canc
         Err(e) if e.kind() == ErrorKind::ConnectionRefused => return Err(Failure::NotRunning),
         Err(e) => return Err(Failure::Other(e.to_string())),
     };
-    let peer = peer_uid(&stream).map_err(|e| Failure::Other(format!("no peer credentials: {e}")))?;
-    check_owner(peer, own_uid)?;
+    // the process behind the socket must run as the same user as dictation; otherwise nothing is sent to it
+    match crate::protocol::peer::check(&stream, own_uid) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => return Err(Failure::OtherUser),
+        Err(e) => return Err(Failure::Other(format!("no peer credentials: {e}"))),
+    }
     stream.set_write_timeout(Some(WRITE)).map_err(|e| Failure::Other(e.to_string()))?;
     let mut line = req.to_string();
     line.push('\n');

@@ -873,11 +873,14 @@ Environment variables:
 | `DICTATE_NO_FALLBACK=1` | no automatic switch to Parakeet when CUDA is missing (since the next release, see [Models and engines](#automatic-fallback-without-cuda)) |
 | `DICTATE_SOCKET` | path of the daemon's control socket instead of `$XDG_RUNTIME_DIR/dictate/control.sock` |
 | `DICTATE_UI_SOCKET` | path of the overlay's control socket (the hotkey commands) instead of `$XDG_RUNTIME_DIR/dictate/ui.sock` |
+| `DICTATE_SETTINGS_LOCK` | path of the settings window's lock file (one window at a time) instead of `$XDG_RUNTIME_DIR/dictate/settings.lock` |
 
 The sockets lie only in `$XDG_RUNTIME_DIR` (or where these variables say); without it the daemon, the overlay and the
-settings window do not start, and they never fall back to a shared directory such as `/tmp`. Both ends of every
-connection check that the other process runs as the same user: a client sends nothing to a socket of another user, and
-the daemon and the overlay answer a client of another user only with a refusal.
+settings window do not start, and they never fall back to a shared directory such as `/tmp`. A path named by one of
+these variables must lie in a directory that you own and that nobody else may enter (mode 0700; a missing directory is
+created that way), so `DICTATE_SOCKET=/tmp/x.sock` is refused; a bare file name counts as the working directory. Both
+ends of every connection check that the other process runs as the same user: a client sends nothing to a socket of
+another user, and the daemon and the overlay answer a client of another user only with a refusal.
 
 ### Transcribing audio files
 

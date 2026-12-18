@@ -39,18 +39,25 @@ use std::io::Write;
 use std::path::PathBuf;
 
 /// Lock-Datei, solange der Prozess lebt (Freigabe beim Beenden durch das Betriebssystem). `DICTATE_SETTINGS_LOCK` names
-/// it; else it lies in `$XDG_RUNTIME_DIR/dictate` (mode 0700), never in a shared directory (re-check of block 8).
+/// it; else it lies in `$XDG_RUNTIME_DIR/dictate`. Either way its directory must be private
+/// ([`dictate_protocol::peer::private_dir`]) and the file is no link (`O_NOFOLLOW`): another user could otherwise put a
+/// link to a file of yours there, which this function would truncate (review of block 9a, N1).
 fn single_instance() -> Result<std::fs::File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
     let path = match std::env::var_os("DICTATE_SETTINGS_LOCK").filter(|p| !p.is_empty()) {
         Some(p) => PathBuf::from(p),
-        None => {
-            use std::os::unix::fs::DirBuilderExt;
-            let dir = dictate_protocol::peer::runtime_dir()?;
-            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            dir.join("settings.lock")
-        }
+        None => dictate_protocol::peer::runtime_dir("DICTATE_SETTINGS_LOCK")?.join("settings.lock"),
     };
-    let mut f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).read(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    dictate_protocol::peer::private_dir(dictate_protocol::peer::parent_dir(&path))?;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .read(true)
+        .mode(0o600)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     match f.try_lock() {
         Ok(()) => {
             let _ = f.set_len(0);

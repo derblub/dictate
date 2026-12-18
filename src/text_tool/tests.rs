@@ -155,9 +155,6 @@ fn the_wait_is_the_ai_timeout_of_the_mode_plus_grace() {
 
 #[test]
 fn nothing_goes_to_a_process_of_another_user() {
-    assert_eq!(check_owner(1000, 1000), Ok(()));
-    assert_eq!(check_owner(1001, 1000), Err(Failure::OtherUser));
-    assert_eq!(check_owner(0, 1000), Err(Failure::OtherUser));
     assert_eq!(Failure::OtherUser.event_message(), format!("AI rewriting skipped, raw text typed: {OTHER_USER}"));
     // the real check runs on every connection: a program of this user passes it
     let dir = Dir::new();
@@ -180,8 +177,7 @@ fn the_uid_check_runs_before_anything_is_sent() {
         std::io::Read::read_to_end(&mut s, &mut got).unwrap();
         got
     });
-    // SAFETY: getuid has no preconditions
-    let other = unsafe { libc::getuid() }.wrapping_add(1);
+    let other = crate::protocol::peer::own_uid().wrapping_add(1);
     let req = json!({"cmd": "rewrite", "mode": "clean", "text": "hallo"});
     assert_eq!(request_as(&sock, &req, Duration::from_secs(5), None, other), Err(Failure::OtherUser));
     assert!(server.join().unwrap().is_empty(), "nothing may reach a process of another user");

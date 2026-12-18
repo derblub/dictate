@@ -343,7 +343,7 @@ fn start_with_failing_sources() -> FailingHarness {
         act_ttl: dictate::actions::store::TTL,
         palette_env: None,
         diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
-        client_uid: dictate::daemon::ClientUid::own(),
+        client_uid: dictate::protocol::peer::own_uid(),
     };
     let s2 = sock.clone();
     let handle = std::thread::spawn(move || dictate::daemon::run_at_path(quick_cfg(), None, &s2, deps, false));

@@ -71,7 +71,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -231,29 +231,9 @@ pub struct Deps {
     pub palette_env: Option<crate::palette::sources::DesktopEnv>,
     /// Diagnose: Kontext der Proben, Identität, Sperre der Sammlungen, Lebensdauer der Sitzung (Tests: Fixtures)
     pub diagnose: DiagDeps,
-    /// The uid a client must run as (re-check of block 8): the uid of this process; a connection of another uid gets only
-    /// [`protocol::peer::REFUSED`]. Tests set another uid to see the refusal, and their own again to stop the daemon.
-    pub client_uid: ClientUid,
-}
-
-/// The uid a client of the daemon must run as, see [`Deps::client_uid`].
-#[derive(Clone)]
-pub struct ClientUid(Arc<std::sync::atomic::AtomicU32>);
-
-impl ClientUid {
-    /// The uid of this process
-    pub fn own() -> ClientUid {
-        ClientUid(Arc::new(std::sync::atomic::AtomicU32::new(protocol::peer::own_uid())))
-    }
-
-    /// From now on only connections of `uid` are served
-    pub fn set(&self, uid: u32) {
-        self.0.store(uid, Ordering::SeqCst);
-    }
-
-    pub fn get(&self) -> u32 {
-        self.0.load(Ordering::SeqCst)
-    }
+    /// The uid a client must run as (re-check of block 8), fixed at start: the uid of this process; a connection of
+    /// another uid gets only [`protocol::peer::REFUSED`]. Tests pass another uid to see the refusal.
+    pub client_uid: u32,
 }
 
 impl Deps {
@@ -266,7 +246,7 @@ impl Deps {
             act_ttl: act_store::TTL,
             palette_env: None,
             diagnose: DiagDeps::system(),
-            client_uid: ClientUid::own(),
+            client_uid: protocol::peer::own_uid(),
         }
     }
 }
@@ -2728,25 +2708,11 @@ impl Core {
 // ---------------------------------------------------------------------------------------------------------------
 // Socket
 
-/// The directory of the socket: created with mode 0700, or an existing one that this user owns (re-check of block 8: a
-/// directory that another user created first is an error, never used). The directory `dictate` is set to 0700.
+/// The directory of the socket, also of a bare file name (`.`): created with mode 0700, or an existing one that this user
+/// owns and nobody else may enter ([`protocol::peer::private_dir`]; a directory that another user created first, or an
+/// open one such as `/tmp`, is an error and never used).
 fn ensure_dir(path: &Path) -> Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    let Some(dir) = path.parent() else { return Ok(()) };
-    if dir.as_os_str().is_empty() {
-        return Ok(());
-    }
-    if !dir.exists() {
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).with_context(|| format!("creating {}", dir.display()))?;
-    }
-    let m = std::fs::symlink_metadata(dir).with_context(|| format!("reading {}", dir.display()))?;
-    if !m.is_dir() || m.uid() != protocol::peer::own_uid() {
-        bail!("{} must be a directory owned by you (it is not used)", dir.display());
-    }
-    if dir.file_name().is_some_and(|n| n == "dictate") {
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
+    protocol::peer::private_dir(protocol::peer::parent_dir(path)).map_err(|e| anyhow!(e))
 }
 
 fn write_line(s: &mut UnixStream, line: &str) -> std::io::Result<()> {
@@ -3686,8 +3652,14 @@ pub fn run_with_text_target(
     ensure_dir(sock)?;
     // Eine Instanz: Sperrdatei neben dem Socket, lebt so lange wie der Prozess
     let lock_path: PathBuf = sock.with_extension("lock");
-    let lock =
-        std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path).with_context(|| format!("opening {}", lock_path.display()))?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+        .open(&lock_path)
+        .with_context(|| format!("opening {}", lock_path.display()))?;
     if lock.try_lock().is_err() {
         bail!("another dictate daemon is already running ({})", sock.display());
     }
@@ -3761,7 +3733,7 @@ pub fn run_with_text_target(
         let (stopping, core_tx) = (stopping.clone(), tx.clone());
         let ids = Arc::new(AtomicU64::new(1));
         let audio = deps.audio.clone();
-        let client_uid = deps.client_uid.clone();
+        let client_uid = deps.client_uid;
         let palette = palette.clone();
         let text = Arc::new(text_sock);
         std::thread::Builder::new().name("dictate-accept".into()).spawn(move || {
@@ -3775,7 +3747,7 @@ pub fn run_with_text_target(
                     continue;
                 };
                 // a client of another user gets only the refusal, before a line of it is read (re-check of block 8)
-                if !protocol::peer::accept(&conn, client_uid.get()) {
+                if !protocol::peer::accept(&conn, client_uid) {
                     warn!("refused a connection of another user");
                     continue;
                 }

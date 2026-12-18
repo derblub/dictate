@@ -119,7 +119,7 @@ impl Daemon {
             act_ttl: dictate::actions::store::TTL,
             palette_env: None,
             diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
-            client_uid: dictate::daemon::ClientUid::own(),
+            client_uid: dictate::protocol::peer::own_uid(),
         };
         let mut cfg = Config { source: source.to_string(), idle_unload_s: 0, ..Config::default() };
         cfg.features.preroll = true;

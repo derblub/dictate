@@ -92,7 +92,7 @@ impl UiCmd {
 /// `$DICTATE_UI_SOCKET`, else `$XDG_RUNTIME_DIR/dictate/ui.sock` (next to the daemon's socket); without either an error
 /// ([`crate::peer::NO_RUNTIME_DIR`]), never `/tmp`.
 pub fn socket_path() -> Result<PathBuf, String> {
-    crate::peer::socket_path_from(std::env::var_os("DICTATE_UI_SOCKET"), std::env::var_os("XDG_RUNTIME_DIR"), "ui.sock")
+    crate::peer::socket_path_from("DICTATE_UI_SOCKET", std::env::var_os("DICTATE_UI_SOCKET"), std::env::var_os("XDG_RUNTIME_DIR"), "ui.sock")
 }
 
 /// Ergebnis von [`send`]
@@ -135,10 +135,8 @@ pub fn client(cmd: UiCmd, cancel_direct: impl FnOnce() -> std::process::ExitCode
 
     let path = match socket_path() {
         Ok(p) => p,
-        Err(e) if cmd == UiCmd::Cancel => {
-            eprintln!("dictate-ui: {e}");
-            return cancel_direct();
-        }
+        // straight to the daemon, which names its own missing variable if it cannot be reached either (one message)
+        Err(_) if cmd == UiCmd::Cancel => return cancel_direct(),
         Err(e) => {
             eprintln!("dictate-ui: {e}");
             return ExitCode::from(2);

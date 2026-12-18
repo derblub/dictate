@@ -158,7 +158,7 @@ impl E2e {
             act_ttl: dictate::actions::store::TTL,
             palette_env: None,
             diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
-            client_uid: dictate::daemon::ClientUid::own(),
+            client_uid: dictate::protocol::peer::own_uid(),
         };
         let s2 = sock.clone();
         let handle = std::thread::spawn(move || run_at_path(cfg, None, &s2, deps, false));

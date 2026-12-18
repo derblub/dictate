@@ -69,6 +69,8 @@ pub enum Msg {
 #[derive(Clone)]
 pub struct Net {
     pub sock: PathBuf,
+    /// The uid the daemon must run as (re-check of block 8): this process's; tests pass another one
+    uid: u32,
     tx: Sender<Msg>,
     ctx: egui::Context,
     /// Schreibseite der Subscriber-Verbindung (für `meter`)
@@ -77,7 +79,12 @@ pub struct Net {
 
 impl Net {
     pub fn new(sock: PathBuf, tx: Sender<Msg>, ctx: egui::Context) -> Net {
-        Net { sock, tx, ctx, sub_writer: Arc::new(Mutex::new(None)) }
+        Net::new_as(sock, tx, ctx, dictate_protocol::peer::own_uid())
+    }
+
+    /// [`Net::new`] for a daemon that must run as `uid` (tests pass another uid than their own to see the refusal).
+    pub fn new_as(sock: PathBuf, tx: Sender<Msg>, ctx: egui::Context, uid: u32) -> Net {
+        Net { sock, uid, tx, ctx, sub_writer: Arc::new(Mutex::new(None)) }
     }
 
     pub fn sender(&self) -> Sender<Msg> {
@@ -106,8 +113,7 @@ impl Net {
             }
         };
         loop {
-            // only to a daemon of this user (re-check of block 8)
-            match dictate_protocol::peer::connect(&self.sock) {
+            match open(&self.sock, self.uid) {
                 Ok(mut s) => {
                     if writeln!(s, "{}", json!({"cmd":"subscribe"})).is_err() {
                         std::thread::sleep(Duration::from_secs(2));
@@ -145,17 +151,23 @@ impl Net {
 
     /// Befehl auf eigener Verbindung in einem Thread; die Antwort kommt als `Msg::Reply`.
     pub fn request(&self, tag: Tag, cmd: Value) {
-        let (tx, ctx, sock) = (self.tx.clone(), self.ctx.clone(), self.sock.clone());
+        let (tx, ctx, sock, uid) = (self.tx.clone(), self.ctx.clone(), self.sock.clone(), self.uid);
         let timeout = if tag == Tag::AiTest { 60 } else { 10 };
         std::thread::spawn(move || {
-            let res = roundtrip(&sock, &cmd, timeout);
+            let res = roundtrip(&sock, uid, &cmd, timeout);
             Self::post(&tx, &ctx, Msg::Reply { tag, res });
         });
     }
 }
 
-fn roundtrip(sock: &Path, cmd: &Value, timeout_s: u64) -> Result<Value, String> {
-    let mut s = dictate_protocol::peer::connect(sock).map_err(|e| format!("daemon not reachable: {e}"))?;
+/// Both connections of the window, the subscriber and each command: only to a daemon that runs as `uid` (re-check of block
+/// 8); nothing is sent to a process of another user.
+fn open(sock: &Path, uid: u32) -> std::io::Result<UnixStream> {
+    dictate_protocol::peer::connect_as(sock, uid)
+}
+
+fn roundtrip(sock: &Path, uid: u32, cmd: &Value, timeout_s: u64) -> Result<Value, String> {
+    let mut s = open(sock, uid).map_err(|e| format!("daemon not reachable: {e}"))?;
     s.set_read_timeout(Some(Duration::from_secs(timeout_s))).ok();
     s.set_write_timeout(Some(Duration::from_secs(5))).ok();
     writeln!(s, "{cmd}").map_err(|e| e.to_string())?;
@@ -175,4 +187,38 @@ pub fn reply_error(v: &Value) -> Option<(String, Option<String>)> {
         return Some((msg, field));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::os::unix::net::UnixListener;
+
+    /// The settings window sends no command to a process of another uid (review of block 9a, S1): with another uid than
+    /// the one of the listener the reply is the refusal and the listener reads end of file and nothing else. The
+    /// subscriber opens its connection through the same [`open`].
+    #[test]
+    fn no_command_of_the_window_goes_to_a_process_of_another_user() {
+        let dir = std::env::temp_dir().join(format!("dictate-settings-other-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("control.sock");
+        let l = UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut got = Vec::new();
+            s.read_to_end(&mut got).unwrap();
+            got
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        let net = Net::new_as(sock, tx, egui::Context::default(), dictate_protocol::peer::own_uid().wrapping_add(1));
+        net.request(Tag::GetConfig, json!({"cmd": "get_config"}));
+        match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+            Msg::Reply { tag: Tag::GetConfig, res: Err(e) } => assert!(e.contains(dictate_protocol::peer::OTHER_USER), "{e}"),
+            _ => panic!("expected the refusal as the reply"),
+        }
+        assert!(server.join().unwrap().is_empty(), "nothing may reach a process of another user");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
