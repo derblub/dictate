@@ -762,7 +762,8 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
     `cargo test --lib text_tool` green); `systemd-analyze --offline` unchanged (dictate-text 1.2, dictate-ui 1.4,
     dictate 5.9); mutation probes: without the daemon's `peer::accept` call, without `check_owner` in
     `text_tool::request_as` and without `peer::check` in the overlay's `CtlServer` the matching test fails each time.
-    Next: the full `check.sh` again (unit stopped at the first failure, wayland not reached), the tests of daemon and
+    The next `check.sh` found the license header of `dictate_protocol::peer` incomplete (fixed, `license_headers`
+    green). Next: the full `check.sh` again (unit stopped at the first failure, wayland not reached), the tests of daemon and
     overlay under their units (`tests/systemd/under-unit.py`, new `getsockopt` call), then ready for review.
   - **9b, the program** `dictate-actions` with its socket, units, the five `act_*` requests, the forward, `docs/interfaces/actions.*`
     and `tests/daemon_actions.rs` against the program directly and through the forward. Proposals of the preflight:
