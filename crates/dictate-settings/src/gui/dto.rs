@@ -71,6 +71,7 @@ pub mod nonempty_pairs {
 #[serde(default)]
 pub struct Features {
     pub voice_commands: bool,
+    pub format_numbers: bool,
     pub vocabulary: bool,
     pub history: bool,
     pub profiles: bool,
@@ -82,7 +83,17 @@ pub struct Features {
 
 impl Default for Features {
     fn default() -> Self {
-        Features { voice_commands: true, vocabulary: true, history: false, profiles: true, ai: false, actions: false, pause_media: true, preroll: false }
+        Features {
+            voice_commands: true,
+            format_numbers: true,
+            vocabulary: true,
+            history: false,
+            profiles: true,
+            ai: false,
+            actions: false,
+            pause_media: true,
+            preroll: false,
+        }
     }
 }
 
@@ -615,6 +626,18 @@ mod tests {
         let off = Settings::from_value(json!({"features": {"pause_media": false}})).unwrap();
         assert!(!off.features.pause_media);
         assert_eq!(off.to_value()["features"]["pause_media"], false);
+    }
+
+    #[test]
+    fn format_numbers_default_mirrors_the_daemon() {
+        let from_daemon = Settings::from_value(crate::config::Config::default().to_json()).unwrap();
+        assert!(from_daemon.features.format_numbers && Settings::default().features.format_numbers);
+        // A daemon without the key (older version) leaves it on
+        assert!(Settings::from_value(json!({"features": {"voice_commands": false}})).unwrap().features.format_numbers);
+        let off = Settings::from_value(json!({"features": {"format_numbers": false}})).unwrap();
+        assert!(!off.features.format_numbers);
+        assert_eq!(off.to_value()["features"]["format_numbers"], false);
+        assert!(!crate::config::Config::from_value(off.to_value()).unwrap().features.format_numbers);
     }
 
     #[test]

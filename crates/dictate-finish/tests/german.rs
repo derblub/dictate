@@ -42,6 +42,8 @@ const ALL_REGIONS: [Region; 3] = [Region::De, Region::At, Region::Ch];
 struct Row {
     id: String,
     regions: Vec<Region>,
+    /// Region `*`: the row runs in DE, AT and CH, and the CH run must not contain `ß` (section 6.1)
+    all_regions: bool,
     class: String,
     input: String,
     expected: String,
@@ -66,7 +68,15 @@ fn rows() -> Vec<Row> {
             let c: Vec<&str> = l.split('\t').collect();
             assert_eq!(c.len(), 7, "row needs 7 columns: {l:?}");
             let regions = if c[1] == "*" { ALL_REGIONS.to_vec() } else { c[1].split(',').map(|r| region(r.trim())).collect() };
-            Row { id: c[0].into(), regions, class: c[2].into(), input: c[3].into(), expected: c[4].replace("\\n", "\n"), decision: c[5].into() }
+            Row {
+                id: c[0].into(),
+                regions,
+                all_regions: c[1] == "*",
+                class: c[2].into(),
+                input: c[3].into(),
+                expected: c[4].replace("\\n", "\n"),
+                decision: c[5].into(),
+            }
         })
         .collect();
     let mut ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
@@ -120,7 +130,8 @@ fn set_rows_exact() {
             let got = text(apply(&r.input, german(reg)));
             let e = per_class.entry(r.class.as_str()).or_default();
             e.0 += 1;
-            if got != r.expected {
+            let swiss_eszett = r.all_regions && reg == Region::Ch && got.contains('ß');
+            if got != r.expected || swiss_eszett {
                 e.1 += 1;
                 report
                     .push_str(&format!("{} [{reg:?}] class {}\n  input    {:?}\n  expected {:?}\n  actual   {:?}\n", r.id, r.class, r.input, r.expected, got));
@@ -169,16 +180,32 @@ fn no_command_corpus_unchanged() {
     assert!(bad.is_empty(), "{} false commands\n{}", bad.len(), bad.join("\n"));
 }
 
+/// Rows whose text differs in `auto`: there the number stage leaves the recognizer's digits, `%` and times as they
+/// are (review of PR #81, S8). Row id and the text in `auto`, the same in every region of the row.
+const AUTO_DIFFERS: &[(&str, &str)] = &[
+    ("n16", "Das kostet 24 Euro 90."),
+    // Only the spoken cents change
+    ("n21", "Das kostet 19 Euro 99"),
+    ("n26", "Der Bus fährt um 8 Uhr 15"),
+    ("n27", "Um 14.30 Uhr geht es los"),
+    ("n28", "Das sind 50 Prozent"),
+    ("n45", "Das kostet 24,90 Euro"),
+    ("n46", "Das sind 50% mehr"),
+    ("n51", "Das Auto kostet 1.200,50 Euro"),
+];
+
 /// With `language = "auto"` both tables are active and each context list applies to its own phrases, so every row
-/// that does not depend on D1 (English single words) and every corpus line give the same text as in German dictation.
+/// that does not depend on D1 (English single words) and every corpus line give the same text as in German dictation,
+/// except the rows of [`AUTO_DIFFERS`].
 #[test]
 fn set_and_corpus_hold_in_auto() {
     let mut bad = Vec::new();
     let both = |region| Lang { language: Language::Both, region };
     for r in rows().into_iter().filter(|r| !r.decision.contains("D1")) {
+        let expected = AUTO_DIFFERS.iter().find(|(id, _)| *id == r.id).map_or(r.expected.as_str(), |(_, t)| t);
         for &reg in &r.regions {
             let got = text(apply(&r.input, both(reg)));
-            if got != r.expected {
+            if got != expected {
                 bad.push(format!("{} [{reg:?}] {:?} -> {got:?}", r.id, r.input));
             }
         }

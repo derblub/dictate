@@ -190,7 +190,7 @@ fn history_on_off_and_clear() {
     assert_eq!(r["ok"], true, "{r}");
     dictate(&h, &mut s, Some("kitty"), "Eins Punkt");
     dictate(&h, &mut s, None, "Zwei.");
-    dictate(&h, &mut s, None, "Drei Komma vier.");
+    dictate(&h, &mut s, None, "Hallo Komma Welt.");
     // leere Ergebnisse und „rückgängig“ landen nicht im Verlauf
     dictate(&h, &mut s, None, "alles löschen");
     dictate(&h, &mut s, None, "rückgängig");
@@ -199,8 +199,8 @@ fn history_on_off_and_clear() {
     let r = h.req(r#"{"cmd":"history","limit":10}"#);
     let e = r["entries"].as_array().unwrap();
     assert_eq!(e.len(), 2, "{r}");
-    assert_eq!(e[0]["text"], "Drei, vier.");
-    assert_eq!(e[0]["raw"], "Drei Komma vier.");
+    assert_eq!(e[0]["text"], "Hallo, Welt.");
+    assert_eq!(e[0]["raw"], "Hallo Komma Welt.");
     assert_eq!(e[0]["app"], "");
     assert_eq!(e[1]["text"], "Zwei.");
     assert!(e[0]["ts"].as_str().unwrap().ends_with('Z'));

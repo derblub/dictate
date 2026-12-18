@@ -24,7 +24,7 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-use crate::gui::{theme::*, widgets::*, App};
+use crate::gui::{layout_log, theme::*, widgets::*, App};
 use egui::Ui;
 
 /// Rückfall, wenn kein Daemon läuft; sonst kommt die Tabelle per `{"cmd":"commands"}` aus der Pipeline
@@ -48,6 +48,19 @@ const COMMANDS: [(&str, &str, &str); 13] = [
 pub fn show(app: &mut App, ui: &mut Ui) {
     page_header(ui, "Voice commands", "Spoken words that act instead of being typed.");
     feature_switch(ui, &mut app.edited.features.voice_commands, "Enabled", "Disabled");
+    // Its own switch, also with voice commands off (decision of 18.12.2026)
+    group(ui, "Numbers", |ui| {
+        field(
+            ui,
+            "Write spoken numbers as digits",
+            Some("From 13 on, amounts, times, percent, dates and phone numbers: \"vierundzwanzig Euro neunzig\" becomes 24,90 €, \"acht Uhr fünfzehn\" becomes 8:15. Works with voice commands on or off. In auto language only spoken German numbers change."),
+            None,
+            |ui, _| {
+                let r = toggle_chip(ui, &mut app.edited.features.format_numbers, "Digits", "Words");
+                layout_log::note(ui, || "commands.format_numbers".into(), &r);
+            },
+        );
+    });
     let rows: Vec<[&str; 3]> = match &app.commands {
         Some(c) if !c.is_empty() => c.iter().map(|r| [r[0].as_str(), r[1].as_str(), r[2].as_str()]).collect(),
         _ => COMMANDS.iter().map(|c| [c.0, c.1, c.2]).collect(),
