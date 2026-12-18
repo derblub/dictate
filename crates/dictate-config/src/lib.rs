@@ -909,38 +909,8 @@ impl Config {
             }
         }
 
-        one_of("ai.provider", &self.ai.provider, &["ollama", "openai", "anthropic"])?;
-        if !self.ai.preset.is_empty() && ai_preset(&self.ai.preset).is_none() {
-            return err("ai.preset", format!("unknown preset \"{}\"", self.ai.preset));
-        }
-        // Leer ist erlaubt (Preset-Basis bzw. Standard des Protokolls); gesetzt muss es eine saubere URL sein
-        if !self.ai.endpoint.trim().is_empty() {
-            http_url("ai.endpoint", &self.ai.endpoint)?;
-        }
-        if let Err(m) = self.ai.check_endpoint() {
-            return err("ai.endpoint", m);
-        }
-        range("ai.timeout_ms", self.ai.timeout_ms, 100, 120_000)?;
-        for (name, text) in &self.ai.modes {
-            if name.trim().is_empty() {
-                return err("ai.modes", "a mode needs a non-empty name");
-            }
-            if text.trim().is_empty() {
-                return err(format!("ai.modes.{name}"), "must not be empty");
-            }
-        }
-        if !self.ai.default_mode.is_empty() && !self.ai.modes.contains_key(&self.ai.default_mode) {
-            return err("ai.default_mode", format!("unknown mode \"{}\" (see [ai.modes])", self.ai.default_mode));
-        }
-        one_of("ai.formality", &self.ai.formality, &FORMALITY)?;
-        for (name, model) in &self.ai.mode_models {
-            if !self.ai.modes.contains_key(name) {
-                return err("ai.mode_models", format!("unknown mode \"{name}\" (see [ai.modes])"));
-            }
-            if model.trim().is_empty() {
-                return err(format!("ai.mode_models.{name}"), "must not be empty (remove the entry to use ai.model)");
-            }
-        }
+        // the checks of the section itself live with its type, so that dictate-text applies the same ones (block 8)
+        self.ai.check().map_err(|e| ConfigError { field: e.field, msg: e.msg })?;
 
         let a = &self.actions;
         range("actions.timeout_ms", a.timeout_ms, 1000, ACTIONS_MAX_TIMEOUT_MS)?;
@@ -1263,42 +1233,8 @@ fn migrate_alias(v: &mut Value) {
 /// [`BUILTIN_MODES`] zur vollständigen Liste der Modi. Falsche Typen meldet danach serde mit dem Feldpfad.
 fn expand_modes(v: &mut Value) -> Result<(), ConfigError> {
     let Some(ai) = v.get_mut("ai").and_then(Value::as_object_mut) else { return Ok(()) };
-    let removed: Vec<String> = match ai.remove("removed_modes") {
-        None => Vec::new(),
-        Some(Value::Array(a)) => {
-            let mut names = Vec::new();
-            for (i, x) in a.into_iter().enumerate() {
-                let Value::String(name) = x else { return err(format!("ai.removed_modes[{i}]"), "must be the name of a built-in mode") };
-                if builtin_mode(&name).is_none() {
-                    let known: Vec<&str> = BUILTIN_MODES.iter().map(|(n, _)| *n).collect();
-                    return err(format!("ai.removed_modes[{i}]"), format!("\"{name}\" is not a built-in mode (built-in: {})", known.join(", ")));
-                }
-                names.push(name);
-            }
-            names
-        }
-        Some(_) => return err("ai.removed_modes", "must be a list of built-in mode names"),
-    };
-    let overrides = match ai.remove("modes") {
-        None => serde_json::Map::new(),
-        // an entry that froze a replaced built-in prompt word for word is no change: the current built-in applies
-        Some(Value::Object(mut m)) => {
-            m.retain(|name, text| !text.as_str().is_some_and(|t| is_superseded_mode_prompt(name, t)));
-            m
-        }
-        Some(other) => {
-            ai.insert("modes".into(), other);
-            return Ok(());
-        }
-    };
-    if let Some((i, name)) = removed.iter().enumerate().find(|(_, n)| overrides.contains_key(*n)) {
-        return err(format!("ai.removed_modes[{i}]"), format!("\"{name}\" is also set in [ai.modes]; keep only one of the two"));
-    }
-    let mut modes: serde_json::Map<String, Value> =
-        BUILTIN_MODES.iter().filter(|(n, _)| !removed.iter().any(|r| r == n)).map(|(n, p)| (n.to_string(), Value::String(p.to_string()))).collect();
-    modes.extend(overrides);
-    ai.insert("modes".into(), Value::Object(modes));
-    Ok(())
+    // one implementation for dictation and dictate-text, which reads the same section (dictate-ai-config, block 8)
+    dictate_ai_config::expand_modes(ai).map_err(|e| ConfigError { field: e.field, msg: e.msg })
 }
 
 /// Ergänzt in `actions.prompts` jede eingebaute Aktion ohne Eintrag mit ihrer Vorgabe.

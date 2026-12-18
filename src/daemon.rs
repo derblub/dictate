@@ -743,6 +743,8 @@ struct Worker {
     cfg: Config,
     last_typed: LastTyped,
     ai_cancel: CancelFlag,
+    /// Socket of `dictate-text`, the program for AI rewriting (phase 1, block 8)
+    text_sock: PathBuf,
 }
 
 /// Readies a cached engine for a new session: nothing of the last one, the language of this one.
@@ -1283,7 +1285,7 @@ impl Worker {
     /// `app` ist die `app_id` aus `start`. Den Verlauf schreibt der Kern.
     fn postprocess(&mut self, raw: &str, app: Option<&str>) -> (String, Vec<String>, Option<String>) {
         let last = self.last_typed.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let out = crate::pipeline::process(&self.cfg, raw, app, last.as_ref(), Some(&self.ai_cancel));
+        let out = crate::pipeline::process_with(&self.cfg, raw, app, last.as_ref(), Some(&self.ai_cancel), &self.text_sock);
         (out.text, out.keys, out.error)
     }
 
@@ -1298,7 +1300,15 @@ fn panic_text(p: &(dyn std::any::Any + Send)) -> &'static str {
     crate::panic_report::payload_text(p)
 }
 
-fn worker_main(rx: Receiver<Work>, core: Sender<Msg>, backend: Arc<dyn Backend>, cfg: Config, last_typed: LastTyped, ai_cancel: CancelFlag) {
+fn worker_main(
+    rx: Receiver<Work>,
+    core: Sender<Msg>,
+    backend: Arc<dyn Backend>,
+    cfg: Config,
+    last_typed: LastTyped,
+    ai_cancel: CancelFlag,
+    text_sock: PathBuf,
+) {
     let mut w = Worker {
         cache: EngineCache::new(),
         failed_profile_models: HashMap::new(),
@@ -1313,6 +1323,7 @@ fn worker_main(rx: Receiver<Work>, core: Sender<Msg>, backend: Arc<dyn Backend>,
         cfg,
         last_typed,
         ai_cancel,
+        text_sock,
     };
     while let Ok(job) = rx.recv() {
         let ends_session = matches!(job, Work::Finish | Work::Cancel);
@@ -2775,6 +2786,7 @@ fn execute(
     acts: &ActStore,
     palette: &Palette,
     diag: &Diagnose,
+    text: &Path,
     lines: &dyn Fn() -> Option<LineOut>,
     peer: &dyn Fn() -> Option<UnixStream>,
 ) -> Reply {
@@ -2785,27 +2797,23 @@ fn execute(
         },
         Request::ListModels => Reply::data(crate::models::list_json()),
         Request::Commands => Reply::data(json!({"commands": crate::pipeline::commands_table()})),
-        // Der HTTP-Aufruf läuft auf dieser Verbindung; der Kern liefert nur kurz die Einstellungen
+        // Forwarded to dictate-text (phase 1, block 8; transition release, plan section 2.4): the call runs on this
+        // connection, the core only hands over the settings for the waiting time
         Request::AiModels => match ai_cfg(core) {
             Err(r) => r,
-            Ok(cfg) => match crate::pipeline::ai::list_models(&cfg) {
-                Ok((list, failure)) => {
-                    let models: Vec<Value> = list.into_iter().map(|n| json!({"name": n})).collect();
-                    let mut v = json!({"models": models});
-                    if let Some(e) = failure {
-                        v["note"] = json!(format!("static list ({e})"));
-                    }
-                    Reply::data(v)
-                }
-                Err(e) => Reply::err(e.to_string()),
-            },
+            Ok(cfg) => forward_text(text, &json!({"cmd": "ai_models"}), Duration::from_millis(cfg.timeout_ms.max(10_000)) + crate::text_tool::GRACE, peer),
         },
-        Request::AiTest { mode, text } => match ai_cfg(core) {
+        Request::AiTest { mode, text: input } => match ai_cfg(core) {
             Err(r) => r,
-            Ok(cfg) => match crate::pipeline::ai::rewrite(&cfg, &mode, &text) {
-                Ok(t) => Reply::data(json!({"text": t})),
-                Err(e) => Reply::err(e.to_string()),
-            },
+            Ok(cfg) => {
+                let wait = crate::text_tool::rewrite_wait(&cfg, &mode);
+                let mut req = json!({"cmd": "ai_test", "mode": mode, "text": input});
+                let r = forward_text(text, &req, wait, peer);
+                if let Some(Value::String(t)) = req.get_mut("text") {
+                    act_store::wipe(t);
+                }
+                r
+            }
         },
         Request::ActGrab { text, app, source } => act_grab(text, app, source, core, acts),
         Request::ActRun { id, action } => act_run(&id, &action, core, acts, lines),
@@ -3429,6 +3437,18 @@ fn ai_cfg(core: &Sender<Msg>) -> Result<crate::config::AiCfg, Reply> {
     rx.recv().map_err(|_| Reply::err("daemon is shutting down"))
 }
 
+/// Sends a forwarded request to `dictate-text` and turns its reply into the daemon's reply: the fields of an answer, or
+/// its error; a missing, refused or silent program gives the fixed text of [`crate::text_tool::Failure::message`]. If the
+/// client hangs up meanwhile, the connection to the program is closed and the program cancels its call.
+fn forward_text(sock: &Path, req: &Value, wait: Duration, peer: &dyn Fn() -> Option<UnixStream>) -> Reply {
+    let cancel: CancelFlag = Arc::new(AtomicBool::new(false));
+    let _watch = peer().and_then(|s| HangupWatch::start(s, cancel.clone()));
+    match crate::text_tool::request(sock, req, wait, Some(&cancel)) {
+        Ok(v) => Reply::data(v),
+        Err(e) => Reply::err(e.message()),
+    }
+}
+
 /// Own connection: the opening reply precedes the app ID, so slow focus IPC cannot hold up Pulse.
 fn window_capture(toggle: bool, reader: &mut BufReader<UnixStream>, out: &mut UnixStream, core: &Sender<Msg>) {
     debug!(target: "dictate_capture", stage = "daemon_ipc");
@@ -3451,7 +3471,17 @@ fn window_capture(toggle: bool, reader: &mut BufReader<UnixStream>, out: &mut Un
     }
 }
 
-fn handle_conn(stream: UnixStream, core: Sender<Msg>, ids: Arc<AtomicU64>, audio: Arc<dyn AudioSource>, acts: ActStore, palette: Palette, diag: Diagnose) {
+#[allow(clippy::too_many_arguments)]
+fn handle_conn(
+    stream: UnixStream,
+    core: Sender<Msg>,
+    ids: Arc<AtomicU64>,
+    audio: Arc<dyn AudioSource>,
+    acts: ActStore,
+    palette: Palette,
+    diag: Diagnose,
+    text_sock: Arc<PathBuf>,
+) {
     let Ok(mut out) = stream.try_clone() else { return };
     let _ = out.set_write_timeout(Some(Duration::from_secs(2)));
     let mut reader = BufReader::new(stream);
@@ -3482,7 +3512,7 @@ fn handle_conn(stream: UnixStream, core: Sender<Msg>, ids: Arc<AtomicU64>, audio
                 return;
             }
             Ok(Request::Subscribe) => {
-                subscribe(reader, out, core, ids.fetch_add(1, Ordering::Relaxed), audio, acts, palette, diag);
+                subscribe(reader, out, core, ids.fetch_add(1, Ordering::Relaxed), audio, acts, palette, diag, text_sock);
                 return;
             }
             Ok(req) => {
@@ -3491,7 +3521,7 @@ fn handle_conn(stream: UnixStream, core: Sender<Msg>, ids: Arc<AtomicU64>, audio
                     Some(Box::new(move |l: &str| write_line(&mut s, l)))
                 };
                 let peer = || out.try_clone().ok();
-                execute(req, None, &core, audio.as_ref(), &acts, &palette, &diag, &lines, &peer)
+                execute(req, None, &core, audio.as_ref(), &acts, &palette, &diag, &text_sock, &lines, &peer)
             }
         };
         let mut text = reply.to_line();
@@ -3516,6 +3546,7 @@ fn subscribe(
     acts: ActStore,
     palette: Palette,
     diag: Diagnose,
+    text_sock: Arc<PathBuf>,
 ) {
     let (stx, srx) = mpsc::sync_channel::<Arc<str>>(256);
     if core.send(Msg::Subscribe(id, stx)).is_err() {
@@ -3574,7 +3605,7 @@ fn subscribe(
                     }))
                 };
                 let peer = || out.lock().ok()?.try_clone().ok();
-                execute(req, Some(id), &core, audio.as_ref(), &acts, &palette, &diag, &lines, &peer)
+                execute(req, Some(id), &core, audio.as_ref(), &acts, &palette, &diag, &text_sock, &lines, &peer)
             }
         };
         let Ok(mut o) = out.lock() else { break };
@@ -3601,6 +3632,22 @@ pub fn run_at_path(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps:
 
 /// Wie [`run_at_path`], mit eigenen [`Timings`] (Tests verkürzen die Wartezeiten).
 pub fn run_at_path_with_timings(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps: Deps, timings: Timings, handle_signals: bool) -> Result<()> {
+    run_with_text_socket(cfg, config_path, sock, deps, timings, crate::text_tool::socket_path(), handle_signals)
+}
+
+/// Wie [`run_at_path_with_timings`], mit dem Socket von `dictate-text` (phase 1, block 8): the AI rewriting of a session
+/// and the forwarded `ai_models` and `ai_test` go there. Without it the path is [`crate::text_tool::socket_path`], read once
+/// at start; tests pass a socket of their own.
+#[allow(clippy::too_many_arguments)]
+pub fn run_with_text_socket(
+    cfg: Config,
+    config_path: Option<PathBuf>,
+    sock: &Path,
+    deps: Deps,
+    timings: Timings,
+    text_sock: PathBuf,
+    handle_signals: bool,
+) -> Result<()> {
     ensure_dir(sock)?;
     // Eine Instanz: Sperrdatei neben dem Socket, lebt so lange wie der Prozess
     let lock_path: PathBuf = sock.with_extension("lock");
@@ -3622,8 +3669,8 @@ pub fn run_at_path_with_timings(cfg: Config, config_path: Option<PathBuf>, sock:
     let last_typed: LastTyped = Arc::new(Mutex::new(None));
     let ai_cancel: CancelFlag = Arc::new(AtomicBool::new(false));
     let worker = {
-        let (core_tx, backend, cfg, lt, ac) = (tx.clone(), deps.backend.clone(), cfg.clone(), last_typed.clone(), ai_cancel.clone());
-        std::thread::Builder::new().name("dictate-engine".into()).spawn(move || worker_main(wrx, core_tx, backend, cfg, lt, ac))?
+        let (core_tx, backend, cfg, lt, ac, ts) = (tx.clone(), deps.backend.clone(), cfg.clone(), last_typed.clone(), ai_cancel.clone(), text_sock.clone());
+        std::thread::Builder::new().name("dictate-engine".into()).spawn(move || worker_main(wrx, core_tx, backend, cfg, lt, ac, ts))?
     };
     // Modell im Hintergrund vorladen, sobald Modell (bzw. E6-Parakeet-Rückfall) und Silero-VAD vorliegen
     let initial = resolve_global(deps.backend.as_ref(), &cfg, None);
@@ -3674,6 +3721,7 @@ pub fn run_at_path_with_timings(cfg: Config, config_path: Option<PathBuf>, sock:
         let ids = Arc::new(AtomicU64::new(1));
         let audio = deps.audio.clone();
         let palette = palette.clone();
+        let text = Arc::new(text_sock);
         std::thread::Builder::new().name("dictate-accept".into()).spawn(move || {
             for conn in listener.incoming() {
                 if stopping.load(Ordering::Relaxed) {
@@ -3684,8 +3732,10 @@ pub fn run_at_path_with_timings(cfg: Config, config_path: Option<PathBuf>, sock:
                     std::thread::sleep(Duration::from_millis(50));
                     continue;
                 };
-                let (core_tx, ids, audio, acts, palette, diag) = (core_tx.clone(), ids.clone(), audio.clone(), acts.clone(), palette.clone(), diag.clone());
-                let _ = std::thread::Builder::new().name("dictate-conn".into()).spawn(move || handle_conn(conn, core_tx, ids, audio, acts, palette, diag));
+                let (core_tx, ids, audio, acts, palette, diag, text) =
+                    (core_tx.clone(), ids.clone(), audio.clone(), acts.clone(), palette.clone(), diag.clone(), text.clone());
+                let _ =
+                    std::thread::Builder::new().name("dictate-conn".into()).spawn(move || handle_conn(conn, core_tx, ids, audio, acts, palette, diag, text));
             }
         })?
     };

@@ -1,0 +1,150 @@
+// Copyright (C) 2026 Daniel Kurdoghlian
+// Pushing Pixels, Vienna <https://pushingpixels.at>
+//
+// This program is free software; you can redistribute it and/or modify it
+// under the terms of the GNU General Public License as published by the Free
+// Software Foundation; either version 3 of the License, or (at your option)
+// any later version.
+//
+// This program is distributed in the hope that it will be useful, but
+// WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+// or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+// for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, see <https://www.gnu.org/licenses>.
+//
+// Additional permission under GNU GPL version 3 section 7
+//
+// If you modify this Program, or any covered work, by linking or combining
+// it with NVIDIA CUDA (the libraries of the NVIDIA CUDA Toolkit, such as
+// libcudart, libcublas and libcublasLt, and the CUDA driver library libcuda
+// of the NVIDIA driver) (or a modified version of that library), containing
+// parts covered by the terms of the NVIDIA CUDA Toolkit End User License
+// Agreement or the NVIDIA Driver License Agreement, the licensors of this
+// Program grant you additional permission to convey the resulting work.
+
+//! The section `[ai]` as it stands in the configuration file, and its checks: one place for the daemon's configuration
+//! (`dictate-config`, `Config::from_toml` and `Config::validate`) and for `dictate-text`, which reads the same section
+//! read-only (phase 1, block 8). Moved unchanged from `dictate-config`; field paths and messages are the same.
+
+use crate::cfg::{builtin_mode, is_superseded_mode_prompt, AiCfg, BUILTIN_MODES};
+use crate::preset::ai_preset;
+use crate::prompts::FORMALITY;
+use serde_json::{Map, Value};
+use std::fmt;
+
+/// A check that failed: the field path (`ai.timeout_ms`) and the message. Same form as `ConfigError` of `dictate-config`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldError {
+    pub field: String,
+    pub msg: String,
+}
+
+impl fmt::Display for FieldError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.field.is_empty() {
+            write!(f, "{}", self.msg)
+        } else {
+            write!(f, "{}: {}", self.field, self.msg)
+        }
+    }
+}
+
+impl std::error::Error for FieldError {}
+
+fn err<T>(field: impl Into<String>, msg: impl Into<String>) -> Result<T, FieldError> {
+    Err(FieldError { field: field.into(), msg: msg.into() })
+}
+
+/// File form of the modes to the full list, on the section `ai` (a JSON object after TOML): `[ai.modes]` adds to or
+/// changes [`BUILTIN_MODES`], `ai.removed_modes` removes built-in modes, and an entry that froze a replaced built-in
+/// prompt word for word ([`is_superseded_mode_prompt`]) is no change. Afterwards `modes` holds every mode in effect and
+/// `removed_modes` is gone.
+pub fn expand_modes(ai: &mut Map<String, Value>) -> Result<(), FieldError> {
+    let removed: Vec<String> = match ai.remove("removed_modes") {
+        None => Vec::new(),
+        Some(Value::Array(a)) => {
+            let mut names = Vec::new();
+            for (i, x) in a.into_iter().enumerate() {
+                let Value::String(name) = x else { return err(format!("ai.removed_modes[{i}]"), "must be the name of a built-in mode") };
+                if builtin_mode(&name).is_none() {
+                    let known: Vec<&str> = BUILTIN_MODES.iter().map(|(n, _)| *n).collect();
+                    return err(format!("ai.removed_modes[{i}]"), format!("\"{name}\" is not a built-in mode (built-in: {})", known.join(", ")));
+                }
+                names.push(name);
+            }
+            names
+        }
+        Some(_) => return err("ai.removed_modes", "must be a list of built-in mode names"),
+    };
+    let overrides = match ai.remove("modes") {
+        None => Map::new(),
+        // an entry that froze a replaced built-in prompt word for word is no change: the current built-in applies
+        Some(Value::Object(mut m)) => {
+            m.retain(|name, text| !text.as_str().is_some_and(|t| is_superseded_mode_prompt(name, t)));
+            m
+        }
+        Some(other) => {
+            ai.insert("modes".into(), other);
+            return Ok(());
+        }
+    };
+    if let Some((i, name)) = removed.iter().enumerate().find(|(_, n)| overrides.contains_key(*n)) {
+        return err(format!("ai.removed_modes[{i}]"), format!("\"{name}\" is also set in [ai.modes]; keep only one of the two"));
+    }
+    let mut modes: Map<String, Value> =
+        BUILTIN_MODES.iter().filter(|(n, _)| !removed.iter().any(|r| r == n)).map(|(n, p)| (n.to_string(), Value::String(p.to_string()))).collect();
+    modes.extend(overrides);
+    ai.insert("modes".into(), Value::Object(modes));
+    Ok(())
+}
+
+impl AiCfg {
+    /// Ranges and references inside the section, in the order `Config::validate` checks them; the error names the field.
+    /// References from other sections (`profiles[i].ai_mode`, the models of the tools) stay with the configuration.
+    pub fn check(&self) -> Result<(), FieldError> {
+        fn one_of(field: &str, v: &str, allowed: &[&str]) -> Result<(), FieldError> {
+            if !allowed.contains(&v) {
+                return err(field, format!("must be one of {}, got \"{v}\"", allowed.join(", ")));
+            }
+            Ok(())
+        }
+        one_of("ai.provider", &self.provider, &["ollama", "openai", "anthropic"])?;
+        if !self.preset.is_empty() && ai_preset(&self.preset).is_none() {
+            return err("ai.preset", format!("unknown preset \"{}\"", self.preset));
+        }
+        // Leer ist erlaubt (Preset-Basis bzw. Standard des Protokolls); gesetzt muss es eine saubere URL sein
+        let http_url = self.endpoint.starts_with("http://") || self.endpoint.starts_with("https://");
+        if !self.endpoint.trim().is_empty() && !http_url {
+            return err("ai.endpoint", "must start with http:// or https://");
+        }
+        if let Err(m) = self.check_endpoint() {
+            return err("ai.endpoint", m);
+        }
+        if self.timeout_ms < 100 || self.timeout_ms > 120_000 {
+            return err("ai.timeout_ms", format!("must be between 100 and 120000, got {}", self.timeout_ms));
+        }
+        for (name, text) in &self.modes {
+            if name.trim().is_empty() {
+                return err("ai.modes", "a mode needs a non-empty name");
+            }
+            if text.trim().is_empty() {
+                return err(format!("ai.modes.{name}"), "must not be empty");
+            }
+        }
+        if !self.default_mode.is_empty() && !self.modes.contains_key(&self.default_mode) {
+            return err("ai.default_mode", format!("unknown mode \"{}\" (see [ai.modes])", self.default_mode));
+        }
+        one_of("ai.formality", &self.formality, &FORMALITY)?;
+        for (name, model) in &self.mode_models {
+            if !self.modes.contains_key(name) {
+                return err("ai.mode_models", format!("unknown mode \"{name}\" (see [ai.modes])"));
+            }
+            if model.trim().is_empty() {
+                return err(format!("ai.mode_models.{name}"), "must not be empty (remove the entry to use ai.model)");
+            }
+        }
+        Ok(())
+    }
+}

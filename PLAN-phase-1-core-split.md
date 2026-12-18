@@ -693,6 +693,26 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
   `tests/systemd/probe.py dictate-text`, `tests/systemd/programs.py` and
   `systemd-analyze --user security --offline=yes systemd/dictate-text.service`.
 - **Review:** security review (network, key file, new process).
+- **Result (18.12.2026):** two pull requests, #82 (first step: `dictate-ai` client, `dictate-ai-config`) and the program on top.
+  - `crates/dictate-text`: library (server, configuration) and binary. Socket `$XDG_RUNTIME_DIR/dictate-text.sock`
+    (`DICTATE_TEXT_SOCKET` overrides it on both sides), mode 0600, `SO_PEERCRED` against the uid of the process (another
+    uid gets a fixed refusal), a lock file next to the socket without socket activation, `LISTEN_FDS` with
+    `dictate-text.socket`. It reads `[ai]` of the old configuration file again for every request, through the same
+    `expand_modes` and `AiCfg::check` as the configuration (both moved into `dictate-ai-config`, which therefore links
+    `serde_json`). The text of a request is wiped after use; a hang-up cancels the provider call.
+  - Dictation: `pipeline::process_with` sends `rewrite` to the socket and waits for the AI timeout of the mode plus two
+    seconds (`dictate_ai::call_timeout_ms`); the three failures of section 2.4 give fixed notices (`src/text_tool.rs`).
+    `ai_models` and `ai_test` are forwarded with the same texts. The daemon takes the socket at start
+    (`daemon::run_with_text_socket`; the old entry points use the default path).
+  - Interface: `docs/interfaces/text.md` and `text.jsonl`; the program runs every example against a mock provider, the
+    client every example against a fake program. Units `systemd/dictate-text.{socket,service}`, score 1.2 OK;
+    `probe.py dictate-text` added to the probes with its own needed list. `scripts/install.sh` installs the program.
+  - Deviations: `dictate-ai` links `dirs`, `tracing` and `unicode-segmentation` (the client needed them before) and not
+    `dictate-guard` (the client does not use it; `dictate-text` does). The tests of the root package run the program
+    in-process through a dev dependency and reach it only over its socket. The program does not exit when idle.
+  - Left for later blocks: the daemon keeps the network for the palette, the diagnosis and the text actions (blocks 9 to
+    11); the AUR packages install `dictate-text` and its units with block 13; the AI page stays in the settings window
+    until block 12.
 
 ### Block 9: Tool: text actions (`dictate-actions`)
 

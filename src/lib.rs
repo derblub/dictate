@@ -54,4 +54,5 @@ pub use dictate_protocol as protocol;
 pub mod segment;
 pub mod simulate;
 pub mod stream;
+pub mod text_tool;
 pub mod wav;

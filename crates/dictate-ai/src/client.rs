@@ -102,6 +102,12 @@ impl Shape {
         }
     }
 }
+/// Time limit of a rewrite in `mode` with the settings `cfg` in ms: `ai.timeout_ms`, for the mode `prompt` at least 20 s.
+/// Dictation waits that long plus a margin for the answer of `dictate-text`, which enforces the limit itself.
+pub fn call_timeout_ms(cfg: &AiCfg, mode: &str) -> u64 {
+    shape(mode).timeout_ms(cfg.timeout_ms)
+}
+
 /// Obergrenze für Antworten, die wir lesen
 const MAX_BODY: u64 = 4 * 1024 * 1024;
 

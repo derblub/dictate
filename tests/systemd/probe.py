@@ -73,6 +73,9 @@ def main():
         if not d.exists():
             d.mkdir(mode=0o700)
             made.append(d)
+    # eine Datei zum Lesen für die Probe der Konfiguration (dictate-text liest config.toml und die Schlüsseldatei)
+    readable = probe_dirs()[0] / "read-probe"
+    readable.write_text("probe")
     try:
         # Lauscher für die TCP-Probe: nur 127.0.0.1, nimmt nichts an (die Verbindung liegt in der Warteschlange)
         with tempfile.NamedTemporaryFile(prefix="dictate-unit-probe-", dir="/tmp") as marker, socket.create_server(("127.0.0.1", 0)) as listener:
@@ -80,6 +83,7 @@ def main():
             base, _ = run(a.unit, [], marker.name, "plain", port)
             hard, raw = run(a.unit, u.service_options(a.unit, drop=a.drop, dirs=NAME) + a.add, marker.name, "unit", port)
     finally:
+        readable.unlink(missing_ok=True)
         for d in probe_dirs():
             if d.exists() and (d in made or not any(d.iterdir())):
                 try:

@@ -1,0 +1,33 @@
+# Copyright (C) 2026 Daniel Kurdoghlian
+# Pushing Pixels, Vienna <https://pushingpixels.at>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "dictate-text"
+description = "AI rewriting of the final text of a dictation session, a separate program of dictate with its own socket"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# The library holds the server, so the tests of the root package can run it in-process next to the daemon (they talk to it
+# only over its socket, as dictation does); the binary is the program of the units.
+[lib]
+name = "dictate_text"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dictate-text"
+path = "src/main.rs"
+
+[dependencies]
+dictate-ai = { path = "../dictate-ai" }
+dictate-guard = { path = "../dictate-guard" }
+serde_json = "1"
+# reads the section [ai] of the configuration file of dictation (read-only, plan section 2.4)
+toml = "1.2"
+dirs = "7"
+# peer credentials of a connection (SO_PEERCRED), socket activation, the lock file
+libc = "0.2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

@@ -30,7 +30,7 @@
 use anyhow::Result;
 use dictate::audio::{AudioSource, Capture};
 use dictate::config::Config;
-use dictate::daemon::{run_at_path_with_timings, Backend, Deps, Session, Timings};
+use dictate::daemon::{run_with_text_socket, Backend, Deps, Session, Timings};
 use dictate::protocol::{Event, State};
 use dictate::stream::Partial;
 use std::io::{BufRead, BufReader, Write};
@@ -88,6 +88,8 @@ pub struct Ctl {
     pub diag: Mutex<Option<dictate::diagnose::service::DiagDeps>>,
     /// Dateien im Zustandsordner (`state/dictate/<Name>`, neben `history.jsonl`), angelegt vor dem Start des Daemons
     pub state_files: Mutex<Vec<(String, String)>>,
+    /// Ohne das Programm `dictate-text`: sein Socket fehlt (phase 1, block 8)
+    pub no_text_tool: AtomicBool,
     /// Per-model tracking for E5 multi-engine cache tests
     pub loaded_models: Mutex<Vec<PathBuf>>,
     pub unloaded_models: Mutex<Vec<PathBuf>>,
@@ -317,7 +319,12 @@ pub struct Harness {
     /// Konfigurationsdatei des Daemons (nur bei `start_with_file`)
     pub cfg_path: Option<PathBuf>,
     pub ctl: Arc<Ctl>,
+    /// Socket von `dictate-text` (privat im Testordner; fehlt mit `Ctl::no_text_tool`)
+    pub text_sock: PathBuf,
     handle: Option<JoinHandle<Result<()>>>,
+    /// `dictate-text` im selben Prozess, nur über seinen Socket erreicht; liest `[ai]` aus `text/config.toml`, der
+    /// Konfiguration beim Start (der Daemon schreibt `set_config` nicht dorthin)
+    text: Option<dictate_text::server::Running>,
 }
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -373,14 +380,22 @@ impl Harness {
             palette_env: ctl.palette_env.lock().unwrap().clone(),
             diagnose: ctl.diag.lock().unwrap().clone().unwrap_or_else(dictate::diagnose::service::DiagDeps::unavailable),
         };
-        let s2 = sock.clone();
-        let handle = std::thread::spawn(move || run_at_path_with_timings(cfg, cp, &s2, deps, timings, false));
+        let text_sock = dir.join("run/dictate-text.sock");
+        let text = (!ctl.no_text_tool.load(Ordering::SeqCst)).then(|| {
+            let text_cfg = dir.join("text/config.toml");
+            std::fs::create_dir_all(text_cfg.parent().unwrap()).unwrap();
+            std::fs::create_dir_all(text_sock.parent().unwrap()).unwrap();
+            cfg.save(&text_cfg).unwrap();
+            dictate_text::server::Running::start(&text_sock, dictate_text::server::Options::new(text_cfg)).unwrap()
+        });
+        let (s2, ts) = (sock.clone(), text_sock.clone());
+        let handle = std::thread::spawn(move || run_with_text_socket(cfg, cp, &s2, deps, timings, ts, false));
         let t = Instant::now();
         while UnixStream::connect(&sock).is_err() {
             assert!(t.elapsed() < Duration::from_secs(5), "daemon did not come up");
             std::thread::sleep(Duration::from_millis(5));
         }
-        Harness { sock, dir, cfg_path, ctl, handle: Some(handle) }
+        Harness { sock, dir, cfg_path, ctl, text_sock, handle: Some(handle), text }
     }
 
     /// Verlaufsdatei dieses Daemons
@@ -443,6 +458,8 @@ impl Drop for Harness {
                 let _ = h.join();
             }
         }
+        // before the directory goes: the server wakes its accept loop with a connection to its socket
+        drop(self.text.take());
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }

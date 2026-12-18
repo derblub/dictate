@@ -172,10 +172,13 @@ the architecture before building, for example `CMAKE_CUDA_ARCHITECTURES=86` for 
 ### From source
 
 ```bash
-scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey and dictate-settings to ~/.cargo/bin
+scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey, dictate-settings and dictate-text to ~/.cargo/bin
 
 cp systemd/dictate.service systemd/dictate-ui.service ~/.config/systemd/user/
 systemctl --user enable --now dictate.service dictate-ui.service
+# only for AI post-processing (see there):
+cp systemd/dictate-text.socket systemd/dictate-text.service ~/.config/systemd/user/
+systemctl --user enable --now dictate-text.socket
 
 cp niri/dictate-binds.kdl ~/.config/niri/
 # then add to ~/.config/niri/config.kdl:  include "dictate-binds.kdl"
@@ -403,7 +406,12 @@ overwritten; use full-disk encryption if that matters to you.
 
 ### AI post-processing
 
-Optional. Built-in modes: `clean`, `email`, `to_en`, `to_de` and `prompt`. `prompt` turns a dictated request to an AI
+Optional. The AI call runs in a separate program, `dictate-text`, which starts on first use through its socket unit
+(`systemctl --user enable --now dictate-text.socket`; from source, copy `systemd/dictate-text.socket` and
+`systemd/dictate-text.service` to `~/.config/systemd/user/` first). Only this program reads the API key file and talks
+to the provider; it reads the `[ai]` section of `~/.config/dictate/config.toml` and has no other access. Without it,
+dictation types the text without AI and the overlay says that `dictate-text` is not installed, not enabled or not
+running. Built-in modes: `clean`, `email`, `to_en`, `to_de` and `prompt`. `prompt` turns a dictated request to an AI
 assistant into a structured one (goal, context, requirements, output format, open points; same language as the input,
 nothing invented, never executed; only "goal" is mandatory, the other sections appear only with content from the
 text). Only `email` and `prompt` may produce line breaks. `prompt` aims at two to three times the length of the input;

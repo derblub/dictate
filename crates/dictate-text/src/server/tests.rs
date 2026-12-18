@@ -1,0 +1,161 @@
+// Copyright (C) 2026 Daniel Kurdoghlian
+// Pushing Pixels, Vienna <https://pushingpixels.at>
+//
+// This program is free software; you can redistribute it and/or modify it
+// under the terms of the GNU General Public License as published by the Free
+// Software Foundation; either version 3 of the License, or (at your option)
+// any later version.
+//
+// This program is distributed in the hope that it will be useful, but
+// WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+// or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+// for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, see <https://www.gnu.org/licenses>.
+//
+// Additional permission under GNU GPL version 3 section 7
+//
+// If you modify this Program, or any covered work, by linking or combining
+// it with NVIDIA CUDA (the libraries of the NVIDIA CUDA Toolkit, such as
+// libcudart, libcublas and libcublasLt, and the CUDA driver library libcuda
+// of the NVIDIA driver) (or a modified version of that library), containing
+// parts covered by the terms of the NVIDIA CUDA Toolkit End User License
+// Agreement or the NVIDIA Driver License Agreement, the licensors of this
+// Program grant you additional permission to convey the resulting work.
+
+//! The program side of `docs/interfaces/text.jsonl`: every example request against the server and a mock provider gives
+//! the example reply; plus the socket mode, the refusal of another uid and the cancel on hang-up.
+
+use super::*;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::sync::atomic::AtomicUsize;
+
+const EXAMPLES: &str = include_str!("../../../../docs/interfaces/text.jsonl");
+
+static DIRS: AtomicUsize = AtomicUsize::new(0);
+
+/// A private directory for socket and configuration, removed when dropped.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new() -> Dir {
+        let n = DIRS.fetch_add(1, Ordering::SeqCst);
+        let d = std::env::temp_dir().join(format!("dictate-text-test-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        Dir(d)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A provider on 127.0.0.1 that answers every request with `status` and `body` after `delay_ms`.
+fn mock(status: u64, body: Value, delay_ms: u64) -> String {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { return };
+            let body = body.to_string();
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut len = 0usize;
+                loop {
+                    let mut h = String::new();
+                    if r.read_line(&mut h).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap_or(0);
+                    }
+                    if h == "\r\n" {
+                        break;
+                    }
+                }
+                let mut b = vec![0; len];
+                let _ = r.read_exact(&mut b);
+                std::thread::sleep(Duration::from_millis(delay_ms));
+                let _ = write!(s, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            });
+        }
+    });
+    url
+}
+
+fn config(dir: &Dir, url: &str) -> PathBuf {
+    let p = dir.0.join("config.toml");
+    std::fs::write(&p, format!("[ai]\nprovider = \"ollama\"\nendpoint = \"{url}\"\nmodel = \"m1\"\ntimeout_ms = 500\n")).unwrap();
+    p
+}
+
+fn ask(sock: &Path, req: &Value) -> Value {
+    let mut c = UnixStream::connect(sock).unwrap();
+    writeln!(c, "{req}").unwrap();
+    let mut line = String::new();
+    BufReader::new(c).read_line(&mut line).unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
+#[test]
+fn every_example_gives_its_reply() {
+    let mut n = 0;
+    for line in EXAMPLES.lines().filter(|l| !l.trim().is_empty()) {
+        let ex: Value = serde_json::from_str(line).unwrap();
+        let case = ex["case"].as_str().unwrap();
+        let dir = Dir::new();
+        let url = match ex.get("provider") {
+            Some(p) => mock(p["status"].as_u64().unwrap(), p["body"].clone(), p["delay_ms"].as_u64().unwrap_or(0)),
+            // nothing listens here: a case without a provider must not call one
+            None => "http://127.0.0.1:9".into(),
+        };
+        let mut opts = Options::new(config(&dir, &url));
+        if ex.get("peer").is_some() {
+            opts.owner += 1;
+        }
+        let server = Running::start(&dir.0.join("dictate-text.sock"), opts).unwrap();
+        assert_eq!(ask(server.path(), &ex["request"]), ex["reply"], "{case}");
+        n += 1;
+    }
+    assert!(n >= 9, "{n} examples");
+}
+
+#[test]
+fn the_socket_is_private() {
+    let dir = Dir::new();
+    let server = Running::start(&dir.0.join("dictate-text.sock"), Options::new(dir.0.join("config.toml"))).unwrap();
+    let mode = std::fs::metadata(server.path()).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    // a second instance on the same path is refused while the first runs
+    assert!(Running::start(server.path(), Options::new(dir.0.join("config.toml"))).is_err());
+}
+
+#[test]
+fn a_hang_up_cancels_the_provider_call() {
+    let dir = Dir::new();
+    let url = mock(200, json!({"message": {"content": "late"}}), 5000);
+    let p = dir.0.join("config.toml");
+    std::fs::write(&p, format!("[ai]\nprovider = \"ollama\"\nendpoint = \"{url}\"\nmodel = \"m1\"\ntimeout_ms = 30000\n")).unwrap();
+    let (gone, peer) = UnixStream::pair().unwrap();
+    drop(gone);
+    let t = std::time::Instant::now();
+    let r = handle(br#"{"cmd":"rewrite","mode":"clean","text":"hallo"}"#, &Options::new(p), || peer.try_clone().ok());
+    assert_eq!(r, None, "no answer to a client that hung up");
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+}
+
+#[test]
+fn errors_never_quote_the_request() {
+    let opts = Options::new(PathBuf::from("/nonexistent/config.toml"));
+    for line in [&br#"{"cmd":"rewrite","mode":"clean","text":"geheim_inhalt"#[..], br#"["geheim_inhalt"]"#, br#"{"cmd":"geheim_inhalt"}"#] {
+        let r = handle(line, &opts, || None).unwrap();
+        assert_eq!(r["ok"], false);
+        assert!(!r.to_string().contains("geheim_inhalt"), "{r}");
+    }
+}
