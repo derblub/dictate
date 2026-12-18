@@ -905,7 +905,7 @@ pub fn run(cfg: &Config, model_spec: &str, dir: &Path, no_preview_cap: bool) -> 
     let loaded_clips = load_clips_from_dir(dir)?;
     let bench_cfg = cfg.with_model(&resolved.path.display().to_string());
     let uses_gpu = models::uses_gpu(&resolved.path);
-    if uses_gpu && daemon_socket_active(&crate::protocol::socket_path()) {
+    if uses_gpu && crate::protocol::socket_path().is_ok_and(|s| daemon_socket_active(&s)) {
         eprintln!(
             "dictate bench: note: the dictate daemon is running; bench loads its own copy of the model into VRAM (with large models and little free VRAM, stop the daemon or let it unload first)."
         );

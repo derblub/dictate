@@ -41,7 +41,6 @@
 //! Zeilen: Anfrage `hold`, `toggle`, `cancel`, `actions`, `diagnose`, `palette` oder `paste-last`; Antwort `ok` oder `error <text>`.
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -90,13 +89,10 @@ impl UiCmd {
     }
 }
 
-/// `$DICTATE_UI_SOCKET`, sonst `$XDG_RUNTIME_DIR/dictate/ui.sock` (neben dem Socket des Daemons)
-pub fn socket_path() -> PathBuf {
-    if let Some(p) = std::env::var_os("DICTATE_UI_SOCKET").filter(|p| !p.is_empty()) {
-        return PathBuf::from(p);
-    }
-    let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("dictate/ui.sock")
+/// `$DICTATE_UI_SOCKET`, else `$XDG_RUNTIME_DIR/dictate/ui.sock` (next to the daemon's socket); without either an error
+/// ([`crate::peer::NO_RUNTIME_DIR`]), never `/tmp`.
+pub fn socket_path() -> Result<PathBuf, String> {
+    crate::peer::socket_path_from("DICTATE_UI_SOCKET", std::env::var_os("DICTATE_UI_SOCKET"), std::env::var_os("XDG_RUNTIME_DIR"), "ui.sock")
 }
 
 /// Ergebnis von [`send`]
@@ -111,7 +107,12 @@ pub enum Sent {
 
 /// Befehl an die laufende Oberfläche
 pub fn send(sock: &Path, cmd: UiCmd) -> std::io::Result<Sent> {
-    let mut s = match UnixStream::connect(sock) {
+    send_as(sock, cmd, crate::peer::own_uid())
+}
+
+/// [`send`], only to a process that runs as `uid` (the uid check of [`crate::peer::connect_as`]; tests pass another uid)
+pub fn send_as(sock: &Path, cmd: UiCmd, uid: u32) -> std::io::Result<Sent> {
+    let mut s = match crate::peer::connect_as(sock, uid) {
         Ok(s) => s,
         Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused) => return Ok(Sent::NotRunning),
         Err(e) => return Err(e),
@@ -132,7 +133,15 @@ pub fn send(sock: &Path, cmd: UiCmd) -> std::io::Result<Sent> {
 pub fn client(cmd: UiCmd, cancel_direct: impl FnOnce() -> std::process::ExitCode) -> std::process::ExitCode {
     use std::process::ExitCode;
 
-    let path = socket_path();
+    let path = match socket_path() {
+        Ok(p) => p,
+        // straight to the daemon, which names its own missing variable if it cannot be reached either (one message)
+        Err(_) if cmd == UiCmd::Cancel => return cancel_direct(),
+        Err(e) => {
+            eprintln!("dictate-ui: {e}");
+            return ExitCode::from(2);
+        }
+    };
     match send(&path, cmd) {
         Ok(Sent::Ok) => ExitCode::SUCCESS,
         Ok(Sent::Refused(e)) => {
@@ -197,6 +206,25 @@ mod tests {
         assert_eq!(send(&sock, UiCmd::Cancel).unwrap(), Sent::Ok);
         assert_eq!(send(&sock, UiCmd::Toggle).unwrap(), Sent::Ok);
         assert_eq!(t.join().unwrap(), vec![Some(UiCmd::Cancel), Some(UiCmd::Toggle)]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The hotkey client sends no command to a process of another uid (re-check of block 8): the server reads nothing.
+    #[test]
+    fn no_command_goes_to_a_process_of_another_user() {
+        let dir = std::env::temp_dir().join(format!("dictate-ctl-other-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("ui.sock");
+        let l = UnixListener::bind(&sock).unwrap();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut got = String::new();
+            std::io::Read::read_to_string(&mut s, &mut got).unwrap();
+            got
+        });
+        let e = send_as(&sock, UiCmd::Hold, crate::peer::own_uid().wrapping_add(1)).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(t.join().unwrap(), "");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

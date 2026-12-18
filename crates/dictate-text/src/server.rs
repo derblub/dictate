@@ -57,6 +57,14 @@ pub const MAX_CONNECTIONS: usize = 16;
 
 /// Fixed answer to a connection of another user.
 pub const REFUSED: &str = "refused: dictate-text serves only the user who runs it";
+/// Fixed answer to a request that names another configuration file than the one this program reads (field `config`).
+pub const OTHER_CONFIG: &str = "refused: dictate-text reads another configuration file than the request names";
+
+/// The same path, or two paths of the same existing file; a path that cannot be resolved here is another file.
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+}
+
 /// Fixed answer when [`MAX_CONNECTIONS`] are open.
 pub const BUSY: &str = "busy: dictate-text serves too many connections";
 
@@ -403,6 +411,20 @@ pub fn handle(line: &[u8], opts: &Options, peer: impl Fn() -> Option<UnixStream>
         Err(e) => return Some(err(format!("invalid request ({:?} error at column {})", e.classify(), e.column()))),
     };
     let cmd = req.get("cmd").and_then(Value::as_str).unwrap_or_default().to_string();
+    // The caller names the configuration file it uses: if this program reads another one, nothing goes to a provider (the
+    // two sides compute the default file from their own environment; re-check of block 8, R3)
+    if let Some(named) = req.get("config") {
+        if !named.as_str().is_some_and(|n| same_file(Path::new(n), &opts.config)) {
+            if let Some(t) = req.get_mut("text").and_then(|t| match t {
+                Value::String(s) => Some(s),
+                _ => None,
+            }) {
+                dictate_guard::wipe(t);
+            }
+            debug!(target: "dictate_text", "refused: the request names another configuration file");
+            return Some(json!({"ok": false, "error": OTHER_CONFIG, "other_config": true}));
+        }
+    }
     let reply = match cmd.as_str() {
         "rewrite" | "ai_test" => {
             let mode = take_str(&mut req, "mode");

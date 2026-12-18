@@ -392,6 +392,7 @@ fn single_instance_stale_socket_and_cleanup() {
         act_ttl: dictate::actions::store::TTL,
         palette_env: None,
         diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
+        client_uid: dictate::protocol::peer::own_uid(),
     };
     let err = run_at(quick_cfg(), &h.sock, deps, false).unwrap_err();
     assert!(err.to_string().contains("already running"), "{err}");
@@ -414,6 +415,7 @@ fn single_instance_stale_socket_and_cleanup() {
         act_ttl: dictate::actions::store::TTL,
         palette_env: None,
         diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
+        client_uid: dictate::protocol::peer::own_uid(),
     };
     let s2 = sock.clone();
     let t = std::thread::spawn(move || run_at(quick_cfg(), &s2, deps, false));
@@ -447,6 +449,7 @@ fn a_file_at_the_socket_path_is_never_removed() {
             act_ttl: dictate::actions::store::TTL,
             palette_env: None,
             diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
+            client_uid: dictate::protocol::peer::own_uid(),
         };
         let err = run_at(quick_cfg(), path, deps, false).unwrap_err();
         assert!(err.to_string().contains("is not a socket"), "{err}");
@@ -454,6 +457,73 @@ fn a_file_at_the_socket_path_is_never_removed() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "data");
     assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Mock dependencies of a daemon started with `run_at`, serving clients of `client_uid`.
+fn mock_deps(dir: &std::path::Path, client_uid: u32) -> dictate::daemon::Deps {
+    let ctl = std::sync::Arc::new(Ctl::default());
+    dictate::daemon::Deps {
+        backend: std::sync::Arc::new(MockBackend(ctl.clone())),
+        audio: std::sync::Arc::new(MockAudio(ctl)),
+        history: dir.join("history.jsonl"),
+        act_ttl: dictate::actions::store::TTL,
+        palette_env: None,
+        diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
+        client_uid,
+    }
+}
+
+/// A client of another uid gets only the refusal and no request of it is served (re-check of block 8): the daemon serves
+/// only another uid than the one of this test, fixed at start, so every connection counts as one of another user. A
+/// refused `shutdown` leaves it running; SIGTERM stops it, as systemd does.
+#[test]
+fn a_client_of_another_user_is_refused() {
+    let dir = temp_dir();
+    let sock = dir.join("control.sock");
+    let deps = mock_deps(&dir, dictate::protocol::peer::own_uid().wrapping_add(1));
+    let s2 = sock.clone();
+    let t = std::thread::spawn(move || dictate::daemon::run_at(quick_cfg(), &s2, deps, true));
+    let t0 = Instant::now();
+    while std::os::unix::net::UnixStream::connect(&sock).is_err() {
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // `shutdown` is refused like every request: the daemon keeps running
+    let refused = format!(r#"{{"error":"{}","ok":false}}"#, dictate::protocol::peer::REFUSED);
+    assert_eq!(raw_cmd(&sock, "shutdown"), refused);
+    assert_eq!(raw_cmd(&sock, "status"), refused);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!t.is_finished(), "a refused shutdown must not stop the daemon");
+    // the signal handler is in place: the refusals above come from the acceptor, which starts after it
+    // SAFETY: kill with the own pid and a valid signal has no preconditions; no other test here handles signals
+    assert_eq!(unsafe { libc::kill(libc::getpid(), libc::SIGTERM) }, 0);
+    t.join().unwrap().unwrap();
+    assert!(!sock.exists(), "socket removed");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The daemon binds its socket only in a directory that this user owns and nobody else may enter (review of block 9a,
+/// S2): a socket path in a directory of another user is an error, and nothing is left there. As a normal user that
+/// directory is `/tmp` (root's, open to all); as root (CI containers) a private test directory handed to `nobody`, so
+/// the owner alone decides.
+#[test]
+fn a_socket_directory_of_another_user_is_not_used() {
+    let own = (dictate::protocol::peer::own_uid() == 0).then(|| {
+        let d = temp_dir();
+        std::os::unix::fs::chown(&d, Some(65534), Some(65534)).unwrap();
+        d
+    });
+    let dir = own.clone().unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
+    let sock = dir.join(format!("dictate-foreign-{}.sock", std::process::id()));
+    let state = temp_dir();
+    let err = dictate::daemon::run_at(quick_cfg(), &sock, mock_deps(&state, dictate::protocol::peer::own_uid()), false).unwrap_err();
+    assert_eq!(err.to_string(), format!("{} must be a directory owned by you with mode 0700 (it is not used)", dir.display()));
+    assert!(std::fs::symlink_metadata(&sock).is_err(), "no socket left behind");
+    assert!(std::fs::symlink_metadata(sock.with_extension("lock")).is_err(), "no lock file left behind");
+    let _ = std::fs::remove_dir_all(state);
+    if let Some(d) = own {
+        let _ = std::fs::remove_dir_all(d);
+    }
 }
 
 #[test]

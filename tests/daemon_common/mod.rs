@@ -93,6 +93,10 @@ pub struct Ctl {
     pub no_text_tool: AtomicBool,
     /// The daemon sends nothing to `dictate-text` and names this case (`text_tool::Target::Off`; the program still runs)
     pub text_off: Mutex<Option<dictate::text_tool::Failure>>,
+    /// The daemon reaches `dictate-text` as the program of the session (`text_tool::Target::Session`, as without
+    /// `DICTATE_TEXT_SOCKET`): `Some(true)` names the file the program reads in every request, `Some(false)` another file
+    /// (review of block 9a, N5). `None`: an instance of its own (`Target::Socket`, as with `DICTATE_TEXT_SOCKET`)
+    pub text_session: Mutex<Option<bool>>,
     /// Per-model tracking for E5 multi-engine cache tests
     pub loaded_models: Mutex<Vec<PathBuf>>,
     pub unloaded_models: Mutex<Vec<PathBuf>>,
@@ -332,9 +336,10 @@ pub struct Harness {
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// A test directory of mode 0700: the daemon binds a socket only in a private directory (review of block 9a, N1).
 pub fn temp_dir() -> PathBuf {
     let d = std::env::temp_dir().join(format!("dictate-test-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst)));
-    std::fs::create_dir_all(&d).unwrap();
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&d).unwrap();
     d
 }
 
@@ -382,12 +387,14 @@ impl Harness {
             act_ttl,
             palette_env: ctl.palette_env.lock().unwrap().clone(),
             diagnose: ctl.diag.lock().unwrap().clone().unwrap_or_else(dictate::diagnose::service::DiagDeps::unavailable),
+            client_uid: dictate::protocol::peer::own_uid(),
         };
         // its own runtime directory: `run/` belongs to the daemon, which creates it with mode 0700 itself
         let text_sock = dir.join("text-run/dictate-text.sock");
         std::fs::DirBuilder::new().mode(0o700).create(text_sock.parent().unwrap()).unwrap();
+        let text_cfg = dir.join("text/config.toml");
         let text = (!ctl.no_text_tool.load(Ordering::SeqCst)).then(|| {
-            let text_cfg = dir.join("text/config.toml");
+            let text_cfg = text_cfg.clone();
             std::fs::create_dir_all(text_cfg.parent().unwrap()).unwrap();
             // only the section [ai], in its file form: the rest of a test configuration may be invalid on purpose
             let mut ai = serde_json::to_value(&cfg.ai).unwrap();
@@ -396,9 +403,17 @@ impl Harness {
             std::fs::write(&text_cfg, toml::to_string(&serde_json::json!({ "ai": ai })).unwrap()).unwrap();
             dictate_text::server::Running::start(&text_sock, dictate_text::server::Options::new(text_cfg)).unwrap()
         });
-        let target = match ctl.text_off.lock().unwrap().clone() {
-            Some(f) => dictate::text_tool::Target::Off(f),
-            None => dictate::text_tool::Target::Socket(text_sock.clone()),
+        let target = match (ctl.text_off.lock().unwrap().clone(), *ctl.text_session.lock().unwrap()) {
+            (Some(f), _) => dictate::text_tool::Target::Off(f),
+            // the daemon names its file canonical, as `text_tool::target` does
+            (None, Some(true)) => dictate::text_tool::Target::Session { sock: text_sock.clone(), config: std::fs::canonicalize(&text_cfg).unwrap() },
+            (None, Some(false)) => {
+                let other = dir.join("other/config.toml");
+                std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+                std::fs::write(&other, "").unwrap();
+                dictate::text_tool::Target::Session { sock: text_sock.clone(), config: other }
+            }
+            (None, None) => dictate::text_tool::Target::Socket(text_sock.clone()),
         };
         let s2 = sock.clone();
         let handle = std::thread::spawn(move || run_with_text_target(cfg, cp, &s2, deps, timings, target, false));

@@ -128,8 +128,13 @@ fn every_example_gives_its_reply() {
         if ex.get("peer").is_some() {
             opts.owner += 1;
         }
+        // `$CONFIG` in a request stands for the file this program reads
+        let mut req = ex["request"].clone();
+        if req["config"] == "$CONFIG" {
+            req["config"] = json!(opts.config.to_str().unwrap());
+        }
         let server = Running::start(&dir.0.join("dictate-text.sock"), opts).unwrap();
-        assert_eq!(ask(server.path(), &ex["request"]), ex["reply"], "{case}");
+        assert_eq!(ask(server.path(), &req), ex["reply"], "{case}");
         n += 1;
     }
     assert!(n >= 9, "{n} examples");

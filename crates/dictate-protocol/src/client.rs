@@ -39,9 +39,15 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-/// Verbindung zum Socket; `None`, wenn kein Daemon lauscht (Socket fehlt oder lehnt ab)
+/// Verbindung zum Socket; `None`, wenn kein Daemon lauscht (Socket fehlt oder lehnt ab). Only to a process of this user
+/// ([`crate::peer::connect`]): a socket of another user is an error, and nothing is sent to it.
 pub fn connect(sock: &Path) -> Result<Option<UnixStream>> {
-    match UnixStream::connect(sock) {
+    connect_as(sock, crate::peer::own_uid())
+}
+
+/// [`connect`] to a process that must run as `uid` (tests pass another uid than their own to see the refusal).
+pub fn connect_as(sock: &Path, uid: u32) -> Result<Option<UnixStream>> {
+    match crate::peer::connect_as(sock, uid) {
         Ok(s) => Ok(Some(s)),
         Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused) => Ok(None),
         Err(e) => Err(e).with_context(|| format!("connecting to {}", sock.display())),
@@ -111,7 +117,12 @@ impl ReplyLine {
 
 impl Conn {
     pub fn open(sock: &Path) -> Result<Option<Conn>> {
-        let Some(s) = connect(sock)? else { return Ok(None) };
+        Conn::open_as(sock, crate::peer::own_uid())
+    }
+
+    /// [`Conn::open`] to a process that must run as `uid` ([`connect_as`]).
+    pub fn open_as(sock: &Path, uid: u32) -> Result<Option<Conn>> {
+        let Some(s) = connect_as(sock, uid)? else { return Ok(None) };
         s.set_write_timeout(Some(Duration::from_secs(5)))?;
         Ok(Some(Conn { r: BufReader::new(s.try_clone()?), w: s }))
     }
@@ -174,5 +185,49 @@ impl Conn {
             wipe_value(&mut v);
             r.context("writing the output")?;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::os::unix::net::UnixListener;
+
+    /// The shared client of the overlay (events, panels, `cancel_direct`) sends nothing to a process of another uid (review
+    /// of block 9a, S1): with another uid than the one of the listener, both entries fail and the listener reads end of
+    /// file and nothing else.
+    #[test]
+    fn the_shared_client_sends_nothing_to_a_process_of_another_user() {
+        let dir = std::env::temp_dir().join(format!("dictate-client-other-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("control.sock");
+        let l = UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            (0..2)
+                .map(|_| {
+                    let (mut s, _) = l.accept().unwrap();
+                    let mut got = Vec::new();
+                    s.read_to_end(&mut got).unwrap();
+                    got
+                })
+                .collect::<Vec<_>>()
+        });
+        let other = crate::peer::own_uid().wrapping_add(1);
+        let e = connect_as(&sock, other).unwrap_err();
+        assert!(format!("{e:#}").contains(crate::peer::OTHER_USER), "{e:#}");
+        let e = Conn::open_as(&sock, other).err().expect("refused");
+        assert!(format!("{e:#}").contains(crate::peer::OTHER_USER), "{e:#}");
+        assert!(server.join().unwrap().iter().all(Vec::is_empty), "nothing may reach a process of another user");
+        // the own uid: connected
+        let l = std::thread::spawn({
+            let _ = std::fs::remove_file(&sock);
+            let l = UnixListener::bind(&sock).unwrap();
+            move || drop(l.accept().unwrap())
+        });
+        assert!(connect(&sock).unwrap().is_some());
+        l.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
