@@ -216,9 +216,22 @@ fn mobile_prefix(d: &str, lists: &[Mobile]) -> Option<&'static str> {
     lists.iter().find_map(|m| m.prefixes.iter().find(|p| d.starts_with(**p) && (m.min..=m.max).contains(&d.len())).copied())
 }
 
+/// The mobile lists of every region. Pair collection (`phone`) looks at all of them: a number spoken in pairs stays one
+/// digit string whatever the region (an Austrian number in Germany, which the service fills until the region option
+/// exists), and a prefix of one region is the start of landline numbers in another (`01 71…` Vienna, `0661` Fulda,
+/// `069` Frankfurt, `07242` Wels), so the collection has to defend itself against a count after the number instead
+/// (`phone`, review of PR #81 R1 and PR #84 S6).
+const ALL_MOBILE: [&[Mobile]; 3] = [MOBILE_DE, MOBILE_AT, MOBILE_CH];
+
 /// The shortest valid length for a number starting with a mobile prefix of any region, if it starts with one.
 fn known_prefix_min(d: &str) -> Option<usize> {
-    [MOBILE_DE, MOBILE_AT, MOBILE_CH].iter().flat_map(|l| l.iter()).filter(|m| m.prefixes.iter().any(|p| d.starts_with(p))).map(|m| m.min).min()
+    ALL_MOBILE.iter().flat_map(|l| l.iter()).filter(|m| m.prefixes.iter().any(|p| d.starts_with(p))).map(|m| m.min).min()
+}
+
+/// `d` starts with a mobile prefix of some region and has a length that region's numbering plan allows (too short and
+/// too long both fail: `06912345620` is no CH mobile number).
+fn known_number(d: &str) -> bool {
+    ALL_MOBILE.iter().flat_map(|l| l.iter()).any(|m| m.prefixes.iter().any(|p| d.starts_with(p)) && (m.min..=m.max).contains(&d.len()))
 }
 
 /// Words that announce a code or number; after them four spoken digits are a digit string (`PIN vier sieben eins zwei`).
@@ -366,6 +379,17 @@ impl<'w, 'a> Parser<'w, 'a> {
     /// Word `k` exists and can continue an expression: no mark between it and the word before.
     fn joinable(&self, k: usize) -> bool {
         k > 0 && k < self.w.len() && self.w[k - 1].trail.is_empty() && self.w[k].lead.is_empty()
+    }
+
+    /// Word `k` is a number word of 10 to 999 (a group of a phone number spoken in pairs), not a digit.
+    fn card_group(&self, k: usize) -> bool {
+        digit_word(&self.w[k].norm).is_none() && self.w[k].card.is_some_and(|v| (10..=999).contains(&v))
+    }
+
+    /// Word `k` is a noun that follows a number: it continues the expression, is capitalised (any word in lowercase-only
+    /// text) and is no number itself.
+    fn count_noun(&self, k: usize) -> bool {
+        self.noun(k) && self.w[k].card.is_none() && digit_word(&self.w[k].norm).is_none()
     }
 
     fn is(&self, k: usize, norm: &str) -> bool {
@@ -640,8 +664,14 @@ impl<'w, 'a> Parser<'w, 'a> {
                 } else {
                     break;
                 };
-                // Past the shortest length, a number before a noun is a count („… sechsundfünfzig zwanzig Leute“)
-                if len + g.len() > 13 || (len >= min && self.noun(next)) {
+                // A group before a noun is a count („… fünf sechs zwanzig Leute“), also in a number that is still too
+                // short: the Vienna landline `01 71 …` has nine digits and starts like a German mobile number. A
+                // group of single digits stays (`null sieben neun … sieben Leute` is not touched here)
+                // Only the first group: after groups in pairs the number may well end before a noun (`0171 12 34 56 70
+                // Leute`), and a number that is complete already refuses a count by its length below
+                let count = groups.is_empty() && self.card_group(end) && self.count_noun(next);
+                // Past the shortest length, a number before a noun is a count as well
+                if len + g.len() > 13 || (len >= min && self.noun(next)) || count {
                     break;
                 }
                 len += g.len();
@@ -649,8 +679,8 @@ impl<'w, 'a> Parser<'w, 'a> {
                 end = next;
             }
             let all = format!("{run}{}", groups.concat());
-            if known_prefix_min(&all).is_none_or(|m| all.len() < m) {
-                // Not a whole number: the groups stay words
+            if !known_number(&all) {
+                // Not a whole number (too short, or too long for every numbering plan): the groups stay words
                 groups.clear();
                 end = e;
             }

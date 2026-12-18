@@ -15,6 +15,13 @@
 # - version 1 (18.12.2026, review of PR #81): rows n53-n72, a78 and a79. n12 runs in AT only, because each region now
 #   groups only its own mobile prefixes (an Austrian prefix is a German area code); n20 names its source. No
 #   expectation changed.
+# - version 1 (18.12.2026, block G2): rows p07-p41, m01-m12, a12, a14-a16, a23, a80-a96, g01-g08, n73 and n74 for the new
+#   commands 8 to 20 (4.1), the pause-comma rule, the gender glue (D4) and two findings of the G3 re-check (R1, R4). CH
+#   rows hold the guillemets and Swiss spelling; `*` rows have no ß in their output. No expectation changed.
+# - version 1 (18.12.2026, review of PR #84): rows g09-g16, q01-q10, m13-m16, a97-a107 and n75-n82; m08 changed (the
+#   recognizer comma before a spoken dash is dropped); p30 and a93 changed (B1, decision of Daniel: `drei Punkte` is no
+#   command any more, it stays words).
+# - version 1 (18.12.2026, re-check of PR #84): rows a108-a113, n83-n86 and g17-g24. No expectation changed.
 id	region	class	input	expected	decision	note
 p01	*	punct	Das ist erledigt Punkt	Das ist erledigt.		
 p02	AT	punct	Das passt Beistrich danke	Das passt, danke		Beistrich: Austrian form of the comma
@@ -194,3 +201,139 @@ a78	*	ambiguity	Ich warte auf Brüssel Punkt EU und USA streiten	Ich warte auf B
 a79	*	ambiguity	Die Seite ist beispiel Punkt AT	Die Seite ist beispiel.at		rule 3: all-capital TLD after a lowercase label
 n71	*	number	Es ist Viertel nach acht Uhr	Es ist Viertel nach acht Uhr		colloquial time stays words
 n72	*	number	wir treffen uns um acht uhr zwei leute kommen mit	wir treffen uns um 8 uhr zwei leute kommen mit	D2	without capitals every word may be the noun
+p07	*	punct	die Bus Bindestrich Haltestelle	die Bus-Haltestelle		
+p08	*	punct	Er kam Gedankenstrich viel zu spät Gedankenstrich doch noch	Er kam – viel zu spät – doch noch		dash with spaces
+p09	DE,AT	punct	Sie sagte Anführungszeichen auf ja Anführungszeichen zu	Sie sagte „ja“		
+p10	CH	punct	Sie sagte Anführungszeichen auf ja Anführungszeichen zu	Sie sagte «ja»		CH quotes
+p11	*	punct	Die Liste Klammer auf Stand Mai Klammer zu ist fertig	Die Liste (Stand Mai) ist fertig		
+p12	*	punct	Ruf mich, Klammer auf, ab Montag, Klammer zu, wieder an.	Ruf mich (ab Montag) wieder an.		Whisper pause commas around brackets are dropped
+p13	*	punct	Und dann Auslassungspunkte	Und dann …		
+p14	*	punct	ja Schrägstrich nein	ja/nein		
+p15	*	punct	wie geht Apostroph s	wie geht's		
+p16	*	punct	max Unterstrich test	max_test		
+p17	*	punct	info Klammeraffe beispiel Punkt org	info@beispiel.org		
+p18	*	punct	siehe eckige Klammer auf Anhang eckige Klammer zu	siehe [Anhang]		
+p19	DE,AT	punct	Er sagte Anführungszeichen unten hallo Anführungszeichen oben	Er sagte „hallo“		second spoken form
+p20	CH	punct	Er sagte Anführungszeichen unten hallo Anführungszeichen oben	Er sagte «hallo»		
+p21	DE,AT	punct	Er sagte Anführung auf hallo Anführung zu	Er sagte „hallo“		
+p22	CH	punct	Er sagte Anführung auf hallo Anführung zu	Er sagte «hallo»		
+p23	DE,AT	punct	Er sagte Gänsefüßchen auf hallo Gänsefüßchen zu	Er sagte „hallo“		
+p24	CH	punct	Er sagte Gänsefüßchen auf hallo Gänsefüßchen zu	Er sagte «hallo»		
+p25	CH	punct	Er sagte Gänsefüsschen auf hallo Gänsefüsschen zu	Er sagte «hallo»		Swiss spelling of the phrase
+p26	DE,AT	punct	Er sagte Gänsefüsschen auf hallo Gänsefüsschen zu	Er sagte „hallo“		ss matches ß in every region
+p27	*	punct	Die Liste Klammer öffnen Stand Mai Klammer schließen ist fertig	Die Liste (Stand Mai) ist fertig		
+p28	*	punct	Die Liste Klammer öffnen Stand Mai Klammer schliessen ist fertig	Die Liste (Stand Mai) ist fertig		Swiss spelling of the phrase
+p29	*	punct	Die Liste runde Klammer auf Stand Mai runde Klammer zu ist fertig	Die Liste (Stand Mai) ist fertig		
+p30	*	punct	Und dann Auslassungspunkte Ende	Und dann … Ende		Auslassungspunkte in the middle of a sentence
+p31	*	punct	info At-Zeichen beispiel Punkt org	info@beispiel.org		
+p32	*	punct	info At Zeichen beispiel Punkt org	info@beispiel.org		recognizer spelling of At-Zeichen
+p33	*	punct	Der Satz ist zu Ende Punkt Und dann Auslassungspunkte Ende	Der Satz ist zu Ende. Und dann … Ende		a capital after the ellipsis stays as written
+p34	*	punct	Preis Sternchen siehe unten	Preis* siehe unten		asterisk glued to the word before
+p36	DE,AT	punct	Hallo Klammer auf Anführungszeichen auf Welt Anführungszeichen zu Klammer zu	Hallo („Welt“)		nested
+p37	CH	punct	Hallo Klammer auf Anführungszeichen auf Welt Anführungszeichen zu Klammer zu	Hallo («Welt»)		nested, CH
+p38	*	punct	Das ist ein Ausrufzeichen Doppelpunkt Hallo Ausrufzeichen	Das ist ein Ausrufzeichen: Hallo!		Ausrufzeichen (Duden: AT, and CH next to Ausrufezeichen); after ein it stays a noun
+p39	*	punct	Super Ausrufzeichen	Super!		
+m01	*	pause	Ruf mich Komma Klammer auf ab Montag Klammer zu	Ruf mich, (ab Montag)		a spoken Komma before a bracket stays
+m02	*	pause	Ruf mich, Komma Klammer auf ab Montag Klammer zu	Ruf mich, (ab Montag)		pair of m01: the recognizer wrote the comma and the spoken Komma follows
+m03	DE,AT	pause	Er sagte, Anführungszeichen auf, hallo, Anführungszeichen zu, und ging.	Er sagte „hallo“ und ging.		pause commas around quotes
+m04	CH	pause	Er sagte, Anführungszeichen auf, hallo, Anführungszeichen zu, und ging.	Er sagte «hallo» und ging.		
+m05	*	pause	Es ist fertig Klammer auf Stand Mai Klammer zu. Neuer Satz	Es ist fertig (Stand Mai). Neuer Satz		a sentence mark after a closing bracket stays
+m06	*	pause	Es ist fertig Klammer auf Stand Mai Klammer zu, Neuer Satz	Es ist fertig (Stand Mai) Neuer Satz		a pause comma after a closing bracket is dropped
+m07	DE,AT	pause	Liebe Grüße, neue Zeile, Klammer auf Anna Klammer zu	Liebe Grüße,\n(Anna)		the comma before a line break stays
+m08	*	pause	Das ist gut, Gedankenstrich, wirklich	Das ist gut – wirklich		the recognizer pause comma before a spoken dash is dropped (review of PR #84, S3)
+m09	*	pause	Ruf mich. Klammer auf ab Montag Klammer zu	Ruf mich. (ab Montag)		only a comma is dropped before a bracket
+m10	*	pause	Ruf mich, Klammer auf, ab Montag, Klammer zu? Ja.	Ruf mich (ab Montag)? Ja.		a question mark after the closing bracket stays
+m11	*	pause	Ist das alles? Klammer auf, ja, Klammer zu	Ist das alles? (ja)		
+a12	*	ambiguity	Die Klammer hält nicht	Die Klammer hält nicht		
+a14	*	gender	Die Lehrer Doppelpunkt innen kommen	Die Lehrer:innen kommen	D4	
+a15	*	gender	Die Lehrer Sternchen innen kommen	Die Lehrer*innen kommen	D4	
+a16	*	gender	Die Kolleg Unterstrich innen kommen	Die Kolleg_innen kommen	D4	
+a23	*	gender	Folgendes Doppelpunkt in der Schule	Folgendes: in der Schule	D4	the singular in is the preposition
+g01	*	gender	Liebe Kolleg Doppelpunkt Innen und Kolleg Sternchen innen	Liebe Kolleg:innen und Kolleg*innen	D4	innen stays lowercase
+g02	*	gender	Die Lehrer Doppelpunkt, innen kommen	Die Lehrer:innen kommen	D4	a recognizer pause comma after the command is dropped
+g04	*	gender	Doppelpunkt innen	: innen	D4	without a word before it the command is an ordinary colon
+g05	*	gender	Das Sternchen innen fehlt	Das Sternchen innen fehlt	D4	rule 6 first: a determiner makes the noun a word
+g06	*	gender	Die Lehrer Doppelpunkt Innen	Die Lehrer:innen	D4	at the end of the dictation
+g07	*	gender	Die Lehrer:innen kommen	Die Lehrer:innen kommen	D4	a form the recognizer already wrote stays
+g08	*	gender	Liebe Leute Doppelpunkt in der Schule	Liebe Leute: in der Schule	D4	the singular is never a gender mark
+a80	*	ambiguity	Die Klammer auf dem Tisch ist rot	Die Klammer auf dem Tisch ist rot		rule 6 for a bracket phrase
+a81	*	ambiguity	Es gibt drei Punkte zu klären	Es gibt drei Punkte zu klären		`drei Punkte` is no command (B1: removed from the table)
+a82	*	ambiguity	Das sind die drei Punkte	Das sind die drei Punkte		rule 6: plural determiner before drei Punkte
+a83	*	ambiguity	Der Schrägstrich fehlt	Der Schrägstrich fehlt		
+a84	*	ambiguity	Das Sternchen fehlt	Das Sternchen fehlt		
+a85	*	ambiguity	Der Unterstrich fehlt	Der Unterstrich fehlt		
+a86	*	ambiguity	Der Gedankenstrich ist zu lang	Der Gedankenstrich ist zu lang		
+a87	*	ambiguity	Der Apostroph fehlt	Der Apostroph fehlt		
+a88	*	ambiguity	Die Auslassungspunkte sind falsch	Die Auslassungspunkte sind falsch		
+a89	*	ambiguity	Das At-Zeichen fehlt	Das At-Zeichen fehlt		
+a90	*	ambiguity	Der Klammeraffe fehlt	Der Klammeraffe fehlt		
+a91	*	ambiguity	Die Anführungszeichen unten fehlen	Die Anführungszeichen unten fehlen		plural determiner before a two-word phrase
+a92	*	ambiguity	Ein Gänsefüsschen auf dem Blatt	Ein Gänsefüsschen auf dem Blatt		
+a93	*	ambiguity	Und dann drei Punkte	Und dann drei Punkte		`drei Punkte` at the end stays words
+a94	*	ambiguity	Das ist die eckige Klammer auf dem Tisch	Das ist die eckige Klammer auf dem Tisch		adjective between the determiner and the noun
+a95	*	ambiguity	Hallo Klammer auf Stand Mai Klammer zu Ende	Hallo (Stand Mai) Ende		minimal pair of a80: a capital word before the phrase
+a96	*	ambiguity	Wir brauchen die Sternchen	Wir brauchen die Sternchen		plural of a diminutive
+n73	AT	number	Die Nummer ist null eins sieben eins zwei drei vier fünf sechs zwanzig Leute	Die Nummer ist 017123456 20 Leute	D3	Vienna landline of nine digits: a count after it is no group (review of PR #81, R1)
+n74	*	number	Ich habe ein Uhr Problem	Ich habe 1 Uhr Problem	D2	a full hour: ein before Uhr is the number, as in n47 (review of PR #81, R4)
+m12	CH	pause	Liebe Grüsse, neue Zeile, Klammer auf Anna Klammer zu	Liebe Grüsse,\n(Anna)		CH twin of m07
+p40	*	punct	Super Rufzeichen	Super!		Rufzeichen (Duden: Austrian) stays active in every region
+p41	DE,CH	punct	Das passt Beistrich danke	Das passt Beistrich danke		Beistrich is the Austrian comma only
+g09	*	gender	Hinweis Doppelpunkt innen bitte Schuhe ausziehen	Hinweis: innen bitte Schuhe ausziehen	D4	innen is an adverb here, no person noun before (review of PR #84, S1)
+g10	*	gender	Wichtig Doppelpunkt innen und oben streichen	Wichtig: innen und oben streichen	D4	S1
+g11	*	gender	Wir fahren in die Stadt Doppelpunkt innen ist es warm	Wir fahren in die Stadt: innen ist es warm	D4	S1
+g12	*	gender	Um acht Uhr Doppelpunkt innen	Um 8 Uhr: innen	D4	never after a number or Uhr
+g13	*	gender	Die Lehrer, Doppelpunkt innen kommen	Die Lehrer:innen kommen	D4	a recognizer pause comma before the command is dropped
+g14	*	gender	Die Lehrer Doppelpunkt Innenstadt	Die Lehrer: Innenstadt	D4	innen only as a whole word
+g15	*	gender	die lehrer doppelpunkt innen kommen	die lehrer:innen kommen	D4	lowercase-only input
+g16	*	gender	Die Ärzt Sternchen innen kommen	Die Ärzt*innen kommen	D4	a stem on the person list
+q01	DE,AT	quote	Anführungszeichen auf Ja Anführungszeichen zu, sagte er.	„Ja“, sagte er.		the comma before an accompanying clause stays (review of PR #84, S2)
+q02	CH	quote	Anführungszeichen auf Ja Anführungszeichen zu, sagte er.	«Ja», sagte er.		
+q03	DE,AT	quote	Er sagte. Anführungszeichen auf. Hallo. Anführungszeichen zu.	Er sagte. „Hallo.“		no second period behind a quote that ends with one (S4)
+q04	DE,AT	quote	Er sagte Anführungszeichen auf Hallo Punkt Anführungszeichen zu.	Er sagte „Hallo.“		spoken Punkt and recognizer period (S4)
+q05	CH	quote	Er sagte Anführungszeichen auf Hallo Punkt Anführungszeichen zu.	Er sagte «Hallo.»		
+q06	DE,AT	quote	Er sagte Anführungszeichen auf Hallo Ausrufezeichen Anführungszeichen zu und ging	Er sagte „Hallo!“ und ging		the next word keeps its case after ?“ or !“ (N2)
+q07	DE,AT	quote	Er sagte Anführungszeichen auf Hallo Anführungszeichen zu. Danach ging er	Er sagte „Hallo“. Danach ging er		a sentence mark behind a quote without its own stays
+q08	DE,AT	quote	Er sagte Anführungszeichen auf Hallo Anführungszeichen zu, und ging	Er sagte „Hallo“ und ging		no comma before a conjunction
+q09	*	quote	Wenn du Zeit hast, Klammer auf, morgen, Klammer zu, komm vorbei.	Wenn du Zeit hast (morgen) komm vorbei.		known limit: the pause comma after a closing bracket is dropped (p12), a grammatical comma is lost (S2, for G4)
+q10	*	quote	Er kam Klammer auf war das Zufall Fragezeichen Klammer zu.	Er kam (war das Zufall?).		a period behind a closing bracket stays
+m13	*	pause	Das ist gut Komma Gedankenstrich wirklich	Das ist gut, – wirklich		a spoken Komma before a dash stays
+m14	*	pause	Hallo, Auslassungspunkte	Hallo, …		the comma before an ellipsis stays (for G4)
+m15	*	pause	Kommst du Auslassungspunkte?	Kommst du …?		a question mark after an ellipsis stays (S5)
+m16	*	pause	Kommst du Auslassungspunkte.	Kommst du …		a period after an ellipsis is dropped
+a97	*	ambiguity	Mit Apostroph schreibt man das	Mit Apostroph schreibt man das		a command noun right after mit, ohne, für or in is a word (S8)
+a98	*	ambiguity	Mit Sternchen bitte	Mit Sternchen bitte		
+a99	*	ambiguity	Das steht in Anführungszeichen oben im Text	Das steht in Anführungszeichen oben im Text		
+a100	*	ambiguity	Der Text steht in Klammer auf Seite drei	Der Text steht in Klammer auf Seite drei		
+a101	*	ambiguity	Er schreibt es ohne Bindestrich	Er schreibt es ohne Bindestrich		
+a102	*	ambiguity	Der Text steht Klammer auf Seite drei Klammer zu	Der Text steht (Seite drei)		minimal pair of a100
+n75	*	number	Die Nummer ist null sechs sechs eins eins zwei drei vier fünf zwanzig Leute	Die Nummer ist 066112345 20 Leute	D3	Fulda landline of nine digits (PR #84, S6)
+n76	*	number	Die Nummer ist null sechs neun eins zwei drei vier fünf sechs zwanzig Leute	Die Nummer ist 069123456 20 Leute	D3	Frankfurt landline
+n77	*	number	Die Nummer ist null sechs neun eins zwei drei vier fünf sechs zwanzig	Die Nummer ist 069123456 20	D3	longer than every numbering plan: the group stays a number of its own
+n78	*	number	Die Nummer ist null sieben zwei vier zwei eins zwei drei vier zwanzig Leute	Die Nummer ist 072421234 20 Leute	D3	Wels landline
+n79	*	number	Die Nummer ist null sieben drei zwei eins zwei drei vier fünf zwanzig Leute	Die Nummer ist 073212345 20 Leute	D3	Linz landline
+n80	AT	number	Die Nummer ist null eins sieben eins zwölf vierunddreißig sechsundfünfzig siebzig	Die Nummer ist 017112345670	D3	Vienna number in pairs stays one digit string
+n81	DE	number	Die Nummer ist null eins sieben eins zwölf vierunddreißig sechsundfünfzig siebzig	Die Nummer ist 0171 12 34 56 70	D3	the German mobile list groups it
+n82	AT	number	Die Nummer ist null sechs sechs vier zwölf vierunddreißig sechsundfünfzig zwanzig Leute	Die Nummer ist 0664 12 34 56 20 Leute	D3	a whole number does not take a count after it
+a103	*	ambiguity	Die Mannschaft holte drei Punkte.	Die Mannschaft holte drei Punkte.		review of PR #84, B1
+a104	*	ambiguity	Bitte beachte folgende drei Punkte.	Bitte beachte folgende drei Punkte.		B1
+a105	*	ambiguity	Das Spiel endete zwei zu eins und wir haben drei Punkte.	Das Spiel endete zwei zu eins und wir haben drei Punkte.		B1
+a106	*	ambiguity	Wir brauchen noch drei Punkte?	Wir brauchen noch drei Punkte?		B1
+a107	*	ambiguity	Er holte drei Punkte	Er holte drei Punkte		B1
+a108	*	ambiguity	Kommst du mit Fragezeichen	Kommst du mit?		verb particle mit before a spoken mark stays a command (re-check of PR #84, I1)
+a109	*	ambiguity	Ich komme mit Punkt	Ich komme mit.		I1
+a110	*	ambiguity	Ich nehme dich mit Punkt Neuer Absatz Bis bald	Ich nehme dich mit.\n\nBis bald		I1
+a111	*	ambiguity	Kommst du heute mit Fragezeichen Ich hoffe es Punkt	Kommst du heute mit? Ich hoffe es.		I1
+a112	*	ambiguity	Kommst du mit Komma oder bleibst du	Kommst du mit, oder bleibst du		I1
+a113	*	ambiguity	Ich bin dabei und mache mit Ausrufezeichen	Ich bin dabei und mache mit!		I1
+n83	DE	number	Die Nummer ist null eins sieben eins zwölf vierunddreißig sechsundfünfzig siebzig Leute	Die Nummer ist 0171 12 34 56 70 Leute	D3	pairs before a noun stay one number (re-check of PR #84, S-a)
+n84	DE	number	Die Nummer ist null eins fünf eins zwölf vierunddreißig sechsundfünfzig siebzig Minuten	Die Nummer ist 0151 12 34 56 70 Minuten	D3	S-a
+n85	DE	number	Die Nummer ist null eins sieben eins zwölf vierunddreißig sechsundfünfzig zwanzig Uhr	Die Nummer ist 0171 12 34 56 20 Uhr	D3	S-a
+n86	AT	number	Die Nummer ist null sechs sechs vier zwölf vierunddreißig sechsundfünfzig Euro	Die Nummer ist 0664 12 34 56 Euro	D3	S-a
+g17	*	gender	Der Keller Doppelpunkt innen ist es feucht	Der Keller: innen ist es feucht	D4	not a person noun (re-check of PR #84, S-b)
+g18	*	gender	Im Winter Doppelpunkt innen ist es warm	Im Winter: innen ist es warm	D4	S-b: a singular preposition before the noun
+g19	*	gender	Der Fehler Doppelpunkt innen ist das Kabel lose	Der Fehler: innen ist das Kabel lose	D4	S-b
+g20	*	gender	Hallo Peter Doppelpunkt innen ist alles fertig	Hallo Peter: innen ist alles fertig	D4	S-b: a first name
+g21	*	gender	Das Zimmer Doppelpunkt innen ist es dunkel	Das Zimmer: innen ist es dunkel	D4	S-b
+g22	*	gender	Die Köch Doppelpunkt innen kommen	Die Köch:innen kommen	D4	S-b: a stem the first fix missed
+g23	*	gender	Die Beamt Sternchen innen kommen	Die Beamt*innen kommen	D4	S-b
+g24	*	gender	Die Meinung der Lehrer Doppelpunkt innen	Die Meinung der Lehrer:innen	D4	genitive plural with der

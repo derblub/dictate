@@ -32,7 +32,7 @@ use dictate_finish::{process, FinishOptions};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-/// A synthetic German dictation of exactly 300 words with commands, determiners, numbers and plain text.
+/// A synthetic German dictation of exactly 300 words with commands (also brackets, quotes and gender forms), determiners, numbers and plain text.
 fn dictation() -> String {
     const PARTS: &[&str] = &[
         "Sehr geehrte Damen und Herren Komma neuer Absatz",
@@ -46,6 +46,9 @@ fn dictation() -> String {
         "Das kostet vierundzwanzig Euro neunzig und wir treffen uns um acht Uhr fünfzehn Punkt",
         "Am fünften Mai zweitausendachtundzwanzig kamen fünfundzwanzigtausend Leute Punkt",
         "Version zwei Punkt eins hat fünfzig Prozent mehr Seiten Punkt",
+        "Sie sagte Anführungszeichen auf ja Anführungszeichen zu Komma und ging Punkt",
+        "Die Liste Klammer auf Stand Mai Klammer zu ist fertig Punkt",
+        "Die Lehrer Doppelpunkt innen kommen und ja Schrägstrich nein Auslassungspunkte",
     ];
     let words: Vec<&str> = PARTS.iter().flat_map(|p| p.split_whitespace()).cycle().take(300).collect();
     words.join(" ")

@@ -186,6 +186,23 @@ mod tests {
     }
 
     #[test]
+    fn marks_of_the_glued_commands_survive_strip() {
+        // Quotes, dash and ellipsis are strippable characters; the command marks them with KEEP
+        let p = terminal();
+        let lang = crate::lang::Lang::from_code("de");
+        let cases = [
+            ("Er sagte Anführungszeichen auf ja Anführungszeichen zu", "er sagte „ja“"),
+            ("Und dann Auslassungspunkte", "und dann …"),
+            ("Er kam Gedankenstrich doch", "er kam – doch"),
+            ("wie geht Apostroph s", "wie geht's"),
+        ];
+        for (spoken, want) in cases {
+            let crate::commands::Outcome::Text(t) = crate::commands::apply(spoken, lang) else { panic!("text expected") };
+            assert_eq!(apply(&t, &p).replace(KEEP, ""), want, "{spoken}");
+        }
+    }
+
+    #[test]
     fn capitalize_first_and_keep() {
         let p = ProfileCfg { capitalize_first: true, ..ProfileCfg::default() };
         assert_eq!(apply("„hallo welt.", &p), "„Hallo welt.");

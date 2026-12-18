@@ -59,6 +59,11 @@
 //!   item ([`Rule::AgendaItem`]).
 //! - 8 otherwise: command.
 //!
+//! Gender forms (4.6, D4): `Doppelpunkt`, `Sternchen` and `Unterstrich` right before `innen` are glued on both sides and
+//! `innen` stays lowercase ([`Rule::GenderGlue`]); never generated, only when spoken.
+//!
+//! Rule 6 also covers the phrases of block G2 (`die Klammer auf der Seite`, `der Schrägstrich fehlt`, `die Sternchen`).
+//!
 //! Scratch (`alles löschen` and its variants) has its own guard (decision D7). It counts only at the end of the
 //! dictation or right before a sentence mark of the recognizer, and it is ordinary text
 //! - after a modal or auxiliary verb of the same clause (the whole clause when the recognizer wrote marks, otherwise
@@ -107,6 +112,10 @@ pub enum Rule {
     ScratchQuestion,
     /// Scratch never inside quotation marks („„Alles löschen!““)
     ScratchQuote,
+    /// D4, 4.6: `Doppelpunkt`, `Sternchen` and `Unterstrich` right before `innen` are a gender mark glued on both sides
+    GenderGlue,
+    /// 5.1 rule 6 extended: a command noun right after `mit`, `ohne`, `für` or `in` is a word
+    Preposition,
 }
 
 impl Rule {
@@ -127,6 +136,8 @@ impl Rule {
         Rule::ScratchNegation,
         Rule::ScratchQuestion,
         Rule::ScratchQuote,
+        Rule::GenderGlue,
+        Rule::Preposition,
     ];
 }
 
@@ -177,15 +188,28 @@ const HEAD_GENDER: &[(&str, Gender)] = &[
     ("neuzeile", F),
     ("zeilenumbruch", M),
     ("absatz", M),
+    ("gedankenstrich", M),
+    ("anführungszeichen", N),
+    ("anführung", F),
+    ("gänsefüsschen", N),
+    ("klammer", F),
+    ("auslassungspunkte", Pl),
+    ("schrägstrich", M),
+    ("apostroph", M),
+    ("sternchen", N),
+    ("unterstrich", M),
+    ("klammeraffe", M),
+    ("zeichen", N),
+    ("at-zeichen", N),
 ];
 
 pub fn gender_of(head: &str) -> Option<Gender> {
     HEAD_GENDER.iter().find(|(w, _)| *w == head).map(|(_, g)| *g)
 }
 
-/// The plural of the head noun is the same word („die Fragezeichen“): every `…zeichen`.
+/// The plural of the head noun is the same word („die Fragezeichen“, „die Sternchen“): every `…zeichen` and `…chen`.
 pub fn plural_same(head: &str) -> bool {
-    head.ends_with("zeichen")
+    head.ends_with("zeichen") || head.ends_with("chen")
 }
 
 /// Determiners and the gender and adjective ending each one allows (any case): „der“ is masculine nominative (der neue
@@ -513,6 +537,85 @@ pub(crate) fn before_time(toks: &[Tok], i: usize) -> bool {
 pub(crate) fn agenda_item(toks: &[Tok], i: usize) -> bool {
     let after = i == 0 || (!toks[i - 1].trailing_mark && matches!(toks[i - 1].norm.as_str(), "zu" | "unter"));
     after && !toks[i].trailing_mark && toks.get(i + 1).is_some_and(number)
+}
+
+/// 4.6, decision D4: the word after the command at `i - 1` is `innen` (plural gender forms only; the singular `in` is
+/// the preposition: „Folgendes Doppelpunkt in der Schule“ is an ordinary colon).
+pub(crate) fn gender_suffix(toks: &[Tok], i: usize) -> bool {
+    toks.get(i).is_some_and(|t| t.norm == "innen")
+}
+
+/// Endings of person nouns that take a gender form (`Lehrer`, `Student`, `Konsument`, `Jurist`, `Ingenieur`, `Autor`,
+/// `Lehrling`).
+const PERSON_ENDINGS: &[&str] = &["er", "ent", "ant", "ist", "eur", "or", "ling"];
+/// Stems of person nouns that take `innen` and do not end like [`PERSON_ENDINGS`] (`Kolleg:innen`).
+const PERSON_STEMS: &[&str] = &["kolleg", "ärzt", "kund", "gäst", "expert", "pädagog", "freund", "anwält", "nachbar", "köch", "beamt"];
+/// Words before a noun that mark it as a singular (`das Zimmer`, `im Winter`, `ein Fehler`); `der` is missing on
+/// purpose, it is also the genitive plural (`die Rechte der Lehrer:innen`).
+const SINGULAR_BEFORE: &[&str] = &["das", "dem", "im", "am", "zum", "beim", "vom", "ein", "einem", "einen", "kein", "keinem", "mein", "dein", "sein", "unser"];
+/// Nouns and first names that end like a person noun but are none. A short list of the common cases (`Der Keller
+/// Doppelpunkt innen ist es feucht`, `Hallo Peter Doppelpunkt innen`); everything else stays a limit.
+const NOT_PERSONS: &[&str] = &[
+    "keller",
+    "winter",
+    "sommer",
+    "fehler",
+    "zimmer",
+    "motor",
+    "container",
+    "rauchmelder",
+    "computer",
+    "monitor",
+    "server",
+    "router",
+    "ordner",
+    "wasser",
+    "peter",
+    "walter",
+    "werner",
+    "rainer",
+    "dieter",
+    "günter",
+    "oliver",
+    "viktor",
+    "oscar",
+    "rudolf",
+];
+
+/// The word before a gender mark looks like a person noun: capitalised (or any word in lowercase-only input), ending
+/// like one of [`PERSON_ENDINGS`] or one of [`PERSON_STEMS`], and with no mark but a pause comma behind it. This keeps
+/// `Hinweis Doppelpunkt innen bitte` and `Um acht Uhr Doppelpunkt innen` ordinary text (review of PR #84, S1).
+pub(crate) fn person_noun(t: &Tok, before: Option<&Tok>, all_lower: bool) -> bool {
+    let core = t.orig.trim_end_matches(|c: char| !c.is_alphanumeric());
+    if t.trailing_mark && !t.orig.ends_with(',') {
+        return false;
+    }
+    if !core.chars().all(char::is_alphabetic) || !(all_lower || core.starts_with(char::is_uppercase)) {
+        return false;
+    }
+    let w = core.to_lowercase();
+    // A singular article or a contracted preposition right before the noun makes it a singular (`im Winter`, `das
+    // Zimmer`): the gender plurals come with `die`, `der` (genitive), an adjective or no article
+    if before.is_some_and(|b| !b.trailing_mark && SINGULAR_BEFORE.contains(&b.norm.as_str())) {
+        return false;
+    }
+    if NOT_PERSONS.contains(&w.as_str()) {
+        return false;
+    }
+    PERSON_STEMS.contains(&w.as_str()) || (w.chars().count() > 3 && PERSON_ENDINGS.iter().any(|e| w.ends_with(e)))
+}
+
+/// The comma of the recognizer behind a closing quote is kept when an accompanying clause follows (`„Ja“, sagte er.`):
+/// the next word is written lowercase and is no conjunction (`„hallo“ und ging` has no comma).
+pub(crate) fn closing_comma(last: &Tok, next: Option<&Tok>) -> Option<char> {
+    let comma = last.trailing_mark && last.orig.ends_with(',');
+    let accompanying = next.is_some_and(|n| n.orig.starts_with(char::is_lowercase) && !matches!(n.norm.as_str(), "und" | "oder" | "and" | "or"));
+    (comma && accompanying).then_some(',')
+}
+
+/// Prepositions that take a noun right after them, so a command word there is the noun (`mit Sternchen`, `ohne Komma`).
+pub(crate) fn after_preposition(toks: &[Tok], i: usize) -> bool {
+    i > 0 && !toks[i - 1].trailing_mark && matches!(toks[i - 1].norm.as_str(), "mit" | "ohne" | "für" | "in")
 }
 
 /// English articles before a single punctuation word („the period“, „a comma“).
