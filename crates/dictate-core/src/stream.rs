@@ -109,6 +109,9 @@ impl Default for SessionOptions {
 }
 
 /// End of `s` with at most `max` characters, starting at a word boundary (the whole string if it is short enough).
+///
+/// `dictate_finish::vocabulary::tail_chars` is a copy (that crate does not link the core); the test
+/// `tests/tail_chars_copies.rs` of the root package runs both with the same input. Change both copies together.
 pub fn tail_chars(s: &str, max: usize) -> String {
     let n = s.chars().count();
     if n <= max {

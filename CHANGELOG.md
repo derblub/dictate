@@ -5,6 +5,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Building from source: `dictate-ui`, `dictate-hotkey` and `dictate-settings` are packages of their own in the workspace
+  (under `crates/`), and the Cargo features `gui` and `ui` are gone. `cargo build --release` still builds all four
+  programs, and the binary names and the units are the same. `scripts/install.sh` installs all four with one feature set (`--cuda`
+  by default, `--cuda --onnx`, or `--cpu`); the CPU build is `--no-default-features --features onnx` (before:
+  `--no-default-features --features gui,ui,onnx`). `cargo install --path .` now installs only `dictate` and leaves the
+  previously installed `dictate-ui`, `dictate-hotkey` and `dictate-settings` in `~/.cargo/bin` in place, so after an update
+  from source run `scripts/install.sh`. Nothing changes for the installed programs.
+
 ### Fixed
 
 - Dictated text no longer reaches a log, with or without `DICTATE_DEBUG`. Before, the debug log of the daemon, the

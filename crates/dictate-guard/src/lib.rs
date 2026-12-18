@@ -35,6 +35,7 @@
 //! (`actions::secrets`, `actions::markdown`, `actions::store`).
 
 pub mod markdown;
+pub mod panic_report;
 mod secret_text;
 pub mod secrets;
 mod wordlist;

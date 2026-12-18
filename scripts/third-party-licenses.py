@@ -152,12 +152,13 @@ def run_metadata():
 
 
 def linked_packages(meta):
-    """Normale Abhängigkeiten vom Wurzelpaket aus (dep_kinds mit kind null), ohne das Wurzelpaket und ohne die übrigen
-    Pakete des Workspace (`crates/`, `source` ist null): sie gehören zu dictate selbst, ihre Abhängigkeiten zählen mit."""
+    """Normale Abhängigkeiten aller Mitglieder des Workspace aus (dep_kinds mit kind null), ohne die Mitglieder selbst
+    (`source` ist null): das Hauptpaket, `crates/` und die Programme der Oberfläche gehören zu dictate selbst, ihre
+    Abhängigkeiten zählen mit. Seit Block 7 des Plans (PLAN-phase-1-core-split.md) sind `dictate-ui`, `dictate-settings` und
+    `dictate-hotkey` eigene Pakete, die Wurzel allein reicht nicht mehr."""
     pkgs = {p["id"]: p for p in meta["packages"]}
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
-    root = meta["resolve"]["root"]
-    seen, stack = set(), [root]
+    seen, stack = set(), list(meta["workspace_members"])
     while stack:
         i = stack.pop()
         if i in seen:
@@ -166,7 +167,6 @@ def linked_packages(meta):
         for d in nodes[i]["deps"]:
             if any(k["kind"] is None for k in d["dep_kinds"]):
                 stack.append(d["pkg"])
-    seen.discard(root)
     return sorted((pkgs[i] for i in seen if pkgs[i]["source"] is not None), key=lambda p: (p["name"], version_key(p["version"])))
 
 

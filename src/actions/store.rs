@@ -47,6 +47,8 @@ use super::Output;
 // The binaries that include this file by path use only part of it.
 #[allow(unused_imports)]
 pub use dictate_guard::{wipe, wipe_bytes, SecretText};
+// `Source` is a wire type (`act_grab`); it lives in `dictate-protocol` since phase 1, block 7
+pub use dictate_protocol::Source;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -67,43 +69,6 @@ pub struct TargetKey {
     /// Basis-URL wie aufgelöst (`AiCfg::resolved`)
     pub base: String,
     pub cloud: bool,
-}
-
-/// Woher der Text einer Sitzung kommt. Entscheidet, welche Aktionen auf ihr laufen dürfen, welcher Schalter gilt und
-/// welche Regel für Geheimnisse (PLAN-palette.md, Aufgabe 9).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Source {
-    /// Markierung (PRIMARY) über Mod+i: Katalog der Textaktionen, Schalter `features.actions`
-    #[default]
-    Selection,
-    /// CLIPBOARD, nur auf die ausdrückliche Absicht `explain_clipboard` der Befehlspalette (Vorschau vor dem Senden)
-    Clipboard,
-    /// Frage aus der Befehlspalette (Absicht `ask`)
-    Question,
-}
-
-impl Source {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Source::Selection => "selection",
-            Source::Clipboard => "clipboard",
-            Source::Question => "question",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Source> {
-        match s {
-            "selection" => Some(Source::Selection),
-            "clipboard" => Some(Source::Clipboard),
-            "question" => Some(Source::Question),
-            _ => None,
-        }
-    }
-
-    /// Gehört die Sitzung der Befehlspalette (Schalter `palette.enabled`, Modell `palette.model`)?
-    pub fn is_palette(self) -> bool {
-        self != Source::Selection
-    }
 }
 
 /// Eine neue Markierung für [`Store::grab`].

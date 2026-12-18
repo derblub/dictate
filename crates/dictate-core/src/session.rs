@@ -372,6 +372,10 @@ impl<T: Transcriber + 'static> Session<T> {
 
     /// Hands a block to the session and returns at once. A block that does not fit into the queue is lost and ends the
     /// session at the gap, with the text before it ([`FeedError::QueueFull`]); a block of another session is ignored.
+    ///
+    /// One thread feeds a session: the caller serialises its calls (the service feeds under the lock of its capture
+    /// adapter). Two threads feeding at the same moment could get `Ok` for a block that lands behind the parked end of
+    /// a session cut at a full queue; that block would be dropped without a word.
     pub fn feed(&self, block: AudioBlock) -> Result<(), FeedError> {
         if block.session != self.shared.id {
             return Err(FeedError::OtherSession);

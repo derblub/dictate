@@ -279,7 +279,7 @@ fn a_chosen_target_leaves_the_noctalia_color_file_alone() {
     resolve(&h, "alpha", None, None, None);
     assert_eq!(chosen(&h, "launch_app", "alpha.desktop")["recorded"], true);
     assert_eq!(std::fs::read_to_string(&colors).unwrap(), NOCTALIA_PALETTE, "die Farbdatei bleibt unverändert");
-    assert!(dictate::ui::palette::Palette::parse(NOCTALIA_PALETTE).is_ok());
+    assert!(dictate_ui::palette::Palette::parse(NOCTALIA_PALETTE).is_ok());
     // die Wahl steht in der eigenen Datei
     let doc: Value = serde_json::from_str(&std::fs::read_to_string(state_file(&h)).unwrap()).unwrap();
     assert_eq!(doc["entries"]["launch_app:alpha.desktop"]["count"], 1, "{doc}");

@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Copyright (C) 2026 Daniel Kurdoghlian
+# Pushing Pixels, Vienna <https://pushingpixels.at>
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Installs the four programs of dictate from this checkout with one feature set: dictate, dictate-ui, dictate-hotkey and
+# dictate-settings, into ~/.cargo/bin (or the folder of CARGO_INSTALL_ROOT or --root).
+#
+#   scripts/install.sh [--cuda [--onnx] | --cpu] [--dry-run] [-- <more arguments for cargo install>]
+#
+#   --cuda     default: Whisper on the GPU (the default features of the packages)
+#   --onnx     with --cuda: Parakeet as well (`--features onnx`, needs the system library ONNX Runtime)
+#   --cpu      no CUDA, with the ONNX engine (Parakeet): `--no-default-features --features onnx`
+#   --dry-run  print the four commands and run nothing
+#
+# `dictate` and `dictate-settings` read the model catalogue of `dictate-models`, which the features `cuda` and `onnx`
+# shape (the default model, the engines that count as available). They must get the same features, or the settings window
+# and the daemon disagree about the default model and the availability of Parakeet. This script is the one place that
+# says so; `dictate-ui` and `dictate-hotkey` have no such features and always install as they are.
+# Every package is installed with --locked. One `cargo install --path .` installs only `dictate`.
+
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+variant=cuda
+onnx=0
+dry_run=0
+while (($#)); do
+    case $1 in
+        --cuda) variant=cuda ;;
+        --cpu) variant=cpu ;;
+        --onnx) onnx=1 ;;
+        --dry-run) dry_run=1 ;;
+        --help | -h)
+            sed -n '5,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            exit 0
+            ;;
+        --)
+            shift
+            break
+            ;;
+        *)
+            echo "install.sh: unknown argument '$1' (try --help)" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+extra=("$@")
+
+if [[ $variant == cpu && $onnx == 1 ]]; then
+    echo "install.sh: --onnx is for --cuda; --cpu already has the ONNX engine" >&2
+    exit 2
+fi
+features=()
+if [[ $variant == cpu ]]; then
+    features=(--no-default-features --features onnx)
+elif ((onnx)); then
+    features=(--features onnx)
+fi
+
+# Package directory, then whether it takes the feature set.
+run() {
+    local dir=$1 with_features=$2
+    local cmd=(cargo install --path "$dir" --locked)
+    if [[ $with_features == yes ]]; then
+        cmd+=("${features[@]}")
+    fi
+    cmd+=("${extra[@]}")
+    if ((dry_run)); then
+        printf '%q ' "${cmd[@]}"
+        printf '\n'
+    else
+        "${cmd[@]}"
+    fi
+}
+
+run . yes
+run crates/dictate-ui no
+run crates/dictate-hotkey no
+run crates/dictate-settings yes

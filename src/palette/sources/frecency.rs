@@ -39,7 +39,7 @@
 //! Inhalt) im Log; der nächste Schreibvorgang ersetzt sie. [`Frecency::clear`] löscht die Datei und alle Einträge.
 //!
 //! **Bis W6 hieß die Datei `palette.json`** ([`LEGACY_FILE_NAME`]); unter diesem Namen schreibt Noctalia die Farben für
-//! `dictate-ui` (`crate::ui::palette`, Vorlage `noctalia/dictate.json.tmpl`), und beide ersetzten einander per
+//! `dictate-ui` (`dictate_ui::palette`, Vorlage `noctalia/dictate.json.tmpl`), und beide ersetzten einander per
 //! `rename` (`PLAN-wayland.md` 6h, Vorlage V1). [`adopt_legacy`] holt beim Start des Daemons eine alte Häufigkeit unter
 //! dem neuen Namen ab, nur nach Inhalt erkannt; eine Farbdatei wird dabei nie verschoben oder gelöscht. Liegen beide
 //! vor (dann zieht nichts um), leert [`Frecency::clear`] die alte mit, nach derselben Erkennung (Entscheidung 21 in
@@ -118,7 +118,7 @@ struct Doc {
 
 /// Name der Datei im Zustandsordner (neben `history.jsonl`).
 pub const FILE_NAME: &str = "frecency.json";
-/// Name bis W6; seit jeher auch der Name der Farbdatei von Noctalia (`crate::ui::palette::path`).
+/// Name bis W6; seit jeher auch der Name der Farbdatei von Noctalia (`dictate_ui::palette::path`).
 pub const LEGACY_FILE_NAME: &str = "palette.json";
 
 /// Standardpfad nach XDG: `$XDG_STATE_HOME/dictate/frecency.json`, sonst `~/.local/state/dictate/frecency.json`.
@@ -985,7 +985,7 @@ mod tests {
         assert_eq!(f.score("launch_app", "firefox.desktop", NOW), 28.0, "7 × 4: die Häufigkeit gilt weiter");
         // ein zweiter Start findet keine Häufigkeit mehr (die leere Datei ist keine)
         assert_eq!(adopt_legacy(dir).unwrap(), Adoption::NotFrecency);
-        assert!(crate::ui::palette::Palette::parse("").is_err(), "eine leere palette.json ist für die Farben ein Rückfall");
+        assert!(dictate_ui::palette::Palette::parse("").is_err(), "eine leere palette.json ist für die Farben ein Rückfall");
     }
 
     #[test]
@@ -998,7 +998,7 @@ mod tests {
         assert_eq!(names(dir), ["palette.json"]);
         assert_eq!(std::fs::read_to_string(&colors).unwrap(), COLORS);
         assert_eq!(std::fs::metadata(&colors).unwrap().ino(), ino, "nicht neu geschrieben");
-        assert!(crate::ui::palette::Palette::parse(COLORS).is_ok());
+        assert!(dictate_ui::palette::Palette::parse(COLORS).is_ok());
         // auch neben einer Häufigkeit unter dem neuen Namen
         t.write("state/dictate/frecency.json", OLD);
         assert_eq!(adopt_legacy(dir).unwrap(), Adoption::NotFrecency);

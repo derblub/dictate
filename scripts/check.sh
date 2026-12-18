@@ -16,7 +16,7 @@
 #   deps    tests/deps/run.sh (tests of the check itself), then scripts/check-deps.sh: no workspace crate links a
 #           package that scripts/deps-policy.txt forbids for it (cargo tree, offline, no build; phase 1 plan, section
 #           2.2); a few seconds
-#   licenses cargo deny check licenses (Erlaubnisliste in deny.toml) und THIRD-PARTY-LICENSES.txt passend zu
+#   licenses cargo deny --workspace check licenses (alle Mitglieder; Erlaubnisliste in deny.toml) und THIRD-PARTY-LICENSES.txt passend zu
 #           Cargo.lock und Toolchain (scripts/third-party-licenses.py --check); offline, ohne Build, unter 2 s
 #   clippy  cargo clippy --release --all-targets, Warnungen sind Fehler (alle Mitglieder des Workspace, `default-members`)
 #   unit    cargo test --release (Mock-Tests, ohne ignorierte; alle Mitglieder des Workspace)
@@ -83,7 +83,7 @@ step_xref() { python3 scripts/module-xref.py --check; }
 step_deps() { tests/deps/run.sh && scripts/check-deps.sh; }
 step_licenses() {
   need cargo-deny || return 1
-  cargo deny --offline --color never check licenses && python3 scripts/third-party-licenses.py --check
+  cargo deny --offline --color never --workspace check licenses && python3 scripts/third-party-licenses.py --check
 }
 step_clippy() { cargo clippy --release --all-targets -- -D warnings; }
 step_unit() { cargo test --release; }
