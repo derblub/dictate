@@ -71,14 +71,23 @@ pub struct SessionOptions {
     pub language: Option<String>,
     /// The session ends by itself like a stop after this much audio, in seconds (0 = no limit)
     pub max_listen_s: u64,
-    /// Bound of the input queue of [`crate::session::Session`] in blocks; a block that finds it full is lost and ends
-    /// the session
-    pub queue_blocks: usize,
+    /// Bound of the input queue of [`crate::session::Session`] in milliseconds of audio, whatever the block size of the
+    /// adapter (`u64::MAX` = none); a block that does not fit is lost, and the session ends at the gap with the text
+    /// before it. An empty queue takes a block of any length, but while such a block waits, the next one fits only
+    /// within the bound: an adapter that hands over a backlog longer than the bound must either wait until the session
+    /// has taken it or choose a bound that covers all the audio it can capture (the Linux service does the latter,
+    /// `dictate::core_options::service_session`)
+    pub queue_ms: u64,
 }
 
-/// Default bound of the input queue: ten seconds of 10-ms capture blocks. A pass that takes longer than that has
-/// stopped working; normal passes on the CPU take well under a second, and the backlog goes in one push.
-pub const QUEUE_BLOCKS: usize = 1000;
+/// Default bound of the input queue in milliseconds of audio (two minutes, 7.7 MB). Audio waits in the queue while a
+/// pass runs. Measured for block 6 of the phase 1 plan (`PLAN-phase-1-core-split.md`) on the CPU build with four
+/// threads and beam 1 (i7-7700K), one pass over a 15-s phrase: 25.1 s with `large-v3-turbo-q5_0`, 23.2 s with
+/// `large-v3-turbo`, the longest preview 13.1 s. The bound is almost five times that. Passes are not limited to one
+/// phrase, though: a tick commits a whole backlog at a pause, and on a machine slower than real time the passes over
+/// the backlog grow, so a long dictation there can reach the bound. The Linux service therefore uses its own bound
+/// (`dictate::core_options::service_session`: its length limit, or none).
+pub const QUEUE_MS: u64 = 120_000;
 
 impl Default for SessionOptions {
     /// The numbers of the default configuration, without blocklist and prompt (a test in `core_options` keeps the
@@ -94,12 +103,15 @@ impl Default for SessionOptions {
             initial_prompt: String::new(),
             language: None,
             max_listen_s: 120,
-            queue_blocks: QUEUE_BLOCKS,
+            queue_ms: QUEUE_MS,
         }
     }
 }
 
 /// End of `s` with at most `max` characters, starting at a word boundary (the whole string if it is short enough).
+///
+/// `dictate_finish::vocabulary::tail_chars` is a copy (that crate does not link the core); the test
+/// `tests/tail_chars_copies.rs` of the root package runs both with the same input. Change both copies together.
 pub fn tail_chars(s: &str, max: usize) -> String {
     let n = s.chars().count();
     if n <= max {

@@ -34,12 +34,19 @@ zu beenden: `Capture::SourceChanged` leert den Ring, `go_live` fragt vorher den 
 - **Ort seit Phase 1 Block 4:** der Ring des Vorlauf-Puffers (`Ring`, Takt-Prüfung, `PREROLL_MS`) liegt in
   `crates/dictate-core/src/preroll.rs`; Dauerstream, Weiche (`Standing`, `LiveGuard`) und die Uhr bleiben in
   `src/preroll.rs`. Der Absatz „Vorlauf-Puffer“ bleibt wortgleich wie in der früheren `CLAUDE.md` (Regelkarte).
-- **Kern-Sitzung** (`crates/dictate-core/src/session.rs`, Phase 1 Block 4): dieselbe Logik wie der Engine-Thread des
-  Daemons (Rückstau in einem Schub, höchstens ein Durchlauf, 1 s Pause nach einem Fehler, drei Fehler oder Überlauf
-  beenden), dazu eine begrenzte Warteschlange: ein Block, der sie voll findet, ist verloren und beendet die Sitzung mit
-  `AudioLost` statt über die Lücke zu raten. Anders als der Daemon zählt sie `max_listen_s` in Audio, nicht in Wanduhrzeit
-  ab dem Start (mit Vorlauf endet sie also früher; offen für Block 6). Der Dienst nutzt sie erst ab Block 6;
-  `tests/core_vs_daemon.rs` hält beide Wege gleich (Fixtures von Block 1). Kein Log in der Sitzung, der Sink ist der
+- **Kern-Sitzung** (`crates/dictate-core/src/session.rs`, Phase 1 Block 4; der Dienst läuft seit Block 6 darauf,
+  `src/daemon/live.rs`): Rückstau in einem Schub, höchstens ein Durchlauf, 1 s Pause nach einem Fehler, drei Fehler oder
+  Überlauf beenden, außer nach dem Stopp: dann läuft der Finaldurchlauf und der Text bleibt. Die Warteschlange ist in
+  Audiozeit begrenzt (`queue_ms`, Standard `stream::QUEUE_MS`, Zahlen im Plan), nicht in Blöcken; eine leere Schlange
+  nimmt jeden Block (Vorlauf-Kopf, Audio während des Ladens). Ein Block, der nicht mehr passt, ist verloren: die Sitzung
+  endet an der Lücke mit dem Text davor, statt über die Lücke zu raten; der Dienst meldet das sofort (`Msg::AudioCut`)
+  und beendet die Aufnahme. Im Dienst greift die Grenze nie (`core_options::service_session`: Längengrenze plus 5 s,
+  ohne Längengrenze keine). `finish` wartet nie auf einen laufenden Durchlauf. Der Dienst gibt der
+  Sitzung kein `max_listen_s`: er zählt weiter in Wanduhrzeit ab dem Start und beendet dabei auch die Aufnahme; in Audio
+  gezählt endete die Sitzung mit Vorlauf früher und verlöre das Ende. Während das Modell lädt, hält der Adapter
+  (`live::Feed`) das Audio und gibt es in einem Block an die Sitzung, unter derselben Sperre wie die Aufnahme; der Pegel
+  kommt aus der Aufnahme, nicht aus der Sitzung. `tests/core_vs_daemon.rs` prüft Sitzung und Dienst gegen die Fixtures
+  von Block 1. Kein Log in der Sitzung, der Sink ist der
   einzige Ausgang. Den Sink ruft sie nie unter einer eigenen Sperre; das letzte Ereignis wartet, bis jede laufende
   Zustellung (ein `Level` im Thread des Aufrufers) zurück ist. Vertrag des Sinks: nicht blockieren, keine Sperre eines
   fütternden Threads abwarten, nicht in die Sitzung zurückrufen.

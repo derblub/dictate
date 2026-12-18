@@ -34,8 +34,8 @@
 use super::catalog::{Class, CATALOG};
 use super::intent::{self, ColumnDisplay, DiagProfile, MediaKey, ScreenshotMode, SettingsPage, Widget, WindowToggle};
 use super::resolve::{self, Candidate, Context, Target};
-use crate::ui::pal_context::{self as ui_ctx, NiriWindow, NiriWorkspace, Own};
-use crate::ui::pal_exec as ui;
+use dictate_ui::pal_context::{self as ui_ctx, NiriWindow, NiriWorkspace, Own};
+use dictate_ui::pal_exec as ui;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 

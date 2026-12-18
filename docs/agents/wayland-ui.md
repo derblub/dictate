@@ -27,7 +27,7 @@ Aus der früheren `CLAUDE.md` (Abschnitt „Arbeitsweise mit Agenten“ und Fall
 - **dictate-ui, Regeln aus der Durchsicht W3:** Befehle an den Ausgabe-Thread mit Frist nur über den Anspruchs-Slot
   (`output::Claim`: aufgegeben = nie mehr ausgeführt; ein „gescheitertes“ Copy setzte sonst später doch CLIPBOARD).
   `panel_visible` (Hauptthread setzt es bei `Show`/`Hide`) sperrt jede Ausgabe ins Panel, auch je Zeichen, unabhängig
-  von niri. Jedes neue Modul in `src/bin/dictate-ui/` gehört in die Liste von `sources_stay_apart` (`primary.rs`).
+  von niri. Jedes neue Modul in `crates/dictate-ui/src/bin/dictate-ui/` gehört in die Liste von `sources_stay_apart` (`primary.rs`).
   Markdown aus KI-Antworten: Schachtelung höchstens 8, Suchen gemerkt (`Finder`), Test mit langen Markenketten.
 - **dictate-ui, Regeln aus der Durchsicht W4:** Das Feld „What is wrong?“ nur mit `grab_focus_without_selecting`
   fokussieren (sonst markiert GTK den Inhalt und bietet das ungefilterte Symptom als PRIMARY an; Prüfung über
@@ -37,9 +37,9 @@ Aus der früheren `CLAUDE.md` (Abschnitt „Arbeitsweise mit Agenten“ und Fall
   Klickziele im Panel erst berechnen, wenn es liegt und ruht (`panel_settled` in `tests/wayland/actions.sh`: das
   Hochschieben läuft im Resizer-Thread). Neue Zeilen oder längere Texte auf einer Seite des Einstellungsfensters
   prüft der Schritt `gui`; seit W6 Block B kommen die Klickziele dort aus dem Lage-Log, nicht aus festen Zahlen.
-- **dictate-ui, Regeln aus W5 (Befehlspalette):** Neue Module in `src/bin/dictate-ui/` in `MODULES`
+- **dictate-ui, Regeln aus W5 (Befehlspalette):** Neue Module in `crates/dictate-ui/src/bin/dictate-ui/` in `MODULES`
   (`sources_stay_apart`). `no_shell_anywhere` erlaubt genau ein `Command::new(exe.path())` (`pal_host.rs`) und genau ein
-  `Action::Spawn` (`niri.rs`), kein `SpawnSh`; `src/ui/*.rs` startet keinen Prozess; Programme nur über die Naht
+  `Action::Spawn` (`niri.rs`), kein `SpawnSh`; die Teile ohne GTK (Bibliothek von `crates/dictate-ui`, `crates/dictate-gtk-kit`, `ctl.rs` in `dictate-protocol`) starten keinen Prozess; Programme nur über die Naht
   `Programs` (Suchpfad, Tests legen ihn auf Fake-Programme, `run.sh` bricht ohne sie ab). Jede niri-Aktion nur mit
   der ID aus dem Kandidaten bzw. dem Fenster vor dem Öffnen, nie „das fokussierte“. Nie `{:?}` auf Palettentypen;
   `CallErr` und `pal::Origin` ohne `Debug`. Jeder Auftrag an eine Bahn in `pal.rs` antwortet genau einmal. In `app.rs`
@@ -62,12 +62,12 @@ Aus der früheren `CLAUDE.md` (Abschnitt „Arbeitsweise mit Agenten“ und Fall
 
 - **Design: Noctalia-Palette statt Pushing Pixels** (Entscheidung Daniel, 20.11.2026, für die ganze Anwendung): Farben
   aus den Material-Rollen, die Noctalia über die Vorlage `noctalia/dictate.json.tmpl` nach
-  `~/.local/state/dictate/palette.json` schreibt (`src/ui/palette.rs`, Rückfall Tokyo Night dunkel, Datei wird
+  `~/.local/state/dictate/palette.json` schreibt (`crates/dictate-gtk-kit/src/palette.rs`, Rückfall Tokyo Night dunkel, Datei wird
   beobachtet; die Häufigkeit der Palette liegt daneben in `frecency.json`, nie unter diesem Namen; eine alte
   Häufigkeit in `palette.json` holt der Daemon nur nach Inhalt ab (`frecency::adopt_legacy`, „Clear“ löscht sie mit
   `frecency::remove_legacy`) und leert sie nur über den eigenen Deskriptor (`Legacy::empty`), nie `unlink` per Namen), Schrift aus
   `gtk-font-name` in `settings.ini`, Ecken 12/8/4 (`RADIUS`, `RADIUS_CONTROL`, `RADIUS_CHIP`). Umgesetzt in
-  `dictate-ui` und seit W6 im Einstellungsfenster (`src/gui/theme.rs`, Farben nur über `theme::th()`); Regeln in
+  `dictate-ui` und seit W6 im Einstellungsfenster (`crates/dictate-egui-kit/src/theme.rs`, Farben nur über `theme::th()`); Regeln in
   `DESIGN.md` (seit W6 Block E neu gefasst; Pushing-Pixels-Guide, `design/pushingpixels/`, `assets/brand/` und die PNGs
   unter `src/gui/assets/` sind gelöscht, nur noch in der Git-Geschichte). Neue Textpaarung im Fenster: in
   `Theme::text_pairs` eintragen (Kontrasttest). `assets/logo/` bleibt: `icon-512.png` ist das Fenster-Icon (nach
@@ -82,7 +82,7 @@ Aus der früheren `CLAUDE.md` (Abschnitt „Arbeitsweise mit Agenten“ und Fall
   `xdotool`, `dictate release-keys` und `dictate synth` entfielen mit W7 (Herleitung in der Git-Geschichte vor
   `remove-awesome`).
 
-- **Medien pausieren** (F2, `src/ui/media.rs`, `src/bin/dictate-ui/mpris.rs`, `tests/wayland/media.sh`): nur
+- **Medien pausieren** (F2, `crates/dictate-ui/src/media.rs`, `crates/dictate-ui/src/bin/dictate-ui/mpris.rs`, `tests/wayland/media.sh`): nur
   `PlaybackStatus` lesen, nie `GetAll`/`Metadata`, Aufrufe nur an den eindeutigen Namen des Besitzers, den der Automat
   vorgemerkt hat, nie blockierend (async mit Frist je Aufruf), nie Namen, Titel oder Zustände loggen (nur Zahlen). Kein
   `playerctl` als Kind. Die Tests laufen nur gegen den privaten Session-Bus (`nested_private_bus`, Wächter in `media.sh`),

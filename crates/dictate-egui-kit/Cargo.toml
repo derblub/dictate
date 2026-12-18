@@ -1,0 +1,27 @@
+# Copyright (C) 2026 Daniel Kurdoghlian
+# Pushing Pixels, Vienna <https://pushingpixels.at>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "dictate-egui-kit"
+description = "Theme, fonts and widgets of the settings windows of dictate (egui)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+dictate-gtk-kit = { path = "../dictate-gtk-kit" }
+# Without `default_fonts` (U2, PLAN-lizenz.md): no font from egui in the binary (Hack, Ubuntu Light, icons); the window
+# loads its fonts from the system (src/fonts.rs, theme::install)
+egui = { version = "0.38", default-features = false }
+# Check font files before loading them (egui aborts with a panic when a file cannot be read; PLAN-wayland.md 6h, L41):
+# the same version as in epaint, which is in the lock file through egui anyway
+skrifa = { version = "0.49", default-features = false, features = ["std"] }
+libc = "0.2"
+dirs = "7"
+
+[dev-dependencies]
+# Real font bytes for the tests of the font check (fonts.rs, theme.rs); test builds only, the binary stays without
+# `default_fonts` (a test dependency does not switch the feature of epaint on)
+epaint_default_fonts = "0.38"

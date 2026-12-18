@@ -29,7 +29,8 @@
 pub mod actions;
 pub mod audio;
 pub mod bench;
-pub mod config;
+/// The configuration lives in the leaf crate `dictate-config` (phase 1, block 7); the old path stays.
+pub use dictate_config as config;
 pub mod core_options;
 pub mod daemon;
 pub mod decode;
@@ -41,15 +42,16 @@ pub mod gain;
 pub use dictate_net as http;
 pub mod models;
 pub mod palette;
-pub mod panic_report;
+/// The panic report without content lives in `dictate-guard` (phase 1, block 7), shared with the front ends; the old path stays.
+pub use dictate_guard::panic_report;
 pub mod pipeline;
 pub mod preroll;
 pub mod private_file;
-pub mod protocol;
 /// Kept at the crate root for existing callers; the module lives under `audio` (it implements `audio::AudioSource`).
 pub use audio::pulse_capture;
+/// The wire types of the dictation socket live in the leaf crate `dictate-protocol` (phase 1, block 7); the old path stays.
+pub use dictate_protocol as protocol;
 pub mod segment;
 pub mod simulate;
 pub mod stream;
-pub mod ui;
 pub mod wav;
