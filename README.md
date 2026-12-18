@@ -299,7 +299,7 @@ before a sentence mark:
 | "new paragraph" ("neuer Absatz") | blank line |
 | "comma", "period" or "full stop", "question mark", "exclamation mark", "colon", "semicolon" ("Komma", "Punkt", "Fragezeichen", "Ausrufezeichen", "Doppelpunkt", "Semikolon") | the character, attached to the word before |
 | "hyphen" or "dash" ("Bindestrich") | `-` without spaces around it |
-| "em dash" ("Gedankenstrich") | `–` with a space on both sides |
+| "en dash" ("Gedankenstrich") | `–` with a space on both sides |
 | "open quote", "close quote" ("Anführungszeichen auf", "Anführungszeichen zu"; also "Anführungszeichen unten" and "oben", "Anführung auf" and "zu", "Gänsefüßchen auf" and "zu") | `„` and `“`, glued to the quoted words; English phrases type `“` and `”` |
 | "open bracket", "close bracket" ("Klammer auf", "Klammer zu"; also "Klammer öffnen" and "schließen", "runde Klammer auf" and "zu") | `(` glued to the next word, `)` glued to the word before |
 | "open square bracket", "close square bracket" ("eckige Klammer auf", "eckige Klammer zu") | `[` and `]`, glued the same way |
@@ -314,7 +314,7 @@ before a sentence mark:
 
 A recognizer comma right before an opening bracket or quote, and right before or after a closing one, is a pause and is dropped; a comma you say ("Komma") stays. `ß` and `ss` match each other in every phrase ("Klammer schließen", "Klammer schliessen"), so the Swiss spelling works everywhere. "Rufzeichen" and "Ausrufzeichen" (Austrian and Swiss for the exclamation mark) work too. The regional forms (Swiss quotes `«` `»`, Austrian "Beistrich" for the comma) are in the command table already but wait for the region setting, which the service does not fill yet.
 
-Single English words in this table work only in English dictation. Settings › Voice commands lists the exact phrases. After the commands, the text passes the vocabulary, the profile and
+Single English words in this table work only in English dictation. Settings › Voice commands shows one phrase per command and names the other forms below the table. After the commands, the text passes the vocabulary, the profile and
 the optional AI mode, in that order.
 
 **Numbers** (on by default: `features.format_numbers`, Settings › Voice commands › Numbers) writes spoken German

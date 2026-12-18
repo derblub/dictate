@@ -18,6 +18,8 @@
 # - version 1 (18.12.2026, block G2): rows p07-p41, m01-m12, a12, a14-a16, a23, a80-a96, g01-g08, n73 and n74 for the new
 #   commands 8 to 20 (4.1), the pause-comma rule, the gender glue (D4) and two findings of the G3 re-check (R1, R4). CH
 #   rows hold the guillemets and Swiss spelling; `*` rows have no ß in their output. No expectation changed.
+# - version 1 (18.12.2026, review of PR #84): rows g09-g16, q01-q10, m13-m16, a97-a102 and n75-n82; m08 changed (the
+#   recognizer comma before a spoken dash is dropped).
 id	region	class	input	expected	decision	note
 p01	*	punct	Das ist erledigt Punkt	Das ist erledigt.		
 p02	AT	punct	Das passt Beistrich danke	Das passt, danke		Beistrich: Austrian form of the comma
@@ -236,7 +238,7 @@ m04	CH	pause	Er sagte, Anführungszeichen auf, hallo, Anführungszeichen zu, und
 m05	*	pause	Es ist fertig Klammer auf Stand Mai Klammer zu. Neuer Satz	Es ist fertig (Stand Mai). Neuer Satz		a sentence mark after a closing bracket stays
 m06	*	pause	Es ist fertig Klammer auf Stand Mai Klammer zu, Neuer Satz	Es ist fertig (Stand Mai) Neuer Satz		a pause comma after a closing bracket is dropped
 m07	DE,AT	pause	Liebe Grüße, neue Zeile, Klammer auf Anna Klammer zu	Liebe Grüße,\n(Anna)		the comma before a line break stays
-m08	*	pause	Das ist gut, Gedankenstrich, wirklich	Das ist gut, – wirklich		the dash keeps the comma before it (not a bracket or quote)
+m08	*	pause	Das ist gut, Gedankenstrich, wirklich	Das ist gut – wirklich		the recognizer pause comma before a spoken dash is dropped (review of PR #84, S3)
 m09	*	pause	Ruf mich. Klammer auf ab Montag Klammer zu	Ruf mich. (ab Montag)		only a comma is dropped before a bracket
 m10	*	pause	Ruf mich, Klammer auf, ab Montag, Klammer zu? Ja.	Ruf mich (ab Montag)? Ja.		a question mark after the closing bracket stays
 m11	*	pause	Ist das alles? Klammer auf, ja, Klammer zu	Ist das alles? (ja)		
@@ -274,3 +276,39 @@ n74	*	number	Ich habe ein Uhr Problem	Ich habe 1 Uhr Problem	D2	a full hour: ein
 m12	CH	pause	Liebe Grüsse, neue Zeile, Klammer auf Anna Klammer zu	Liebe Grüsse,\n(Anna)		CH twin of m07
 p40	*	punct	Super Rufzeichen	Super!		Rufzeichen (Duden: Austrian) stays active in every region
 p41	DE,CH	punct	Das passt Beistrich danke	Das passt Beistrich danke		Beistrich is the Austrian comma only
+g09	*	gender	Hinweis Doppelpunkt innen bitte Schuhe ausziehen	Hinweis: innen bitte Schuhe ausziehen	D4	innen is an adverb here, no person noun before (review of PR #84, S1)
+g10	*	gender	Wichtig Doppelpunkt innen und oben streichen	Wichtig: innen und oben streichen	D4	S1
+g11	*	gender	Wir fahren in die Stadt Doppelpunkt innen ist es warm	Wir fahren in die Stadt: innen ist es warm	D4	S1
+g12	*	gender	Um acht Uhr Doppelpunkt innen	Um 8 Uhr: innen	D4	never after a number or Uhr
+g13	*	gender	Die Lehrer, Doppelpunkt innen kommen	Die Lehrer:innen kommen	D4	a recognizer pause comma before the command is dropped
+g14	*	gender	Die Lehrer Doppelpunkt Innenstadt	Die Lehrer: Innenstadt	D4	innen only as a whole word
+g15	*	gender	die lehrer doppelpunkt innen kommen	die lehrer:innen kommen	D4	lowercase-only input
+g16	*	gender	Die Ärzt Sternchen innen kommen	Die Ärzt*innen kommen	D4	a stem on the person list
+q01	DE,AT	quote	Anführungszeichen auf Ja Anführungszeichen zu, sagte er.	„Ja“, sagte er.		the comma before an accompanying clause stays (review of PR #84, S2)
+q02	CH	quote	Anführungszeichen auf Ja Anführungszeichen zu, sagte er.	«Ja», sagte er.		
+q03	DE,AT	quote	Er sagte. Anführungszeichen auf. Hallo. Anführungszeichen zu.	Er sagte. „Hallo.“		no second period behind a quote that ends with one (S4)
+q04	DE,AT	quote	Er sagte Anführungszeichen auf Hallo Punkt Anführungszeichen zu.	Er sagte „Hallo.“		spoken Punkt and recognizer period (S4)
+q05	CH	quote	Er sagte Anführungszeichen auf Hallo Punkt Anführungszeichen zu.	Er sagte «Hallo.»		
+q06	DE,AT	quote	Er sagte Anführungszeichen auf Hallo Ausrufezeichen Anführungszeichen zu und ging	Er sagte „Hallo!“ und ging		the next word keeps its case after ?“ or !“ (N2)
+q07	DE,AT	quote	Er sagte Anführungszeichen auf Hallo Anführungszeichen zu. Danach ging er	Er sagte „Hallo“. Danach ging er		a sentence mark behind a quote without its own stays
+q08	DE,AT	quote	Er sagte Anführungszeichen auf Hallo Anführungszeichen zu, und ging	Er sagte „Hallo“ und ging		no comma before a conjunction
+q09	*	quote	Wenn du Zeit hast, Klammer auf, morgen, Klammer zu, komm vorbei.	Wenn du Zeit hast (morgen) komm vorbei.		known limit: the pause comma after a closing bracket is dropped (p12), a grammatical comma is lost (S2, for G4)
+q10	*	quote	Er kam Klammer auf war das Zufall Fragezeichen Klammer zu.	Er kam (war das Zufall?).		a period behind a closing bracket stays
+m13	*	pause	Das ist gut Komma Gedankenstrich wirklich	Das ist gut, – wirklich		a spoken Komma before a dash stays
+m14	*	pause	Hallo, Auslassungspunkte	Hallo, …		the comma before an ellipsis stays (for G4)
+m15	*	pause	Kommst du Auslassungspunkte?	Kommst du …?		a question mark after an ellipsis stays (S5)
+m16	*	pause	Kommst du Auslassungspunkte.	Kommst du …		a period after an ellipsis is dropped
+a97	*	ambiguity	Mit Apostroph schreibt man das	Mit Apostroph schreibt man das		a command noun right after mit, ohne, für or in is a word (S8)
+a98	*	ambiguity	Mit Sternchen bitte	Mit Sternchen bitte		
+a99	*	ambiguity	Das steht in Anführungszeichen oben im Text	Das steht in Anführungszeichen oben im Text		
+a100	*	ambiguity	Der Text steht in Klammer auf Seite drei	Der Text steht in Klammer auf Seite drei		
+a101	*	ambiguity	Er schreibt es ohne Bindestrich	Er schreibt es ohne Bindestrich		
+a102	*	ambiguity	Der Text steht Klammer auf Seite drei Klammer zu	Der Text steht (Seite drei)		minimal pair of a100
+n75	*	number	Die Nummer ist null sechs sechs eins eins zwei drei vier fünf zwanzig Leute	Die Nummer ist 066112345 20 Leute	D3	Fulda landline of nine digits (PR #84, S6)
+n76	*	number	Die Nummer ist null sechs neun eins zwei drei vier fünf sechs zwanzig Leute	Die Nummer ist 069123456 20 Leute	D3	Frankfurt landline
+n77	*	number	Die Nummer ist null sechs neun eins zwei drei vier fünf sechs zwanzig	Die Nummer ist 069123456 20	D3	longer than every numbering plan: the group stays a number of its own
+n78	*	number	Die Nummer ist null sieben zwei vier zwei eins zwei drei vier zwanzig Leute	Die Nummer ist 072421234 20 Leute	D3	Wels landline
+n79	*	number	Die Nummer ist null sieben drei zwei eins zwei drei vier fünf zwanzig Leute	Die Nummer ist 073212345 20 Leute	D3	Linz landline
+n80	AT	number	Die Nummer ist null eins sieben eins zwölf vierunddreißig sechsundfünfzig siebzig	Die Nummer ist 017112345670	D3	Vienna number in pairs stays one digit string
+n81	DE	number	Die Nummer ist null eins sieben eins zwölf vierunddreißig sechsundfünfzig siebzig	Die Nummer ist 0171 12 34 56 70	D3	the German mobile list groups it
+n82	AT	number	Die Nummer ist null sechs sechs vier zwölf vierunddreißig sechsundfünfzig zwanzig Leute	Die Nummer ist 0664 12 34 56 20 Leute	D3	a whole number does not take a count after it

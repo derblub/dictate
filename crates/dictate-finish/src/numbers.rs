@@ -216,18 +216,22 @@ fn mobile_prefix(d: &str, lists: &[Mobile]) -> Option<&'static str> {
     lists.iter().find_map(|m| m.prefixes.iter().find(|p| d.starts_with(**p) && (m.min..=m.max).contains(&d.len())).copied())
 }
 
-/// The shortest valid length for a number starting with a mobile prefix that pair collection (`phone`) takes seriously
-/// in `region`, if it starts with one: the own region's prefixes and those of the other regions, so that a number
-/// spoken in pairs stays one digit string (an Austrian number in Germany, which the service fills until the region
-/// option exists). In Austria the German list is left out: a German mobile prefix is the start of a Vienna landline
-/// number (`01 71…`), and pair collection after it swallows a count that follows a number of nine digits („… fünf sechs
-/// zwanzig Leute“; review of PR #81, R1).
-fn known_prefix_min(d: &str, region: Region) -> Option<usize> {
-    let lists: &[&[Mobile]] = match region {
-        Region::At => &[MOBILE_AT, MOBILE_CH],
-        _ => &[MOBILE_DE, MOBILE_AT, MOBILE_CH],
-    };
-    lists.iter().flat_map(|l| l.iter()).filter(|m| m.prefixes.iter().any(|p| d.starts_with(p))).map(|m| m.min).min()
+/// The mobile lists of every region. Pair collection (`phone`) looks at all of them: a number spoken in pairs stays one
+/// digit string whatever the region (an Austrian number in Germany, which the service fills until the region option
+/// exists), and a prefix of one region is the start of landline numbers in another (`01 71…` Vienna, `0661` Fulda,
+/// `069` Frankfurt, `07242` Wels), so the collection has to defend itself against a count after the number instead
+/// (`phone`, review of PR #81 R1 and PR #84 S6).
+const ALL_MOBILE: [&[Mobile]; 3] = [MOBILE_DE, MOBILE_AT, MOBILE_CH];
+
+/// The shortest valid length for a number starting with a mobile prefix of any region, if it starts with one.
+fn known_prefix_min(d: &str) -> Option<usize> {
+    ALL_MOBILE.iter().flat_map(|l| l.iter()).filter(|m| m.prefixes.iter().any(|p| d.starts_with(p))).map(|m| m.min).min()
+}
+
+/// `d` starts with a mobile prefix of some region and has a length that region's numbering plan allows (too short and
+/// too long both fail: `06912345620` is no CH mobile number).
+fn known_number(d: &str) -> bool {
+    ALL_MOBILE.iter().flat_map(|l| l.iter()).any(|m| m.prefixes.iter().any(|p| d.starts_with(p)) && (m.min..=m.max).contains(&d.len()))
 }
 
 /// Words that announce a code or number; after them four spoken digits are a digit string (`PIN vier sieben eins zwei`).
@@ -375,6 +379,17 @@ impl<'w, 'a> Parser<'w, 'a> {
     /// Word `k` exists and can continue an expression: no mark between it and the word before.
     fn joinable(&self, k: usize) -> bool {
         k > 0 && k < self.w.len() && self.w[k - 1].trail.is_empty() && self.w[k].lead.is_empty()
+    }
+
+    /// Word `k` is a number word of 10 to 999 (a group of a phone number spoken in pairs), not a digit.
+    fn card_group(&self, k: usize) -> bool {
+        digit_word(&self.w[k].norm).is_none() && self.w[k].card.is_some_and(|v| (10..=999).contains(&v))
+    }
+
+    /// Word `k` is a noun that follows a number: it continues the expression, is capitalised (any word in lowercase-only
+    /// text) and is no number itself.
+    fn count_noun(&self, k: usize) -> bool {
+        self.noun(k) && self.w[k].card.is_none() && digit_word(&self.w[k].norm).is_none()
     }
 
     fn is(&self, k: usize, norm: &str) -> bool {
@@ -639,7 +654,7 @@ impl<'w, 'a> Parser<'w, 'a> {
         let mut groups: Vec<String> = Vec::new();
         let mut end = e;
         // Groups only while the number is still too short for its prefix: a whole number stays clear of a count after it
-        if let Some(min) = known_prefix_min(run, self.region).filter(|min| run.len() < *min) {
+        if let Some(min) = known_prefix_min(run).filter(|min| run.len() < *min) {
             let mut len = run.len();
             while self.joinable(end) {
                 let (next, g) = if digit_word(&self.w[end].norm).is_some() {
@@ -649,8 +664,12 @@ impl<'w, 'a> Parser<'w, 'a> {
                 } else {
                     break;
                 };
-                // Past the shortest length, a number before a noun is a count („… sechsundfünfzig zwanzig Leute“)
-                if len + g.len() > 13 || (len >= min && self.noun(next)) {
+                // A group before a noun is a count („… fünf sechs zwanzig Leute“), also in a number that is still too
+                // short: the Vienna landline `01 71 …` has nine digits and starts like a German mobile number. A
+                // group of single digits stays (`null sieben neun … sieben Leute` is not touched here)
+                let count = self.card_group(end) && self.count_noun(next);
+                // Past the shortest length, a number before a noun is a count as well
+                if len + g.len() > 13 || (len >= min && self.noun(next)) || count {
                     break;
                 }
                 len += g.len();
@@ -658,8 +677,8 @@ impl<'w, 'a> Parser<'w, 'a> {
                 end = next;
             }
             let all = format!("{run}{}", groups.concat());
-            if known_prefix_min(&all, self.region).is_none_or(|m| all.len() < m) {
-                // Not a whole number: the groups stay words
+            if !known_number(&all) {
+                // Not a whole number (too short, or too long for every numbering plan): the groups stay words
                 groups.clear();
                 end = e;
             }

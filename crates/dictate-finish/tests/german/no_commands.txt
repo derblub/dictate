@@ -67,3 +67,6 @@ Das At-Zeichen fehlt.
 Die Anführungszeichen oben fehlen.
 Ein Gänsefüsschen auf dem Blatt ist rund.
 Schließe die Klammer zu Hause.
+Mit Apostroph schreibt man das.
+Das steht in Anführungszeichen oben im Text.
+Sie schreibt es ohne Unterstrich.

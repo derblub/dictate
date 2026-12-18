@@ -48,16 +48,16 @@
     {
       "de": "Gedankenstrich",
       "effect": "Types – (with spaces)",
-      "en": "em dash"
+      "en": "en dash"
     },
     {
       "de": "Anführungszeichen auf",
-      "effect": "Opening quote „ (CH «)",
+      "effect": "Opening quote „ (English: “)",
       "en": "open quote"
     },
     {
       "de": "Anführungszeichen zu",
-      "effect": "Closing quote “ (CH »)",
+      "effect": "Closing quote “ (English: ”)",
       "en": "close quote"
     },
     {

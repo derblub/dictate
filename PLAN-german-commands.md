@@ -547,7 +547,7 @@ header; no block logs text (the existing privacy tests stay green).
 - Check: `scripts/check.sh --only fmt,xref,deps,clippy,unit,gui`.
 - **Done (18.12.2026, PR for G2):**
   - Commands 8 to 20 with their DE phrases, glue rules and CH quotes; English phrases chosen for the table (the plan
-    gave none): `em dash`; `open quote`, `close quote` (also `open quotes`, `begin quote`, `end quote`, `unquote`);
+    gave none): `en dash`; `open quote`, `close quote` (also `open quotes`, `begin quote`, `end quote`, `unquote`);
     `open bracket`, `open parenthesis` and `close …`; `ellipsis`, `dot dot dot`; `slash`, `forward slash`;
     `apostrophe`; `asterisk`; `underscore`; `at sign`; `open square bracket`, `close square bracket`. English quotes
     write `“` and `”` in every region. Extra German spelling: `At Zeichen`, `Anführung auf`/`zu`.

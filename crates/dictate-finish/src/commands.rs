@@ -145,13 +145,13 @@ pub const COMMANDS: &[Command] = &[
     Command { de: &["Doppelpunkt"], at: &[], ch: &[], en: &["colon"], effect: "Types :", act: Act::Punct(':') },
     Command { de: &["Semikolon", "Strichpunkt"], at: &[], ch: &[], en: &["semicolon"], effect: "Types ;", act: Act::Punct(';') },
     Command { de: &["Bindestrich"], at: &[], ch: &[], en: &["hyphen", "dash"], effect: "Types - (no spaces)", act: Act::Hyphen },
-    Command { de: &["Gedankenstrich"], at: &[], ch: &[], en: &["em dash"], effect: "Types – (with spaces)", act: Act::Spaced('–') },
+    Command { de: &["Gedankenstrich"], at: &[], ch: &[], en: &["en dash"], effect: "Types – (with spaces)", act: Act::Spaced('–') },
     Command {
         de: &["Anführungszeichen auf", "Anführungszeichen unten", "Anführung auf", "Gänsefüßchen auf"],
         at: &[],
         ch: &[],
         en: &["open quote", "open quotes", "begin quote"],
-        effect: "Opening quote „ (CH «)",
+        effect: "Opening quote „ (English: “)",
         act: Act::Quote { open: true },
     },
     Command {
@@ -159,7 +159,7 @@ pub const COMMANDS: &[Command] = &[
         at: &[],
         ch: &[],
         en: &["close quote", "close quotes", "end quote", "unquote"],
-        effect: "Closing quote “ (CH »)",
+        effect: "Closing quote “ (English: ”)",
         act: Act::Quote { open: false },
     },
     Command {
@@ -422,6 +422,9 @@ struct Out {
     cap: bool,
     /// Next word lowercase (a label of a domain name, rule 3)
     lower: bool,
+    /// The quotes opened by commands and not closed yet: whether each one is a German phrase, so the closing quote
+    /// matches the opening one (`„hallo“`, never `„hallo”`)
+    quotes: Vec<bool>,
 }
 
 impl Out {
@@ -510,13 +513,17 @@ impl Out {
 
     /// The last character written is a letter or digit (a word the gender mark can attach to).
     fn ends_with_word(&self) -> bool {
-        self.s.chars().next_back().is_some_and(char::is_alphanumeric)
+        let t = self.s.trim_end_matches(' ');
+        // a pause comma of the recognizer behind the word does not count
+        let t = if self.ends_with_whisper_mark() { t.strip_suffix(',').unwrap_or(t) } else { t };
+        t.chars().next_back().is_some_and(char::is_alphanumeric)
     }
 
     /// A gender mark (`Lehrer:innen`, `Lehrer*innen`, `Kolleg_innen`): glued to the word before and to `innen`, which
     /// stays lowercase.
     fn gender_mark(&mut self, c: char) {
-        self.trim_spaces();
+        // A pause comma of the recognizer before the command (`Die Lehrer, Doppelpunkt innen`) is no text
+        self.drop_pause_comma();
         self.s.push(KEEP);
         self.s.push(c);
         self.glue = true;
@@ -539,7 +546,7 @@ impl Out {
         self.glued(c, false, true);
     }
 
-    /// A closing bracket or quote: glued to the word before. A sentence mark the recognizer hung on the command
+    /// A closing bracket: glued to the word before. A sentence mark the recognizer hung on the command
     /// (`Klammer zu.`) moves behind the closing mark; a pause comma there is dropped like the one before.
     fn close(&mut self, c: char, mark: Option<char>) {
         self.drop_pause_comma();
@@ -547,6 +554,27 @@ impl Out {
         if let Some(m) = mark {
             self.s.push(m);
             self.cap = matches!(m, '.' | '?' | '!');
+        }
+    }
+
+    /// A closing quote. `mark` is what the recognizer hung on the command: a sentence mark moves behind the quote,
+    /// unless the quoted text already ends with one (`„Hallo.“`, not `„Hallo.“.`); a comma stays when an accompanying
+    /// clause follows (`„Ja“, sagte er.`, the caller decides). After a quote that ends with `?` or `!` the next word
+    /// keeps the capital the recognizer wrote (`„Hallo!“ und ging`).
+    fn close_quote(&mut self, c: char, mark: Option<char>) {
+        self.drop_pause_comma();
+        let inside = self.s.trim_end_matches(' ').chars().next_back().filter(|c| matches!(c, '.' | '?' | '!'));
+        self.glued(c, true, false);
+        match mark {
+            Some(',') => {
+                self.s.push(',');
+                self.cap = false;
+            }
+            Some(m) if inside.is_none() => {
+                self.s.push(m);
+                self.cap = matches!(m, '.' | '?' | '!');
+            }
+            _ => self.cap = inside == Some('.'),
         }
     }
 
@@ -619,12 +647,13 @@ pub fn apply_without(raw: &str, lang: Lang, off: &[Rule]) -> Outcome {
     apply_with(raw, lang, numbers::mode(lang.language), Rules { off })
 }
 
-/// The phrase at `i` is an ordinary word in its context (section 5.1 of the German plan).
-/// The acts added in block G2; their single English words follow the English article rule too.
+/// The acts added in block G2; their English phrases follow the English article rule too („the slash“, „the open
+/// quote“).
 fn new_noun_act(act: Act) -> bool {
     matches!(act, Act::Spaced(_) | Act::Glue { .. } | Act::Open(_) | Act::Close(_) | Act::Quote { .. })
 }
 
+/// The phrase at `i` is an ordinary word in its context (section 5.1 of the German plan).
 fn is_word(toks: &[Tok], i: usize, p: &Phrase, all_lower: bool, rules: Rules) -> bool {
     let single_punct = p.len() == 1 && matches!(p.cmd.act, Act::Punct(_));
     if p.german {
@@ -638,6 +667,10 @@ fn is_word(toks: &[Tok], i: usize, p: &Phrase, all_lower: bool, rules: Rules) ->
         if single_punct && rules.on(Rule::Idiom) && rules::in_idiom(toks, i) {
             return true;
         }
+        // „mit Sternchen bitte“, „in Anführungszeichen oben“: right after a preposition that takes a noun
+        if noun_like(p.cmd.act) && !matches!(p.cmd.act, Act::Break(_)) && rules.on(Rule::Preposition) && rules::after_preposition(toks, i) {
+            return true;
+        }
         if let (Some(g), true) = (p.gender, rules.on(Rule::Determiner)) {
             let adjectives: Vec<&str> = p.adjectives.iter().map(String::as_str).collect();
             let plural = rules::plural_same(&p.head);
@@ -645,7 +678,7 @@ fn is_word(toks: &[Tok], i: usize, p: &Phrase, all_lower: bool, rules: Rules) ->
                 return true;
             }
         }
-    } else if (single_punct || (p.len() == 1 && new_noun_act(p.cmd.act))) && rules.on(Rule::EnglishArticle) && rules::english_article_before(toks, i) {
+    } else if (single_punct || new_noun_act(p.cmd.act)) && rules.on(Rule::EnglishArticle) && rules::english_article_before(toks, i) {
         return true;
     }
     if p.german && p.cmd.act == Act::Spaced('…') && p.words[0] == "drei" && rules.on(Rule::EllipsisEnd) && rules::ellipsis_is_text(toks, i + p.len()) {
@@ -691,23 +724,40 @@ fn apply_with(raw: &str, lang: Lang, number_mode: Option<numbers::Mode>, rules: 
                     Act::Punct(c @ ':') | Act::Glue { c: c @ ('*' | '_'), .. } => Some(c),
                     _ => None,
                 };
-                if let Some(c) = gender_mark.filter(|_| p.german && rules.on(Rule::GenderGlue) && rules::gender_suffix(&toks, i) && out.ends_with_word()) {
+                let person = i > p.len() && rules::person_noun(&toks[i - p.len() - 1], all_lower);
+                if let Some(c) =
+                    gender_mark.filter(|_| p.german && rules.on(Rule::GenderGlue) && rules::gender_suffix(&toks, i) && person && out.ends_with_word())
+                {
                     out.gender_mark(c);
                     continue;
                 }
                 match p.cmd.act {
                     Act::Punct(c) => out.punct(c),
                     Act::Hyphen => out.hyphen(),
-                    Act::Spaced(c) => out.spaced(c),
+                    Act::Spaced(c) => {
+                        // A pause comma of the recognizer before a spoken dash is no text; a spoken `Komma` stays
+                        if c == '–' {
+                            out.drop_pause_comma();
+                        }
+                        out.spaced(c);
+                        // `Kommst du Auslassungspunkte?` keeps its question; a period behind the ellipsis is dropped
+                        if let Some(m) = kept_mark(&toks[i - 1]).filter(|m| c == '…' && matches!(m, '?' | '!')) {
+                            out.s.push(m);
+                            out.cap = true;
+                        }
+                    }
                     Act::Glue { c, left, right } => out.glued(c, left, right),
                     Act::Open(c) => out.open(c),
                     Act::Close(c) => out.close(c, kept_mark(&toks[i - 1])),
                     Act::Quote { open } => {
-                        let c = quote_glyph(open, p.german, lang.region);
                         if open {
-                            out.open(c);
+                            out.quotes.push(p.german);
+                            out.open(quote_glyph(true, p.german, lang.region));
                         } else {
-                            out.close(c, kept_mark(&toks[i - 1]));
+                            // The closing quote follows the opening one, also when the phrases differ in language
+                            let german = out.quotes.pop().unwrap_or(p.german);
+                            let mark = rules::closing_comma(&toks[i - 1], toks.get(i)).or_else(|| kept_mark(&toks[i - 1]));
+                            out.close_quote(quote_glyph(false, german, lang.region), mark);
                         }
                     }
                     Act::Break(b) => out.line_break(b, p.german),
@@ -1033,7 +1083,12 @@ mod tests {
             ("info at sign example", "info@example"),
             ("price asterisk see below", "price* see below"),
             ("Er open square bracket x close square bracket", "Er [x]"),
-            ("Wait em dash what", "Wait – what"),
+            ("Wait en dash what", "Wait – what"),
+            // the comma before an accompanying clause stays, one before a conjunction goes (review of PR #84, S2)
+            ("Say open quote hello close quote, he said.", "Say “hello”, he said."),
+            ("Say open quote hello close quote, and left", "Say “hello” and left"),
+            // an English article makes the phrase a noun, also with several words (N6)
+            ("The open quote is missing", "The open quote is missing"),
             // an English article makes the single word a noun
             ("The slash is missing", "The slash is missing"),
             ("An ellipsis follows", "An ellipsis follows"),
@@ -1053,7 +1108,7 @@ mod tests {
         }
         // phrases of several words keep working (D1)
         assert_eq!(run_in("Hallo open bracket Welt close bracket", de), "Hallo (Welt)");
-        assert_eq!(run_in("Hallo em dash Welt", de), "Hallo – Welt");
+        assert_eq!(run_in("Hallo en dash Welt", de), "Hallo – Welt");
     }
 
     #[test]
@@ -1074,6 +1129,9 @@ mod tests {
         let ch = Lang { language: Language::German, region: Region::Ch };
         assert_eq!(run_in("Er sagte Anführungszeichen auf ja Anführungszeichen zu", at), "Er sagte „ja“");
         assert_eq!(run_in("Er sagte Anführungszeichen auf ja Anführungszeichen zu", ch), "Er sagte «ja»");
+        // A closing quote follows its opening quote, also when the phrases differ in language (N4)
+        assert_eq!(run_in("Er sagte Anführungszeichen auf hallo close quote", at), "Er sagte „hallo“");
+        assert_eq!(run_in("Er sagte open quote hallo Anführungszeichen zu", at), "Er sagte “hallo”");
         // English phrases write English quotes in every region
         assert_eq!(run_in("Er sagte open quote ja close quote", ch), "Er sagte “ja”");
     }

@@ -117,6 +117,8 @@ pub enum Rule {
     EllipsisEnd,
     /// D4, 4.6: `Doppelpunkt`, `Sternchen` and `Unterstrich` right before `innen` are a gender mark glued on both sides
     GenderGlue,
+    /// 5.1 rule 6 extended: a command noun right after `mit`, `ohne`, `für` or `in` is a word
+    Preposition,
 }
 
 impl Rule {
@@ -139,6 +141,7 @@ impl Rule {
         Rule::ScratchQuote,
         Rule::EllipsisEnd,
         Rule::GenderGlue,
+        Rule::Preposition,
     ];
 }
 
@@ -552,6 +555,40 @@ pub(crate) fn ellipsis_is_text(toks: &[Tok], end: usize) -> bool {
 /// the preposition: „Folgendes Doppelpunkt in der Schule“ is an ordinary colon).
 pub(crate) fn gender_suffix(toks: &[Tok], i: usize) -> bool {
     toks.get(i).is_some_and(|t| t.norm == "innen")
+}
+
+/// Endings of person nouns that take a gender form (`Lehrer`, `Student`, `Konsument`, `Jurist`, `Ingenieur`, `Autor`,
+/// `Lehrling`).
+const PERSON_ENDINGS: &[&str] = &["er", "ent", "ant", "ist", "eur", "or", "ling"];
+/// Stems of person nouns that take `innen` and do not end like [`PERSON_ENDINGS`] (`Kolleg:innen`).
+const PERSON_STEMS: &[&str] = &["kolleg", "ärzt", "kund", "gäst", "expert", "pädagog", "freund", "anwält", "nachbar"];
+
+/// The word before a gender mark looks like a person noun: capitalised (or any word in lowercase-only input), ending
+/// like one of [`PERSON_ENDINGS`] or one of [`PERSON_STEMS`], and with no mark but a pause comma behind it. This keeps
+/// `Hinweis Doppelpunkt innen bitte` and `Um acht Uhr Doppelpunkt innen` ordinary text (review of PR #84, S1).
+pub(crate) fn person_noun(t: &Tok, all_lower: bool) -> bool {
+    let core = t.orig.trim_end_matches(|c: char| !c.is_alphanumeric());
+    if t.trailing_mark && !t.orig.ends_with(',') {
+        return false;
+    }
+    if !core.chars().all(char::is_alphabetic) || !(all_lower || core.starts_with(char::is_uppercase)) {
+        return false;
+    }
+    let w = core.to_lowercase();
+    PERSON_STEMS.contains(&w.as_str()) || (w.chars().count() > 3 && PERSON_ENDINGS.iter().any(|e| w.ends_with(e)))
+}
+
+/// The comma of the recognizer behind a closing quote is kept when an accompanying clause follows (`„Ja“, sagte er.`):
+/// the next word is written lowercase and is no conjunction (`„hallo“ und ging` has no comma).
+pub(crate) fn closing_comma(last: &Tok, next: Option<&Tok>) -> Option<char> {
+    let comma = last.trailing_mark && last.orig.ends_with(',');
+    let accompanying = next.is_some_and(|n| n.orig.starts_with(char::is_lowercase) && !matches!(n.norm.as_str(), "und" | "oder" | "and" | "or"));
+    (comma && accompanying).then_some(',')
+}
+
+/// Prepositions that take a noun right after them, so a command word there is the noun (`mit Sternchen`, `ohne Komma`).
+pub(crate) fn after_preposition(toks: &[Tok], i: usize) -> bool {
+    i > 0 && !toks[i - 1].trailing_mark && matches!(toks[i - 1].norm.as_str(), "mit" | "ohne" | "für" | "in")
 }
 
 /// English articles before a single punctuation word („the period“, „a comma“).
