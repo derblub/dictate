@@ -48,6 +48,8 @@ STATUS = {
         "nodekey:2": {"HostName": "laptop", "DNSName": "laptop.example.ts.net.", "TailscaleIPs": OTHER_DEVICE},
     },
 }
+# `tailscale ip` and the status differ on purpose, so a test sees that the receiver refuses the addresses of both
+IP_OUTPUT = [OWN[0], "100.64.0.9"]
 # What tailscale serve sends along with a request from the phone
 USER = {"Tailscale-User-Login": LOGIN, "X-Forwarded-For": PHONE[0]}
 
@@ -446,6 +448,12 @@ class ReceiverTest(ReceiverCase):
         self.assertLess(elapsed, 3)  # the timeout of a single read is 15 s
         self.assertEqual(self.files(), ["aufnahmen", "saetze.tsv"])
 
+    def test_an_upload_past_its_deadline_gets_408_not_an_error(self):
+        self.server.upload_seconds = -1  # the deadline has passed before the first read
+        self.assertEqual(self.put("01", tone())[0], 408)
+        self.assertNotIn("error", self.log.getvalue())
+        self.assertEqual(self.files(), ["aufnahmen", "saetze.tsv"])
+
     def test_more_than_four_uploads_at_a_time_are_refused(self):
         for _ in range(rs.PUT_SLOTS):
             self.server.put_slots.acquire()
@@ -587,7 +595,7 @@ host = "devbox.example.ts.net"
 if args == ["status", "--json"]:
     save(); print(json.dumps(state["status"])); sys.exit(0)
 if args == ["ip"]:
-    save(); print("\n".join(state["status"]["Self"]["TailscaleIPs"])); sys.exit(0)
+    save(); print("\n".join(state["ip"])); sys.exit(0)
 if args == ["serve", "status", "--json"]:
     save()
     if state.get("fail_status"):
@@ -679,7 +687,7 @@ class StartStopTest(unittest.TestCase):
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o700)
         self.state_file = self.bin / "tailscale.json"
-        self.write_state({"config": json.loads(json.dumps(OTHER_ENTRIES)), "status": STATUS, "calls": []})
+        self.write_state({"config": json.loads(json.dumps(OTHER_ENTRIES)), "status": STATUS, "ip": IP_OUTPUT, "calls": []})
         self.kit = self.root / "kit"
         self.kit.mkdir()
         (self.kit / "saetze.tsv").write_text(TSV, encoding="utf-8")
@@ -802,14 +810,14 @@ class StartStopTest(unittest.TestCase):
             self.kit.chmod(0o700)
 
     def test_the_peer_is_found_by_ip_or_name_with_all_its_addresses(self):
-        phone, own = rs.address_set(PHONE), rs.address_set(OWN)
+        phone, own = rs.address_set(PHONE), rs.address_set([*OWN, *IP_OUTPUT])
         for peer in ["phone", "PHONE", "phone.example.ts.net", "phone.example.ts.net.", *PHONE, "100.64.0.2 "]:
             with self.subTest(peer=peer):
                 self.assertEqual(rs.resolve_peer(peer), (phone, own))
         self.assertEqual(rs.resolve_peer("laptop"), (rs.address_set(OTHER_DEVICE), own))
 
     def test_this_machine_an_unknown_or_an_ambiguous_peer_is_refused(self):
-        for peer in ["devbox", *OWN, "nobody", "100.64.0.99", "", "phone.other.ts.net", "example"]:
+        for peer in ["devbox", *OWN, *IP_OUTPUT, "nobody", "100.64.0.99", "", "phone.other.ts.net", "example"]:
             with self.subTest(peer=peer), self.assertRaises(rs.KitError) as caught:
                 rs.resolve_peer(peer)
             for detail in ["100.64.", "fd7a", "laptop", "devbox."]:
