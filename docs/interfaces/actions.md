@@ -123,3 +123,50 @@ Dictation and the program must read the same file, as for `dictate-text`:
   - another configuration file without `DICTATE_ACTIONS_SOCKET`: `dictate runs with another configuration file than
     dictate-actions reads (start dictate-actions serve --config FILE --socket PATH and set DICTATE_ACTIONS_SOCKET=PATH
     for dictate)`
+
+## The panel session on `ui.sock`
+
+From block 9c-2b the action panel becomes a program of its own (`dictate-actions open`, started by the shortcut; the
+second pull request of the block). It has no Wayland data control and no clipboard access: the overlay `dictate-ui`
+reads the selection for it, types its Replace and fills the clipboard for its Copy (Daniel's decision of 19.12.2026),
+over a session on the overlay's control socket. The wire types and the panel's client are `dictate_socket::panel`; the
+overlay's side is `crates/dictate-ui/src/panel_link.rs` (automaton) and `crates/dictate-ui/src/bin/dictate-ui/panel_link.rs`
+(server). The examples with `"socket": "ui.sock"` in [actions.jsonl](actions.jsonl) are run against the overlay's
+server by its tests (`panel_link/tests.rs`); the tests of the program and of dictation's forward skip them.
+
+- Path: `$DICTATE_UI_SOCKET`, else `$XDG_RUNTIME_DIR/dictate/ui.sock` (mode 0600 in a private directory), the socket of
+  the shortcuts. The overlay checks the uid of every connection first; another uid gets the line
+  `error refused: dictate serves only the user who runs it` and nothing is read from it.
+- A connection whose first line is a JSON object is a panel's. Only `{"cmd": "panel_open", "kind": "actions"}` starts a
+  session, and the connection stays open: every later request of the session goes over it, one reply line per request,
+  in order. Any other request as a first line gets `{"ok": false, "error": "no panel session"}` and the connection is
+  closed; there is no id or token that another connection could present. Request lines are at most 1 MiB.
+- `panel_open` is refused (`{"ok": false, "error": ...}`, then the overlay hangs up) while the desktop is locked
+  (`the session is locked`) and while a panel is open, the overlay's own or another session: that panel is closed
+  instead and the request gets `a panel was open; it was closed`, as a second press of the shortcut closes the panel.
+  Accepted, the reply is `{"ok": true, "session": N}`; from then on the overlay types no dictation into the panel.
+- The overlay ends a session with the line `{"event": "closed", "reason": R}` and hangs up: `locked` (the desktop was
+  locked or goes to sleep), `toggled` (a new `panel_open`), `another_panel` (a shortcut of a panel of the overlay;
+  that panel does not open then), `idle` (no request for 15 minutes). A panel that hangs up ends its session too.
+
+| Request | Fields | Reply |
+|---|---|---|
+| `panel_open` | `kind` (`actions`) | `session` |
+| `read` | none | `source` (`selection`), `text` |
+| `replace` | `window` (the niri id of the window that had the focus when the panel opened), `text` | nothing |
+| `copy` | `text` | nothing |
+| `close` | none | nothing; the overlay hangs up |
+
+- `read` is served once per session. Before it reads PRIMARY, the overlay asks niri for up to two seconds whether the
+  focused window has the panel's `app_id` (`dictate-panel`) and the process id of the session's peer (`SO_PEERCRED`);
+  otherwise the reply is `The panel window does not have the focus`, and the session cannot read again. So the panel
+  shows its window first and then reads; a process without a visible, focused panel window gets no selection.
+- `replace` and `copy` need a successful `read` of the same session (`nothing was read in this session`); `replace` is
+  served once (`replaced already`). The panel hides its window before `replace`: the overlay queues an output job that
+  types `text` only into `window` and only once that window has the focus again, as the built-in panel's Replace did
+  (Mod+Ctrl+E stops it). `copy` puts `text` into CLIPBOARD without the password hint (decision 12), not into PRIMARY.
+- The texts (the selection, the text of `replace` and `copy`) cross only this socket, are wiped after use and never
+  logged; the logs name requests, session numbers, sizes and durations only.
+- Not prevented: a process of the same user with its own Wayland connection can read the selection through data
+  control and type through a virtual keyboard anyway. The session gives such a process nothing it does not have; it
+  closes the path for a process that reaches `ui.sock` without a Wayland window of its own.

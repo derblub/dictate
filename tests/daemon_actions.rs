@@ -855,13 +855,14 @@ fn panel_reads_the_real_replies() {
 /// Every example of `docs/interfaces/actions.jsonl` that a client of the daemon can send gives the same replies through
 /// the daemon as from `dictate-actions` directly: the daemon forwards the request and its reply unchanged, the `delta`
 /// lines before it included. The examples marked `direct` concern the program's own socket (another uid, the
-/// `config` field) and are checked by the program's tests only.
+/// `config` field) and are checked by the program's tests only; those with `socket` belong to the overlay's socket.
 #[test]
 fn the_examples_of_the_interface_give_their_replies_through_the_daemon() {
     let mut n = 0;
     for line in include_str!("../docs/interfaces/actions.jsonl").lines().filter(|l| !l.trim().is_empty()) {
         let ex: Value = serde_json::from_str(line).unwrap();
-        if ex.get("direct").is_some() {
+        // `socket`: the panel session on the overlay's socket, run by the tests of `dictate-ui`
+        if ex.get("direct").is_some() || ex.get("socket").is_some() {
             continue;
         }
         let case = ex["case"].as_str().unwrap();

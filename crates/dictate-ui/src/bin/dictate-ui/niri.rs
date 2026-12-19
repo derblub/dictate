@@ -125,6 +125,19 @@ pub fn focused_at(path: &Path) -> Result<Option<Focus>, String> {
     }
 }
 
+/// Has the window of process `pid` with `app_id` the focus? The check of the panel session before it reads the
+/// selection (`panel_link.rs`): only a visible, focused panel window of the session's own process counts
+pub fn focus_is(app_id: &str, pid: u32) -> Result<bool, String> {
+    focus_is_at(&socket()?, app_id, pid)
+}
+
+fn focus_is_at(path: &Path, app_id: &str, pid: u32) -> Result<bool, String> {
+    match ask(path, &Request::FocusedWindow, MAX_REPLY)? {
+        Response::FocusedWindow(w) => Ok(w.is_some_and(|w| w.app_id.as_deref() == Some(app_id) && w.pid.and_then(|p| u32::try_from(p).ok()) == Some(pid))),
+        _ => Err("unexpected reply".into()),
+    }
+}
+
 /// Längste Antwort auf `Windows` (alle Fenster samt Titeln)
 const MAX_WINDOWS_REPLY: u64 = 8 * 1024 * 1024;
 
@@ -323,6 +336,31 @@ mod tests {
         let (p, h) = fake("{\"Ok\":{\"Windows\":[]}}\n");
         assert_eq!(own_window_at(&p, "dictate-panel", me), Ok(None));
         h.join().unwrap();
+    }
+
+    /// The panel session reads the selection only while the focused window has the panel's `app_id` and the process id
+    /// of the session's peer
+    #[test]
+    fn the_focus_check_needs_app_id_and_pid() {
+        let focused = |app: &str, pid: u32| -> &'static str {
+            Box::leak(
+                format!(
+                    r#"{{"Ok":{{"FocusedWindow":{{"id":3,"title":"t","app_id":"{app}","pid":{pid},"workspace_id":1,"is_focused":true,"is_floating":true,"is_urgent":false,"layout":{{"pos_in_scrolling_layout":null,"tile_size":[1.0,1.0],"window_size":[1,1],"tile_pos_in_workspace_view":null,"window_offset_in_tile":[0.0,0.0]}},"focus_timestamp":null}}}}}}
+"#
+                )
+                .into_boxed_str(),
+            )
+        };
+        for (reply, want) in [
+            (focused("dictate-panel", 42), true),
+            (focused("dictate-panel", 43), false),
+            (focused("firefox", 42), false),
+            ("{\"Ok\":{\"FocusedWindow\":null}}\n", false),
+        ] {
+            let (p, h) = fake(reply);
+            assert_eq!(focus_is_at(&p, "dictate-panel", 42), Ok(want));
+            assert_eq!(h.join().unwrap().trim(), r#""FocusedWindow""#);
+        }
     }
 
     /// Ein falsches niri, das nacheinander je Verbindung eine Antwort aus `replies` gibt; liefert die Anfragen

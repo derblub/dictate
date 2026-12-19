@@ -975,6 +975,7 @@ dependencies = [
  "dictate-gtk-panel",
  "dictate-guard",
  "dictate-protocol",
+ "dictate-socket",
  "gtk4",
  "gtk4-layer-shell",
  "libc",

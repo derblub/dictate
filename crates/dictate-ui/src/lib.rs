@@ -38,7 +38,8 @@
 //! Dateihelfer liegen in `dictate-gtk-kit`, der Steuer-Socket der Kürzel in `dictate-protocol` (`ctl`); sie stehen hier
 //! unter den alten Namen weiter zur Verfügung. Since block 9c the input gate (`gate`), the markdown of the panels
 //! (`markdown`) and the items, keys and placement math the panels share (`dictate_gtk_kit::panel`, re-exported by
-//! `panel`) live in `dictate-gtk-kit` too, and the GTK window of the panels in `dictate-gtk-panel`.
+//! `panel`) live in `dictate-gtk-kit` too, and the GTK window of the panels in `dictate-gtk-panel`. Since block 9c-2b the
+//! automaton of the panel session on `ui.sock` (`panel_link`, wire types in `dictate-socket`).
 
 pub use dictate_gtk_kit::{fsutil, gate, markdown, palette, wave};
 pub use dictate_protocol::ctl;
@@ -59,6 +60,7 @@ pub mod pal_context;
 pub mod pal_exec;
 pub mod pal_url;
 pub mod panel;
+pub mod panel_link;
 pub mod selection;
 pub mod sysfs;
 #[cfg(test)]

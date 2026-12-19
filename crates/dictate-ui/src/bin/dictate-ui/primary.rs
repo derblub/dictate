@@ -211,7 +211,7 @@ mod tests {
     }
 
     /// Alle Module des Binaries (`sources_stay_apart` prüft die Liste gegen den Ordner; ein neues muss dazu)
-    const MODULES: [(&str, &str); 20] = [
+    const MODULES: [(&str, &str); 21] = [
         ("act.rs", include_str!("act.rs")),
         ("act_view.rs", include_str!("act_view.rs")),
         ("app.rs", include_str!("app.rs")),
@@ -229,6 +229,7 @@ mod tests {
         ("pal_host.rs", include_str!("pal_host.rs")),
         ("pal_view.rs", include_str!("pal_view.rs")),
         ("panel.rs", include_str!("panel.rs")),
+        ("panel_link.rs", include_str!("panel_link.rs")),
         ("primary.rs", include_str!("primary.rs")),
         ("test_dir.rs", include_str!("test_dir.rs")),
         ("wl.rs", include_str!("wl.rs")),
@@ -353,10 +354,15 @@ mod tests {
             if c.contains("Cmd::ReadClipboard") {
                 assert_eq!(name, "output.rs", "{name} sends a clipboard read");
             }
+            // the selection is asked for by the built-in panel and by the panel session (block 9c-2b), nowhere else
+            if c.contains(".read_primary(") {
+                assert!(["act.rs", "panel_link.rs"].contains(&name), "{name} asks for the selection");
+            }
         }
         assert_eq!(count("clip.rs", "fn read_clipboard_text("), 1);
         assert_eq!(count("output.rs", "read_clipboard_text("), 1, "one caller in the output thread");
         assert_eq!(count("act.rs", ".read_clipboard("), 1, "one request in act.rs");
+        assert_eq!(count("panel_link.rs", ".read_primary("), 1, "one request of the panel session, after its window check");
         assert!(code(include_str!("act.rs")).contains("Source::Clipboard => out.read_clipboard(READ_WAIT)"), "only for the source clipboard");
     }
 }

@@ -96,6 +96,8 @@ pub enum Msg {
     Panel(crate::panel::UiEv),
     /// Sperr-Erkennung über logind (`lock.rs`)
     Lock(crate::lock::LockEv),
+    /// The panel session on this control socket (`panel_link.rs`, block 9c-2b)
+    Link(crate::panel_link::LinkMsg),
     /// Tastaturen für das Halten Nummer `gen` sind offen (im Hilfsthread geöffnet)
     Keys {
         gen: u64,
@@ -409,6 +411,12 @@ impl CtlServer {
                     }
                     let mut line = String::new();
                     if BufReader::new(&s).take(256).read_line(&mut line).is_err() {
+                        continue;
+                    }
+                    // a JSON line is a request of a panel (only `panel_open` starts a session, block 9c-2b); the
+                    // panel sends nothing after it before the reply, so the buffer of this first read holds no more
+                    if line.starts_with('{') {
+                        crate::panel_link::accept(s, &mut line, &tx);
                         continue;
                     }
                     let (cmd, mut reply) = ctl::answer(&line);

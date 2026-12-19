@@ -70,6 +70,7 @@ mod pal;
 mod pal_host;
 mod pal_view;
 mod panel;
+mod panel_link;
 mod primary;
 #[cfg(test)]
 mod test_dir;

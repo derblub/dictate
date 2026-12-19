@@ -1,0 +1,220 @@
+// Copyright (C) 2026 Daniel Kurdoghlian
+// Pushing Pixels, Vienna <https://pushingpixels.at>
+//
+// This program is free software; you can redistribute it and/or modify it
+// under the terms of the GNU General Public License as published by the Free
+// Software Foundation; either version 3 of the License, or (at your option)
+// any later version.
+//
+// This program is distributed in the hope that it will be useful, but
+// WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+// or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+// for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, see <https://www.gnu.org/licenses>.
+//
+// Additional permission under GNU GPL version 3 section 7
+//
+// If you modify this Program, or any covered work, by linking or combining
+// it with NVIDIA CUDA (the libraries of the NVIDIA CUDA Toolkit, such as
+// libcudart, libcublas and libcublasLt, and the CUDA driver library libcuda
+// of the NVIDIA driver) (or a modified version of that library), containing
+// parts covered by the terms of the NVIDIA CUDA Toolkit End User License
+// Agreement or the NVIDIA Driver License Agreement, the licensors of this
+// Program grant you additional permission to convey the resulting work.
+
+//! The panel session over a real control socket ([`CtlServer`]) with a stand-in for the main thread: the automaton and
+//! the writers are the real ones, the output thread and niri are fakes.
+
+use super::*;
+use crate::link::CtlServer;
+use crate::test_dir::TestDir;
+use dictate_socket::panel::{Link, LinkErr, KIND_ACTIONS};
+use serde_json::Value;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+type Log = Arc<Mutex<Vec<String>>>;
+
+fn dir(tag: &str) -> TestDir {
+    TestDir::at(std::env::temp_dir().join(format!("dictate-ui-panel-{tag}-{}", std::process::id())))
+}
+
+/// The main thread of the overlay, played: [`Sessions`] with fake output (the selection is `hallo welt` once the focused
+/// window belongs to `focused_pid`). `Msg::Quit` stands for the lock, `Msg::OverlayClick` for a shortcut of a panel of
+/// the overlay. The other effects are recorded
+fn main_thread(rx: async_channel::Receiver<Msg>, tx: async_channel::Sender<Msg>, focused_pid: u32) -> Log {
+    let log: Log = Arc::default();
+    let rec = log.clone();
+    std::thread::spawn(move || {
+        let mut s = Sessions::default();
+        while let Ok(m) = rx.recv_blocking() {
+            let effects = match m {
+                Msg::Link(m) => s.handle(m, false, false),
+                Msg::Quit => s.lock(),
+                Msg::OverlayClick => s.own_panel_asked().1,
+                _ => vec![],
+            };
+            for e in effects {
+                let mut rec = rec.lock().unwrap();
+                match e {
+                    Effect::Output { blocked } => rec.push(format!("output blocked {blocked}")),
+                    Effect::StartRead { id, pid } => {
+                        let res = check_window(pid, &|p| Ok(p == focused_pid)).map(|()| SecretText::new("hallo welt".into()));
+                        let _ = tx.send_blocking(Msg::Link(LinkMsg::ReadDone { id, res }));
+                    }
+                    Effect::StartCopy { id, text } => {
+                        rec.push(format!("copy {}", text.as_str()));
+                        let _ = tx.send_blocking(Msg::Link(LinkMsg::CopyDone { id, res: Ok(()) }));
+                    }
+                    Effect::Replace { text, window } => rec.push(format!("replace {window} {}", text.as_str())),
+                    Effect::CloseOwn => rec.push("close own".into()),
+                    other => panic!("written by Sessions: {other:?}"),
+                }
+            }
+        }
+    });
+    log
+}
+
+/// One line on a fresh connection, and the reply line
+fn raw(path: &Path, line: &str) -> String {
+    let mut s = UnixStream::connect(path).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    writeln!(s, "{line}").unwrap();
+    let mut reply = String::new();
+    BufReader::new(&s).read_line(&mut reply).unwrap();
+    reply.trim().to_string()
+}
+
+/// The requests of a session, each as a first line
+const REQUESTS: [&str; 4] = [r#"{"cmd":"read"}"#, r#"{"cmd":"replace","window":7,"text":"neu"}"#, r#"{"cmd":"copy","text":"neu"}"#, r#"{"cmd":"close"}"#];
+
+fn server(tag: &str, uid: u32) -> (TestDir, PathBuf, CtlServer, async_channel::Sender<Msg>, async_channel::Receiver<Msg>) {
+    let d = dir(tag);
+    let path = d.join("ui.sock");
+    let (tx, rx) = async_channel::unbounded::<Msg>();
+    let server = CtlServer::bind_for(path.clone(), tx.clone(), uid).unwrap();
+    (d, path, server, tx, rx)
+}
+
+fn closed_log() -> (Log, impl Fn(&str) + Send + 'static) {
+    let log: Log = Arc::default();
+    let rec = log.clone();
+    (log, move |reason: &str| rec.lock().unwrap().push(reason.to_string()))
+}
+
+#[test]
+fn each_request_is_refused_without_a_session() {
+    let (_d, path, _server, _tx, rx) = server("nosession", dictate_socket::own_uid());
+    let long = format!(r#"{{"cmd":"replace","window":7,"text":"{}"}}"#, "x".repeat(1000));
+    for line in REQUESTS.iter().copied().chain([long.as_str(), r#"{"cmd":"bogus"}"#]) {
+        assert_eq!(raw(&path, line), r#"{"error":"no panel session","ok":false}"#, "{}", &line[..20]);
+    }
+    assert!(rx.try_recv().is_err(), "a request without a session must not reach the main thread");
+}
+
+#[test]
+fn each_request_is_refused_from_another_uid() {
+    let (_d, path, _server, _tx, rx) = server("otheruid", dictate_socket::own_uid().wrapping_add(1));
+    let open = r#"{"cmd":"panel_open","kind":"actions"}"#;
+    for line in REQUESTS.iter().copied().chain([open]) {
+        assert_eq!(raw(&path, line), format!("error {}", crate::protocol::peer::REFUSED));
+    }
+    let e = Link::open(&path, KIND_ACTIONS, |_| {}).err().expect("refused");
+    assert_eq!(e, LinkErr::Refused(crate::protocol::peer::REFUSED.to_string()));
+    assert!(rx.try_recv().is_err(), "a request of another uid must not reach the main thread");
+}
+
+#[test]
+fn a_session_reads_copies_replaces_and_closes() {
+    let (_d, path, _server, tx, rx) = server("session", dictate_socket::own_uid());
+    let log = main_thread(rx, tx, std::process::id());
+    let mut link = Link::open(&path, KIND_ACTIONS, |_| {}).unwrap();
+    assert!(link.session() > 0);
+    // a session is its connection: the same request on another connection is refused
+    assert_eq!(raw(&path, REQUESTS[0]), r#"{"error":"no panel session","ok":false}"#);
+    let (source, text) = link.read().unwrap();
+    assert_eq!((source.as_str(), text.as_str()), ("selection", "hallo welt"));
+    assert_eq!(link.read().unwrap_err(), LinkErr::Refused("the text was read already".into()));
+    link.copy(SecretText::new("kopie".into())).unwrap();
+    link.replace(7, SecretText::new("neu".into())).unwrap();
+    link.close();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(*log.lock().unwrap(), ["output blocked true", "copy kopie", "output blocked false", "replace 7 neu", "output blocked false"]);
+}
+
+#[test]
+fn the_selection_needs_the_focused_panel_window_of_the_session() {
+    let (_d, path, _server, tx, rx) = server("focus", dictate_socket::own_uid());
+    let _log = main_thread(rx, tx, std::process::id().wrapping_add(1));
+    let mut link = Link::open(&path, KIND_ACTIONS, |_| {}).unwrap();
+    assert_eq!(link.read().unwrap_err(), LinkErr::Refused("The panel window does not have the focus".into()));
+    assert_eq!(link.copy(SecretText::new("x".into())).unwrap_err(), LinkErr::Refused("nothing was read in this session".into()));
+    assert_eq!(link.replace(7, SecretText::new("x".into())).unwrap_err(), LinkErr::Refused("nothing was read in this session".into()));
+}
+
+#[test]
+fn one_panel_at_a_time_and_the_lock_end_a_session() {
+    let (_d, path, _server, tx, rx) = server("one", dictate_socket::own_uid());
+    let _log = main_thread(rx, tx.clone(), std::process::id());
+    // a second panel_open closes the open session and is refused (the shortcut toggles)
+    let (closed, on_closed) = closed_log();
+    let mut first = Link::open(&path, KIND_ACTIONS, on_closed).unwrap();
+    let e = Link::open(&path, KIND_ACTIONS, |_| {}).err().expect("refused");
+    assert_eq!(e, LinkErr::Refused("a panel was open; it was closed".into()));
+    assert_eq!(first.read().unwrap_err(), LinkErr::Closed("toggled".into()));
+    assert_eq!(*closed.lock().unwrap(), ["toggled"]);
+    // the lock ends the session, also with a read done
+    let (closed, on_closed) = closed_log();
+    let mut link = Link::open(&path, KIND_ACTIONS, on_closed).unwrap();
+    link.read().unwrap();
+    tx.send_blocking(Msg::Quit).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(*closed.lock().unwrap(), ["locked"]);
+    assert_eq!(link.copy(SecretText::new("x".into())).unwrap_err(), LinkErr::Closed("locked".into()));
+    // a panel of the overlay is asked for
+    let (closed, on_closed) = closed_log();
+    let _link = Link::open(&path, KIND_ACTIONS, on_closed).unwrap();
+    tx.send_blocking(Msg::OverlayClick).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(*closed.lock().unwrap(), ["another_panel"]);
+    // after all that a new session opens
+    Link::open(&path, KIND_ACTIONS, |_| {}).unwrap().close();
+}
+
+/// The examples of `docs/interfaces/actions.jsonl` for this socket (`"socket": "ui.sock"`), step by step on one
+/// connection; `focus` says whether the focused window is the panel window of the session's process
+#[test]
+fn the_examples_of_the_interface_on_ui_sock() {
+    let mut n = 0;
+    for line in include_str!("../../../../../../docs/interfaces/actions.jsonl").lines().filter(|l| !l.trim().is_empty()) {
+        let ex: Value = serde_json::from_str(line).unwrap();
+        if ex["socket"] != "ui.sock" {
+            continue;
+        }
+        let case = ex["case"].as_str().unwrap();
+        let (_d, path, _server, tx, rx) = server(&format!("example{n}"), dictate_socket::own_uid());
+        let focused = if ex["focus"] == "panel" { std::process::id() } else { std::process::id().wrapping_add(1) };
+        let _log = main_thread(rx, tx, focused);
+        let s = UnixStream::connect(&path).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut replies = BufReader::new(s.try_clone().unwrap());
+        for step in ex["steps"].as_array().unwrap() {
+            writeln!(&s, "{}", step["request"]).unwrap();
+            let mut got = String::new();
+            replies.read_line(&mut got).unwrap();
+            let got: Value = serde_json::from_str(&got).unwrap_or_else(|e| panic!("{case}: {e}: {got:?}"));
+            let mut want = step["reply"].clone();
+            if want["session"] == "$SESSION" {
+                assert!(got["session"].as_u64().is_some_and(|n| n > 0), "{case}: {got}");
+                want["session"] = got["session"].clone();
+            }
+            assert_eq!(got, want, "{case}: {}", step["request"]);
+        }
+        n += 1;
+    }
+    assert_eq!(n, 4, "examples on ui.sock");
+}

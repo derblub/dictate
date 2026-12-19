@@ -26,6 +26,8 @@ dictate-gtk-kit = { path = "../dictate-gtk-kit" }
 dictate-gtk-panel = { path = "../dictate-gtk-panel" }
 dictate-guard = { path = "../dictate-guard" }
 dictate-protocol = { path = "../dictate-protocol" }
+# the wire types of the panel session on `ui.sock` (block 9c-2b)
+dictate-socket = { path = "../dictate-socket" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
