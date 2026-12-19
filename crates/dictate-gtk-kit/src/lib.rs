@@ -37,3 +37,7 @@
 pub mod fsutil;
 pub mod palette;
 pub mod wave;
+// the guard of the test directories, shared by the tests of every crate (only for tests, std only)
+#[cfg(test)]
+#[path = "../../../tests/test_dir/mod.rs"]
+mod test_dir;

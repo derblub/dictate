@@ -371,6 +371,7 @@ fn rename_bundle(stage: &Path, target: &Path) -> Result<(), DlError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
     use std::io::Read;
 
     #[test]
@@ -431,7 +432,7 @@ mod tests {
     fn download_verifies_and_renames() {
         let body = vec![7u8; 600_000];
         let port = serve(body.clone());
-        let dir = std::env::temp_dir().join(format!("dictate-dl-ok-{}", std::process::id()));
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-dl-ok-{}", std::process::id())));
         let url = format!("http://127.0.0.1:{port}/m.bin");
         let cancel = AtomicBool::new(false);
         let mut last = 0;
@@ -440,28 +441,25 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("m.bin")).unwrap().len(), 600_000);
         assert!(dir.join(".m.bin.dictate-verified.json").is_file());
         assert!(fs::read_dir(&dir).unwrap().all(|entry| !entry.unwrap().file_name().to_string_lossy().contains(".part-")));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn download_with_wrong_sum_leaves_nothing() {
         let port = serve(vec![1u8; 1000]);
-        let dir = std::env::temp_dir().join(format!("dictate-dl-bad-{}", std::process::id()));
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-dl-bad-{}", std::process::id())));
         let url = format!("http://127.0.0.1:{port}/m.bin");
         let cancel = AtomicBool::new(false);
         let r = download("fixture", &url, &"0".repeat(64), 0, &dir, &cancel, |_, _| {});
         assert!(matches!(r, Err(DlError::Failed(m)) if m.contains("SHA-256")));
         assert!(!dir.join("m.bin").exists());
         assert!(!dir.join("m.bin.part").exists());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Erneuter Download über eine Datei, die nicht zur Prüfsumme passt (Seite Model, „Download again“): scheitert er, bleibt
     /// die vorhandene Datei, wie sie ist; gelingt er, ersetzt die geprüfte Datei sie samt Nachweis.
     #[test]
     fn download_over_a_file_that_fails_verification_replaces_it_only_after_the_check() {
-        let dir = std::env::temp_dir().join(format!("dictate-dl-again-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-dl-again-{}", std::process::id())));
         std::fs::create_dir_all(&dir).unwrap();
         let old = vec![0u8; 5000];
         std::fs::write(dir.join("m.bin"), &old).unwrap();
@@ -481,7 +479,6 @@ mod tests {
         assert!(download("fixture", &url, &sha(&body), 5000, &dir, &cancel, |_, _| {}).is_ok());
         assert_eq!(std::fs::read(dir.join("m.bin")).unwrap(), body);
         assert!(dir.join(".m.bin.dictate-verified.json").is_file());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Server mit festen Kopfzeilen, zählt die Verbindungen.
@@ -502,8 +499,9 @@ mod tests {
         (port, hits)
     }
 
-    fn tmpdir(n: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("dictate-dl-{n}-{}", std::process::id()))
+    /// Not created: the download creates it.
+    fn tmpdir(n: &str) -> TestDir {
+        TestDir::at(std::env::temp_dir().join(format!("dictate-dl-{n}-{}", std::process::id())))
     }
 
     fn bundle_fixture(second: &[u8]) -> (models::CatalogEntry, [Arc<std::sync::atomic::AtomicUsize>; 2]) {
@@ -556,7 +554,6 @@ mod tests {
         assert!(other.is_dir());
         assert!(download_bundle(&entry, &dir, &cancel, |_, _| {}).is_ok());
         assert!(hits.iter().all(|hits| hits.load(Ordering::Relaxed) == 1));
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -568,7 +565,6 @@ mod tests {
         assert!(hits.iter().all(|hits| hits.load(Ordering::Relaxed) == 1));
         assert!(!dir.join(entry.id).exists());
         assert_no_stage(&dir);
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -585,7 +581,6 @@ mod tests {
         assert!(hits.iter().all(|hits| hits.load(Ordering::Relaxed) == 1));
         assert!(!dir.join(entry.id).exists());
         assert_no_stage(&dir);
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -608,7 +603,6 @@ mod tests {
         assert_eq!(fs::read(target.join("vocab.txt")).unwrap(), b"wrong");
         assert!(hits.iter().all(|hits| hits.load(Ordering::Relaxed) == 0));
         assert_no_stage(&dir);
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -624,7 +618,6 @@ mod tests {
         assert!(matches!(result, Err(DlError::Failed(m)) if m.contains("appeared during the download")));
         assert_eq!(fs::read_dir(target).unwrap().count(), 0);
         assert_no_stage(&dir);
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -639,7 +632,6 @@ mod tests {
         }
         assert_eq!(hits.load(Ordering::Relaxed), 0, "no request without a checksum");
         assert!(!dir.join("m.bin").exists());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -666,7 +658,6 @@ mod tests {
         let (port, _) = serve_raw("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", body.clone());
         let url = format!("http://127.0.0.1:{port}/m.bin");
         assert!(download("fixture", &url, &sha(&body), 1000, &dir, &cancel, |_, _| {}).is_ok());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -684,7 +675,6 @@ mod tests {
         // relative Weiterleitung bleibt http und wird ebenfalls abgelehnt
         let (port, _) = serve_raw("HTTP/1.1 301 Moved\r\nLocation: /other.bin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", Vec::new());
         assert!(download("fixture", &format!("http://127.0.0.1:{port}/m.bin"), &sha(b"data"), 4, &dir, &cancel, |_, _| {}).is_err());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -713,7 +703,6 @@ mod tests {
         assert_eq!(seen, 4);
         assert!(t.elapsed() < std::time::Duration::from_millis(500), "{:?}", t.elapsed());
         assert!(!dir.join("m.bin").exists() && !dir.join("m.bin.part").exists());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -724,7 +713,6 @@ mod tests {
         let r = download("fixture", &format!("http://127.0.0.1:{port}/m.bin"), &sha(b"not found"), 9, &dir, &cancel, |_, _| {});
         assert!(matches!(r, Err(DlError::Failed(ref m)) if m == "HTTP 404 from 127.0.0.1"));
         assert!(!dir.join("m.bin").exists());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -759,11 +747,10 @@ mod tests {
         }));
 
         let dir = tmpdir("start-entry");
-        let _ = fs::remove_dir_all(&dir);
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = egui::Context::default();
-        let _bundle_job = start_entry(bundle_entry, dir.clone(), tx.clone(), ctx.clone());
-        let _vad_job = start_entry(vad_entry, dir.clone(), tx, ctx);
+        let _bundle_job = start_entry(bundle_entry, dir.to_path_buf(), tx.clone(), ctx.clone());
+        let _vad_job = start_entry(vad_entry, dir.to_path_buf(), tx, ctx);
 
         let mut done_ids = Vec::new();
         while done_ids.len() < 2 {
@@ -785,6 +772,5 @@ mod tests {
         assert!(models::is_entry_installed_in(vad_entry, &dir));
         assert!(dir.join(bundle_entry.id).join(".dictate-verified.json").is_file());
         assert!(dir.join(".ggml-silero-fixture.bin.dictate-verified.json").is_file());
-        let _ = fs::remove_dir_all(dir);
     }
 }

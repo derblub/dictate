@@ -75,11 +75,13 @@ impl KeySource for FileKeys {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     #[test]
     fn file_states() {
-        let p = std::env::temp_dir().join(format!("dictate-fake-keys-{}", std::process::id()));
-        let mut k = FileKeys::new(p.clone());
+        // a file, removed by the guard
+        let p = TestDir::at(std::env::temp_dir().join(format!("dictate-fake-keys-{}", std::process::id())));
+        let mut k = FileKeys::new(p.to_path_buf());
         assert_eq!(k.e_down(), None);
         std::fs::write(&p, "1\n").unwrap();
         assert_eq!(k.e_down(), Some(true));
@@ -92,6 +94,5 @@ mod tests {
         assert_eq!(k.e_down(), None);
         assert_eq!(k.mods_down(), None);
         assert_eq!(FileKeys::new("/dev/zero".into()).e_down(), None);
-        std::fs::remove_file(&p).unwrap();
     }
 }

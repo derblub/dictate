@@ -247,7 +247,8 @@ fn act_requests_reply_shapes() {
 // --- Palette: pal_* ---------------------------------------------------------------------------------------------
 
 struct PalFx {
-    root: PathBuf,
+    /// the directory goes with its guard when the fixture drops
+    root: daemon_common::TempDir,
 }
 
 impl PalFx {
@@ -272,12 +273,6 @@ impl PalFx {
         let h = Harness::start_with(cfg, ctl);
         assert_eq!(h.req(r#"{"cmd":"status"}"#)["ok"], true);
         h
-    }
-}
-
-impl Drop for PalFx {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -357,7 +352,8 @@ fn pal_requests_reply_shapes() {
 
 /// A fixture system: a root with `proc` and `sys`, a home folder, a folder for fake programs.
 struct DiagFx {
-    dir: PathBuf,
+    /// the directory goes with its guard when the fixture drops
+    dir: daemon_common::TempDir,
 }
 
 impl DiagFx {
@@ -416,12 +412,6 @@ impl DiagFx {
         let ctl = Arc::new(Ctl::default());
         *ctl.diag.lock().unwrap() = Some(self.deps());
         Harness::start_with(cfg, ctl)
-    }
-}
-
-impl Drop for DiagFx {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 

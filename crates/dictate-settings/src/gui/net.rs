@@ -192,6 +192,7 @@ pub fn reply_error(v: &Value) -> Option<(String, Option<String>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
     use std::io::Read;
     use std::os::unix::net::UnixListener;
 
@@ -200,8 +201,7 @@ mod tests {
     /// subscriber opens its connection through the same [`open`].
     #[test]
     fn no_command_of_the_window_goes_to_a_process_of_another_user() {
-        let dir = std::env::temp_dir().join(format!("dictate-settings-other-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-settings-other-{}", std::process::id())));
         std::fs::create_dir_all(&dir).unwrap();
         let sock = dir.join("control.sock");
         let l = UnixListener::bind(&sock).unwrap();
@@ -219,6 +219,5 @@ mod tests {
             _ => panic!("expected the refusal as the reply"),
         }
         assert!(server.join().unwrap().is_empty(), "nothing may reach a process of another user");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

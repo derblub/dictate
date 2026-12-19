@@ -33,7 +33,7 @@
 //! Aufrufe mit veraltetem `gen` werden gar nicht erst begonnen, außer `diag_cancel` und `diag_clear` (sie kommen beim
 //! Schließen mit dem alten `gen`). Auflegen ([`Diag::hangup`]) geht nicht durch die Reihe (es stünde hinter dem
 //! blockierten Aufruf), sondern direkt vom Hauptthread auf einen Klon des Sockets des laufenden Aufrufs: `shutdown(Both)`,
-//! der blockierte Leser kehrt zurück, der Daemon sieht das Auflegen und bricht ab (`HangupWatch` im Daemon, Test
+//! der blockierte Leser kehrt zurück, der Daemon sieht das Auflegen und bricht ab (`dictate_socket::watch` im Daemon, Test
 //! `shutdown_on_a_clone_hangs_up_a_blocked_call`). Ein Aufruf, der noch nicht begonnen hat, wird gemerkt und übersprungen.
 //!
 //! Copy holt den Bericht mit `diag_copy` und legt ihn über den Ausgabe-Thread in CLIPBOARD (wie `act.rs`); an den

@@ -211,7 +211,7 @@ mod tests {
     }
 
     /// Alle Module des Binaries (`sources_stay_apart` prüft die Liste gegen den Ordner; ein neues muss dazu)
-    const MODULES: [(&str, &str); 18] = [
+    const MODULES: [(&str, &str); 19] = [
         ("act.rs", include_str!("act.rs")),
         ("app.rs", include_str!("app.rs")),
         ("clip.rs", include_str!("clip.rs")),
@@ -229,6 +229,7 @@ mod tests {
         ("pal_view.rs", include_str!("pal_view.rs")),
         ("panel.rs", include_str!("panel.rs")),
         ("primary.rs", include_str!("primary.rs")),
+        ("test_dir.rs", include_str!("test_dir.rs")),
         ("wl.rs", include_str!("wl.rs")),
     ];
 

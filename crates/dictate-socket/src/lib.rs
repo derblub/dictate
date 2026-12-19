@@ -44,6 +44,10 @@ use std::path::Path;
 
 pub mod server;
 pub mod watch;
+// the guard of the test directories, shared by the tests of every crate (only for tests, std only)
+#[cfg(test)]
+#[path = "../../../tests/test_dir/mod.rs"]
+mod test_dir;
 
 /// A client found a process of another user behind the socket and sent nothing.
 pub const OTHER_USER: &str = "the socket belongs to a process of another user, nothing was sent";
@@ -121,14 +125,13 @@ pub fn private_dir_for(dir: &Path, uid: u32) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
-    use std::path::PathBuf;
 
-    fn dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("dictate-socket-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        d
+    /// Not created: the tests create it with the mode they need.
+    fn dir(tag: &str) -> TestDir {
+        TestDir::at(std::env::temp_dir().join(format!("dictate-socket-{tag}-{}", std::process::id())))
     }
 
     /// The directory of a socket or lock file (review of block 9a, N1, N2 and Q1): created with 0700, used only if the
@@ -161,7 +164,6 @@ mod tests {
         assert_eq!(parent_dir(Path::new("c.sock")), Path::new("."));
         assert_eq!(parent_dir(Path::new("/x/c.sock")), Path::new("/x"));
         assert_eq!(parent_dir(Path::new("x/c.sock")), Path::new("x"));
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -176,6 +178,5 @@ mod tests {
         assert!(check(&c, own_uid()).is_ok());
         let e = check(&s, own_uid().wrapping_add(1)).unwrap_err();
         assert_eq!((e.kind(), e.to_string()), (ErrorKind::PermissionDenied, OTHER_USER.to_string()));
-        std::fs::remove_dir_all(&d).unwrap();
     }
 }

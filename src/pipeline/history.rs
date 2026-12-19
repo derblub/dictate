@@ -355,14 +355,14 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
     use std::os::unix::fs::MetadataExt;
 
     const DAY: u64 = 86_400;
 
-    fn temp() -> PathBuf {
-        let d = std::env::temp_dir().join(format!("dictate-hist-{}-{:?}", std::process::id(), std::thread::current().id()));
-        let _ = std::fs::remove_dir_all(&d);
-        d
+    /// Not created: the history creates it.
+    fn temp() -> TestDir {
+        TestDir::at(std::env::temp_dir().join(format!("dictate-hist-{}-{:?}", std::process::id(), std::thread::current().id())))
     }
 
     fn at(secs: u64) -> SystemTime {
@@ -403,7 +403,6 @@ mod tests {
         h.clear().unwrap();
         assert!(!h.path().exists());
         h.clear().unwrap();
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -435,7 +434,6 @@ mod tests {
         h2.append(None, "r", "n1", pol(2, 7), now).unwrap();
         h2.append(None, "r", "n2", pol(2, 7), now).unwrap();
         assert_eq!(texts(&h2, "", 100, pol(2, 7), now), ["n2", "n1"]);
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -447,7 +445,6 @@ mod tests {
         std::fs::set_permissions(h.path(), std::fs::Permissions::from_mode(0o644)).unwrap();
         h.append(None, "r", "t", pol(5, 7), at(T0)).unwrap();
         assert_eq!(std::fs::metadata(h.path()).unwrap().permissions().mode() & 0o777, 0o600);
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Schreibt Einträge im Abstand von Tagen vor `T0` (Alter in Tagen, ältester zuerst)
@@ -482,7 +479,6 @@ mod tests {
         // alles abgelaufen: die Datei verschwindet ganz
         h.prune(pol(200, 7), at(T0 + 30 * DAY)).unwrap();
         assert!(!h.path().exists());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -492,7 +488,6 @@ mod tests {
         seeded(&h, &[400, 300, 2]);
         assert_eq!(texts(&h, "", 10, pol(200, 0), at(T0)), ["text 2", "text 1", "text 0"]);
         assert_eq!(texts(&h, "", 10, pol(2, 0), at(T0)), ["text 2", "text 1"], "max_entries still applies");
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -504,7 +499,6 @@ mod tests {
         assert_eq!(texts(&h, "", 10, pol(200, 0), at(T0)), ["old"]);
         assert!(h.entries("", 10, pol(200, 7), at(T0)).is_empty());
         assert!(!h.path().exists(), "nothing valid is left, so the file goes");
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -525,7 +519,6 @@ mod tests {
         assert!(texts(&h, "zzz", 10, pol(200, 7), now).is_empty());
         assert_eq!(h.entries("", 10, pol(200, 7), now).len(), 4, "an empty query lists everything");
         assert_eq!(h.entries("   ", 10, pol(200, 7), now).len(), 4);
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -541,7 +534,6 @@ mod tests {
         // der Zähler wurde neu gelesen: danach geht alles normal weiter
         h.append(None, "r", "after", pol(200, 7), at(T0)).unwrap();
         assert_eq!(h.entries("", 10, pol(200, 7), at(T0)).len(), 3);
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -564,7 +556,6 @@ mod tests {
         std::fs::write(&tmp, "stale secret").unwrap();
         h.clear().unwrap();
         assert!(!tmp.exists() && !h.path().exists());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -590,7 +581,6 @@ mod tests {
         }
         assert!(!h.path().exists());
         assert!(!h.delete("x").unwrap(), "no file, no error");
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

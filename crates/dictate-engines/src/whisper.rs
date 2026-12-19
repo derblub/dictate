@@ -577,6 +577,7 @@ impl Engine for WhisperEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
     use std::ffi::CString;
     use std::sync::Arc;
 
@@ -669,8 +670,7 @@ mod tests {
 
     #[test]
     fn whisper_structural_check_classifies_broken_files_vs_external_errors() {
-        let dir = std::env::temp_dir().join(format!("dictate-whisper-struct-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-whisper-struct-{}", std::process::id())));
         std::fs::create_dir_all(&dir).unwrap();
         let model = dir.join("model.bin");
 
@@ -706,8 +706,6 @@ mod tests {
         assert!(err.to_string().contains("VAD model not found"), "{err:#}");
         assert!(!crate::is_model_file_error(&err), "missing VAD is outside the model file");
         assert!(crate::cuda_failure(&err).is_none(), "missing VAD is not a CUDA failure");
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

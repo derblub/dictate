@@ -734,6 +734,7 @@ dependencies = [
  "dictate-models",
  "dictate-net",
  "dictate-protocol",
+ "dictate-socket",
  "dictate-text",
  "dictate-ui",
  "dirs",

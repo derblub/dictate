@@ -212,6 +212,7 @@ fn read_small(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     /// Die eingebaute Palette entspricht der Vorlage, wie Noctalia sie für Tokyo Night dunkel schreibt (Fixture der
     /// GUI-Tests, alle 28 Rollen in der Reihenfolge der Vorlage)
@@ -265,7 +266,7 @@ mod tests {
 
     #[test]
     fn load_falls_back() {
-        let dir = std::env::temp_dir().join(format!("dictate-palette-test-{}", std::process::id()));
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-palette-test-{}", std::process::id())));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("palette.json");
         assert!(matches!(Palette::load(&p), (FALLBACK, Source::Fallback(_))));
@@ -276,6 +277,5 @@ mod tests {
         assert!(matches!(Palette::load(&p), (FALLBACK, Source::Fallback(e)) if e.contains("larger")));
         // ein Ordner (oder Gerät, FIFO) wird nie gelesen
         assert!(matches!(Palette::load(&dir), (FALLBACK, Source::Fallback(e)) if e.contains("regular")));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

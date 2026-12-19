@@ -980,6 +980,7 @@ fn sidebar_item(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     #[test]
     fn model_reply_adds_builtin_bundle_and_keeps_legacy_downloads() {
@@ -1002,8 +1003,7 @@ mod tests {
 
     #[test]
     fn installed_bundle_needs_every_expected_component() {
-        let dir = std::env::temp_dir().join(format!("dictate-installed-bundle-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-installed-bundle-{}", std::process::id())));
         let entry = models::find("parakeet-tdt-0.6b-v3-int8").unwrap();
         let target = dir.join(entry.id);
         let stage = dir.join(format!(".{}.part-1-0", entry.id));
@@ -1019,7 +1019,6 @@ mod tests {
         assert!(installed_bundles_in(&dir).is_empty());
         std::fs::remove_file(vocab).unwrap();
         assert!(installed_bundles_in(&dir).is_empty());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1061,8 +1060,7 @@ mod tests {
             assert_eq!(item.spec.map(|s| s.id), Some(entry.id));
         }
 
-        let dir = std::env::temp_dir().join(format!("dictate-gui-offline-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-gui-offline-{}", std::process::id())));
         std::fs::create_dir_all(&dir).unwrap();
         let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::General);
         app.config_path = dir.join("config.toml");
@@ -1074,7 +1072,6 @@ mod tests {
         assert_eq!(app.catalog.len(), models::CATALOG.len());
         assert!(app.catalog.iter().any(|item| item.id == models::default_model_id()));
         assert!(app.catalog.iter().any(|item| item.id == models::SILERO_VAD_ID));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1132,8 +1129,7 @@ mod tests {
             ..*models::default_vad_entry()
         }));
 
-        let dir = std::env::temp_dir().join(format!("dictate-gui-default-dl-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-gui-default-dl-{}", std::process::id())));
         let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::Model);
         let entries = [bundle_entry, vad_entry];
         assert_eq!(app.start_entries_in(&entries, &dir), vec!["default-bundle-fixture", "silero-fixture"]);
@@ -1167,20 +1163,18 @@ mod tests {
                 std::fs::create_dir_all(&sub).unwrap();
                 sub
             } else {
-                dir.clone()
+                dir.to_path_buf()
             };
             for file in entry.files {
                 std::fs::File::create(base.join(file.name)).unwrap().set_len(file.size).unwrap();
             }
         }
         assert!(app.start_default_downloads_in(&dir).is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn default_start_page_opens_model_until_configured_models_exist() {
-        let dir = std::env::temp_dir().join(format!("dictate-gui-start-page-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-gui-start-page-{}", std::process::id())));
         std::fs::create_dir_all(&dir).unwrap();
         let model = dir.join("model.bin");
         let vad = dir.join("vad.bin");
@@ -1191,14 +1185,12 @@ mod tests {
         assert_eq!(default_start_page(&cfg), Page::Model);
         std::fs::write(&vad, b"vad").unwrap();
         assert_eq!(default_start_page(&cfg), Page::General);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn startup_check_verifies_existing_files_and_reports_each_entry() {
         use sha2::Digest as _;
-        let dir = std::env::temp_dir().join(format!("dictate-gui-selfcheck-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-gui-selfcheck-{}", std::process::id())));
         std::fs::create_dir_all(&dir).unwrap();
         let body: &[u8] = b"a model that was downloaded before the receipts existed";
         let file = models::CatalogFile {
@@ -1212,7 +1204,7 @@ mod tests {
         std::fs::write(dir.join(file.name), body).unwrap();
 
         let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::Model);
-        app.start_verification_in(entries, dir.clone());
+        app.start_verification_in(entries, dir.to_path_buf());
         assert_eq!(app.verify.get("selfcheck"), Some(&Verify::Pending), "the label says Verifying until the thread reports");
         let rx_msg = app.rx.recv_timeout(Duration::from_secs(10)).expect("the check reports back");
         app.handle(rx_msg);
@@ -1221,9 +1213,8 @@ mod tests {
 
         // Ein zweites Fenster (oder ein Neustart) hasht nichts mehr: kein Eintrag wartet
         let mut again = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::Model);
-        again.start_verification_in(entries, dir.clone());
+        again.start_verification_in(entries, dir.to_path_buf());
         assert!(again.verify.is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

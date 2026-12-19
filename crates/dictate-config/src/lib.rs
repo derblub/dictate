@@ -39,6 +39,10 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item, Table};
+// the guard of the test directories, shared by the tests of every crate (only for tests, std only)
+#[cfg(test)]
+#[path = "../../../tests/test_dir/mod.rs"]
+mod test_dir;
 
 /// Version des Konfigurationsschemas (`get_config` meldet sie).
 pub const SCHEMA: u32 = 2;
@@ -1587,6 +1591,7 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::{TestDir, TestPath};
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
@@ -1887,11 +1892,11 @@ email = "e"
         assert_eq!(Config::load(Some(&q)).unwrap(), c);
     }
 
-    fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("dictate-cfg-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d.join("config.toml")
+    /// The configuration file in a directory of the test; the directory goes with everything in it when the guard
+    /// drops, also when the test fails or panics (phase 1, block 9c)
+    fn tmp(name: &str) -> TestPath {
+        let dir = TestDir::new(&format!("cfg-{name}"));
+        TestPath { path: dir.join("config.toml"), _dir: dir }
     }
 
     fn rich() -> Config {
@@ -2865,8 +2870,7 @@ format_numbers = \"yes\"
 
     #[test]
     fn saving_rejects_choosing_a_parakeet_model_in_a_build_without_onnx() {
-        let dir = std::env::temp_dir().join(format!("dictate-config-onnx-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-config-onnx-{}", std::process::id())));
         let (parakeet, other) = (dir.join("parakeet"), dir.join("other"));
         std::fs::create_dir_all(&parakeet).unwrap();
         std::fs::create_dir_all(&other).unwrap();
@@ -2896,7 +2900,6 @@ format_numbers = \"yes\"
         assert_eq!(ai.validate_save(Some(&stored_parakeet)).unwrap_err().field, "ai.model");
         // Whisper geht in jeder Fassung, auch von einem nicht ausführbaren Modell weg
         whisper.validate_save(Some(&stored_parakeet)).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2927,8 +2930,7 @@ format_numbers = \"yes\"
 
     #[test]
     fn saving_rejects_choosing_a_parakeet_profile_model_without_onnx() {
-        let dir = std::env::temp_dir().join(format!("dictate-config-prof-onnx-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-config-prof-onnx-{}", std::process::id())));
         let (parakeet, other) = (dir.join("parakeet"), dir.join("other"));
         std::fs::create_dir_all(&parakeet).unwrap();
         std::fs::create_dir_all(&other).unwrap();
@@ -2965,6 +2967,5 @@ format_numbers = \"yes\"
         assert_eq!(switched.validate_save(Some(&with_parakeet)).is_ok(), onnx_available());
         // Clearing back to the global model is always accepted.
         plain.validate_save(Some(&with_parakeet)).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

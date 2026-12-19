@@ -417,6 +417,7 @@ impl Engine for ParakeetEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     fn vocab() -> Vocab {
         let text = "<unk> 0\n<|nospeech|> 1\n\u{2581}Der 2\n\u{2581}D 3\naemon 4\n\u{2581}schickt 5\n, 6\n\u{2581}. 7\n\u{2581}a 8\n\u{2581} 9\n\u{2581}1 10\n<blk> 11\n";
@@ -527,7 +528,7 @@ mod tests {
 
     #[test]
     fn model_files_prefer_int8_and_name_what_is_missing() {
-        let d = std::env::temp_dir().join(format!("dictate-pk-{}", std::process::id()));
+        let d = TestDir::at(std::env::temp_dir().join(format!("dictate-pk-{}", std::process::id())));
         std::fs::create_dir_all(&d).unwrap();
         assert!(model_files(&d).unwrap_err().to_string().contains(PREPROCESSOR));
         std::fs::write(d.join(VOCAB), "x").unwrap();
@@ -544,7 +545,6 @@ mod tests {
         std::fs::write(&files[1], []).unwrap();
         let error = model_files(&d).unwrap_err().to_string();
         assert!(error.contains("empty model file") && error.contains("encoder-model.int8.onnx"), "{error}");
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

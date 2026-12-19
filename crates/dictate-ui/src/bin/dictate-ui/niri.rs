@@ -305,13 +305,13 @@ pub fn spawn_at(path: &Path, launch: Launch) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::{TestDir, TestPath};
     use std::os::unix::net::UnixListener;
 
     /// Ein falsches niri im Temp-Ordner (nie das echte `$NIRI_SOCKET`): beantwortet eine Anfrage mit `reply`
-    fn fake(reply: &'static str) -> (std::path::PathBuf, std::thread::JoinHandle<String>) {
-        let dir = std::env::temp_dir().join(format!("dictate-niri-test-{}-{}", std::process::id(), reply.len()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+    /// The socket lies in a directory of the test ([`TestPath`]), removed when the returned guard drops.
+    fn fake(reply: &'static str) -> (TestPath, std::thread::JoinHandle<String>) {
+        let dir = TestDir::new(&format!("niri-test-{}", reply.len()));
         let path = dir.join("niri.sock");
         let l = UnixListener::bind(&path).unwrap();
         let h = std::thread::spawn(move || {
@@ -321,7 +321,7 @@ mod tests {
             (&s).write_all(reply.as_bytes()).unwrap();
             line
         });
-        (path, h)
+        (TestPath { path, _dir: dir }, h)
     }
 
     #[test]
@@ -353,10 +353,8 @@ mod tests {
     }
 
     /// Ein falsches niri, das nacheinander je Verbindung eine Antwort aus `replies` gibt; liefert die Anfragen
-    fn fake_seq(tag: &str, replies: Vec<String>) -> (std::path::PathBuf, std::thread::JoinHandle<Vec<String>>) {
-        let dir = std::env::temp_dir().join(format!("dictate-niri-seq-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+    fn fake_seq(tag: &str, replies: Vec<String>) -> (TestPath, std::thread::JoinHandle<Vec<String>>) {
+        let dir = TestDir::new(&format!("niri-seq-{tag}"));
         let path = dir.join("niri.sock");
         let l = UnixListener::bind(&path).unwrap();
         let h = std::thread::spawn(move || {
@@ -370,7 +368,7 @@ mod tests {
             }
             asked
         });
-        (path, h)
+        (TestPath { path, _dir: dir }, h)
     }
 
     fn window(id: u64, app: &str, pid: u32, floating: bool, top: f64, tile_h: f64, win_h: i32) -> String {

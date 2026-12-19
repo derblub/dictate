@@ -171,6 +171,7 @@ pub fn answer(line: &str) -> (Option<UiCmd>, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
     use std::os::unix::net::UnixListener;
 
     #[test]
@@ -186,7 +187,7 @@ mod tests {
 
     #[test]
     fn send_to_server_and_to_nothing() {
-        let dir = std::env::temp_dir().join(format!("dictate-ctl-test-{}", std::process::id()));
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-ctl-test-{}", std::process::id())));
         std::fs::create_dir_all(&dir).unwrap();
         let sock = dir.join("ui.sock");
         assert_eq!(send(&sock, UiCmd::Hold).unwrap(), Sent::NotRunning);
@@ -206,13 +207,12 @@ mod tests {
         assert_eq!(send(&sock, UiCmd::Cancel).unwrap(), Sent::Ok);
         assert_eq!(send(&sock, UiCmd::Toggle).unwrap(), Sent::Ok);
         assert_eq!(t.join().unwrap(), vec![Some(UiCmd::Cancel), Some(UiCmd::Toggle)]);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The hotkey client sends no command to a process of another uid (re-check of block 8): the server reads nothing.
     #[test]
     fn no_command_goes_to_a_process_of_another_user() {
-        let dir = std::env::temp_dir().join(format!("dictate-ctl-other-{}", std::process::id()));
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-ctl-other-{}", std::process::id())));
         std::fs::create_dir_all(&dir).unwrap();
         let sock = dir.join("ui.sock");
         let l = UnixListener::bind(&sock).unwrap();
@@ -225,6 +225,5 @@ mod tests {
         let e = send_as(&sock, UiCmd::Hold, crate::peer::own_uid().wrapping_add(1)).unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
         assert_eq!(t.join().unwrap(), "");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

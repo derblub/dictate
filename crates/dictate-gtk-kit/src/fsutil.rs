@@ -59,10 +59,11 @@ pub fn read_regular(path: &Path, max: u64) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     #[test]
     fn only_small_regular_files() {
-        let dir = std::env::temp_dir().join(format!("dictate-fsutil-test-{}", std::process::id()));
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-fsutil-test-{}", std::process::id())));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("f");
         std::fs::write(&f, b"0123456789").unwrap();
@@ -78,6 +79,5 @@ mod tests {
         assert!(read_regular(&fifo, 10).unwrap_err().contains("regular"));
         // Zeichengerät
         assert!(read_regular(Path::new("/dev/null"), 10).unwrap_err().contains("regular"));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

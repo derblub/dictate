@@ -36,6 +36,10 @@ pub use dictate_models as models;
 #[cfg(feature = "onnx")]
 mod parakeet;
 mod whisper;
+// the guard of the test directories, shared by the tests of every crate (only for tests, std only)
+#[cfg(test)]
+#[path = "../../../tests/test_dir/mod.rs"]
+mod test_dir;
 
 use anyhow::Result;
 /// The engine trait, its decode options and capabilities live in `dictate-core` (phase 1, block 4); the old names stay.
@@ -491,9 +495,10 @@ pub fn decode_batch(engine: &mut dyn Engine, options: &DecodeOptions, pcm: &[f32
 
 #[cfg(test)]
 mod tests {
+    use crate::test_dir::TestDir;
     #[test]
     fn model_file_requires_a_nonempty_regular_file() {
-        let dir = std::env::temp_dir().join(format!("dictate-model-file-{}", std::process::id()));
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-model-file-{}", std::process::id())));
         std::fs::create_dir(&dir).unwrap();
         let file = dir.join("custom.bin");
         let missing = super::validate_model_file(&file).unwrap_err();
@@ -506,7 +511,6 @@ mod tests {
         std::fs::write(&file, b"fixture").unwrap();
         super::validate_model_file(&file).unwrap();
         assert!(!super::is_model_file_error(&anyhow::anyhow!("CUDA out of memory")));
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     use super::*;
@@ -610,19 +614,17 @@ mod tests {
     #[cfg(not(feature = "onnx"))]
     #[test]
     fn loading_a_parakeet_folder_without_onnx_names_the_cause() {
-        let dir = std::env::temp_dir().join(format!("dictate-engine-onnx-{}", std::process::id()));
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-engine-onnx-{}", std::process::id())));
         std::fs::create_dir_all(&dir).unwrap();
         let cfg = test_options(&dir, &dir.join("ggml-silero-v5.1.2.bin"));
         let error = load(&cfg).err().expect("a folder cannot load without the ONNX engine").to_string();
         assert!(error.contains("no ONNX support") && error.contains("Whisper"), "{error}");
         assert!(!error.contains("Silero VAD is missing"), "{error}");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn plan_global_covers_cuda_fallback_dictate_cpu_and_errors() {
-        let dir = std::env::temp_dir().join(format!("dictate-e6-plan-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-e6-plan-{}", std::process::id())));
         std::fs::create_dir_all(&dir).unwrap();
         let whisper = dir.join("ggml-large-v3-turbo-q5_0.bin");
         let vad = dir.join("ggml-silero-v5.1.2.bin");
@@ -725,7 +727,5 @@ mod tests {
             }
             other => panic!("expected Configured for dictate-cpu, got {other:?}"),
         }
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
