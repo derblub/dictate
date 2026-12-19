@@ -45,6 +45,9 @@
 //! - `DICTATE_SPEECH_ENGINE_MODEL=<model>` runs the same rows with another model: a Parakeet folder (build with
 //!   `--features onnx`) or a ggml file.
 //! - `DICTATE_GERMAN_IDS=a01,n01` only these rows (diagnosis).
+//! - `german_replay` (no audio, no GPU): `DICTATE_GERMAN_REPLAY=<result file>` types the recorded raw texts of a former
+//!   run again with the local stage of this tree and gives the same verdict, so a change of the stage can be checked
+//!   against what the recognizers really wrote (block G6).
 
 mod daemon_common;
 mod pulse_common;
@@ -285,6 +288,83 @@ fn german_set_over_pulse() {
     assert!(unexpected.is_empty(), "{} failure(s) not in german-known-misses.tsv:\n{}", unexpected.len(), unexpected.join("\n"));
 }
 
+/// The escaped text of a result file back to its characters ([`esc`]).
+fn unesc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// The recorded raw texts of a former run (`DICTATE_GERMAN_REPLAY`, a result file of [`german_set_over_pulse`]) typed
+/// again by the local stage of this tree, with the region of each row and the expectation of today's `set.tsv`. Every
+/// recorded run of a row counts (majority as in the live test); the engine is read from the header line. The verdict
+/// against `german-known-misses.tsv` is the one of the live test, plus the number of runs whose typed text changed.
+#[test]
+#[ignore]
+fn german_replay() {
+    let Some(path) = std::env::var_os("DICTATE_GERMAN_REPLAY") else {
+        println!("SKIP: DICTATE_GERMAN_REPLAY names no result file of german_set_over_pulse");
+        return;
+    };
+    let file = std::fs::read_to_string(&path).unwrap();
+    let engine = file
+        .lines()
+        .next()
+        .and_then(|h| h.split_whitespace().find_map(|f| f.strip_prefix("engine=")))
+        .expect("first line: # speech_german engine=<engine> …")
+        .to_string();
+    let mut expected = BTreeMap::new();
+    for line in std::fs::read_to_string(SET).unwrap().lines().filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("id\t")) {
+        let c: Vec<&str> = line.split('\t').collect();
+        expected.insert(c[0].to_string(), c[4].replace("\\n", "\n"));
+    }
+    let known = parse_known(&std::fs::read_to_string(KNOWN).unwrap());
+    let mut tallies: BTreeMap<String, (Tally, Tally)> = BTreeMap::new();
+    let (mut runs, mut changed) = (0, 0);
+    for line in file.lines().filter(|l| !l.starts_with('#') && !l.starts_with("id\t") && !l.is_empty()) {
+        let c: Vec<&str> = line.split('\t').collect();
+        assert!(c.len() >= 12, "result file: expected 12 columns: {line:?}");
+        let (id, region, recorded, raw) = (c[0], c[2], unesc(c[10]), unesc(c[11]));
+        let Some(exp) = expected.get(id) else { panic!("row {id} of the result file is not in set.tsv") };
+        let mut cfg = Config::default();
+        cfg.features.ai = false;
+        cfg.features.history = false;
+        cfg.region = region.into();
+        let text = dictate::pipeline::process(&cfg, &raw, None, None, None).text;
+        runs += 1;
+        changed += usize::from(text.trim_end() != recorded.trim_end());
+        let t = tallies.entry(id.to_string()).or_default();
+        t.0.add(marks_match(exp, &text));
+        t.1.add(start_ok(exp, &text));
+    }
+    let (mut unexpected, mut stale, mut seen) = (Vec::new(), Vec::new(), 0);
+    for (id, (m, st)) in &tallies {
+        for (check, ok) in [("marks", m.ok()), ("start", st.ok())] {
+            match (ok, known.contains_key(&(engine.clone(), id.clone(), check.to_string()))) {
+                (false, true) => seen += 1,
+                (false, false) => unexpected.push(format!("{id} {check}")),
+                (true, true) => stale.push(format!("{id} {check}")),
+                (true, false) => {}
+            }
+        }
+    }
+    println!("engine {engine}: {} rows, {runs} runs, {changed} runs type another text than recorded", tallies.len());
+    println!("known misses seen {seen}, listed but passing: {stale:?}");
+    assert!(unexpected.is_empty(), "failures not in german-known-misses.tsv: {unexpected:?}");
+}
+
 /// Private recordings through the whole chain, for measurements that must not leave the machine (December dictations of
 /// the author, the PolySchnack set; `PLAN-german-commands.md` M2 and M5). Every `*.wav` of `DICTATE_PRIVATE_DIR` is dictated
 /// once in file order; the raw and the typed text of each go to the JSON lines file `DICTATE_PRIVATE_OUT` (mode 0600, outside
@@ -362,6 +442,13 @@ fn marks_ignore_only_a_recognizer_final_period() {
     assert!(!marks_match("Hallo\nWelt", "Hallo Welt."));
     assert!(!marks_match("Wir kommen an.", "Wir kommen an"));
     assert!(!marks_match("Das ist fertig", "Das ist. fertig."));
+}
+
+#[test]
+fn result_file_escapes_round_trip() {
+    for s in ["Hallo\nWelt", "a\tb", "back\\slash", "Ende.\n\nWeiter", ""] {
+        assert_eq!(unesc(&esc(s)), s);
+    }
 }
 
 #[test]

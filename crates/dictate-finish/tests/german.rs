@@ -306,6 +306,12 @@ const AUTO_DIFFERS: &[(&str, &str)] = &[
     ("d08", "Der Merge Request.\nWeiter"),
     ("d10", "Die Mail kommt von einem E Mail Programm"),
     ("d11", "Die E Mail ist groß"),
+    // G6: the Swiss thousands groups of recognizer digits and the recognizer forms of `St.` are German dictation only
+    ("w26", "Es waren 25.000 Leute da."),
+    ("w27", "Es kamen 1.250.000 Besucher."),
+    ("w28", "Es waren 25 000 Leute da."),
+    ("w34", "Wir fahren nach St Gallen und lesen die Strasse."),
+    ("w35", "Sanktgallen.\nWeiter"),
 ];
 
 /// With `language = "auto"` both tables are active and each context list applies to its own phrases, so every row

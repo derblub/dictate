@@ -32,6 +32,8 @@
 //! - **Switzerland:** every `ß` becomes `ss` and `ẞ` becomes `SS`, in any language of the dictation.
 //! - **`St.`:** in German dictation `Sankt` before the name of a place of the built-in list [`SAINT_PLACES`] becomes
 //!   `St.`. There is no generic rule: `Sankt Martin` as a feast and every place that is not on the list stay as spoken.
+//!   Two recognizer forms of the same (block G6): `St` without its dot before a listed place gets the dot, and `Sankt`
+//!   glued to a listed place (`Sanktgallen`) is split.
 //! - **Denglisch:** in German dictation a few compounds with English parts that the recognizer splits are joined
 //!   with a hyphen ([`DENGLISCH`]). Loanwords and German verb forms (`gemergt`, `gepusht`, `Meeting`) are never touched.
 //!
@@ -284,6 +286,20 @@ fn lists(text: &str) -> Option<String> {
             i += 1;
             continue;
         }
+        // The recognizer's `St` without the dot (`St Gallen`); `St.` has its dot already and is no word end here
+        if word == "St" && text[e..].starts_with(' ') && starts_with_place(&text[e + 1..]) {
+            edits.push((s, e, format!("St{KEEP}.")));
+            i += 1;
+            continue;
+        }
+        // `Sankt` glued to the place (`Sanktgallen`): `St.`, a space and the place with its capital
+        if let Some(first) = word.get(..5).filter(|p| p.eq_ignore_ascii_case("sankt")).and_then(|_| word[5..].chars().next()) {
+            if starts_with_place(&text[s + 5..]) {
+                edits.push((s, s + 5 + first.len_utf8(), format!("St{KEEP}. {}", first.to_uppercase())));
+                i += 1;
+                continue;
+            }
+        }
         if let Some((n, end, spelling)) = compound_at(text, &spans, i) {
             edits.push((s, end, spelling));
             i += n;
@@ -387,8 +403,36 @@ mod tests {
         // Only German dictation
         let english = Lang { language: Language::English, region: Region::De };
         assert_eq!(run("Sankt Gallen", english), "Sankt Gallen");
+        assert_eq!(run("St Gallen", english), "St Gallen");
         let both = Lang { language: Language::Both, region: Region::De };
         assert_eq!(run("Sankt Gallen", both), "Sankt Gallen");
+    }
+
+    /// G6: the recognizer writes `St` without the dot or glues `Sankt` to the place; only before a listed place.
+    #[test]
+    fn recognizer_forms_of_saint() {
+        for region in [Region::De, Region::At, Region::Ch] {
+            let l = de(region);
+            assert_eq!(run("Wir fahren nach St Gallen und St Moritz.", l), "Wir fahren nach St. Gallen und St. Moritz.");
+            assert_eq!(run("Sanktgallen und sanktmoritz", l), "St. Gallen und St. Moritz");
+            assert_eq!(run("Sanktgallenkirch", l), "St. Gallenkirch");
+            // `St.` stays, and `St` or a glued `Sankt` before anything but a listed place stays
+            for same in [
+                "Wir fahren nach St. Gallen",
+                "Wir brauchen 5 St Schrauben",
+                "St Martin feiern wir",
+                "Die Sanktion gilt",
+                "Sanktionen und Sanktuarium",
+                "Sanktmartin",
+                "St",
+                "ST Gallen",
+            ] {
+                assert_eq!(run(same, l), same, "{region:?}");
+            }
+        }
+        assert_eq!(apply("St Gallen", de(Region::De)), format!("St{KEEP}. Gallen"));
+        let both = Lang { language: Language::Both, region: Region::De };
+        assert_eq!(run("Sanktgallen", both), "Sanktgallen");
     }
 
     /// S2 of the review of PR #87: the bare `Johann` does not take places the registers write out, the Carinthian and

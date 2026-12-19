@@ -55,6 +55,13 @@
 //! amounts first, so `Punkt`, `Komma` and `Strich` between two numbers never reach this pass, and rules 4 and 7 see the
 //! written numbers. Marks the number stage wrote carry [`KEEP`] and are no recognizer marks.
 //!
+//! Recognizer forms (block G6, measurement M1 of the German plan): a command glued to the next word (`neue Zeilewelt`)
+//! or to `innen` (`DoppelpunktInnen`), or joined by a hyphen to the word before (`Ja-Anführungszeichen zu`, `bei
+//! Strich-danke`), is split into its words before matching ([`Rule::GluedWord`], [`Rule::HyphenGlue`]); when the
+//! phrase turns out to be an ordinary word the pieces are joined again as the recognizer wrote them. A recognizer comma
+//! after the first word of a bracket, quote or delete phrase (`Klammer, auf`, `löscht, das letzte Wort`) does not stop
+//! the phrase ([`Rule::PhraseComma`]). In Austria `bei Strich` is the comma, how both recognizers write `Beistrich`.
+//!
 //! Beobachtet mit large-v3-turbo (22.10.2026, Testsätze unter `/home/data/stt-test/v2c/`): „Testpunkt“ und
 //! „Satzausrufezeichen“ (Befehl an das Wort davor geklebt), „Neuzeile“, „löscht das letzte Wort“, Kommas und Punkte
 //! rund um Befehlswörter („Question mark, new paragraph, regards.“).
@@ -131,7 +138,8 @@ pub const COMMANDS: &[Command] = &[
         effect: "Blank line",
         act: Act::Break("\n\n"),
     },
-    Command { de: &["Komma"], at: &["Beistrich"], ch: &[], en: &["comma"], effect: "Types ,", act: Act::Punct(',') },
+    // `bei Strich`: both recognizers write the spoken `Beistrich` as two words (G6, M1)
+    Command { de: &["Komma"], at: &["Beistrich", "bei Strich"], ch: &[], en: &["comma"], effect: "Types ,", act: Act::Punct(',') },
     Command { de: &["Punkt"], at: &[], ch: &[], en: &["period", "full stop"], effect: "Types .", act: Act::Punct('.') },
     Command { de: &["Fragezeichen"], at: &[], ch: &[], en: &["question mark"], effect: "Types ?", act: Act::Punct('?') },
     Command {
@@ -247,6 +255,41 @@ pub const COMMANDS: &[Command] = &[
 /// eindeutige Wörter; „…punkt“ (Standpunkt, Zeitpunkt) und „…komma“ bleiben bewusst außen vor.
 const GLUED: &[(&str, char)] = &[("ausrufezeichen", '!'), ("fragezeichen", '?')];
 
+/// First words of German command phrases that the recognizer joins with a hyphen to the word before it
+/// (`Ja-Anführungszeichen zu`, `Hallo-Ausrufezeichen`), lowercase with `ß` as `ss`. Long, unambiguous words only:
+/// `Punkt`, `Komma` and `Klammer` end ordinary hyphenated words (`Ausgangs-Punkt`, `Büro-Klammer`).
+const HYPHEN_HEADS: &[&str] = &[
+    "anführungszeichen",
+    "anführung",
+    "gänsefüsschen",
+    "ausrufezeichen",
+    "ausrufzeichen",
+    "rufzeichen",
+    "fragezeichen",
+    "doppelpunkt",
+    "semikolon",
+    "strichpunkt",
+    "gedankenstrich",
+    "auslassungspunkte",
+    "schrägstrich",
+];
+
+/// Commands that make a gender form before `innen` (decision D4), as the recognizer glues them to it
+/// (`DoppelpunktInnen`).
+const GENDER_HEADS: &[&str] = &["doppelpunkt", "sternchen", "unterstrich"];
+
+/// Adjectives of the line-break phrases (`neue Zeile`, `nächste Zeile`) before which the recognizer glues `Zeile` to
+/// the next word.
+const LINE_ADJECTIVES: &[&str] = &["neue", "neuer", "nächste"];
+
+/// First words of the phrases whose first word may carry a recognizer comma (`Klammer, auf`, `löscht, das letzte
+/// Wort`), lowercase with `ß` as `ss`. Never the scratch phrases (`alles, löschen` would discard a dictation).
+const COMMA_HEADS: &[&str] = &["klammer", "anführungszeichen", "anführung", "gänsefüsschen", "lösch", "lösche", "löscht"];
+
+/// Relative pronouns and articles: after `Klammer, auf` one of them makes it a clause (`die Klammer, auf der das Bild
+/// hängt`), no command.
+const RELATIVE: &[&str] = &["der", "die", "das", "dem", "den", "denen", "deren", "dessen", "welche", "welcher", "welches", "welchem", "welchen"];
+
 /// Ergebnis der Befehlsstufe.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -267,21 +310,85 @@ pub(crate) struct Tok<'a> {
     pub(crate) norm: String,
     /// Whisper hat ein Satzzeichen ans Wort gehängt („falsch,“)
     pub(crate) trailing_mark: bool,
+    /// This word and the next were one word of the recognizer, split by [`split_form`]: what stood between them (`""` or
+    /// `"-"`), written again when both stay words
+    pub(crate) joiner: Option<&'static str>,
+    /// The `innen` split from a gender command (`DoppelpunktInnen`): written lowercase
+    lower: bool,
 }
 
 fn edge_trim(w: &str) -> &str {
     w.trim_matches(|c: char| !c.is_alphanumeric())
 }
 
-fn tokens(s: &str) -> Vec<Tok<'_>> {
-    s.split_whitespace()
-        .map(|w| {
-            // A mark with [`KEEP`] before it comes from the number stage (`2.` of a date), not from the recognizer
-            let mut rev = w.chars().rev();
-            let trailing_mark = matches!((rev.next(), rev.next()), (Some(c), before) if is_mark(c) && before != Some(KEEP));
-            Tok { orig: w, norm: edge_trim(w).to_lowercase(), trailing_mark }
-        })
-        .collect()
+fn tok<'a>(w: &'a str, joiner: Option<&'static str>, lower: bool) -> Tok<'a> {
+    // A mark with [`KEEP`] before it comes from the number stage (`2.` of a date), not from the recognizer
+    let mut rev = w.chars().rev();
+    let trailing_mark = matches!((rev.next(), rev.next()), (Some(c), before) if is_mark(c) && before != Some(KEEP));
+    Tok { orig: w, norm: edge_trim(w).to_lowercase(), trailing_mark, joiner, lower }
+}
+
+/// The words of `s`; with German phrases active (`split`), the recognizer forms of [`split_form`] are split.
+fn tokens<'a>(s: &'a str, split: bool, rules: Rules) -> Vec<Tok<'a>> {
+    let mut v: Vec<Tok> = Vec::new();
+    for w in s.split_whitespace() {
+        match split_form(w, v.last(), rules).filter(|_| split) {
+            Some((a, joiner, b, lower)) => {
+                v.push(tok(a, Some(joiner), false));
+                v.push(tok(b, None, lower));
+            }
+            None => v.push(tok(w, None, false)),
+        }
+    }
+    v
+}
+
+/// `w` starts with `head` (ASCII letters, any case): the byte length of the head.
+fn starts_ci(w: &str, head: &str) -> Option<usize> {
+    w.get(..head.len()).filter(|p| p.eq_ignore_ascii_case(head)).map(|_| head.len())
+}
+
+/// A recognizer form of a German command inside one word `w` (G6, M1): the two pieces, what stood between them, and
+/// whether the second piece is written lowercase. `prev` is the word before.
+/// - `Zeile` glued to the next word after `neue`, `neuer` or `nächste` (`Zeilewelt`): never `Zeilen…`, the form of
+///   real compounds (`neue Zeilenlänge`);
+/// - a gender command glued to `innen` (`DoppelpunktInnen`);
+/// - a word of [`HYPHEN_HEADS`] after a hyphen (`Ja-Anführungszeichen`), except after a determiner (`ein
+///   Riesen-Fragezeichen` is a noun); and `Strich-` after `bei` (`bei Strich-danke`, the Austrian comma).
+fn split_form<'a>(w: &'a str, prev: Option<&Tok>, rules: Rules) -> Option<(&'a str, &'static str, &'a str, bool)> {
+    let core_alpha = |s: &str| {
+        let c = edge_trim(s);
+        c.chars().count() >= 2 && c.chars().all(char::is_alphabetic)
+    };
+    if rules.on(Rule::GluedWord) {
+        let after_line_adjective = prev.is_some_and(|p| !p.trailing_mark && LINE_ADJECTIVES.contains(&p.norm.as_str()));
+        if let Some(n) = starts_ci(w, "zeile").filter(|_| after_line_adjective) {
+            let rest = &w[n..];
+            if core_alpha(rest) && rest.starts_with(char::is_alphabetic) && !rest.starts_with(['n', 'N']) {
+                return Some((&w[..n], "", rest, false));
+            }
+        }
+        for head in GENDER_HEADS {
+            if let Some(n) = starts_ci(w, head) {
+                if edge_trim(&w[n..]).eq_ignore_ascii_case("innen") && w[n..].starts_with(['i', 'I']) {
+                    return Some((&w[..n], "", &w[n..], true));
+                }
+            }
+        }
+    }
+    if rules.on(Rule::HyphenGlue) {
+        let (a, b) = w.split_once('-')?;
+        if b.contains('-') || !core_alpha(a) || !a.ends_with(char::is_alphabetic) || !b.starts_with(char::is_alphabetic) || !core_alpha(b) {
+            return None;
+        }
+        let head = fold(&edge_trim(b).to_lowercase()).into_owned();
+        let determiner = prev.is_some_and(|p| !p.trailing_mark && rules::is_determiner(&p.norm));
+        let after_bei = prev.is_some_and(|p| !p.trailing_mark && p.norm == "bei") && a.eq_ignore_ascii_case("strich");
+        if (HYPHEN_HEADS.contains(&head.as_str()) && !determiner) || after_bei {
+            return Some((a, "-", b, false));
+        }
+    }
+    None
 }
 
 /// One spoken form of a command, normalised for matching.
@@ -299,6 +406,8 @@ struct Phrase {
     head: String,
     /// Leading adjectives of the phrase, lowercase („neue“ of „neue Zeile“)
     adjectives: Vec<String>,
+    /// The first word may carry a recognizer comma (`Klammer, auf`, [`COMMA_HEADS`])
+    comma_after_first: bool,
 }
 
 /// Phrases that can also be an ordinary noun phrase; the editing commands cannot.
@@ -341,7 +450,15 @@ impl Table {
                 // D1: in German dictation only English phrases of more than one word
                 let multi = p.split_whitespace().count() > 1;
                 if lang.language != Language::German || multi {
-                    phrases.push(Phrase { words: words(p), cmd, german: false, gender: None, head: String::new(), adjectives: Vec::new() });
+                    phrases.push(Phrase {
+                        words: words(p),
+                        cmd,
+                        german: false,
+                        gender: None,
+                        head: String::new(),
+                        adjectives: Vec::new(),
+                        comma_after_first: false,
+                    });
                 }
             }
         }
@@ -369,15 +486,27 @@ impl Table {
     }
 
     /// Longest phrase starting at `i`.
-    fn match_at(&self, toks: &[Tok], i: usize) -> Option<&Phrase> {
+    fn match_at(&self, toks: &[Tok], i: usize, rules: Rules) -> Option<&Phrase> {
         let candidates = self.by_first.get(fold(&toks[i].norm).as_ref())?;
         candidates.iter().map(|&k| &self.phrases[k]).find(|p| {
             let n = p.words.len();
+            if i + n > toks.len() || !toks[i..i + n].iter().zip(&p.words).all(|(t, w)| fold(&t.norm) == w.as_str()) {
+                return false;
+            }
             // Innerhalb der Phrase dürfen keine Satzzeichen stehen, außer am letzten Wort („neue Zeile.“ ja,
             // „neue. Zeile“ nein)
-            i + n <= toks.len()
-                && toks[i..i + n].iter().zip(&p.words).all(|(t, w)| fold(&t.norm) == w.as_str())
-                && toks[i..i + n - 1].iter().all(|t| !t.trailing_mark)
+            let inner = &toks[i..i + n - 1];
+            if inner.iter().all(|t| !t.trailing_mark) {
+                return true;
+            }
+            // G6: a recognizer comma after the first word (`Klammer, auf`); a relative pronoun after a bracket or quote
+            // phrase makes it a clause (`die Klammer, auf der …`)
+            let clause = p.cmd.act != Act::DeleteWord && toks.get(i + n).is_some_and(|t| RELATIVE.contains(&t.norm.as_str()));
+            p.comma_after_first
+                && rules.on(Rule::PhraseComma)
+                && toks[i].orig.ends_with(',')
+                && inner[1..].iter().all(|t| !t.trailing_mark)
+                && !clause
         })
     }
 }
@@ -394,7 +523,8 @@ impl Phrase {
         };
         let gender = rules::gender_of(&head);
         let adjectives = p.split_whitespace().take_while(|w| w.chars().next().is_some_and(char::is_lowercase)).map(str::to_lowercase).collect();
-        Phrase { words, cmd, german: true, gender, head, adjectives }
+        let comma_after_first = words.len() > 1 && COMMA_HEADS.contains(&words[0].as_str());
+        Phrase { words, cmd, german: true, gender, head, adjectives, comma_after_first }
     }
 
     fn len(&self) -> usize {
@@ -422,6 +552,9 @@ struct Out {
     /// Where the last closing quote of a command ended in `s` (just behind the quote), for N-c of the review of PR #84
     /// ([`Out::open_quote`])
     last_close: Option<usize>,
+    /// The last word was the first piece of a split recognizer word ([`split_form`]) and stayed a word: the next word
+    /// is joined to it with this text, as the recognizer wrote them. A command in between clears it.
+    join: Option<&'static str>,
 }
 
 impl Out {
@@ -431,7 +564,9 @@ impl Out {
     }
 
     fn word(&mut self, w: &str) {
-        if !self.s.is_empty() && !self.s.ends_with('\n') && !self.glue {
+        if let Some(j) = self.join.take() {
+            self.s.push_str(j);
+        } else if !self.s.is_empty() && !self.s.ends_with('\n') && !self.glue {
             self.s.push(' ');
         }
         if self.lower {
@@ -686,6 +821,10 @@ fn new_noun_act(act: Act) -> bool {
 /// The phrase at `i` is an ordinary word in its context (section 5.1 of the German plan).
 fn is_word(toks: &[Tok], i: usize, p: &Phrase, all_lower: bool, rules: Rules) -> bool {
     let single_punct = p.len() == 1 && matches!(p.cmd.act, Act::Punct(_));
+    // `bei Strich drei`: a mark on a scale, not the Austrian comma
+    if p.words == ["bei", "strich"] && !toks[i + 1].trailing_mark && toks.get(i + 2).is_some_and(|t| numbers::is_number(&t.norm)) {
+        return true;
+    }
     if p.german {
         let point = single_punct && p.cmd.act == Act::Punct('.');
         if point && rules.on(Rule::PointBeforeTime) && rules::before_time(toks, i) {
@@ -723,11 +862,11 @@ fn apply_with(raw: &str, lang: Lang, number_mode: Option<numbers::Mode>, rules: 
         Some(mode) => numbers::rewrite(raw, lang.region, mode, rules),
         None => raw.into(),
     };
-    let toks = tokens(&numbered);
+    let toks = tokens(&numbered, lang.language != Language::English, rules);
     let table = Table::get(lang);
     // „rückgängig“ zählt nur als einziges Diktat
     if !toks.is_empty() {
-        if let Some(p) = table.match_at(&toks, 0) {
+        if let Some(p) = table.match_at(&toks, 0, rules) {
             if p.cmd.act == Act::Undo && p.len() == toks.len() {
                 return Outcome::Undo;
             }
@@ -737,9 +876,10 @@ fn apply_with(raw: &str, lang: Lang, number_mode: Option<numbers::Mode>, rules: 
     let mut i = 0;
     while i < toks.len() {
         let t = &toks[i];
-        let found = table.match_at(&toks, i).filter(|p| p.cmd.act != Act::Undo);
+        let found = table.match_at(&toks, i, rules).filter(|p| p.cmd.act != Act::Undo);
         // Rule 3 comes before the rules that make `Punkt` a word
         if found.is_some_and(|p| p.german && p.len() == 1 && p.cmd.act == Act::Punct('.')) && rules.on(Rule::Domain) && rules::domain_at(&toks, i) {
+            out.join = None;
             out.domain_dot();
             i += 1;
             continue;
@@ -747,6 +887,8 @@ fn apply_with(raw: &str, lang: Lang, number_mode: Option<numbers::Mode>, rules: 
         let m = found.filter(|p| !is_word(&toks, i, p, all_lower, rules));
         match m {
             Some(p) => {
+                // The piece before a split recognizer word stays apart from the command (`Ja` of `Ja-Anführungszeichen`)
+                out.join = None;
                 i += p.len();
                 // D4: a spoken `Doppelpunkt`, `Sternchen` or `Unterstrich` right before `innen` is a gender mark
                 let gender_mark = match p.cmd.act {
@@ -796,7 +938,7 @@ fn apply_with(raw: &str, lang: Lang, number_mode: Option<numbers::Mode>, rules: 
                     Act::Undo => unreachable!("gefiltert"),
                     Act::Literal => {
                         // Folgt eine Befehlsphrase, wird sie ganz wörtlich übernommen, sonst ein Wort
-                        let k = if i < toks.len() { table.match_at(&toks, i).map(Phrase::len).unwrap_or(1) } else { 1 };
+                        let k = if i < toks.len() { table.match_at(&toks, i, rules).map(Phrase::len).unwrap_or(1) } else { 1 };
                         for w in toks.iter().skip(i).take(k) {
                             out.word(w.orig);
                         }
@@ -810,8 +952,14 @@ fn apply_with(raw: &str, lang: Lang, number_mode: Option<numbers::Mode>, rules: 
                 if let Some((prefix, c)) = split_glued(t).filter(|_| lang.language != Language::English) {
                     out.word(prefix);
                     out.punct(c);
+                    out.join = None;
                 } else {
+                    // The `innen` of a split gender command is lowercase, unless it is joined to its command again
+                    if t.lower && out.join.is_none() {
+                        out.lower = true;
+                    }
                     out.word(t.orig);
+                    out.join = t.joiner;
                 }
             }
         }
@@ -838,7 +986,8 @@ fn kept_mark(t: &Tok) -> Option<char> {
     t.trailing_mark.then(|| t.orig.chars().next_back()).flatten().filter(|c| *c != ',')
 }
 
-/// „Satzausrufezeichen.“ → („Satz“, '!'); Satzzeichen von Whisper hinter dem Glied fallen weg.
+/// „Satzausrufezeichen.“ → („Satz“, '!'); Satzzeichen von Whisper hinter dem Glied fallen weg. A hyphen before the
+/// part (`Riesen-Fragezeichen`) is a compound that [`split_form`] already decided on (G6): it stays a word.
 fn split_glued<'a>(t: &Tok<'a>) -> Option<(&'a str, char)> {
     let core = t.orig.trim_end_matches(|c: char| !c.is_alphanumeric());
     GLUED.iter().find_map(|(suffix, c)| {
@@ -848,7 +997,7 @@ fn split_glued<'a>(t: &Tok<'a>) -> Option<(&'a str, char)> {
             return None;
         }
         let split = core.char_indices().nth(total - n)?.0;
-        (core[split..].to_lowercase() == *suffix).then_some((&core[..split], *c))
+        (core[split..].to_lowercase() == *suffix && !core[..split].ends_with('-')).then_some((&core[..split], *c))
     })
 }
 
@@ -1195,6 +1344,69 @@ mod tests {
         // the same text with the stage on
         assert_eq!(run_in("zwei Punkt eins ist fertig", de), "2.1 ist fertig");
         assert_eq!(run_in("sieben Komma zwei", de), "7,2");
+    }
+
+    /// G6: recognizer forms of commands (M1). A split that does not give a command joins its pieces again.
+    #[test]
+    fn recognizer_forms_of_commands() {
+        let de = Lang::from_code("de");
+        let at = Lang { language: Language::German, region: Region::At };
+        let cases = [
+            // a command glued to the next word or to `innen`
+            ("Hallo neue Zeilewelt!", "Hallo\nWelt!"),
+            ("Hallo nächste Zeilewelt", "Hallo\nWelt"),
+            ("Die Lehrer DoppelpunktInnen kommen", "Die Lehrer:innen kommen"),
+            ("Die Lehrer Sterncheninnen und Kolleg UnterstrichInnen", "Die Lehrer*innen und Kolleg_innen"),
+            ("Um acht Uhr DoppelpunktInnen.", "Um 8 Uhr: innen."),
+            // a command joined by a hyphen
+            ("Sie sagte Anführungszeichen auf Ja-Anführungszeichen zu", "Sie sagte „Ja“"),
+            ("Er rief Hallo-Ausrufezeichen", "Er rief Hallo!"),
+            // a recognizer comma after the first word of a phrase
+            ("Hallo Klammer, auf Welt Klammer zu", "Hallo (Welt)"),
+            ("Er sagte Anführungszeichen, auf ja Anführungszeichen zu", "Er sagte „ja“"),
+            ("Das ist falsch löscht, das letzte Wort richtig.", "Das ist richtig."),
+        ];
+        for (input, want) in cases {
+            assert_eq!(run_in(input, de), want, "input {input:?}");
+        }
+        // ordinary text: compounds with `Zeilen…`, a determiner before the phrase (the pieces are joined again), a
+        // hyphenated noun after a determiner, other hyphenated words, a relative clause after a comma, scratch with a comma
+        for same in [
+            "Hallo neue Zeilenwelt",
+            "Die neue Zeilenlänge passt",
+            "Die neue Zeilewelt",
+            "Der DoppelpunktInnen",
+            "Die Innenseite",
+            "Das ist ein Riesen-Fragezeichen",
+            "Ja-Anführungszeichen",
+            "Die Büro-Klammer auf dem Tisch",
+            "Ich schreibe ein E-Mail-Programm",
+            "Die Klammer, auf der das Bild hängt",
+            "Wir brauchen Anführungszeichen, auf die man achtet",
+            "Das ist alles, löschen wir es",
+            "Er löscht, das ist alles",
+        ] {
+            assert_eq!(run_in(same, de), same, "{same:?}");
+        }
+        // `bei Strich` is the Austrian comma, also with a recognizer comma or hyphen; never before a number
+        assert_eq!(run_in("Das passt bei Strich danke", at), "Das passt, danke");
+        assert_eq!(run_in("Das passt bei Strich-danke", at), "Das passt, danke");
+        assert_eq!(run_in("Das passt bei Strich, danke", at), "Das passt, danke");
+        assert_eq!(run_in("Der Pegel steht bei Strich drei", at), "Der Pegel steht bei Strich drei");
+        assert_eq!(run_in("Das zahlt man bei Strich-Code-Kassen", at), "Das zahlt man bei Strich-Code-Kassen");
+        for same in ["Das passt bei Strich danke", "Das passt bei Strich-danke"] {
+            assert_eq!(run_in(same, de), same);
+        }
+        // English dictation splits nothing
+        assert_eq!(run_in("Hello neue Zeilewelt", Lang::from_code("en")), "Hello neue Zeilewelt");
+        // each rule carries its form
+        let without = |s: &str, r: Rule| match apply_without(s, de, &[r]) {
+            Outcome::Text(t) => t.replace(KEEP, ""),
+            Outcome::Undo => "<undo>".into(),
+        };
+        assert_eq!(without("Hallo neue Zeilewelt", Rule::GluedWord), "Hallo neue Zeilewelt");
+        assert_eq!(without("Er rief Hallo-Ausrufezeichen", Rule::HyphenGlue), "Er rief Hallo-Ausrufezeichen");
+        assert_eq!(without("Hallo Klammer, auf Welt", Rule::PhraseComma), "Hallo Klammer, auf Welt");
     }
 
     #[test]
