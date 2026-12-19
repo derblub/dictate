@@ -226,10 +226,11 @@ pub fn request_as(sock: &Path, req: &Value, wait: Duration, cancel: Option<&Canc
 }
 
 /// Sends one request line to the program at `sock` (a process of the user `own_uid`, checked before anything is sent) and
-/// returns its whole reply object, `ok` true or false with all its fields. With `relay`, the lines before the reply that
-/// carry no `ok` (the `delta` lines of a streamed answer) go to `relay` one by one as they come; when it returns `false`
-/// (the client is gone), the connection is closed and the program cancels its call. Without `relay`, the first line is
-/// the reply. A reply that says the program reads another configuration file is [`Failure::OtherConfig`]. Waits at most
+/// returns its whole reply object, `ok` true or false with all its fields. With `relay`, the `delta` lines of a streamed
+/// answer before the reply (objects whose only key is `delta`, with a string) go to `relay` one by one as they come, in
+/// the form `{"delta":"…"}`; any other line without `ok` is an error, so the program cannot put lines of another shape
+/// (such as events) into the stream of a client. When `relay` returns `false` (the client is gone), the connection is
+/// closed and the program cancels its call. Without `relay`, the first line is the reply. A reply that says the program reads another configuration file is [`Failure::OtherConfig`]. Waits at most
 /// `wait` for the reply and gives up at once when `cancel` is set. The lines read are wiped after use.
 pub fn exchange_as(
     sock: &Path,
@@ -271,11 +272,15 @@ pub fn exchange_as(
         let intermediate = v.is_object() && v.get("ok").is_none();
         match relay.as_mut() {
             Some(relay) if intermediate => {
-                // the line as the program wrote it (one JSON object, no newline inside)
-                let mut text = String::from_utf8(std::mem::take(&mut raw)).unwrap_or_default();
+                dictate_guard::wipe_bytes(&mut raw);
+                let Some(mut delta) = delta_of(v) else {
+                    return Err(Failure::Other("the program sent a line that is neither a delta nor a reply".into()));
+                };
+                // written anew: exactly the one key, whatever spacing the program used
+                let mut text = serde_json::json!({ "delta": delta }).to_string();
+                dictate_guard::wipe(&mut delta);
                 let alive = relay(&text);
                 dictate_guard::wipe(&mut text);
-                drop(v);
                 if !alive {
                     return Err(Failure::Cancelled);
                 }
@@ -289,6 +294,21 @@ pub fn exchange_as(
                 return Ok(v);
             }
         }
+    }
+}
+
+/// The text of a `delta` line: an object whose only key is `delta`, with a string. Anything else gives `None` (and is
+/// wiped as far as it holds text in `delta`).
+fn delta_of(v: Value) -> Option<String> {
+    let Value::Object(mut m) = v else { return None };
+    let d = m.remove("delta");
+    match d {
+        Some(Value::String(t)) if m.is_empty() => Some(t),
+        Some(Value::String(mut t)) => {
+            dictate_guard::wipe(&mut t);
+            None
+        }
+        _ => None,
     }
 }
 
@@ -337,5 +357,67 @@ impl Lines {
 impl Drop for Lines {
     fn drop(&mut self) {
         dictate_guard::wipe_bytes(&mut self.buf);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::fs::DirBuilderExt;
+    use std::os::unix::net::UnixListener;
+
+    /// A program that reads one request and writes `lines`, then closes; in a private directory of its own.
+    fn program(tag: &str, lines: Vec<String>) -> (PathBuf, std::thread::JoinHandle<()>) {
+        let dir = std::env::temp_dir().join(format!("dictate-tool-test-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let sock = dir.join("p.sock");
+        let l = UnixListener::bind(&sock).unwrap();
+        let t = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut req = String::new();
+            BufReader::new(s.try_clone().unwrap()).read_line(&mut req).unwrap();
+            for line in lines {
+                if writeln!(&s, "{line}").is_err() {
+                    return;
+                }
+            }
+        });
+        (sock, t)
+    }
+
+    fn relayed(tag: &str, lines: &[&str]) -> (Result<Value, Failure>, Vec<String>) {
+        let (sock, t) = program(tag, lines.iter().map(|l| l.to_string()).collect());
+        let mut got = Vec::new();
+        let mut relay = |l: &str| {
+            got.push(l.to_string());
+            true
+        };
+        let r = exchange_as(&sock, &json!({"cmd": "act_run"}), Duration::from_secs(5), None, own_uid(), Some(&mut relay));
+        t.join().unwrap();
+        let _ = std::fs::remove_dir_all(sock.parent().unwrap());
+        (r, got)
+    }
+
+    fn own_uid() -> u32 {
+        crate::protocol::peer::own_uid()
+    }
+
+    /// Only `{"delta": "…"}` lines reach the client before the reply, written anew; a line of any other shape without
+    /// `ok` (an event, a delta with more keys or another type) ends the exchange with an error and is not relayed.
+    #[test]
+    fn only_delta_lines_are_relayed() {
+        let (r, got) = relayed("ok", &[r#"{ "delta" : "Hal" }"#, r#"{"delta":"lo"}"#, r#"{"ok":true,"text":"Hallo"}"#]);
+        assert_eq!(r, Ok(json!({"ok": true, "text": "Hallo"})));
+        assert_eq!(got, [r#"{"delta":"Hal"}"#, r#"{"delta":"lo"}"#]);
+        for (tag, bad) in
+            [("event", r#"{"event":"state","state":"idle"}"#), ("extra", r#"{"delta":"x","event":"final"}"#), ("number", r#"{"delta":5}"#), ("empty", r#"{}"#)]
+        {
+            let (r, got) = relayed(tag, &[r#"{"delta":"a"}"#, bad, r#"{"ok":true,"text":"a"}"#]);
+            assert!(matches!(r, Err(Failure::Other(_))), "{tag}: {r:?}");
+            assert_eq!(got, [r#"{"delta":"a"}"#], "{tag}");
+        }
     }
 }
