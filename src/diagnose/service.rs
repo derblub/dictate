@@ -79,7 +79,6 @@ use super::report::{
     check_boots_with, gather_steps, list_failed_units_with, CollectError, CollectLock, CollectParams, Gathered, Progress, ReportBudget, Session,
     COLLECT_BUDGET, MAX_SECTIONS,
 };
-use crate::actions::store::TargetKey;
 use crate::config::{Config, DiagnoseCfg};
 use crate::pipeline::ai::CancelFlag;
 use crate::protocol::Reply;
@@ -164,6 +163,17 @@ impl DiagDeps {
 
 // ---------------------------------------------------------------------------------------------------------------
 // Ziel der KI
+
+/// Server, gegen den eine Vorschau geprüft wurde. Ändert er sich vor dem Senden, gilt die Vorschau (Geheimnisse,
+/// Cloud-Hinweis) nicht mehr.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TargetKey {
+    /// `ollama` | `openai` | `anthropic`
+    protocol: String,
+    /// Basis-URL wie aufgelöst (`AiCfg::resolved`)
+    base: String,
+    cloud: bool,
+}
 
 /// Server und Modell, wie die Vorschau sie zeigt.
 #[derive(Debug, Clone, PartialEq, Eq)]

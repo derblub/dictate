@@ -1,0 +1,63 @@
+# dictate-actions as a systemd user unit: the text actions on the selection and the palette's questions (started by
+# dictate-actions.socket). It has network access: it reads the sections [actions] and [ai] (and a few keys around them)
+# of ~/.config/dictate/config.toml and the API key file named there, and talks to the AI provider over TCP. Which options
+# were measured and why each one is in or out: docs/systemd-hardening.md in the repository,
+# https://github.com/derblub/dictate/blob/main/docs/systemd-hardening.md
+
+[Unit]
+Description=dictate - text actions on the selection (dictate-actions)
+Requires=dictate-actions.socket
+After=dictate-actions.socket
+
+[Service]
+Type=simple
+ExecStart=%h/.cargo/bin/dictate-actions serve
+Restart=on-failure
+RestartSec=2
+
+# Hardening. The program starts no other program and writes no file: it reads its configuration and the key file
+# (the home directory is read-only), answers on the socket that systemd passes and connects to the provider (AF_INET,
+# AF_INET6; AF_UNIX for the socket and for name lookups through systemd-resolved). Everything else is closed, and as it
+# has no children, every option that needs a namespace of its own can be on.
+NoNewPrivileges=yes
+UMask=0077
+LockPersonality=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateUsers=yes
+PrivateDevices=yes
+PrivateIPC=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+KeyringMode=private
+RestrictRealtime=yes
+MemoryDenyWriteExecute=yes
+# The runtime directory holds the session bus, the socket of the systemd manager, agents (ssh, gpg) and the sockets of
+# the desktop. The program needs none of them, its own socket comes as descriptor 3, so it cannot reach them; neither the
+# system bus. Name lookups through systemd-resolved (/run/systemd/resolve) stay reachable. Abstract sockets (for example
+# @/tmp/.X11-unix/X0) are not paths and stay reachable; see docs/systemd-hardening.md. The API key file must therefore
+# also lie outside %t.
+InaccessiblePaths=%t
+InaccessiblePaths=-/run/dbus
+# Limits: at most 16 connections at a time, each with its thread, a watch thread and a writer of the streamed lines
+# during a call and a thread for the name lookup, plus the thread that clears an expired selection; a request line is at
+# most 1 MiB, a reply at most a few MiB
+TasksMax=128
+MemoryMax=256M
+# A crash must not leave a core dump with the selection, an answer or the key
+LimitCORE=0
+CapabilityBoundingSet=
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM

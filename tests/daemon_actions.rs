@@ -101,7 +101,7 @@ fn lan_ip() -> Option<String> {
 #[test]
 fn grab_and_run_locally() {
     let m = Mock::start(echo);
-    let h = Harness::start(cfg(&m.url));
+    let h = Harness::start_actions(cfg(&m.url));
     let text = "Die Funktion gibt None zurück,\nwenn der Schlüssel fehlt.";
     let g = grab(&h, text, Some("firefox"));
     let id = id_of(&g);
@@ -147,7 +147,7 @@ fn secret_with_cloud_target_is_blocked_and_nothing_is_sent() {
         return;
     };
     let m = Mock::start_on(&ip, echo);
-    let h = Harness::start(cfg(&m.url));
+    let h = Harness::start_actions(cfg(&m.url));
     // Gegenprobe: das Ziel gilt als Cloud und ist erreichbar
     let g = grab(&h, "Ein ganz normaler Satz.", None);
     assert_eq!(g["target"]["cloud"], true, "{g}");
@@ -172,8 +172,9 @@ fn secret_with_cloud_target_is_blocked_and_nothing_is_sent() {
 #[test]
 fn local_target_allows_secrets_with_local_only_and_block_blocks() {
     let m = Mock::start(echo);
-    let h = Harness::start(cfg(&m.url));
-    let text = "password: Sommer2024";
+    let h = Harness::start_actions(cfg(&m.url));
+    // the invented secret of the examples, put together here so that no secret scanner reports it
+    let text = &["pass", "word: ", "Sommer", "2024"].concat();
     let g = grab(&h, text, None);
     assert_eq!((g["secret"].clone(), g["blocked"].clone()), (json!(["secret_assignment"]), json!(false)));
     assert_eq!(run(&h, &id_of(&g), "explain")["ok"], true);
@@ -181,14 +182,14 @@ fn local_target_allows_secrets_with_local_only_and_block_blocks() {
 
     let mut c = cfg(&m.url);
     c.actions.secrets = "block".into();
-    let h = Harness::start(c);
+    let h = Harness::start_actions(c);
     let g = grab(&h, text, None);
     assert_eq!(g["blocked"], true);
     assert!(run(&h, &id_of(&g), "explain")["error"].as_str().unwrap().starts_with("Blocked: "));
     assert_eq!(m.requests().len(), 1);
 
     // Umschalten auf `block` nach dem Greifen sperrt den nächsten Aufruf
-    let h = Harness::start(cfg(&m.url));
+    let h = Harness::start_actions(cfg(&m.url));
     let id = id_of(&grab(&h, text, None));
     assert_eq!(h.req(r#"{"cmd":"set_config","config":{"actions":{"secrets":"block"}}}"#)["ok"], true);
     assert!(run(&h, &id, "explain")["error"].as_str().unwrap().starts_with("Blocked: "));
@@ -200,7 +201,7 @@ fn feature_off() {
     let m = Mock::start(echo);
     let mut c = cfg(&m.url);
     c.features.actions = false;
-    let h = Harness::start(c);
+    let h = Harness::start_actions(c);
     let g = grab(&h, "Hallo Welt", None);
     assert_eq!(g, json!({"ok": false, "error": "Text actions are off (Settings › Actions)"}));
     // eingeschaltet, gegriffen, wieder aus: der Aufruf scheitert und die Markierung ist weg
@@ -218,7 +219,7 @@ fn expired_replaced_and_unknown_ids() {
     let m = Mock::start(echo);
     let ctl = Arc::new(Ctl::default());
     ctl.act_ttl_ms.store(300, Ordering::SeqCst);
-    let h = Harness::start_with(cfg(&m.url), ctl);
+    let h = Harness::start_actions_with(cfg(&m.url), ctl);
     let unknown = "Unknown or expired selection, select again";
     // abgelaufen
     let id = id_of(&grab(&h, "Hallo Welt", None));
@@ -250,7 +251,7 @@ fn expired_replaced_and_unknown_ids() {
 fn target_change_after_grab() {
     let a = Mock::start(echo);
     let b = Mock::start(echo);
-    let h = Harness::start(cfg(&a.url));
+    let h = Harness::start_actions(cfg(&a.url));
     let id = id_of(&grab(&h, "Hallo Welt", None));
     let patch = json!({"cmd": "set_config", "config": {"ai": {"endpoint": b.url, "model": "m-ai"}}});
     assert_eq!(h.req(&patch.to_string())["ok"], true, "set_config");
@@ -268,7 +269,7 @@ fn target_change_after_grab() {
 #[test]
 fn cancel_ends_a_slow_run_quickly_and_a_second_run_cancels_the_first() {
     let m = Mock::start(|r| echo(r).delayed(3000));
-    let h = Harness::start(cfg(&m.url));
+    let h = Harness::start_actions(cfg(&m.url));
     let id = id_of(&grab(&h, "Hallo Welt", None));
     let t = run_async(&h, &id, "explain");
     h.wait_until("request at the mock", || !m.requests().is_empty());
@@ -304,7 +305,7 @@ fn sizes() {
     let m = Mock::start(echo);
     let mut c = cfg(&m.url);
     c.actions.max_chars = 100;
-    let h = Harness::start(c);
+    let h = Harness::start_actions(c);
     let r = grab(&h, &"a".repeat(101), None);
     assert_eq!(r, json!({"ok": false, "error": "Selection too long: 101 characters, at most 100 (Settings › Actions)", "field": "actions.max_chars"}));
     assert_eq!(grab(&h, &"ä".repeat(100), None)["ok"], true);
@@ -312,7 +313,7 @@ fn sizes() {
     // Zeilen über 64 KB sind für act_grab bis 256 KB erlaubt (30000 Zeichen à 4 Byte), andere Befehle bleiben bei 64 KB
     let mut c = cfg(&m.url);
     c.actions.max_chars = 30_000;
-    let h = Harness::start(c);
+    let h = Harness::start_actions(c);
     let big = "😀".repeat(30_000);
     let line = grab_line(&big, None);
     assert!(line.len() > 64 * 1024 && line.len() < 256 * 1024);
@@ -335,7 +336,7 @@ fn sizes() {
 fn refine_prompt_states_the_length_limit_of_the_selection() {
     use dictate::config::{with_guard, with_length_budget, PROMPT_REFINE};
     let m = Mock::start(echo);
-    let h = Harness::start(cfg(&m.url));
+    let h = Harness::start_actions(cfg(&m.url));
     let text = "Ich brauche eine Übersicht für unser Team, wie wir mit Urlaubsanträgen umgehen."; // 79 Zeichen
     assert_eq!(text.chars().count(), 79);
     let id = id_of(&grab(&h, text, Some("firefox")));
@@ -354,7 +355,7 @@ fn refine_prompt_states_the_length_limit_of_the_selection() {
 #[test]
 fn replace_ok_depends_on_the_app() {
     let m = Mock::start(echo);
-    let h = Harness::start(cfg(&m.url));
+    let h = Harness::start_actions(cfg(&m.url));
     assert_eq!(grab(&h, "Hallo", Some("Alacritty"))["replace_ok"], false);
     assert_eq!(grab(&h, "Hallo", Some("alacritty"))["replace_ok"], false, "case-insensitive");
     assert_eq!(grab(&h, "Hallo", Some("org.wezfurlong.wezterm"))["replace_ok"], false);
@@ -376,7 +377,7 @@ fn ai_mode_runs_through_rewrite_with_the_action_timeout_and_model_precedence() {
     c.actions.timeout_ms = 3000;
     c.actions.model = "m-act".into();
     c.ai.mode_models.insert("clean".into(), "m-clean".into());
-    let h = Harness::start(c);
+    let h = Harness::start_actions(c);
     let g = grab(&h, "hallo welt\n", Some("firefox"));
     let acts = g["actions"].as_array().unwrap();
     let model = |n: &str| acts.iter().find(|a| a["name"] == n).unwrap()["model"].clone();
@@ -405,7 +406,7 @@ fn errors_from_the_ai_are_reported() {
     });
     let mut c = cfg(&m.url);
     c.actions.timeout_ms = 1000;
-    let h = Harness::start(c);
+    let h = Harness::start_actions(c);
     let id = id_of(&grab(&h, "x y", None));
     let r = run(&h, &id, "explain");
     assert_eq!(r["ok"], false);
@@ -420,7 +421,7 @@ fn errors_from_the_ai_are_reported() {
 #[test]
 fn status_answers_during_a_slow_run() {
     let m = Mock::start(|r| echo(r).delayed(1500));
-    let h = Harness::start(cfg(&m.url));
+    let h = Harness::start_actions(cfg(&m.url));
     h.wait_state("idle");
     let id = id_of(&grab(&h, "Hallo Welt", None));
     let t = run_async(&h, &id, "explain");
@@ -475,7 +476,7 @@ fn ndjson_stream(n: usize, every_ms: u64) -> Resp {
 #[test]
 fn ask_actions_stream_throttled_delta_lines_before_the_reply() {
     let m = Mock::start(|_| ndjson_stream(150, 3));
-    let h = Harness::start(cfg(&m.url));
+    let h = Harness::start_actions(cfg(&m.url));
     let id = id_of(&grab(&h, "some selected text", Some("firefox")));
     let t = Instant::now();
     let (deltas, r) = run_lines(&h.sock, &id, "explain");
@@ -501,7 +502,7 @@ fn ai_modes_do_not_stream() {
         assert_eq!(r.json()["stream"], false);
         Resp::ok(json!({"message": {"content": "Hallo Welt."}, "done": true, "done_reason": "stop"}))
     });
-    let h = Harness::start(cfg(&m.url));
+    let h = Harness::start_actions(cfg(&m.url));
     let id = id_of(&grab(&h, "hallo welt", Some("firefox")));
     let (deltas, r) = run_lines(&h.sock, &id, "mode:clean");
     assert_eq!((deltas.len(), r["text"].as_str()), (0, Some("Hallo Welt.")));
@@ -511,7 +512,7 @@ fn ai_modes_do_not_stream() {
 #[test]
 fn deltas_on_a_subscriber_connection() {
     let m = Mock::start(|_| ndjson_stream(20, 10));
-    let h = Harness::start(cfg(&m.url));
+    let h = Harness::start_actions(cfg(&m.url));
     let id = id_of(&grab(&h, "text", None));
     let mut sub = h.subscribe();
     sub.send(&json!({"cmd": "act_run", "id": id, "action": "explain"}).to_string());
@@ -541,7 +542,7 @@ fn error_in_the_middle_of_a_stream_is_the_reply() {
         chunks.push((60, b"{\"error\":\"model runner crashed\"}\n".to_vec()));
         Resp::stream("application/x-ndjson", chunks)
     });
-    let h = Harness::start(cfg(&m.url));
+    let h = Harness::start_actions(cfg(&m.url));
     let id = id_of(&grab(&h, "text", None));
     let (_, r) = run_lines(&h.sock, &id, "explain");
     assert_eq!(r["ok"], false);
@@ -554,7 +555,7 @@ fn error_in_the_middle_of_a_stream_is_the_reply() {
 #[test]
 fn client_gone_mid_stream_cancels_the_ai_call() {
     let m = Mock::start(|_| ndjson_stream(100, 50));
-    let h = Harness::start(cfg(&m.url));
+    let h = Harness::start_actions(cfg(&m.url));
     let id = id_of(&grab(&h, "text", None));
     {
         let mut s = UnixStream::connect(&h.sock).unwrap();
@@ -582,7 +583,7 @@ fn replace_with_marks_carries_a_word_diff() {
         let out = if user.starts_with("Ganz") { "Something entirely different now".to_string() } else { user.replace("Test", "Versuch") };
         Resp::ok(json!({"message": {"content": out}, "done_reason": "stop"}))
     });
-    let h = Harness::start(cfg(&m.url));
+    let h = Harness::start_actions(cfg(&m.url));
     let id = id_of(&grab(&h, "Das ist ein Test für Größe.", Some("firefox")));
     let want = json!([["=", "Das ist ein "], ["-", "Test"], ["+", "Versuch"], ["=", " für Größe."]]);
     for action in ["rephrase", "mode:clean"] {
@@ -619,7 +620,7 @@ fn pal_cfg(url: &str) -> Config {
 #[test]
 fn question_streams_the_answer_with_its_own_frame_and_the_palette_model() {
     let m = Mock::start(|_| ndjson_stream(40, 3));
-    let h = Harness::start(pal_cfg(&m.url));
+    let h = Harness::start_actions(pal_cfg(&m.url));
     let q = "Wie entpacke ich eine tar.gz-Datei?";
     let g = pal_grab(&h, q, "question");
     let id = id_of(&g);
@@ -651,7 +652,7 @@ fn question_streams_the_answer_with_its_own_frame_and_the_palette_model() {
     // ohne Modell der Palette: Modell des Servers (`ai.model`), wie beim KI-Pfad der Palette
     let mut c = pal_cfg(&m.url);
     c.palette.model.clear();
-    let h = Harness::start(c);
+    let h = Harness::start_actions(c);
     let id = id_of(&pal_grab(&h, q, "question"));
     assert_eq!(run_lines(&h.sock, &id, "ask").1["ok"], true);
     assert_eq!(m.requests()[1].json()["model"], "m-ai");
@@ -660,7 +661,7 @@ fn question_streams_the_answer_with_its_own_frame_and_the_palette_model() {
 #[test]
 fn question_cancel_ends_the_call_at_once() {
     let m = Mock::start(|r| echo(r).delayed(3000));
-    let h = Harness::start(pal_cfg(&m.url));
+    let h = Harness::start_actions(pal_cfg(&m.url));
     let id = id_of(&pal_grab(&h, "Was ist ein Monad?", "question"));
     let t = run_async(&h, &id, "ask");
     h.wait_until("request at the mock", || !m.requests().is_empty());
@@ -681,7 +682,7 @@ fn palette_secret_blocks_the_cloud_but_not_a_local_server() {
     let m = Mock::start(echo);
     let mut c = pal_cfg(&m.url);
     c.actions.secrets = "block".into();
-    let h = Harness::start(c);
+    let h = Harness::start_actions(c);
     let g = pal_grab(&h, secret, "question");
     assert_eq!((g["secret"].clone(), g["blocked"].clone()), (json!(["secret_assignment"]), json!(false)));
     assert_eq!(run(&h, &id_of(&g), "ask")["ok"], true);
@@ -700,7 +701,7 @@ fn palette_secret_blocks_the_cloud_but_not_a_local_server() {
         return;
     };
     let cloud = Mock::start_on(&ip, echo);
-    let h = Harness::start(pal_cfg(&cloud.url));
+    let h = Harness::start_actions(pal_cfg(&cloud.url));
     for (source, action, what) in [("question", "ask", "question"), ("clipboard", "explain", "clipboard")] {
         let g = pal_grab(&h, secret, source);
         assert_eq!(g["target"]["cloud"], true, "{g}");
@@ -721,7 +722,7 @@ fn clipboard_is_only_sent_after_confirmation_with_limit_and_switch() {
     let m = Mock::start(echo);
     let mut c = pal_cfg(&m.url);
     c.actions.max_chars = 100;
-    let h = Harness::start(c);
+    let h = Harness::start_actions(c);
     let text = "fn main() {\n    println!(\"hi\");\n}";
     let g = pal_grab(&h, text, "clipboard");
     let id = id_of(&g);
@@ -780,7 +781,7 @@ fn panel_reads_the_real_replies() {
     });
     let mut c = cfg(&m.url);
     c.actions.timeout_ms = 1000;
-    let h = Harness::start(c);
+    let h = Harness::start_actions(c);
     let text = "Das ist ein Test für Größe.";
 
     // act_grab
@@ -846,4 +847,85 @@ fn panel_reads_the_real_replies() {
     assert_eq!(h.req(&json!({"cmd": "act_cancel", "id": id5}).to_string()), json!({"ok": true}));
     let (mut r, _) = t.join().unwrap();
     assert_eq!(RunEv::from_reply(&mut r), RunEv::Cancelled);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The examples of the interface, through the daemon (phase 1, block 9)
+
+/// Every example of `docs/interfaces/actions.jsonl` that a client of the daemon can send gives the same replies through
+/// the daemon as from `dictate-actions` directly: the daemon forwards the request and its reply unchanged, the `delta`
+/// lines before it included. The examples marked `direct` concern the program's own socket (another uid, the
+/// `config` field) and are checked by the program's tests only.
+#[test]
+fn the_examples_of_the_interface_give_their_replies_through_the_daemon() {
+    let mut n = 0;
+    for line in include_str!("../docs/interfaces/actions.jsonl").lines().filter(|l| !l.trim().is_empty()) {
+        let ex: Value = serde_json::from_str(line).unwrap();
+        if ex.get("direct").is_some() {
+            continue;
+        }
+        let case = ex["case"].as_str().unwrap();
+        // a case without a provider must not call one: its provider counts every call and fails it
+        let (status, body) = match ex.get("provider") {
+            Some(p) => (p["status"].as_u64().unwrap() as u16, p["body"].clone()),
+            None => (500, json!({"error": "no call expected"})),
+        };
+        let mock = Mock::start(move |_| Resp::status(status, body.clone()));
+        let url = mock.url.clone();
+        let cfg = Config::from_toml(&ex["config"].as_str().unwrap().replace("$URL", &url)).unwrap();
+        let h = Harness::start_actions(cfg);
+        let mut id = String::new();
+        for step in ex["steps"].as_array().unwrap() {
+            // `$SECRET`: the invented secret of the examples, put together here so that no secret scanner reports it
+            let request = step["request"].to_string().replace("$ID", &id).replace("$SECRET", &["pass", "word: ", "Sommer", "2024"].concat());
+            let mut s = UnixStream::connect(&h.sock).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            writeln!(s, "{request}").unwrap();
+            let mut r = BufReader::new(s);
+            let mut deltas = String::new();
+            let reply = loop {
+                let mut l = String::new();
+                assert!(r.read_line(&mut l).unwrap() > 0, "{case}: closed before the reply");
+                let v: Value = serde_json::from_str(l.trim()).unwrap();
+                if v.get("ok").is_some() {
+                    break v;
+                }
+                deltas.push_str(v["delta"].as_str().unwrap());
+            };
+            if step["request"]["cmd"] == "act_grab" {
+                id = reply["id"].as_str().unwrap_or_default().to_string();
+            }
+            let want: Value = serde_json::from_str(&step["reply"].to_string().replace("$ID", &id)).unwrap();
+            assert_eq!(reply, want, "{case}: {request}");
+            if !deltas.is_empty() {
+                assert_eq!(reply["text"].as_str(), Some(deltas.as_str()), "{case}");
+            }
+        }
+        if ex.get("provider").is_none() {
+            assert!(mock.requests().is_empty(), "{case}: the provider was called");
+        }
+        n += 1;
+    }
+    assert!(n >= 14, "{n} examples");
+}
+
+/// Without the program the daemon answers every `act_*` request with the fixed notice that names the fix, and a socket
+/// that nobody serves any more says the program is not running; nothing of the request is quoted.
+#[test]
+fn a_missing_program_gives_the_notice() {
+    let h = Harness::start(cfg("http://127.0.0.1:9"));
+    for req in [
+        json!({"cmd": "act_grab", "text": "geheim_inhalt", "app": "firefox"}),
+        json!({"cmd": "act_run", "id": "1", "action": "explain"}),
+        json!({"cmd": "act_cancel", "id": "1"}),
+        json!({"cmd": "act_result", "id": "1"}),
+        json!({"cmd": "act_clear"}),
+    ] {
+        assert_eq!(h.req(&req.to_string()), json!({"ok": false, "error": dictate::actions_tool::MISSING}), "{req}");
+    }
+    // a socket file without a listener: the program stopped
+    let l = std::os::unix::net::UnixListener::bind(&h.actions_sock).unwrap();
+    drop(l);
+    let r = h.req(&grab_line("geheim_inhalt", Some("firefox")));
+    assert_eq!(r, json!({"ok": false, "error": dictate::actions_tool::NOT_RUNNING}), "{r}");
 }

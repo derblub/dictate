@@ -30,7 +30,7 @@
 use anyhow::Result;
 use dictate::audio::{AudioSource, Capture};
 use dictate::config::Config;
-use dictate::daemon::{run_with_text_target, Backend, Deps, Session, Timings};
+use dictate::daemon::{run_with_tools, Backend, Deps, Session, Timings, Tools};
 use dictate::protocol::{Event, State};
 use dictate::stream::Partial;
 use std::io::{BufRead, BufReader, Write};
@@ -80,7 +80,8 @@ pub struct Ctl {
     pub finish_panic: Mutex<Option<String>>,
     /// Zuletzt per `set_language` gesetzte Sprache (`Some(None)` = Konfiguration)
     pub language: Mutex<Option<Option<String>>>,
-    /// Lebensdauer der Markierung (Textaktionen) in ms; 0 = `actions::store::TTL`
+    /// Life of the selection of the text actions in ms; 0 = `dictate_actions::store::TTL` (only with
+    /// [`Harness::start_actions`])
     pub act_ttl_ms: AtomicU64,
     /// Programmumgebung der Befehlspalette (eigene Verzeichnisse statt der des Test-Prozesses)
     pub palette_env: Mutex<Option<dictate::palette::sources::DesktopEnv>>,
@@ -328,10 +329,15 @@ pub struct Harness {
     pub ctl: Arc<Ctl>,
     /// Socket von `dictate-text` (privat im Testordner; fehlt mit `Ctl::no_text_tool`)
     pub text_sock: PathBuf,
+    /// Socket of `dictate-actions` (private in the test directory; it only exists with [`Harness::start_actions`])
+    pub actions_sock: PathBuf,
     handle: Option<JoinHandle<Result<()>>>,
     /// `dictate-text` im selben Prozess, nur über seinen Socket erreicht; liest `[ai]` aus `text/config.toml`, dem
     /// Abschnitt der Konfiguration beim Start (der Daemon schreibt `set_config` nicht dorthin)
     text: Option<dictate_text::server::Running>,
+    /// `dictate-actions` in the same process, only reached through its socket; it reads the configuration file of the
+    /// daemon in every request, as the program of the session does (phase 1, block 9)
+    actions: Option<dictate_actions::server::Running>,
 }
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -367,7 +373,22 @@ impl Harness {
         Harness::start_full(cfg, ctl, true, Timings::default())
     }
 
+    /// A daemon with a configuration file (`cfg` in its file form) and the program `dictate-actions`, which reads that
+    /// file: the text actions and the palette's question go there, as in a session (phase 1, block 9).
+    pub fn start_actions(cfg: Config) -> Harness {
+        Harness::start_actions_with(cfg, Arc::new(Ctl::default()))
+    }
+
+    /// Like [`Harness::start_actions`], with a control of its own.
+    pub fn start_actions_with(cfg: Config, ctl: Arc<Ctl>) -> Harness {
+        Harness::start_tools(cfg, ctl, true, Timings::default(), true)
+    }
+
     fn start_full(cfg: Config, ctl: Arc<Ctl>, with_file: bool, timings: Timings) -> Harness {
+        Harness::start_tools(cfg, ctl, with_file, timings, false)
+    }
+
+    fn start_tools(cfg: Config, ctl: Arc<Ctl>, with_file: bool, timings: Timings, with_actions: bool) -> Harness {
         let dir = temp_dir();
         let cfg_path = with_file.then(|| dir.join("cfg/config.toml"));
         let cp = cfg_path.clone();
@@ -376,15 +397,10 @@ impl Harness {
             std::fs::create_dir_all(dir.join("state/dictate")).unwrap();
             std::fs::write(dir.join("state/dictate").join(name), content).unwrap();
         }
-        let act_ttl = match ctl.act_ttl_ms.load(Ordering::SeqCst) {
-            0 => dictate::actions::store::TTL,
-            ms => Duration::from_millis(ms),
-        };
         let deps = Deps {
             backend: Arc::new(MockBackend(ctl.clone())),
             audio: Arc::new(MockAudio(ctl.clone())),
             history: dir.join("state/dictate/history.jsonl"),
-            act_ttl,
             palette_env: ctl.palette_env.lock().unwrap().clone(),
             diagnose: ctl.diag.lock().unwrap().clone().unwrap_or_else(dictate::diagnose::service::DiagDeps::unavailable),
             client_uid: dictate::protocol::peer::own_uid(),
@@ -415,14 +431,34 @@ impl Harness {
             }
             (None, None) => dictate::text_tool::Target::Socket(text_sock.clone()),
         };
+        // without `start_actions` the socket stays missing: a forwarded `act_*` request finds no program
+        let actions_sock = dir.join("actions-run/dictate-actions.sock");
+        std::fs::DirBuilder::new().mode(0o700).create(actions_sock.parent().unwrap()).unwrap();
+        let (actions, actions_target) = match (with_actions, &cfg_path) {
+            (true, Some(path)) => {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, cfg.render_toml("").unwrap()).unwrap();
+                let ttl = match ctl.act_ttl_ms.load(Ordering::SeqCst) {
+                    0 => dictate_actions::store::TTL,
+                    ms => Duration::from_millis(ms),
+                };
+                let opts = dictate_actions::server::Options { ttl, ..dictate_actions::server::Options::new(path.clone()) };
+                let running = dictate_actions::server::Running::start(&actions_sock, opts).unwrap();
+                // the daemon names its file canonical, as `Tool::target` does
+                let config = std::fs::canonicalize(path).unwrap();
+                (Some(running), dictate::tool::Target::Session { sock: actions_sock.clone(), config })
+            }
+            _ => (None, dictate::tool::Target::Socket(actions_sock.clone())),
+        };
+        let tools = Tools { text: target, actions: actions_target };
         let s2 = sock.clone();
-        let handle = std::thread::spawn(move || run_with_text_target(cfg, cp, &s2, deps, timings, target, false));
+        let handle = std::thread::spawn(move || run_with_tools(cfg, cp, &s2, deps, timings, tools, false));
         let t = Instant::now();
         while UnixStream::connect(&sock).is_err() {
             assert!(t.elapsed() < Duration::from_secs(5), "daemon did not come up");
             std::thread::sleep(Duration::from_millis(5));
         }
-        Harness { sock, dir, cfg_path, ctl, text_sock, handle: Some(handle), text }
+        Harness { sock, dir, cfg_path, ctl, text_sock, actions_sock, handle: Some(handle), text, actions }
     }
 
     /// Verlaufsdatei dieses Daemons
@@ -487,6 +523,7 @@ impl Drop for Harness {
         }
         // before the directory goes: the server wakes its accept loop with a connection to its socket
         drop(self.text.take());
+        drop(self.actions.take());
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }

@@ -28,29 +28,18 @@
 //! `PLAN-phase-1-core-split.md`, decision D2; interface `docs/interfaces/text.md`, example lines
 //! `docs/interfaces/text.jsonl`). Dictation hands the final text of a session with an AI mode to the program over its
 //! socket and types the answer; when the program is missing or fails, the local text is typed and the error event says
-//! why. The settings window's `ai_models` and `ai_test` are forwarded the same way. This module builds the request lines
-//! with `serde_json` and links no type of `dictate-text`.
-//!
-//! Three failures are told apart (plan section 2.4): the socket path is missing (not installed or not enabled), the
-//! connection is refused or gets no answer in time (installed but not running), the program answers with an error
-//! (passed through). Text goes only over the socket, never into an argument, the environment, a file or a log.
-//!
-//! Text goes only to a program of the same user that reads the same configuration file (review of block 8, S1 and S4):
-//! the socket lies in `$XDG_RUNTIME_DIR` (no fallback into a shared directory), the uid of the process behind it is
-//! checked before anything is sent ([`crate::protocol::peer::check`]), and a daemon that runs with another configuration file than the
-//! default one does not rewrite through the program of the session, which reads the default file ([`resolve`]). The
-//! default file is computed from the environment of each process, which can differ (a daemon started by hand with
-//! another `XDG_CONFIG_HOME`, re-check of block 8, R3): so every request to the program of the session names the
-//! daemon's file (`config`), and the program refuses it, before it calls a provider, when it reads another one.
+//! why. The settings window's `ai_models` and `ai_test` are forwarded the same way. The socket, the uid check, the
+//! choice of the target and the three failures are shared with the other programs ([`crate::tool`], since block 9);
+//! this module names them for `dictate-text` ([`TOOL`]) and builds the request lines with `serde_json`, without a type of
+//! `dictate-text`.
 
+use crate::tool::Tool;
+pub use crate::tool::{request, request_as, Failure, Target};
 use dictate_ai::CancelFlag;
 use serde_json::{json, Value};
 use std::ffi::OsString;
-use std::io::{ErrorKind, Read, Write};
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::path::Path;
+use std::time::Duration;
 
 /// Socket missing: the program is not installed, or its socket unit is not enabled.
 pub const MISSING: &str =
@@ -66,237 +55,69 @@ pub const NO_RUNTIME_DIR: &str = "dictate-text cannot be reached: XDG_RUNTIME_DI
 /// The daemon runs with `--config FILE`, the program of the session reads the default file.
 pub const OTHER_CONFIG: &str = "dictate runs with another configuration file than dictate-text reads (start dictate-text serve --config FILE --socket PATH and set DICTATE_TEXT_SOCKET=PATH for dictate)";
 
-/// Longest reply line that is read (the answer of a rewrite is far shorter).
-const MAX_REPLY: usize = 4 << 20;
 /// Time on top of the AI timeout before dictation stops waiting for the program. The program ends a rewrite at the AI
 /// timeout of the call, for all attempts together, and answers with the timeout error; this covers the socket and the
 /// scheduling around it.
 pub const GRACE: Duration = Duration::from_secs(2);
-/// Longest wait for the program to take a request line.
-const WRITE: Duration = Duration::from_secs(5);
 
 /// The name of the socket in `$XDG_RUNTIME_DIR`, where the socket unit `dictate-text.socket` listens.
 pub const SOCKET_NAME: &str = "dictate-text.sock";
 
-/// Where dictation sends AI rewriting, or why it does not.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Target {
-    /// The socket of an instance that the caller named (`DICTATE_TEXT_SOCKET`)
-    Socket(PathBuf),
-    /// The program of the session at `sock`; every request names `config`, the daemon's configuration file (canonical
-    /// where it exists), and the program refuses it when it reads another file
-    Session { sock: PathBuf, config: PathBuf },
-    /// Nothing is sent; the local text is typed and the error event names this failure
-    Off(Failure),
+/// `dictate-text` as dictation reaches it.
+pub const TOOL: Tool = Tool {
+    name: "dictate-text",
+    socket_env: "DICTATE_TEXT_SOCKET",
+    socket_name: SOCKET_NAME,
+    missing: MISSING,
+    not_running: NOT_RUNNING,
+    no_answer: NO_ANSWER,
+    other_user: OTHER_USER,
+    no_runtime_dir: NO_RUNTIME_DIR,
+    other_config: OTHER_CONFIG,
+};
+
+/// The target of AI rewriting for a daemon that read its configuration from `config` ([`Tool::target`]).
+pub fn target(config: Option<&Path>) -> Target {
+    TOOL.target(config)
+}
+
+/// Where AI rewriting goes ([`Tool::resolve`] of [`TOOL`]).
+pub fn resolve(own_socket: Option<OsString>, runtime_dir: Option<OsString>, config: Option<&Path>, default_config: &Path) -> Target {
+    TOOL.resolve(own_socket, runtime_dir, config, default_config)
+}
+
+/// Text of a failure for the settings window and the `error` reply of a forwarded request.
+pub fn message(f: &Failure) -> String {
+    TOOL.message(f)
+}
+
+/// Text of the `error` event after a dictation whose rewrite failed (the local text is typed). An error answer of the
+/// program is already such a text (`AI timeout, raw text typed`, `AI error: ...`).
+pub fn event_message(f: &Failure) -> String {
+    match f {
+        Failure::Answer(m) => m.clone(),
+        other => format!("AI rewriting skipped, raw text typed: {}", message(other)),
+    }
 }
 
 impl Target {
-    /// [`request`] to the socket, or the failure without sending anything.
-    pub fn request(&self, req: &Value, wait: Duration, cancel: Option<&CancelFlag>) -> Result<Value, Failure> {
-        match self {
-            Target::Socket(p) => request(p, req, wait, cancel),
-            Target::Session { sock, config } => {
-                let mut req = req.clone();
-                name_config(&mut req, config);
-                request(sock, &req, wait, cancel)
-            }
-            Target::Off(f) => Err(f.clone()),
-        }
-    }
-
     /// [`rewrite`] through the socket, or the failure without sending anything.
     pub fn rewrite(&self, mode: &str, text: &str, wait: Duration, cancel: Option<&CancelFlag>) -> Result<String, Failure> {
-        match self {
-            Target::Socket(p) => rewrite_as(p, mode, text, None, wait, cancel),
-            Target::Session { sock, config } => rewrite_as(sock, mode, text, Some(config), wait, cancel),
-            Target::Off(f) => Err(f.clone()),
+        let mut req = json!({"cmd": "rewrite", "mode": mode, "text": text});
+        let r = self.request(&req, wait, cancel);
+        if let Some(Value::String(t)) = req.get_mut("text") {
+            dictate_guard::wipe(t);
         }
-    }
-}
-
-/// Puts the field `config` (the daemon's configuration file) into a request object.
-fn name_config(req: &mut Value, config: &Path) {
-    if let Some(o) = req.as_object_mut() {
-        o.insert("config".into(), Value::String(config.to_string_lossy().into_owned()));
-    }
-}
-
-/// The target of a daemon that read its configuration from `config` (`None`: no file, the configuration lives only in
-/// memory), from the environment of this process: see [`resolve`]. The daemon reads it once at start.
-pub fn target(config: Option<&Path>) -> Target {
-    resolve(std::env::var_os("DICTATE_TEXT_SOCKET"), std::env::var_os("XDG_RUNTIME_DIR"), config, &crate::config::Config::default_path())
-}
-
-/// Where AI rewriting goes:
-///
-/// - `DICTATE_TEXT_SOCKET` set: that socket. The caller points at an instance of its own (for example
-///   `dictate-text serve --config FILE --socket PATH`), so the configuration file does not matter.
-/// - Otherwise the program of the session at `$XDG_RUNTIME_DIR/dictate-text.sock`, which reads the default configuration
-///   file. A daemon with another file ([`OTHER_CONFIG`]) or without a file does not use it: its provider, endpoint and
-///   modes could differ, and the text would go to a provider that another file chose. Since both sides compute the
-///   default file from their own environment, the requests name the daemon's file and the program checks it as well
-///   ([`Target::Session`]).
-/// - Without an absolute `XDG_RUNTIME_DIR` there is no private place for the socket ([`NO_RUNTIME_DIR`]); a shared
-///   directory such as `/tmp` is never used.
-pub fn resolve(own_socket: Option<OsString>, runtime_dir: Option<OsString>, config: Option<&Path>, default_config: &Path) -> Target {
-    if let Some(p) = own_socket.filter(|p| !p.is_empty()) {
-        return Target::Socket(PathBuf::from(p));
-    }
-    let Some(config) = config.filter(|c| same_file(c, default_config)) else {
-        return Target::Off(Failure::OtherConfig);
-    };
-    match runtime_dir.map(PathBuf::from).filter(|d| d.is_absolute()) {
-        Some(dir) => Target::Session { sock: dir.join(SOCKET_NAME), config: std::fs::canonicalize(config).unwrap_or_else(|_| config.to_path_buf()) },
-        None => Target::Off(Failure::NoRuntimeDir),
-    }
-}
-
-/// The same path, or two paths of the same existing file.
-fn same_file(a: &Path, b: &Path) -> bool {
-    a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
-}
-
-/// Why a request did not give an answer of the program.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Failure {
-    /// [`MISSING`]
-    Missing,
-    /// [`NOT_RUNNING`]
-    NotRunning,
-    /// [`NO_ANSWER`]
-    NoAnswer,
-    /// [`OTHER_USER`]
-    OtherUser,
-    /// [`NO_RUNTIME_DIR`]
-    NoRuntimeDir,
-    /// [`OTHER_CONFIG`]
-    OtherConfig,
-    /// The program answered with an error (its text, passed through)
-    Answer(String),
-    /// The caller cancelled (the connection is closed, the program cancels its call)
-    Cancelled,
-    /// Anything else on the socket (a local error, no text of the request)
-    Other(String),
-}
-
-impl Failure {
-    /// Text for the settings window and the `error` reply of a forwarded request.
-    pub fn message(&self) -> String {
-        match self {
-            Failure::Missing => MISSING.into(),
-            Failure::NotRunning => NOT_RUNNING.into(),
-            Failure::NoAnswer => NO_ANSWER.into(),
-            Failure::OtherUser => OTHER_USER.into(),
-            Failure::NoRuntimeDir => NO_RUNTIME_DIR.into(),
-            Failure::OtherConfig => OTHER_CONFIG.into(),
-            Failure::Answer(m) => m.clone(),
-            Failure::Cancelled => "cancelled".into(),
-            Failure::Other(m) => format!("dictate-text: {m}"),
-        }
-    }
-
-    /// Text of the `error` event after a dictation whose rewrite failed (the local text is typed). An error answer of the
-    /// program is already such a text (`AI timeout, raw text typed`, `AI error: ...`).
-    pub fn event_message(&self) -> String {
-        match self {
-            Failure::Answer(m) => m.clone(),
-            other => format!("AI rewriting skipped, raw text typed: {}", other.message()),
-        }
-    }
-}
-
-/// Sends one request line to the program at `sock` and returns its reply object (`ok` true). Sends only to a process of
-/// the same user ([`crate::protocol::peer::check`]). Waits at most `wait` for the answer and gives up at once when `cancel` is set.
-pub fn request(sock: &Path, req: &Value, wait: Duration, cancel: Option<&CancelFlag>) -> Result<Value, Failure> {
-    request_as(sock, req, wait, cancel, crate::protocol::peer::own_uid())
-}
-
-/// [`request`] to a program that must run as `own_uid` (tests pass another uid than their own to see the refusal).
-pub fn request_as(sock: &Path, req: &Value, wait: Duration, cancel: Option<&CancelFlag>, own_uid: u32) -> Result<Value, Failure> {
-    let mut stream = match UnixStream::connect(sock) {
-        Ok(s) => s,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Err(Failure::Missing),
-        Err(e) if e.kind() == ErrorKind::ConnectionRefused => return Err(Failure::NotRunning),
-        Err(e) => return Err(Failure::Other(e.to_string())),
-    };
-    // the process behind the socket must run as the same user as dictation; otherwise nothing is sent to it
-    match crate::protocol::peer::check(&stream, own_uid) {
-        Ok(()) => {}
-        Err(e) if e.kind() == ErrorKind::PermissionDenied => return Err(Failure::OtherUser),
-        Err(e) => return Err(Failure::Other(format!("no peer credentials: {e}"))),
-    }
-    stream.set_write_timeout(Some(WRITE)).map_err(|e| Failure::Other(e.to_string()))?;
-    let mut line = req.to_string();
-    line.push('\n');
-    let sent = stream.write_all(line.as_bytes());
-    dictate_guard::wipe(&mut line);
-    sent.map_err(|e| Failure::Other(e.to_string()))?;
-    let reply = read_reply(&mut stream, wait, cancel)?;
-    let mut v: Value = serde_json::from_slice(&reply).map_err(|_| Failure::Other("the answer is not a JSON line".into()))?;
-    if v.get("ok") == Some(&Value::Bool(true)) {
-        if let Some(o) = v.as_object_mut() {
-            o.remove("ok");
-        }
-        return Ok(v);
-    }
-    // the program reads another configuration file than the one the request names: nothing went to a provider
-    if v.get("other_config") == Some(&Value::Bool(true)) {
-        return Err(Failure::OtherConfig);
-    }
-    match v.get("error").and_then(Value::as_str) {
-        Some(m) => Err(Failure::Answer(m.to_string())),
-        None => Err(Failure::Other("an answer without ok and without error".into())),
-    }
-}
-
-/// Reads one line; polls in short steps so that a cancel takes effect at once (dropping the stream closes the
-/// connection, and the program cancels the provider call when it sees the hang-up).
-fn read_reply(stream: &mut UnixStream, wait: Duration, cancel: Option<&CancelFlag>) -> Result<Vec<u8>, Failure> {
-    let deadline = Instant::now() + wait;
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 8192];
-    loop {
-        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-            return Err(Failure::Cancelled);
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(Failure::NoAnswer);
-        }
-        let _ = stream.set_read_timeout(Some(left.min(Duration::from_millis(50))));
-        match stream.read(&mut chunk) {
-            Ok(0) => return Err(Failure::Other("the connection closed without an answer".into())),
-            Ok(n) => {
-                buf.extend_from_slice(&chunk[..n]);
-                if let Some(end) = buf.iter().position(|&b| b == b'\n') {
-                    buf.truncate(end);
-                    return Ok(buf);
-                }
-                if buf.len() > MAX_REPLY {
-                    return Err(Failure::Other("the answer is too long".into()));
-                }
-            }
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {}
-            Err(e) => return Err(Failure::Other(e.to_string())),
-        }
+        answer_text(r)
     }
 }
 
 /// The `rewrite` request of one dictation session: the answer text, or the failure.
 pub fn rewrite(sock: &Path, mode: &str, text: &str, wait: Duration, cancel: Option<&CancelFlag>) -> Result<String, Failure> {
-    rewrite_as(sock, mode, text, None, wait, cancel)
+    Target::Socket(sock.to_path_buf()).rewrite(mode, text, wait, cancel)
 }
 
-/// [`rewrite`], naming the daemon's configuration file `config` when the target is the program of the session.
-fn rewrite_as(sock: &Path, mode: &str, text: &str, config: Option<&Path>, wait: Duration, cancel: Option<&CancelFlag>) -> Result<String, Failure> {
-    let mut req = json!({"cmd": "rewrite", "mode": mode, "text": text});
-    if let Some(c) = config {
-        name_config(&mut req, c);
-    }
-    let r = request(sock, &req, wait, cancel);
-    if let Some(Value::String(t)) = req.get_mut("text") {
-        dictate_guard::wipe(t);
-    }
+fn answer_text(r: Result<Value, Failure>) -> Result<String, Failure> {
     match r?.get("text").and_then(Value::as_str) {
         Some(t) => Ok(t.to_string()),
         None => Err(Failure::Other("an answer without text".into())),

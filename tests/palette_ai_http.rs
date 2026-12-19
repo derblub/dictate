@@ -351,6 +351,6 @@ fn a_local_server_may_see_secrets() {
     // wie `actions.secrets = "local_only"`: der Filter sperrt nur die Cloud (hier 127.0.0.1)
     let m = Mock::start(|_| reply(Kind::Ollama, "web_search", json!({"query": "rust"})));
     let input = "search rust ghp_abcdefghijklmnopqrstuvwxyz0123456789";
-    assert!(!dictate::actions::secrets::scan(input).is_empty(), "der Testtext muss ein Geheimnis sein");
+    assert!(!dictate_guard::secrets::scan(input).is_empty(), "der Testtext muss ein Geheimnis sein");
     assert_eq!(ask(Kind::Ollama, &m, "m1", input).unwrap(), Intent::WebSearch { query: "rust".into() });
 }

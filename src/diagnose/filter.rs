@@ -99,7 +99,7 @@ use super::probes::boot::secret_param_name;
 use super::probes::units::program_of;
 use super::probes::{Filter, ProbeOutput, Redaction, KERNEL_CMDLINE_MARK};
 use super::pseudo::{Category, Counts, Pseudonyms};
-use crate::actions::secrets;
+use dictate_guard::secrets;
 
 /// Zahlen der Messung je Datei (Datei, Zeilen, Zeilen mit Fund von `scan`, Zeilen mit Fund des Filters der Diagnose,
 /// Zeilen mit gekürzter Kommandozeile, Zeilen mit Pseudonym); der Test `false_alarm_corpus` prüft sie, die Tabelle im

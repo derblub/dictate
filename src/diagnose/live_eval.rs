@@ -692,7 +692,7 @@ fn cases_build_their_reports_through_the_product_path() {
             case.id,
             b.text
         );
-        assert!(crate::actions::secrets::residue(&b.text).is_empty(), "case {}: secrets in the report", case.id);
+        assert!(dictate_guard::secrets::residue(&b.text).is_empty(), "case {}: secrets in the report", case.id);
     }
 }
 

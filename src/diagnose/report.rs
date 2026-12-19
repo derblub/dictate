@@ -118,8 +118,8 @@ use super::profile::{container_probes, failed_unit_choices, problem_containers, 
 use super::pseudo::{Category, Identity, Pseudonyms};
 use super::run::MAX_OVERRUN;
 use super::UnitRef;
-use crate::actions::store::SecretText;
 use crate::pipeline::ai::CancelFlag;
+use dictate_guard::SecretText;
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::fmt;
@@ -596,7 +596,7 @@ pub fn clean_symptom(text: &str) -> Result<Option<String>, SymptomTooLong> {
     }
     let chars = out.chars().count();
     if chars > MAX_SYMPTOM_CHARS {
-        crate::actions::store::wipe(&mut out);
+        dictate_guard::wipe(&mut out);
         return Err(SymptomTooLong { chars });
     }
     Ok((!out.is_empty()).then_some(out))
@@ -905,7 +905,7 @@ impl Session {
         let after = self.symptom.as_ref().map(|(_, f, _)| f.as_str());
         let changed = before.as_deref() != after;
         if let Some(mut b) = before {
-            crate::actions::store::wipe(&mut b);
+            dictate_guard::wipe(&mut b);
         }
         Ok(changed)
     }
@@ -918,7 +918,7 @@ impl Session {
     fn refilter_symptom(&mut self) {
         if let Some((raw, filtered, counts)) = &mut self.symptom {
             let (text, c) = filter_line(raw.as_str(), &mut self.pseudo);
-            crate::actions::store::wipe(filtered);
+            dictate_guard::wipe(filtered);
             *filtered = text;
             *counts = c;
         }
