@@ -191,6 +191,7 @@ impl Conn {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
     use std::io::Read;
     use std::os::unix::net::UnixListener;
 
@@ -199,8 +200,7 @@ mod tests {
     /// file and nothing else.
     #[test]
     fn the_shared_client_sends_nothing_to_a_process_of_another_user() {
-        let dir = std::env::temp_dir().join(format!("dictate-client-other-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-client-other-{}", std::process::id())));
         std::fs::create_dir_all(&dir).unwrap();
         let sock = dir.join("control.sock");
         let l = UnixListener::bind(&sock).unwrap();
@@ -228,6 +228,5 @@ mod tests {
         });
         assert!(connect(&sock).unwrap().is_some());
         l.join().unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
