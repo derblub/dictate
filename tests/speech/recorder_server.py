@@ -24,7 +24,9 @@ It serves no files:
     PUT /api/recording/<id>     one WAV, Content-Type audio/wav, at most 15 MB, at most four at a time
 
 The log names only method, route, id, status and the type of an unexpected error: never a request body, a sentence,
-a header value, the login or the kit path.
+a header value, the login or the kit path. An error that stops the script prints only its type or a fixed text. `start`
+hands kit and login to the unit in a 0600 file next to the socket, which the unit reads and removes, and gives the unit
+a fixed description: journald stores the command line and the description of a unit with its log lines.
 
 Usage:
     recorder_server.py serve KIT --login LOGIN [--socket PATH]   run in the foreground
@@ -78,6 +80,11 @@ USER_HEADER = "Tailscale-User-Login"
 UNIT = "dictate-recorder"
 SERVE_PORT = 8447
 SOCKET_NAME = "recorder.sock"
+# `start` hands kit and login to the unit in this file next to the socket (0600 in the 0700 folder), never in argv:
+# journald stores the command line of a unit with each of its log lines.
+START_FILE = "start.json"
+START_FILE_MAX = 64 * 1024
+DESCRIPTION = "dictate test recorder"
 SYSTEMCTL = "/usr/bin/systemctl"
 SYSTEMD_RUN = "/usr/bin/systemd-run"
 TAILSCALE = "tailscale"
@@ -218,6 +225,49 @@ def prepare_socket_dir(folder: Path) -> None:
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
         raise KitError("the socket directory must be a directory of this user")
     os.chmod(folder, 0o700)
+
+
+def write_start_file(path: Path, settings: dict) -> None:
+    """Writes `settings` as JSON to `path` (0600) through a new temporary file and an atomic rename."""
+    temp = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+            view = memoryview(json.dumps(settings).encode("utf-8"))
+            while view:
+                view = view[os.write(fd, view) :]
+        finally:
+            os.close(fd)
+        os.replace(temp, path)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
+
+
+def take_start_file(path: Path) -> dict:
+    """Reads and removes the file `start` wrote: a regular file of this user that nobody else may read."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as e:
+        raise KitError(f"cannot open the start file: {e.strerror}") from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+            raise KitError("the start file must be a private file of this user")
+        data = os.read(fd, START_FILE_MAX + 1)
+    finally:
+        os.close(fd)
+    path.unlink(missing_ok=True)
+    try:
+        settings = json.loads(data) if len(data) <= START_FILE_MAX else None
+    except ValueError:
+        settings = None
+    if not isinstance(settings, dict) or not isinstance(settings.get("kit"), str) or not isinstance(
+        settings.get("login"), str
+    ):
+        raise KitError("the start file is not one that `start` wrote")
+    return settings
 
 
 def default_socket() -> Path:
@@ -566,6 +616,9 @@ def command_start(kit: Path, login: str, socket_path: Path, wait_seconds: float 
         print(f"{UNIT}.service is already running; run `stop` first.", file=sys.stderr)
         return 1
     prepare_socket_dir(socket_path.parent)
+    start_file = socket_path.parent / START_FILE
+    write_start_file(start_file, {"kit": str(kit), "login": login})
+    # Only fixed words and the runtime paths go into argv and the description: journald keeps both.
     run(
         [
             SYSTEMD_RUN,
@@ -573,15 +626,15 @@ def command_start(kit: Path, login: str, socket_path: Path, wait_seconds: float 
             f"--unit={UNIT}",
             "--collect",
             "--quiet",
+            f"--description={DESCRIPTION}",
             "--property=NoNewPrivileges=yes",
             "--property=UMask=0077",
             sys.executable,
             "-I",
             str(Path(__file__).resolve()),
             "serve",
-            str(kit),
-            "--login",
-            login,
+            "--start-file",
+            str(start_file),
             "--socket",
             str(socket_path),
         ]
@@ -591,6 +644,7 @@ def command_start(kit: Path, login: str, socket_path: Path, wait_seconds: float 
         if time.monotonic() > deadline or not unit_active():
             print(f"{UNIT}.service did not come up; see `journalctl --user -u {UNIT}`. Stopping it.", file=sys.stderr)
             stop_unit()
+            start_file.unlink(missing_ok=True)
             return 1
         time.sleep(0.2)
     print(f"{UNIT}.service is running on {socket_path}.")
@@ -661,6 +715,7 @@ def command_stop(socket_path: Path, wait_seconds: float = WAIT_SECONDS) -> int:
         print(f"{UNIT}.service stopped.")
     else:
         print(f"{UNIT}.service is not running.")
+    (socket_path.parent / START_FILE).unlink(missing_ok=True)  # left over when the unit never read it
     if before is None:
         print(f"Remove the :{SERVE_PORT} entry by running `{unpublish_command()}`. {MANUAL_CHECK}")
         return 1
@@ -714,8 +769,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     serve = sub.add_parser("serve", help="run the receiver in the foreground")
-    serve.add_argument("kit", type=Path, help="kit folder with saetze.tsv")
-    serve.add_argument("--login", required=True, help="Tailscale login of the phone's user")
+    serve.add_argument("kit", type=Path, nargs="?", help="kit folder with saetze.tsv")
+    serve.add_argument("--login", help="Tailscale login of the phone's user")
+    serve.add_argument("--start-file", type=Path, help=argparse.SUPPRESS)  # written by `start`, removed on reading
     serve.add_argument("--socket", type=Path, help="socket path (default under $XDG_RUNTIME_DIR)")
     start = sub.add_parser("start", help=f"start the user unit {UNIT}, print the command for :{SERVE_PORT}, wait")
     start.add_argument("kit", type=Path, help="kit folder with saetze.tsv")
@@ -725,8 +781,16 @@ def main(argv: list[str] | None = None) -> int:
     stop.add_argument("--wait", type=float, default=WAIT_SECONDS, help="seconds to wait until the entry is gone")
     sub.add_parser("check", help=f"is the unit running and :{SERVE_PORT} published to its socket?")
     args = parser.parse_args(argv)
+    if args.command == "serve":
+        from_start = args.start_file is not None and args.kit is None and args.login is None
+        if not from_start and (args.start_file is not None or args.kit is None or args.login is None):
+            parser.error("serve needs KIT and --login")
+    # Errors name only their type (or a text of this script): a traceback would put paths and values into the journal.
     try:
         if args.command == "serve":
+            if args.start_file is not None:
+                settings = take_start_file(args.start_file)
+                return command_serve(Path(settings["kit"]), settings["login"], args.socket or default_socket())
             return command_serve(args.kit, args.login, args.socket or default_socket())
         if args.command == "start":
             return command_start(args.kit, args.login, default_socket(), args.wait)
@@ -735,6 +799,9 @@ def main(argv: list[str] | None = None) -> int:
         return command_stop(default_socket(), args.wait)
     except KitError as e:
         print(f"error: {e}", file=sys.stderr)
+        return 2
+    except Exception as e:
+        print(f"error: {type(e).__name__}", file=sys.stderr)
         return 2
 
 

@@ -365,6 +365,30 @@ class ReceiverTest(ReceiverCase):
             self.assertNotIn(forbidden, log)
 
 
+class StartFileTest(unittest.TestCase):
+    def test_only_a_private_regular_file_of_this_user_is_read_and_it_is_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "start.json"
+            rs.write_start_file(path, {"kit": "/k", "login": LOGIN})
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertEqual(rs.take_start_file(path), {"kit": "/k", "login": LOGIN})
+            self.assertFalse(path.exists())
+            with self.assertRaises(rs.KitError):  # already taken
+                rs.take_start_file(path)
+            rs.write_start_file(path, {"kit": "/k", "login": LOGIN})
+            path.chmod(0o640)
+            with self.assertRaises(rs.KitError):
+                rs.take_start_file(path)
+            (root / "link.json").symlink_to(path)
+            path.chmod(0o600)
+            with self.assertRaises(rs.KitError):
+                rs.take_start_file(root / "link.json")
+            path.write_text("[]")
+            with self.assertRaises(rs.KitError):
+                rs.take_start_file(path)
+
+
 class KitTest(unittest.TestCase):
     def test_broken_tables_are_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -587,12 +611,44 @@ class StartStopTest(unittest.TestCase):
         for key in OTHER_ENTRIES["Web"]:
             self.assertEqual(config["Web"][key], OTHER_ENTRIES["Web"][key])
         run = self.calls("systemd-run")[0]
-        self.assertEqual(run[:5], ["--user", "--unit=dictate-recorder", "--collect", "--quiet", "--property=NoNewPrivileges=yes"])
-        self.assertEqual(run[-4:], ["--login", LOGIN, "--socket", str(self.socket_path)])
+        self.assertEqual(run[:4], ["--user", "--unit=dictate-recorder", "--collect", "--quiet"])
+        self.assertIn("--property=NoNewPrivileges=yes", run)
+        start_file = self.socket_path.parent / "start.json"
+        self.assertEqual(run[-5:], ["serve", "--start-file", str(start_file), "--socket", str(self.socket_path)])
         self.assertEqual(self.get_sentences(), 200)
         # the script prints nothing of the other entries
         for detail in ["127.0.0.1:3005", "/srv/share", "18371", ":8443", ":8445", "node.example"]:
             self.assertNotIn(detail, out)
+
+    def test_kit_and_login_reach_the_unit_outside_its_command_line_and_description(self):
+        # journald stores a unit's command line (_CMDLINE) and description with every line it logs
+        self.start_and_publish()
+        run = self.calls("systemd-run")[0]
+        self.assertIn("--description=dictate test recorder", run)
+        for private in [str(self.kit), str(self.kit.resolve()), self.kit.name + "/", LOGIN, LOGIN.split("@")[0]]:
+            for arg in run:
+                self.assertNotIn(private, arg)
+        # the unit read the file and removed it; only the socket is left in the private folder
+        self.assertEqual(sorted(p.name for p in self.socket_path.parent.iterdir()), ["recorder.sock"])
+
+    def test_a_receiver_that_fails_at_start_logs_only_the_type_of_the_error(self):
+        if os.getuid() == 0:
+            self.skipTest("root may write into a 0500 folder")
+        self.kit.chmod(0o500)  # the recordings folder cannot be created
+        try:
+            self.assertEqual(rs.command_start(self.kit, LOGIN, self.socket_path, wait_seconds=0.3), 1)
+            self.assertFalse(rs.unit_active())
+            journal = (self.bin / "systemd-run.log").read_text()
+            self.assertEqual(journal.strip(), "error: PermissionError")
+            self.assertFalse((self.socket_path.parent / "start.json").exists())
+            # the same in the foreground
+            self.out.seek(0)
+            self.out.truncate(0)
+            argv = ["serve", str(self.kit), "--login", LOGIN, "--socket", str(self.socket_path)]
+            self.assertEqual(rs.main(argv), 2)
+            self.assertEqual(self.out.getvalue().strip(), "error: PermissionError")
+        finally:
+            self.kit.chmod(0o700)
 
     def test_check_reports_a_running_and_published_receiver(self):
         self.start_and_publish()

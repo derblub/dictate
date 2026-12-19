@@ -49,7 +49,10 @@ the sending device (untagged devices only), so only that user's devices get thro
 
 The receiver accepts only ids from the table and only `audio/wav` uploads of at most 15 MB (four at a time, each within
 30 seconds) that parse as 16 kHz mono 16-bit PCM; it serves no files. Its log holds method, route, id, status and the
-type of an unexpected error, never text, audio, the login, header values or the kit path.
+type of an unexpected error, never text, audio, the login, header values or the kit path. journald stores a unit's
+command line and description with each of its lines, so `start` puts neither kit path nor login there: it hands them
+to the unit in a 0600 file next to the socket, which the unit reads and removes, and gives the unit a fixed
+description. An error that stops the receiver prints only its type.
 
 Unit tests: `scripts/check.sh --only recorder`.
 
