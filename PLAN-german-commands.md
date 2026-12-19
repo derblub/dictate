@@ -2,6 +2,7 @@
 
 Status 17.12.2026: plan only, no code changed. Line references are to `main` at `73edf1e`.
 Status 19.12.2026: G1 to G5 are done; the bar is measured in "Measured against the bar" (end of section 3) and in section 8.
+G6 (recognizer forms) is done in its PR (7.3); G7 is open.
 
 Decision of 17.12.2026: dictate is built German-first, with Austria (AT) and Switzerland (CH) explicitly included.
 English keeps working but is not promoted at first. This block moves forward in the roadmap and starts at the latest
@@ -195,7 +196,8 @@ sentences as in DE.
 | B5 | p99 ≤ 1 ms | 300 words, 1,000 runs, release build, 8 measurements (G3 text, G4 text in DE, AT, CH, two runs each): p50 188 to 235 µs, p99 252 to 775 µs | met |
 
 Misses and their follow-ups: M2 (Parakeet adds 0.55 points), M5 (items and the December CER), the 30 known misses of the
-synthetic audio set (M1); blocks G6 and G7 in 7.3.
+synthetic audio set (M1); blocks G6 and G7 in 7.3. After G6 the known-miss file holds 17 lines (4 Whisper, 13 Parakeet), each
+with its cause again; B1 has 407 rows, 1,018 runs exact.
 
 ## 4. Scope of the block
 
@@ -253,6 +255,8 @@ decision D1 (proposal: yes; single English words no).
 Inverse text normalisation (spoken number words to digits) inside `dictate-finish`, deterministic, before the command
 pass so that `Komma`, `Punkt` and `Strich` can see number context. Every character it produces carries `KEEP`. Digits
 that the recognizer already wrote are never turned back into words; mixed forms (`19 Euro neunundneunzig`) are handled.
+Recognizer digits otherwise stay as written, with two exceptions: amounts, percent and times are formatted (table below),
+and since G6 Switzerland writes the recognizer's thousands groups with the apostrophe (next paragraph but one).
 
 The stage has its own switch `features.format_numbers` (on by default; Settings › Voice commands › Numbers) and runs
 with voice commands on or off (D11). With both on it runs right before the command pass, so rules 2, 4 and 7 of 5.1
@@ -264,6 +268,7 @@ words (`acht Uhr` stays words; rules 4 and 7 also read number words, rule 2 of `
 | small cardinals 0–12 in running text | vier Tage | words stay | same | D2 |
 | cardinals from 13 | fünfundvierzig | `45` | same | D2 |
 | thousands, plain | zweitausendfünfhundert, achtzehntausend | `2500` (4 digits not grouped), `18.000` (grouped from 5 digits) | `2500`, `18'000` | D2 |
+| thousands the recognizer wrote | `25.000`, `25 000` | as written | `25'000` (G6, decision of 19.12.2026) | |
 | decimal comma | sieben Komma zwei | `7,2` | `7,2` | |
 | amount with currency | tausendzweihundert Euro fünfzig | `1.200,50 €` | `CHF 1'200.50` (Franken, Rappen); euro as `EUR 24.90` (proposal of G3, not fixed by D2) | D2 |
 | percent | fünfzig Prozent | `50 %` | `50 %` | D2 |
@@ -299,6 +304,20 @@ only francs.
 In `auto` (4.2) the stage changes only spoken German number words; the recognizer's digits, `%` and `8.15 Uhr` stay as
 they are, so English text keeps `1200 Euro` and `50%` (review of PR #81, S8). Digits beside a spoken `Komma`, `Punkt`
 or `Strich` still join (`7 Komma 2` → `7,2`).
+
+Recognizer digits in Switzerland (Daniel's decision of 19.12.2026, G6): with region CH, digits the recognizer already
+wrote in thousands groups are put into the Swiss form, and only those: `25.000` → `25'000`, `1.250.000` → `1'250'000`,
+`25 000` → `25'000`. A number counts when its first group has one to three digits without a leading zero and every
+further group has exactly three, separated by `.` inside one word or by single spaces between words. They stay as
+written: decimals (`1.250,5`), dates (`1.12.2026`), times (`8.15 Uhr`), version and section numbers (after `Version`,
+`Release`, `Build`, `Update`, `v`, `Kapitel`, `Abschnitt`, `Ziffer`, `Artikel`, `Paragraf`), IPv4 addresses (four
+groups of 0 to 255 without leading zeros, `192.168.100.200`), phone and code numbers (a leading zero, another digit
+group joined before or after, or a cue word such as `Nummer` or `PIN` before them: `079 123 456`, `PIN 1.234`), a
+number before `Uhr`, and anything inside a word, path, URL or code (`25.000er`, `/25.000/`, `` `25.000` ``). Digits
+without groups stay too (`12000` is not grouped; only groups the recognizer wrote change). DE and AT keep the
+recognizer's groups (`25.000`). In `auto` S8 holds: the recognizer's digits stay as written in CH too, so
+`25.000` keeps its point there; whether `auto` with region CH should also take the apostrophe is open for Daniel (it
+would change English text such as `25.000 people` as well).
 
 ### 4.4 Austrian and Swiss vocabulary and spelling
 
@@ -734,6 +753,48 @@ header; no block logs text (the existing privacy tests stay green).
   (`25.000` → `25'000`; 4.3 says recognizer digits stay).
 - Size about 400 lines, Opus (rules and their tests), code review. Acceptance: every row of the known-miss file whose cause is
   a recognizer form passes or is explained again; B1 stays 100 %.
+- **Done (19.12.2026, PR for G6):** each form has a rule of `rules::Rule` (so the rule-coverage test proves a row needs it),
+  rows `w01` to `w40` of the new class `recognizer` in `set.tsv` (the input is the recognizer's text from M1, or a synthetic
+  sentence of the same form; never synthesised as audio), and ordinary text that must stay unchanged in `no_commands.txt` and
+  the unit tests.
+  - `GluedWord`: `Zeile` glued to the next word after `neue`, `neuer`, `nächste` (`Zeilewelt`), never `Zeilen…` (the form
+    of real compounds, `neue Zeilenlänge`); `Doppelpunkt`, `Sternchen`, `Unterstrich` glued to `innen`.
+  - `HyphenGlue`: a long command word after a hyphen (`Ja-Anführungszeichen zu`, `Hallo-Ausrufezeichen`), not after a
+    determiner (`ein Riesen-Fragezeichen`), never `Punkt`, `Komma` or `Klammer` (`Ausgangs-Punkt`, `Büro-Klammer`); and
+    `Strich-` after `bei`. A split that gives no command is joined again as written.
+  - `PhraseComma`: a recognizer comma after the first word of a bracket, quote or delete phrase (`Klammer, auf`, `löscht,
+    das letzte Wort`), not before a relative pronoun (`die Klammer, auf der …`), never in a scratch phrase.
+  - `bei Strich` is a phrase of the Austrian comma (AT only, like `Beistrich`), not before a number (`bei Strich drei`).
+  - `DigitCommas`: spoken digits and phone groups go on across pause commas once the digits before the first comma are a
+    digit string; a list (`zwei, sieben, neun`) and a lone `null,` are never touched, one digit before a noun is a count.
+    This ends the half conversion of M2 (`01, sieben, zwei, …`).
+  - `CommaBeforeKomma`: a pause comma right before or after a spoken `Komma` between two numbers (`sieben, Komma zwei` →
+    `7,2`); the list guards read it too.
+  - `GluedCurrency`: `Franken` or `Euro` glued to the cents after a number (`Frankenfünfzig`).
+  - `DigitGroups`: a recognizer digit token right after another one is part of a digit sequence, no amount (`066 412 3456
+    Euro` stays; before G6 it became `066 412 3.456 €`, and `25 000 Euro` became `25 0 €`).
+  - `SwissGroups`: the decision on CH digits, rules and exclusions in 4.3.
+  - `spelling.rs`: `St` without its dot before a listed place gets the dot (`St Gallen`), and `Sankt` glued to a listed
+    place is split (`Sanktgallen`); both German dictation only, like the list.
+  - Not changed, explained again in the known-miss file: a recognizer comma before a spoken bracket or dash stays a pause
+    and is dropped (m01, m13). The text cannot tell a spoken `Komma` written as a comma from a pause comma, and the
+    evidence points both ways: in the synthetic set no recognizer wrote a comma before an opening bracket, quote or dash
+    without a spoken `Komma` (0 of 24 runs) and 9 of 11 with one; in Daniel's December dictations the one `Klammer auf` has
+    no spoken `Komma` and all three engines wrote a comma before it (and before its `Klammer zu`). Keeping the comma would
+    add a wrong mark to real dictation; the rule of G2 stays. Open for Daniel with more real recordings.
+  - Also explained again: a comma before a spoken break stays (l06, module header of `commands.rs`), `Zeilen…` compounds
+    (Parakeet l01), a final `!` the recognizer writes (l01, r08), digits the recognizer writes for counted words (n69,
+    4.3), a glued `…punkt` (`Gallenpunkt`, `Urpunkt`: `…punkt` ends real compounds, `GLUED`), and the mishearings.
+  - `tests/speech_german.rs` has `german_replay` (no audio, no GPU): `DICTATE_GERMAN_REPLAY=<result file>` types the raw
+    texts of a former run again with the stage of the tree and gives the live verdict.
+  - Fixed on the way: the old glued rule (`GLUED`) turned `ein Riesen-Fragezeichen` into `ein Riesen-?`; after a hyphen
+    it now leaves the word to `HyphenGlue`.
+  - **Result:** B1 407 rows, 1,018 runs exact in DE, AT and CH (40 new rows, 75 runs). Replay of the three recorded runs
+    of M1 (124 Whisper, 123 and 125 Parakeet runs): the only rows whose typed text changed are the G6 forms; no new miss;
+    13 known misses pass and are removed (Whisper n19, p02; Parakeet a14, e01, g12, g24, n03, n30, n85, n86, p02, p37, r30).
+    17 stay with their cause again: Whisper l01 (a final `!`), n69, r05, p21; Parakeet l01 (`Zeilenwelt`), l06, m01, m13,
+    n43, p41 (a comma the recognizer writes in some runs), r05, r08, r25 (glued `Gallenpunkt` in half of the runs), r31,
+    r32. The half conversion of M2 (`01, sieben, zwei, …`) no longer happens (rule `DigitCommas`, unit test).
 
 **G7: measurement fixes (follow-up of G5).**
 - Goal: (1) a CER that is blind to number formatting: mask numerals (digit strings and number words) on both sides, the
@@ -836,7 +897,8 @@ Results so far:
     | all | 61 | 57 | 59 | 34 | 39 | 59 | 27 |
 
     The 30 reproducible misses (6 Whisper, 24 Parakeet) are in `tests/speech/german-known-misses.tsv` with their cause. All but
-    three are recognizer forms the stage does not read (G6); the three others are the recognizer mishearing a word.
+    three are recognizer forms the stage does not read (G6); the three others are the recognizer mishearing a word. G6 removed
+    13 of them (2 Whisper, 11 Parakeet; result in 7.3).
 - **M2, PolySchnack (19.12.2026):** the data is on blub (207 clips, `stufe2/de/audio` of nox's archive, public data), and so are the
   transcripts of stage 2 (faster-whisper large-v3-turbo and Parakeet v3, other runtime, 205 German samples without the English
   interview). Local stage on the stored raw transcripts, CER of `tests/speech_testset.rs`, region DE and AT alike: **Whisper**
@@ -889,6 +951,20 @@ Results so far:
 ## 9. Decisions for Daniel
 
 State of 18.12.2026: D1 to D9 and D11 decided by Daniel; D10 decided by nox (follow-up outside this block).
+
+Open after G6 (19.12.2026), for Daniel:
+
+- **A recognizer comma before a spoken bracket or dash** (m01, m13): dropped as a pause, as decided in G2. Keeping it would
+  type a spoken `Komma` the recognizer wrote as a comma, and add a wrong mark wherever the recognizer paused (the one case in
+  the December dictations). More real recordings with brackets and dashes would decide it.
+- **`auto` with region CH and recognizer digits:** S8 keeps the recognizer's digits in `auto`, so `25.000` keeps its point
+  there; the apostrophe would also change English text (4.3).
+
+Decided by Daniel on 19.12.2026 (G6):
+
+- **CH digits:** with region CH the recognizer's thousands groups take the apostrophe (`25.000` → `25'000`), only
+  thousands groups; decimals, dates, times, versions, IP addresses, phone numbers and anything inside a word, path, URL or
+  code stay (4.3).
 
 Decided on 18.12.2026 with the start of G2 (all as proposed):
 

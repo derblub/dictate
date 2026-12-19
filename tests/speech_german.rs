@@ -332,7 +332,7 @@ fn german_replay() {
     }
     let known = parse_known(&std::fs::read_to_string(KNOWN).unwrap());
     let mut tallies: BTreeMap<String, (Tally, Tally)> = BTreeMap::new();
-    let (mut runs, mut changed) = (0, 0);
+    let (mut runs, mut changed) = (0, std::collections::BTreeSet::new());
     for line in file.lines().filter(|l| !l.starts_with('#') && !l.starts_with("id\t") && !l.is_empty()) {
         let c: Vec<&str> = line.split('\t').collect();
         assert!(c.len() >= 12, "result file: expected 12 columns: {line:?}");
@@ -344,7 +344,9 @@ fn german_replay() {
         cfg.region = region.into();
         let text = dictate::pipeline::process(&cfg, &raw, None, None, None).text;
         runs += 1;
-        changed += usize::from(text.trim_end() != recorded.trim_end());
+        if text.trim_end() != recorded.trim_end() {
+            changed.insert(id.to_string());
+        }
         let t = tallies.entry(id.to_string()).or_default();
         t.0.add(marks_match(exp, &text));
         t.1.add(start_ok(exp, &text));
@@ -360,7 +362,7 @@ fn german_replay() {
             }
         }
     }
-    println!("engine {engine}: {} rows, {runs} runs, {changed} runs type another text than recorded", tallies.len());
+    println!("engine {engine}: {} rows, {runs} runs; rows that type another text than recorded: {changed:?}", tallies.len());
     println!("known misses seen {seen}, listed but passing: {stale:?}");
     assert!(unexpected.is_empty(), "failures not in german-known-misses.tsv: {unexpected:?}");
 }

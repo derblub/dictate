@@ -249,10 +249,7 @@ fn cue(norm: &str) -> bool {
 /// Words before a version or section number (`Version 2.100`, `Kapitel 1.200`): the recognizer's digits after them keep
 /// their points in Switzerland.
 fn version_cue(norm: &str) -> bool {
-    matches!(
-        norm,
-        "version" | "v" | "release" | "build" | "update" | "kapitel" | "abschnitt" | "ziffer" | "artikel" | "art" | "paragraf" | "paragraph"
-    )
+    matches!(norm, "version" | "v" | "release" | "build" | "update" | "kapitel" | "abschnitt" | "ziffer" | "artikel" | "art" | "paragraf" | "paragraph")
 }
 
 /// `s` is a non-empty run of ASCII digits.
@@ -270,7 +267,8 @@ fn prose_edges(lead: &str, trail: &str) -> bool {
 /// thousands groups (`1.250.000.000` has the leading zeros of a number).
 fn ipv4_like(core: &str) -> bool {
     let groups: Vec<&str> = core.split('.').collect();
-    groups.len() == 4 && groups.iter().all(|g| all_digits(g) && g.len() <= 3 && (g.len() == 1 || !g.starts_with('0')) && g.parse::<u16>().is_ok_and(|v| v <= 255))
+    groups.len() == 4
+        && groups.iter().all(|g| all_digits(g) && g.len() <= 3 && (g.len() == 1 || !g.starts_with('0')) && g.parse::<u16>().is_ok_and(|v| v <= 255))
 }
 
 /// The byte length of a currency word glued to the cents after it (`Frankenfünfzig.` → 7), when the rest is a number
@@ -440,8 +438,7 @@ impl<'w, 'a> Parser<'w, 'a> {
 
     /// A spoken `Komma` at `k` between two numbers, also with the recognizer's pause comma before it (`sieben, Komma`).
     fn komma_at(&self, k: usize) -> bool {
-        self.is(k, "komma")
-            || (self.rules.on(Rule::CommaBeforeKomma) && self.after_pause_comma(k) && self.w.get(k).is_some_and(|w| w.norm == "komma"))
+        self.is(k, "komma") || (self.rules.on(Rule::CommaBeforeKomma) && self.after_pause_comma(k) && self.w.get(k).is_some_and(|w| w.norm == "komma"))
     }
 
     /// The right side of a decimal `Komma` at `k - 1`, also after the recognizer's pause comma behind it (`Komma, zwei`).

@@ -502,11 +502,7 @@ impl Table {
             // G6: a recognizer comma after the first word (`Klammer, auf`); a relative pronoun after a bracket or quote
             // phrase makes it a clause (`die Klammer, auf der …`)
             let clause = p.cmd.act != Act::DeleteWord && toks.get(i + n).is_some_and(|t| RELATIVE.contains(&t.norm.as_str()));
-            p.comma_after_first
-                && rules.on(Rule::PhraseComma)
-                && toks[i].orig.ends_with(',')
-                && inner[1..].iter().all(|t| !t.trailing_mark)
-                && !clause
+            p.comma_after_first && rules.on(Rule::PhraseComma) && toks[i].orig.ends_with(',') && inner[1..].iter().all(|t| !t.trailing_mark) && !clause
         })
     }
 }
