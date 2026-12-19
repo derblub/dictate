@@ -88,10 +88,13 @@ impl Fx {
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// `systemctl`, das hängt und seine PID hinterlegt
+    /// `systemctl`, das hängt und seine PID hinterlegt. The PID file appears complete or not at all: the fake writes the
+    /// PID to a temporary file first and renames it (an `echo $$ > file` creates the file empty before it writes), so a
+    /// test that sees the file sees the PID. `$$` stays the PID of the hanging process because `exec` replaces the shell.
     fn hanging_systemctl(&self) -> PathBuf {
         let pid = self.dir.join("systemctl.pid");
-        self.script("systemctl", &format!("echo $$ > '{}'\nexec sleep 20", pid.display()));
+        let tmp = self.dir.join("systemctl.pid.tmp");
+        self.script("systemctl", &format!("echo $$ > '{tmp}'\nmv -f '{tmp}' '{pid}'\nexec sleep 20", tmp = tmp.display(), pid = pid.display()));
         pid
     }
 
@@ -539,12 +542,48 @@ fn session_expires_without_a_request() {
     assert_eq!(req(&h, json!({"cmd": "diag_copy", "id": id}))["error"], dictate::diagnose::service::UNKNOWN_SESSION);
 }
 
-/// Läuft der Prozess mit dieser PID noch?
+/// The PID in the file of [`Fx::hanging_systemctl`]; `None` as long as the fake has not handed it over: no file, an
+/// empty file or a line without its end (a partial write). Never a panic, so a poll can ask at any time.
+fn pid_of(pid_file: &Path) -> Option<i32> {
+    let text = std::fs::read_to_string(pid_file).ok()?;
+    text.strip_suffix('\n')?.parse().ok()
+}
+
+/// Has the fake started and does its process still run? "Not handed over yet" counts as not running; a wait for the end
+/// must use [`ended`], or it would pass before the fake has started.
 fn alive(pid_file: &Path) -> bool {
-    let Ok(pid) = std::fs::read_to_string(pid_file) else { return false };
-    let pid: i32 = pid.trim().parse().unwrap();
     // SAFETY: Signal 0 prüft nur, ob es den Prozess gibt
-    unsafe { libc::kill(pid, 0) == 0 }
+    pid_of(pid_file).is_some_and(|pid| unsafe { libc::kill(pid, 0) == 0 })
+}
+
+/// Has the fake started and is its process gone? False before the PID is handed over, so waiting for it cannot end by
+/// accident before the probe has started.
+fn ended(pid_file: &Path) -> bool {
+    // SAFETY: Signal 0 prüft nur, ob es den Prozess gibt
+    pid_of(pid_file).is_some_and(|pid| unsafe { libc::kill(pid, 0) != 0 })
+}
+
+/// The helpers never panic on a PID file in the middle of its hand-over, and "not handed over yet" is neither alive nor
+/// ended (the flake of CI run 50472608202: an empty file crashed `alive`).
+#[test]
+fn the_pid_helpers_treat_a_file_in_the_middle_of_its_hand_over_as_not_started() {
+    let fx = Fx::new();
+    let file = fx.dir.join("probe.pid");
+    let me = std::process::id();
+    let mut gone = std::process::Command::new("true").spawn().unwrap();
+    let gone_pid = gone.id();
+    gone.wait().unwrap();
+    for (what, content) in [("missing", None), ("empty", Some(String::new())), ("no line end", Some(me.to_string())), ("garbage", Some("x\n".into()))] {
+        let _ = std::fs::remove_file(&file);
+        if let Some(c) = content {
+            std::fs::write(&file, c).unwrap();
+        }
+        assert!((!alive(&file), !ended(&file)) == (true, true), "{what}");
+    }
+    std::fs::write(&file, format!("{me}\n")).unwrap();
+    assert!((alive(&file), ended(&file)) == (true, false), "a running process");
+    std::fs::write(&file, format!("{gone_pid}\n")).unwrap();
+    assert!((alive(&file), ended(&file)) == (false, true), "a process that has ended");
 }
 
 fn wait_for(what: &str, limit: Duration, pred: impl Fn() -> bool) -> Duration {
@@ -574,7 +613,7 @@ fn hanging_up_cancels_the_collection_and_leaves_nothing() {
     // Panel zu: Verbindung ganz schließen
     drop(r);
     drop(s);
-    let took = wait_for("probe killed", Duration::from_secs(2), || !alive(&pid));
+    let took = wait_for("probe killed", Duration::from_secs(2), || ended(&pid));
     assert!(took < Duration::from_millis(1500), "{took:?}");
     // keine Sitzung bleibt, und die Sperre ist frei
     wait_for("session gone", Duration::from_secs(2), || req(&h, json!({"cmd": "diag_copy", "id": id}))["ok"] == false);
@@ -619,7 +658,7 @@ fn shutdown_on_a_clone_hangs_up_a_blocked_call() {
         assert!(t.elapsed() < Duration::from_secs(1), "{what}: reader returned after {:?}", t.elapsed());
         assert!(got.iter().all(|l| !l.contains("\"ok\"")), "{what}: a reply came before the hangup: {got:?}");
         // beide Griffe sind noch offen: der Daemon bricht trotzdem ab
-        let took = wait_for("probe killed", Duration::from_secs(3), || !alive(&pid));
+        let took = wait_for("probe killed", Duration::from_secs(3), || ended(&pid));
         assert!(took < Duration::from_millis(1500), "{what}: {took:?}");
         if what == "collect" {
             let id = serde_json::from_str::<Value>(got[0].trim()).unwrap()["progress"]["id"].as_str().unwrap().to_string();
@@ -653,7 +692,7 @@ fn diag_cancel_and_a_new_collection_end_the_running_one() {
     let (_, r, took) = slow.join().unwrap();
     assert_eq!((r["ok"].as_bool(), r["cancelled"].as_bool()), (Some(false), Some(true)), "{r}");
     assert!(took < Duration::from_secs(2), "{took:?}");
-    assert!(!alive(&pid));
+    assert!(ended(&pid));
 
     // eine neue Sammlung ersetzt die laufende: diese endet abgebrochen, die neue wartet kurz auf die Sperre
     let _ = std::fs::remove_file(&pid);
@@ -848,12 +887,12 @@ fn boot_hint_leaves_a_running_collection_alone_and_asks_again_later() {
     // eine laufende Sammlung hält die Sperre: nichts entschieden, nichts gemerkt
     let sock = h.sock.clone();
     let running = std::thread::spawn(move || lines(&sock, &failed_units_only()));
-    wait_for("the hanging systemctl", Duration::from_secs(5), || pid.exists());
+    wait_for("the hanging systemctl", Duration::from_secs(5), || alive(&pid));
     assert_eq!(hint(&h), (false, "busy".to_string()));
     assert_eq!(remembered(&fx), None);
     req(&h, json!({"cmd": "diag_clear"}));
     let _ = running.join();
-    wait_for("the collection to end", Duration::from_secs(5), || !alive(&pid));
+    wait_for("the collection to end", Duration::from_secs(5), || ended(&pid));
     assert_eq!(hint(&h), (true, "unclean".to_string()));
 }
 
