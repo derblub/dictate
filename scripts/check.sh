@@ -17,7 +17,7 @@
 #           package that scripts/deps-policy.txt forbids for it (cargo tree, offline, no build; phase 1 plan, section
 #           2.2); a few seconds
 #   recorder Unit-Tests des Empfängers für Testdiktate vom Handy (tests/speech/test_recorder_server.py: Ids, Format,
-#           Größe, Header, Pfade, Dateirechte, Log, start/stop/check gegen Fakes); nur Python, etwa 11 s. Die App unter android/testrecorder baut
+#           Größe, Header, Herkunft der Anfrage, Pfade, Dateirechte, Log, start/stop/check gegen Fakes); nur Python, etwa 16 s. Die App unter android/testrecorder baut
 #           Gradle, nicht dieses Skript (android/testrecorder/README.md)
 #   licenses cargo deny --workspace check licenses (alle Mitglieder; Erlaubnisliste in deny.toml) und THIRD-PARTY-LICENSES.txt passend zu
 #           Cargo.lock und Toolchain (scripts/third-party-licenses.py --check); offline, ohne Build, unter 2 s
