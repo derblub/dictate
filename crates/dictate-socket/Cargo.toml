@@ -1,0 +1,19 @@
+# Copyright (C) 2026 Daniel Kurdoghlian
+# Pushing Pixels, Vienna <https://pushingpixels.at>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "dictate-socket"
+description = "The socket server and the peer checks that every program of dictate shares (private directory, uid check, limits)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# wipes request and reply lines after use
+dictate-guard = { path = "../dictate-guard" }
+serde_json = "1"
+# peer credentials (SO_PEERCRED), socket activation, the lock file, a socket with mode 0600 from the start
+libc = "0.2"
+tracing = "0.1"

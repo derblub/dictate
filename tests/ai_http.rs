@@ -801,9 +801,9 @@ fn replies_are_sanitized_before_typing() {
     // Umbrüche der Eingabe (Sprachbefehl „neuer Absatz“) bleiben, wenn nicht mehr werden
     let m = Mock::start(|_| ollama_reply("Hello.\n\nWorld."));
     assert_eq!(rewrite(&cfg("ollama", &m.url), "clean", "hello\n\nworld").unwrap(), "Hello.\n\nWorld.");
-    // mehr Umbrüche als die Eingabe: zusammenziehen
+    // more line breaks than the input: the input's paragraph stays, the added breaks become spaces
     let m = Mock::start(|_| ollama_reply("Hello.\n\n\nWorld.\nBye."));
-    assert_eq!(rewrite(&cfg("ollama", &m.url), "clean", "hello\n\nworld").unwrap(), "Hello. World. Bye.");
+    assert_eq!(rewrite(&cfg("ollama", &m.url), "clean", "hello\n\nworld").unwrap(), "Hello.\n\nWorld. Bye.");
 }
 
 #[test]

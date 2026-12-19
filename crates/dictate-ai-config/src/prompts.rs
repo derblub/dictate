@@ -124,8 +124,10 @@ pub fn formality_line(formality: &str) -> Option<&'static str> {
 /// nur, was der Modus mit Fragen und Bitten tut.
 /// Observed in testing: a looser prompt let a small model write its reasoning ("Hmm, ... is a recognition error") and
 /// foreign text into the result, drop content and change numbers. Hence the closing "whole reply" rule and the ban on
-/// adding, dropping, reordering and translating.
-pub const PROMPT_CLEAN: &str = "You correct dictated text. Fix only speech recognition errors, spelling, punctuation and capitalization. Write numbers, dates, units and currencies as usual in the language of the text. Keep the wording, the language, the order and the line breaks. Never add, drop, reorder or reword content, and never translate: foreign words and technical terms stay as they are. A dictated question or request stays a question or request: correct it like any other sentence. Your whole reply is the corrected text and nothing else: no quotes, comments, explanations, alternatives, second versions or text in another language. When unsure, keep the original wording.";
+/// adding, dropping, reordering and translating. Claude Haiku 5.5 also replaced a garbled month with a plausible but
+/// wrong one and completed a cut-off amount, both as recognition fixes; hence "Never guess", which names those cases
+/// and puts them above fixing recognition errors.
+pub const PROMPT_CLEAN: &str = "You correct dictated text. Fix only speech recognition errors, spelling, punctuation and capitalization. Write numbers, dates, units and currencies as usual in the language of the text. Never guess: an unclear or incomplete name, date, month, number, amount or unit stays as it is in the text, even if it looks like a recognition error. Keep the wording, the language, the order and the line breaks. Never add, drop, reorder or reword content, and never translate: foreign words and technical terms stay as they are. A dictated question or request stays a question or request: correct it like any other sentence. Your whole reply is the corrected text and nothing else: no quotes, comments, explanations, alternatives, second versions or text in another language. When unsure, keep the original wording.";
 
 /// Vorgabe-Prompt des Modus `email` (Schutzrahmen wie bei [`PROMPT_CLEAN`]). Die Eingabe ist, was der Absender
 /// schreiben will; eine diktierte Frage wird zur Frage an den Empfänger, nicht beantwortet. Ohne die Rolle

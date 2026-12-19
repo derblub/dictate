@@ -30,9 +30,8 @@
 //! line. A client sends nothing to a process of another user, a server answers a client of another user only with
 //! [`REFUSED`] and closes the connection.
 
+pub use dictate_socket::{check, own_uid, parent_dir, peer_uid, private_dir, private_dir_for, OTHER_USER};
 use std::ffi::OsString;
-use std::io::{Error, ErrorKind};
-use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
@@ -45,8 +44,6 @@ pub const NO_RUNTIME_DIR: &str = "XDG_RUNTIME_DIR is not set or not an absolute 
 pub fn no_runtime_dir(var: &str) -> String {
     format!("{NO_RUNTIME_DIR} (start it in the user session, or set {var} to a path in a directory of mode 0700 that you own)")
 }
-/// A client found a process of another user behind the socket and sent nothing.
-pub const OTHER_USER: &str = "the socket belongs to a process of another user, nothing was sent";
 /// The only line a server writes to a client of another user before it closes the connection.
 pub const REFUSED: &str = "refused: dictate serves only the user who runs it";
 
@@ -71,65 +68,6 @@ pub fn socket_path_from(var: &str, own: Option<OsString>, xdg_runtime_dir: Optio
         return Ok(PathBuf::from(p));
     }
     runtime_dir_from(xdg_runtime_dir, var).map(|d| d.join(name))
-}
-
-/// The directory a socket or lock file at `path` lies in; a bare file name lies in the working directory `.` (review of
-/// block 9a, N2), which is checked like any other.
-pub fn parent_dir(path: &Path) -> &Path {
-    match path.parent() {
-        Some(d) if !d.as_os_str().is_empty() => d,
-        _ => Path::new("."),
-    }
-}
-
-/// The directory of a socket or lock file of dictate: created with mode 0700 if missing, else it must be a directory (not a
-/// symbolic link) that this user owns and that is closed to everyone else (mode 0700 or narrower). Anything else is an
-/// error and the directory is not used: in a directory that another user owns or may write, that user could place or
-/// replace the socket, or a link in place of a lock file (review of block 9a, N1). The daemon, the overlay and the
-/// settings window all check their directory here.
-pub fn private_dir(dir: &Path) -> Result<(), String> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-    let refused = || format!("{} must be a directory owned by you with mode 0700 (it is not used)", dir.display());
-    let m = match std::fs::symlink_metadata(dir) {
-        Ok(m) => m,
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
-            std::fs::symlink_metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?
-        }
-        Err(e) => return Err(format!("{}: {e}", dir.display())),
-    };
-    if !m.is_dir() || m.uid() != own_uid() || m.mode() & 0o077 != 0 {
-        return Err(refused());
-    }
-    Ok(())
-}
-
-/// The uid of this process.
-pub fn own_uid() -> u32 {
-    // SAFETY: getuid has no preconditions and cannot fail
-    unsafe { libc::getuid() }
-}
-
-/// The uid of the process at the other end of a connection (`SO_PEERCRED`).
-pub fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
-    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: `cred` and `len` are valid for writing and `len` is the size of `cred`
-    let rc = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut cred).cast(), &mut len) };
-    if rc != 0 {
-        return Err(Error::last_os_error());
-    }
-    Ok(cred.uid)
-}
-
-/// `Ok` if the process at the other end runs as `uid`; an error of kind `PermissionDenied` ([`OTHER_USER`]) if not,
-/// and the error of `getsockopt` if the credentials cannot be read (then nothing is trusted either).
-pub fn check(stream: &UnixStream, uid: u32) -> std::io::Result<()> {
-    if peer_uid(stream)? == uid {
-        Ok(())
-    } else {
-        Err(Error::new(ErrorKind::PermissionDenied, OTHER_USER))
-    }
 }
 
 /// Connects to `sock` and checks that the process behind it runs as this user ([`connect_as`] with [`own_uid`]).
@@ -186,41 +124,6 @@ mod tests {
         }
     }
 
-    /// The directory of a socket or lock file (review of block 9a, N1 and N2): created with 0700, used only if this user
-    /// owns it, it is no link and nobody else may enter it; a bare file name lies in `.`, which is checked too.
-    #[test]
-    fn a_socket_directory_is_private_or_not_used() {
-        use std::os::unix::fs::PermissionsExt;
-        let d = dir("private");
-        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        // missing: created with 0700, the missing parents too
-        let new = d.join("a/b");
-        private_dir(&new).unwrap();
-        assert_eq!(mode(&new), 0o700);
-        // open to others: refused and left as it is
-        let open = d.join("open");
-        std::fs::create_dir(&open).unwrap();
-        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(private_dir(&open).unwrap_err(), format!("{} must be a directory owned by you with mode 0700 (it is not used)", open.display()));
-        assert_eq!(mode(&open), 0o755);
-        // a link to a private directory, and a file: refused
-        let link = d.join("link");
-        std::os::unix::fs::symlink(&new, &link).unwrap();
-        assert!(private_dir(&link).is_err());
-        let file = d.join("file");
-        std::fs::write(&file, "").unwrap();
-        assert!(private_dir(&file).is_err());
-        // a directory of another user (root's `/`, unless the test runs as root)
-        if own_uid() != 0 {
-            assert!(private_dir(Path::new("/")).is_err());
-        }
-        // a bare file name lies in the working directory
-        assert_eq!(parent_dir(Path::new("c.sock")), Path::new("."));
-        assert_eq!(parent_dir(Path::new("/x/c.sock")), Path::new("/x"));
-        assert_eq!(parent_dir(Path::new("x/c.sock")), Path::new("x"));
-        std::fs::remove_dir_all(&d).unwrap();
-    }
-
     /// A client that finds a process of another uid behind the socket sends nothing: the server reads end of file.
     #[test]
     fn a_client_sends_nothing_to_a_process_of_another_user() {
@@ -234,7 +137,7 @@ mod tests {
             got
         });
         let e = connect_as(&sock, own_uid().wrapping_add(1)).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::PermissionDenied);
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
         assert_eq!(e.to_string(), OTHER_USER);
         assert!(server.join().unwrap().is_empty(), "nothing may reach the server");
         // the own uid passes

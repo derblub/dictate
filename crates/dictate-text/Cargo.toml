@@ -23,6 +23,8 @@ path = "src/main.rs"
 [dependencies]
 dictate-ai = { path = "../dictate-ai" }
 dictate-guard = { path = "../dictate-guard" }
+# the shared socket server of the tools: private directory, uid check, limits, socket activation (plan, block 9)
+dictate-socket = { path = "../dictate-socket" }
 serde_json = "1"
 # reads the section [ai] of the configuration file of dictation (read-only, plan section 2.4)
 toml = "1.2"

@@ -455,7 +455,8 @@ DICTATE_TEXT_SOCKET="$XDG_RUNTIME_DIR/my-dictate-text.sock" dictate daemon --con
 ``` Built-in modes: `clean`, `email`, `to_en`, `to_de` and `prompt`. `prompt` turns a dictated request to an AI
 assistant into a structured one (goal, context, requirements, output format, open points; same language as the input,
 nothing invented, never executed; only "goal" is mandatory, the other sections appear only with content from the
-text). Only `email` and `prompt` may produce line breaks. `prompt` aims at two to three times the length of the input;
+text). Only `email` and `prompt` may produce line breaks; the other modes keep the line breaks of the input, add
+none and turn extra ones into spaces. `prompt` aims at two to three times the length of the input;
 an answer longer than twice that counts as executed rather than rewritten, and the raw text is used instead. `prompt`
 gets at least 20 s instead of `ai.timeout_ms`.
 
@@ -882,7 +883,11 @@ Environment variables:
 The sockets lie only in `$XDG_RUNTIME_DIR` (or where these variables say); without it the daemon, the overlay and the
 settings window do not start, and they never fall back to a shared directory such as `/tmp`. A path named by one of
 these variables must lie in a directory that you own and that nobody else may enter (mode 0700; a missing directory is
-created that way), so `DICTATE_SOCKET=/tmp/x.sock` is refused; a bare file name counts as the working directory. Both
+created that way), so `DICTATE_SOCKET=/tmp/x.sock` is refused; a bare file name counts as the working directory. Only
+that directory is checked, not the ones above it: do not point these variables (or `DICTATE_TEXT_SOCKET` and
+`dictate-text --socket`) below a directory that another user may write, such as `/tmp/theirs/mine/x.sock`, where that
+user could swap your directory between the check and the start (the clients still check the uid of the process behind a
+socket, so this can at most stop dictate from starting). Both
 ends of every connection check that the other process runs as the same user: a client sends nothing to a socket of
 another user, and the daemon and the overlay answer a client of another user only with a refusal.
 
