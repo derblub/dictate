@@ -19,7 +19,7 @@ BLOB_SHA = hashlib.sha256(BLOB).hexdigest()
 config = {
     "model": "~/.local/share/dictate/models/ggml-large-v3-turbo-q5_0.bin",
     "vad_model": "~/.local/share/dictate/models/ggml-silero-v5.1.2.bin",
-    "language": "de", "source": "", "max_gain_db": 30, "threads": 4, "step_ms": 250, "commit_silence_ms": 700,
+    "language": "de", "region": "auto", "source": "", "max_gain_db": 30, "threads": 4, "step_ms": 250, "commit_silence_ms": 700,
     "max_phrase_ms": 15000, "idle_unload_s": 600, "final_beam_size": 1, "max_listen_s": 120,
     "initial_prompt": "", "blocklist": ["Vielen Dank.", "Thanks for watching!"], "support_url": "https://example.org/donate",
     "features": {"voice_commands": True, "vocabulary": True, "history": True, "profiles": True, "ai": True, "actions": True},

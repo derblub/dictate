@@ -92,6 +92,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 
+    /// G4, decision D5: the region round-trips through the settings page, an old file without the key loads as `auto`,
+    /// and `auto` writes nothing.
+    #[test]
+    fn region_roundtrips_and_auto_is_not_written() {
+        let p = tmp("region");
+        std::fs::write(&p, "# old file\nthreads = 4\n").unwrap();
+        let mut s = load(&p).unwrap();
+        assert_eq!(s.region, "auto");
+        s.region = "CH".into();
+        save(&p, &s).unwrap();
+        assert!(std::fs::read_to_string(&p).unwrap().contains("region = \"CH\""));
+        assert_eq!(load(&p).unwrap().region, "CH");
+        s.region = "AT".into();
+        save(&p, &s).unwrap();
+        assert_eq!(load(&p).unwrap().region, "AT");
+        s.region = "auto".into();
+        save(&p, &s).unwrap();
+        assert_eq!(load(&p).unwrap().region, "auto");
+        s.region = "FR".into();
+        let e = save(&p, &s).unwrap_err();
+        assert_eq!(e.field.as_deref(), Some("region"));
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
     #[test]
     fn save_roundtrips_profiles_and_modes() {
         let p = tmp("prof");

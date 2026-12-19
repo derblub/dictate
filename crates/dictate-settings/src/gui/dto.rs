@@ -377,6 +377,8 @@ pub struct Settings {
     pub model: String,
     pub vad_model: String,
     pub language: String,
+    /// `auto` (system locale), `DE`, `AT` or `CH`: region of the voice commands, numbers and spelling (decision D5)
+    pub region: String,
     pub source: String,
     pub max_gain_db: u32,
     pub threads: u32,
@@ -414,6 +416,7 @@ impl Default for Settings {
             model: crate::config::default_model(),
             vad_model: crate::config::default_vad_model(),
             language: "de".into(),
+            region: crate::config::REGION_AUTO.into(),
             source: String::new(),
             max_gain_db: 30,
             threads: 4,
@@ -626,6 +629,17 @@ mod tests {
         let off = Settings::from_value(json!({"features": {"pause_media": false}})).unwrap();
         assert!(!off.features.pause_media);
         assert_eq!(off.to_value()["features"]["pause_media"], false);
+    }
+
+    /// G4, decision D5: the region key defaults to `auto` for an older daemon without it, and survives the round trip.
+    #[test]
+    fn region_default_mirrors_the_daemon_and_roundtrips() {
+        assert_eq!(Settings::default().region, "auto");
+        assert_eq!(Settings::from_value(json!({"language": "de"})).unwrap().region, "auto");
+        let s = Settings::from_value(json!({"region": "CH"})).unwrap();
+        assert_eq!(s.region, "CH");
+        assert_eq!(s.to_value()["region"], "CH");
+        assert_eq!(crate::config::Config::default().to_json()["region"], Settings::default().to_value()["region"]);
     }
 
     #[test]

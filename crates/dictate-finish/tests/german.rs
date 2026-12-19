@@ -32,6 +32,7 @@
 
 use dictate_finish::commands::{apply, apply_without, Outcome};
 use dictate_finish::rules::Rule;
+use dictate_finish::spelling;
 use dictate_finish::{Lang, Language, Region, KEEP};
 use std::collections::BTreeMap;
 
@@ -96,10 +97,22 @@ fn german(region: Region) -> Lang {
     Lang { language: Language::German, region }
 }
 
-fn text(o: Outcome) -> String {
+/// The typed text of an outcome: the stage after the commands (regional spelling and the built-in lists, section 4.4
+/// and 4.5) is part of it, as in `dictate_finish::process`.
+fn text(o: Outcome, lang: Lang) -> String {
     match o {
-        Outcome::Text(t) => t.replace(KEEP, ""),
+        Outcome::Text(t) => spelling::apply(&t, lang).replace(KEEP, ""),
         Outcome::Undo => "<undo>".into(),
+    }
+}
+
+/// What a row or corpus line must give in `region`: Switzerland writes `ss` for `ß` everywhere (section 4.4), so an
+/// expectation with `ß` in a row of every region holds there with `ss`.
+fn for_region(expected: &str, region: Region) -> String {
+    if region == Region::Ch {
+        expected.replace('ß', "ss").replace('ẞ', "SS")
+    } else {
+        expected.to_string()
     }
 }
 
@@ -108,8 +121,8 @@ fn failures(off: &[Rule]) -> Vec<(String, Region, String, String, String)> {
     let mut v = Vec::new();
     for r in rows() {
         for &reg in &r.regions {
-            let got = text(apply_without(&r.input, german(reg), off));
-            if got != r.expected {
+            let got = text(apply_without(&r.input, german(reg), off), german(reg));
+            if got != for_region(&r.expected, reg) {
                 v.push((format!("{} ({})", r.id, r.class), reg, r.input.clone(), r.expected.clone(), got));
             }
         }
@@ -127,11 +140,11 @@ fn set_rows_exact() {
     for r in &rows {
         for &reg in &r.regions {
             runs += 1;
-            let got = text(apply(&r.input, german(reg)));
+            let got = text(apply(&r.input, german(reg)), german(reg));
             let e = per_class.entry(r.class.as_str()).or_default();
             e.0 += 1;
             let swiss_eszett = r.all_regions && reg == Region::Ch && got.contains('ß');
-            if got != r.expected || swiss_eszett {
+            if got != for_region(&r.expected, reg) || swiss_eszett {
                 e.1 += 1;
                 report
                     .push_str(&format!("{} [{reg:?}] class {}\n  input    {:?}\n  expected {:?}\n  actual   {:?}\n", r.id, r.class, r.input, r.expected, got));
@@ -142,6 +155,89 @@ fn set_rows_exact() {
     let counts: Vec<String> = per_class.iter().map(|(c, (n, f))| format!("{c} {}/{n}", n - f)).collect();
     assert!(failed == 0, "{failed} of {runs} runs failed ({})\n{report}", counts.join(", "));
     println!("german set v{}: {} rows, {runs} runs exact ({})", version(), rows.len(), counts.join(", "));
+}
+
+/// The harness runs the commands and the stage behind them by hand; `dictate_finish::process` must give the same text
+/// for every row, so the order of the stages (commands, regional spelling, vocabulary) holds in the real pipeline too.
+#[test]
+fn process_gives_the_text_of_the_set() {
+    let replacements = BTreeMap::new();
+    let mut bad = Vec::new();
+    for r in rows().into_iter().filter(|r| r.expected != "<undo>") {
+        for &reg in &r.regions {
+            let opts = dictate_finish::FinishOptions {
+                voice_commands: true,
+                format_numbers: true,
+                vocabulary: true,
+                replacements: &replacements,
+                profiles_enabled: false,
+                profiles: &[],
+                trailing_space: false,
+                default_ai_mode: "",
+                lang: german(reg),
+            };
+            let got = dictate_finish::process(&opts, &r.input, None, None, None).text;
+            let want = text(apply(&r.input, german(reg)), german(reg));
+            if got != want {
+                bad.push(format!("{} [{reg:?}] {:?}: process {got:?}, stages {want:?}", r.id, r.input));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} rows differ between process and the stages\n{}", bad.len(), bad.join("\n"));
+}
+
+/// Review of PR #87, nit 10: the user's vocabulary comes after the built-in stages, in the whole pipeline. Rows of the
+/// set run through `process` with a vocabulary; a swap of the stages or a missing key form shows here, not only in the
+/// unit tests of the crate.
+#[test]
+fn vocabulary_wins_over_the_stages_in_process() {
+    let replacements: BTreeMap<String, String> = [("Sankt Gallen", "Gallen (SG)"), ("E Mail", "Email"), ("Straße", "Weg"), ("Merge-Request", "MR")]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
+    let run = |input: &str, reg: Region| {
+        let opts = dictate_finish::FinishOptions {
+            voice_commands: true,
+            format_numbers: true,
+            vocabulary: true,
+            replacements: &replacements,
+            profiles_enabled: false,
+            profiles: &[],
+            trailing_space: false,
+            default_ai_mode: "",
+            lang: german(reg),
+        };
+        dictate_finish::process(&opts, input, None, None, None).text
+    };
+    for reg in ALL_REGIONS {
+        assert_eq!(run("Wir fahren nach Sankt Gallen", reg), "Wir fahren nach Gallen (SG)", "{reg:?}");
+        assert_eq!(run("Ich schicke dir eine E Mail", reg), "Ich schicke dir eine Email", "{reg:?}");
+        assert_eq!(run("Der Merge Request ist offen", reg), "Der MR ist offen", "{reg:?}");
+        // the key with ß matches in every region, also in Switzerland where the text has `ss` by then
+        assert_eq!(run("Die Straße ist lang", reg), "Die Weg ist lang", "{reg:?}");
+    }
+    // without the key the list and the Swiss spelling apply
+    assert_eq!(
+        dictate_finish::process(
+            &dictate_finish::FinishOptions {
+                replacements: &BTreeMap::new(),
+                vocabulary: true,
+                voice_commands: true,
+                format_numbers: true,
+                profiles_enabled: false,
+                profiles: &[],
+                trailing_space: false,
+                default_ai_mode: "",
+                lang: german(Region::Ch)
+            },
+            "Die Straße",
+            None,
+            None,
+            None
+        )
+        .text,
+        "Die Strasse"
+    );
 }
 
 fn first_word(s: &str) -> Option<String> {
@@ -156,8 +252,8 @@ fn no_swallowed_sentence_start() {
     let set = rows().into_iter().filter(|r| r.class != "edit").map(|r| (r.input, r.expected));
     for (input, expected) in set.chain(corpus) {
         for reg in ALL_REGIONS {
-            let got = text(apply(&input, german(reg)));
-            if first_word(&got) != first_word(&expected) {
+            let got = text(apply(&input, german(reg)), german(reg));
+            if first_word(&got) != first_word(&for_region(&expected, reg)) {
                 bad.push(format!("[{reg:?}] {input:?} -> {got:?}"));
             }
         }
@@ -171,8 +267,8 @@ fn no_command_corpus_unchanged() {
     let mut bad = Vec::new();
     for line in NO_COMMANDS.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
         for reg in ALL_REGIONS {
-            let got = text(apply(line, german(reg)));
-            if got != line {
+            let got = text(apply(line, german(reg)), german(reg));
+            if got != for_region(line, reg) {
                 bad.push(format!("[{reg:?}] {line:?} -> {got:?}"));
             }
         }
@@ -192,6 +288,24 @@ const AUTO_DIFFERS: &[(&str, &str)] = &[
     ("n45", "Das kostet 24,90 Euro"),
     ("n46", "Das sind 50% mehr"),
     ("n51", "Das Auto kostet 1.200,50 Euro"),
+    // The `St.` list and the Denglisch list work in German dictation only (decision D8)
+    ("r05", "Wir fahren nach Sankt Gallen"),
+    ("r20", "Sankt Moritz und Sankt Pölten liegen weit auseinander"),
+    ("r21", "Wir fahren nach Sankt Johann im Pongau"),
+    ("r25", "Sankt Gallen.\nWeiter"),
+    ("r26", "Er wohnt (Sankt Gallen)"),
+    ("r27", "sankt gallen und sankt moritz"),
+    ("r30", "Wir fahren nach Sankt Gallen und lesen die Straße"),
+    ("r31", "Sankt Anton an der Jessnitz und Sankt Anton an der Jeßnitz"),
+    ("r32", "Wir fahren nach Sankt Paul im Lavanttal und Sankt Stefan-Afiesl"),
+    ("r34", "Sankt Johann in Tirol und Sankt Johann im Pongau"),
+    ("d02", "Der Merge Request ist offen"),
+    ("d03", "Ich schicke dir eine E Mail"),
+    ("d06", "Zwei E Mails und ein Pull Request sind da"),
+    ("d07", "Die E Mail Adresse fehlt noch"),
+    ("d08", "Der Merge Request.\nWeiter"),
+    ("d10", "Die Mail kommt von einem E Mail Programm"),
+    ("d11", "Die E Mail ist groß"),
 ];
 
 /// With `language = "auto"` both tables are active and each context list applies to its own phrases, so every row
@@ -204,14 +318,14 @@ fn set_and_corpus_hold_in_auto() {
     for r in rows().into_iter().filter(|r| !r.decision.contains("D1")) {
         let expected = AUTO_DIFFERS.iter().find(|(id, _)| *id == r.id).map_or(r.expected.as_str(), |(_, t)| t);
         for &reg in &r.regions {
-            let got = text(apply(&r.input, both(reg)));
-            if got != expected {
+            let got = text(apply(&r.input, both(reg)), both(reg));
+            if got != for_region(expected, reg) {
                 bad.push(format!("{} [{reg:?}] {:?} -> {got:?}", r.id, r.input));
             }
         }
     }
     for line in NO_COMMANDS.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
-        let got = text(apply(line, both(Region::De)));
+        let got = text(apply(line, both(Region::De)), both(Region::De));
         if got != line {
             bad.push(format!("corpus {line:?} -> {got:?}"));
         }
@@ -244,9 +358,9 @@ fn every_rule_is_needed() {
             let en = Lang::from_code("en");
             let pairs = [("This is the period", "This is the period"), ("A comma is missing", "A comma is missing")];
             for (input, want) in pairs {
-                assert_eq!(text(apply(input, en)), want);
+                assert_eq!(text(apply(input, en), en), want);
             }
-            assert!(pairs.iter().any(|(i, want)| text(apply_without(i, en, &[rule])) != *want), "no English row needs {rule:?}");
+            assert!(pairs.iter().any(|(i, want)| text(apply_without(i, en, &[rule]), en) != *want), "no English row needs {rule:?}");
             continue;
         }
         let f = failures(&[rule]);
