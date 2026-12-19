@@ -822,6 +822,28 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
     the forwards). Checks: the examples run against the program and through the daemon, `deps` refuses an injected
     `dictate-actions → dictate-text`, `probe.py dictate-actions` keeps every needed probe and denies the rest,
     `systemd-analyze --offline` 1.2. Open: the security review of the block; 9c (the panel).
+  - **9b merged (19.12.2026):** 9b-1 as PR #88 (`9e0feb1`), 9b-2 PR A as PR #91 (`3caecc3`), 9b-2 PR B as PR #92
+    (`36f1689`, with the fixes of its review: S1 a blocked selection is not kept, tested; S2 the README says that the
+    daemon still reads the key for the palette and the diagnosis; N1 a counting provider in the examples; N2 only pure
+    `delta` lines are relayed; N3 hand edits of the file documented). Review N4 went to 9c-1.
+  - **9c in three pull requests (19.12.2026, nox)** by size. The preflight of the panel move found that the panel window
+    of the overlay (`bin/dictate-ui/panel.rs`, about 1,300 lines), its automaton `ui::panel` (about 1,600), `markdown`
+    (about 740) and `gate` are shared with the palette and the diagnosis panel, that `dictate-actions` may not link
+    `dictate-protocol` (so the panel needs a client of its own), and that PRIMARY and Copy run on the overlay's
+    data-control device today. Estimate of the move: 3,000 to 4,500 changed lines without renames, 8 to 12 hours, far
+    above one pull request. Order:
+    - **9c-1** (PR #94): review N4 of PR #92, the daemon's hang-up watch is `dictate_socket::watch::Watch` (one copy
+      left); the test directories under the temporary directory are removed by their tests through a guard with `Drop`,
+      also when a test fails; this status.
+    - **9c-2a**: the parts of the panel that the palette and the diagnosis share (panel window, automaton, `markdown`,
+      `gate`) move into `dictate-gtk-kit` behind its `gtk` feature (decision (5) of 18.12.), without a change of
+      behaviour, with a deps probe that `dictate-settings` and `dictate-egui-kit` still link no `gtk4*`.
+    - **9c-2b**: the program `dictate-actions open` with the panel, focus read-only over niri (decision (2); the deps
+      policy `dictate-actions deny niri-ipc` and the unit's `InaccessiblePaths=%t` change only as narrowly as needed and
+      are named in the pull request), Replace over `ui.sock` (decision (3)), one panel at a time and the clearing on
+      session lock in the overlay (decision (4)), the KDL, `tests/wayland/actions.sh` and no `act` module in
+      `dictate-ui`. **Decided by Daniel (19.12.2026):** the overlay also reads PRIMARY and serves Copy over `ui.sock`,
+      like Replace; the panel process gets no Wayland data-control and no clipboard access.
 
 ### Block 10: Tool: palette (`pal_*`)
 
