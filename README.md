@@ -454,7 +454,8 @@ DICTATE_TEXT_SOCKET="$XDG_RUNTIME_DIR/my-dictate-text.sock" dictate daemon --con
 ``` Built-in modes: `clean`, `email`, `to_en`, `to_de` and `prompt`. `prompt` turns a dictated request to an AI
 assistant into a structured one (goal, context, requirements, output format, open points; same language as the input,
 nothing invented, never executed; only "goal" is mandatory, the other sections appear only with content from the
-text). Only `email` and `prompt` may produce line breaks. `prompt` aims at two to three times the length of the input;
+text). Only `email` and `prompt` may produce line breaks; the other modes keep the line breaks of the input, add
+none and turn extra ones into spaces. `prompt` aims at two to three times the length of the input;
 an answer longer than twice that counts as executed rather than rewritten, and the raw text is used instead. `prompt`
 gets at least 20 s instead of `ai.timeout_ms`.
 

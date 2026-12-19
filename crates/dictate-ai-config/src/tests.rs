@@ -130,6 +130,16 @@ fn clean_prompt_forbids_commentary_foreign_text_and_content_changes() {
 }
 
 #[test]
+fn clean_prompt_forbids_guessing_unclear_names_dates_and_numbers() {
+    const RULE: &str = "Never guess: an unclear or incomplete name, date, month, number, amount or unit stays as it is in the text, even if it looks like a recognition error.";
+    assert!(PROMPT_CLEAN.contains(RULE));
+    // the rule is the only change against the previous default, and a file that froze that one loads as the new default
+    assert_eq!(PROMPT_CLEAN.replace(&format!(" {RULE}"), ""), crate::cfg::SUPERSEDED_CLEAN_WITHOUT_NO_GUESSING);
+    assert!(is_superseded_mode_prompt("clean", crate::cfg::SUPERSEDED_CLEAN_WITHOUT_NO_GUESSING));
+    assert!(!is_superseded_mode_prompt("clean", PROMPT_CLEAN) && !is_superseded_mode_prompt("mine", crate::cfg::SUPERSEDED_CLEAN_WITHOUT_NO_GUESSING));
+}
+
+#[test]
 fn length_budget_note_names_a_limit_with_margin_below_the_checked_one() {
     // 34 Zeichen Eingabe: geprüft wird 102, genannt werden 80 % davon
     let n = length_budget_note(102);
