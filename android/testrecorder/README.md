@@ -89,7 +89,8 @@ The unit tests cover the WAV writer (header, sizes, sample order) and the upload
 
 Gradle checks every dependency and plugin against the SHA-256 sums in `gradle/verification-metadata.xml`. After
 changing a version, regenerate the file with the same tasks plus `--write-verification-metadata sha256` and review
-its diff before committing it.
+its diff before committing it. The file was generated on Linux; a build on macOS or Windows needs that system's
+platform artifacts (such as `aapt2`) added the same way.
 
 A debug build is debuggable: while a take is not sent yet, someone with USB debugging on the unlocked phone could
 copy it out of the app's storage (`adb run-as`). Takes are deleted once the receiver confirmed them.
