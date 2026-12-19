@@ -30,7 +30,7 @@
 //! - **Auf dem Verbindungs-Thread.** Sammeln und Prüfen (bis zu 15 s) laufen auf dem Thread der Verbindung, die sie
 //!   angefordert hat; der Kern liefert nur die Einstellungen. Fortschritt geht als Zwischenzeilen
 //!   (`{"progress":{…}}`) vor der Antwort auf dieselbe Verbindung. Legt der Client auf (Panel zu), setzt der
-//!   Daemon das Abbruch-Flag (`HangupWatch`), ebenso ein gescheitertes Schreiben einer Zwischenzeile; die Probe endet in
+//!   Daemon das Abbruch-Flag (`dictate_socket::watch::Watch`), ebenso ein gescheitertes Schreiben einer Zwischenzeile; die Probe endet in
 //!   unter 200 ms, und es bleibt nichts zurück (ein abgebrochenes Sammeln legt keine Sitzung an, ein abgebrochenes Prüfen
 //!   ändert sie nicht).
 //! - **Eine Sitzung** ([`Diagnose`]): `diag_collect` ersetzt die vorige vollständig (ein laufender Vorgang wird

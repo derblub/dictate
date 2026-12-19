@@ -24,9 +24,10 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! The hang-up watch of the tools (moved from `dictate-text` in phase 1, block 9, so `dictate-actions` shares it): while
-//! a request works, a thread notices that the client closed the connection, or that the deadline of the work passed, and
-//! sets the cancel flag of the work.
+//! The hang-up watch of the tools and of the daemon (moved from `dictate-text` in phase 1, block 9, so `dictate-actions`
+//! shares it; since block 9c the daemon uses it too for `pal_ask`, the diagnosis and its forwards, review N4 of PR #92):
+//! while a request works, a thread notices that the client closed the connection, or that the deadline of the work
+//! passed, and sets the cancel flag of the work.
 
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;

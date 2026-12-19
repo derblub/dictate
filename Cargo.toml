@@ -45,6 +45,9 @@ dictate-guard = { path = "crates/dictate-guard" }
 dictate-models = { path = "crates/dictate-models" }
 dictate-net = { path = "crates/dictate-net" }
 dictate-protocol = { path = "crates/dictate-protocol" }
+# the hang-up watch of the tools (`dictate_socket::watch`), shared with `dictate-text` and `dictate-actions` (phase 1, block 9c,
+# review N4 of PR #92); the peer checks come through `dictate_protocol::peer`
+dictate-socket = { path = "crates/dictate-socket" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }

@@ -63,6 +63,7 @@ use crate::protocol::{self, Cmd, Event, Reply, Request, State};
 use crate::stream::{Partial, Streamer};
 use dictate_core::session::SessionId;
 use dictate_guard::SecretText;
+use dictate_socket::watch::Watch;
 use live::{EngineSlot, Feed};
 
 mod live;
@@ -2894,7 +2895,7 @@ fn pal_request(req: Request, palette: &Palette) -> Reply {
 /// `pal_ask`: KI-Pfad der Palette. Erst Kontext und Umgebung prüfen (kein Modellaufruf für eine ungültige Anfrage),
 /// dann die Eingabe (allein, ohne Kontext) über `palette::ai` an das Modell, die geprüfte Absicht lokal auflösen und die
 /// Kandidaten anmelden (für `pal_chosen`). Läuft auf dem Verbindungs-Thread; der Kern liefert nur die Einstellungen.
-/// Legt der Client auf (Panel geschlossen, CLI beendet), bricht [`HangupWatch`] den Aufruf ab. Im Log stehen nur
+/// Legt der Client auf (Panel geschlossen, CLI beendet), bricht [`Watch`] den Aufruf ab. Im Log stehen nur
 /// Modell, Name der Absicht, Zahlen und Dauer.
 fn pal_ask(
     input: SecretText,
@@ -2914,7 +2915,7 @@ fn pal_ask(
         Err(r) => return r,
     };
     let cancel: CancelFlag = Arc::new(AtomicBool::new(false));
-    let _watch = peer().and_then(|s| HangupWatch::start(s, cancel.clone()));
+    let _watch = peer().and_then(|s| Watch::start(Some(s), cancel.clone(), None));
     let model = cfg.palette.model_for(&cfg.ai).to_string();
     let started = Instant::now();
     let asked = crate::palette::ai::ask_intent(&cfg.ai, &cfg.palette, input.as_str(), &cancel);
@@ -2966,7 +2967,7 @@ fn pal_ask(
 // siehe `diagnose::service`)
 
 /// Führt eine Anfrage der Diagnose aus. Sammeln und Prüfen schreiben Fortschritt über `lines` vor der Antwort und
-/// brechen ab, wenn der Client auflegt ([`HangupWatch`]).
+/// brechen ab, wenn der Client auflegt ([`Watch`]).
 fn diag_request(req: Request, core: &Sender<Msg>, diag: &Diagnose, lines: &dyn Fn() -> Option<LineOut>, peer: &dyn Fn() -> Option<UnixStream>) -> Reply {
     match req {
         Request::DiagCancel { id } => return diag.cancel(&id),
@@ -2980,7 +2981,7 @@ fn diag_request(req: Request, core: &Sender<Msg>, diag: &Diagnose, lines: &dyn F
     // Abbruch: Auflegen des Clients, `diag_cancel`, eine neue Sammlung oder das Ende der Sitzung
     let watched = || {
         let cancel: CancelFlag = Arc::new(AtomicBool::new(false));
-        let watch = peer().and_then(|s| HangupWatch::start(s, cancel.clone()));
+        let watch = peer().and_then(|s| Watch::start(Some(s), cancel.clone(), None));
         (cancel, watch)
     };
     let mut out: LineOut = lines().unwrap_or_else(|| Box::new(|_: &str| Ok(())));
@@ -3009,55 +3010,6 @@ fn diag_request(req: Request, core: &Sender<Msg>, diag: &Diagnose, lines: &dyn F
             diag.boot_hint(&cfg, &cancel)
         }
         _ => Reply::err("internal: wrong handler"),
-    }
-}
-
-/// Bemerkt, dass der Client einer laufenden Anfrage auflegt (Verbindung ganz geschlossen), und setzt dann das
-/// Abbruch-Flag. Ein eigener Thread fragt die Verbindung alle 50 ms ab (`poll`, nichts wird gelesen); er endet mit dem
-/// Freigeben (`Drop`) oder beim Auflegen. Weitere Daten des Clients (die nächste Anfrage, ein Byte) und ein halbes
-/// Schließen (der Client hat das Schreiben beendet und liest noch) beenden ihn nicht: danach läuft er weiter und
-/// bemerkt das spätere Auflegen.
-struct HangupWatch {
-    done: Arc<AtomicBool>,
-}
-
-impl HangupWatch {
-    fn start(stream: UnixStream, cancel: CancelFlag) -> Option<HangupWatch> {
-        let done = Arc::new(AtomicBool::new(false));
-        let d = done.clone();
-        std::thread::Builder::new().name("dictate-hangup".into()).spawn(move || watch_hangup(&stream, &cancel, &d)).ok()?;
-        Some(HangupWatch { done })
-    }
-}
-
-impl Drop for HangupWatch {
-    fn drop(&mut self) {
-        self.done.store(true, Ordering::Relaxed);
-    }
-}
-
-fn watch_hangup(stream: &UnixStream, cancel: &CancelFlag, done: &AtomicBool) {
-    use std::os::fd::AsRawFd;
-    while !done.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
-        // Ohne `events` meldet `poll` nur POLLHUP, POLLERR und POLLNVAL (die immer): lesbare Daten (POLLIN) und das halbe
-        // Schließen des Clients (POLLRDHUP, bei AF_UNIX auch POLLIN) wecken `poll` nicht, es gibt keine Warteschleife
-        // ohne Pause. Ganz geschlossen setzt AF_UNIX POLLHUP, auch wenn noch ungelesene Daten warten.
-        let mut p = libc::pollfd { fd: stream.as_raw_fd(), events: 0, revents: 0 };
-        // SAFETY: ein gültiger pollfd, die Verbindung lebt so lange wie dieser Thread
-        let n = unsafe { libc::poll(&mut p, 1, 50) };
-        if n < 0 {
-            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                continue;
-            }
-            return;
-        }
-        if n == 0 {
-            continue;
-        }
-        if p.revents & (libc::POLLHUP | libc::POLLERR) != 0 {
-            cancel.store(true, Ordering::Relaxed);
-        }
-        return;
     }
 }
 
@@ -3090,7 +3042,7 @@ fn ai_cfg(core: &Sender<Msg>) -> Result<crate::config::AiCfg, Reply> {
 /// client hangs up meanwhile, the connection to the program is closed and the program cancels its call.
 fn forward_text(target: &crate::text_tool::Target, req: &Value, wait: Duration, peer: &dyn Fn() -> Option<UnixStream>) -> Reply {
     let cancel: CancelFlag = Arc::new(AtomicBool::new(false));
-    let _watch = peer().and_then(|s| HangupWatch::start(s, cancel.clone()));
+    let _watch = peer().and_then(|s| Watch::start(Some(s), cancel.clone(), None));
     match target.request(req, wait, Some(&cancel)) {
         Ok(v) => Reply::data(v),
         Err(e) => Reply::err(crate::text_tool::message(&e)),
@@ -3109,7 +3061,7 @@ fn forward_actions(target: &crate::tool::Target, req: &Request, lines: &dyn Fn()
     dictate_guard::wipe(&mut line);
     let Ok(mut v) = parsed else { return Reply::err("internal: the request has no JSON form") };
     let cancel: CancelFlag = Arc::new(AtomicBool::new(false));
-    let _watch = peer().and_then(|s| HangupWatch::start(s, cancel.clone()));
+    let _watch = peer().and_then(|s| Watch::start(Some(s), cancel.clone(), None));
     let mut out = lines();
     let mut relay = |l: &str| out.as_mut().is_none_or(|o| o(l).is_ok());
     let r = target.exchange(&v, wait, Some(&cancel), &mut relay);
