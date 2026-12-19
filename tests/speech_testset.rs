@@ -251,8 +251,9 @@ fn testset_over_pulse() {
     }
     cfg.features.ai = false;
     cfg.features.history = false;
-    // The expected texts hold the forms of the region DE; `auto` would follow the locale of the machine
-    cfg.region = "DE".into();
+    // The expected texts hold the forms of the region DE; `auto` would follow the locale and the time zone of the machine.
+    // `DICTATE_SPEECH_REGION=AT` measures the same sentences with the Austrian stage (G5 did, for the machine of the author).
+    cfg.region = std::env::var("DICTATE_SPEECH_REGION").ok().filter(|r| matches!(r.as_str(), "DE" | "AT" | "CH")).unwrap_or_else(|| "DE".into());
     let e = E2e::start(cfg);
 
     let out = out_path();

@@ -34,6 +34,7 @@
 #           Schwellen und Mehrheitsregel in tests/speech/thresholds.tsv); ohne Aufnahmen übersprungen (Aufnahmen unter
 #           $DICTATE_TEST_ROOT/audio/testset, übersteuert von DICTATE_TESTSET_DIR).
 #           DICTATE_SPEECH_RUNS=1 scripts/check.sh --only speech: ein Lauf je Satz statt Mehrheit aus drei (schneller)
+#           DICTATE_SPEECH_REGION=AT scripts/check.sh --only speech: dieselben Sätze mit der Stufe der Region AT (Standard DE)
 #           Danach, wenn $DICTATE_TEST_ROOT/audio/german/index.tsv da ist (scripts/synth-german-testset.py), der synthetische
 #           deutsche Satz (tests/speech_german.rs: marks und start je Zeile, bekannte Fehlschläge in
 #           tests/speech/german-known-misses.tsv); Ergebnis speech-german.tsv
