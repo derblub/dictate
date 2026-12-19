@@ -39,6 +39,8 @@
 //! letzte Diktat noch einmal aus ([`crate::ui::last_text`]).
 //!
 //! Zeilen: Anfrage `hold`, `toggle`, `cancel`, `actions`, `diagnose`, `palette` oder `paste-last`; Antwort `ok` oder `error <text>`.
+//! A first line that is a JSON object belongs to the panel session of a panel program (block 9c-2b): its wire types are
+//! `dictate_socket::panel`, its contract is `docs/interfaces/actions.md`.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};

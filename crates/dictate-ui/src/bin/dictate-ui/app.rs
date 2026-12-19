@@ -1383,8 +1383,8 @@ fn apply_link(this: &Shared, effects: Vec<crate::ui::panel_link::Effect>) {
                     }
                 }
                 E::CloseOwn => close_own = true,
-                E::StartRead { id, pid } => crate::panel_link::start_read(id, pid, a.out.as_ref().map(Output::handle), a.tx.clone()),
-                E::StartCopy { id, text } => crate::panel_link::start_copy(id, text, a.out.as_ref().map(Output::handle), a.tx.clone()),
+                E::StartRead { id, pid } => crate::panel_link::start_read(id, pid, a.sessions.current(), a.out.as_ref().map(Output::handle), a.tx.clone()),
+                E::StartCopy { id, text } => crate::panel_link::start_copy(id, text, a.sessions.current(), a.out.as_ref().map(Output::handle), a.tx.clone()),
                 E::Replace { text, window } => notices.push(queue_replace(a, text.as_str().to_string(), window)),
                 // written by `Sessions` itself
                 E::Reply { .. } | E::Refuse { .. } | E::Close { .. } | E::End { .. } => {}

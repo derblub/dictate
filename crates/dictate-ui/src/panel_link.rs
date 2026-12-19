@@ -34,8 +34,8 @@
 //!   `panel_open` while a panel is open closes that panel and is refused (the panel shortcut toggles, as before).
 //! - The session is its connection: requests of another connection never reach the automaton (the server refuses them
 //!   with `no panel session`), and every effect names the connection it belongs to.
-//! - `read` once per session, after the window check of the server ([`Effect::StartRead`]); `replace` once and `copy`
-//!   only after a successful read of the same session.
+//! - `read` after the window check of the server ([`Effect::StartRead`]), until one succeeded (a failed check or read
+//!   may be asked again; it gave nothing); `replace` once and `copy` only after a successful read of the same session.
 //! - Lock, another panel of the overlay, an idle session or a hang-up end the session; the text output is blocked while
 //!   a session is open (focus at the panel) and free again before Replace and at the end.
 //!
@@ -90,7 +90,6 @@ enum Read {
     No,
     Reading,
     Done,
-    Failed,
 }
 
 #[derive(Debug)]
@@ -188,7 +187,8 @@ impl PanelLink {
                 vec![Effect::Reply { id, reply: Reply::Read { source: SOURCE_SELECTION, text } }]
             }
             Err(e) => {
-                s.read = Read::Failed;
+                // nothing was read: the panel may ask again (the window check runs again)
+                s.read = Read::No;
                 vec![Effect::Reply { id, reply: Reply::Error(e) }]
             }
         }
@@ -294,12 +294,15 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_read_is_not_repeated() {
+    fn a_failed_read_gives_nothing_and_may_be_asked_again() {
         let mut l = opened();
         l.request(1, Request::Read);
         assert_eq!(names(&l.read_done(1, Err("The panel window does not have the focus".into()))), ["reply 1 error The panel window does not have the focus"]);
-        assert_eq!(names(&l.request(1, Request::Read)), ["reply 1 error the text was read already"]);
         assert_eq!(names(&l.request(1, Request::Copy { text: text("a") })), ["reply 1 error nothing was read in this session"]);
+        // asked again: the window check runs again
+        assert_eq!(names(&l.request(1, Request::Read)), ["start read 1 100"]);
+        assert_eq!(names(&l.read_done(1, Ok(text("hallo")))), ["reply 1 read selection hallo"]);
+        assert_eq!(names(&l.request(1, Request::Read)), ["reply 1 error the text was read already"]);
     }
 
     #[test]

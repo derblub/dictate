@@ -50,6 +50,7 @@ fn main_thread(rx: async_channel::Receiver<Msg>, tx: async_channel::Sender<Msg>,
     let rec = log.clone();
     std::thread::spawn(move || {
         let mut s = Sessions::default();
+        let current = s.current();
         while let Ok(m) = rx.recv_blocking() {
             let effects = match m {
                 Msg::Link(m) => s.handle(m, false, false),
@@ -62,12 +63,19 @@ fn main_thread(rx: async_channel::Receiver<Msg>, tx: async_channel::Sender<Msg>,
                 match e {
                     Effect::Output { blocked } => rec.push(format!("output blocked {blocked}")),
                     Effect::StartRead { id, pid } => {
-                        let res = check_window(pid, &|p| Ok(p == focused_pid)).map(|()| SecretText::new("hallo welt".into()));
+                        let res = read_for(id, pid, &current, &|p| Ok(p == focused_pid), &|| Ok(SecretText::new("hallo welt".into())));
                         let _ = tx.send_blocking(Msg::Link(LinkMsg::ReadDone { id, res }));
                     }
                     Effect::StartCopy { id, text } => {
-                        rec.push(format!("copy {}", text.as_str()));
-                        let _ = tx.send_blocking(Msg::Link(LinkMsg::CopyDone { id, res: Ok(()) }));
+                        let copied = std::cell::RefCell::new(None);
+                        let res = copy_for(id, &current, text, &|t| {
+                            *copied.borrow_mut() = Some(t.as_str().to_string());
+                            Ok(())
+                        });
+                        if let Some(c) = copied.take() {
+                            rec.push(format!("copy {c}"));
+                        }
+                        let _ = tx.send_blocking(Msg::Link(LinkMsg::CopyDone { id, res }));
                     }
                     Effect::Replace { text, window } => rec.push(format!("replace {window} {}", text.as_str())),
                     Effect::CloseOwn => rec.push("close own".into()),
@@ -83,7 +91,8 @@ fn main_thread(rx: async_channel::Receiver<Msg>, tx: async_channel::Sender<Msg>,
 fn raw(path: &Path, line: &str) -> String {
     let mut s = UnixStream::connect(path).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    writeln!(s, "{line}").unwrap();
+    // the server may answer and hang up before the line is written (another uid; a first line longer than it reads)
+    let _ = writeln!(s, "{line}");
     let mut reply = String::new();
     BufReader::new(&s).read_line(&mut reply).unwrap();
     reply.trim().to_string()
@@ -98,6 +107,15 @@ fn server(tag: &str, uid: u32) -> (TestDir, PathBuf, CtlServer, async_channel::S
     let (tx, rx) = async_channel::unbounded::<Msg>();
     let server = CtlServer::bind_for(path.clone(), tx.clone(), uid).unwrap();
     (d, path, server, tx, rx)
+}
+
+/// Waits until `log` holds `want` (the main thread records after it wrote the reply), at most ten seconds
+fn wait_for(log: &Log, want: &[&str]) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while *log.lock().unwrap() != want && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(*log.lock().unwrap(), want);
 }
 
 fn closed_log() -> (Log, impl Fn(&str) + Send + 'static) {
@@ -142,8 +160,7 @@ fn a_session_reads_copies_replaces_and_closes() {
     link.copy(SecretText::new("kopie".into())).unwrap();
     link.replace(7, SecretText::new("neu".into())).unwrap();
     link.close();
-    std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(*log.lock().unwrap(), ["output blocked true", "copy kopie", "output blocked false", "replace 7 neu", "output blocked false"]);
+    wait_for(&log, &["output blocked true", "copy kopie", "output blocked false", "replace 7 neu", "output blocked false"]);
 }
 
 #[test]
@@ -172,15 +189,13 @@ fn one_panel_at_a_time_and_the_lock_end_a_session() {
     let mut link = Link::open(&path, KIND_ACTIONS, on_closed).unwrap();
     link.read().unwrap();
     tx.send_blocking(Msg::Quit).unwrap();
-    std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(*closed.lock().unwrap(), ["locked"]);
+    wait_for(&closed, &["locked"]);
     assert_eq!(link.copy(SecretText::new("x".into())).unwrap_err(), LinkErr::Closed("locked".into()));
     // a panel of the overlay is asked for
     let (closed, on_closed) = closed_log();
     let _link = Link::open(&path, KIND_ACTIONS, on_closed).unwrap();
     tx.send_blocking(Msg::OverlayClick).unwrap();
-    std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(*closed.lock().unwrap(), ["another_panel"]);
+    wait_for(&closed, &["another_panel"]);
     // after all that a new session opens
     Link::open(&path, KIND_ACTIONS, |_| {}).unwrap().close();
 }
@@ -217,4 +232,28 @@ fn the_examples_of_the_interface_on_ui_sock() {
         n += 1;
     }
     assert_eq!(n, 4, "examples on ui.sock");
+}
+
+/// As the built-in panel did before it grabbed or copied (`act.rs`): a read or copy whose session ended while it waited
+/// (lock, close) neither reads the selection nor fills the clipboard
+#[test]
+fn nothing_is_read_or_copied_for_a_session_that_ended() {
+    let current = AtomicU64::new(2);
+    let touched = std::cell::Cell::new(false);
+    let read = || {
+        touched.set(true);
+        Ok(SecretText::new("x".into()))
+    };
+    let res = read_for(1, 7, &current, &|_| Ok(true), &read);
+    assert_eq!(res.err().as_deref(), Some(ENDED));
+    let res = copy_for(1, &current, SecretText::new("x".into()), &|_| {
+        touched.set(true);
+        Ok(())
+    });
+    assert_eq!(res.err().as_deref(), Some(ENDED));
+    assert!(!touched.get(), "nothing was read or copied");
+    // the open session itself
+    current.store(1, Ordering::SeqCst);
+    assert_eq!(read_for(1, 7, &current, &|_| Ok(true), &read).unwrap().as_str(), "x");
+    assert!(touched.get());
 }

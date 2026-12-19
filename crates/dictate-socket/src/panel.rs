@@ -50,7 +50,7 @@ pub const OPEN: &str = "panel_open";
 pub const NO_SESSION: &str = "no panel session";
 /// The panel kind of the text actions (the only one so far)
 pub const KIND_ACTIONS: &str = "actions";
-/// Longest wait of a panel for a reply: reading the selection waits for the window check (2 s) and the text output
+/// Longest wait of a panel for a reply: reading the selection waits for the window check (3 s) and the text output
 /// (10 s)
 pub const REPLY_WAIT: Duration = Duration::from_secs(15);
 /// The overlay ends a session without a request for this long ([`Closed::Idle`])
@@ -229,11 +229,7 @@ impl Link {
             .name("panel-link".into())
             .spawn(move || {
                 let mut lines = Lines::new(read);
-                loop {
-                    let mut line = match lines.next(IDLE + Duration::from_secs(60)) {
-                        Next::Line(l) => l,
-                        Next::TooLong | Next::End => break,
-                    };
+                while let Next::Line(mut line) = lines.next(IDLE + Duration::from_secs(60)) {
                     // the control socket answers a client of another uid in its own format: `error <text>`
                     let v: Option<Value> = match line.strip_prefix(b"error ") {
                         Some(e) => Some(json!({"ok": false, "error": String::from_utf8_lossy(e).trim()})),
@@ -280,9 +276,8 @@ impl Link {
         let sent = self.stream.write_all(line.as_bytes());
         wipe(&mut line);
         // the overlay may have answered and hung up before the line went out (a refusal of another uid, the event
-        // `closed`): that answer counts, not the broken pipe
-        let wait = if sent.is_ok() { REPLY_WAIT } else { Duration::from_millis(200) };
-        match self.replies.recv_timeout(wait) {
+        // `closed`): that answer counts, not the broken pipe. The reader thread always passes on a reply or the hang-up
+        match self.replies.recv_timeout(REPLY_WAIT) {
             Err(_) if sent.is_err() => Err(LinkErr::Broken(sent.err().map(|e| e.to_string()).unwrap_or_default())),
             Ok(Message::Reply(v)) if v["ok"] == true => Ok(v),
             Ok(Message::Reply(mut v)) => {

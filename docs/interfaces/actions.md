@@ -157,12 +157,17 @@ server by its tests (`panel_link/tests.rs`); the tests of the program and of dic
 | `copy` | `text` | nothing |
 | `close` | none | nothing; the overlay hangs up |
 
-- `read` is served once per session. Before it reads PRIMARY, the overlay asks niri for up to two seconds whether the
-  focused window has the panel's `app_id` (`dictate-panel`) and the process id of the session's peer (`SO_PEERCRED`);
-  otherwise the reply is `The panel window does not have the focus`, and the session cannot read again. So the panel
-  shows its window first and then reads; a process without a visible, focused panel window gets no selection.
+- `read` is served until one succeeded (`the text was read already`). Before it reads PRIMARY, the overlay asks niri
+  for up to three seconds whether the focused window has the panel's `app_id` (`dictate-panel`) and the process id of
+  the session's peer (`SO_PEERCRED`); otherwise the reply is `The panel window does not have the focus` (or
+  `Cannot check the panel window over niri`), nothing was read, and the panel may ask again. So the panel shows its
+  window first and then reads; a process without a visible, focused panel window gets no selection. Right before it
+  reads, and right before it fills the clipboard for `copy`, the overlay checks that the session is still open: a
+  session that ended meanwhile (lock, close) gets `The panel was closed` and nothing is read or copied.
 - `replace` and `copy` need a successful `read` of the same session (`nothing was read in this session`); `replace` is
-  served once (`replaced already`). The panel hides its window before `replace`: the overlay queues an output job that
+  served once (`replaced already`). The overlay types into the window the panel names: the panel chooses the target
+  (the window focused when it opened) and applies the terminal rule (`replace_ok` of `act_grab`), as the built-in panel
+  did; the overlay still types only while that window has the focus. The panel hides its window before `replace`: the overlay queues an output job that
   types `text` only into `window` and only once that window has the focus again, as the built-in panel's Replace did
   (Mod+Ctrl+E stops it). `copy` puts `text` into CLIPBOARD without the password hint (decision 12), not into PRIMARY.
 - The texts (the selection, the text of `replace` and `copy`) cross only this socket, are wiped after use and never

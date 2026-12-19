@@ -45,11 +45,13 @@ use std::collections::HashMap;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
-/// Longest wait for the focus check: the panel shows its window right before it asks for the text
-const FOCUS_WAIT: Duration = Duration::from_secs(2);
+/// Longest wait for the focus check: the panel shows its window right before it asks for the text, and niri may take
+/// up to 1.5 s for an answer under load (`niri.rs`)
+const FOCUS_WAIT: Duration = Duration::from_secs(3);
 /// Pause between two focus checks
 const FOCUS_EVERY: Duration = Duration::from_millis(100);
 /// Longest wait for the output thread when reading or copying (a running dictation job goes first)
@@ -104,9 +106,17 @@ impl Writer {
 pub struct Sessions {
     link: PanelLink,
     writers: HashMap<u64, Writer>,
+    /// The connection of the open session (0: none), for the helper threads: they check it right before they read the
+    /// selection or fill the clipboard, so nothing happens for a session that ended meanwhile (lock, close)
+    current: Arc<AtomicU64>,
 }
 
 impl Sessions {
+    /// The number of the open session as the helper threads see it
+    pub fn current(&self) -> Arc<AtomicU64> {
+        self.current.clone()
+    }
+
     /// Is a session open?
     pub fn is_open(&self) -> bool {
         self.link.is_open()
@@ -192,6 +202,7 @@ impl Sessions {
         // a connection that is not the session any more (it hung up) keeps no writer
         let cur = self.link.current();
         self.writers.retain(|id, _| Some(*id) == cur);
+        self.current.store(cur.unwrap_or(0), Ordering::SeqCst);
         rest
     }
 }
@@ -300,25 +311,53 @@ fn reader(stream: UnixStream, id: u64, out: Writer, tx: async_channel::Sender<Ms
 pub fn check_window(pid: u32, focus_is: &dyn Fn(u32) -> Result<bool, String>) -> Result<(), String> {
     let until = Instant::now() + FOCUS_WAIT;
     loop {
-        match focus_is(pid) {
+        let answer = focus_is(pid);
+        if let Err(e) = &answer {
+            debug!("panel session: niri: {e}");
+        }
+        match answer {
             Ok(true) => return Ok(()),
-            Ok(false) if Instant::now() < until => std::thread::sleep(FOCUS_EVERY),
+            _ if Instant::now() < until => std::thread::sleep(FOCUS_EVERY),
             Ok(false) => return Err("The panel window does not have the focus".into()),
-            Err(e) => {
-                debug!("panel session: niri: {e}");
-                return Err("Cannot check the panel window over niri".into());
-            }
+            Err(_) => return Err("Cannot check the panel window over niri".into()),
         }
     }
 }
 
+/// The error of a read or copy whose session ended before it began
+pub const ENDED: &str = "The panel was closed";
+
+/// Window check, then the selection, for session `id` (`read` reads PRIMARY); nothing is read once `id` is no longer
+/// the open session (`current`), checked right before the read
+pub fn read_for(
+    id: u64,
+    pid: u32,
+    current: &AtomicU64,
+    focus_is: &dyn Fn(u32) -> Result<bool, String>,
+    read: &dyn Fn() -> Result<SecretText, String>,
+) -> Result<SecretText, String> {
+    check_window(pid, focus_is)?;
+    if current.load(Ordering::SeqCst) != id {
+        return Err(ENDED.into());
+    }
+    read()
+}
+
+/// Fill the clipboard for session `id` (`copy`), unless it is no longer the open session (`current`)
+pub fn copy_for(id: u64, current: &AtomicU64, text: SecretText, copy: &dyn Fn(SecretText) -> Result<(), String>) -> Result<(), String> {
+    if current.load(Ordering::SeqCst) != id {
+        return Err(ENDED.into());
+    }
+    copy(text)
+}
+
 /// [`Effect::StartRead`]: window check, then PRIMARY, in a helper thread
-pub fn start_read(id: u64, pid: u32, out: Option<OutTx>, tx: async_channel::Sender<Msg>) {
+pub fn start_read(id: u64, pid: u32, current: Arc<AtomicU64>, out: Option<OutTx>, tx: async_channel::Sender<Msg>) {
     let spawned = std::thread::Builder::new().name("panel-read".into()).spawn(move || {
         let t = Instant::now();
         let res = match out {
             None => Err("The text output is not running".to_string()),
-            Some(out) => check_window(pid, &|pid| crate::niri::focus_is(dictate_gtk_panel::APP_ID, pid)).and_then(|()| out.read_primary(OUTPUT_WAIT)),
+            Some(out) => read_for(id, pid, &current, &|pid| crate::niri::focus_is(dictate_gtk_panel::APP_ID, pid), &|| out.read_primary(OUTPUT_WAIT)),
         };
         match &res {
             Ok(text) => info!("panel session {id}: selection read, {} chars in {} ms", text.as_str().chars().count(), t.elapsed().as_millis()),
@@ -332,12 +371,12 @@ pub fn start_read(id: u64, pid: u32, out: Option<OutTx>, tx: async_channel::Send
 }
 
 /// [`Effect::StartCopy`] in a helper thread
-pub fn start_copy(id: u64, text: SecretText, out: Option<OutTx>, tx: async_channel::Sender<Msg>) {
+pub fn start_copy(id: u64, text: SecretText, current: Arc<AtomicU64>, out: Option<OutTx>, tx: async_channel::Sender<Msg>) {
     let spawned = std::thread::Builder::new().name("panel-copy".into()).spawn(move || {
         let chars = text.as_str().chars().count();
         let res = match out {
             None => Err("The text output is not running".to_string()),
-            Some(out) => out.copy(text, OUTPUT_WAIT).map_err(|e| format!("Cannot copy: {e}")),
+            Some(out) => copy_for(id, &current, text, &|t| out.copy(t, OUTPUT_WAIT).map_err(|e| format!("Cannot copy: {e}"))),
         };
         if res.is_ok() {
             info!("panel session {id}: copied {chars} chars");
