@@ -70,6 +70,8 @@ mod pal_host;
 mod pal_view;
 mod panel;
 mod primary;
+#[cfg(test)]
+mod test_dir;
 mod wl;
 
 use clap::{Parser, Subcommand};
@@ -180,8 +182,7 @@ mod tests {
 
     #[test]
     fn fake_programs_must_be_an_absolute_directory() {
-        let dir = std::env::temp_dir().join(format!("dictate-ui-fakes-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_dir::TestDir::new("ui-fakes");
         let fake = dir.join("systemctl");
         std::fs::write(&fake, "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -191,6 +192,5 @@ mod tests {
         assert!(fake_programs_dir(std::path::Path::new("fakes")).is_err(), "relative");
         assert!(fake_programs_dir(&dir.join("missing")).is_err(), "missing");
         assert!(fake_programs_dir(&fake).is_err(), "a file");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

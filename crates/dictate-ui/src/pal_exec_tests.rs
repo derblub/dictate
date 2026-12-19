@@ -41,6 +41,7 @@ fn bin_dir() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("dictate-palexec-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        crate::test_dir::remove_at_exit(dir.clone());
         for name in [
             "alacritty",
             "kitty",

@@ -1882,11 +1882,36 @@ email = "e"
         assert_eq!(Config::load(Some(&q)).unwrap(), c);
     }
 
-    fn tmp(name: &str) -> PathBuf {
+    fn tmp(name: &str) -> TmpConfig {
         let d = std::env::temp_dir().join(format!("dictate-cfg-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        d.join("config.toml")
+        TmpConfig(d.join("config.toml"))
+    }
+
+    /// The path of a configuration file in a directory of its own under the temporary directory; the directory goes
+    /// with everything in it when the guard drops, also when the test fails or panics (phase 1, block 9c)
+    struct TmpConfig(PathBuf);
+
+    impl std::ops::Deref for TmpConfig {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl AsRef<Path> for TmpConfig {
+        fn as_ref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TmpConfig {
+        fn drop(&mut self) {
+            if let Some(dir) = self.0.parent() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
     }
 
     fn rich() -> Config {

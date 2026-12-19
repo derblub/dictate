@@ -95,7 +95,8 @@ fn sleep(ms: u64) {
 /// Der Daemon mit Attrappe als Engine und echtem Pulse-Zugriff; Drop beendet ihn und räumt auf.
 struct Daemon {
     sock: PathBuf,
-    dir: PathBuf,
+    /// the directory goes with its guard, after the `Drop` of this struct ran
+    _dir: daemon_common::TempDir,
     handle: Option<std::thread::JoinHandle<anyhow::Result<()>>>,
 }
 
@@ -125,7 +126,7 @@ impl Daemon {
         let s2 = sock.clone();
         let handle = std::thread::spawn(move || run_at_path_with_timings(cfg, None, &s2, deps, timings, false));
         wait("daemon", 5, || std::os::unix::net::UnixStream::connect(&sock).is_ok());
-        Daemon { sock, dir, handle: Some(handle) }
+        Daemon { sock, _dir: dir, handle: Some(handle) }
     }
 
     fn cmd(&self, c: &str) -> String {
@@ -156,7 +157,6 @@ impl Daemon {
 impl Drop for Daemon {
     fn drop(&mut self) {
         self.shutdown();
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 

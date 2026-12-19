@@ -33,19 +33,13 @@ use dictate::config::AiCfg;
 use dictate::pipeline::ai::{list_models, rewrite, rewrite_as, with_guard, AiError, INPUT_GUARD};
 use mock_http::*;
 use serde_json::json;
-use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
 fn cfg(provider: &str, url: &str) -> AiCfg {
     AiCfg { provider: provider.into(), endpoint: url.into(), model: "m1".into(), timeout_ms: 2000, ..AiCfg::default() }
 }
 
-fn key_file(mode: u32) -> String {
-    let p = daemon_common::temp_dir().join("key");
-    std::fs::write(&p, "sk-secret-123\n").unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
-    p.display().to_string()
-}
+use daemon_common::key_file;
 
 fn ollama_reply(t: &str) -> Resp {
     Resp::ok(json!({"message": {"role": "assistant", "content": t}}))

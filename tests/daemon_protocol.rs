@@ -376,7 +376,7 @@ fn bad_requests_get_errors() {
 
 #[test]
 fn single_instance_stale_socket_and_cleanup() {
-    use dictate::daemon::{run_at, Deps};
+    use dictate::daemon::run_at;
     let mut h = Harness::start(quick_cfg());
     h.wait_state("idle");
     let meta = std::fs::metadata(&h.sock).unwrap();
@@ -384,15 +384,8 @@ fn single_instance_stale_socket_and_cleanup() {
     let dir_mode = std::fs::metadata(h.sock.parent().unwrap()).unwrap().permissions().mode() & 0o777;
     assert_eq!(dir_mode, 0o700);
     // zweite Instanz mit demselben Socket scheitert
-    let ctl = std::sync::Arc::new(Ctl::default());
-    let deps = Deps {
-        backend: std::sync::Arc::new(MockBackend(ctl.clone())),
-        audio: std::sync::Arc::new(MockAudio(ctl)),
-        history: temp_dir().join("history.jsonl"),
-        palette_env: None,
-        diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
-        client_uid: dictate::protocol::peer::own_uid(),
-    };
+    let state = temp_dir();
+    let deps = mock_deps(&state, dictate::protocol::peer::own_uid());
     let err = run_at(quick_cfg(), &h.sock, deps, false).unwrap_err();
     assert!(err.to_string().contains("already running"), "{err}");
     // der erste läuft weiter
@@ -406,15 +399,8 @@ fn single_instance_stale_socket_and_cleanup() {
     let sock = dir.join("control.sock");
     drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
     assert!(sock.exists());
-    let ctl = std::sync::Arc::new(Ctl::default());
-    let deps = Deps {
-        backend: std::sync::Arc::new(MockBackend(ctl.clone())),
-        audio: std::sync::Arc::new(MockAudio(ctl)),
-        history: temp_dir().join("history.jsonl"),
-        palette_env: None,
-        diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
-        client_uid: dictate::protocol::peer::own_uid(),
-    };
+    let state = temp_dir();
+    let deps = mock_deps(&state, dictate::protocol::peer::own_uid());
     let s2 = sock.clone();
     let t = std::thread::spawn(move || run_at(quick_cfg(), &s2, deps, false));
     let t0 = Instant::now();
@@ -426,34 +412,27 @@ fn single_instance_stale_socket_and_cleanup() {
     assert!(raw_cmd(&sock, "status").contains(r#""ok":true"#));
     raw_cmd(&sock, "shutdown");
     t.join().unwrap().unwrap();
-    let _ = std::fs::remove_dir_all(dir);
+    // `dir` and `state` go with their guards
 }
 
 #[test]
 fn a_file_at_the_socket_path_is_never_removed() {
     // only a stale socket is replaced; a file or a link there is an error and stays (review of block 8, N2)
-    use dictate::daemon::{run_at, Deps};
+    use dictate::daemon::run_at;
     let dir = temp_dir();
     let file = dir.join("control.sock");
     std::fs::write(&file, "data").unwrap();
     let link = dir.join("link.sock");
     std::os::unix::fs::symlink(&file, &link).unwrap();
     for path in [&file, &link] {
-        let ctl = std::sync::Arc::new(Ctl::default());
-        let deps = Deps {
-            backend: std::sync::Arc::new(MockBackend(ctl.clone())),
-            audio: std::sync::Arc::new(MockAudio(ctl)),
-            history: temp_dir().join("history.jsonl"),
-            palette_env: None,
-            diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
-            client_uid: dictate::protocol::peer::own_uid(),
-        };
+        let state = temp_dir();
+        let deps = mock_deps(&state, dictate::protocol::peer::own_uid());
         let err = run_at(quick_cfg(), path, deps, false).unwrap_err();
         assert!(err.to_string().contains("is not a socket"), "{err}");
     }
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "data");
     assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
-    let _ = std::fs::remove_dir_all(dir);
+    // `dir` goes with its guard
 }
 
 /// Mock dependencies of a daemon started with `run_at`, serving clients of `client_uid`.
@@ -494,7 +473,7 @@ fn a_client_of_another_user_is_refused() {
     assert_eq!(unsafe { libc::kill(libc::getpid(), libc::SIGTERM) }, 0);
     t.join().unwrap().unwrap();
     assert!(!sock.exists(), "socket removed");
-    let _ = std::fs::remove_dir_all(dir);
+    // `dir` goes with its guard
 }
 
 /// One request of a client that the daemon refuses. The daemon writes its refusal at once and closes the connection
@@ -530,7 +509,7 @@ fn a_socket_directory_of_another_user_is_not_used() {
         std::os::unix::fs::chown(&d, Some(65534), Some(65534)).unwrap();
         d
     });
-    let dir = own.clone().unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
+    let dir = own.as_ref().map(|d| d.to_path_buf()).unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
     let sock = dir.join(format!("dictate-foreign-{}.sock", std::process::id()));
     let state = temp_dir();
     // in a thread with a time limit: should the check ever go, the daemon would bind there and serve instead of
@@ -553,10 +532,7 @@ fn a_socket_directory_of_another_user_is_not_used() {
     assert_eq!(err.to_string(), format!("{} must be a directory owned by you with mode 0700 (it is not used)", dir.display()));
     assert!(std::fs::symlink_metadata(&sock).is_err(), "no socket left behind");
     assert!(std::fs::symlink_metadata(sock.with_extension("lock")).is_err(), "no lock file left behind");
-    let _ = std::fs::remove_dir_all(state);
-    if let Some(d) = own {
-        let _ = std::fs::remove_dir_all(d);
-    }
+    // `state` and `own` go with their guards
 }
 
 #[test]

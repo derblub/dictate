@@ -368,11 +368,23 @@ mod tests {
     use std::os::unix::fs::DirBuilderExt;
     use std::os::unix::net::UnixListener;
 
-    /// A program that reads one request and writes `lines`, then closes; in a private directory of its own.
-    fn program(tag: &str, lines: Vec<String>) -> (PathBuf, std::thread::JoinHandle<()>) {
+    /// A private directory of a test (mode 0700), removed with everything in it when the guard drops, also when the
+    /// test fails or panics (phase 1, block 9c).
+    struct PrivateDir(PathBuf);
+
+    impl Drop for PrivateDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A program that reads one request and writes `lines`, then closes; in a private directory of its own, which goes
+    /// when the returned guard drops.
+    fn program(tag: &str, lines: Vec<String>) -> (PathBuf, PrivateDir, std::thread::JoinHandle<()>) {
         let dir = std::env::temp_dir().join(format!("dictate-tool-test-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let guard = PrivateDir(dir.clone());
         let sock = dir.join("p.sock");
         let l = UnixListener::bind(&sock).unwrap();
         let t = std::thread::spawn(move || {
@@ -385,11 +397,11 @@ mod tests {
                 }
             }
         });
-        (sock, t)
+        (sock, guard, t)
     }
 
     fn relayed(tag: &str, lines: &[&str]) -> (Result<Value, Failure>, Vec<String>) {
-        let (sock, t) = program(tag, lines.iter().map(|l| l.to_string()).collect());
+        let (sock, _dir, t) = program(tag, lines.iter().map(|l| l.to_string()).collect());
         let mut got = Vec::new();
         let mut relay = |l: &str| {
             got.push(l.to_string());
@@ -397,7 +409,6 @@ mod tests {
         };
         let r = exchange_as(&sock, &json!({"cmd": "act_run"}), Duration::from_secs(5), None, own_uid(), Some(&mut relay));
         t.join().unwrap();
-        let _ = std::fs::remove_dir_all(sock.parent().unwrap());
         (r, got)
     }
 

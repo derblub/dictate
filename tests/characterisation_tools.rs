@@ -247,7 +247,8 @@ fn act_requests_reply_shapes() {
 // --- Palette: pal_* ---------------------------------------------------------------------------------------------
 
 struct PalFx {
-    root: PathBuf,
+    /// the directory goes with its guard, after the `Drop` of this struct ran
+    root: daemon_common::TempDir,
 }
 
 impl PalFx {
@@ -276,9 +277,7 @@ impl PalFx {
 }
 
 impl Drop for PalFx {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
+    fn drop(&mut self) {}
 }
 
 fn pal_context() -> Value {
@@ -357,7 +356,8 @@ fn pal_requests_reply_shapes() {
 
 /// A fixture system: a root with `proc` and `sys`, a home folder, a folder for fake programs.
 struct DiagFx {
-    dir: PathBuf,
+    /// the directory goes with its guard, after the `Drop` of this struct ran
+    dir: daemon_common::TempDir,
 }
 
 impl DiagFx {
@@ -420,9 +420,7 @@ impl DiagFx {
 }
 
 impl Drop for DiagFx {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
+    fn drop(&mut self) {}
 }
 
 #[test]

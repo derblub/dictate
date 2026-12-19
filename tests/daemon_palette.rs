@@ -45,7 +45,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 /// Fixture: Programme unter `share/applications`, Projekte unter `git`, Werkzeuge unter `bin`.
 struct Fx {
-    root: PathBuf,
+    /// the directory goes with its guard, after the `Drop` of this struct ran
+    root: daemon_common::TempDir,
 }
 
 impl Fx {
@@ -107,9 +108,7 @@ impl Fx {
 }
 
 impl Drop for Fx {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
+    fn drop(&mut self) {}
 }
 
 /// Kontext wie ihn `dictate-ui` aus niri baut: drei Arbeitsflächen (die dritte die leere am Ende), zwei Fenster.

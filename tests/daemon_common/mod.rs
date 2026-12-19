@@ -35,8 +35,9 @@ use dictate::protocol::{Event, State};
 use dictate::stream::Partial;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -323,7 +324,7 @@ impl AudioSource for MockAudio {
 
 pub struct Harness {
     pub sock: PathBuf,
-    pub dir: PathBuf,
+    pub dir: TempDir,
     /// Konfigurationsdatei des Daemons (nur bei `start_with_file`)
     pub cfg_path: Option<PathBuf>,
     pub ctl: Arc<Ctl>,
@@ -342,11 +343,60 @@ pub struct Harness {
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// A test directory of mode 0700: the daemon binds a socket only in a private directory (review of block 9a, N1).
-pub fn temp_dir() -> PathBuf {
+/// A test directory of mode 0700: the daemon binds a socket only in a private directory (review of block 9a, N1). The
+/// guard removes it with everything in it when it drops (phase 1, block 9c).
+pub fn temp_dir() -> TempDir {
     let d = std::env::temp_dir().join(format!("dictate-test-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst)));
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&d).unwrap();
-    d
+    TempDir(d)
+}
+
+/// A directory of a test under the temporary directory, removed with everything in it when the guard drops: at the end
+/// of the test, and also when the test fails or panics, because unwinding drops it. A process killed by a signal or an
+/// abort leaves it behind. Keep the guard in a variable for as long as the directory is used: `temp_dir().join(..)`
+/// drops it at the end of that statement and the directory is gone.
+#[must_use = "the directory is removed when the guard drops"]
+pub struct TempDir(PathBuf);
+
+impl TempDir {
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for TempDir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TempDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// An API key file (mode `mode`, an invented key) for the tests of the AI clients. The files are fixtures that never
+/// change, so there is one per test program and mode under the target directory, written anew in every run, instead of a
+/// directory per test under the temporary directory (phase 1, block 9c).
+pub fn key_file(mode: u32) -> String {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("dictate-keys-{}", env!("CARGO_CRATE_NAME")));
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let p = dir.join(format!("key-{mode:o}"));
+    // written under a name of its own and renamed, so that a test reading the file never sees it half written
+    let tmp = dir.join(format!("key-{mode:o}.{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst)));
+    std::fs::write(&tmp, "sk-secret-123\n").unwrap();
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode)).unwrap();
+    std::fs::rename(&tmp, &p).unwrap();
+    p.display().to_string()
 }
 
 impl Harness {
@@ -524,7 +574,7 @@ impl Drop for Harness {
         // before the directory goes: the server wakes its accept loop with a connection to its socket
         drop(self.text.take());
         drop(self.actions.take());
-        let _ = std::fs::remove_dir_all(&self.dir);
+        // the directory goes with the guard `dir`, after this
     }
 }
 
