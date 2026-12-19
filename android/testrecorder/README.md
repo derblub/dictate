@@ -19,10 +19,25 @@ only `id` and `sprechtext` to the phone. Recordings land in `<kit>/aufnahmen/<id
 recording of the same sentence replaces the old one.
 
 ```bash
-tests/speech/recorder_server.py start /path/to/kit --login <tailscale login>   # user unit + `tailscale serve` on :8447
-tests/speech/recorder_server.py stop                 # removes exactly that serve entry and the unit
+tests/speech/recorder_server.py start /path/to/kit --login <tailscale login>   # user unit, then the serve command
+tests/speech/recorder_server.py check                # unit running, :8447 published to its socket?
+tests/speech/recorder_server.py stop                 # stop the unit, then the command that removes :8447
 tests/speech/recorder_server.py serve /path/to/kit --login <login> --socket /run/user/<uid>/dictate-recorder/r.sock
 ```
+
+The script never changes the `tailscale serve` config and never calls `sudo`. Changing that config needs root here (a
+config with a path handler or a Unix-socket backend), so you run the one command for `:8447` yourself:
+
+- `start` starts the receiver as the transient user unit `dictate-recorder` and prints
+  `sudo tailscale serve --bg --yes --https=8447 unix:<socket>`. It then reads the config as the user
+  (`tailscale serve status --json`, no root needed) for up to ten minutes (`--wait`) until `:8447` is there, and checks
+  that it points to the receiver's socket and that every other entry is unchanged.
+- `stop` stops the unit, prints `sudo tailscale serve --yes --https=8447 off` and waits until the entry is gone, again
+  checking that nothing else changed.
+- `check` says whether the unit runs and `:8447` points to its socket.
+
+The script prints only facts about `:8447`, never the other entries. If the config cannot be read as the user, it says
+so and asks you to look at `sudo tailscale serve status` yourself.
 
 The receiver listens on a Unix socket in a private directory (default
 `$XDG_RUNTIME_DIR/dictate-recorder/recorder.sock`, directory 0700, socket 0600), not on a TCP port, so other users
@@ -34,10 +49,7 @@ the sending device (untagged devices only), so only that user's devices get thro
 
 The receiver accepts only ids from the table and only `audio/wav` uploads of at most 15 MB (four at a time, each within
 30 seconds) that parse as 16 kHz mono 16-bit PCM; it serves no files. Its log holds method, route, id, status and the
-type of an unexpected error, never text, audio, the login, header values or the kit path. `start` and `stop` print
-`tailscale serve status` before and after, change only the `:8447` entry, and undo a half-finished start. They call
-`sudo -n tailscale serve` because a serve config with a path handler or a Unix-socket backend can only be changed by
-root.
+type of an unexpected error, never text, audio, the login, header values or the kit path.
 
 Unit tests: `scripts/check.sh --only recorder`.
 

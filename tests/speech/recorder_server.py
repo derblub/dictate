@@ -28,14 +28,20 @@ a header value, the login or the kit path.
 
 Usage:
     recorder_server.py serve KIT --login LOGIN [--socket PATH]   run in the foreground
-    recorder_server.py start KIT --login LOGIN   transient user unit dictate-recorder plus `tailscale serve` on :8447
-    recorder_server.py stop                      remove exactly that serve entry and the unit
+    recorder_server.py start KIT --login LOGIN [--wait S]   start the user unit dictate-recorder, print the command
+                                                 that publishes it on :8447, wait for that entry and check it
+    recorder_server.py stop [--wait S]           stop the unit, print the command that removes the :8447 entry,
+                                                 wait until it is gone
+    recorder_server.py check                     is the unit running and :8447 published to its socket?
 
 LOGIN is the Tailscale login of the phone's user (as `tailscale status` shows it); it is an argument only, never part
 of the repository. The default socket is $XDG_RUNTIME_DIR/dictate-recorder/recorder.sock.
 
-`start` and `stop` change only the :8447 entry of the serve config, through `sudo -n tailscale serve` (once the
-config holds a path handler, only root may change it); every other entry stays as it is.
+This script never changes the serve config and never calls sudo: changing it needs root (a config with a path handler
+or a Unix-socket backend), so `start` and `stop` print the one `sudo tailscale serve` command for :8447 to run by hand.
+They then read the config as the user (`tailscale serve status --json`, no root needed) until the entry is there or
+gone, and check that every other entry stayed exactly as it was. They print only facts about :8447, never the rest of
+the config.
 """
 
 import argparse
@@ -75,9 +81,10 @@ SOCKET_NAME = "recorder.sock"
 SYSTEMCTL = "/usr/bin/systemctl"
 SYSTEMD_RUN = "/usr/bin/systemd-run"
 TAILSCALE = "tailscale"
-# Changing the serve config needs root once it holds a path handler (a served folder), so the two changing calls go
-# through `sudo -n` (never asks for a password; fails instead). Status reads need no root.
-SUDO = ["/usr/bin/sudo", "-n"]
+TAILSCALE_NAME = "tailscale"  # as printed in the commands for the person at the terminal
+# Reading the serve config needs no root; changing it is left to the person at the terminal (see the module text).
+POLL_SECONDS = 2
+WAIT_SECONDS = 600
 
 
 class KitError(Exception):
@@ -450,17 +457,53 @@ def run(args: list[str], check: bool = True) -> subprocess.CompletedProcess:
     return subprocess.run(args, check=check, text=True)
 
 
-def serve_status(label: str) -> dict:
-    """Prints `tailscale serve status` and returns the JSON form of the config."""
-    out = subprocess.run([TAILSCALE, "serve", "status"], capture_output=True, text=True)
-    text = out.stdout.strip() or "(no serve config)"
-    print(f"--- tailscale serve status {label} ---\n{text}\n", flush=True)
-    raw = subprocess.run([TAILSCALE, "serve", "status", "--json"], capture_output=True, text=True, check=True).stdout
-    return json.loads(raw) if raw.strip() else {}
+def publish_command(socket_path: Path) -> str:
+    return f"sudo {TAILSCALE_NAME} serve --bg --yes --https={SERVE_PORT} unix:{socket_path}"
+
+
+def unpublish_command() -> str:
+    return f"sudo {TAILSCALE_NAME} serve --yes --https={SERVE_PORT} off"
+
+
+class StatusError(Exception):
+    """The serve config cannot be read as this user."""
+
+
+def serve_config() -> dict:
+    """The serve config in its JSON form, read without root."""
+    try:
+        out = subprocess.run([TAILSCALE, "serve", "status", "--json"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise StatusError(type(e).__name__) from None
+    if out.returncode != 0:
+        raise StatusError(f"exit status {out.returncode}")
+    try:
+        config = json.loads(out.stdout) if out.stdout.strip() else {}
+    except json.JSONDecodeError:
+        raise StatusError("not JSON") from None
+    if not isinstance(config, dict):
+        raise StatusError("not a JSON object")
+    return config
+
+
+MANUAL_CHECK = (
+    f"Check by hand instead: `sudo {TAILSCALE_NAME} serve status` must list :{SERVE_PORT} with the receiver's socket "
+    "(after start) or no longer list it (after stop), and every other entry as before."
+)
 
 
 def served_ports(config: dict) -> set[str]:
     return set((config.get("TCP") or {}).keys())
+
+
+def our_targets(config: dict) -> list[str]:
+    """The backends the :8447 entry proxies to (empty when there is no such entry)."""
+    targets = []
+    for name, site in (config.get("Web") or {}).items():
+        if name.endswith(f":{SERVE_PORT}"):
+            for handler in ((site or {}).get("Handlers") or {}).values():
+                targets.append((handler or {}).get("Proxy") or (handler or {}).get("Path") or "?")
+    return targets
 
 
 def without_our_entry(config: dict) -> dict:
@@ -470,6 +513,10 @@ def without_our_entry(config: dict) -> dict:
     for name in [n for n in (rest.get("Web") or {}) if n.endswith(f":{SERVE_PORT}")]:
         del rest["Web"][name]
     return {k: v for k, v in rest.items() if v}
+
+
+def published_to(config: dict, socket_path: Path) -> bool:
+    return str(SERVE_PORT) in served_ports(config) and our_targets(config) == [f"unix:{socket_path}"]
 
 
 def unit_active() -> bool:
@@ -486,93 +533,163 @@ def socket_answers(path: Path) -> bool:
             return False
 
 
-def unpublish() -> int:
-    return run([*SUDO, TAILSCALE, "serve", "--yes", f"--https={SERVE_PORT}", "off"], check=False).returncode
-
-
 def stop_unit() -> int:
     return run([SYSTEMCTL, "--user", "stop", f"{UNIT}.service"], check=False).returncode
 
 
-def command_start(kit: Path, login: str, socket_path: Path, wait_seconds: float = 10) -> int:
+def wait_for(condition, seconds: float) -> dict | None:
+    """Reads the serve config every POLL_SECONDS until condition(config) holds; None after `seconds`."""
+    deadline = time.monotonic() + seconds
+    while True:
+        config = serve_config()
+        if condition(config):
+            return config
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(min(POLL_SECONDS, max(0.0, deadline - time.monotonic())))
+
+
+def command_start(kit: Path, login: str, socket_path: Path, wait_seconds: float = WAIT_SECONDS,
+                  unit_seconds: float = 10) -> int:
     kit = kit.resolve()
     check_login(login)
     load_sentences(kit)  # refuse a broken kit before anything starts
-    before = serve_status("before")
+    try:
+        before = serve_config()
+    except StatusError as e:
+        print(f"Cannot read the serve config as this user ({e}); nothing started. {MANUAL_CHECK}", file=sys.stderr)
+        return 1
     if str(SERVE_PORT) in served_ports(before):
-        print(f"Port {SERVE_PORT} is already in the serve config; run `stop` first.", file=sys.stderr)
+        print(f":{SERVE_PORT} is already in the serve config; run `stop` first.", file=sys.stderr)
         return 1
     if unit_active():
         print(f"{UNIT}.service is already running; run `stop` first.", file=sys.stderr)
         return 1
     prepare_socket_dir(socket_path.parent)
-    started = published = False
-    try:
-        run(
-            [
-                SYSTEMD_RUN,
-                "--user",
-                f"--unit={UNIT}",
-                "--collect",
-                "--quiet",
-                "--property=NoNewPrivileges=yes",
-                "--property=UMask=0077",
-                sys.executable,
-                "-I",
-                str(Path(__file__).resolve()),
-                "serve",
-                str(kit),
-                "--login",
-                login,
-                "--socket",
-                str(socket_path),
-            ]
-        )
-        started = True
-        deadline = time.monotonic() + wait_seconds
-        while not (unit_active() and socket_answers(socket_path)):
-            if time.monotonic() > deadline or not unit_active():
-                raise RuntimeError(f"{UNIT}.service did not come up; see `journalctl --user -u {UNIT}`")
-            time.sleep(0.2)
-        result = run([*SUDO, TAILSCALE, "serve", "--bg", "--yes", f"--https={SERVE_PORT}", f"unix:{socket_path}"],
-                     check=False)
-        published = True  # also after a failure: `off` below removes a half-written entry
-        if result.returncode != 0:
-            raise RuntimeError("tailscale serve failed")
-        after = serve_status("after")
-        others_kept = without_our_entry(after) == without_our_entry(before)
-        if served_ports(after) != served_ports(before) | {str(SERVE_PORT)} or not others_kept:
-            raise RuntimeError("the serve config changed beyond the :8447 entry")
-    except (Exception, KeyboardInterrupt) as e:
-        print(f"start failed ({e}); undoing what it did.", file=sys.stderr)
-        if published:
-            unpublish()
-        if started:
+    run(
+        [
+            SYSTEMD_RUN,
+            "--user",
+            f"--unit={UNIT}",
+            "--collect",
+            "--quiet",
+            "--property=NoNewPrivileges=yes",
+            "--property=UMask=0077",
+            sys.executable,
+            "-I",
+            str(Path(__file__).resolve()),
+            "serve",
+            str(kit),
+            "--login",
+            login,
+            "--socket",
+            str(socket_path),
+        ]
+    )
+    deadline = time.monotonic() + unit_seconds
+    while not (unit_active() and socket_answers(socket_path)):
+        if time.monotonic() > deadline or not unit_active():
+            print(f"{UNIT}.service did not come up; see `journalctl --user -u {UNIT}`. Stopping it.", file=sys.stderr)
             stop_unit()
-        try:
-            serve_status("after undo")
-        except Exception:
-            pass
+            return 1
+        time.sleep(0.2)
+    print(f"{UNIT}.service is running on {socket_path}.")
+    print(f"Publish it on :{SERVE_PORT} (only this entry; the others stay) by running:\n\n    {publish_command(socket_path)}\n",
+          flush=True)
+    print(f"Waiting up to {int(wait_seconds)} s for the :{SERVE_PORT} entry ...", flush=True)
+    try:
+        after = wait_for(lambda c: str(SERVE_PORT) in served_ports(c), wait_seconds)
+    except StatusError as e:
+        print(f"Cannot read the serve config as this user ({e}). {MANUAL_CHECK}", file=sys.stderr)
         return 1
-    print(f"{UNIT}.service listens on {socket_path}, published on :{SERVE_PORT}. Stop: {Path(__file__).name} stop")
-    return 0
+    except KeyboardInterrupt:
+        print(f"\nStopped waiting; the receiver keeps running. Check later with `{Path(__file__).name} check`.")
+        return 1
+    if after is None:
+        print(f"No :{SERVE_PORT} entry yet; the receiver keeps running. After publishing run "
+              f"`{Path(__file__).name} check`, or `{Path(__file__).name} stop` to give up.", file=sys.stderr)
+        return 1
+    return report(after, before, socket_path)
 
 
-def command_stop() -> int:
-    before = serve_status("before")
-    status = 0
-    if str(SERVE_PORT) in served_ports(before):
-        status |= unpublish()
+def report(after: dict, before: dict | None, socket_path: Path) -> int:
+    """Says whether :8447 points to the receiver and whether everything else is unchanged; 0 when both hold."""
+    ok = True
+    if published_to(after, socket_path):
+        print(f"ok: :{SERVE_PORT} proxies to the receiver's socket.")
     else:
-        print(f"No serve entry on :{SERVE_PORT}.")
+        print(f"wrong: :{SERVE_PORT} does not proxy (only) to unix:{socket_path}. Remove it with "
+              f"`{unpublish_command()}` and publish again.", file=sys.stderr)
+        ok = False
+    if before is not None:
+        if without_our_entry(after) == without_our_entry(before):
+            print("ok: every other serve entry is unchanged.")
+        else:
+            print(f"warning: the serve config changed beyond :{SERVE_PORT} while waiting; check it by hand.",
+                  file=sys.stderr)
+            ok = False
+    return 0 if ok else 1
+
+
+def command_check(socket_path: Path) -> int:
+    ok = True
+    if unit_active() and socket_answers(socket_path):
+        print(f"ok: {UNIT}.service is running and its socket answers.")
+    else:
+        print(f"not running: {UNIT}.service or its socket ({socket_path}).", file=sys.stderr)
+        ok = False
+    try:
+        config = serve_config()
+    except StatusError as e:
+        print(f"Cannot read the serve config as this user ({e}). {MANUAL_CHECK}", file=sys.stderr)
+        return 1
+    if str(SERVE_PORT) not in served_ports(config):
+        print(f"not published: no :{SERVE_PORT} entry. Run `{publish_command(socket_path)}`.", file=sys.stderr)
+        return 1
+    return report(config, None, socket_path) if ok else 1
+
+
+def command_stop(socket_path: Path, wait_seconds: float = WAIT_SECONDS) -> int:
+    try:
+        before = serve_config()
+    except StatusError as e:
+        before = None
+        print(f"Cannot read the serve config as this user ({e}).", file=sys.stderr)
+    status = 0
     if unit_active():
         status |= stop_unit()
+        print(f"{UNIT}.service stopped.")
     else:
         print(f"{UNIT}.service is not running.")
-    after = serve_status("after")
-    if without_our_entry(after) != without_our_entry(before) or str(SERVE_PORT) in served_ports(after):
-        print(f"warning: the serve config changed beyond the :{SERVE_PORT} entry", file=sys.stderr)
-        status = 1
+    if before is None:
+        print(f"Remove the :{SERVE_PORT} entry by running `{unpublish_command()}`. {MANUAL_CHECK}")
+        return 1
+    if str(SERVE_PORT) not in served_ports(before):
+        print(f"No :{SERVE_PORT} entry in the serve config; nothing to remove.")
+        return 1 if status else 0
+    if not published_to(before, socket_path):
+        print(f"note: :{SERVE_PORT} does not proxy (only) to this receiver's socket; it is still the entry this tool "
+              "uses, and only that one is removed.")
+    print(f"Remove the :{SERVE_PORT} entry (only this one; the others stay) by running:\n\n    {unpublish_command()}\n",
+          flush=True)
+    print(f"Waiting up to {int(wait_seconds)} s until it is gone ...", flush=True)
+    try:
+        after = wait_for(lambda c: str(SERVE_PORT) not in served_ports(c), wait_seconds)
+    except StatusError as e:
+        print(f"Cannot read the serve config as this user ({e}). {MANUAL_CHECK}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\nStopped waiting.")
+        return 1
+    if after is None:
+        print(f"The :{SERVE_PORT} entry is still there; run `{unpublish_command()}`.", file=sys.stderr)
+        return 1
+    print(f"ok: :{SERVE_PORT} is gone.")
+    if without_our_entry(after) != without_our_entry(before):
+        print(f"warning: the serve config changed beyond :{SERVE_PORT} while waiting; check it by hand.",
+              file=sys.stderr)
+        return 1
+    print("ok: every other serve entry is unchanged.")
     return 1 if status else 0
 
 
@@ -600,17 +717,22 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("kit", type=Path, help="kit folder with saetze.tsv")
     serve.add_argument("--login", required=True, help="Tailscale login of the phone's user")
     serve.add_argument("--socket", type=Path, help="socket path (default under $XDG_RUNTIME_DIR)")
-    start = sub.add_parser("start", help=f"start the user unit {UNIT} and `tailscale serve` on :{SERVE_PORT}")
+    start = sub.add_parser("start", help=f"start the user unit {UNIT}, print the command for :{SERVE_PORT}, wait")
     start.add_argument("kit", type=Path, help="kit folder with saetze.tsv")
     start.add_argument("--login", required=True, help="Tailscale login of the phone's user")
-    sub.add_parser("stop", help=f"remove the :{SERVE_PORT} serve entry and stop the unit")
+    start.add_argument("--wait", type=float, default=WAIT_SECONDS, help="seconds to wait for the serve entry")
+    stop = sub.add_parser("stop", help=f"stop the unit, print the command that removes :{SERVE_PORT}, wait")
+    stop.add_argument("--wait", type=float, default=WAIT_SECONDS, help="seconds to wait until the entry is gone")
+    sub.add_parser("check", help=f"is the unit running and :{SERVE_PORT} published to its socket?")
     args = parser.parse_args(argv)
     try:
         if args.command == "serve":
             return command_serve(args.kit, args.login, args.socket or default_socket())
         if args.command == "start":
-            return command_start(args.kit, args.login, default_socket())
-        return command_stop()
+            return command_start(args.kit, args.login, default_socket(), args.wait)
+        if args.command == "check":
+            return command_check(default_socket())
+        return command_stop(default_socket(), args.wait)
     except KitError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

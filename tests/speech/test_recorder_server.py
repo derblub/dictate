@@ -5,7 +5,7 @@
 """Unit tests of tests/speech/recorder_server.py against a temporary kit with generated test tones.
 
 Run: python3 -I tests/speech/test_recorder_server.py (scripts/check.sh --only recorder). No real recordings, no
-network: the receiver listens on a Unix socket in a temporary folder. start/stop run against fake tailscale, sudo,
+network: the receiver listens on a Unix socket in a temporary folder. start/stop/check run against fake tailscale,
 systemd-run and systemctl programs written into a temporary folder; the real ones are never called.
 """
 
@@ -18,6 +18,7 @@ import os
 import socket
 import stat
 import struct
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -401,9 +402,13 @@ class KitTest(unittest.TestCase):
                 rs.RecorderServer(root / "run" / "s.sock", kit, LOGIN, log=io.StringIO())
 
 
+# The fakes share one state file (serve config, calls, unit pid); each holds a lock on it for its whole run, so a
+# simulated person changing the config cannot race the script reading it.
 FAKE_TAILSCALE = r'''#!/usr/bin/env python3
-import json, sys
+import fcntl, json, sys
 state_file = sys.argv[0] + ".json"
+lock = open(state_file + ".lock", "w")
+fcntl.flock(lock, fcntl.LOCK_EX)
 state = json.load(open(state_file))
 args = sys.argv[1:]
 state["calls"].append(["tailscale", *args])
@@ -411,12 +416,11 @@ def save():
     json.dump(state, open(state_file, "w"))
 host = "node.example.ts.net"
 if args == ["serve", "status", "--json"]:
-    save(); print(json.dumps(state["config"])); sys.exit(0)
-if args == ["serve", "status"]:
-    save(); print("\n".join(sorted(state["config"].get("TCP", {})))); sys.exit(0)
+    save()
+    if state.get("fail_status"):
+        print("permission denied", file=sys.stderr); sys.exit(1)
+    print(json.dumps(state["config"])); sys.exit(0)
 if len(args) == 5 and args[:3] == ["serve", "--bg", "--yes"] and args[3].startswith("--https="):
-    if state.get("fail_publish"):
-        save(); sys.exit(1)
     port = args[3].split("=", 1)[1]
     state["config"].setdefault("TCP", {})[port] = {"HTTPS": True}
     state["config"].setdefault("Web", {})[f"{host}:{port}"] = {"Handlers": {"/": {"Proxy": args[4]}}}
@@ -429,17 +433,12 @@ if len(args) == 4 and args[:2] == ["serve", "--yes"] and args[2].startswith("--h
 save(); sys.exit(2)
 '''
 
-FAKE_SUDO = r'''#!/usr/bin/env python3
-import os, sys
-if sys.argv[1] != "-n":
-    sys.exit(3)
-os.execv(sys.argv[2], sys.argv[2:])
-'''
-
 # systemd-run: starts the command in the background and notes its pid; systemctl: is-active and stop by that pid.
 FAKE_SYSTEMD_RUN = r'''#!/usr/bin/env python3
-import json, subprocess, sys
+import fcntl, json, subprocess, sys
 state_file = sys.argv[0].rsplit("/", 1)[0] + "/tailscale.json"
+lock = open(state_file + ".lock", "w")
+fcntl.flock(lock, fcntl.LOCK_EX)
 state = json.load(open(state_file))
 args = sys.argv[1:]
 state["calls"].append(["systemd-run", *args])
@@ -452,8 +451,10 @@ json.dump(state, open(state_file, "w"))
 '''
 
 FAKE_SYSTEMCTL = r'''#!/usr/bin/env python3
-import json, os, signal, sys, time
+import fcntl, json, os, signal, sys, time
 state_file = sys.argv[0].rsplit("/", 1)[0] + "/tailscale.json"
+lock = open(state_file + ".lock", "w")
+fcntl.flock(lock, fcntl.LOCK_EX)
 state = json.load(open(state_file))
 args = sys.argv[1:]
 state["calls"].append(["systemctl", *args])
@@ -461,10 +462,6 @@ pid = state.get("unit_pid")
 def alive():
     if not pid:
         return False
-    try:
-        done, _ = os.waitpid(pid, os.WNOHANG)
-    except ChildProcessError:
-        done = 0
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -496,14 +493,15 @@ OTHER_ENTRIES = {
 
 
 class StartStopTest(unittest.TestCase):
-    """start/stop against fakes: only the :8447 entry changes, the unit comes and goes, failures are undone."""
+    '''start/stop/check against fakes. The script itself only reads the serve config and never calls sudo; a timer
+    plays the person who runs the printed command.'''
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        for name, text in {"tailscale": FAKE_TAILSCALE, "sudo": FAKE_SUDO, "systemd-run": FAKE_SYSTEMD_RUN,
+        for name, text in {"tailscale": FAKE_TAILSCALE, "systemd-run": FAKE_SYSTEMD_RUN,
                            "systemctl": FAKE_SYSTEMCTL}.items():
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o700)
@@ -513,8 +511,8 @@ class StartStopTest(unittest.TestCase):
         self.kit.mkdir()
         (self.kit / "saetze.tsv").write_text(TSV, encoding="utf-8")
         self.socket_path = self.root / "run" / "recorder.sock"
-        patches = {"TAILSCALE": str(self.bin / "tailscale"), "SUDO": [str(self.bin / "sudo"), "-n"],
-                   "SYSTEMD_RUN": str(self.bin / "systemd-run"), "SYSTEMCTL": str(self.bin / "systemctl")}
+        patches = {"TAILSCALE": str(self.bin / "tailscale"), "SYSTEMD_RUN": str(self.bin / "systemd-run"),
+                   "SYSTEMCTL": str(self.bin / "systemctl"), "POLL_SECONDS": 0.1}
         for name, value in patches.items():
             patcher = mock.patch.object(rs, name, value)
             patcher.start()
@@ -524,14 +522,17 @@ class StartStopTest(unittest.TestCase):
             patcher = mock.patch.object(sys, stream, self.out)
             patcher.start()
             self.addCleanup(patcher.stop)
+        self.timers = []
 
     def tearDown(self):
+        for timer in self.timers:
+            timer.cancel()
+            timer.join(5)
         pid = self.state().get("unit_pid")
         if pid:
             try:
                 os.kill(pid, 9)
-                os.waitpid(pid, 0)
-            except (ProcessLookupError, ChildProcessError):
+            except ProcessLookupError:
                 pass
         self.tmp.cleanup()
 
@@ -544,6 +545,18 @@ class StartStopTest(unittest.TestCase):
     def calls(self, program):
         return [c[1:] for c in self.state()["calls"] if c[0] == program]
 
+    def changing_calls(self):
+        return [c for c in self.calls("tailscale") if c != ["serve", "status", "--json"]]
+
+    def person_runs(self, *args, after=0.5):
+        '''The person at the terminal runs the printed command (without sudo: the fake needs no root).'''
+        timer = threading.Timer(after, lambda: subprocess.run([str(self.bin / "tailscale"), *args], check=True))
+        self.timers.append(timer)
+        timer.start()
+
+    def publish(self, target=None, after=0.5):
+        self.person_runs("serve", "--bg", "--yes", "--https=8447", target or f"unix:{self.socket_path}", after=after)
+
     def get_sentences(self):
         conn = UnixConnection(self.socket_path)
         try:
@@ -552,56 +565,109 @@ class StartStopTest(unittest.TestCase):
         finally:
             conn.close()
 
-    def test_start_adds_only_the_8447_entry_and_stop_removes_exactly_it(self):
-        self.assertEqual(rs.command_start(self.kit, LOGIN, self.socket_path), 0, self.out.getvalue())
+    def start_and_publish(self):
+        self.publish()
+        self.assertEqual(rs.command_start(self.kit, LOGIN, self.socket_path, wait_seconds=10), 0, self.out.getvalue())
+
+    def test_the_script_never_calls_sudo_or_changes_the_serve_config(self):
+        self.assertFalse(hasattr(rs, "SUDO"))
+        source = (HERE / "recorder_server.py").read_text()
+        self.assertNotIn('"sudo"', source)
+        self.assertNotIn("/usr/bin/sudo", source)
+
+    def test_start_prints_the_command_waits_for_the_entry_and_checks_it(self):
+        self.start_and_publish()
+        out = self.out.getvalue()
+        self.assertIn(f"    sudo tailscale serve --bg --yes --https=8447 unix:{self.socket_path}\n", out)
+        self.assertIn("ok: :8447 proxies to the receiver's socket.", out)
+        self.assertIn("ok: every other serve entry is unchanged.", out)
+        # the only change to the config is the one the person made
+        self.assertEqual(self.changing_calls(), [["serve", "--bg", "--yes", "--https=8447", f"unix:{self.socket_path}"]])
         config = self.state()["config"]
-        self.assertEqual(sorted(config["TCP"]), ["443", "8443", "8445", "8447"])
         for key in OTHER_ENTRIES["Web"]:
             self.assertEqual(config["Web"][key], OTHER_ENTRIES["Web"][key])
-        self.assertEqual(config["Web"]["node.example.ts.net:8447"], {"Handlers": {"/": {"Proxy": f"unix:{self.socket_path}"}}})
-        changing = [c for c in self.calls("tailscale") if c[:2] != ["serve", "status"]]
-        self.assertEqual(changing, [["serve", "--bg", "--yes", "--https=8447", f"unix:{self.socket_path}"]])
         run = self.calls("systemd-run")[0]
         self.assertEqual(run[:5], ["--user", "--unit=dictate-recorder", "--collect", "--quiet", "--property=NoNewPrivileges=yes"])
         self.assertEqual(run[-4:], ["--login", LOGIN, "--socket", str(self.socket_path)])
         self.assertEqual(self.get_sentences(), 200)
-        self.assertEqual(stat.S_IMODE(self.socket_path.parent.stat().st_mode), 0o700)
+        # the script prints nothing of the other entries
+        for detail in ["127.0.0.1:3005", "/srv/share", "18371", ":8443", ":8445", "node.example"]:
+            self.assertNotIn(detail, out)
 
-        self.assertEqual(rs.command_stop(), 0, self.out.getvalue())
-        self.assertEqual(self.state()["config"], OTHER_ENTRIES)
-        changing = [c for c in self.calls("tailscale") if c[:2] != ["serve", "status"]]
-        self.assertEqual(changing[-1], ["serve", "--yes", "--https=8447", "off"])
-        self.assertEqual(rs.unit_active(), False)
-        self.assertFalse(self.socket_path.exists())
+    def test_check_reports_a_running_and_published_receiver(self):
+        self.start_and_publish()
+        self.out.truncate(0)
+        self.assertEqual(rs.command_check(self.socket_path), 0, self.out.getvalue())
+        self.assertIn("ok: dictate-recorder.service is running", self.out.getvalue())
+
+    def test_check_names_the_command_when_not_published(self):
+        self.assertEqual(rs.command_start(self.kit, LOGIN, self.socket_path, wait_seconds=0.3), 1)
+        self.out.truncate(0)
+        self.assertEqual(rs.command_check(self.socket_path), 1)
+        self.assertIn(f"sudo tailscale serve --bg --yes --https=8447 unix:{self.socket_path}", self.out.getvalue())
+
+    def test_start_without_the_entry_keeps_the_receiver_and_says_what_to_do(self):
+        self.assertEqual(rs.command_start(self.kit, LOGIN, self.socket_path, wait_seconds=0.3), 1)
+        self.assertTrue(rs.unit_active())
+        self.assertIn("recorder_server.py check", self.out.getvalue())
+        self.assertEqual(self.changing_calls(), [])
+
+    def test_an_entry_to_another_backend_is_reported(self):
+        self.publish(target="http://127.0.0.1:9999")
+        self.assertEqual(rs.command_start(self.kit, LOGIN, self.socket_path, wait_seconds=10), 1)
+        self.assertIn("wrong: :8447 does not proxy", self.out.getvalue())
+
+    def test_a_change_to_another_entry_while_waiting_is_reported(self):
+        self.person_runs("serve", "--yes", "--https=8445", "off", after=0.2)
+        self.publish(after=0.6)
+        self.assertEqual(rs.command_start(self.kit, LOGIN, self.socket_path, wait_seconds=10), 1)
+        self.assertIn("warning: the serve config changed beyond :8447", self.out.getvalue())
 
     def test_start_refuses_when_8447_is_taken(self):
         state = self.state()
         state["config"]["TCP"]["8447"] = {"HTTPS": True}
         self.write_state(state)
-        self.assertEqual(rs.command_start(self.kit, LOGIN, self.socket_path), 1)
+        self.assertEqual(rs.command_start(self.kit, LOGIN, self.socket_path, wait_seconds=0.3), 1)
         self.assertEqual(self.calls("systemd-run"), [])
 
-    def test_a_failed_publish_is_undone(self):
+    def test_an_unreadable_serve_config_starts_nothing_and_says_how_to_check(self):
         state = self.state()
-        state["fail_publish"] = True
+        state["fail_status"] = True
         self.write_state(state)
-        self.assertEqual(rs.command_start(self.kit, LOGIN, self.socket_path), 1)
-        self.assertEqual(self.state()["config"], OTHER_ENTRIES)
-        self.assertFalse(rs.unit_active())
-        self.assertIn(["serve", "--yes", "--https=8447", "off"], self.calls("tailscale"))
+        self.assertEqual(rs.command_start(self.kit, LOGIN, self.socket_path, wait_seconds=0.3), 1)
+        self.assertEqual(self.calls("systemd-run"), [])
+        self.assertIn("sudo tailscale serve status", self.out.getvalue())
 
     def test_a_receiver_that_never_comes_up_is_stopped(self):
-        (self.kit / "saetze.tsv").write_text(TSV, encoding="utf-8")
         with mock.patch.object(rs, "socket_answers", return_value=False):
-            self.assertEqual(rs.command_start(self.kit, LOGIN, self.socket_path, wait_seconds=1), 1)
+            self.assertEqual(rs.command_start(self.kit, LOGIN, self.socket_path, wait_seconds=0.3, unit_seconds=1), 1)
         self.assertFalse(rs.unit_active())
+        self.assertNotIn("sudo tailscale serve --bg", self.out.getvalue())
+
+    def test_stop_stops_the_unit_prints_the_command_and_waits_until_the_entry_is_gone(self):
+        self.start_and_publish()
+        self.out.truncate(0)
+        self.person_runs("serve", "--yes", "--https=8447", "off")
+        self.assertEqual(rs.command_stop(self.socket_path, wait_seconds=10), 0, self.out.getvalue())
+        out = self.out.getvalue()
+        self.assertIn("    sudo tailscale serve --yes --https=8447 off\n", out)
+        self.assertIn("ok: :8447 is gone.", out)
+        self.assertIn("ok: every other serve entry is unchanged.", out)
         self.assertEqual(self.state()["config"], OTHER_ENTRIES)
-        self.assertNotIn(["serve", "--bg"], [c[:2] for c in self.calls("tailscale")])
+        self.assertFalse(rs.unit_active())
+        self.assertFalse(self.socket_path.exists())
+        self.assertEqual(self.changing_calls()[-1], ["serve", "--yes", "--https=8447", "off"])
+
+    def test_stop_when_the_entry_stays_says_so(self):
+        self.start_and_publish()
+        self.assertEqual(rs.command_stop(self.socket_path, wait_seconds=0.3), 1)
+        self.assertFalse(rs.unit_active())
+        self.assertIn("still there", self.out.getvalue())
 
     def test_stop_without_entry_or_unit_changes_nothing(self):
-        self.assertEqual(rs.command_stop(), 0)
+        self.assertEqual(rs.command_stop(self.socket_path, wait_seconds=0.3), 0)
         self.assertEqual(self.state()["config"], OTHER_ENTRIES)
-        self.assertEqual([c for c in self.calls("tailscale") if c[:2] != ["serve", "status"]], [])
+        self.assertEqual(self.changing_calls(), [])
 
 
 if __name__ == "__main__":
