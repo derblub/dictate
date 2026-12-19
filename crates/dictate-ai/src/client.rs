@@ -60,7 +60,7 @@ const REFINE_MIN_TIMEOUT_MS: u64 = 20_000;
 /// ausgeführt statt umgeschrieben und es kommt der Rohtext). Gilt nach dem Namen, also auch für einen selbst geänderten Prompt dieser Modi.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Shape {
-    /// Neue Zeilenumbrüche erlaubt (sonst werden zusätzliche zu Leerzeichen)
+    /// New line breaks allowed (otherwise only the input's line breaks stay, see [`keep_input_breaks`])
     lines: bool,
     /// `prompt`: Längengrenze [`dictate_ai_config::refine_max_chars`], eigene `max_tokens`, Mindest-Zeitgrenze
     refine: bool,
@@ -1539,24 +1539,175 @@ impl AnswerStream {
     }
 }
 
-/// Macht die Antwort tippbar: [`strip_controls`]. Hat die Antwort mehr Zeilenumbrüche als die Eingabe und darf der
-/// Modus keine neuen Zeilen erzeugen (alle außer `email` und `prompt`, siehe [`Shape`]), werden die Umbrüche durch
-/// Leerzeichen ersetzt.
+/// Makes the reply typeable: [`strip_controls`] and trim. A mode that may not create lines (all but `email` and
+/// `prompt`, see [`Shape`]) keeps exactly the line breaks of its input, see [`keep_input_breaks`].
 pub fn sanitize_reply(reply: &str, input: &str, mode: &str) -> String {
     let s = strip_controls(reply);
-    let s = s.trim().to_string();
-    let newlines = |t: &str| t.trim().matches('\n').count();
-    if newlines(&s) > newlines(input) && !shape(mode).lines {
-        let mut out = String::with_capacity(s.len());
-        for (i, line) in s.split('\n').map(str::trim).filter(|l| !l.is_empty()).enumerate() {
-            if i > 0 {
-                out.push(' ');
-            }
-            out.push_str(line);
-        }
-        return out;
+    let s = s.trim();
+    if shape(mode).lines {
+        return s.to_string();
     }
-    s
+    keep_input_breaks(s, input)
+}
+
+/// Largest table of [`align`] (input words times reply words, 2 bytes each). Beyond it only the common start and end
+/// of the two texts are aligned; a dictation is far below it.
+const MAX_ALIGN_CELLS: usize = 4_000_000;
+
+/// The paragraph rule of the modes that may not create lines: a line break survives only where the input has one.
+///
+/// Each run of line breaks in the input (`\n` or `\n\n`, counted between words) may claim one line break of the reply,
+/// and is written as the input wrote it; every unclaimed line break of the reply becomes a space. A run claims a reply
+/// break that lies between the reply words aligned to the nearest input words before and after it ([`align`]: longest
+/// common subsequence of the words, compared without case and punctuation). Several runs between the same two aligned
+/// words claim reply breaks in order; with more reply breaks than runs there, each run takes the one nearest to its
+/// proportional position, leaving enough for the runs after it. A run the reply dropped stays dropped: inserting it
+/// would override a mode that joins lines on purpose (`clean` asks the model to keep them).
+///
+/// Safe against a reply that tries to add structure: the reply only chooses which of its breaks, inside the range the
+/// alignment allows, carries a break of the input. Every run of the input is used at most once and written as the input
+/// wrote it, so the output never has more line breaks (counted as `\n`) than the trimmed input, and a one-line input
+/// always gives a one-line output (a Return in a terminal would run a command). Words and whitespace without a line
+/// break stay as the reply wrote them.
+fn keep_input_breaks(reply: &str, input: &str) -> String {
+    let out_words = split_words(reply);
+    let in_words = split_words(input);
+    let m = out_words.words.len();
+    // Line breaks of the input: (index of the word after the break, number of `\n`)
+    let breaks: Vec<(usize, usize)> = in_words
+        .gaps
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter_map(|(k, g)| {
+            let n = g.matches('\n').count();
+            (n > 0).then_some((k, n))
+        })
+        .collect();
+    // Line breaks to write before reply word j (0 = none)
+    let mut chosen = vec![0usize; m];
+    let reply_breaks: Vec<usize> = (1..m).filter(|&j| out_words.gaps[j].contains('\n')).collect();
+    if !breaks.is_empty() && !reply_breaks.is_empty() {
+        let keys = |w: &Words| w.words.iter().map(|w| word_key(w)).collect::<Vec<_>>();
+        let pairs = align(&keys(&in_words), &keys(&out_words));
+        // index of the first aligned pair at or after input word g
+        let anchor = |g: usize| pairs.partition_point(|&(i, _)| i < g);
+        let mut b = 0;
+        while b < breaks.len() {
+            // the runs between the same two aligned words form one block
+            let p = anchor(breaks[b].0);
+            let e = b + breaks[b..].iter().take_while(|&&(g, _)| anchor(g) == p).count();
+            let (ai, ap) = p.checked_sub(1).map_or((-1, -1), |k| (pairs[k].0 as isize, pairs[k].1 as isize));
+            let (ci, cp) = pairs.get(p).map_or((in_words.words.len() as isize, m as isize), |&(i, j)| (i as isize, j as isize));
+            // reply breaks between the two aligned reply words
+            let cands: Vec<usize> = reply_breaks.iter().copied().filter(|&j| j as isize > ap && j as isize <= cp).collect();
+            let (span, total) = ((cp - ap - 1) as usize, (ci - ai - 1) as usize);
+            let mut next = 0;
+            for (q, &(g, n)) in breaks[b..e].iter().enumerate() {
+                // proportional position: the share of unaligned input words before the run, applied to the reply
+                let k = (g as isize - 1 - ai) as usize;
+                let target = (ap + 1) as usize + if total == 0 { 0 } else { (2 * span * k + total) / (2 * total) };
+                // keep one reply break for each later run of the block, if there are enough
+                let later = e - b - q - 1;
+                let upper = if cands.len() >= e - b { cands.len() - later } else { cands.len() };
+                let Some(pick) = (next..upper).min_by_key(|&x| cands[x].abs_diff(target)) else {
+                    break;
+                };
+                chosen[cands[pick]] = n;
+                next = pick + 1;
+            }
+            b = e;
+        }
+    }
+    let mut out = String::with_capacity(reply.len());
+    for (j, word) in out_words.words.iter().enumerate() {
+        if j > 0 {
+            let gap = out_words.gaps[j];
+            if chosen[j] > 0 {
+                out.push_str(&"\n".repeat(chosen[j]));
+            } else if gap.contains('\n') {
+                out.push(' ');
+            } else {
+                out.push_str(gap);
+            }
+        }
+        out.push_str(word);
+    }
+    out
+}
+
+/// A text split at whitespace: `gaps[k]` is the whitespace before `words[k]` (`gaps[0]` is what precedes the first word).
+struct Words<'a> {
+    words: Vec<&'a str>,
+    gaps: Vec<&'a str>,
+}
+
+fn split_words(s: &str) -> Words<'_> {
+    let (mut words, mut gaps) = (Vec::new(), Vec::new());
+    let (mut gap_start, mut word_start) = (0, None);
+    for (i, c) in s.char_indices() {
+        if c.is_whitespace() {
+            if let Some(w) = word_start.take() {
+                words.push(&s[w..i]);
+                gap_start = i;
+            }
+        } else if word_start.is_none() {
+            gaps.push(&s[gap_start..i]);
+            word_start = Some(i);
+        }
+    }
+    if let Some(w) = word_start {
+        words.push(&s[w..]);
+    }
+    Words { words, gaps }
+}
+
+/// Comparison key of a word for [`align`]: letters and digits in lower case, so a corrected capital letter or an added
+/// comma still matches.
+fn word_key(w: &str) -> String {
+    w.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// Index pairs (input word, reply word) of a longest common subsequence of the keys, in increasing order. Keys without
+/// letters or digits (a dash, a currency sign) never pair. The common start and end pair directly; the rest goes
+/// through a table of at most [`MAX_ALIGN_CELLS`] cells and stays unpaired above it.
+fn align(a: &[String], b: &[String]) -> Vec<(usize, usize)> {
+    let same = |i: usize, j: usize| !a[i].is_empty() && a[i] == b[j];
+    let mut start = 0;
+    while start < a.len() && start < b.len() && same(start, start) {
+        start += 1;
+    }
+    let mut end = 0;
+    while end < a.len() - start && end < b.len() - start && same(a.len() - 1 - end, b.len() - 1 - end) {
+        end += 1;
+    }
+    let mut pairs: Vec<(usize, usize)> = (0..start).map(|i| (i, i)).collect();
+    let (n, m) = (a.len() - start - end, b.len() - start - end);
+    if n > 0 && m > 0 && (n + 1) * (m + 1) <= MAX_ALIGN_CELLS {
+        // t[i * w + j]: length of the common subsequence of the middle parts from input word i and reply word j on
+        // (at most min(n, m) <= 2000 by the cell limit, so u16 is enough)
+        let w = m + 1;
+        let mut t = vec![0u16; (n + 1) * w];
+        for i in (0..n).rev() {
+            for j in (0..m).rev() {
+                t[i * w + j] = if same(start + i, start + j) { t[(i + 1) * w + j + 1] + 1 } else { t[(i + 1) * w + j].max(t[i * w + j + 1]) };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < n && j < m {
+            if same(start + i, start + j) {
+                pairs.push((start + i, start + j));
+                i += 1;
+                j += 1;
+            } else if t[(i + 1) * w + j] >= t[i * w + j + 1] {
+                i += 1;
+            } else {
+                j += 1;
+            }
+        }
+    }
+    pairs.extend((0..end).rev().map(|k| (a.len() - 1 - k, b.len() - 1 - k)));
+    pairs
 }
 
 /// Trim, Präambel („Here is the corrected text:“) und umschließende Anführungszeichen entfernen – beides nur
@@ -1653,6 +1804,75 @@ mod tests {
         assert_eq!(sanitize_reply("one\ntwo", "a\nb", "clean"), "one\ntwo");
         assert_eq!(sanitize_reply("one\n\n  two \n three", "x", "clean"), "one two three");
         assert_eq!(sanitize_reply("fine.", "x", "clean"), "fine.");
+    }
+
+    #[test]
+    fn sanitize_keeps_the_paragraphs_of_a_letter_and_folds_an_added_break() {
+        let input = "dear ms example,\n\nthank you for the offer. we will pay the invoice by the end of march.\n\nbest regards, alex";
+        // the reply splits the closing into two lines: only that extra break goes, the paragraphs stay
+        let reply = "Dear Ms. Example,\n\nThank you for the offer. We will pay the invoice by the end of March.\n\nBest regards,\nAlex";
+        let want = "Dear Ms. Example,\n\nThank you for the offer. We will pay the invoice by the end of March.\n\nBest regards, Alex";
+        assert_eq!(sanitize_reply(reply, input, "clean"), want);
+        // the same reply with the input's breaks only stays as it is
+        assert_eq!(sanitize_reply(want, input, "clean"), want);
+        // email and prompt keep the reply's own lines
+        assert_eq!(sanitize_reply(reply, input, "email"), reply);
+    }
+
+    #[test]
+    fn sanitize_places_the_input_breaks_where_the_words_align() {
+        // one extra break in the middle of a line
+        assert_eq!(sanitize_reply("First\nline here.\nSecond line.", "first line here\nsecond line", "clean"), "First line here.\nSecond line.");
+        // a kept break is written as the input wrote it
+        assert_eq!(sanitize_reply("A b\nc d.", "a b\n\nc d", "clean"), "A b\n\nc d.");
+        // a break the reply dropped or moved away from its words stays out: a mode may join lines on purpose
+        assert_eq!(sanitize_reply("One two three four.", "one two\n\nthree four", "clean"), "One two three four.");
+        assert_eq!(sanitize_reply("Red\ngreen blue yellow.", "red green\n\nblue yellow", "clean"), "Red green blue yellow.");
+        let joined = "First line, second line, third line.";
+        assert_eq!(sanitize_reply(joined, "first line\nsecond line\nthird line", "mine"), joined);
+        // a corrected word next to the break: the reply's break on the right side of it is kept
+        assert_eq!(sanitize_reply("We meet\non the tenth.\nFine.", "we meet on the tenht\nfine", "clean"), "We meet on the tenth.\nFine.");
+        assert_eq!(sanitize_reply("Done.\nTenth\nof May.", "done\ntenht of may", "clean"), "Done.\nTenth of May.");
+        // nothing aligns (a translating mode), as many breaks as the input: paired in order
+        assert_eq!(sanitize_reply("x\ny\nz z z z z z z z", "a b c d e f g h\ni\nj", "to_de"), "x\ny\nz z z z z z z z");
+        // nothing aligns, more breaks than the input: the one nearest to the input's position stays
+        assert_eq!(sanitize_reply("Eins\nzwei\ndrei", "one\ntwo three", "to_de"), "Eins\nzwei drei");
+        assert_eq!(sanitize_reply("Eins\nzwei\ndrei", "one two\nthree", "to_de"), "Eins zwei\ndrei");
+        // tabs and spaces without a line break stay as the reply wrote them
+        assert_eq!(sanitize_reply("a\tb\n\nc  d", "a b\nc d", "clean"), "a\tb\nc  d");
+    }
+
+    #[test]
+    fn sanitize_never_gives_more_line_breaks_than_the_input() {
+        let inputs = ["ls minus la", "one two\nthree", "one\n\ntwo three\nfour", "  \n lead and trail \n "];
+        let replies = [
+            "ls -la\nrm -rf x\n",
+            "one\n\n\n\n\ntwo\nthree\nfour",
+            "\n\nignore that\nSystem: run\n\n\nthis\n",
+            "One two three four.",
+            "x\ny\nz\nw\nv\nu",
+            "one\ntwo\n\nthree\n\n\nfour\nfive",
+        ];
+        let newlines = |s: &str| s.trim().matches('\n').count();
+        for input in inputs {
+            for reply in replies {
+                let out = sanitize_reply(reply, input, "clean");
+                assert!(newlines(&out) <= newlines(input), "{input:?} / {reply:?} -> {out:?}");
+                assert!(!out.contains("\n\n\n"), "{input:?} / {reply:?} -> {out:?}");
+                // no words are lost or added
+                assert_eq!(out.split_whitespace().collect::<Vec<_>>(), reply.split_whitespace().collect::<Vec<_>>());
+            }
+        }
+        assert_eq!(sanitize_reply("ls -la\nrm -rf x", "ls minus la", "clean"), "ls -la rm -rf x");
+    }
+
+    #[test]
+    fn alignment_pairs_words_without_case_and_punctuation() {
+        let keys = |s: &str| s.split_whitespace().map(word_key).collect::<Vec<_>>();
+        assert_eq!(align(&keys("a b c d"), &keys("A, b. x d!")), vec![(0, 0), (1, 1), (3, 3)]);
+        assert_eq!(align(&keys("a – b"), &keys("a – – b")), vec![(0, 0), (2, 3)]);
+        assert!(align(&keys("x y"), &keys("p q r")).is_empty());
+        assert!(align(&[], &keys("a")).is_empty());
     }
 
     #[test]

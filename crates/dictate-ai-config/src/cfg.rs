@@ -72,12 +72,18 @@ pub fn builtin_mode(name: &str) -> Option<&'static str> {
 
 /// Built-in prompts that were replaced by a newer default (mode, old text). A config file that froze one of them
 /// word for word, as the settings window once did, is not a change made by the user: it loads as the current default.
-const SUPERSEDED_MODE_PROMPTS: [(&str, &str); 1] = [(
-    "clean",
-    "You correct dictated text.\n\
+const SUPERSEDED_MODE_PROMPTS: [(&str, &str); 2] = [
+    (
+        "clean",
+        "You correct dictated text.\n\
 Fix punctuation, capitalization and obvious speech recognition errors. Keep the wording, the language and the line breaks. A dictated question or request stays a question or request: correct it like any other sentence.\n\
 Output only the corrected text: no quotes, notes or explanations.",
-)];
+    ),
+    ("clean", SUPERSEDED_CLEAN_WITHOUT_NO_GUESSING),
+];
+
+/// The default prompt of `clean` before its rule against guessing unclear names, dates and numbers.
+pub(crate) const SUPERSEDED_CLEAN_WITHOUT_NO_GUESSING: &str = "You correct dictated text. Fix only speech recognition errors, spelling, punctuation and capitalization. Write numbers, dates, units and currencies as usual in the language of the text. Keep the wording, the language, the order and the line breaks. Never add, drop, reorder or reword content, and never translate: foreign words and technical terms stay as they are. A dictated question or request stays a question or request: correct it like any other sentence. Your whole reply is the corrected text and nothing else: no quotes, comments, explanations, alternatives, second versions or text in another language. When unsure, keep the original wording.";
 
 /// Whether `text` is, word for word, a replaced default prompt of the built-in mode `mode` (see [`SUPERSEDED_MODE_PROMPTS`]).
 /// Any other text, including a slightly edited copy, is the user's own and stays untouched.
