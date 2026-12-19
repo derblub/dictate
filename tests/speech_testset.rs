@@ -50,10 +50,12 @@
 
 mod daemon_common;
 mod pulse_common;
+mod speech_text;
 mod test_root;
 
 use dictate::config::Config;
 use pulse_common::{wav_ms, E2e};
+use speech_text::{char_errors, de_cardinal, de_ordinal, marks, start_ok, words};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -136,11 +138,14 @@ enum Check {
     Marks,
     /// erstes und letztes Wort (nach [`words`]) wie in der Referenz
     Ends,
+    /// erstes Wort (nach [`words`]) wie in der Referenz: am Anfang ging nichts verloren (Latte B4 des Plans für
+    /// deutsche Befehle, `start_ok`)
+    Start,
 }
 
 struct Limits {
     total: f64,
-    rows: BTreeMap<String, (f64, Check)>,
+    rows: BTreeMap<String, (f64, Vec<Check>)>,
 }
 
 fn parse_limits(text: &str) -> Limits {
@@ -153,13 +158,18 @@ fn parse_limits(text: &str) -> Limits {
         let cols: Vec<&str> = line.split('\t').collect();
         assert_eq!(cols.len(), 3, "thresholds.tsv: expected id, max_cer, check: {line:?}");
         let max: f64 = cols[1].parse().unwrap_or_else(|_| panic!("thresholds.tsv: bad max_cer {:?}", cols[1]));
-        let check = match cols[2] {
-            "-" => Check::None,
-            "exact" => Check::Exact,
-            "marks" => Check::Marks,
-            "ends" => Check::Ends,
-            other => panic!("thresholds.tsv: unknown check {other:?} (-, exact, marks, ends)"),
-        };
+        // One or more checks joined by `+` (`marks+start`); `-` alone is none
+        let check: Vec<Check> = cols[2]
+            .split('+')
+            .filter(|c| *c != "-")
+            .map(|c| match c {
+                "exact" => Check::Exact,
+                "marks" => Check::Marks,
+                "ends" => Check::Ends,
+                "start" => Check::Start,
+                other => panic!("thresholds.tsv: unknown check {other:?} (-, exact, marks, ends, start; joined by +)"),
+            })
+            .collect();
         if cols[0] == "total" {
             total = Some(max);
         } else {
@@ -169,247 +179,9 @@ fn parse_limits(text: &str) -> Limits {
     Limits { total: total.expect("thresholds.tsv: no total row"), rows }
 }
 
-const UNITS: [&str; 20] = [
-    "null",
-    "eins",
-    "zwei",
-    "drei",
-    "vier",
-    "fünf",
-    "sechs",
-    "sieben",
-    "acht",
-    "neun",
-    "zehn",
-    "elf",
-    "zwölf",
-    "dreizehn",
-    "vierzehn",
-    "fünfzehn",
-    "sechzehn",
-    "siebzehn",
-    "achtzehn",
-    "neunzehn",
-];
-const TENS: [&str; 10] = ["", "", "zwanzig", "dreißig", "vierzig", "fünfzig", "sechzig", "siebzig", "achtzig", "neunzig"];
-const MONTHS: [&str; 12] = ["januar", "februar", "märz", "april", "mai", "juni", "juli", "august", "september", "oktober", "november", "dezember"];
-const FILLERS: [&str; 7] = ["äh", "ähm", "äm", "öh", "öhm", "hm", "hmm"];
-
-/// 1–99; `ein` statt `eins` vor einem weiteren Wortteil („einundzwanzig“, „eintausend“ gibt es hier nicht).
-fn below_100(n: u64, standalone: bool) -> String {
-    match n {
-        0 => String::new(),
-        1 if !standalone => "ein".into(),
-        1..=19 => UNITS[n as usize].into(),
-        _ if n.is_multiple_of(10) => TENS[(n / 10) as usize].into(),
-        _ => format!("{}und{}", below_100(n % 10, false), TENS[(n / 10) as usize]),
-    }
-}
-
-/// 1–999, „hundert“ statt „einhundert“ (so wird gesprochen).
-fn below_1000(n: u64, standalone: bool) -> String {
-    let (h, r) = (n / 100, n % 100);
-    let head = match h {
-        0 => String::new(),
-        1 => "hundert".into(),
-        _ => format!("{}hundert", below_100(h, false)),
-    };
-    head + &below_100(r, standalone)
-}
-
-/// Deutsche Grundzahl als ein Wort, 0 bis 999 999 („tausendzweihundertneunundvierzig“); größere bleiben Ziffern.
-fn de_cardinal(n: u64) -> String {
-    match n {
-        0 => "null".into(),
-        1..=999 => below_1000(n, true),
-        1000..=999_999 => {
-            let (t, r) = (n / 1000, n % 1000);
-            let head = if t == 1 { "tausend".to_string() } else { below_1000(t, false) + "tausend" };
-            head + &below_1000(r, true)
-        }
-        _ => n.to_string(),
-    }
-}
-
-/// Ordnungszahl im Dativ wie nach „am“ („dreiundzwanzigsten“, „dritten“); andere Endungen kosten nur wenige Zeichen.
-fn de_ordinal(n: u64) -> String {
-    match n {
-        1 => "ersten".into(),
-        3 => "dritten".into(),
-        7 => "siebten".into(),
-        8 => "achten".into(),
-        2..=19 => de_cardinal(n) + "ten",
-        _ if n >= 100 && (1..20).contains(&(n % 100)) => de_cardinal(n - n % 100) + &de_ordinal(n % 100),
-        _ => de_cardinal(n) + "sten",
-    }
-}
-
-#[derive(Debug, PartialEq)]
-enum Tok {
-    W(String),
-    N(String),
-    Dot,
-    Colon,
-    Comma,
-    Gap,
-}
-
-fn tokens(s: &str) -> Vec<Tok> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let flush = |cur: &mut String, out: &mut Vec<Tok>| {
-        if cur.is_empty() {
-            return;
-        }
-        let t = std::mem::take(cur);
-        out.push(if t.chars().all(|c| c.is_ascii_digit()) { Tok::N(t) } else { Tok::W(t) });
-    };
-    for c in s.to_lowercase().chars() {
-        let same_kind = cur.chars().next().is_none_or(|p| p.is_ascii_digit() == c.is_ascii_digit());
-        if c.is_alphanumeric() {
-            if !same_kind {
-                flush(&mut cur, &mut out);
-            }
-            cur.push(c);
-            continue;
-        }
-        flush(&mut cur, &mut out);
-        out.push(match c {
-            '.' => Tok::Dot,
-            ':' => Tok::Colon,
-            ',' => Tok::Comma,
-            // Symbols the local stage writes for spoken words (`24,90 €`, `50 %`)
-            '€' => Tok::W("euro".into()),
-            '%' => Tok::W("prozent".into()),
-            _ => Tok::Gap,
-        });
-    }
-    flush(&mut cur, &mut out);
-    out
-}
-
-/// Normalisierte Wörter: klein, ohne Satzzeichen, ohne Füllwörter, Ziffern als Zahlwörter. Erkennt „14.30 Uhr“ /
-/// „14:30 Uhr“ (→ „vierzehn uhr dreißig“), the local stage's time without `Uhr` („14:30“, decision D2 of
-/// `PLAN-german-commands.md`), `€` and `%` as words, an amount with cents as spoken („24,90 €“ → „vierundzwanzig euro
-/// neunzig“), Tausenderpunkte („1.249“) und Ordnungszahlen vor Monatsnamen („23. Oktober“); jede andere Ziffernfolge
-/// ist eine eigene Grundzahl („1,2,3“ → „eins zwei drei“).
-fn words(s: &str) -> Vec<String> {
-    let t = tokens(s);
-    let next_word = |mut j: usize| -> Option<&str> {
-        while j < t.len() {
-            match &t[j] {
-                Tok::W(w) => return Some(w),
-                Tok::Gap | Tok::Dot | Tok::Comma => j += 1,
-                _ => return None,
-            }
-        }
-        None
-    };
-    let num = |s: &str| -> String { s.parse::<u64>().map(de_cardinal).unwrap_or_else(|_| s.to_string()) };
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < t.len() {
-        match &t[i] {
-            Tok::W(w) => {
-                if !FILLERS.contains(&w.as_str()) {
-                    out.push(w.clone());
-                }
-                i += 1;
-            }
-            Tok::N(a) => {
-                // Uhrzeit: H.MM / H:MM vor „Uhr“, H:MM also without it (the local stage drops „Uhr“, D2)
-                if let (Some(sep @ (Tok::Dot | Tok::Colon)), Some(Tok::N(m))) = (t.get(i + 1), t.get(i + 2)) {
-                    let uhr = next_word(i + 3) == Some("uhr");
-                    if a.len() <= 2 && m.len() == 2 && !uhr && *sep == Tok::Colon {
-                        out.push(num(a));
-                        out.push("uhr".into());
-                        if m != "00" {
-                            out.push(num(m));
-                        }
-                        i += 3;
-                        continue;
-                    }
-                    if a.len() <= 2 && m.len() == 2 && uhr {
-                        out.push(num(a));
-                        out.push("uhr".into());
-                        if m != "00" {
-                            out.push(num(m));
-                        }
-                        i += 3;
-                        while !matches!(t.get(i), Some(Tok::W(_)) | None) {
-                            i += 1;
-                        }
-                        i += 1; // „uhr“
-                        continue;
-                    }
-                }
-                // Tausenderpunkte: 1.249, 12.000.000
-                let mut j = i;
-                let mut digits = a.clone();
-                while a.len() <= 3 && matches!(t.get(j + 1), Some(Tok::Dot)) {
-                    match t.get(j + 2) {
-                        Some(Tok::N(g)) if g.len() == 3 => {
-                            digits.push_str(g);
-                            j += 2;
-                        }
-                        _ => break,
-                    }
-                }
-                // Betrag mit Cent: „24,90 €“, „1.200,50 Euro“ → „… euro fünfzig“, as spoken
-                if let (Some(Tok::Comma), Some(Tok::N(c))) = (t.get(j + 1), t.get(j + 2)) {
-                    if c.len() == 2 && next_word(j + 3) == Some("euro") {
-                        out.push(num(&digits));
-                        out.push("euro".into());
-                        if c != "00" {
-                            out.push(num(c));
-                        }
-                        i = j + 3;
-                        while !matches!(t.get(i), Some(Tok::W(_)) | None) {
-                            i += 1;
-                        }
-                        i += 1; // „euro“
-                        continue;
-                    }
-                }
-                if j > i {
-                    out.push(num(&digits));
-                    i = j + 1;
-                    continue;
-                }
-                // Ordnungszahl vor einem Monatsnamen: „23. Oktober“
-                if matches!(t.get(i + 1), Some(Tok::Dot)) && next_word(i + 2).is_some_and(|w| MONTHS.contains(&w)) {
-                    out.push(a.parse::<u64>().map(de_ordinal).unwrap_or_else(|_| a.clone()));
-                    i += 2;
-                    continue;
-                }
-                out.push(num(a));
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
-    out
-}
-
-fn levenshtein(a: &[char], b: &[char]) -> usize {
-    let mut d: Vec<usize> = (0..=b.len()).collect();
-    for i in 1..=a.len() {
-        let mut prev = d[0];
-        d[0] = i;
-        for j in 1..=b.len() {
-            let cur = d[j];
-            d[j] = (prev + usize::from(a[i - 1] != b[j - 1])).min(d[j] + 1).min(d[j - 1] + 1);
-            prev = cur;
-        }
-    }
-    d[b.len()]
-}
-
-/// (Distanz, Länge der Referenz) über die normalisierten Zeichen ohne Leerraum.
-fn char_errors(reference: &str, hypothesis: &str) -> (usize, usize) {
-    let r: Vec<char> = words(reference).concat().chars().collect();
-    let h: Vec<char> = words(hypothesis).concat().chars().collect();
-    (levenshtein(&r, &h), r.len())
+/// All checks of a sentence: `None` without checks, else true only if every one holds.
+fn hard_checks(checks: &[Check], row: &Row, text: &str) -> Option<bool> {
+    checks.iter().filter_map(|c| hard_check(*c, row, text)).reduce(|a, b| a && b)
 }
 
 fn hard_check(check: Check, row: &Row, text: &str) -> Option<bool> {
@@ -417,16 +189,12 @@ fn hard_check(check: Check, row: &Row, text: &str) -> Option<bool> {
         Check::None => None,
         Check::Exact => Some(text.trim_end_matches(' ') == row.expected.as_deref().expect("exact check needs an expected text")),
         Check::Marks => Some(marks(text) == marks(row.expected.as_deref().expect("marks check needs an expected text"))),
+        Check::Start => Some(start_ok(row.reference(), text)),
         Check::Ends => {
             let (r, h) = (words(row.reference()), words(text));
             Some(r.first() == h.first() && r.last() == h.last())
         }
     }
-}
-
-/// Gerüst eines Textes: nur Satzzeichen und Zeilenumbrüche, in Reihenfolge.
-fn marks(text: &str) -> String {
-    text.chars().filter(|c| matches!(c, ',' | '.' | ';' | ':' | '?' | '!' | '\n')).collect()
 }
 
 /// Für die TSV-Ausgabe: Backslash, Tab und Zeilenumbruch maskieren.
@@ -452,8 +220,9 @@ fn testset_over_pulse() {
     let unlisted: Vec<&str> = ids.iter().copied().filter(|id| !limits.rows.contains_key(*id)).collect();
     assert!(unknown.is_empty() && unlisted.is_empty(), "thresholds.tsv does not match testset.tsv: unknown {unknown:?}, missing {unlisted:?}");
     for r in &rows {
-        let check = limits.rows[&r.id].1;
-        assert!(!matches!(check, Check::Exact | Check::Marks) || r.expected.is_some(), "{}: exact check without expected text", r.id);
+        let checks = &limits.rows[&r.id].1;
+        assert!(!checks.iter().any(|c| matches!(c, Check::Exact | Check::Marks)) || r.expected.is_some(), "{}: exact check without expected text", r.id);
+        assert!(engine_model().is_some() || checks.contains(&Check::Start), "{}: every sentence needs the check `start` (bar B4)", r.id);
     }
 
     // Nur ausgewählte Sätze (Diagnose); die Gesamt-CER ist dann nicht mit der Schwelle vergleichbar
@@ -482,6 +251,9 @@ fn testset_over_pulse() {
     }
     cfg.features.ai = false;
     cfg.features.history = false;
+    // The expected texts hold the forms of the region DE; `auto` would follow the locale and the time zone of the machine.
+    // `DICTATE_SPEECH_REGION=AT` measures the same sentences with the Austrian stage (G5 did, for the machine of the author).
+    cfg.region = std::env::var("DICTATE_SPEECH_REGION").ok().filter(|r| matches!(r.as_str(), "DE" | "AT" | "CH")).unwrap_or_else(|| "DE".into());
     let e = E2e::start(cfg);
 
     let out = out_path();
@@ -494,11 +266,12 @@ fn testset_over_pulse() {
             if !all && verdict(&runs[i], k) != Verdict::Open {
                 continue;
             }
-            let (max, check) = limits.rows[&r.id];
+            let (max, check) = &limits.rows[&r.id];
+            let max = *max;
             let w = wav(&r.id);
             let d = e.dictate(&w, LEAD_MS, wav_ms(&w), STOP_AFTER_MS, &format!("{}-{round}", r.id));
             let (dist, len) = char_errors(r.reference(), &d.text);
-            let run = Run { dist, len, max, hard: hard_check(check, r, &d.text) };
+            let run = Run { dist, len, max, hard: hard_checks(check, r, &d.text) };
             let ok = run.cer_ok() && run.hard != Some(false);
             let hard_s = match run.hard {
                 None => "-",
@@ -509,8 +282,9 @@ fn testset_over_pulse() {
             println!("{} #{round} {ok_s:4} cer {:.3} (max {max:.2}) hard {hard_s:4} {:<28} {:?}", r.id, run.cer(), r.what, d.text);
             writeln!(
                 tsv,
-                "{}\t{round}\t{check:?}\t{:.4}\t{max:.2}\t{hard_s}\t{ok_s}\t{}\t{}\t{}",
+                "{}\t{round}\t{}\t{:.4}\t{max:.2}\t{hard_s}\t{ok_s}\t{}\t{}\t{}",
                 r.id,
+                check.iter().map(|c| format!("{c:?}")).collect::<Vec<_>>().join("+"),
                 run.cer(),
                 esc(r.reference()),
                 esc(&d.text),
@@ -692,6 +466,15 @@ fn cer_and_hard_checks() {
     assert_eq!(hard_check(Check::Ends, &t13, "bitte speichere die Datei unter Namen Quartalsbericht "), Some(true));
     assert_eq!(hard_check(Check::Ends, &t13, "Bitte speichere die Datei unter dem Namen."), Some(false));
     assert_eq!(hard_check(Check::None, &t13, ""), None);
+    // `start`: the first word of the reference is the first word of the text (digits and case do not matter)
+    assert_eq!(hard_check(Check::Start, &t13, "bitte speichere die Datei"), Some(true));
+    assert_eq!(hard_check(Check::Start, &t13, "Speichere die Datei unter dem Namen Quartalsbericht."), Some(false));
+    assert_eq!(hard_check(Check::Start, &t13, ""), Some(false));
+    assert_eq!(hard_check(Check::Start, &row("Test 1, 2, 3."), "Test eins, zwei, drei."), Some(true));
+    // several checks of one sentence: all must hold; none is no verdict
+    assert_eq!(hard_checks(&[Check::Marks, Check::Start], &t11, "Lieber Grüße,\nDaniel. "), Some(false));
+    assert_eq!(hard_checks(&[Check::Marks, Check::Start], &t11, "Liebe Grüße,\nDaniel. "), Some(true));
+    assert_eq!(hard_checks(&[], &t11, "x"), None);
 }
 
 #[test]
@@ -728,10 +511,28 @@ fn testset_and_thresholds_agree() {
         for r in &rows {
             let (max, check) = limits.rows.get(&r.id).unwrap_or_else(|| panic!("{} missing in {file}", r.id));
             assert!((0.0..=2.0).contains(max), "{}", r.id);
-            assert!(!matches!(*check, Check::Exact | Check::Marks) || r.expected.is_some(), "{}", r.id);
+            assert!(!check.iter().any(|c| matches!(c, Check::Exact | Check::Marks)) || r.expected.is_some(), "{}", r.id);
+            // Whisper: every sentence. Parakeet: where its measurement holds (a misheard first word is no lost start, but
+            // it fails the check; the sentences that miss are listed in PLAN-german-commands.md, G5)
+            assert!(file != LIMITS || check.contains(&Check::Start), "{}: every sentence needs the check `start`", r.id);
         }
         assert_eq!(limits.rows.len(), rows.len(), "{file}");
     }
     assert_eq!(rows.iter().find(|r| r.id == "t08").unwrap().spoken, "Das ist der erste Satz. Und das ist der zweite Satz nach der Pause.");
     assert_eq!(rows.iter().find(|r| r.id == "t12").unwrap().expected.as_deref(), Some("Ist das schon alles?\n\nJa!"));
+}
+
+#[test]
+fn t04_expected_text_is_what_the_stage_writes_for_the_spoken_form() {
+    let rows = parse_set(&std::fs::read_to_string(SET).unwrap());
+    let t04 = rows.iter().find(|r| r.id == "t04").unwrap();
+    let expected = t04.expected.as_deref().expect("t04 needs its expected text");
+    // The CER maps digits back to number words, so the threshold of t04 keeps its meaning with the written form
+    assert_eq!(char_errors(&t04.spoken, expected).0, 0);
+    // The typed text of the spoken form (decision D2 of PLAN-german-commands.md, 4.3), the same in DE and AT
+    for region in ["DE", "AT"] {
+        let cfg = Config { region: region.into(), ..Config::default() };
+        let out = dictate::pipeline::process(&cfg, &t04.spoken, None, None, None);
+        assert_eq!(out.text.trim_end_matches(' '), expected, "{region}");
+    }
 }
