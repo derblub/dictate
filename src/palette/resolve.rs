@@ -1102,7 +1102,7 @@ impl<'a> Resolver<'a> {
             Intent::Volume { step: Some(n), .. } if *n > 0 => (format!("Volume up by {n} points"), "up".to_string()),
             Intent::Volume { step: Some(n), .. } => (format!("Volume down by {} points", n.unsigned_abs()), "down".to_string()),
             Intent::TextAction { action } => {
-                let label = crate::actions::BUILTIN.iter().find(|b| b.name == action).map_or(action.as_str(), |b| b.label);
+                let label = crate::config::actions::BUILTIN.iter().find(|b| b.name == action).map_or(action.as_str(), |b| b.label);
                 (format!("{label} · Text action"), action.clone())
             }
             Intent::Diagnose { unit, container, .. } => {

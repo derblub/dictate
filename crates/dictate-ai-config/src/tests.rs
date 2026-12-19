@@ -130,6 +130,16 @@ fn clean_prompt_forbids_commentary_foreign_text_and_content_changes() {
 }
 
 #[test]
+fn clean_prompt_forbids_guessing_unclear_names_dates_and_numbers() {
+    const RULE: &str = "Never guess: an unclear or incomplete name, date, month, number, amount or unit stays as it is in the text, even if it looks like a recognition error.";
+    assert!(PROMPT_CLEAN.contains(RULE));
+    // the rule is the only change against the previous default, and a file that froze that one loads as the new default
+    assert_eq!(PROMPT_CLEAN.replace(&format!(" {RULE}"), ""), crate::cfg::SUPERSEDED_CLEAN_WITHOUT_NO_GUESSING);
+    assert!(is_superseded_mode_prompt("clean", crate::cfg::SUPERSEDED_CLEAN_WITHOUT_NO_GUESSING));
+    assert!(!is_superseded_mode_prompt("clean", PROMPT_CLEAN) && !is_superseded_mode_prompt("mine", crate::cfg::SUPERSEDED_CLEAN_WITHOUT_NO_GUESSING));
+}
+
+#[test]
 fn length_budget_note_names_a_limit_with_margin_below_the_checked_one() {
     // 34 Zeichen Eingabe: geprüft wird 102, genannt werden 80 % davon
     let n = length_budget_note(102);
@@ -161,4 +171,20 @@ fn length_budget_comes_after_the_guard_and_the_prompt() {
     // der Prompt enthält die Zahl nicht: sie kommt je Anfrage vom Code
     assert!(!PROMPT_REFINE.contains("three times") && !PROMPT_REFINE.contains("times as long"));
     assert!(PROMPT_REFINE.contains("limit for your answer comes at the end"));
+}
+
+/// The reader of `[ai]` for the separate programs (phase 1, block 9): defaults without the section, the file form of the
+/// modes, field errors without the values of the file.
+#[test]
+fn the_section_ai_reads_as_the_configuration_reads_it() {
+    use serde_json::json;
+    assert_eq!(ai_from_value(None).unwrap(), AiCfg::default());
+    assert_eq!(ai_from_value(Some(json!("x"))).unwrap_err(), "ai: must be a table");
+    let c = ai_from_value(Some(json!({"provider": "anthropic", "removed_modes": ["email"], "modes": {"mine": "Do it."}}))).unwrap();
+    assert_eq!(c.provider, "anthropic");
+    assert!(!c.modes.contains_key("email") && c.modes["mine"] == "Do it." && c.modes["clean"] == PROMPT_CLEAN);
+    assert!(ai_from_value(Some(json!({"timeout_ms": 5}))).unwrap_err().starts_with("ai.timeout_ms: "));
+    assert_eq!(ai_from_value(Some(json!({"secret_value_xyz": 1}))).unwrap_err(), "ai: unknown field `secret_value_xyz`");
+    let e = ai_from_value(Some(json!({"timeout_ms": "value_in_file"}))).unwrap_err();
+    assert!(e.starts_with("ai: a key has a value of the wrong type") && !e.contains("value_in_file"), "{e}");
 }

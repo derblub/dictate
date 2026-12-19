@@ -26,12 +26,14 @@
 
 //! The program side of `docs/interfaces/text.jsonl`: every example request against the server and a mock provider gives
 //! the example reply; plus the socket mode, the refusal of another uid and the cancel on hang-up, and the fixes of the
-//! review of block 8 (N1 to N5).
+//! review of block 8 that belong to the program (N5). The shared server (socket, limits, line reader) has its tests in
+//! `dictate-socket`.
 
 use super::*;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::sync::atomic::AtomicUsize;
+use std::os::unix::fs::PermissionsExt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const EXAMPLES: &str = include_str!("../../../../docs/interfaces/text.jsonl");
 
@@ -112,6 +114,23 @@ fn ask(sock: &Path, req: &Value) -> Value {
     serde_json::from_str(&line).unwrap()
 }
 
+/// The reply of a server that refuses this client (another uid), or `None` when it closed the connection before the
+/// request was written or read: it answers such a client at once and closes without reading, so the write may fail with
+/// `BrokenPipe` and the read with `ConnectionReset`. Both count as refused, like the refusal line; any other error fails.
+fn ask_refused(sock: &Path, req: &Value) -> Option<Value> {
+    let gone = |e: &std::io::Error| matches!(e.kind(), std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset);
+    let mut c = UnixStream::connect(sock).unwrap();
+    if let Err(e) = writeln!(c, "{req}") {
+        assert!(gone(&e), "writing the request failed with {e}");
+    }
+    let mut line = String::new();
+    match BufReader::new(c).read_line(&mut line) {
+        Ok(_) => Some(serde_json::from_str(&line).unwrap_or_else(|e| panic!("no reply but {line:?} ({e})"))),
+        Err(e) if gone(&e) => None,
+        Err(e) => panic!("reading the reply failed with {e}"),
+    }
+}
+
 #[test]
 fn every_example_gives_its_reply() {
     let mut n = 0;
@@ -134,7 +153,12 @@ fn every_example_gives_its_reply() {
             req["config"] = json!(opts.config.to_str().unwrap());
         }
         let server = Running::start(&dir.0.join("dictate-text.sock"), opts).unwrap();
-        assert_eq!(ask(server.path(), &req), ex["reply"], "{case}");
+        if ex.get("peer").is_some() {
+            let got = ask_refused(server.path(), &req);
+            assert!(got.is_none() || got.as_ref() == Some(&ex["reply"]), "{case}: {got:?}");
+        } else {
+            assert_eq!(ask(server.path(), &req), ex["reply"], "{case}");
+        }
         n += 1;
     }
     assert!(n >= 9, "{n} examples");
@@ -159,7 +183,7 @@ fn a_hang_up_cancels_the_provider_call() {
     let (gone, peer) = UnixStream::pair().unwrap();
     drop(gone);
     let t = std::time::Instant::now();
-    let r = handle(br#"{"cmd":"rewrite","mode":"clean","text":"hallo"}"#, &Options::new(p), || peer.try_clone().ok());
+    let r = handle(br#"{"cmd":"rewrite","mode":"clean","text":"hallo"}"#, &Options::new(p), &|| peer.try_clone().ok());
     assert_eq!(r, None, "no answer to a client that hung up");
     assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
 }
@@ -168,121 +192,9 @@ fn a_hang_up_cancels_the_provider_call() {
 fn errors_never_quote_the_request() {
     let opts = Options::new(PathBuf::from("/nonexistent/config.toml"));
     for line in [&br#"{"cmd":"rewrite","mode":"clean","text":"geheim_inhalt"#[..], br#"["geheim_inhalt"]"#, br#"{"cmd":"geheim_inhalt"}"#] {
-        let r = handle(line, &opts, || None).unwrap();
+        let r = handle(line, &opts, &|| None).unwrap();
         assert_eq!(r["ok"], false);
         assert!(!r.to_string().contains("geheim_inhalt"), "{r}");
-    }
-}
-
-fn start_error(path: &Path) -> String {
-    match Running::start(path, Options::new(path.with_file_name("config.toml"))) {
-        Ok(_) => panic!("started on {}", path.display()),
-        Err(e) => e.to_string(),
-    }
-}
-
-#[test]
-fn the_socket_has_mode_0600_from_the_start() {
-    // without the chmod after bind: the mode comes from the socket itself (N1)
-    let dir = Dir::new();
-    let p = dir.0.join("s.sock");
-    let _l = bind_0600(&p).unwrap();
-    assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
-    assert!(bind_0600(&dir.0.join("x".repeat(200))).is_err());
-}
-
-#[test]
-fn only_a_stale_socket_is_ever_replaced() {
-    let dir = Dir::new();
-    // a file that is not a socket stays (N2)
-    let file = dir.0.join("file.sock");
-    std::fs::write(&file, "data").unwrap();
-    assert!(start_error(&file).contains("is not a socket"), "{}", start_error(&file));
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "data");
-    // a link neither, and not what it points to
-    let link = dir.0.join("link.sock");
-    std::os::unix::fs::symlink(&file, &link).unwrap();
-    assert!(start_error(&link).contains("is not a socket"));
-    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
-    // a socket that someone listens on (the one of dictate-text.socket, which holds no lock) stays (N3)
-    let busy = dir.0.join("busy.sock");
-    let listener = UnixListener::bind(&busy).unwrap();
-    assert!(start_error(&busy).contains("is served already"), "{}", start_error(&busy));
-    assert!(UnixStream::connect(&busy).is_ok());
-    drop(listener);
-    // a socket nobody listens on is stale and replaced
-    let server = Running::start(&busy, Options::new(dir.0.join("config.toml"))).unwrap();
-    assert_eq!(ask(server.path(), &json!({"cmd": "nope"}))["error"], "unknown request");
-}
-
-#[test]
-fn at_most_max_connections_are_served_at_a_time() {
-    let dir = Dir::new();
-    let server = Running::start(&dir.0.join("dictate-text.sock"), Options::new(dir.0.join("config.toml"))).unwrap();
-    let open: Vec<UnixStream> = (0..MAX_CONNECTIONS).map(|_| UnixStream::connect(server.path()).unwrap()).collect();
-    let one_more = UnixStream::connect(server.path()).unwrap();
-    let mut line = String::new();
-    BufReader::new(one_more).read_line(&mut line).unwrap();
-    assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), json!({"ok": false, "error": BUSY}));
-    // a closed connection gives its place back
-    drop(open);
-    let started = Instant::now();
-    loop {
-        let r = ask(server.path(), &json!({"cmd": "nope"}));
-        if r["error"] == "unknown request" {
-            break;
-        }
-        assert!(started.elapsed() < Duration::from_secs(5), "{r}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-#[test]
-fn a_request_line_has_one_deadline_however_its_bytes_arrive() {
-    let (client, server) = UnixStream::pair().unwrap();
-    let trickle = std::thread::spawn(move || {
-        // one byte every 50 ms, never a newline: a reader with a deadline per read would wait forever
-        for _ in 0..40 {
-            if (&client).write_all(b"x").is_err() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    });
-    let mut lines = Lines { stream: server, pending: Vec::new() };
-    let started = Instant::now();
-    assert!(matches!(lines.next(Duration::from_millis(300)), Next::End));
-    assert!(started.elapsed() < Duration::from_millis(800), "{:?}", started.elapsed());
-    drop(lines);
-    trickle.join().unwrap();
-
-    // lines that arrive together come one by one; the last one may lack its newline
-    let (mut client, server) = UnixStream::pair().unwrap();
-    client.write_all(b"{\"a\":1}\n{\"b\":2}\n{\"c\":3}").unwrap();
-    drop(client);
-    let mut lines = Lines { stream: server, pending: Vec::new() };
-    for want in [&b"{\"a\":1}\n"[..], b"{\"b\":2}\n", b"{\"c\":3}"] {
-        match lines.next(Duration::from_secs(1)) {
-            Next::Line(l) => assert_eq!(l, want),
-            _ => panic!("no line"),
-        }
-    }
-    assert!(matches!(lines.next(Duration::from_secs(1)), Next::End));
-
-    // a line longer than MAX_LINE, with or without its newline, is refused
-    for newline in [false, true] {
-        let (mut client, server) = UnixStream::pair().unwrap();
-        let writer = std::thread::spawn(move || {
-            let mut long = vec![b'x'; MAX_LINE + 1];
-            if newline {
-                long.push(b'\n');
-            }
-            let _ = client.write_all(&long);
-        });
-        let mut lines = Lines { stream: server, pending: Vec::new() };
-        assert!(matches!(lines.next(Duration::from_secs(5)), Next::TooLong), "newline: {newline}");
-        drop(lines);
-        writer.join().unwrap();
     }
 }
 
@@ -305,7 +217,7 @@ fn one_deadline_holds_for_all_attempts_of_a_rewrite() {
     )
     .unwrap();
     let started = Instant::now();
-    let r = handle(br#"{"cmd":"rewrite","mode":"clean","text":"hallo"}"#, &Options::new(p), || None).unwrap();
+    let r = handle(br#"{"cmd":"rewrite","mode":"clean","text":"hallo"}"#, &Options::new(p), &|| None).unwrap();
     let took = started.elapsed();
     assert_eq!(r, json!({"ok": false, "error": "AI timeout, raw text typed"}));
     // the second attempt started, and the answer came at the AI timeout, not after all attempts (3 x 600 ms)

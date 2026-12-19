@@ -801,9 +801,9 @@ fn replies_are_sanitized_before_typing() {
     // Umbrüche der Eingabe (Sprachbefehl „neuer Absatz“) bleiben, wenn nicht mehr werden
     let m = Mock::start(|_| ollama_reply("Hello.\n\nWorld."));
     assert_eq!(rewrite(&cfg("ollama", &m.url), "clean", "hello\n\nworld").unwrap(), "Hello.\n\nWorld.");
-    // mehr Umbrüche als die Eingabe: zusammenziehen
+    // more line breaks than the input: the input's paragraph stays, the added breaks become spaces
     let m = Mock::start(|_| ollama_reply("Hello.\n\n\nWorld.\nBye."));
-    assert_eq!(rewrite(&cfg("ollama", &m.url), "clean", "hello\n\nworld").unwrap(), "Hello. World. Bye.");
+    assert_eq!(rewrite(&cfg("ollama", &m.url), "clean", "hello\n\nworld").unwrap(), "Hello.\n\nWorld. Bye.");
 }
 
 #[test]
@@ -1329,9 +1329,9 @@ mod ask_tests {
     #[ignore]
     fn real_anthropic_ask_streams() {
         let cfg = real_cfg("claude-haiku-5-5");
-        let mut config = dictate::config::Config::default();
+        let mut config = dictate_actions::config::Config::default();
         config.actions.language = "en".into();
-        let explain = dictate::actions::find(&config, "explain").unwrap();
+        let explain = dictate_actions::catalog::find(&config, "explain").unwrap();
         let started = Instant::now();
         let got: Mutex<Vec<(u128, String)>> = Mutex::default();
         let on = |d: &str| got.lock().unwrap().push((started.elapsed().as_millis(), d.to_string()));
@@ -1350,9 +1350,9 @@ mod ask_tests {
     #[ignore]
     fn real_anthropic_ask() {
         let cfg = real_cfg("claude-haiku-5-5");
-        let mut config = dictate::config::Config::default();
+        let mut config = dictate_actions::config::Config::default();
         config.actions.language = "en".into();
-        let explain = dictate::actions::find(&config, "explain").unwrap();
+        let explain = dictate_actions::catalog::find(&config, "explain").unwrap();
         let started = Instant::now();
         let a = ask(&cfg, None, &explain.prompt, "TCP three-way handshake: SYN, SYN-ACK, ACK", &AskOpts::new(30_000, 600), None).unwrap();
         eprintln!("{} ms, truncated {}:\n{}", started.elapsed().as_millis(), a.truncated, a.text);

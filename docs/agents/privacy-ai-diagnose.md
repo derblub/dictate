@@ -9,8 +9,9 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
   mehr `max_tokens`), Haiku 5.5/Opus 5/Sonnet 5 `disabled`, 4.x und älter nichts; unbekannte Modelle lernen aus der
   400-Meldung. Neue Modelle in die Tabelle eintragen (Skill `claude-api`). Der Schlüssel des Users liegt in
   `~/.config/anthropic/api-key` (0600), dictate liest ihn nur über `ai.api_key_file`; das KI-Umschreiben nach dem Diktat
-  liest ihn seit Phase 1, Block 8 im Programm `dictate-text` (Schnittstelle `docs/interfaces/text.md`), Palette, Diagnose
-  und Textaktionen bis zu ihren Blöcken noch im Daemon. Schlüssel nie ausgeben, nie in Logs oder die Config.
+  liest ihn seit Phase 1, Block 8 im Programm `dictate-text` (Schnittstelle `docs/interfaces/text.md`), die Textaktionen
+  und die Frage der Palette seit Block 9 im Programm `dictate-actions` (`docs/interfaces/actions.md`; der Daemon reicht
+  `act_*` nur weiter), Palette und Diagnose bis zu ihren Blöcken noch im Daemon. Schlüssel nie ausgeben, nie in Logs oder die Config.
 - Config `~/.config/dictate/config.toml` existiert (vom Fenster geschrieben); Agents ändern sie nie selbst. Schreiben
   nur über `Config::save` (toml_edit, Kommentare bleiben, 0600). Im Speicher und im JSON stehen alle wirksamen
   Modi/Prompts, in der Datei nur Abweichungen (`Config::from_toml`/`render_toml`). `ai.model` leer = Vorgabemodell des Anbieters (`AiCfg::effective_model`);

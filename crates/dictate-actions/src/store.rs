@@ -24,7 +24,7 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Speicher der Textaktionen im Daemon: genau eine Sitzung (die zuletzt gegriffene Markierung), ihr laufender
+//! Speicher der Textaktionen im Programm `dictate-actions`: genau eine Sitzung (die zuletzt gegriffene Markierung), ihr laufender
 //! KI-Aufruf und ihr Ergebnis.
 //!
 //! - **Eine Sitzung**: `act_grab` ersetzt die vorige vollständig (laufender Aufruf wird abgebrochen, Text und Ergebnis
@@ -39,16 +39,48 @@
 //!   [`TTL`] leben. Kurzlebige Kopien in Bibliotheken (JSON-Parser, HTTP-Client, TLS) während einer Anfrage erfasst es
 //!   nicht; sie werden direkt danach freigegeben.
 //!
-//! Std-only und ohne `crate::pipeline`: `dictate-settings` bindet `actions/` per Pfad ein.
-//!
-//! `SecretText` and `wipe` live in the leaf crate `dictate-guard` and stay available here under the old path.
+//! Moved from the daemon of dictation (`src/actions/store.rs`) into `dictate-actions` in phase 1, block 9: the session
+//! now lives in this program and is shared by its connections. `SecretText` and `wipe` come from `dictate-guard`.
 
-use super::Output;
-// The binaries that include this file by path use only part of it.
-#[allow(unused_imports)]
-pub use dictate_guard::{wipe, wipe_bytes, SecretText};
-// `Source` is a wire type (`act_grab`); it lives in `dictate-protocol` since phase 1, block 7
-pub use dictate_protocol::Source;
+use crate::catalog::Output;
+pub use dictate_guard::{wipe, SecretText};
+
+/// Where the text of a session comes from (`source` of `act_grab`; the protocol of dictation has the same type, the
+/// example lines of `docs/interfaces/actions.jsonl` hold the two together).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Source {
+    /// The selection (PRIMARY) through Mod+i: the catalogue of the text actions, switch `features.actions`
+    #[default]
+    Selection,
+    /// CLIPBOARD, only on the explicit intent `explain_clipboard` of the command palette (preview before sending)
+    Clipboard,
+    /// A question from the command palette (intent `ask`)
+    Question,
+}
+
+impl Source {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Source::Selection => "selection",
+            Source::Clipboard => "clipboard",
+            Source::Question => "question",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Source> {
+        match s {
+            "selection" => Some(Source::Selection),
+            "clipboard" => Some(Source::Clipboard),
+            "question" => Some(Source::Question),
+            _ => None,
+        }
+    }
+
+    /// Does the session belong to the command palette (switch `palette.enabled`, model `palette.model`)?
+    pub fn is_palette(self) -> bool {
+        self != Source::Selection
+    }
+}
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -285,7 +317,7 @@ struct Shared {
     stop: AtomicBool,
 }
 
-/// Speicher der Textaktionen, geteilt zwischen den Verbindungs-Threads des Daemons.
+/// Speicher der Textaktionen, geteilt zwischen den Verbindungs-Threads des Programms.
 #[derive(Clone)]
 pub struct Store {
     shared: Arc<Shared>,

@@ -172,20 +172,23 @@ the architecture before building, for example `CMAKE_CUDA_ARCHITECTURES=86` for 
 ### From source
 
 ```bash
-scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey, dictate-settings and dictate-text to ~/.cargo/bin
+scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey, dictate-settings, dictate-text and dictate-actions to ~/.cargo/bin
 
 cp systemd/dictate.service systemd/dictate-ui.service ~/.config/systemd/user/
 systemctl --user enable --now dictate.service dictate-ui.service
 # only for AI post-processing (see there):
 cp systemd/dictate-text.socket systemd/dictate-text.service ~/.config/systemd/user/
 systemctl --user enable --now dictate-text.socket
+# only for text actions and the palette's ?question (see there):
+cp systemd/dictate-actions.socket systemd/dictate-actions.service ~/.config/systemd/user/
+systemctl --user enable --now dictate-actions.socket
 
 cp niri/dictate-binds.kdl ~/.config/niri/
 # then add to ~/.config/niri/config.kdl:  include "dictate-binds.kdl"
 ```
 
 This build has Whisper on CUDA only. Use `scripts/install.sh --onnx` to build Parakeet in as well, like the AUR package `dictate`;
-that needs the system library ONNX Runtime (see [Models and engines](#parakeet-on-the-cpu)). The script installs all four
+that needs the system library ONNX Runtime (see [Models and engines](#parakeet-on-the-cpu)). The script installs all six
 programs with one feature set. `dictate` and `dictate-settings` must be built with the same features, or the settings
 window and the service disagree about the default model and about Parakeet. The shortcuts start `dictate-hotkey` and
 `dictate-ui` by name, so `~/.cargo/bin` must be in the `PATH` of your niri session.
@@ -315,7 +318,7 @@ before a sentence mark:
 | "undo that" or "undo" ("rückgängig") | said on its own: deletes the previous dictation with Backspace, only in the same application and within 30 s (in another application or later it is typed as the word; without a previous dictation dictate reports "Nothing to undo") |
 | "literally" ("wörtlich") | types the next word as spoken, such as "literally comma" or "wörtlich Komma" |
 
-A recognizer comma is a pause and is dropped right before an opening bracket or quote, right before a closing bracket or quote, right after a closing bracket, and right before a spoken dash; a comma you say ("Komma") stays. After a closing quote the recognizer comma stays when an accompanying clause follows (`„Ja“, sagte er.`) and goes before "und" or "oder". `ß` and `ss` match each other in every phrase ("Klammer schließen", "Klammer schliessen"), so the Swiss spelling works everywhere. "Rufzeichen" and "Ausrufzeichen" (Austrian and Swiss for the exclamation mark) work too. The regional forms (Swiss quotes `«` `»`, Austrian "Beistrich" for the comma) are in the command table already but wait for the region setting, which the service does not fill yet.
+A recognizer comma is a pause and is dropped right before an opening bracket or quote, right before a closing bracket or quote, right after a closing bracket, and right before a spoken dash; a comma you say ("Komma") stays. After a closing quote the recognizer comma stays when an accompanying clause follows (`„Ja“, sagte er.`) and goes before "und" or "oder"; inside direct speech the comma before the second opening quote stays too (`„Komm“, rief sie, „schnell“.`). `ß` and `ss` match each other in every phrase ("Klammer schließen", "Klammer schliessen"), so the Swiss spelling works everywhere. "Rufzeichen" and "Ausrufzeichen" (Austrian and Swiss for the exclamation mark) work too. The regional forms (Swiss quotes `«` `»`, Austrian "Beistrich" for the comma) follow the region setting below.
 
 Single English words in this table work only in English dictation. Settings › Voice commands shows one phrase per command and names the other forms below the table. After the commands, the text passes the vocabulary, the profile and
 the optional AI mode, in that order.
@@ -327,6 +330,10 @@ before a month `am 2. Mai`, and spoken phone numbers one digit string, with a sp
 (`0171 1234567`). Digits the recognizer wrote stay digits. In English dictation nothing changes; with
 `language = "auto"` only spoken German numbers change, so English text keeps `1200 Euro` and `50%`.
 "Punkt" and "Komma" between two numbers join them (`2.1`, `7,2`), also with voice commands off.
+
+**Region** (`region`, Settings › General › Region): `DE`, `AT` or `CH`, and `auto` (the default), which follows the formats of the system locale: the first of `LC_ALL`, `LC_MONETARY` and `LANG` that is set (`de_AT` is Austria, `de_CH` is Switzerland, `de_DE` is Germany). So a system with English messages and Swiss formats is Swiss. Without a German locale the time zone decides: `Europe/Vienna` is Austria, `Europe/Zurich` and `Europe/Vaduz` are Switzerland, every other zone Germany (a system with English formats in Vienna writes Austrian forms; set `region = "DE"` to keep the German ones). The region decides the voice commands, quotes, numbers and the spelling of the text: Austria adds "Beistrich" for the comma. Switzerland writes `ss` instead of `ß` in the whole text, in every dictation language ("Grüße" becomes `Grüsse`); German dictation also gets the quotes `«` `»`, amounts as `CHF 1'200.50` and `EUR 24.90` and times as `8.15 Uhr`. Your own vocabulary replacements come after this spelling and win over it, also when the key is written with `ß`. Words of Austria and Switzerland ("Jänner", "Marille", "Velo", "parkieren") are never changed to German German. In the file the value may be written in any case (`ch`).
+
+**Built-in spellings** (German dictation, in every region): "Sankt" before a municipality whose official name starts with "St." becomes `St.` ("Sankt Gallen" → `St. Gallen`, "Sankt Paul im Lavanttal" → `St. Paul im Lavanttal`). The names come from the Wikidata labels of the municipalities of Austria, Switzerland and Germany, checked against the official municipality registers of the three countries (Statistik Austria, the Swiss Federal Statistical Office, Destatis); places a register writes out ("Sankt Augustin", "Sankt Johann im Saggautal") and "Sankt" before a saint of a feast ("Sankt Martin", "Sankt Nikolaus") stay as spoken. A few compounds that the recognizer splits are joined with a hyphen: "E Mail" → `E-Mail`, "Merge Request" → `Merge-Request`, "Pull Request" → `Pull-Request`; "Open Source", loanwords such as "Deployment" and German verb forms such as "gepusht" stay as they are. A vocabulary replacement of your own wins over both lists, whether its key is written as you say it or as the list writes it.
 
 **Vocabulary** (`features.vocabulary`, on by default, Settings › Vocabulary): `vocabulary.terms` are given to Whisper as
 a hint for words it keeps getting wrong, and `vocabulary.replacements` replace whole words after recognition, whatever
@@ -451,7 +458,8 @@ DICTATE_TEXT_SOCKET="$XDG_RUNTIME_DIR/my-dictate-text.sock" dictate daemon --con
 ``` Built-in modes: `clean`, `email`, `to_en`, `to_de` and `prompt`. `prompt` turns a dictated request to an AI
 assistant into a structured one (goal, context, requirements, output format, open points; same language as the input,
 nothing invented, never executed; only "goal" is mandatory, the other sections appear only with content from the
-text). Only `email` and `prompt` may produce line breaks. `prompt` aims at two to three times the length of the input;
+text). Only `email` and `prompt` may produce line breaks; the other modes keep the line breaks of the input, add
+none and turn extra ones into spaces. `prompt` aims at two to three times the length of the input;
 an answer longer than twice that counts as executed rather than rewritten, and the raw text is used instead. `prompt`
 gets at least 20 s instead of `ai.timeout_ms`.
 
@@ -470,7 +478,15 @@ gets at least 20 s instead of `ai.timeout_ms`.
 
 ## Text actions on the selection
 
-Off by default; turn on under Settings › Actions (`features.actions = true`). Select text, then press `Mod+I`. The
+Off by default; turn on under Settings › Actions (`features.actions = true`). The actions run in a separate program,
+`dictate-actions`, which starts on first use through its socket unit (`systemctl --user enable --now
+dictate-actions.socket`; from source, copy `systemd/dictate-actions.socket` and `systemd/dictate-actions.service` to
+`~/.config/systemd/user/` first). Like `dictate-text`, only it reads the API key file for them and talks to the
+provider, sees the home directory read-only and cannot write anywhere; without it the panel says that `dictate-actions`
+is not installed, not enabled or not running, and names the command that fixes it. A daemon started with
+`--config FILE` reaches it only through an instance of its own, as for [AI post-processing](#ai-post-processing):
+`dictate-actions serve --config FILE --socket PATH` and `DICTATE_ACTIONS_SOCKET=PATH` for the daemon. Select text,
+then press `Mod+I`. The
 panel (`dictate-panel`, a floating window that takes the focus) shows length and source, the target ("Sends to
 <host> when you pick an action" for a cloud server, otherwise "Runs on <host>"), the first lines and the actions in
 two groups: **Answer in this panel** (`e` Explain, `a` Analyze error, `c` Explain code) and **Replace the selection**
@@ -774,7 +790,7 @@ The settings window has one page per area:
 The most important keys:
 
 - **Recognition:** `model` and `vad_model` (a file for Whisper, a folder for Parakeet; the default depends on the
-  build), `language` (`de`), `source` (Pulse source, empty = default), `max_gain_db` (default 30, 0 to 40, 0 = off),
+  build), `language` (`de`), `region` (`auto`, or `DE`, `AT`, `CH`, see [Voice commands, vocabulary and profiles](#voice-commands-vocabulary-and-profiles)), `source` (Pulse source, empty = default), `max_gain_db` (default 30, 0 to 40, 0 = off),
   `commit_silence_ms` (700), `idle_unload_s` (600, 0 = never), `max_listen_s` (120, 0 = unlimited), `initial_prompt`
   (terms as a hint for Whisper), `blocklist` (phrases that are dropped when Whisper invents them).
 - **Output:** `[typing]` with `output` (`paste`, see [Output](#output)), `delay_ms` (12, the pause after each typed
@@ -873,12 +889,18 @@ Environment variables:
 | `DICTATE_NO_FALLBACK=1` | no automatic switch to Parakeet when CUDA is missing (since the next release, see [Models and engines](#automatic-fallback-without-cuda)) |
 | `DICTATE_SOCKET` | path of the daemon's control socket instead of `$XDG_RUNTIME_DIR/dictate/control.sock` |
 | `DICTATE_UI_SOCKET` | path of the overlay's control socket (the hotkey commands) instead of `$XDG_RUNTIME_DIR/dictate/ui.sock` |
+| `DICTATE_TEXT_SOCKET` | for the daemon: the socket of an own `dictate-text` instead of `$XDG_RUNTIME_DIR/dictate-text.sock` (see [AI post-processing](#ai-post-processing)) |
+| `DICTATE_ACTIONS_SOCKET` | for the daemon: the socket of an own `dictate-actions` instead of `$XDG_RUNTIME_DIR/dictate-actions.sock` (see [Text actions](#text-actions-on-the-selection)) |
 | `DICTATE_SETTINGS_LOCK` | path of the settings window's lock file (one window at a time) instead of `$XDG_RUNTIME_DIR/dictate/settings.lock` |
 
 The sockets lie only in `$XDG_RUNTIME_DIR` (or where these variables say); without it the daemon, the overlay and the
 settings window do not start, and they never fall back to a shared directory such as `/tmp`. A path named by one of
 these variables must lie in a directory that you own and that nobody else may enter (mode 0700; a missing directory is
-created that way), so `DICTATE_SOCKET=/tmp/x.sock` is refused; a bare file name counts as the working directory. Both
+created that way), so `DICTATE_SOCKET=/tmp/x.sock` is refused; a bare file name counts as the working directory. Only
+that directory is checked, not the ones above it: do not point these variables (or `DICTATE_TEXT_SOCKET`,
+`DICTATE_ACTIONS_SOCKET`, `dictate-text --socket` and `dictate-actions --socket`) below a directory that another user may write, such as `/tmp/theirs/mine/x.sock`, where that
+user could swap your directory between the check and the start (the clients still check the uid of the process behind a
+socket, so this can at most stop dictate from starting). Both
 ends of every connection check that the other process runs as the same user: a client sends nothing to a socket of
 another user, and the daemon and the overlay answer a client of another user only with a refusal.
 
@@ -936,10 +958,14 @@ exits with code 2 and prints short instructions for preparing a folder — recor
 
 ## Troubleshooting
 
-Start with the logs: `journalctl --user -u dictate -u dictate-ui`. They never contain dictated text, at any log level.
+Start with the logs: `journalctl --user -u dictate -u dictate-ui` (and `-u dictate-text -u dictate-actions` for AI
+post-processing and text actions). They never contain dictated text, at any log level.
 For more detail set `DICTATE_DEBUG=1` for the daemon (for example with `systemctl --user edit dictate.service`): its log
 then adds timings, character and word counts and engine details, still without the text itself. `DICTATE_LOG` (for
-example `DICTATE_LOG=dictate_ui=debug` for the overlay) sets the level without that switch. Selections, clipboard
+example `DICTATE_LOG=dictate_ui=debug` for the overlay) sets the level without that switch. The separate programs log
+their socket server (refused connections, a stale socket replaced, too many connections) under the target
+`dictate_socket`, so name it next to the program: `DICTATE_LOG=dictate_text=debug,dictate_socket=debug` (or
+`dictate_actions=debug,dictate_socket=debug`). Selections, clipboard
 contents, palette input, diagnosis reports and AI answers never appear in a log either (see
 [Privacy and security](#privacy-and-security)). A panic line names the source location; a message that was built at run
 time is left out of it, because it could quote what you were dictating. `dictate transcribe` prints the recognized text
@@ -1037,6 +1063,12 @@ leaving about 120 MB of CUDA context and about 0.2 % CPU from the CUDA driver th
 - `dictate-hotkey` is the small client (no GTK) that the recording shortcuts start; `dictate-ui hold`, `toggle` and the
   other subcommands talk to the running `dictate-ui` the same way.
 - `dictate-settings` is the settings window (egui); it also talks to the daemon only through the socket.
+- `dictate-text` (AI post-processing) and `dictate-actions` (text actions and the palette's `?question`) are small
+  programs that start on demand through their socket units. For AI post-processing and text actions they alone read
+  the API key file and reach the AI provider, in a sandbox without write access; the daemon forwards requests to them
+  over their sockets and never sends text as an argument, environment variable or file. Until the command palette and
+  the diagnosis move into programs of their own, the daemon still reads the key and calls the provider for them (see
+  [docs/systemd-hardening.md](docs/systemd-hardening.md)).
 
 ## Development
 

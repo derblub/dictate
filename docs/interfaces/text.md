@@ -13,7 +13,9 @@ answers with the example replies.
   instance). The socket unit `dictate-text.socket` listens there and starts `dictate-text.service` on the first
   connection; without socket activation the program binds the path itself (`dictate-text serve --socket PATH`). Without
   `DICTATE_TEXT_SOCKET` and without an absolute `XDG_RUNTIME_DIR` there is no socket: the program exits with an error,
-  and dictation types the local text (below). A shared directory such as `/tmp` is never used.
+  and dictation types the local text (below). A shared directory such as `/tmp` is never used: a path the program binds
+  itself must lie in a directory that the user owns with mode 0700 (created so if missing; only that directory is
+  checked, not the ones above it), as for the other sockets of dictate (`dictate-socket`, plan block 9).
 - Mode 0600 from the moment the socket exists. The program reads the peer credentials of every connection
   (`SO_PEERCRED`) and answers a connection of another uid with the fixed error
   `refused: dictate-text serves only the user who runs it`, then closes it. Dictation reads the credentials of the
@@ -23,7 +25,11 @@ answers with the example replies.
 - JSON lines: one request object per line (UTF-8, at most 1 MiB), one reply object per request, in order. A connection
   may carry several requests; dictation opens one per request. Each request line must be complete within two minutes
   from the moment the program waits for it, otherwise the connection is closed. At most 16 connections are served at a
-  time; one more gets `busy: dictate-text serves too many connections` and is closed.
+  time; one more gets `busy: dictate-text serves too many connections` and is closed (a connection of another user
+  gets the refusal instead, its uid is checked first).
+- Log lines of the socket server (refused connections, a stale socket replaced, too many connections) come under the
+  tracing target `dictate_socket`, the requests under `dictate_text`: `DICTATE_LOG=dictate_text=debug,dictate_socket=debug`
+  shows both.
 - Text crosses the interface only over the socket: never as an argument, an environment variable or a file. Neither side
   writes it to a log (only sizes, kinds and fixed messages), also not with `DICTATE_DEBUG` or `DICTATE_LOG=debug`. The
   program wipes the text of a request after use.

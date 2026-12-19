@@ -57,6 +57,16 @@ die Schritte laufen, die ihre Änderung berührt; die volle Suite (ca. 25 min, g
   Läufen einen Halbsatz aus (CER 0,104/0,094, max 0,09), der nächste Lauf 0,0; Schwelle nicht angefasst (`PLAN-wayland.md`
   6e, Abschluss).
 
+- **Deutscher synthetischer Satz** (G5 von `PLAN-german-commands.md`, 6.3): `scripts/synth-german-testset.py` liest die
+  gesprochenen Zeilen von `crates/dictate-finish/tests/german/set.tsv`, spricht sie mit lokalen Stimmen (Piper, Apptor; Namen
+  und Lizenzen im Plan, M7) und legt `<id>.wav` samt `index.tsv` unter `$DICTATE_TEST_ROOT/audio/german/` ab (nicht im Repo;
+  Aufruf im Kopf des Skripts, Python mit `onnxruntime`, `numpy`, `num2words`). `tests/speech_german.rs` spielt sie wie
+  den Testsatz ab (Schritt `speech`, danach, nur wenn der Ordner da ist) und prüft je Zeile `marks` und `start`;
+  bekannte, reproduzierbare Fehlschläge mit Ursache stehen in `tests/speech/german-known-misses.tsv` (nie zum Grünmachen
+  ändern). Derselbe Test hat einen privaten Lauf (`private_set_over_pulse`, nur mit `DICTATE_PRIVATE_DIR` und
+  `DICTATE_PRIVATE_OUT`): fremde oder private Aufnahmen werden an Ort und Stelle gelesen, Texte nur in die Ausgabedatei
+  (Modus 0600), im Terminal nur Kennungen und Zeiten.
+
 - **Wayland-Tests** nur im verschachtelten niri (`tests/wayland/nested/harness.sh`: kopfloses sway, eigener
   Laufzeitordner unter `$DICTATE_TEST_ROOT/wl-run`), nie gegen die echte Sitzung, nie `niri msg` an das echte niri,
   keine uinput-Geräte; `dictate-ui` liest den Tastenzustand dort aus einer Datei (`--fake-keys`). `crates/dictate-ui/src/keys.rs`
@@ -89,9 +99,10 @@ die Schritte laufen, die ihre Änderung berührt; die volle Suite (ca. 25 min, g
   `/etc/profile.d/cuda.sh`. `build.rs` von whisper-rs-sys beobachtet `CMAKE_*`/`CUDA*` nicht: eine Änderung wirkt
   erst nach `cargo clean -p whisper-rs-sys` (nur mit Daniels Zustimmung, 10 min Bauzeit).
 - Die echte niri-Sitzung, `dictate.service` und `dictate-ui.service` nur bewusst anfassen. Tests laufen im
-  verschachtelten niri bzw. mit eigenem Socket (`DICTATE_SOCKET`), eigenem Socket von `dictate-text`
-  (`DICTATE_TEXT_SOCKET` oder eigenes `XDG_RUNTIME_DIR`; die Rust-Tests geben ihn dem Daemon über
-  `daemon::run_with_text_target`) und eigener Config (`--config`). Prozesse nur per PID
+  verschachtelten niri bzw. mit eigenem Socket (`DICTATE_SOCKET`), eigenen Sockets von `dictate-text` und
+  `dictate-actions` (`DICTATE_TEXT_SOCKET`, `DICTATE_ACTIONS_SOCKET` oder eigenes `XDG_RUNTIME_DIR`; die Rust-Tests geben
+  sie dem Daemon über `daemon::run_with_tools`, Textaktionen mit `Harness::start_actions`) und eigener Config
+  (`--config`). Prozesse nur per PID
   beenden, nie `pkill -f`.
 
 - Mehrere Agents im selben Repo: nur eigene Pfade stagen, nie `git add -A`. Keine Attributionszeilen in Commits.

@@ -24,6 +24,7 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
+use crate::config::Region;
 use crate::gui::pages::model as model_page;
 use crate::gui::theme::*;
 use crate::gui::{layout_log, widgets::*, App};
@@ -60,9 +61,26 @@ const SHORTCUTS: [(&str, &str); 8] = [
     ("Mod+Alt+Space", "Command palette"),
 ];
 
+/// Hint of General › Region.
+const REGION_HINT: &str = "Quotes, numbers, amounts, times and the spelling of the dictated text. Switzerland writes ss instead of ß in every language, German dictation uses « » and amounts like CHF 1'200.50 there; Austria and Switzerland add their own command words (\"Beistrich\"). Automatic follows the formats of the system locale (LC_ALL, LC_MONETARY, LANG: de_AT, de_CH); without a German locale the time zone decides (Europe/Vienna is Austria, Europe/Zurich and Europe/Vaduz are Switzerland), otherwise Germany. The service uses its own environment, normally the same.";
+
+/// Options of General › Region; `Automatic` names the region the system gives (locale, then time zone).
+fn region_options(auto_region: Region) -> Vec<(String, String)> {
+    let named = |region: Region| match region {
+        Region::De => "Germany",
+        Region::At => "Austria",
+        Region::Ch => "Switzerland",
+    };
+    let auto = format!("Automatic (this window: {})", named(auto_region));
+    let mut opts = vec![(crate::config::REGION_AUTO.to_string(), auto)];
+    opts.extend([Region::De, Region::At, Region::Ch].map(|r| (r.code().to_string(), format!("{} ({})", named(r), r.code()))));
+    opts
+}
+
 pub fn show(app: &mut App, ui: &mut Ui) {
     page_header(ui, "General", "Language and typing. Everything else lives on its own page.");
     let (e_lang, e_delay, e_support) = (app.err("language"), app.err("typing.delay_ms"), app.err("support_url"));
+    let e_region = app.err("region");
     let (e_output, e_kb) = (app.err("typing.output"), app.err_under("typing.keyboard_only_app_ids"));
     let bad_kb = app.err_index("typing.keyboard_only_app_ids");
     let profile_uses_whisper = model_page::any_profile_uses_engine(&app.edited, Engine::Whisper);
@@ -76,6 +94,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         let lang_hint = model_page::global_language_hint(&s.model, profile_uses_whisper);
         field(ui, "Spoken language", Some(lang_hint), e_lang.as_deref(), |ui, e| {
             combo(ui, "lang", &mut s.language, &opts, 360.0, e);
+        });
+        // The locale and the time zone do not change while the window is open: read them once
+        static AUTO_REGION: std::sync::OnceLock<Region> = std::sync::OnceLock::new();
+        let region_opts = region_options(*AUTO_REGION.get_or_init(crate::config::system_auto_region));
+        field(ui, "Region", Some(REGION_HINT), e_region.as_deref(), |ui, e| {
+            combo(ui, "region", &mut s.region, &region_opts, 360.0, e);
         });
     });
 

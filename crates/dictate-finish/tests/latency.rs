@@ -28,36 +28,43 @@
 //! over 1,000 runs. Ignored by default because timing depends on the machine; run it on a release build:
 //! `cargo test --release -p dictate-finish --test latency -- --ignored --nocapture`.
 
-use dictate_finish::{process, FinishOptions};
+use dictate_finish::{process, FinishOptions, Lang, Language, Region};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+const PARTS: &[&str] = &[
+    "Sehr geehrte Damen und Herren Komma neuer Absatz",
+    "wir haben den Bericht gelesen Punkt",
+    "Der Punkt ist wichtig und die neue Zeile bleibt leer Punkt",
+    "Kommst du morgen Fragezeichen neue Zeile",
+    "Bitte mitbringen Doppelpunkt Stifte Komma Papier Komma Kreide Punkt",
+    "Es regnet Strichpunkt wir bleiben zu Hause Punkt",
+    "Das ist ein großes Fragezeichen für uns alle Punkt",
+    "Wir kommen später an Punkt",
+    "Das kostet vierundzwanzig Euro neunzig und wir treffen uns um acht Uhr fünfzehn Punkt",
+    "Am fünften Mai zweitausendachtundzwanzig kamen fünfundzwanzigtausend Leute Punkt",
+    "Version zwei Punkt eins hat fünfzig Prozent mehr Seiten Punkt",
+    "Sie sagte Anführungszeichen auf ja Anführungszeichen zu Komma und ging Punkt",
+    "Die Liste Klammer auf Stand Mai Klammer zu ist fertig Punkt",
+    "Die Lehrer Doppelpunkt innen kommen und ja Schrägstrich nein Auslassungspunkte",
+];
+
+/// The part G4 adds: `ß`, a place of the `St.` list, the Denglisch list and a Sankt that is no place.
+const G4_PARTS: &[&str] = &[
+    "Wir fahren nach Sankt Gallen und lesen die Straße Punkt",
+    "Die E Mail und der Merge Request sind groß Punkt",
+    "Am Sankt Martins Tag gießen wir die Pflanzen Punkt",
+];
+
 /// A synthetic German dictation of exactly 300 words with commands (also brackets, quotes and gender forms), determiners, numbers and plain text.
-fn dictation() -> String {
-    const PARTS: &[&str] = &[
-        "Sehr geehrte Damen und Herren Komma neuer Absatz",
-        "wir haben den Bericht gelesen Punkt",
-        "Der Punkt ist wichtig und die neue Zeile bleibt leer Punkt",
-        "Kommst du morgen Fragezeichen neue Zeile",
-        "Bitte mitbringen Doppelpunkt Stifte Komma Papier Komma Kreide Punkt",
-        "Es regnet Strichpunkt wir bleiben zu Hause Punkt",
-        "Das ist ein großes Fragezeichen für uns alle Punkt",
-        "Wir kommen später an Punkt",
-        "Das kostet vierundzwanzig Euro neunzig und wir treffen uns um acht Uhr fünfzehn Punkt",
-        "Am fünften Mai zweitausendachtundzwanzig kamen fünfundzwanzigtausend Leute Punkt",
-        "Version zwei Punkt eins hat fünfzig Prozent mehr Seiten Punkt",
-        "Sie sagte Anführungszeichen auf ja Anführungszeichen zu Komma und ging Punkt",
-        "Die Liste Klammer auf Stand Mai Klammer zu ist fertig Punkt",
-        "Die Lehrer Doppelpunkt innen kommen und ja Schrägstrich nein Auslassungspunkte",
-    ];
-    let words: Vec<&str> = PARTS.iter().flat_map(|p| p.split_whitespace()).cycle().take(300).collect();
+/// `with_g4` replaces the tail of the cycle by [`G4_PARTS`] so the text still has 300 words.
+fn dictation(with_g4: bool) -> String {
+    let parts: Vec<&str> = if with_g4 { PARTS.iter().chain(G4_PARTS).copied().collect() } else { PARTS.to_vec() };
+    let words: Vec<&str> = parts.iter().flat_map(|p| p.split_whitespace()).cycle().take(300).collect();
     words.join(" ")
 }
 
-#[test]
-#[ignore = "timing; run with --ignored on a release build"]
-fn local_stage_p99_for_300_words() {
-    let text = dictation();
+fn measure(text: &str, lang: Lang) -> (Duration, Duration, Duration) {
     assert_eq!(text.split_whitespace().count(), 300);
     let replacements = BTreeMap::new();
     let opts = FinishOptions {
@@ -69,22 +76,51 @@ fn local_stage_p99_for_300_words() {
         profiles: &[],
         trailing_space: true,
         default_ai_mode: "",
-        lang: dictate_finish::Lang::from_code("de"),
+        lang,
     };
     // Warm-up, also builds any lazily built tables
     for _ in 0..50 {
-        std::hint::black_box(process(&opts, &text, None, None, None));
+        std::hint::black_box(process(&opts, text, None, None, None));
     }
     let mut times: Vec<Duration> = (0..1000)
         .map(|_| {
             let t = Instant::now();
-            std::hint::black_box(process(&opts, std::hint::black_box(&text), None, None, None));
+            std::hint::black_box(process(&opts, std::hint::black_box(text), None, None, None));
             t.elapsed()
         })
         .collect();
     times.sort();
-    let p50 = times[499];
-    let p99 = times[989];
-    println!("local stage, 300 words, 1000 runs: p50 {p50:?}, p99 {p99:?}, max {:?}", times[999]);
-    assert!(p99 <= Duration::from_millis(1), "p99 {p99:?} over the 1 ms budget of B5");
+    (times[499], times[989], times[999])
+}
+
+#[test]
+#[ignore = "timing; run with --ignored on a release build"]
+fn local_stage_p99_for_300_words() {
+    // The text of G1 to G3 (the baseline of the earlier measurements) and the text with the G4 stages, in DE and CH
+    let german = |region| Lang { language: Language::German, region };
+    for (name, text, lang) in [
+        ("G3 text, DE", dictation(false), german(Region::De)),
+        ("G4 text, DE", dictation(true), german(Region::De)),
+        ("G4 text, AT", dictation(true), german(Region::At)),
+        ("G4 text, CH", dictation(true), german(Region::Ch)),
+    ] {
+        let (p50, p99, max) = measure(&text, lang);
+        println!("{name}: local stage, 300 words, 1000 runs: p50 {p50:?}, p99 {p99:?}, max {max:?}");
+        assert!(p99 <= Duration::from_millis(1), "{name}: p99 {p99:?} over the 1 ms budget of B5");
+    }
+
+    // The stage of G4 alone (regional spelling and the built-in lists) on the typed text, to see its share
+    let typed = match dictate_finish::commands::apply(&dictation(true), german(Region::Ch)) {
+        dictate_finish::commands::Outcome::Text(t) => t,
+        dictate_finish::commands::Outcome::Undo => unreachable!("the dictation is no undo"),
+    };
+    let mut times: Vec<Duration> = (0..1000)
+        .map(|_| {
+            let t = Instant::now();
+            std::hint::black_box(dictate_finish::spelling::apply(std::hint::black_box(&typed), german(Region::Ch)));
+            t.elapsed()
+        })
+        .collect();
+    times.sort();
+    println!("spelling stage alone, CH, 1000 runs: p50 {:?}, p99 {:?}, max {:?}", times[499], times[989], times[999]);
 }

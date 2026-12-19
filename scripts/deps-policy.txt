@@ -213,6 +213,42 @@ dictate-guard  deny  eframe
 dictate-guard  deny  egui
 dictate-guard  deny  dictate-*
 
+# --- dictate-socket: the socket server and the peer checks that every program shares (from block 9): the private
+# directory of a socket or lock file, the uid of the other end (`SO_PEERCRED`), and the server of the tools (mode 0600
+# from the start, lock file, socket activation, uid check, connection slots, one deadline per line). A leaf crate, so
+# that the protocol and every tool may link it instead of copying it (review of block 9a, N6): it links only
+# `dictate-guard` (to wipe lines after use), `serde_json`, `libc` and `tracing`; never a program, the configuration, the
+# network, a UI or the audio server. Allow list, measured with `cargo tree -e normal,build,dev` in every set.
+dictate-socket  allow  dictate-guard
+dictate-socket  allow  serde_json
+dictate-socket  allow  serde_core
+dictate-socket  allow  itoa
+dictate-socket  allow  memchr
+dictate-socket  allow  zmij
+dictate-socket  allow  libc
+dictate-socket  allow  tracing
+dictate-socket  allow  tracing-core
+dictate-socket  allow  tracing-attributes
+dictate-socket  allow  pin-project-lite
+dictate-socket  allow  once_cell
+dictate-socket  allow  proc-macro2
+dictate-socket  allow  quote
+dictate-socket  allow  syn
+dictate-socket  allow  unicode-ident
+dictate-socket  allow  log  workspace
+# In the unified tree of the workspace (set `workspace`) cargo lists the dev dependency of the member `dictate-guard`
+# (`sha2`, the checksum of the EFF wordlist in its tests) below every crate that links it; it is never linked into
+# `dictate-socket`. Only in that set:
+dictate-socket  allow  sha2  workspace
+dictate-socket  allow  digest  workspace
+dictate-socket  allow  block-buffer  workspace
+dictate-socket  allow  crypto-common  workspace
+dictate-socket  allow  hybrid-array  workspace
+dictate-socket  allow  typenum  workspace
+dictate-socket  allow  const-oid  workspace
+dictate-socket  allow  cpufeatures  workspace
+dictate-socket  allow  cfg-if  workspace
+
 # --- dictate-net: the one HTTP/1.1 client. It links no other dictate-* crate (from block 3).
 dictate-net  deny  dictate-*
 
@@ -305,7 +341,7 @@ dictate  deny  niri-ipc
 dictate  deny  egui
 dictate  deny  eframe
 # A tool never links dictation and dictation never links a tool (from block 8; section 2.1). The root package runs
-# `dictate-text` in its tests only (a dev dependency, which these rules do not read).
+# `dictate-text` and `dictate-actions` in its tests only (dev dependencies, which these rules do not read).
 dictate  deny  dictate-text
 dictate  deny  dictate-actions
 dictate  deny  dictate-palette
@@ -443,6 +479,7 @@ dictate-ui  deny  dictate-engines
 dictate-ui  deny  dictate-net
 dictate-ui  deny  dictate-ai
 dictate-ui  deny  dictate-text
+dictate-ui  deny  dictate-actions
 dictate-ui  deny  dictate-egui-kit
 dictate-ui  deny  dictate-settings
 dictate-ui  deny  rustls*
@@ -523,3 +560,28 @@ dictate-text  deny  niri-ipc
 dictate-text  deny  wayland-*
 dictate-text  deny  eframe
 dictate-text  deny  egui
+
+# --- dictate-actions: the program for the text actions on the selection and the palette's question (from block 9). The
+# same limits as `dictate-text`: the shared leaf crates (`dictate-ai`, `dictate-guard`, `dictate-socket`) and never
+# dictation, its internals or another tool (section 2.1); it reads the configuration file itself, without `dictate-config`.
+dictate-actions  deny  dictate
+dictate-actions  deny  dictate-core
+dictate-actions  deny  dictate-engines
+dictate-actions  deny  dictate-finish
+dictate-actions  deny  dictate-protocol
+dictate-actions  deny  dictate-config
+dictate-actions  deny  dictate-models
+dictate-actions  deny  dictate-ui
+dictate-actions  deny  dictate-settings
+dictate-actions  deny  dictate-hotkey
+dictate-actions  deny  dictate-text
+dictate-actions  deny  dictate-palette
+dictate-actions  deny  dictate-diagnose
+dictate-actions  deny  whisper-rs*
+dictate-actions  deny  ort
+dictate-actions  deny  libpulse*
+dictate-actions  deny  gtk4*
+dictate-actions  deny  niri-ipc
+dictate-actions  deny  wayland-*
+dictate-actions  deny  eframe
+dictate-actions  deny  egui

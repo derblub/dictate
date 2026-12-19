@@ -35,7 +35,7 @@
 //!   Änderungen gehört zur Änderung (sonst zerfiele „ein neuer Satz“ in drei markierte Wörter mit zwei unmarkierten
 //!   Lücken); je Änderungsgruppe erst das Gelöschte, dann das Eingefügte.
 //!
-//! Std-only und ohne `crate::pipeline`: `dictate-settings` bindet `actions/` per Pfad ein. Der Text ist die Markierung
+//! Std-only (moved from the daemon of dictation into `dictate-actions` in phase 1, block 9). Der Text ist die Markierung
 //! bzw. das KI-Ergebnis: nie loggen.
 
 use std::collections::HashMap;

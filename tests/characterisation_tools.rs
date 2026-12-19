@@ -201,7 +201,7 @@ fn act_requests_reply_shapes() {
         }
         Resp::ok(json!({"message": {"content": "An invented rewrite."}, "done_reason": "stop"}))
     });
-    let h = Harness::start(act_cfg(&m.url));
+    let h = Harness::start_actions(act_cfg(&m.url));
     h.wait_state("idle");
     let mut rec = Rec::default();
     let g = rec.go_masked(&h, json!({"cmd": "act_grab", "text": "An invented\nselection of two lines.", "app": "firefox"}), Mode::Shape, &[]);
@@ -231,7 +231,7 @@ fn act_requests_reply_shapes() {
     rec.go(&h, json!({"cmd": "act_result", "id": id_of(&g2)}), Mode::Exact);
     rec.go(&h, json!({"cmd": "act_clear"}), Mode::Exact);
     // switched off: every request answers the same error
-    let off = Harness::start(quick_cfg());
+    let off = Harness::start_actions(quick_cfg());
     off.wait_state("idle");
     rec.go(&off, json!({"cmd": "act_grab", "text": "x"}), Mode::Exact);
     rec.go(&off, json!({"cmd": "act_run", "id": "1", "action": "explain"}), Mode::Exact);

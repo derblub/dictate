@@ -10,8 +10,8 @@ description = "Local live dictation for niri on Wayland (whisper.cpp, CUDA)"
 # `cargo build`, `cargo test` and `cargo clippy` at the root cover every member, as before the split covered every file.
 [workspace]
 resolver = "2"
-members = [".", "crates/dictate-ai", "crates/dictate-ai-config", "crates/dictate-config", "crates/dictate-core", "crates/dictate-egui-kit", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-gtk-kit", "crates/dictate-guard", "crates/dictate-hotkey", "crates/dictate-models", "crates/dictate-net", "crates/dictate-protocol", "crates/dictate-settings", "crates/dictate-text", "crates/dictate-ui"]
-default-members = [".", "crates/dictate-ai", "crates/dictate-ai-config", "crates/dictate-config", "crates/dictate-core", "crates/dictate-egui-kit", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-gtk-kit", "crates/dictate-guard", "crates/dictate-hotkey", "crates/dictate-models", "crates/dictate-net", "crates/dictate-protocol", "crates/dictate-settings", "crates/dictate-text", "crates/dictate-ui"]
+members = [".", "crates/dictate-actions", "crates/dictate-ai", "crates/dictate-ai-config", "crates/dictate-config", "crates/dictate-core", "crates/dictate-egui-kit", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-gtk-kit", "crates/dictate-guard", "crates/dictate-hotkey", "crates/dictate-models", "crates/dictate-net", "crates/dictate-protocol", "crates/dictate-settings", "crates/dictate-socket", "crates/dictate-text", "crates/dictate-ui"]
+default-members = [".", "crates/dictate-actions", "crates/dictate-ai", "crates/dictate-ai-config", "crates/dictate-config", "crates/dictate-core", "crates/dictate-egui-kit", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-gtk-kit", "crates/dictate-guard", "crates/dictate-hotkey", "crates/dictate-models", "crates/dictate-net", "crates/dictate-protocol", "crates/dictate-settings", "crates/dictate-socket", "crates/dictate-text", "crates/dictate-ui"]
 
 [workspace.package]
 version = "0.4.0"
@@ -68,6 +68,9 @@ dictate-ui = { path = "crates/dictate-ui" }
 # The daemon tests run the AI rewriting program in-process (`dictate_text::server::Running`) and talk to it only over its
 # socket, as dictation does; no type of it is used (plan, block 8: neither side links the other's types)
 dictate-text = { path = "crates/dictate-text" }
+# `dictate-actions` (phase 1, block 9) in-process for the tests of the forward and the agreement of its configuration
+# reader; reached only over its socket, as dictation does
+dictate-actions = { path = "crates/dictate-actions" }
 # writes the section [ai] for that program in the test harness
 toml = "1.2"
 

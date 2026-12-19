@@ -5,7 +5,7 @@ id	prüft	vorlesen	erwartet
 t01	kurz, Anfang/Ende	Test eins, zwei, drei.	Test 1, 2, 3.
 t02	sehr kurz	Ja.	Ja.
 t03	Umlaute, ß	Größere Änderungen übernehmen wir erst nach Rücksprache mit Frau Müller.	Größere Änderungen übernehmen wir erst nach Rücksprache mit Frau Müller.
-t04	Zahlen, Datum, Uhrzeit, Geld	Am dreiundzwanzigsten Oktober zweitausendsechsundzwanzig um vierzehn Uhr dreißig kostet das Paket tausendzweihundertneunundvierzig Euro.
+t04	Zahlen, Datum, Uhrzeit, Geld	Am dreiundzwanzigsten Oktober zweitausendsechsundzwanzig um vierzehn Uhr dreißig kostet das Paket tausendzweihundertneunundvierzig Euro.	Am 23. Oktober 2026 um 14:30 kostet das Paket 1.249 €.
 t05	Fachbegriffe	Der Daemon schickt die Antwort per Socket an das Awesome-Modul, danach läuft Cargo Build im Release-Modus.
 t06	Englisch	Please review the pull request before Friday, the deployment pipeline is still failing.	Please review the pull request before Friday, the deployment pipeline is still failing.
 t07	Deutsch mit Anglizismen, Frage	Kannst du das Feature-Flag im Backend deaktivieren und danach das Deployment neu starten?	Kannst du das Feature-Flag im Backend deaktivieren und danach das Deployment neu starten?

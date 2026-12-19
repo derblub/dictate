@@ -26,7 +26,7 @@
 
 //! Seite Actions: Textaktionen auf der Markierung (`[actions]`, `features.actions`). Server und KI-Modi kommen von der
 //! Seite AI; hier stehen Modell, Grenzen, Geheimnisfilter, Antwortsprache, Terminals und die Prompts der eingebauten
-//! Aktionen (Katalog `crate::actions::BUILTIN`, Arten des Filters `crate::actions::secrets::KINDS`).
+//! Aktionen (Katalog `dictate::config::actions::BUILTIN`, Arten des Filters `dictate_guard::secrets::KINDS`).
 
 use crate::config::{ACTIONS_MAX_CHARS, ACTIONS_MAX_TIMEOUT_MS};
 use crate::gui::pages::{ai::guard_note, general::LANGUAGES};

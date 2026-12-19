@@ -1169,7 +1169,7 @@ fn the_symptom_is_one_filtered_line_in_the_header_and_part_of_what_is_sent() {
     assert!(r.text.find(SYMPTOM_LABEL) < r.text.find(&format!("=== {id} ")), "{}", r.text);
     assert_eq!(r.sections.len(), 1);
     // das Netz vor dem Senden findet nichts mehr (sonst sperrte `ask_diagnosis` jeden Bericht mit Symptom)
-    assert!(crate::actions::secrets::residue(&r.text).is_empty(), "{:?}", crate::actions::secrets::residue(&r.text));
+    assert!(dictate_guard::secrets::residue(&r.text).is_empty(), "{:?}", dictate_guard::secrets::residue(&r.text));
     let v = r.symptom.clone().expect("symptom view");
     assert_eq!(v.redactions.iter().map(|r| r.count).sum::<usize>(), 1, "{:?}", v.redactions);
     assert_eq!(v.pseudonyms, [(Category::Host, 1)]);

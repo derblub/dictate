@@ -72,3 +72,14 @@ Das steht in Anführungszeichen oben im Text.
 Sie schreibt es ohne Unterstrich.
 Die Mannschaft holte drei Punkte.
 Bitte beachte folgende drei Punkte.
+# G4: vocabulary of Austria and Switzerland, feasts and loanwords are never corrected or joined
+Im Jänner und im Feber ist es heuer kalt.
+Wir kaufen Marillen, Karfiol und Kren und ein Sackerl Obers.
+Das Velo steht am Trottoir vor dem Spital.
+Wir parkieren und grillieren am Wochenende.
+Am Sankt Martins Tag gehen wir mit Laternen.
+Sankt Martin und Sankt Nikolaus kommen im Winter.
+Sankt Augustin liegt bei Bonn.
+Das Open Source Projekt hat ein Meeting und ein Deployment.
+Ich habe den Branch gemergt, gepusht und upgedatet.
+Die E-Mail und die Email sind angekommen.

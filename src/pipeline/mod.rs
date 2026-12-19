@@ -59,7 +59,7 @@ pub fn process(cfg: &Config, raw: &str, app: Option<&str>, last_typed: Option<&T
 
 /// [`process`] with the target of `dictate-text` (phase 1, block 8, decision D2): the final text of a session with an AI
 /// mode goes there and the answer is typed; when the program is missing, refuses, does not answer in time or answers with
-/// an error, the local text stays and the `error` event says why ([`crate::text_tool::Failure::event_message`]).
+/// an error, the local text stays and the `error` event says why ([`crate::text_tool::event_message`]).
 pub fn process_with(
     cfg: &Config,
     raw: &str,
@@ -77,12 +77,14 @@ pub fn process_with(
         profiles: &cfg.profiles,
         trailing_space: cfg.typing.trailing_space,
         default_ai_mode: &cfg.ai.default_mode,
-        lang: dictate_finish::Lang::from_code(&cfg.language),
+        // Region (decision D5): the key `region`, or with `auto` the system locale; the commands, quotes, numbers and
+        // spelling of Austria and Switzerland all hang on it
+        lang: dictate_finish::Lang::from_code(&cfg.language).with_region(cfg.region()),
     };
     let mut rewrite = |mode: &str, input: &str| match text.rewrite(mode, input, crate::text_tool::rewrite_wait(&cfg.ai, mode), cancel) {
         Ok(t) => Rewrite::Text(t),
         Err(crate::text_tool::Failure::Cancelled) => Rewrite::Cancelled,
-        Err(e) => Rewrite::Failed(e.event_message()),
+        Err(e) => Rewrite::Failed(crate::text_tool::event_message(&e)),
     };
     let rewrite: Option<dictate_finish::RewriteStep> = if cfg.features.ai { Some(&mut rewrite) } else { None };
     dictate_finish::process(&opts, raw, app, last_typed, rewrite)
@@ -192,6 +194,21 @@ mod tests {
         assert_eq!(p(&c, "Ich nutze Post Gress Punkt", None, None).text, "Ich nutze PostgreSQL. ");
         c.features.vocabulary = false;
         assert_eq!(p(&c, "Ich nutze Post Gress Punkt", None, None).text, "Ich nutze Post Gress. ");
+    }
+
+    /// G4, decision D5: the configuration key `region` reaches the finish stage. The same spoken text in DE, AT and CH
+    /// (quotes, currency, spelling, the regional comma word), and `auto` follows the locale.
+    #[test]
+    fn region_reaches_the_finish_stage() {
+        let raw = "Liebe Grüße Beistrich er sagte Anführungszeichen auf Das kostet vierundzwanzig Euro neunzig Anführungszeichen zu";
+        let with = |region: &str| Config { region: region.into(), ..Config::default() };
+        assert_eq!(p(&with("DE"), raw, None, None).text, "Liebe Grüße Beistrich er sagte „Das kostet 24,90 €“ ");
+        assert_eq!(p(&with("AT"), raw, None, None).text, "Liebe Grüße, er sagte „Das kostet 24,90 €“ ");
+        assert_eq!(p(&with("CH"), raw, None, None).text, "Liebe Grüsse Beistrich er sagte «Das kostet EUR 24.90» ");
+        // `auto` is the region of the locale, the key stays out of the way of an explicit value
+        let auto = with("auto");
+        assert_eq!(auto.region_in("de_CH.UTF-8"), crate::config::Region::Ch);
+        assert_eq!(with("AT").region_in("de_CH.UTF-8"), crate::config::Region::At);
     }
 
     #[test]
