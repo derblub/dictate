@@ -30,12 +30,18 @@
 //! - [`palette`]: the colours of the Noctalia palette file (path, parser, fallback, sizes).
 //! - [`wave`]: the pixel wave of the overlay, the same in the settings page of the overlay.
 //! - [`fsutil`]: reading regular files with a size limit.
+//! - [`gate`], [`markdown`] and [`panel`] (block 9c): the input gate of the panels, the markdown subset of the answers
+//!   and the items, keys and placement math that the panels of text actions, diagnosis and command palette share.
 //!
-//! GTK code (layer-shell panel, markdown view) joins this crate when a second GTK program needs it, in the blocks of the
-//! tools.
+//! The GTK window of the panels is the crate `dictate-gtk-panel`, not a feature of this one: with resolver 2 a feature
+//! that `dictate-ui` turns on holds for the whole workspace build, and `dictate-settings` and `dictate-egui-kit`, which
+//! link this crate, deny `gtk4*` in that build too (decision of 19.12.2026 in the plan, block 9).
 
 pub mod fsutil;
+pub mod gate;
+pub mod markdown;
 pub mod palette;
+pub mod panel;
 pub mod wave;
 // the guard of the test directories, shared by the tests of every crate (only for tests, std only)
 #[cfg(test)]

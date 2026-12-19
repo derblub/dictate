@@ -440,10 +440,11 @@ dictate-config  deny  egui
 # No allow lists: GTK and egui bring large trees, and `dictate-guard` has dev dependencies of its own that the workspace
 # tree would count.
 
-# dictate-gtk-kit: palette, wave and file helpers; no core, engine, AI client or wire protocol (plan 2.1). It has no GTK
-# code yet. When GTK code moves in, the kit splits or the GTK parts go behind a cargo feature that `dictate-settings` and
-# `dictate-egui-kit` do not enable (plan 2.1); no rule below is relaxed for it (`dictate-egui-kit` and `dictate-settings`
-# deny `gtk4*`).
+# dictate-gtk-kit: palette, wave, file helpers and the plain parts of the panels (gate, markdown, items, placement); no
+# core, engine, AI client or wire protocol (plan 2.1). No GTK code: the GTK window of the panels is the crate
+# `dictate-gtk-panel` (block 9c, decision of 19.12.2026). A cargo feature of this kit would not do: with resolver 2 a
+# feature that `dictate-ui` turns on holds in the `workspace` set, where `dictate-egui-kit` and `dictate-settings`, which
+# link the kit, deny `gtk4*`. From block 9c the kit denies `gtk4*` and the panel crate itself, in every set.
 dictate-gtk-kit  deny  dictate-core
 dictate-gtk-kit  deny  dictate-engines
 dictate-gtk-kit  deny  dictate-ai
@@ -456,6 +457,42 @@ dictate-gtk-kit  deny  httparse
 dictate-gtk-kit  deny  whisper-rs*
 dictate-gtk-kit  deny  ort
 dictate-gtk-kit  deny  libpulse*
+dictate-gtk-kit  deny  gtk4*
+dictate-gtk-kit  deny  niri-ipc
+dictate-gtk-kit  deny  dictate-gtk-panel
+
+# dictate-gtk-panel: the GTK window of the panels (block 9c), linked by `dictate-ui` only. Everything the plain kit denies,
+# and no compositor client (the program passes the niri calls in), no egui, no program, no tool and no audio server.
+dictate-gtk-panel  deny  dictate
+dictate-gtk-panel  deny  dictate-core
+dictate-gtk-panel  deny  dictate-engines
+dictate-gtk-panel  deny  dictate-finish
+dictate-gtk-panel  deny  dictate-models
+dictate-gtk-panel  deny  dictate-ai
+dictate-gtk-panel  deny  dictate-ai-config
+dictate-gtk-panel  deny  dictate-protocol
+dictate-gtk-panel  deny  dictate-socket
+dictate-gtk-panel  deny  dictate-net
+dictate-gtk-panel  deny  dictate-config
+dictate-gtk-panel  deny  dictate-egui-kit
+dictate-gtk-panel  deny  dictate-ui
+dictate-gtk-panel  deny  dictate-settings
+dictate-gtk-panel  deny  dictate-hotkey
+dictate-gtk-panel  deny  dictate-text
+dictate-gtk-panel  deny  dictate-actions
+dictate-gtk-panel  deny  dictate-palette
+dictate-gtk-panel  deny  dictate-diagnose
+dictate-gtk-panel  deny  rustls*
+dictate-gtk-panel  deny  socket2
+dictate-gtk-panel  deny  httparse
+dictate-gtk-panel  deny  url
+dictate-gtk-panel  deny  webpki-roots
+dictate-gtk-panel  deny  whisper-rs*
+dictate-gtk-panel  deny  ort
+dictate-gtk-panel  deny  libpulse*
+dictate-gtk-panel  deny  niri-ipc
+dictate-gtk-panel  deny  eframe
+dictate-gtk-panel  deny  egui
 
 # dictate-egui-kit: theme, fonts and widgets of the settings windows; as the other kit, and no GTK.
 dictate-egui-kit  deny  dictate-core
@@ -472,6 +509,7 @@ dictate-egui-kit  deny  ort
 dictate-egui-kit  deny  libpulse*
 dictate-egui-kit  deny  gtk4*
 dictate-egui-kit  deny  niri-ipc
+dictate-egui-kit  deny  dictate-gtk-panel
 
 # dictate-ui: the overlay. No speech core, no engine, no network, no audio server and no egui.
 dictate-ui  deny  dictate-core
@@ -507,6 +545,7 @@ dictate-settings  deny  dictate-text
 dictate-settings  deny  dictate-actions
 dictate-settings  deny  dictate-palette
 dictate-settings  deny  dictate-diagnose
+dictate-settings  deny  dictate-gtk-panel
 
 # dictate-hotkey: a short-lived client of the control socket. Everything else of dictate is forbidden, and no UI, no network.
 dictate-hotkey  deny  dictate
@@ -525,6 +564,7 @@ dictate-hotkey  deny  dictate-ai
 dictate-hotkey  deny  dictate-net
 dictate-hotkey  deny  dictate-gtk-kit
 dictate-hotkey  deny  dictate-egui-kit
+dictate-hotkey  deny  dictate-gtk-panel
 dictate-hotkey  deny  rustls*
 dictate-hotkey  deny  socket2
 dictate-hotkey  deny  httparse

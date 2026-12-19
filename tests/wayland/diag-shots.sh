@@ -70,7 +70,7 @@ nested_spawn logind env DBUS_SESSION_BUS_ADDRESS="$DBUS_SYSTEM_BUS_ADDRESS" FAKE
 nested_wait 5 grep -q ready "$D/logind.log" || { echo "FAILED: fake logind"; exit 1; }
 # Programme der Palette nur aus einem leeren Ordner (L22): hier wird nichts gestartet, nie der echte Suchpfad
 mkdir -p "$D/fakes"
-nested_spawn ui env DICTATE_LOG=dictate_ui=debug,info NIRI_SOCKET="$NESTED_NIRI_SOCKET" XDG_SESSION_ID=2 "$UI" run --fake-keys "$D/keys" --fake-programs "$D/fakes"
+nested_spawn ui env DICTATE_LOG=dictate_ui=debug,dictate_gtk_panel=debug,info NIRI_SOCKET="$NESTED_NIRI_SOCKET" XDG_SESSION_ID=2 "$UI" run --fake-keys "$D/keys" --fake-programs "$D/fakes"
 nested_wait 10 test -S "$NESTED_RT/dictate/ui.sock" || { echo "FAILED: dictate-ui"; exit 1; }
 nested_wait 5 grep -q 'connected to the daemon' "$UI_LOG"
 

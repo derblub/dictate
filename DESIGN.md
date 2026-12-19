@@ -51,7 +51,7 @@ Deckkräfte als Konstanten: `crates/dictate-egui-kit/src/theme.rs` (`CHIP_FILL`,
 Einstellungsfenster liest Farben nur über `theme::th()`; `Theme` ist die einzige Stelle, an der Rollen zu Farben werden.
 
 Auf gefüllten Akzentflächen steht in beiden Programmen `on_primary`, nie `surface` (Entscheidung 22; Test
-`text_on_the_accent_is_on_primary` in `crates/dictate-ui/src/bin/dictate-ui/panel.rs`).
+`text_on_the_accent_is_on_primary` in `crates/dictate-gtk-panel/src/lib.rs`).
 
 ### Kontrast
 
@@ -111,7 +111,7 @@ Abgeschaltete Bedienelemente (30 % bzw. 50 %) treten bewusst zurück und sind au
 
 ## Panels und Befehlspalette (`dictate-ui`)
 
-GTK-Fenster mit `app_id` `dictate-panel`, CSS aus den Rollen (`crates/dictate-ui/src/bin/dictate-ui/panel.rs`, `panel_css`): Grund
+GTK-Fenster mit `app_id` `dictate-panel`, CSS aus den Rollen (`crates/dictate-gtk-panel/src/lib.rs`, `css`): Grund
 `surface`, Rand 1 px `outline_variant`, Ecken 12; Kopf mit Titel in `on_surface_variant` (0,85 em, 600), Zeilen
 40 px hoch mit Ecken 8, aktive Zeile `primary` 16 %, Kürzel als Chip (Mono 0,85 em, Rahmen `outline_variant`, Ecken
 4), Hauptknopf `primary` mit Text `on_primary`, Zweitknopf mit Rahmen, Vorschau- und Codeflächen `outline_variant` 45 %, Geheimnis-Warnung

@@ -203,7 +203,7 @@ mod tests {
         assert!(c.contains("Command::new(x)") && !c.contains("hidden"), "{c}");
         assert!(code("a // b\n#[cfg(test)]\nmod tests {\nhidden }").starts_with("a "));
         // jedes Modul mit Testmodul wird genau dort geschnitten
-        for (name, src) in MODULES {
+        for &(name, src) in MODULES.iter().chain(&SHARED) {
             if let Some(i) = test_module(src) {
                 assert!(src[i..].lines().take(3).any(|l| l.starts_with("mod tests")), "{name}");
             }
@@ -211,8 +211,9 @@ mod tests {
     }
 
     /// Alle Module des Binaries (`sources_stay_apart` prüft die Liste gegen den Ordner; ein neues muss dazu)
-    const MODULES: [(&str, &str); 19] = [
+    const MODULES: [(&str, &str); 20] = [
         ("act.rs", include_str!("act.rs")),
+        ("act_view.rs", include_str!("act_view.rs")),
         ("app.rs", include_str!("app.rs")),
         ("clip.rs", include_str!("clip.rs")),
         ("diag.rs", include_str!("diag.rs")),
@@ -233,19 +234,24 @@ mod tests {
         ("wl.rs", include_str!("wl.rs")),
     ];
 
+    /// The window of the panels, part of this binary until block 9c (`panel.rs`) and now the crate `dictate-gtk-panel`,
+    /// which only `dictate-ui` links: the same checks as the modules above (no process, no clipboard, no PRIMARY)
+    const SHARED: [(&str, &str); 1] = [("dictate-gtk-panel/src/lib.rs", include_str!("../../../../dictate-gtk-panel/src/lib.rs"))];
+
     /// Keine Shell (Sicherheitsregel 4, CLAUDE.md „Keine Shell“; bis W7 prüfte der Xephyr-Test das für Lua): Prozesse
     /// nur mit festem Programmnamen und argv, nie `sh -c`, nie die Kommandozeilen-Helfer von glib/gio, und die
     /// niri-Kürzel nie mit `spawn-sh`. Seit W5 (Palette, 6g Regel 3) genau zwei Ausnahmen mit nicht festem Programm,
     /// beide nur mit einem über den Suchpfad aufgelösten absoluten Pfad (`ui::pal_exec::Exe`/`Launch`, deren Felder nur
     /// `pal_exec` setzen kann): ein `Command::new(exe.path())` in `pal_host.rs` (Kurzläufer) und ein `Action::Spawn` in
     /// `niri.rs` (langlebige Programme, E10); `SpawnSh` nirgends. Die Teile ohne GTK (Bibliothek des Pakets,
-    /// `dictate-gtk-kit`, `ctl.rs` in `dictate-protocol`) starten gar keinen Prozess
+    /// `dictate-gtk-kit`, `ctl.rs` in `dictate-protocol`) und das Fenster der Panels (`dictate-gtk-panel`, block 9c)
+    /// starten gar keinen Prozess
     #[test]
     fn no_shell_anywhere() {
         const SHELLS: [&str; 5] = ["sh", "bash", "zsh", "dash", "fish"];
         let mut dynamic = Vec::new();
         let mut spawns = 0;
-        for (name, src) in MODULES {
+        for &(name, src) in MODULES.iter().chain(&SHARED) {
             let c = code(src);
             for (i, _) in c.match_indices("Command::new(") {
                 let arg = c[i + "Command::new(".len()..].trim_start();
@@ -279,9 +285,10 @@ mod tests {
         let niri = code(include_str!("niri.rs"));
         assert!(niri.contains("pub fn spawn_at(path: &Path, launch: Launch)"));
         // die Teile ohne GTK (die Bibliothek dieses Pakets, die Teile in `dictate-gtk-kit` und der Steuer-Socket in
-        // `dictate-protocol`) starten nichts
+        // `dictate-protocol`) und das Fenster der Panels in `dictate-gtk-panel` (bis block 9c `panel.rs` hier) starten
+        // nichts
         let mut seen = 0;
-        for dir in ["src", "../dictate-gtk-kit/src", "../dictate-protocol/src"] {
+        for dir in ["src", "../dictate-gtk-kit/src", "../dictate-gtk-panel/src", "../dictate-protocol/src"] {
             for e in std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir)).unwrap() {
                 let path = e.unwrap().path();
                 // `dictate-protocol` hat nur `ctl.rs` mit dem Kürzel-Client zu diesem Zweck; sein Draht-Client spricht den Daemon
@@ -313,7 +320,7 @@ mod tests {
             .filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "rs"))
             .count();
         assert_eq!(listed, on_disk, "list every module of dictate-ui here");
-        for (name, src) in files {
+        for &(name, src) in files.iter().chain(&SHARED) {
             let c = code(src);
             let uses = |pat: &str| c.contains(pat);
             if uses("st.selection") || uses(".selection.") {
@@ -335,7 +342,7 @@ mod tests {
         // CLIPBOARD als Text nur für `explain_clipboard` (Lesart L8): gelesen in `clip.rs`, aufgerufen genau einmal im
         // Ausgabe-Thread, angefordert genau einmal in `act.rs` und dort nur für die Quelle `clipboard`
         let count = |name: &str, pat: &str| files.iter().filter(|(n, _)| *n == name).map(|(_, src)| code(src).matches(pat).count()).sum::<usize>();
-        for (name, src) in files {
+        for &(name, src) in files.iter().chain(&SHARED) {
             let c = code(src);
             if c.contains("read_clipboard_text(") {
                 assert!(["clip.rs", "output.rs"].contains(&name), "{name} reads the clipboard as text");

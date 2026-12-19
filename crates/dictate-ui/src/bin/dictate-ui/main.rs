@@ -55,6 +55,7 @@ use dictate_ui as ui;
 use dictate_ui::selection;
 
 mod act;
+mod act_view;
 mod app;
 mod clip;
 mod diag;

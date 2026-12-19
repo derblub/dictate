@@ -99,7 +99,7 @@ impl PanelUi {
         let t0 = Instant::now();
         // gleicher Bericht in der Vorschau (↑/↓, Hover, Feld): der Bericht bleibt stehen, samt Messung (bei 48 KiB
         // kostete das Messen des neuen Berichts rund 650 ms)
-        let shown_preview = self.shown.as_ref().is_some_and(|(s, v)| *s == Source::Diagnose && v == "Preview");
+        let shown_preview = self.shown().is_some_and(|(s, v)| *s == Source::Diagnose && v == "Preview");
         let keep = (d.view == View::Preview && shown_preview)
             .then(|| self.report.as_ref().filter(|r| Some(&r.key) == report_key(d).as_ref()).map(|r| r.doc.clone().upcast::<gtk::Widget>()))
             .flatten();
@@ -178,7 +178,7 @@ impl PanelUi {
         let enabled = d.items().iter().find(|i| i.id == "symptom").is_some_and(|i| i.enabled);
         self.field.set_sensitive(enabled);
         self.field_box.set_visible(true);
-        self.items.insert("symptom".into(), self.field.clone().upcast());
+        self.insert_item("symptom".into(), self.field.clone().upcast());
     }
 
     fn row(&mut self, r: Row) -> gtk::Box {
@@ -207,7 +207,7 @@ impl PanelUi {
         if r.enabled {
             clickable(&row, &r.id, &self.tx);
         }
-        self.items.insert(r.id, row.clone().upcast());
+        self.insert_item(r.id, row.clone().upcast());
         self.body.append(&row);
         row
     }
@@ -323,12 +323,12 @@ impl PanelUi {
         let secs = label("", &["dp-meta"]);
         row.append(&secs);
         self.body.append(&row);
-        self.secs = Some(secs);
+        self.set_secs(secs);
     }
 
     /// Sekundentakt der Diagnose: nur das Label, kein Neuaufbau
     pub fn update_diag_secs(&self, d: &DiagPanel) {
-        let Some(l) = &self.secs else { return };
+        let Some(l) = self.secs() else { return };
         match d.view {
             View::Progress => {
                 if let Some(p) = &d.progress {
@@ -476,13 +476,17 @@ impl PanelUi {
     /// Köpfe der Abschnitte: gewählt (hinterlegt, Balken), neu aus der Prüfrunde (Balken); Bedienflächen eintragen
     fn style_heads(&mut self, d: &DiagPanel) {
         let Some(r) = &self.report else { return };
+        let mut heads = Vec::with_capacity(r.targets.len());
         for t in &r.targets {
             let active = d.sec.as_deref() == Some(t.section.as_str());
             let fresh = d.new_ids.contains(&t.section);
             let set = |c: &str, on: bool| if on { t.head.add_css_class(c) } else { t.head.remove_css_class(c) };
             set("active", active);
             set("bar", active || fresh);
-            self.items.insert(format!("sec:{}", t.section), t.head.clone());
+            heads.push((format!("sec:{}", t.section), t.head.clone()));
+        }
+        for (id, head) in heads {
+            self.insert_item(id, head);
         }
     }
 
@@ -568,7 +572,7 @@ impl PanelUi {
                 let id = format!("ev:{}:{}", fi + 1, ei + 1);
                 let l = label(&format!("→ Evidence {}", e.text()), &["dp-ev"]);
                 clickable(&l, &id, &self.tx);
-                self.items.insert(id, l.clone().upcast());
+                self.insert_item(id, l.clone().upcast());
                 self.body.append(&l);
             }
         }

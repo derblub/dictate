@@ -47,7 +47,7 @@
 //! `item:4`, `check:2`, `ev:1:2`), Abschnitte ihre Kennung `S<n>`.
 
 use crate::gate::Gate;
-use crate::panel::{plural, Item, ItemKind, Mods, Scroll, DAEMON_DOWN, SHOW_DELAY};
+use dictate_gtk_kit::panel::{plural, Item, ItemKind, Mods, Scroll, DAEMON_DOWN, SHOW_DELAY};
 use dictate_guard::{wipe, SecretText};
 use dictate_protocol::Request;
 use serde_json::Value;

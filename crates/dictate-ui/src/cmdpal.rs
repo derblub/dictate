@@ -60,7 +60,7 @@
 use crate::diag_panel::CallErr;
 use crate::gate::{Gate, IDLE};
 use crate::pal_exec::{Candidate, Class, ExecPrefs};
-use crate::panel::Mods;
+use dictate_gtk_kit::panel::Mods;
 use dictate_guard::wipe;
 use serde_json::Value;
 use std::time::{Duration, Instant};
@@ -79,7 +79,7 @@ pub const RUN_MAX: Duration = Duration::from_secs(2);
 /// Anfang der Meldung des Daemons, wenn die Palette aus ist (neutral, nicht rot)
 pub const OFF_PREFIX: &str = "The command palette is off";
 /// Meldung, wenn der Daemon fehlt (wie bei den anderen Panels)
-pub const DAEMON_DOWN: &str = crate::panel::DAEMON_DOWN;
+pub const DAEMON_DOWN: &str = dictate_gtk_kit::panel::DAEMON_DOWN;
 const DAEMON_DOWN_BODY: &str = "Start it with: systemctl --user start dictate";
 const RETRY_AI: &str = "Edit the input, or press Enter to try again.";
 
