@@ -86,6 +86,12 @@ cannot read gives the error `configuration: <file>: <field>: <message>`; the mes
 a value of the wrong type. The key is read from `api_key_file` for each call, by this program only, and goes only to
 the provider.
 
+Because the program reads the file itself, two edits by hand behave differently from the daemon, which reads it only
+at start and on `reload`: a file made invalid by hand leaves the daemon on its old configuration after `reload`, while
+every text action answers `configuration: …` until the file is fixed; and a hand edit of `[actions]` takes effect at the
+next request, while the overlay takes `actions.timeout_ms` for its own wait from the daemon until the next `reload`.
+Changes through the settings window have neither effect: the daemon writes the file at once, as a whole.
+
 Dictation and the program must read the same file, as for `dictate-text`:
 
 - Without `DICTATE_ACTIONS_SOCKET`, dictation forwards only when its own configuration file is the default one (the

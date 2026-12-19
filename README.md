@@ -1060,9 +1060,11 @@ leaving about 120 MB of CUDA context and about 0.2 % CPU from the CUDA driver th
   other subcommands talk to the running `dictate-ui` the same way.
 - `dictate-settings` is the settings window (egui); it also talks to the daemon only through the socket.
 - `dictate-text` (AI post-processing) and `dictate-actions` (text actions and the palette's `?question`) are small
-  programs that start on demand through their socket units. They alone read the API key file and reach the AI
-  provider, in a sandbox without write access; the daemon forwards requests to them over their sockets and never sends
-  text as an argument, environment variable or file.
+  programs that start on demand through their socket units. For AI post-processing and text actions they alone read
+  the API key file and reach the AI provider, in a sandbox without write access; the daemon forwards requests to them
+  over their sockets and never sends text as an argument, environment variable or file. Until the command palette and
+  the diagnosis move into programs of their own, the daemon still reads the key and calls the provider for them (see
+  [docs/systemd-hardening.md](docs/systemd-hardening.md)).
 
 ## Development
 
