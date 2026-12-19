@@ -2063,7 +2063,8 @@ format_numbers = \"yes\"
     /// The time zone fallback of `auto` is prepared and switched off ([`TIMEZONE_FALLBACK`]).
     #[test]
     fn timezone_fallback_is_prepared_and_off() {
-        assert!(!TIMEZONE_FALLBACK, "Daniel decides; nox switches it on");
+        // Daniel decides; nox switches it on
+        const { assert!(!TIMEZONE_FALLBACK) };
         for (zone, want) in [
             ("Europe/Vienna", Some(Region::At)),
             ("Europe/Zurich", Some(Region::Ch)),
