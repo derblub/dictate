@@ -726,7 +726,8 @@ impl Out {
     }
 
     /// A pause comma of the recognizer right before a bracket or quote is no text. A comma from a spoken `Komma`
-    /// carries [`KEEP`] and stays.
+    /// carries [`KEEP`] and stays here; before a bracket or a dash [`Out::drop_comma`] drops it too (decision of
+    /// 19.12.2026).
     fn drop_pause_comma(&mut self) {
         self.trim_spaces();
         if self.ends_with_whisper_mark() && self.s.ends_with(',') {
@@ -1532,6 +1533,9 @@ mod tests {
         ] {
             assert_eq!(run_in(same, at), same, "{same:?}");
         }
+        // the limit: with a sentence mark at the end of the dictation the noun reads like the recognizer form
+        // `bei Strich-Danke.` (w11), which the text cannot tell apart
+        assert_eq!(run_in("Das zahlt man bei Strich-Code.", at), "Das zahlt man, Code.");
         for same in ["Das passt bei Strich danke", "Das passt bei Strich-danke"] {
             assert_eq!(run_in(same, de), same);
         }

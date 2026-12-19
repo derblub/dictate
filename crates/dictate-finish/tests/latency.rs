@@ -179,3 +179,33 @@ fn comma_openers_stay_linear() {
         assert!(p99 <= budget / 2, "{name}: p99 {p99:?} over half the budget {budget:?}");
     }
 }
+
+/// Review of PR #95, S3: the list check of a comma series of digits (`null eins, zwei, …`) walks the series once, so a
+/// long series stays linear, as a digit string and as a list that ends in `und` and a number.
+#[test]
+#[ignore = "timing; run with --ignored on a release build"]
+fn comma_digit_series_stay_linear() {
+    let de = Lang { language: Language::German, region: Region::De };
+    let digits = ["eins", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun"];
+    let series = |n: usize, list: bool| {
+        let mut words = vec!["null".to_string(), "eins,".to_string()];
+        words.extend(digits.iter().cycle().take(n - if list { 4 } else { 2 }).map(|d| format!("{d},")));
+        if list {
+            words.extend(["drei".to_string(), "und".to_string()]);
+        }
+        let last = words.pop().expect("words").trim_end_matches(',').to_string();
+        words.push(last);
+        if list {
+            words.push("vier".into());
+        }
+        words.join(" ")
+    };
+    for list in [false, true] {
+        let (small, _, _) = timed(&series(1000, list), de, 100);
+        let (p50, p99, max) = timed(&series(2000, list), de, 100);
+        let budget = Duration::from_micros(1000 * 2000 / 300);
+        println!("comma series of digits (list: {list}): 1,000 words p50 {small:?}; 2,000 words p50 {p50:?}, p99 {p99:?}, max {max:?}");
+        assert!(p50 < small * 3, "list {list}: 2,000 words take {p50:?}, 1,000 words {small:?}: not linear");
+        assert!(p99 <= budget / 2, "list {list}: p99 {p99:?} over half the budget {budget:?}");
+    }
+}
