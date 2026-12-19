@@ -25,13 +25,16 @@
 // Program grant you additional permission to convey the resulting work.
 
 //! Directories of the tests of the overlay library under the temporary directory, removed by the tests themselves
-//! (phase 1, block 9c): [`remove_at_exit`] for a directory that a `static` shares between the tests, which no guard can
-//! hold. It does not run when the test program is killed by a signal or aborts. The tests of the overlay program have
-//! the same module with a guard for one test (`src/bin/dictate-ui/test_dir.rs`): a module of the library only for its
-//! tests is not built for the program's tests.
+//! (phase 1, block 9c): the guard [`TestDir`] of `tests/test_dir` for a directory of one test, and
+//! [`remove_at_exit`] for a directory that a `static` shares between the tests, which no guard can hold. Neither runs
+//! when the test program is killed by a signal or aborts.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
+
+#[path = "../../../tests/test_dir/mod.rs"]
+mod shared;
+pub use shared::TestDir;
 
 static AT_EXIT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 

@@ -63,11 +63,12 @@ pub fn save(path: &Path, s: &Settings) -> Result<(), FieldError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::{TestDir, TestPath};
 
-    fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("dictate-gui-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        d.join("config.toml")
+    /// The configuration file in a directory of the test, removed when the returned guard drops.
+    fn tmp(name: &str) -> TestPath {
+        let dir = TestDir::new(&format!("gui-{name}"));
+        TestPath { path: dir.join("config.toml"), _dir: dir }
     }
 
     #[test]

@@ -652,6 +652,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     #[test]
     fn installed_model_selection_uses_the_matching_config_field() {
@@ -682,8 +683,7 @@ mod tests {
 
     #[test]
     fn missing_model_shows_not_installed_instead_of_unverified() {
-        let dir = std::env::temp_dir().join(format!("dictate-model-status-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-model-status-{}", std::process::id())));
         std::fs::create_dir_all(&dir).unwrap();
         let entry = dictate_models::find("silero-v5.1.2").unwrap();
         let file = &entry.files[0];
@@ -697,7 +697,6 @@ mod tests {
         let stamp = crate::gui::model_verification::VerifiedFile::new(&path, file.sha256, &created.metadata().unwrap());
         crate::gui::model_verification::write_receipt(&path, entry.id, vec![stamp]).unwrap();
         assert_eq!(verification_label(&path), "Verified");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn item(id: &str) -> CatalogItem {
@@ -777,8 +776,7 @@ mod tests {
 
     #[test]
     fn unverified_file_shows_the_state_of_the_self_check() {
-        let dir = std::env::temp_dir().join(format!("dictate-status-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-status-{}", std::process::id())));
         std::fs::create_dir_all(&dir).unwrap();
         let vad = dir.join("ggml-silero-v5.1.2.bin");
         std::fs::File::create(&vad).unwrap().set_len(models::find("silero-v5.1.2").unwrap().files[0].size).unwrap();
@@ -793,13 +791,11 @@ mod tests {
         // Eine fehlende Datei bleibt „Not installed“, was der Stand auch sagt
         verify.insert("silero-v5.1.2", Verify::Pending);
         assert_eq!(verification_status(&dir.join("gone.bin"), &verify), "Not installed");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn model_fields_show_the_real_state_of_the_configured_value() {
-        let dir = std::env::temp_dir().join(format!("dictate-field-line-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-field-line-{}", std::process::id())));
         let parakeet = dir.join("parakeet-folder");
         std::fs::create_dir_all(&parakeet).unwrap();
         let vad = dir.join("ggml-silero-v5.1.2.bin");
@@ -827,13 +823,11 @@ mod tests {
             assert!(!model_field_line(&tilde, &vad, false, false, &none).unwrap().contains("built-in default"));
         }
         assert_eq!(model_field_line("  ", &vad, false, false, &none), None);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn capability_hints_reflect_whisper_and_parakeet() {
-        let dir = std::env::temp_dir().join(format!("dictate-caps-ui-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-caps-ui-{}", std::process::id())));
         let parakeet = dir.join("parakeet-folder");
         std::fs::create_dir_all(&parakeet).unwrap();
         let whisper = dir.join("ggml-large-v3-turbo-q5_0.bin");
@@ -864,8 +858,6 @@ mod tests {
         assert!(vocabulary_terms_hint(&p, true, false).contains("Whisper"));
         assert!(initial_prompt_hint(&p).to_ascii_lowercase().contains("not used by this model"));
         assert!(beam_size_hint(&p).to_ascii_lowercase().contains("not used by this model"));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

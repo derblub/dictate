@@ -59,3 +59,7 @@ pub mod text_tool;
 /// The client of the separate programs (`dictate-text`, `dictate-actions`): socket, uid check, target, failures.
 pub mod tool;
 pub mod wav;
+// the guard of the test directories, shared by the tests of every crate (only for tests, std only)
+#[cfg(test)]
+#[path = "../tests/test_dir/mod.rs"]
+mod test_dir;

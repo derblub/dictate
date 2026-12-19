@@ -31,6 +31,10 @@
 
 use dictate_config as config;
 mod gui;
+// the guard of the test directories, shared by the tests of every crate (only for tests, std only)
+#[cfg(test)]
+#[path = "../../../tests/test_dir/mod.rs"]
+mod test_dir;
 /// Palette von Noctalia und Pixelwelle des Overlays aus derselben Quelle wie `dictate-ui` (Pfad, Parser, Rückfall, Maße;
 /// PLAN-wayland.md 6h, Regel 2, Lesart L45): beide Programme benutzen `dictate-gtk-kit`
 use dictate_gtk_kit as ui;

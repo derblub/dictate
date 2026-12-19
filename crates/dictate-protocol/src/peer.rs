@@ -98,14 +98,12 @@ pub fn accept(stream: &UnixStream, uid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::os::unix::net::UnixListener;
 
-    fn dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("dictate-peer-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+    fn dir(tag: &str) -> TestDir {
+        TestDir::new(&format!("peer-{tag}"))
     }
 
     #[test]
@@ -143,7 +141,6 @@ mod tests {
         // the own uid passes
         let _l = UnixListener::bind(d.join("t.sock")).unwrap();
         assert!(connect(&d.join("t.sock")).is_ok());
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// A server answers a client of another uid only with the refusal and reads nothing from it.

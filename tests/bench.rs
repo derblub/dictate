@@ -27,21 +27,23 @@
 //! E7 tests for `dictate bench`: dummy engine with TRACE log capture proving clip wording never reaches the log,
 //! folder loading with/without `.txt` references, and CLI `--list` / error handling.
 
+mod test_dir;
+
 use anyhow::Result;
 use dictate::bench::{self, BenchRunOpts, MemoryProbe, MemorySummary, ModelInfo};
 use dictate::config::Config;
 use dictate::engine::{Capabilities, DecodeOpts, Engine, Segment};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use test_dir::TestDir;
 
-fn temp_dir(tag: &str) -> PathBuf {
+fn temp_dir(tag: &str) -> TestDir {
     static N: AtomicUsize = AtomicUsize::new(0);
-    let d = std::env::temp_dir().join(format!("dictate-bench-test-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-    let _ = std::fs::remove_dir_all(&d);
+    let d = TestDir::at(std::env::temp_dir().join(format!("dictate-bench-test-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed))));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
@@ -146,7 +148,7 @@ fn bench_from_dir_never_logs_file_wording_at_trace_level() {
                 preview_window_ms: None,
             },
             &loaded.clips,
-            &BenchRunOpts { no_preview_cap: false, source_dir: Some(dir.clone()), unmatched_txt: loaded.unmatched_txt },
+            &BenchRunOpts { no_preview_cap: false, source_dir: Some(dir.to_path_buf()), unmatched_txt: loaded.unmatched_txt },
             Box::new(StubProbe),
         )
     })
@@ -174,8 +176,6 @@ fn bench_from_dir_never_logs_file_wording_at_trace_level() {
         assert!(!table.contains(marker), "table leaked {marker}: {table}");
         assert!(!json.contains(marker), "JSON leaked {marker}: {json}");
     }
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -253,5 +253,4 @@ fn cli_bench_list_and_validation() {
 
     // Keep Duration imported cleanly if needed later.
     let _ = Duration::from_millis(0);
-    let _ = std::fs::remove_dir_all(&tmp);
 }
