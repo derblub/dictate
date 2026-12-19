@@ -27,11 +27,12 @@ HOST_MARKER = sys.argv[2]
 SYSTEM_DIR = sys.argv[3]
 # Wegwerfname der Ordner, die der Aufrufer bzw. systemd für diesen Lauf angelegt hat
 NAME = sys.argv[4]
-# `dictate`, `dictate-ui` oder `dictate-text`: was die Unit braucht, unterscheidet sich
+# `dictate`, `dictate-ui`, `dictate-text` oder `dictate-actions`: was die Unit braucht, unterscheidet sich
 UNIT = sys.argv[5]
 DAEMON = UNIT == "dictate"
-# dictate-text: nur Konfiguration und Schlüssel lesen, sein Socket, Verbindungen zum KI-Anbieter
-TEXT = UNIT == "dictate-text"
+# dictate-text und dictate-actions (Block 9, dieselbe Härtung): nur Konfiguration und Schlüssel lesen, ihr Socket,
+# Verbindungen zum KI-Anbieter
+TEXT = UNIT in ("dictate-text", "dictate-actions")
 # Port auf 127.0.0.1, auf dem der Aufrufer lauscht
 LISTEN_PORT = int(sys.argv[6])
 HOME = os.path.expanduser("~")

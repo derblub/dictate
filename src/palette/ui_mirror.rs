@@ -79,7 +79,7 @@ fn examples() -> Vec<String> {
     out.extend(ScreenshotMode::NAMES.iter().map(|n| format!(r#"{{"intent":"screenshot","mode":"{n}"}}"#)));
     out.extend(SettingsPage::NAMES.iter().map(|n| format!(r#"{{"intent":"dictate_settings","page":"{n}"}}"#)));
     out.extend(DiagProfile::NAMES.iter().map(|n| format!(r#"{{"intent":"diagnose","profile":"{n}"}}"#)));
-    out.extend(crate::actions::BUILTIN.iter().map(|b| format!(r#"{{"intent":"text_action","action":"{}"}}"#, b.name)));
+    out.extend(crate::config::actions::BUILTIN.iter().map(|b| format!(r#"{{"intent":"text_action","action":"{}"}}"#, b.name)));
     out
 }
 
@@ -197,8 +197,8 @@ fn every_built_context_passes_the_daemon() {
 /// (je Zeichen so teuer maskiert wie möglich) bleibt unter der Grenze des Daemons
 #[test]
 fn the_worst_line_fits_the_daemon() {
-    use crate::actions::store::SecretText;
     use crate::protocol::{Request, SessionEnv};
+    use dictate_guard::SecretText;
     let input = "\u{1}".repeat(resolve::MAX_INPUT_CHARS);
     // Werte der Umgebung dürfen keine Steuerzeichen tragen: `"` ist das teuerste Zeichen (2 Bytes)
     let env_value = "\"".repeat(super::service::MAX_ENV_BYTES);

@@ -813,6 +813,15 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
     `actions` with `ACTION_PROMPTS` and the bounds of `[actions]` in `dictate-ai-config`, re-exported by
     `dictate-config`; `ai_from_value`, the reader of `[ai]` that `dictate-text` uses); **PR B** the program
     `dictate-actions` with the forward, the daemon cleanup, units, interface and tests.
+  - **Status of 9b-2 (19.12.2026):** PR A is #91. PR B: `crates/dictate-actions` (catalogue, diff, store, its own
+    reader of the file, server on `dictate-socket`), units, `docs/interfaces/actions.{md,jsonl}`; the daemon forwards the
+    five `act_*` requests through the generalized target resolution `src/tool.rs` (`src/actions_tool.rs`, `text_tool`
+    on the same code) and lost `ActStore`, `Deps::act_ttl` and the action code; `diagnose` has its own `TargetKey`; the
+    hang-up watch of `dictate-text` is `dictate_socket::watch`, shared. Deviations: the daemon keeps one configuration
+    message (`Msg::Cfg`, for `pal_ask` and the diagnosis) and its own `HangupWatch` (for `pal_ask`, the diagnosis and
+    the forwards). Checks: the examples run against the program and through the daemon, `deps` refuses an injected
+    `dictate-actions → dictate-text`, `probe.py dictate-actions` keeps every needed probe and denies the rest,
+    `systemd-analyze --offline` 1.2. Open: the security review of the block; 9c (the panel).
 
 ### Block 10: Tool: palette (`pal_*`)
 

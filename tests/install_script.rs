@@ -24,9 +24,9 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! `scripts/install.sh` installs the five programs with one feature set. `dictate` and `dictate-settings` must always get
-//! the same features (they read the model catalogue that `cuda` and `onnx` shape), and `dictate-ui`, `dictate-hotkey` and
-//! `dictate-text` get none. The test runs the script with `--dry-run`, which only prints the commands.
+//! `scripts/install.sh` installs the six programs with one feature set. `dictate` and `dictate-settings` must always get
+//! the same features (they read the model catalogue that `cuda` and `onnx` shape), and `dictate-ui`, `dictate-hotkey`,
+//! `dictate-text` and `dictate-actions` get none. The test runs the script with `--dry-run`, which only prints the commands.
 
 use std::process::Command;
 
@@ -44,11 +44,11 @@ fn pick<'a>(lines: &'a [String], dir: &str) -> &'a str {
 }
 
 #[test]
-fn the_cuda_variant_installs_five_packages_with_the_default_features() {
+fn the_cuda_variant_installs_six_packages_with_the_default_features() {
     let lines = dry_run(&["--cuda"]);
-    assert_eq!(lines.len(), 5, "{lines:?}");
+    assert_eq!(lines.len(), 6, "{lines:?}");
     assert_eq!(dry_run(&[]), lines, "cuda is the default");
-    for dir in [".", "crates/dictate-ui", "crates/dictate-hotkey", "crates/dictate-settings", "crates/dictate-text"] {
+    for dir in [".", "crates/dictate-ui", "crates/dictate-hotkey", "crates/dictate-settings", "crates/dictate-text", "crates/dictate-actions"] {
         assert_eq!(pick(&lines, dir), format!("cargo install --path {dir} --locked"));
     }
 }
@@ -56,19 +56,20 @@ fn the_cuda_variant_installs_five_packages_with_the_default_features() {
 #[test]
 fn the_cpu_variant_gives_dictate_and_the_settings_window_the_same_features() {
     let lines = dry_run(&["--cpu"]);
-    assert_eq!(lines.len(), 5, "{lines:?}");
+    assert_eq!(lines.len(), 6, "{lines:?}");
     let features = "--no-default-features --features onnx";
     assert_eq!(pick(&lines, "."), format!("cargo install --path . --locked {features}"));
     assert_eq!(pick(&lines, "crates/dictate-settings"), format!("cargo install --path crates/dictate-settings --locked {features}"));
     assert_eq!(pick(&lines, "crates/dictate-ui"), "cargo install --path crates/dictate-ui --locked");
     assert_eq!(pick(&lines, "crates/dictate-hotkey"), "cargo install --path crates/dictate-hotkey --locked");
     assert_eq!(pick(&lines, "crates/dictate-text"), "cargo install --path crates/dictate-text --locked");
+    assert_eq!(pick(&lines, "crates/dictate-actions"), "cargo install --path crates/dictate-actions --locked");
 }
 
 #[test]
 fn the_cuda_variant_with_onnx_gives_dictate_and_the_settings_window_the_same_features() {
     let lines = dry_run(&["--cuda", "--onnx"]);
-    assert_eq!(lines.len(), 5, "{lines:?}");
+    assert_eq!(lines.len(), 6, "{lines:?}");
     assert_eq!(pick(&lines, "."), "cargo install --path . --locked --features onnx");
     assert_eq!(pick(&lines, "crates/dictate-settings"), "cargo install --path crates/dictate-settings --locked --features onnx");
     assert_eq!(pick(&lines, "crates/dictate-ui"), "cargo install --path crates/dictate-ui --locked");
@@ -87,5 +88,5 @@ fn arguments_after_the_separator_reach_every_command() {
         Command::new("bash").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/install.sh")).args(["--dry-run", "--", "--root", "/nowhere"]).output().unwrap();
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
-    assert_eq!(text.lines().filter(|l| l.ends_with("--root /nowhere ") || l.ends_with("--root /nowhere")).count(), 5, "{text}");
+    assert_eq!(text.lines().filter(|l| l.ends_with("--root /nowhere ") || l.ends_with("--root /nowhere")).count(), 6, "{text}");
 }

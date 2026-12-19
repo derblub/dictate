@@ -59,7 +59,7 @@ pub fn process(cfg: &Config, raw: &str, app: Option<&str>, last_typed: Option<&T
 
 /// [`process`] with the target of `dictate-text` (phase 1, block 8, decision D2): the final text of a session with an AI
 /// mode goes there and the answer is typed; when the program is missing, refuses, does not answer in time or answers with
-/// an error, the local text stays and the `error` event says why ([`crate::text_tool::Failure::event_message`]).
+/// an error, the local text stays and the `error` event says why ([`crate::text_tool::event_message`]).
 pub fn process_with(
     cfg: &Config,
     raw: &str,
@@ -84,7 +84,7 @@ pub fn process_with(
     let mut rewrite = |mode: &str, input: &str| match text.rewrite(mode, input, crate::text_tool::rewrite_wait(&cfg.ai, mode), cancel) {
         Ok(t) => Rewrite::Text(t),
         Err(crate::text_tool::Failure::Cancelled) => Rewrite::Cancelled,
-        Err(e) => Rewrite::Failed(e.event_message()),
+        Err(e) => Rewrite::Failed(crate::text_tool::event_message(&e)),
     };
     let rewrite: Option<dictate_finish::RewriteStep> = if cfg.features.ai { Some(&mut rewrite) } else { None };
     dictate_finish::process(&opts, raw, app, last_typed, rewrite)

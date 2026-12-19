@@ -1,0 +1,15 @@
+# Socket of dictate-actions, the text actions on the selection (a separate program of dictate). systemd listens here and
+# starts dictate-actions.service on the first connection, so the program does not run until a text action needs it.
+# Without this unit, dictation answers the text actions with a notice that dictate-actions is not installed or not enabled.
+# Interface: docs/interfaces/actions.md in the repository, https://github.com/derblub/dictate/blob/main/docs/interfaces/actions.md
+
+[Unit]
+Description=dictate - socket of the text actions (dictate-actions)
+
+[Socket]
+ListenStream=%t/dictate-actions.sock
+SocketMode=0600
+Accept=no
+
+[Install]
+WantedBy=sockets.target

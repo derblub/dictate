@@ -324,7 +324,7 @@ impl fmt::Display for DiagAiError {
         match self {
             DiagAiError::Empty => f.write_str("The report is empty"),
             DiagAiError::Blocked(kinds) => {
-                let names: Vec<&str> = kinds.iter().map(|k| crate::actions::secrets::describe(k).unwrap_or(k)).collect();
+                let names: Vec<&str> = kinds.iter().map(|k| dictate_guard::secrets::describe(k).unwrap_or(k)).collect();
                 write!(f, "Blocked: the report still contains secrets ({}); nothing was sent", names.join(", "))
             }
             DiagAiError::Ai(AiError::Timeout(ms)) => write!(f, "AI timeout after {} s", ms.div_ceil(1000)),
@@ -698,7 +698,7 @@ pub fn ask_diagnosis(ai_cfg: &AiCfg, diagnose: &DiagnoseCfg, req: &DiagRequest, 
     // Server im LAN, ein SSH-Tunnel auf localhost, ein Ollama, das Anfragen protokolliert): gesperrt wird darum auch dort.
     // Geprüft wird mit den Regeln des Filters selbst (`residue`, strenger als `scan`, ohne dessen Fehlalarme auf Zeilen
     // wie `ExecMainStartTimestamp=Thu …`, die der Filter mit Absicht stehen lässt)
-    let found = crate::actions::secrets::residue(req.report);
+    let found = dictate_guard::secrets::residue(req.report);
     if !found.is_empty() {
         return Err(DiagAiError::Blocked(found));
     }
@@ -1035,7 +1035,7 @@ mod tests {
         assert!(matches!(ask_diagnosis(&cloud, &DiagnoseCfg::default(), &req("=== S1 · mem\nok"), &cancel), Err(DiagAiError::Ai(_))));
         // was der Filter mit Absicht stehen lässt, sperrt nicht (`scan` allein meldete hier `high_entropy_token`)
         let show = "=== S2 · unit_show · unit=backup\nExecMainStartTimestamp=Thu 2026-11-05 03:00:00 CET\nFragmentPath=/etc/systemd/system/backup.service";
-        assert!(!crate::actions::secrets::scan(show).is_empty());
+        assert!(!dictate_guard::secrets::scan(show).is_empty());
         assert!(matches!(ask_diagnosis(&cloud, &DiagnoseCfg::default(), &req(show), &cancel), Err(DiagAiError::Ai(_))));
         // was nur der Modus `Log` findet, sperrt auch
         let e = ask_diagnosis(&cloud, &DiagnoseCfg::default(), &req("=== S1 · x\nauth failed for user=bob password=geheimnis"), &cancel).unwrap_err();

@@ -9,6 +9,7 @@ works under them. This page says which options are in, which are out and why, an
 | `dictate.service` (`systemd-analyze --user security --offline=yes`) | 9.2 UNSAFE | 5.9 MEDIUM |
 | `dictate-ui.service` | 9.2 UNSAFE | 1.4 OK |
 | `dictate-text.service` (new in phase 1, block 8, 2026-12-18) | – | 1.2 OK |
+| `dictate-actions.service` (new in phase 1, block 9, 2026-12-19) | – | 1.2 OK |
 
 The installed units before the change scored 9.4 when asked from the running user manager; the offline figure is the
 one that can be repeated on the unit files alone.
@@ -70,8 +71,15 @@ server then accepts a client without a cookie was not tried against the real ses
 in the program first. Closing it would take Landlock scoping (`LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET`, Landlock ABI 6,
 Linux 6.12) in the program right after it takes its socket; that is open and needs its own test, it is not part of the
 unit.
-Dictation (`dictate.service`) keeps its network for now: the palette, the diagnosis and the text actions still call
-the provider from the daemon until their own blocks (9 to 11).
+**`dictate-actions.service`** (with `dictate-actions.socket`, phase 1, block 9) runs the text actions on the selection
+and the palette's questions. It needs exactly what `dictate-text` needs (the configuration and the API key file, its
+socket, the provider), so it has the same options, limits and the same two remaining limits; only its names differ, and
+its thread count adds a writer of the streamed lines per call and the thread that clears an expired selection, well
+below `TasksMax=128`. Measured on 2026-12-19 with `tests/systemd/probe.py dictate-actions`: every needed probe stays
+allowed and the same probes as for `dictate-text` are denied; `systemd-analyze --user security --offline=yes` gives 1.2.
+
+Dictation (`dictate.service`) keeps its network for now: the palette and the diagnosis still call the provider from
+the daemon until their own blocks (10 and 11).
 
 ## Left out, and why
 

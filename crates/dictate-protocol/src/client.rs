@@ -27,7 +27,7 @@
 //! Client-Seite des Steuer-Sockets: Verbindung und Antwortzeile (mit Zwischenzeilen vor der Antwort).
 //!
 //! Nur `dictate-ui` bindet diese Datei per Pfad ein (W4/W5 nutzen sie für Diagnose und Palette mit); bis W7 teilten sie
-//! sich die CLI-Clients für AwesomeWM. Darum nur `protocol` und `actions::store` als Abhängigkeiten, nie `engine`,
+//! sich die CLI-Clients für AwesomeWM. Darum nur `protocol` und `dictate-guard` (früher `actions::store`) als Abhängigkeiten, nie `engine`,
 //! `daemon`, `pipeline` oder `http` (`dictate-ui` linkt weder Whisper noch CUDA).
 
 use crate::DELTA_KEY;

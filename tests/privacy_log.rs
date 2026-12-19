@@ -29,8 +29,9 @@
 //!
 //! A synthetic marker travels through every layer that handles dictated text, each with its own suffix so a leak
 //! names the layer: the real `Streamer` (partial and final passes, mock engine), the daemon (partial, final, raw
-//! speech, history, palette dictation, `ai_test`), the AI correction through `dictate-text` (in-process, over its socket)
-//! against an HTTP mock and the error paths (a server
+//! speech, history, palette dictation, `ai_test`), the AI correction through `dictate-text` (in-process, over its socket),
+//! the text actions through `dictate-actions` (in-process, over its socket, forwarded by the daemon) against an HTTP
+//! mock and the error paths (a server
 //! that quotes the text in its error, a panic in the engine thread, panics that quote a value). The test asserts once
 //! at the end and lists every leaking layer; before that it proves that the text did flow (events and results carry
 //! the marker) and that the capture is not empty (debug lines of each layer are in it).
@@ -231,6 +232,43 @@ fn daemon_layer(leaks: &mut Vec<String>) {
     *ctl.finish_panic.lock().unwrap() = None;
 }
 
+/// The text actions through the daemon and `dictate-actions`: the selection, a streamed answer, a replacing answer and
+/// a server error that quotes the selection. Replies to the client may carry the text (that is their purpose); only the
+/// error texts are collected in `leaks`, as the receiver may log them.
+fn actions_layer(leaks: &mut Vec<String>) {
+    // 0 = an answer, 1 = an error that quotes the input
+    let mode = Arc::new(AtomicUsize::new(0));
+    let seen = mode.clone();
+    let server = Mock::start(move |req| {
+        let asked = req.body.contains(&marker("act-selection"));
+        match seen.load(Ordering::SeqCst) {
+            0 => Resp::ok(json!({"message": {"content": format!("{} answer.", marker("act-output"))}, "done_reason": "stop"})),
+            _ => Resp::status(400, json!({"error": format!("cannot process {} (quoted input: {asked})", marker("act-error"))})),
+        }
+    });
+    let mut c = quick_cfg();
+    c.features.actions = true;
+    c.ai.endpoint = server.url.clone();
+    c.ai.model = "m-act".into();
+    let h = Harness::start_actions(c);
+    let g = h.req(&json!({"cmd": "act_grab", "text": marker("act-selection"), "app": "firefox"}).to_string());
+    assert_eq!(g["ok"], true, "{g}");
+    let id = g["id"].as_str().unwrap().to_string();
+    for action in ["explain", "rephrase", "mode:clean"] {
+        let r = h.req(&json!({"cmd": "act_run", "id": id, "action": action}).to_string());
+        assert!(r["ok"] == true && r["text"].as_str().is_some_and(|t| t.contains(&marker("act-output"))), "{action}: {r}");
+    }
+    mode.store(1, Ordering::SeqCst);
+    for action in ["explain", "mode:clean"] {
+        let r = h.req(&json!({"cmd": "act_run", "id": id, "action": action}).to_string());
+        assert_eq!(r["ok"], false, "{action}: {r}");
+        if r.to_string().contains(MARKER) {
+            leaks.push(format!("error reply of a failed action {action}: {r}"));
+        }
+    }
+    assert_eq!(h.req(&json!({"cmd": "act_clear", "id": id}).to_string())["ok"], true);
+}
+
 /// A result the compiler cannot see through (a literal `Err` would make clippy reject the `unwrap` below)
 fn failing(text: String) -> Result<(), String> {
     std::hint::black_box(Err(text))
@@ -256,6 +294,7 @@ fn dictated_text_never_reaches_any_log_even_with_debug() {
     let mut leaks = Vec::new();
     streamer_layer();
     daemon_layer(&mut leaks);
+    actions_layer(&mut leaks);
     panic_layer();
     // from here on a failing assertion prints its message like in any other test
     drop(std::panic::take_hook());
@@ -263,7 +302,8 @@ fn dictated_text_never_reaches_any_log_even_with_debug() {
 
     // the capture is not empty: each layer wrote its debug lines (the test would see a leak)
     // `rewrite: ` and `rewrite done` are written by dictate-text, which these tests run in-process (phase 1, block 8)
-    for line in ["partial pass", "final pass", "final: ", "partial: ", "ai clean: ", "rewrite: ", "rewrite done", "panicked at"] {
+    // `act grab` and `act run` by dictate-actions, run in-process as well (phase 1, block 9)
+    for line in ["partial pass", "final pass", "final: ", "partial: ", "ai clean: ", "rewrite: ", "rewrite done", "act grab", "act run", "panicked at"] {
         assert!(log.contains(line), "the capture has no line with {line:?}:\n{log}");
     }
     let layers = [
@@ -276,6 +316,9 @@ fn dictated_text_never_reaches_any_log_even_with_debug() {
         "ai-error",
         "ai-test",
         "engine-panic",
+        "act-selection",
+        "act-output",
+        "act-error",
         "panic",
         "unwrap",
         "expect",

@@ -26,7 +26,8 @@
 
 //! dictate – lokales Live-Diktat (whisper.cpp, CUDA).
 
-pub mod actions;
+/// Dictation's side of `dictate-actions`, the program of the text actions (phase 1, block 9): the forward of `act_*`.
+pub mod actions_tool;
 pub mod audio;
 pub mod bench;
 /// The configuration lives in the leaf crate `dictate-config` (phase 1, block 7); the old path stays.
@@ -55,4 +56,6 @@ pub mod segment;
 pub mod simulate;
 pub mod stream;
 pub mod text_tool;
+/// The client of the separate programs (`dictate-text`, `dictate-actions`): socket, uid check, target, failures.
+pub mod tool;
 pub mod wav;
