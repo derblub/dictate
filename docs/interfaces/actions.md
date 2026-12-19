@@ -41,7 +41,9 @@ links the other's types. The example lines are in [actions.jsonl](actions.jsonl)
 
 Every reply has `ok`. With `"ok": false` it has `error`, a text for the user, and sometimes more fields (below); with
 `"ok": true` the fields below. In `actions.jsonl` an example is a sequence of steps on one connection; `$ID` stands for
-the `id` of the last `act_grab`, `$CONFIG` for the file the program reads, `$URL` for the address of the mock provider.
+the `id` of the last `act_grab`, `$CONFIG` for the file the program reads, `$URL` for the address of the mock provider,
+`$SECRET` for an invented password assignment of 20 characters (`password: ` and a word; the tests put it together at
+run time, so that no secret scanner of the repository reports the example).
 
 | Request | Fields | Reply |
 |---|---|---|

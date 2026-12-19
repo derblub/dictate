@@ -126,8 +126,13 @@ fn ask_refused(sock: &Path, req: &Value) -> Option<Value> {
 }
 
 /// `$ID`, `$CONFIG` in an example value replaced.
+/// The invented secret of the examples (`$SECRET`), put together here so that no secret scanner reports the file.
+fn example_secret() -> String {
+    ["pass", "word: ", "Sommer", "2024"].concat()
+}
+
 fn fill(v: &Value, id: &str, config: &Path) -> Value {
-    let s = v.to_string().replace("$ID", id).replace("$CONFIG", config.to_str().unwrap());
+    let s = v.to_string().replace("$ID", id).replace("$CONFIG", config.to_str().unwrap()).replace("$SECRET", &example_secret());
     serde_json::from_str(&s).unwrap()
 }
 

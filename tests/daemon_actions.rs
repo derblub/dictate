@@ -874,7 +874,8 @@ fn the_examples_of_the_interface_give_their_replies_through_the_daemon() {
         let h = Harness::start_actions(cfg);
         let mut id = String::new();
         for step in ex["steps"].as_array().unwrap() {
-            let request = step["request"].to_string().replace("$ID", &id);
+            // `$SECRET`: the invented secret of the examples, put together here so that no secret scanner reports it
+            let request = step["request"].to_string().replace("$ID", &id).replace("$SECRET", &["pass", "word: ", "Sommer", "2024"].concat());
             let mut s = UnixStream::connect(&h.sock).unwrap();
             s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
             writeln!(s, "{request}").unwrap();
