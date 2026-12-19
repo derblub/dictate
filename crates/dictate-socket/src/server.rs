@@ -75,6 +75,9 @@ pub struct Service {
     pub busy: &'static str,
 }
 
+/// The error of [`bind`] for an empty path.
+pub const EMPTY_PATH: &str = "the socket path is empty";
+
 /// Binds `path` without socket activation: the directory must be private ([`crate::private_dir`]), a lock file next to
 /// the socket (`<path>.lock`, held as long as the returned file lives) makes the program single, and the socket has mode
 /// 0600 from the start ([`bind_0600`]). Under the lock a stale socket is replaced, but never a socket that someone listens
@@ -82,6 +85,11 @@ pub struct Service {
 /// 8, N2 and N3).
 pub fn bind(path: &Path, name: &str) -> std::io::Result<(UnixListener, std::fs::File)> {
     use std::os::unix::fs::OpenOptionsExt;
+    // an empty path would put the lock file `.lock` into the working directory before the socket fails (review of
+    // block 9b-1, V1)
+    if path.as_os_str().is_empty() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, EMPTY_PATH));
+    }
     crate::private_dir(crate::parent_dir(path)).map_err(std::io::Error::other)?;
     let mut lock_path = path.as_os_str().to_owned();
     lock_path.push(".lock");
@@ -197,7 +205,9 @@ pub fn serve<H: Handler>(listener: UnixListener, service: Service, handler: Arc<
                 let _ = stream.set_write_timeout(Some(WRITE));
                 let Some(slot) = Slot::take(&open) else {
                     warn!("{MAX_CONNECTIONS} connections open, one more refused");
-                    let _ = write_line(&stream, &err(service.busy));
+                    if let Some(answer) = over_limit(&stream, &service) {
+                        let _ = write_line(&stream, &err(answer));
+                    }
                     continue;
                 };
                 let (s, h) = (service.clone(), handler.clone());
@@ -209,6 +219,23 @@ pub fn serve<H: Handler>(listener: UnixListener, service: Service, handler: Arc<
                 }
             }
             Err(e) => warn!("accept: {e}"),
+        }
+    }
+}
+
+/// The answer to a connection beyond [`MAX_CONNECTIONS`]: [`Service::busy`] only for the owner, [`Service::refused`]
+/// for another uid, nothing when the uid cannot be read. So no byte goes to another user before its uid is checked, also
+/// not the busy line (review of block 9b-1, V2).
+fn over_limit(stream: &UnixStream, service: &Service) -> Option<&'static str> {
+    match crate::peer_uid(stream) {
+        Ok(uid) if uid == service.owner => Some(service.busy),
+        Ok(uid) => {
+            info!("refused a connection of uid {uid}");
+            Some(service.refused)
+        }
+        Err(e) => {
+            warn!("no peer credentials, connection closed: {e}");
+            None
         }
     }
 }

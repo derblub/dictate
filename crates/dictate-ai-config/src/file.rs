@@ -100,6 +100,33 @@ pub fn expand_modes(ai: &mut Map<String, Value>) -> Result<(), FieldError> {
     Ok(())
 }
 
+/// The section `[ai]` of a configuration file read by a separate program (read-only, plan section 2.4): `section` is the
+/// value of the key `ai` after TOML (`None` when the file has no such section, which gives the defaults). The file form
+/// of the modes is expanded ([`expand_modes`]) and the checks of the section run ([`AiCfg::check`]), so every program
+/// sees the modes the daemon sees. `dictate-text` and `dictate-actions` read the section through this one function
+/// (phase 1, block 9).
+///
+/// Errors name the field. They may quote a mode name or a value (as `Config::validate` does), but never a key and never
+/// an endpoint: the endpoint checks give fixed texts. A value of the wrong type is not quoted either ([`type_error`]).
+pub fn ai_from_value(section: Option<Value>) -> Result<AiCfg, String> {
+    let Some(mut v) = section else { return Ok(AiCfg::default()) };
+    let Some(map) = v.as_object_mut() else { return Err("ai: must be a table".into()) };
+    expand_modes(map).map_err(|e| e.to_string())?;
+    let cfg: AiCfg = serde_json::from_value(v).map_err(|e| type_error(&e))?;
+    cfg.check().map_err(|e| e.to_string())?;
+    Ok(cfg)
+}
+
+/// The error of serde for `[ai]` without the value it quotes (`invalid type: string "...", expected u64`): an unknown key
+/// keeps its name, any other error says only that a key has the wrong kind of value.
+fn type_error(e: &serde_json::Error) -> String {
+    let msg = e.to_string();
+    match msg.strip_prefix("unknown field `").and_then(|rest| rest.split_once('`')) {
+        Some((key, _)) if key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => format!("ai: unknown field `{key}`"),
+        _ => "ai: a key has a value of the wrong type (see the settings window or the README for the keys of [ai])".into(),
+    }
+}
+
 impl AiCfg {
     /// Ranges and references inside the section, in the order `Config::validate` checks them; the error names the field.
     /// References from other sections (`profiles[i].ai_mode`, the models of the tools) stay with the configuration.
