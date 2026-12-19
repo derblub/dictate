@@ -177,7 +177,7 @@ pub(crate) fn is_number(norm: &str) -> bool {
 }
 
 /// Words before a bare `hundert` or `tausend` that make it vague („ein paar tausend“).
-const QUANTIFIERS: &[&str] = &["paar", "einige", "mehrere", "viele", "wenige", "etliche", "einigen", "mehreren", "vielen", "etlichen"];
+pub(crate) const QUANTIFIERS: &[&str] = &["paar", "einige", "mehrere", "viele", "wenige", "etliche", "einigen", "mehreren", "vielen", "etlichen"];
 
 const MONTHS: &[&str] =
     &["januar", "jänner", "februar", "feber", "märz", "april", "mai", "juni", "juli", "august", "september", "oktober", "november", "dezember"];
@@ -426,9 +426,27 @@ impl<'w, 'a> Parser<'w, 'a> {
         k > 0 && k < self.w.len() && self.w[k - 1].trail == "," && self.w[k].lead.is_empty()
     }
 
-    /// Word `k` continues a digit string or the groups of a phone number: joined, or after a pause comma (G6).
+    /// Word `k` continues a digit string or the groups of a phone number: joined, or after a pause comma (G6) unless it
+    /// starts a new number or the series is a list ([`Parser::comma_piece`]).
     fn continues_digits(&self, k: usize) -> bool {
-        self.joinable(k) || (self.rules.on(Rule::DigitCommas) && self.after_pause_comma(k))
+        self.joinable(k) || self.comma_piece(k)
+    }
+
+    /// Word `k` follows a pause comma and continues the number before it (G6, rule `DigitCommas`). Review of PR #95, S3:
+    /// a piece that starts with `null` starts a new number (`null eins, null zwei, null drei` is a list), and so does
+    /// every piece of a comma series that ends in `und` or `oder` and a number (`null eins, zwei, drei und vier`).
+    fn comma_piece(&self, k: usize) -> bool {
+        if !(self.rules.on(Rule::DigitCommas) && self.after_pause_comma(k)) || self.w[k].norm == "null" {
+            return false;
+        }
+        // Walk the series: number words joined to each other, pieces after pause commas
+        let mut e = k;
+        while e < self.w.len() && self.w[e].card.is_some() && (e == k || self.joinable(e) || self.after_pause_comma(e)) {
+            e += 1;
+        }
+        let list =
+            e < self.w.len() && matches!(self.w[e].norm.as_str(), "und" | "oder") && self.joinable(e) && self.joinable(e + 1) && self.w[e + 1].card.is_some();
+        !list
     }
 
     /// Word `k` is a recognizer digit token (`412`) right after another one (`066`), with nothing but a space between.
@@ -551,9 +569,11 @@ impl<'w, 'a> Parser<'w, 'a> {
     /// The digit string `d` ending at word `e` goes on across the recognizer's pause commas (`null eins, sieben, zwei`):
     /// single spoken digits after a comma are more digits of it. One digit right before a noun is a count (`…, vier
     /// Leute`) and stays a word. Called only once the digits before the first comma are a digit string, so a list
-    /// (`zwei, sieben, neun`) is never touched and a run is never half digits, half words.
+    /// (`zwei, sieben, neun`) is never touched. Review of PR #95, S3: a piece that starts with `null` starts a new number
+    /// (`null eins, null zwei, null drei` is a list), and a comma series that ends in `und` or `oder` and a digit is a
+    /// list (`null eins, zwei, drei und vier`); then nothing is bridged, so a run is never half digits, half words.
     fn bridge_commas(&self, mut e: usize, mut d: String) -> (usize, String) {
-        while self.rules.on(Rule::DigitCommas) && self.after_pause_comma(e) && digit_word(&self.w[e].norm).is_some() {
+        while self.comma_piece(e) && digit_word(&self.w[e].norm).is_some() {
             let (next, more) = self.digit_run(e);
             if more.len() == 1 && self.count_noun(next) {
                 break;
@@ -1291,6 +1311,18 @@ mod tests {
         // without the rule the half conversion of M2 comes back
         let off = |s: &str, r: Rule| rewrite(s, Region::De, Mode::Full, Rules { off: &[r] }).replace(KEEP, "");
         assert_eq!(off("null eins, sieben, zwei", Rule::DigitCommas), "01, sieben, zwei");
+        // Review of PR #95, S3: a piece that starts with `null` starts a new number, and a series that ends in `und` or
+        // `oder` and a digit is a list; both as before G6
+        for (input, want) in [
+            ("Die Plätze null eins, null zwei, null drei", "Die Plätze 01, 02, 03"),
+            ("null eins, null zwei und null drei", "01, 02 und 03"),
+            ("Gleis null eins, zwei, drei und vier", "Gleis 01, zwei, drei und vier"),
+            ("Plätze null eins, zwei und drei sind frei", "Plätze 01, zwei und drei sind frei"),
+            ("null eins, zwei, drei oder vier", "01, zwei, drei oder vier"),
+        ] {
+            assert_eq!(run(input, Region::De), want, "input {input:?}");
+            assert_eq!(run(input, Region::De), off(input, Rule::DigitCommas), "as before G6: {input:?}");
+        }
 
         // A pause comma beside a spoken `Komma` between two numbers
         assert_eq!(run("sieben, Komma zwei Meter", Region::De), "7,2 Meter");

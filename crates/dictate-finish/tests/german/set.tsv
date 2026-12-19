@@ -30,6 +30,9 @@
 #   or Parakeet v3 wrote for a spoken row of this set (measurement M1; the note names the row and the engine) or a
 #   synthetic sentence of the same form, and the expectation what the stage types for it. These rows are never
 #   synthesised. No expectation changed.
+# - version 1 (19.12.2026, review of PR #95 and decisions of Daniel): m01, m02 and m13 changed (a comma right before a
+#   bracket or a dash is dropped, also a spoken Komma); w08 changed (the delete phrase with a recognizer comma counts
+#   only at the end of the dictation or before a sentence mark, N3); row w41.
 id	region	class	input	expected	decision	note
 p01	*	punct	Das ist erledigt Punkt	Das ist erledigt.		
 p02	AT	punct	Das passt Beistrich danke	Das passt, danke		Beistrich: Austrian form of the comma
@@ -241,8 +244,8 @@ p36	DE,AT	punct	Hallo Klammer auf Anführungszeichen auf Welt Anführungszeichen
 p37	CH	punct	Hallo Klammer auf Anführungszeichen auf Welt Anführungszeichen zu Klammer zu	Hallo («Welt»)		nested, CH
 p38	*	punct	Das ist ein Ausrufzeichen Doppelpunkt Hallo Ausrufzeichen	Das ist ein Ausrufzeichen: Hallo!		Ausrufzeichen (Duden: AT, and CH next to Ausrufezeichen); after ein it stays a noun
 p39	*	punct	Super Ausrufzeichen	Super!		
-m01	*	pause	Ruf mich Komma Klammer auf ab Montag Klammer zu	Ruf mich, (ab Montag)		a spoken Komma before a bracket stays
-m02	*	pause	Ruf mich, Komma Klammer auf ab Montag Klammer zu	Ruf mich, (ab Montag)		pair of m01: the recognizer wrote the comma and the spoken Komma follows
+m01	*	pause	Ruf mich Komma Klammer auf ab Montag Klammer zu	Ruf mich (ab Montag)		a spoken Komma before a bracket is dropped as well (decision of Daniel, 19.12.2026)
+m02	*	pause	Ruf mich, Komma Klammer auf ab Montag Klammer zu	Ruf mich (ab Montag)		pair of m01: the recognizer wrote the comma and the spoken Komma follows
 m03	DE,AT	pause	Er sagte, Anführungszeichen auf, hallo, Anführungszeichen zu, und ging.	Er sagte „hallo“ und ging.		pause commas around quotes
 m04	CH	pause	Er sagte, Anführungszeichen auf, hallo, Anführungszeichen zu, und ging.	Er sagte «hallo» und ging.		
 m05	*	pause	Es ist fertig Klammer auf Stand Mai Klammer zu. Neuer Satz	Es ist fertig (Stand Mai). Neuer Satz		a sentence mark after a closing bracket stays
@@ -304,7 +307,7 @@ q07	DE,AT	quote	Er sagte Anführungszeichen auf Hallo Anführungszeichen zu. Dan
 q08	DE,AT	quote	Er sagte Anführungszeichen auf Hallo Anführungszeichen zu, und ging	Er sagte „Hallo“ und ging		no comma before a conjunction
 q09	*	quote	Wenn du Zeit hast, Klammer auf, morgen, Klammer zu, komm vorbei.	Wenn du Zeit hast (morgen) komm vorbei.		known limit: the pause comma after a closing bracket is dropped (p12), a grammatical comma is lost (S2, for G4)
 q10	*	quote	Er kam Klammer auf war das Zufall Fragezeichen Klammer zu.	Er kam (war das Zufall?).		a period behind a closing bracket stays
-m13	*	pause	Das ist gut Komma Gedankenstrich wirklich	Das ist gut, – wirklich		a spoken Komma before a dash stays
+m13	*	pause	Das ist gut Komma Gedankenstrich wirklich	Das ist gut – wirklich		a spoken Komma before a dash is dropped as well (decision of Daniel, 19.12.2026)
 m14	*	pause	Hallo, Auslassungspunkte	Hallo, …		the comma before an ellipsis stays (for G4)
 m15	*	pause	Kommst du Auslassungspunkte?	Kommst du …?		a question mark after an ellipsis stays (S5)
 m16	*	pause	Kommst du Auslassungspunkte.	Kommst du …		a period after an ellipsis is dropped
@@ -405,7 +408,7 @@ w04	*	recognizer	Um acht Uhr DoppelpunktInnen.	Um 8 Uhr: innen.	D4	g12, Parakeet
 w05	*	recognizer	Die leere DoppelpunktInnen kommen.	Die leere: innen kommen.	D4	a14, Parakeet: the noun is misheard, so a colon
 w06	CH	recognizer	Sie sagte Anführungszeichen auf Ja-Anführungszeichen zu.	Sie sagte «Ja».		p10, Whisper: command joined by a hyphen
 w07	DE,AT	recognizer	Er sagte Anführungszeichen auf Hallo-Ausrufezeichen Anführungszeichen zu und ging.	Er sagte „Hallo!“ und ging.		q06, Whisper
-w08	*	recognizer	Das ist falsch löscht, das letzte Wort richtig.	Das ist richtig.		e01, Parakeet: comma inside the phrase
+w08	*	recognizer	Das ist falsch löscht, das letzte Wort richtig.	Das ist falsch löscht, das letzte Wort richtig.		e01, Parakeet: with the comma in running text the phrase is a clause (review of PR #95, N3)
 w09	CH	recognizer	Hallo Klammer, auf Anführungszeichen, auf Welt Anführungszeichen zu Klammer zu.	Hallo («Welt»).		p37, Parakeet
 w10	AT	recognizer	Das passt bei Strich Danke.	Das passt, Danke.		p02, Whisper: Beistrich as two words
 w11	AT	recognizer	Das passt bei Strich-Danke.	Das passt, Danke.		p02, Parakeet
@@ -438,3 +441,4 @@ w37	*	recognizer	Das ist gut, Gedankenstrich wirklich.	Das ist gut – wirklich.
 w38	*	recognizer	Der Satz endet, neuer Absatz. Hier geht es weiter.	Der Satz endet,\n\nHier geht es weiter.		l06, Parakeet: a mark before a break stays (module header of commands.rs)
 w39	*	recognizer	Das ist ein Riesen-Fragezeichen für uns.	Das ist ein Riesen-Fragezeichen für uns.		a hyphenated noun after a determiner stays
 w40	AT	recognizer	Der Pegel steht bei Strich drei.	Der Pegel steht bei Strich drei.		bei Strich before a number is a mark on a scale
+w41	*	recognizer	Das ist falsch löscht, das letzte Wort.	Das ist		e01 form at the end of the dictation, where a scratch phrase counts (D7)

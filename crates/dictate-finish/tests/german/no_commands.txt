@@ -99,3 +99,18 @@ Wir brauchen fünf St Schrauben.
 Achte auf Anführungszeichen, auf Kommas und auf Punkte.
 Es gibt Anführungszeichen, unten und oben.
 Den Rest lösche, alles andere bleibt.
+Wir trennen mit Doppel-Schrägstrich die Pfade.
+Er schreibt Doppel-Semikolon im Code.
+Die Zeile endet mit Doppel-Doppelpunkt.
+Rechts-Schrägstrich und Links-Schrägstrich.
+Er nutzt Halbgeviert-Gedankenstrich im Satz.
+Er schrieb drei Riesen-Fragezeichen.
+Viele Riesen-Fragezeichen bleiben.
+Hinter allem steht ein dickes Riesen-Fragezeichen.
+Zwei Riesen-Ausrufezeichen am Ende.
+Ihre Antwort war ein klares Ja-Ausrufezeichen.
+Setz Anführungszeichen, auf jeden Fall. Dann ist es klar.
+Das zahlt man bei Strich-Code
+Wir bleiben bei Strich-Zeichnungen
+Er löscht, das letzte Wort habe ich.
+Der Fehler löscht, das letzte Wort war richtig.

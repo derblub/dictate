@@ -40,6 +40,7 @@
 //! Nothing here logs text.
 
 use crate::lang::{Lang, Language, Region};
+use crate::rules::{Rule, Rules};
 use crate::KEEP;
 use std::borrow::Cow;
 
@@ -259,9 +260,15 @@ fn starts_with_place(rest: &str) -> bool {
 
 /// The text of `lang` with its regional spelling and the built-in lists applied.
 pub fn apply(text: &str, lang: Lang) -> Cow<'_, str> {
+    apply_without(text, lang, &[])
+}
+
+/// [`apply`] with the rules `off` switched off (for tests that show what a rule changes).
+pub fn apply_without<'a>(text: &'a str, lang: Lang, off: &[Rule]) -> Cow<'a, str> {
+    let rules = Rules { off };
     let mut out: Cow<str> = Cow::Borrowed(text);
     if lang.language == Language::German {
-        if let Some(changed) = lists(&out) {
+        if let Some(changed) = lists(&out, rules) {
             out = Cow::Owned(changed);
         }
     }
@@ -272,7 +279,7 @@ pub fn apply(text: &str, lang: Lang) -> Cow<'_, str> {
 }
 
 /// `Sankt` → `St.` before a listed place and the Denglisch compounds; `None` when nothing changes.
-fn lists(text: &str) -> Option<String> {
+fn lists(text: &str, rules: Rules) -> Option<String> {
     let spans = word_spans(text);
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     let mut i = 0;
@@ -287,13 +294,13 @@ fn lists(text: &str) -> Option<String> {
             continue;
         }
         // The recognizer's `St` without the dot (`St Gallen`); `St.` has its dot already and is no word end here
-        if word == "St" && text[e..].starts_with(' ') && starts_with_place(&text[e + 1..]) {
+        if rules.on(Rule::SaintForms) && word == "St" && text[e..].starts_with(' ') && starts_with_place(&text[e + 1..]) {
             edits.push((s, e, format!("St{KEEP}.")));
             i += 1;
             continue;
         }
         // `Sankt` glued to the place (`Sanktgallen`): `St.`, a space and the place with its capital
-        if let Some(first) = word.get(..5).filter(|p| p.eq_ignore_ascii_case("sankt")).and_then(|_| word[5..].chars().next()) {
+        if let Some(first) = word.get(..5).filter(|p| rules.on(Rule::SaintForms) && p.eq_ignore_ascii_case("sankt")).and_then(|_| word[5..].chars().next()) {
             if starts_with_place(&text[s + 5..]) {
                 edits.push((s, s + 5 + first.len_utf8(), format!("St{KEEP}. {}", first.to_uppercase())));
                 i += 1;
@@ -433,6 +440,11 @@ mod tests {
         assert_eq!(apply("St Gallen", de(Region::De)), format!("St{KEEP}. Gallen"));
         let both = Lang { language: Language::Both, region: Region::De };
         assert_eq!(run("Sanktgallen", both), "Sanktgallen");
+        // the rule carries both forms; `Sankt` with a space is older than G6 and stays
+        let off = |s: &str| apply_without(s, de(Region::De), &[Rule::SaintForms]).replace(KEEP, "");
+        assert_eq!(off("Wir fahren nach St Gallen"), "Wir fahren nach St Gallen");
+        assert_eq!(off("Sanktgallen"), "Sanktgallen");
+        assert_eq!(off("Sankt Gallen"), "St. Gallen");
     }
 
     /// S2 of the review of PR #87: the bare `Johann` does not take places the registers write out, the Carinthian and

@@ -124,3 +124,58 @@ fn local_stage_p99_for_300_words() {
     times.sort();
     println!("spelling stage alone, CH, 1000 runs: p50 {:?}, p99 {:?}, max {:?}", times[499], times[989], times[999]);
 }
+
+/// Wall time of the local stage for `text` over `runs` runs after a warm-up: p50, p99 and the maximum.
+fn timed(text: &str, lang: Lang, runs: usize) -> (Duration, Duration, Duration) {
+    let replacements = BTreeMap::new();
+    let opts = FinishOptions {
+        voice_commands: true,
+        format_numbers: true,
+        vocabulary: true,
+        replacements: &replacements,
+        profiles_enabled: false,
+        profiles: &[],
+        trailing_space: true,
+        default_ai_mode: "",
+        lang,
+    };
+    std::hint::black_box(process(&opts, text, None, None, None));
+    let mut times: Vec<Duration> = (0..runs)
+        .map(|_| {
+            let t = Instant::now();
+            std::hint::black_box(process(&opts, std::hint::black_box(text), None, None, None));
+            t.elapsed()
+        })
+        .collect();
+    times.sort();
+    (times[runs / 2], times[runs * 99 / 100 - 1], times[runs - 1])
+}
+
+/// Review of PR #95 (B1): a recognizer comma after `Klammer` (`Klammer, auf`) opens a bracket only before a closing
+/// phrase. That check must stay linear: many comma openers without a closer, and a long dictation with them, stay within
+/// the budget of B5 (1 ms per 300 words), scaled to their length.
+#[test]
+#[ignore = "timing; run with --ignored on a release build"]
+fn comma_openers_stay_linear() {
+    let de = Lang { language: Language::German, region: Region::De };
+    let openers = |n: usize| vec!["Die Klammer, auf Wiedersehen"; n].join(" ");
+    // A few openers first: before the fix the time doubled with each one
+    for n in [12, 16] {
+        let (p50, _, max) = timed(&openers(n), de, 20);
+        println!("{n} comma openers, no closer ({} words): p50 {p50:?}, max {max:?}", 4 * n);
+    }
+    let long: Vec<&str> = PARTS
+        .iter()
+        .chain(["Die Klammer, auf Wiedersehen", "Setz Anführungszeichen, auf jeden Fall Punkt"].iter())
+        .flat_map(|p| p.split_whitespace())
+        .cycle()
+        .take(2000)
+        .collect();
+    for (name, text) in [("200 comma openers, no closer", openers(200)), ("2,000 words with comma openers", long.join(" "))] {
+        let words = text.split_whitespace().count();
+        let (p50, p99, max) = timed(&text, de, 200);
+        let budget = Duration::from_micros(1000 * words as u64 / 300);
+        println!("{name} ({words} words), 200 runs: p50 {p50:?}, p99 {p99:?}, max {max:?}, budget {budget:?}");
+        assert!(p99 <= budget / 2, "{name}: p99 {p99:?} over half the budget {budget:?}");
+    }
+}

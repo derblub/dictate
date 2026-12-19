@@ -100,8 +100,13 @@ fn german(region: Region) -> Lang {
 /// The typed text of an outcome: the stage after the commands (regional spelling and the built-in lists, section 4.4
 /// and 4.5) is part of it, as in `dictate_finish::process`.
 fn text(o: Outcome, lang: Lang) -> String {
+    text_without(o, lang, &[])
+}
+
+/// [`text`] with the rules `off` switched off in the spelling stage as well.
+fn text_without(o: Outcome, lang: Lang, off: &[Rule]) -> String {
     match o {
-        Outcome::Text(t) => spelling::apply(&t, lang).replace(KEEP, ""),
+        Outcome::Text(t) => spelling::apply_without(&t, lang, off).replace(KEEP, ""),
         Outcome::Undo => "<undo>".into(),
     }
 }
@@ -121,7 +126,7 @@ fn failures(off: &[Rule]) -> Vec<(String, Region, String, String, String)> {
     let mut v = Vec::new();
     for r in rows() {
         for &reg in &r.regions {
-            let got = text(apply_without(&r.input, german(reg), off), german(reg));
+            let got = text_without(apply_without(&r.input, german(reg), off), german(reg), off);
             if got != for_region(&r.expected, reg) {
                 v.push((format!("{} ({})", r.id, r.class), reg, r.input.clone(), r.expected.clone(), got));
             }
