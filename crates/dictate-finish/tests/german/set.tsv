@@ -26,6 +26,13 @@
 #   A row of every region holds in CH with `ss` for `ß` (section 4.4). No expectation changed.
 # - version 1 (19.12.2026, review of PR #87): rows r31-r35 and q17; the `St.` rows (class place) no longer name D8, which is the
 #   Denglisch decision. No expectation changed.
+# - version 1 (19.12.2026, block G6): rows w01-w40 of the new class `recognizer`: the input is what Whisper large-v3-turbo
+#   or Parakeet v3 wrote for a spoken row of this set (measurement M1; the note names the row and the engine) or a
+#   synthetic sentence of the same form, and the expectation what the stage types for it. These rows are never
+#   synthesised. No expectation changed.
+# - version 1 (19.12.2026, review of PR #95 and decisions of Daniel): m01, m02 and m13 changed (a comma right before a
+#   bracket or a dash is dropped, also a spoken Komma); w08 changed (the delete phrase with a recognizer comma counts
+#   only at the end of the dictation or before a sentence mark, N3); row w41.
 id	region	class	input	expected	decision	note
 p01	*	punct	Das ist erledigt Punkt	Das ist erledigt.		
 p02	AT	punct	Das passt Beistrich danke	Das passt, danke		Beistrich: Austrian form of the comma
@@ -237,8 +244,8 @@ p36	DE,AT	punct	Hallo Klammer auf Anführungszeichen auf Welt Anführungszeichen
 p37	CH	punct	Hallo Klammer auf Anführungszeichen auf Welt Anführungszeichen zu Klammer zu	Hallo («Welt»)		nested, CH
 p38	*	punct	Das ist ein Ausrufzeichen Doppelpunkt Hallo Ausrufzeichen	Das ist ein Ausrufzeichen: Hallo!		Ausrufzeichen (Duden: AT, and CH next to Ausrufezeichen); after ein it stays a noun
 p39	*	punct	Super Ausrufzeichen	Super!		
-m01	*	pause	Ruf mich Komma Klammer auf ab Montag Klammer zu	Ruf mich, (ab Montag)		a spoken Komma before a bracket stays
-m02	*	pause	Ruf mich, Komma Klammer auf ab Montag Klammer zu	Ruf mich, (ab Montag)		pair of m01: the recognizer wrote the comma and the spoken Komma follows
+m01	*	pause	Ruf mich Komma Klammer auf ab Montag Klammer zu	Ruf mich (ab Montag)		a spoken Komma before a bracket is dropped as well (decision of Daniel, 19.12.2026)
+m02	*	pause	Ruf mich, Komma Klammer auf ab Montag Klammer zu	Ruf mich (ab Montag)		pair of m01: the recognizer wrote the comma and the spoken Komma follows
 m03	DE,AT	pause	Er sagte, Anführungszeichen auf, hallo, Anführungszeichen zu, und ging.	Er sagte „hallo“ und ging.		pause commas around quotes
 m04	CH	pause	Er sagte, Anführungszeichen auf, hallo, Anführungszeichen zu, und ging.	Er sagte «hallo» und ging.		
 m05	*	pause	Es ist fertig Klammer auf Stand Mai Klammer zu. Neuer Satz	Es ist fertig (Stand Mai). Neuer Satz		a sentence mark after a closing bracket stays
@@ -300,7 +307,7 @@ q07	DE,AT	quote	Er sagte Anführungszeichen auf Hallo Anführungszeichen zu. Dan
 q08	DE,AT	quote	Er sagte Anführungszeichen auf Hallo Anführungszeichen zu, und ging	Er sagte „Hallo“ und ging		no comma before a conjunction
 q09	*	quote	Wenn du Zeit hast, Klammer auf, morgen, Klammer zu, komm vorbei.	Wenn du Zeit hast (morgen) komm vorbei.		known limit: the pause comma after a closing bracket is dropped (p12), a grammatical comma is lost (S2, for G4)
 q10	*	quote	Er kam Klammer auf war das Zufall Fragezeichen Klammer zu.	Er kam (war das Zufall?).		a period behind a closing bracket stays
-m13	*	pause	Das ist gut Komma Gedankenstrich wirklich	Das ist gut, – wirklich		a spoken Komma before a dash stays
+m13	*	pause	Das ist gut Komma Gedankenstrich wirklich	Das ist gut – wirklich		a spoken Komma before a dash is dropped as well (decision of Daniel, 19.12.2026)
 m14	*	pause	Hallo, Auslassungspunkte	Hallo, …		the comma before an ellipsis stays (for G4)
 m15	*	pause	Kommst du Auslassungspunkte?	Kommst du …?		a question mark after an ellipsis stays (S5)
 m16	*	pause	Kommst du Auslassungspunkte.	Kommst du …		a period after an ellipsis is dropped
@@ -394,3 +401,44 @@ r32	AT	place	Wir fahren nach Sankt Paul im Lavanttal und Sankt Stefan-Afiesl	Wir
 r33	*	place	Sankt Johann im Saggautal und Sankt Johann in der Haide	Sankt Johann im Saggautal und Sankt Johann in der Haide		written out by the register: the bare Johann does not take a place suffix
 r34	*	place	Sankt Johann in Tirol und Sankt Johann im Pongau	St. Johann in Tirol und St. Johann im Pongau		minimal pair of r33: the long forms have their own entries
 r35	*	place	Sankt Silvester und Sankt Urban kommen im Kalender vor	Sankt Silvester und Sankt Urban kommen im Kalender vor		bare saints stay, also where a register writes St.
+w01	*	recognizer	Hallo neue Zeilewelt!	Hallo\nWelt!		l01, Whisper: Zeile glued to the next word
+w02	*	recognizer	Hallo neue Zeilenwelt!	Hallo neue Zeilenwelt!		l01, Parakeet: Zeilen… is the form of real compounds (neue Zeilenlänge) and stays
+w03	*	recognizer	Die Meinung der Lehrer DoppelpunktInnen	Die Meinung der Lehrer:innen	D4	g24, Parakeet: command glued to innen
+w04	*	recognizer	Um acht Uhr DoppelpunktInnen.	Um 8 Uhr: innen.	D4	g12, Parakeet: no person noun, a colon
+w05	*	recognizer	Die leere DoppelpunktInnen kommen.	Die leere: innen kommen.	D4	a14, Parakeet: the noun is misheard, so a colon
+w06	CH	recognizer	Sie sagte Anführungszeichen auf Ja-Anführungszeichen zu.	Sie sagte «Ja».		p10, Whisper: command joined by a hyphen
+w07	DE,AT	recognizer	Er sagte Anführungszeichen auf Hallo-Ausrufezeichen Anführungszeichen zu und ging.	Er sagte „Hallo!“ und ging.		q06, Whisper
+w08	*	recognizer	Das ist falsch löscht, das letzte Wort richtig.	Das ist falsch löscht, das letzte Wort richtig.		e01, Parakeet: with the comma in running text the phrase is a clause (review of PR #95, N3)
+w09	CH	recognizer	Hallo Klammer, auf Anführungszeichen, auf Welt Anführungszeichen zu Klammer zu.	Hallo («Welt»).		p37, Parakeet
+w10	AT	recognizer	Das passt bei Strich Danke.	Das passt, Danke.		p02, Whisper: Beistrich as two words
+w11	AT	recognizer	Das passt bei Strich-Danke.	Das passt, Danke.		p02, Parakeet
+w12	AT	recognizer	Das passt bei Strich, danke.	Das passt, danke.		p41 form in AT, Parakeet: the recognizer comma is replaced
+w13	DE,CH	recognizer	Das passt bei Strich danke.	Das passt bei Strich danke.		p41, both: Beistrich is the Austrian comma only
+w14	DE	recognizer	Die Nummer ist null eins sieben eins, zwölf, vierunddreißig, sechsundfünfzig, zwanzig Uhr.	Die Nummer ist 0171 12 34 56 20 Uhr.	D3	n85, Parakeet: pause commas between the groups
+w15	DE	recognizer	Die Nummer ist null eins sieben eins zwölf, vierunddreißig, sechsundfünfzig, zwanzig Uhr.	Die Nummer ist 0171 12 34 56 20 Uhr.	D3	n85, Parakeet
+w16	CH	recognizer	Die Nummer ist Null sieben neun, eins, zwei, drei, vier, fünf, sechs, sieben.	Die Nummer ist 079 1234567.	D3	n30, Parakeet: pause commas between the digits
+w17	CH	recognizer	Die Nummer ist Null sieben, neun, eins, zwei, drei, vier, fünf, sechs, sieben.	Die Nummer ist 079 1234567.	D3	n30, Parakeet
+w18	*	recognizer	Die Kundennummer ist null vier, sieben, eins, eins, zwei, drei.	Die Kundennummer ist 0471123.	D3	M2 form (digits after commas, half converted before G6)
+w19	*	recognizer	Wir nehmen zwei, sieben, neun und zehn.	Wir nehmen zwei, sieben, neun und zehn.		a list is no digit string
+w20	*	recognizer	Die Codes sind null sieben, eins, zwei, vier Leute warten.	Die Codes sind 0712, vier Leute warten.		one digit before a noun is a count
+w21	*	recognizer	Das Brett ist sieben, Komma zwei Meter lang.	Das Brett ist 7,2 Meter lang.		pause comma before a spoken Komma
+w22	*	recognizer	Das Brett ist sieben Komma, zwei Meter lang.	Das Brett ist 7,2 Meter lang.		pause comma after a spoken Komma
+w23	CH	recognizer	Das Velo kostet zweitausendvierhundert Frankenfünfzig.	Das Velo kostet CHF 2'400.50.	D2	n03, Parakeet: currency glued to the cents
+w24	AT	recognizer	Die Nummer ist 066 412 3456 Euro.	Die Nummer ist 066 412 3456 Euro.		n86, Parakeet: recognizer digit groups are no amount
+w25	AT	recognizer	Die Nummer ist 066412 3456 Euro.	Die Nummer ist 066412 3456 Euro.		n86, Parakeet
+w26	CH	recognizer	Es waren 25.000 Leute da.	Es waren 25'000 Leute da.	D2	n19, Whisper: recognizer thousands groups in CH (decision of 19.12.2026)
+w27	CH	recognizer	Es kamen 1.250.000 Besucher.	Es kamen 1'250'000 Besucher.	D2	recognizer thousands groups in CH
+w28	CH	recognizer	Es waren 25 000 Leute da.	Es waren 25'000 Leute da.	D2	space form in CH
+w29	DE,AT	recognizer	Es waren 25.000 Leute und 25 000 Gäste da.	Es waren 25.000 Leute und 25 000 Gäste da.		recognizer digits stay in DE and AT
+w30	CH	recognizer	Version 2.100 kommt am 1.12.2026 um 8.15 Uhr.	Version 2.100 kommt am 1.12.2026 um 8.15 Uhr.		version, date and time keep their points in CH
+w31	CH	recognizer	Die Adresse ist 192.168.100.200 und der Wert 1.250,5.	Die Adresse ist 192.168.100.200 und der Wert 1.250,5.		IP address and decimal stay in CH
+w32	CH	recognizer	Die Nummer ist 079 123 456 und die PIN 1.234.	Die Nummer ist 079 123 456 und die PIN 1.234.		phone number and a number after a cue word stay in CH
+w33	CH	recognizer	Siehe /daten/25.000/ und `25.000` und 25.000er.	Siehe /daten/25.000/ und `25.000` und 25.000er.		path, code and a word stay in CH
+w34	CH	recognizer	Wir fahren nach St Gallen und lesen die Straße.	Wir fahren nach St. Gallen und lesen die Strasse.	D5	r30, Parakeet: St without its dot
+w35	*	recognizer	Sanktgallen Punkt Neue Zeile weiter	St. Gallen.\nWeiter		r25, Parakeet: Sankt glued to the place
+w36	*	recognizer	Ruf mich, Klammer auf Ab Montag Klammer zu.	Ruf mich (Ab Montag).		m01, Parakeet: a recognizer comma before a bracket is a pause (section 7.3, G6)
+w37	*	recognizer	Das ist gut, Gedankenstrich wirklich.	Das ist gut – wirklich.		m13, Parakeet: a recognizer comma before a dash is a pause (section 7.3, G6)
+w38	*	recognizer	Der Satz endet, neuer Absatz. Hier geht es weiter.	Der Satz endet,\n\nHier geht es weiter.		l06, Parakeet: a mark before a break stays (module header of commands.rs)
+w39	*	recognizer	Das ist ein Riesen-Fragezeichen für uns.	Das ist ein Riesen-Fragezeichen für uns.		a hyphenated noun after a determiner stays
+w40	AT	recognizer	Der Pegel steht bei Strich drei.	Der Pegel steht bei Strich drei.		bei Strich before a number is a mark on a scale
+w41	*	recognizer	Das ist falsch löscht, das letzte Wort.	Das ist		e01 form at the end of the dictation, where a scratch phrase counts (D7)

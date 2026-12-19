@@ -50,6 +50,13 @@
 //!   (`0664 12 34 56`). A string is at least two digits starting with `null` (not only zeros), or at least five digits
 //!   that are not counting up or down, or four after a word such as `PIN` or `Nummer`. `null acht fünfzehn` → `08/15`.
 //!
+//! Recognizer forms (block G6): a digit string goes on across the recognizer's pause commas once the digits before the
+//! first comma are one (`null eins, sieben, zwei` → `0172`), and so do the groups of a phone number; a pause comma beside
+//! a spoken `Komma` between two numbers does not stop the decimal comma; a currency glued to its cents after a number
+//! (`Frankenfünfzig`) is read as two words; a recognizer digit token right after another one is part of a digit
+//! sequence and no amount (`066 412 3456 Euro`). In Switzerland the recognizer's thousands groups take the apostrophe
+//! (`25.000` → `25'000`, decision of 19.12.2026), never in a decimal, date, time, version, IP address or phone number.
+//!
 //! [`mode`] decides whether the stage runs and how much of it: in `auto` only spoken German number words change.
 
 use crate::lang::{Language, Region};
@@ -170,7 +177,7 @@ pub(crate) fn is_number(norm: &str) -> bool {
 }
 
 /// Words before a bare `hundert` or `tausend` that make it vague („ein paar tausend“).
-const QUANTIFIERS: &[&str] = &["paar", "einige", "mehrere", "viele", "wenige", "etliche", "einigen", "mehreren", "vielen", "etlichen"];
+pub(crate) const QUANTIFIERS: &[&str] = &["paar", "einige", "mehrere", "viele", "wenige", "etliche", "einigen", "mehreren", "vielen", "etlichen"];
 
 const MONTHS: &[&str] =
     &["januar", "jänner", "februar", "feber", "märz", "april", "mai", "juni", "juli", "august", "september", "oktober", "november", "dezember"];
@@ -237,6 +244,39 @@ fn known_number(d: &str) -> bool {
 /// Words that announce a code or number; after them four spoken digits are a digit string (`PIN vier sieben eins zwei`).
 fn cue(norm: &str) -> bool {
     norm.ends_with("nummer") || matches!(norm, "pin" | "puk" | "tan" | "code" | "durchwahl" | "telefon" | "handy" | "nr")
+}
+
+/// Words before a version or section number (`Version 2.100`, `Kapitel 1.200`): the recognizer's digits after them keep
+/// their points in Switzerland.
+fn version_cue(norm: &str) -> bool {
+    matches!(norm, "version" | "v" | "release" | "build" | "update" | "kapitel" | "abschnitt" | "ziffer" | "artikel" | "art" | "paragraf" | "paragraph")
+}
+
+/// `s` is a non-empty run of ASCII digits.
+fn all_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The marks around a recognizer number are those of running text (brackets, quotes, sentence marks), so it is no part
+/// of a path, a URL or code (`/25.000/`, `` `25.000` ``).
+fn prose_edges(lead: &str, trail: &str) -> bool {
+    lead.chars().all(|c| "([„“\"«‚‹".contains(c)) && trail.chars().all(|c| ".,;:!?)]“”\"»‘’›…".contains(c))
+}
+
+/// Four groups of at most three digits, each 0 to 255 without a leading zero: an IPv4 address (`192.168.100.200`), not
+/// thousands groups (`1.250.000.000` has the leading zeros of a number).
+fn ipv4_like(core: &str) -> bool {
+    let groups: Vec<&str> = core.split('.').collect();
+    groups.len() == 4
+        && groups.iter().all(|g| all_digits(g) && g.len() <= 3 && (g.len() == 1 || !g.starts_with('0')) && g.parse::<u16>().is_ok_and(|v| v <= 255))
+}
+
+/// The byte length of a currency word glued to the cents after it (`Frankenfünfzig.` → 7), when the rest is a number
+/// word of 1 to 99.
+fn glued_currency(tok: &str) -> Option<usize> {
+    let n = ["franken", "euro"].iter().find(|c| tok.get(..c.len()).is_some_and(|p| p.eq_ignore_ascii_case(c)))?.len();
+    let rest = Word::new(&tok[n..]);
+    (rest.lead.is_empty() && rest.card.is_some_and(|v| (1..=99).contains(&v))).then_some(n)
 }
 
 /// How much of the number stage runs (S8). This and the voice-commands switch in `lib.rs` are the only places that
@@ -381,6 +421,54 @@ impl<'w, 'a> Parser<'w, 'a> {
         k > 0 && k < self.w.len() && self.w[k - 1].trail.is_empty() && self.w[k].lead.is_empty()
     }
 
+    /// Word `k` exists and follows the word before after exactly one recognizer comma (`eins, zwei`): a pause.
+    fn after_pause_comma(&self, k: usize) -> bool {
+        k > 0 && k < self.w.len() && self.w[k - 1].trail == "," && self.w[k].lead.is_empty()
+    }
+
+    /// Word `k` continues a digit string or the groups of a phone number: joined, or after a pause comma (G6) unless it
+    /// starts a new number ([`Parser::comma_piece`]) or the comma series is a list. `list` holds the answer of
+    /// [`Parser::comma_list`] for the series once it was asked, so a long series is walked once.
+    fn continues_digits(&self, k: usize, list: &mut Option<bool>) -> bool {
+        self.joinable(k) || (self.comma_piece(k) && !*list.get_or_insert_with(|| self.comma_list(k)))
+    }
+
+    /// Word `k` follows a pause comma and may continue the number before it (G6, rule `DigitCommas`). Review of PR #95,
+    /// S3: a zero-led group (`null` joined to another digit, `null zwei`) starts a new number (`null eins, null zwei, null
+    /// drei` is a list); a lone `null` between commas is a digit of the string.
+    fn comma_piece(&self, k: usize) -> bool {
+        let zero_led = |k: usize| self.w[k].norm == "null" && self.joinable(k + 1) && digit_word(&self.w[k + 1].norm).is_some();
+        self.rules.on(Rule::DigitCommas) && self.after_pause_comma(k) && !zero_led(k)
+    }
+
+    /// The comma series of numbers that goes on at word `k` ends in `und` or `oder` and a number: a list (`null eins, zwei,
+    /// drei und vier`, review of PR #95, S3), never bridged. Walks the series once.
+    fn comma_list(&self, k: usize) -> bool {
+        let mut e = k;
+        while e < self.w.len() && self.w[e].card.is_some() && (e == k || self.joinable(e) || self.after_pause_comma(e)) {
+            e += 1;
+        }
+        e < self.w.len() && matches!(self.w[e].norm.as_str(), "und" | "oder") && self.joinable(e) && self.joinable(e + 1) && self.w[e + 1].card.is_some()
+    }
+
+    /// Word `k` is a recognizer digit token (`412`) right after another one (`066`), with nothing but a space between.
+    fn digit_token_before(&self, k: usize) -> bool {
+        k > 0 && self.joinable(k) && all_digits(self.w[k - 1].core)
+    }
+
+    /// A spoken `Komma` at `k` between two numbers, also with the recognizer's pause comma before it (`sieben, Komma`).
+    fn komma_at(&self, k: usize) -> bool {
+        self.is(k, "komma") || (self.rules.on(Rule::CommaBeforeKomma) && self.after_pause_comma(k) && self.w.get(k).is_some_and(|w| w.norm == "komma"))
+    }
+
+    /// The right side of a decimal `Komma` at `k - 1`, also after the recognizer's pause comma behind it (`Komma, zwei`).
+    fn fraction(&self, k: usize) -> Option<(usize, String)> {
+        if self.rules.on(Rule::CommaBeforeKomma) && self.after_pause_comma(k) {
+            return self.part_at(k);
+        }
+        self.part(k)
+    }
+
     /// Word `k` is a number word of 10 to 999 (a group of a phone number spoken in pairs), not a digit.
     fn card_group(&self, k: usize) -> bool {
         digit_word(&self.w[k].norm).is_none() && self.w[k].card.is_some_and(|v| (10..=999).contains(&v))
@@ -452,6 +540,9 @@ impl<'w, 'a> Parser<'w, 'a> {
     /// A number at `k`: a recognizer token or spoken words.
     fn atom(&self, k: usize) -> Option<(usize, Num)> {
         let w = self.w.get(k)?;
+        if let Some(spaced) = self.swiss_spaced(k) {
+            return Some(spaced);
+        }
         if let Some(n) = digits_token(w.core) {
             // In `auto` the recognizer's digits stay as they are (S8), except beside a spoken `Komma`, `Punkt` or
             // `Strich`, which are German words (`7 Komma 2` → `7,2`)
@@ -477,11 +568,37 @@ impl<'w, 'a> Parser<'w, 'a> {
         (e, d)
     }
 
+    /// The digit string `d` ending at word `e` goes on across the recognizer's pause commas (`null eins, sieben, zwei`):
+    /// single spoken digits after a comma are more digits of it. One digit right before a noun is a count (`…, vier
+    /// Leute`) and stays a word. Called only once the digits before the first comma are a digit string, so a list
+    /// (`zwei, sieben, neun`) is never touched. Review of PR #95, S3: a zero-led group starts a new number and a comma
+    /// series that ends in `und` or `oder` and a number is a list ([`Parser::comma_piece`], [`Parser::comma_list`]); then
+    /// nothing is bridged, so a run is never half digits, half words.
+    fn bridge_commas(&self, mut e: usize, mut d: String) -> (usize, String) {
+        if !self.comma_piece(e) || self.comma_list(e) {
+            return (e, d);
+        }
+        while self.comma_piece(e) && digit_word(&self.w[e].norm).is_some() {
+            let (next, more) = self.digit_run(e);
+            if more.len() == 1 && self.count_noun(next) {
+                break;
+            }
+            d.push_str(&more);
+            e = next;
+        }
+        (e, d)
+    }
+
     /// The right side of `Komma`, `Punkt` or `Strich`: spoken digits, or a whole number.
     fn part(&self, k: usize) -> Option<(usize, String)> {
         if !self.joinable(k) {
             return None;
         }
+        self.part_at(k)
+    }
+
+    /// [`Parser::part`] without the check that word `k` is joined to the word before.
+    fn part_at(&self, k: usize) -> Option<(usize, String)> {
         let (e, d) = self.digit_run(k);
         let more = e < self.w.len() && self.joinable(e) && self.w[e].card.is_some();
         if !d.is_empty() && !more {
@@ -561,6 +678,7 @@ impl<'w, 'a> Parser<'w, 'a> {
         if let Num::Int { spoken: true, .. } = num {
             let (e, d) = self.digit_run(i);
             if e > k && self.digit_string(i, &d) {
+                let (e, d) = self.bridge_commas(e, d);
                 k = e;
                 num = Num::Int { digits: d, spoken: true, run: true };
             }
@@ -574,10 +692,11 @@ impl<'w, 'a> Parser<'w, 'a> {
         }
         // Rule 2 of „Komma“: decimal comma between two numbers, not in a list („eins Komma zwei Komma drei“)
         if let Num::Int { digits, .. } = &num {
-            if self.rules.on(Rule::DecimalComma) && self.is(k, "komma") {
-                if let Some((e, frac)) = self.part(k + 1) {
-                    let list_after = self.is(e, "komma") && self.part(e + 1).is_some();
-                    let list_before = i >= 2 && self.is(i - 1, "komma") && self.joinable(i) && is_number(&self.w[i - 2].norm);
+            if self.rules.on(Rule::DecimalComma) && self.komma_at(k) {
+                if let Some((e, frac)) = self.fraction(k + 1) {
+                    let list_after = self.komma_at(e) && self.fraction(e + 1).is_some();
+                    let after_komma = self.joinable(i) || (self.rules.on(Rule::CommaBeforeKomma) && self.after_pause_comma(i));
+                    let list_before = i >= 2 && self.komma_at(i - 1) && after_komma && is_number(&self.w[i - 2].norm);
                     if !list_after && !list_before {
                         num = Num::Dec { int: digits.clone(), frac };
                         k = e;
@@ -588,7 +707,7 @@ impl<'w, 'a> Parser<'w, 'a> {
         if let Some(t) = self.time(&num, i, k) {
             return Some(t);
         }
-        if let Some(a) = self.amount(&num, k) {
+        if let Some(a) = self.amount(&num, i, k) {
             return Some(a);
         }
         if self.is(k, "prozent") {
@@ -610,11 +729,65 @@ impl<'w, 'a> Parser<'w, 'a> {
                 text
             }
             Num::Int { digits, spoken: true, .. } if value(digits).is_some_and(|v| v >= 13) => plain(digits, self.region),
+            // The recognizer's thousands groups in Switzerland (decision of 19.12.2026)
+            Num::Int { digits, spoken: false, run: false } if self.swiss_written(i, k) => group(digits, '\''),
             // A decimal the recognizer wrote stays as it is
             Num::Dec { .. } if k > i + 1 => self.number(&num),
             _ => return None,
         };
         Some(Expr { end: k, pieces: vec![Piece::Made(text)], trail: self.w[k - 1].trail })
+    }
+
+    /// Swiss thousands groups of the recognizer apply here: region CH, German dictation, and no word before that makes
+    /// the digits a code, phone, version or section number (`Nummer`, `PIN`, `Version`, `Kapitel`).
+    fn swiss_context(&self, k: usize) -> bool {
+        self.region == Region::Ch
+            && self.mode == Mode::Full
+            && self.rules.on(Rule::SwissGroups)
+            && !(k.saturating_sub(2)..k).any(|j| cue(&self.w[j].norm) || version_cue(&self.w[j].norm))
+    }
+
+    /// The digits from word `k` to `end` stand alone: no recognizer digit token joined before or after them (a phone
+    /// number `079 123 45 67`), and no `Uhr` after them.
+    fn digits_alone(&self, k: usize, end: usize) -> bool {
+        let after = self.joinable(end) && (self.w[end].core.starts_with(|c: char| c.is_ascii_digit()) || self.w[end].norm == "uhr");
+        !self.digit_token_before(k) && !after
+    }
+
+    /// A number the recognizer wrote in thousands groups separated by spaces (`25 000`), in Switzerland only: a first
+    /// group of one to three digits without a leading zero, then groups of exactly three digits.
+    fn swiss_spaced(&self, k: usize) -> Option<(usize, Num)> {
+        let first = &self.w[k];
+        if !self.swiss_context(k) || !all_digits(first.core) || first.core.len() > 3 || first.core.starts_with('0') {
+            return None;
+        }
+        let mut e = k + 1;
+        while self.joinable(e) && all_digits(self.w[e].core) && self.w[e].core.len() == 3 {
+            e += 1;
+        }
+        if e == k + 1 || !self.digits_alone(k, e) || !prose_edges(first.lead, self.w[e - 1].trail) {
+            return None;
+        }
+        let digits: String = self.w[k..e].iter().map(|w| w.core).collect();
+        Some((e, Num::Int { digits, spoken: false, run: false }))
+    }
+
+    /// The recognizer's number at words `i..k` is in thousands groups that Switzerland writes with the apostrophe: the
+    /// space form of [`Parser::swiss_spaced`], or one token with points (`25.000`, `1.250.000`). Not a decimal (never an
+    /// `Int`), a date or time (groups of two or four digits fail [`digits_token`]), a leading zero (`0.125`), an IPv4
+    /// address, a token with letters, `/` or code marks around it, or digits with a cue word before them.
+    fn swiss_written(&self, i: usize, k: usize) -> bool {
+        if k > i + 1 {
+            return true;
+        }
+        let w = &self.w[i];
+        self.swiss_context(i)
+            && w.core.contains('.')
+            && !w.core.contains('\'')
+            && !w.core.starts_with('0')
+            && !ipv4_like(w.core)
+            && prose_edges(w.lead, w.trail)
+            && self.digits_alone(i, k)
     }
 
     /// A number in running text, spoken or written: integers grouped from five digits, decimals with a comma.
@@ -656,7 +829,8 @@ impl<'w, 'a> Parser<'w, 'a> {
         // Groups only while the number is still too short for its prefix: a whole number stays clear of a count after it
         if let Some(min) = known_prefix_min(run).filter(|min| run.len() < *min) {
             let mut len = run.len();
-            while self.joinable(end) {
+            let mut list = None;
+            while self.continues_digits(end, &mut list) {
                 let (next, g) = if digit_word(&self.w[end].norm).is_some() {
                     self.digit_run(end)
                 } else if let Some(v) = self.w[end].card.filter(|v| (10..=999).contains(v)) {
@@ -765,8 +939,13 @@ impl<'w, 'a> Parser<'w, 'a> {
         Some(Expr { end: i + 2, pieces, trail: uhr.trail })
     }
 
-    /// `N Euro [M [Cent]]`, `N Franken [M [Rappen]]`, `N Euro und M Cent`; always grouped (D2).
-    fn amount(&self, num: &Num, k: usize) -> Option<Expr<'a>> {
+    /// `N Euro [M [Cent]]`, `N Franken [M [Rappen]]`, `N Euro und M Cent`; always grouped (D2). The number starts at
+    /// word `i`; a recognizer digit token right after another one is part of a digit sequence (`066 412 3456 Euro`, a
+    /// phone number the recognizer grouped itself) and no amount.
+    fn amount(&self, num: &Num, i: usize, k: usize) -> Option<Expr<'a>> {
+        if matches!(num, Num::Int { spoken: false, .. }) && self.rules.on(Rule::DigitGroups) && self.digit_token_before(i) {
+            return None;
+        }
         let euro = if self.is(k, "euro") {
             true
         } else if self.is(k, "franken") {
@@ -826,7 +1005,17 @@ fn keep(s: &str, out: &mut String) {
 /// Writes the numbers of `raw` (section 4.3) in `mode`. `rules` can switch off rule 2 of `Punkt` and `Komma` and the `Strich`
 /// rule (rule-coverage test). Returns `raw` itself when nothing changes.
 pub(crate) fn rewrite<'r>(raw: &'r str, region: Region, mode: Mode, rules: Rules) -> Cow<'r, str> {
-    let words: Vec<Word> = raw.split_whitespace().map(Word::new).collect();
+    let mut words: Vec<Word> = Vec::new();
+    for tok in raw.split_whitespace() {
+        // A currency glued to the cents after a number (`zweitausend Frankenfünfzig`) is read as two words
+        let after_number = words.last().is_some_and(|w: &Word| w.trail.is_empty() && (w.card.is_some() || all_digits(w.core)));
+        if let Some(n) = glued_currency(tok).filter(|_| after_number && rules.on(Rule::GluedCurrency)) {
+            words.push(Word::new(&tok[..n]));
+            words.push(Word::new(&tok[n..]));
+        } else {
+            words.push(Word::new(tok));
+        }
+    }
     let numeric =
         |w: &Word| w.card.is_some() || w.core.starts_with(|c: char| c.is_ascii_digit()) || matches!(w.norm.as_str(), "ein" | "einen") || w.ord.is_some();
     if !words.iter().any(numeric) {
@@ -1110,6 +1299,101 @@ mod tests {
         assert_eq!(mode(Language::English), None);
         assert_eq!(mode(Language::Both), Some(Mode::Spoken));
         assert_eq!(mode(Language::German), Some(Mode::Full));
+    }
+
+    /// G6: recognizer forms of digit strings, decimals and amounts. Every rule has text it must leave alone.
+    #[test]
+    fn recognizer_forms_of_numbers() {
+        // Spoken digits across pause commas, once the digits before the first comma are a digit string
+        assert_eq!(run("null eins, sieben, zwei, drei, vier, fünf, sechs, sieben, acht, neun", Region::De), "0172 3456789");
+        assert_eq!(run("Null sieben, neun, eins, zwei, drei, vier, fünf, sechs, sieben.", Region::Ch), "079 1234567.");
+        assert_eq!(run("null eins sieben eins, zwölf, vierunddreißig, sechsundfünfzig, achtundsiebzig", Region::De), "0171 12 34 56 78");
+        // never half converted: a list, a lone zero, and a count after the string stay words
+        for same in ["zwei, sieben, neun und zehn", "null, eins, zwei", "null, eins oder zwei Punkte", "eins, zwei, drei, vier, fünf"] {
+            assert_eq!(run(same, Region::De), same);
+        }
+        assert_eq!(run("null sieben, eins, zwei, vier Leute warten", Region::De), "0712, vier Leute warten");
+        assert_eq!(run("null sechs sechs vier, zwölf Leute", Region::At), "0664, zwölf Leute");
+        // without the rule the half conversion of M2 comes back
+        let off = |s: &str, r: Rule| rewrite(s, Region::De, Mode::Full, Rules { off: &[r] }).replace(KEEP, "");
+        assert_eq!(off("null eins, sieben, zwei", Rule::DigitCommas), "01, sieben, zwei");
+        // Review of PR #95, S3: a piece that starts with `null` starts a new number, and a series that ends in `und` or
+        // `oder` and a digit is a list; both as before G6
+        for (input, want) in [
+            ("Die Plätze null eins, null zwei, null drei", "Die Plätze 01, 02, 03"),
+            ("null eins, null zwei und null drei", "01, 02 und 03"),
+            ("Gleis null eins, zwei, drei und vier", "Gleis 01, zwei, drei und vier"),
+            ("Plätze null eins, zwei und drei sind frei", "Plätze 01, zwei und drei sind frei"),
+            ("null eins, zwei, drei oder vier", "01, zwei, drei oder vier"),
+        ] {
+            assert_eq!(run(input, Region::De), want, "input {input:?}");
+            assert_eq!(run(input, Region::De), off(input, Rule::DigitCommas), "as before G6: {input:?}");
+        }
+        // a lone `null` between commas is a digit of the string, no new number
+        assert_eq!(run("null sieben, neun, eins, null, zwei, drei", Region::De), "0791023");
+        assert_eq!(run("Null sieben neun, drei, null, null, eins, zwei, drei, vier.", Region::Ch), "079 3001234.");
+
+        // A pause comma beside a spoken `Komma` between two numbers
+        assert_eq!(run("sieben, Komma zwei Meter", Region::De), "7,2 Meter");
+        assert_eq!(run("sieben Komma, zwei Meter", Region::Ch), "7,2 Meter");
+        for same in ["sieben, Komma, das reicht", "Wir sind sieben, Komma ist falsch", "eins, Komma zwei, Komma drei"] {
+            assert_eq!(run(same, Region::De), same);
+        }
+        assert_eq!(off("sieben, Komma zwei", Rule::CommaBeforeKomma), "sieben, Komma zwei");
+
+        // A currency glued to the cents after a number
+        assert_eq!(run("zweitausendvierhundert Frankenfünfzig.", Region::Ch), "CHF 2'400.50.");
+        assert_eq!(run("zwölf Euroneunzig", Region::De), "12,90 €");
+        for same in ["Die Eurozone wächst", "Frankenfünfzig", "zwölf Frankenstärke", "zwölf, Eurozwanzig"] {
+            assert_eq!(run(same, Region::Ch), same);
+        }
+        assert_eq!(off("zwölf Euroneunzig", Rule::GluedCurrency), "zwölf Euroneunzig");
+
+        // A recognizer digit token after another one is part of a digit sequence, no amount
+        for same in ["Die Nummer ist 066 412 3456 Euro.", "Die Nummer ist 066412 3456 Euro", "25 000 Euro"] {
+            assert_eq!(run(same, Region::At), same);
+            assert_eq!(run(same, Region::De), same);
+        }
+        assert_eq!(run("Das kostet 3456 Euro", Region::De), "Das kostet 3.456 €");
+        assert_eq!(off("066 412 3456 Euro", Rule::DigitGroups), "066 412 3.456 €");
+    }
+
+    /// G6, decision of 19.12.2026: in Switzerland the recognizer's thousands groups take the apostrophe; every other form
+    /// with points or spaces stays.
+    #[test]
+    fn swiss_groups_of_recognizer_digits() {
+        let ch = |s: &str| run(s, Region::Ch);
+        assert_eq!(ch("Es waren 25.000 Leute da."), "Es waren 25'000 Leute da.");
+        assert_eq!(ch("Es kamen 1.250.000 Besucher"), "Es kamen 1'250'000 Besucher");
+        assert_eq!(ch("Es waren 25 000 Leute da"), "Es waren 25'000 Leute da");
+        assert_eq!(ch("Es kostet 25 000 Franken"), "Es kostet CHF 25'000");
+        assert_eq!(ch("(2.500) und 1.250.000.000."), "(2'500) und 1'250'000'000.");
+        // decimals, dates, times, versions, sections, IP addresses, phone numbers, codes and words stay
+        for same in [
+            "Version 2.100",
+            "Kapitel 1.200",
+            "am 1.12.2026",
+            "um 8.15 Uhr",
+            "die IP 192.168.100.200 und 10.100.100.100",
+            "0.125 und 1.250,5",
+            "Die Nummer ist 079 123 456",
+            "Sie ist 123 456 7890",
+            "die PIN 1.234",
+            "Nummer 1.234",
+            "/25.000/ und `25.000` und 25.000er und 25.000-mal",
+            "https://example.ch/25.000 und www.example.ch?n=25.000 und example.ch/a/25.000",
+            "schon 25'000",
+            "Zimmer 12 34",
+        ] {
+            assert_eq!(ch(same), same);
+        }
+        // the other regions and `auto` keep the recognizer's digits
+        for same in ["Es waren 25.000 Leute da", "Es waren 25 000 Leute da"] {
+            assert_eq!(run(same, Region::De), same);
+            assert_eq!(run(same, Region::At), same);
+            assert_eq!(rewrite(same, Region::Ch, Mode::Spoken, Rules::default()).replace(KEEP, ""), same);
+        }
+        assert_eq!(rewrite("25.000 Leute", Region::Ch, Mode::Full, Rules { off: &[Rule::SwissGroups] }).replace(KEEP, ""), "25.000 Leute");
     }
 
     #[test]

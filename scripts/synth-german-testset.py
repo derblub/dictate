@@ -11,10 +11,10 @@ Run it with a Python that has `onnxruntime`, `numpy` and `num2words` (only the A
 voices are called through the `piper` program). Nothing is written into the repository: `--out` is
 `$DICTATE_TEST_ROOT/audio/german` (`tests/speech_german.rs` reads it there).
 
-Rows: only inputs that are a spoken form (no digit and no written mark), no undo and no empty expectation. Per class the
-first, last and evenly spaced rows between them, per class and region group (`--per-class`, `--numbers` for the class
-`number`; AT and CH take half), so the pick covers each class without a hand-made list; the same set file and the same
-options give the same pick.
+Rows: only inputs that are a spoken form (no digit and no written mark, not the class `recognizer`), no undo and no
+empty expectation. Per class the first, last and evenly spaced rows between them, per class and region group
+(`--per-class`, `--numbers` for the class `number`; AT and CH take half), so the pick covers each class without a
+hand-made list; the same set file and the same options give the same pick.
 
 Voices (names and licences are in PLAN-german-commands.md, M7): rows of region DE (and `*`) are read by Piper
 `de_DE-thorsten-medium` (data CC0, trained from a CC0 base voice), rows of region CH by Piper `de_DE-kerstin-medium` (data
@@ -46,7 +46,8 @@ def read_set(path):
 
 
 def eligible(r):
-    return r["expected"] not in ("", "<undo>") and not WRITTEN.search(r["input"])
+    # The class `recognizer` holds what a recognizer wrote (block G6), never a spoken form
+    return r["class"] != "recognizer" and r["expected"] not in ("", "<undo>") and not WRITTEN.search(r["input"])
 
 
 def pick(rows, n):
