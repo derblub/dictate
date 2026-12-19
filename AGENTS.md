@@ -37,7 +37,7 @@ Pfade in den Leitfäden sind relativ zur Wurzel des Repos.
 
 - Vor jeder Prüfung, vor Wayland-, GUI-, Sprach- oder GPU-Tests und vor dem Installieren: [build-and-test](docs/agents/build-and-test.md)
   (Schritte je Änderung, Testordner, Sperren, Aufräumen).
-- Vor Änderungen an `crates/dictate-ui/`, `crates/dictate-gtk-kit/`, `crates/dictate-settings/`, `crates/dictate-egui-kit/`, der KDL, Farben oder Kürzeln:
+- Vor Änderungen an `crates/dictate-ui/`, `crates/dictate-gtk-kit/`, `crates/dictate-gtk-panel/`, `crates/dictate-settings/`, `crates/dictate-egui-kit/`, der KDL, Farben oder Kürzeln:
   [wayland-ui](docs/agents/wayland-ui.md) (Textausgabe, GTK- und niri-Regeln, Design, espanso).
 - Vor Änderungen an Audio, Engine, VAD, Vorlauf oder Pulse: [audio](docs/agents/audio.md) (Pegel, Quelle pinnen, Tests).
 - Vor Änderungen an KI, Prompts, Config, Textaktionen, Geheimnisfilter, Diagnose, Docker oder HTTP:

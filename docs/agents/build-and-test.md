@@ -42,6 +42,7 @@ die Schritte laufen, die ihre Änderung berührt; die volle Suite (ca. 25 min, g
 | Abhängigkeiten (`Cargo.toml`, `Cargo.lock`, Features) oder Toolchain; Drittlizenzen (`licenses/`, `deny.toml`) | vorher `scripts/third-party-licenses.py`, dann `fmt,licenses,clippy,unit` (bei `crates/dictate-settings`, `crates/dictate-egui-kit` oder egui/eframe dazu `gui` und `--bin dictate-settings`) |
 | Einstellungsfenster (`crates/dictate-settings/src/gui/` und `crates/dictate-egui-kit/`: Seiten, Thema, Schrift, Beobachter, Logo) | `fmt,clippy,gui`, dazu `cargo test --release --bin dictate-settings` (Kontrast, Schrift, `watch.rs`, Logo, Vorschau; `gui` baut nur und klickt) |
 | Gemeinsame Teile von Overlay und Einstellungsfenster (`crates/dictate-gtk-kit/src/{wave,palette,fsutil}.rs`) | `fmt,clippy,gui,wayland`, dazu `--bin dictate-settings`, `-p dictate-ui`, `-p dictate-gtk-kit` |
+| Teile der Panels (`crates/dictate-gtk-kit/src/{gate,markdown,panel}.rs`, Fenster `crates/dictate-gtk-panel/`) | `fmt,deps,clippy,unit,wayland` (gezielt: `cargo test --release -p dictate-gtk-kit -p dictate-gtk-panel -p dictate-ui`) |
 | Audio, Engine, Streaming, Pipeline-Text | `fmt,clippy,unit,speech` (`gpu` bei Engine/Streaming/Audio) |
 | Diagnose (Rust: Katalog, Proben, Filter, KI, Dienst) | `fmt,clippy,unit` |
 | Empfänger für Testdiktate vom Handy (`tests/speech/recorder_server.py`) | `recorder` |

@@ -853,8 +853,20 @@ dependencies = [
 name = "dictate-gtk-kit"
 version = "0.4.0"
 dependencies = [
+ "dictate-guard",
  "libc",
  "serde_json",
+]
+
+[[package]]
+name = "dictate-gtk-panel"
+version = "0.4.0"
+dependencies = [
+ "async-channel",
+ "dictate-gtk-kit",
+ "dictate-guard",
+ "gtk4",
+ "tracing",
 ]
 
 [[package]]
@@ -960,6 +972,7 @@ dependencies = [
  "clap",
  "dictate-config",
  "dictate-gtk-kit",
+ "dictate-gtk-panel",
  "dictate-guard",
  "dictate-protocol",
  "gtk4",

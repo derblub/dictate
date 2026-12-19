@@ -24,8 +24,8 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Eingabesperre der Panels (Textaktionen `ui::panel`, Diagnose `ui::diag_panel`; Befund 9 in PLAN-wayland.md 6b): rein,
-//! ohne GTK und ohne Uhr, jede Eingabe trägt `now`.
+//! Eingabesperre der Panels (in `dictate-ui`: Textaktionen `ui::panel`, Diagnose `ui::diag_panel`, Palette
+//! `ui::cmdpal`; Befund 9 in PLAN-wayland.md 6b): rein, ohne GTK und ohne Uhr, jede Eingabe trägt `now`.
 //!
 //! Totzeit: nach dem Öffnen und nach jedem Zustandswechsel lösen für [`DEADTIME`] weder Tasten noch Klicks aus, und
 //! Tasten, die beim Wechsel gedrückt waren, erst nach ihrem Loslassen (kein doppeltes `r`). Ein Drücken binnen

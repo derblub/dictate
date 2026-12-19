@@ -23,6 +23,7 @@ path = "src/bin/dictate-ui/main.rs"
 [dependencies]
 dictate-config = { path = "../dictate-config" }
 dictate-gtk-kit = { path = "../dictate-gtk-kit" }
+dictate-gtk-panel = { path = "../dictate-gtk-panel" }
 dictate-guard = { path = "../dictate-guard" }
 dictate-protocol = { path = "../dictate-protocol" }
 anyhow = "1"

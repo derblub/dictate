@@ -38,7 +38,7 @@
 //! Lage (Befund Block C, W4): niri behält beim Wachsen die Oberkante, wo es das schwebende Fenster beim Öffnen mittig
 //! platziert hat, und klemmt es nicht auf den Ausgang. Darum nach jeder Höhenänderung: Lage aus `Windows`
 //! (`tile_pos_in_workspace_view`, gilt sofort nach einer Aktion, auch mit Animationen; Spike im verschachtelten niri),
-//! Ausgang aus `Workspaces`, logische Höhe aus `Outputs`; nur bei Überstand um genau diesen hoch ([`shift_into_view`]),
+//! Ausgang aus `Workspaces`, logische Höhe aus `Outputs`; nur bei Überstand um genau diesen hoch ([`dictate_gtk_kit::panel::shift_into_view`]),
 //! nie nach unten, also kein Springen beim Streaming. Relativ (`AdjustFixed`), weil `SetFixed` im Arbeitsbereich zählt,
 //! den niri über IPC nicht nennt (Leisten). Eine Leiste unten (exklusive Zone) kennt die Rechnung nicht.
 //!
@@ -49,6 +49,7 @@
 
 use crate::ui::pal_context::{NiriWindow, NiriWorkspace};
 use crate::ui::pal_exec::{ColumnDisplay, Launch, NiriOp};
+use dictate_gtk_kit::panel::Placement;
 use niri_ipc::{Action, Request, Response, WorkspaceReferenceArg};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -157,34 +158,6 @@ pub fn set_window_height(id: u64, height: i32) -> Result<(), String> {
         Response::Handled => Ok(()),
         _ => Err("unexpected reply".into()),
     }
-}
-
-/// Abstand des Panels zur Unterkante (und höchstens so weit zur Oberkante) beim Hochschieben, logische Pixel
-const EDGE: f64 = 16.0;
-
-/// Lage des eigenen schwebenden Fensters auf seinem Ausgang (logische Pixel)
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Placement {
-    /// Oberkante der Kachel in der Ansicht des Arbeitsbereichs (Ursprung oben links am Ausgang)
-    pub top: f64,
-    /// Kachel minus Fenster (Rahmen von niri)
-    pub frame: f64,
-    /// Logische Höhe des Ausgangs
-    pub output_height: f64,
-}
-
-/// Verschiebung nach oben (negativ), damit ein Fenster der Höhe `height` unten in den Ausgang passt; `None`: passt
-/// schon. Nie nach unten; die Oberkante bleibt mindestens bei `EDGE` (oder wo sie schon höher steht)
-pub fn shift_into_view(p: &Placement, height: i32) -> Option<f64> {
-    let tile = f64::from(height) + p.frame;
-    let bottom = p.top + tile;
-    let limit = p.output_height - EDGE;
-    if bottom <= limit + 0.5 {
-        return None;
-    }
-    let top = (limit - tile).max(EDGE.min(p.top));
-    let dy = top - p.top;
-    (dy < -0.5).then_some(dy)
 }
 
 /// Lage des eigenen Fensters `id` (`app_id` und PID wie bei [`own_window`]); `None`: nicht da, nicht schwebend oder
@@ -414,24 +387,6 @@ mod tests {
         let (p, h) = fake_seq("tiled", vec![wins]);
         assert_eq!(placement_at(&p, 2, "dictate-panel", me), Ok(None));
         h.join().unwrap();
-    }
-
-    #[test]
-    fn shifts_up_only_by_the_overflow() {
-        let p = Placement { top: 150.0, frame: 0.0, output_height: 899.0 };
-        // passt (Unterkante 150 + 700 = 850 ≤ 883)
-        assert_eq!(shift_into_view(&p, 700), None);
-        assert_eq!(shift_into_view(&p, 733), None);
-        // ragt hinaus: genau um den Überstand hoch
-        assert_eq!(shift_into_view(&p, 800), Some(-67.0));
-        // mit Rahmen zählt die Kachel
-        assert_eq!(shift_into_view(&Placement { frame: 4.0, ..p }, 800), Some(-71.0));
-        // höher als der Ausgang: Oberkante bei EDGE, nie darüber
-        assert_eq!(shift_into_view(&p, 1000), Some(EDGE - 150.0));
-        // steht schon höher als EDGE: nie nach unten
-        assert_eq!(shift_into_view(&Placement { top: 4.0, ..p }, 1000), None);
-        // bereits am Rand nach einem früheren Schieben: nichts mehr
-        assert_eq!(shift_into_view(&Placement { top: 83.0, ..p }, 800), None);
     }
 
     #[test]
