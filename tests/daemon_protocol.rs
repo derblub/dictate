@@ -525,7 +525,13 @@ fn a_socket_directory_of_another_user_is_not_used() {
     });
     let err = match rx.recv_timeout(Duration::from_secs(10)) {
         Ok(r) => r.unwrap_err(),
-        Err(_) => panic!("the daemon started in {} instead of refusing the directory", dir.display()),
+        Err(_) => {
+            // the daemon thread keeps serving until the test binary ends: take its socket and lock file away first, so a
+            // failed run leaves nothing in the shared directory (review of block 9b-1, N1)
+            let _ = std::fs::remove_file(&sock);
+            let _ = std::fs::remove_file(sock.with_extension("lock"));
+            panic!("the daemon started in {} instead of refusing the directory", dir.display())
+        }
     };
     assert_eq!(err.to_string(), format!("{} must be a directory owned by you with mode 0700 (it is not used)", dir.display()));
     assert!(std::fs::symlink_metadata(&sock).is_err(), "no socket left behind");

@@ -25,7 +25,11 @@ answers with the example replies.
 - JSON lines: one request object per line (UTF-8, at most 1 MiB), one reply object per request, in order. A connection
   may carry several requests; dictation opens one per request. Each request line must be complete within two minutes
   from the moment the program waits for it, otherwise the connection is closed. At most 16 connections are served at a
-  time; one more gets `busy: dictate-text serves too many connections` and is closed.
+  time; one more gets `busy: dictate-text serves too many connections` and is closed (a connection of another user
+  gets the refusal instead, its uid is checked first).
+- Log lines of the socket server (refused connections, a stale socket replaced, too many connections) come under the
+  tracing target `dictate_socket`, the requests under `dictate_text`: `DICTATE_LOG=dictate_text=debug,dictate_socket=debug`
+  shows both.
 - Text crosses the interface only over the socket: never as an argument, an environment variable or a file. Neither side
   writes it to a log (only sizes, kinds and fixed messages), also not with `DICTATE_DEBUG` or `DICTATE_LOG=debug`. The
   program wipes the text of a request after use.
