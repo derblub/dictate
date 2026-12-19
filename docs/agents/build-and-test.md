@@ -67,6 +67,11 @@ die Schritte laufen, die ihre Änderung berührt; die volle Suite (ca. 25 min, g
   ändern). Derselbe Test hat einen privaten Lauf (`private_set_over_pulse`, nur mit `DICTATE_PRIVATE_DIR` und
   `DICTATE_PRIVATE_OUT`): fremde oder private Aufnahmen werden an Ort und Stelle gelesen, Texte nur in die Ausgabedatei
   (Modus 0600), im Terminal nur Kennungen und Zeiten.
+  **Zahlenblinde CER (G7):** `tests/speech_text/mod.rs` hat neben `char_errors` die Funktion `char_errors_blind`: jede Zahl (Ziffern,
+  Zahlwörter, auch falsch geschriebene, Ordnungszahlen) ist ein Platzhalter, eine Telefonnummer mit anderer Gruppierung kostet nichts;
+  die Zahlen messen die Zahl-Punkte. `speech_testset` und `speech_german` melden beide (Spalte `cer_blind` am Ende der TSV, `total_blind`),
+  die Schwellen bleiben auf der einfachen CER. `DICTATE_SPEECH_PROMPT='…'` gibt Whisper in `speech_testset`, `speech_german` und
+  `private_set_over_pulse` einen `initial_prompt` (nur zum Messen; Standard leer).
 
 - **Wayland-Tests** nur im verschachtelten niri (`tests/wayland/nested/harness.sh`: kopfloses sway, eigener
   Laufzeitordner unter `$DICTATE_TEST_ROOT/wl-run`), nie gegen die echte Sitzung, nie `niri msg` an das echte niri,

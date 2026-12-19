@@ -17,6 +17,8 @@
 # davon, die Mehrheit die harte Prüfung besteht. Er läuft nicht weiter, sobald die Mehrheit feststeht (zwei gleiche
 # Ergebnisse); das ändert kein Urteil gegenüber drei vollen Läufen. Die höchste CER je Satz steht nur im Bericht.
 # Gesamt-CER über die ersten zwei Runden (die läuft jeder Satz, also keine Auswahl nach Ausgang) gegen total.
+# Die Schwellen gelten für die einfache CER (Ziffern als Zahlwörter). Der Test meldet daneben die zahlenblinde (Zahlen, auch falsch
+# gesprochene, als ein Platzhalter; G7, PLAN-german-commands.md), sie entscheidet nichts.
 # Warum: ein einzelner Lauf ist eine Stichprobe; Streaming-Zeitpunkte und GPU-Last lassen einzelne Wörter kippen.
 # Mit einem Lauf würde ein Satz, der in 10 % der Läufe ein Wort verliert, den Schritt in jedem zehnten vollen Lauf
 # rot machen; die Mehrheit aus drei schlägt erst an, wenn ein Fehler in mindestens der Hälfte der Läufe auftritt

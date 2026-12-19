@@ -56,7 +56,7 @@ mod test_root;
 
 use dictate::config::Config;
 use pulse_common::{wav_ms, E2e};
-use speech_text::{char_errors, marks, start_ok};
+use speech_text::{char_errors, char_errors_blind, marks, prompt_from_env, start_ok};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -191,10 +191,12 @@ fn german_set_over_pulse() {
     let mut start_t = vec![Tally::default(); rows.len()];
     let mut exact_t = vec![Tally::default(); rows.len()];
     let mut cer: Vec<(usize, usize)> = vec![(0, 0); rows.len()];
+    let mut cer_blind: Vec<(usize, usize)> = vec![(0, 0); rows.len()];
     let mut last: Vec<(String, String)> = vec![(String::new(), String::new()); rows.len()];
     let mut tsv = format!(
-        "# speech_german engine={engine} runs={k} audio={}\nid\trun\tregion\tclass\tvoice\tmarks\tstart\texact\tcer\texpected\ttext\traw\n",
-        dir.display()
+        "# speech_german engine={engine} runs={k} audio={} prompt={:?}\nid\trun\tregion\tclass\tvoice\tmarks\tstart\texact\tcer\texpected\ttext\traw\tcer_blind\n",
+        dir.display(),
+        prompt_from_env()
     );
     for region in ["DE", "AT", "CH"] {
         let idx: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].region == region).collect();
@@ -207,6 +209,7 @@ fn german_set_over_pulse() {
         }
         cfg.features.ai = false;
         cfg.features.history = false;
+        cfg.initial_prompt = prompt_from_env();
         cfg.region = region.into();
         let e = E2e::start(cfg);
         for round in 1..=k {
@@ -224,10 +227,12 @@ fn german_set_over_pulse() {
                 exact_t[i].add(x);
                 let (dist, len) = char_errors(&r.expected, &d.text);
                 cer[i] = (cer[i].0 + dist, cer[i].1 + len);
+                let blind = char_errors_blind(&r.expected, &d.text);
+                cer_blind[i] = (cer_blind[i].0 + blind.0, cer_blind[i].1 + blind.1);
                 let flag = |b: bool| if b { "ok" } else { "FAIL" };
                 writeln!(
                     tsv,
-                    "{}\t{round}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.3}\t{}\t{}\t{}",
+                    "{}\t{round}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.3}\t{}\t{}\t{}\t{:.3}",
                     r.id,
                     r.region,
                     r.class,
@@ -238,7 +243,8 @@ fn german_set_over_pulse() {
                     dist as f64 / len.max(1) as f64,
                     esc(&r.expected),
                     esc(&d.text),
-                    esc(&d.raw)
+                    esc(&d.raw),
+                    blind.0 as f64 / blind.1.max(1) as f64
                 )
                 .unwrap();
                 last[i] = (d.text, d.raw);
@@ -275,7 +281,12 @@ fn german_set_over_pulse() {
         println!("  {class:<10} {:>3} {:>3} {:>3} {:>3}", c[0], c[1], c[2], c[3]);
     }
     let (dist, len) = cer.iter().fold((0, 0), |(d, l), x| (d + x.0, l + x.1));
-    println!("CER over all rows {:.4} (reported only), known misses seen {listed_seen}, listed but passing: {stale:?}", dist as f64 / len.max(1) as f64);
+    let (dist_blind, len_blind) = cer_blind.iter().fold((0, 0), |(d, l), x| (d + x.0, l + x.1));
+    println!(
+        "CER over all rows {:.4}, number-blind {:.4} (reported only), known misses seen {listed_seen}, listed but passing: {stale:?}",
+        dist as f64 / len.max(1) as f64,
+        dist_blind as f64 / len_blind.max(1) as f64
+    );
     let out = std::env::var_os("DICTATE_SPEECH_OUT").map(PathBuf::from).unwrap_or_else(|| {
         let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
         test_root::root().join("logs/speech").join(format!("german-{secs}.tsv"))
@@ -395,6 +406,7 @@ fn private_set_over_pulse() {
     }
     cfg.features.ai = false;
     cfg.features.history = false;
+    cfg.initial_prompt = prompt_from_env();
     cfg.region = std::env::var("DICTATE_PRIVATE_REGION").unwrap_or_else(|_| "DE".into());
     let e = E2e::start(cfg);
     let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&out).unwrap();
