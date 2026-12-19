@@ -15,6 +15,7 @@ import io
 import json
 import math
 import os
+import select
 import socket
 import stat
 import struct
@@ -400,6 +401,51 @@ class ReceiverTest(ReceiverCase):
         self.assertTrue(answer.startswith(b"HTTP/1.0 408"), answer[:40])
         self.assertEqual(self.files(), ["aufnahmen", "saetze.tsv"])
 
+    def upload_trickle(self, pause: float, stop_after: float) -> tuple[bytes, float]:
+        """Sends the head of a PUT, then one body byte every `pause` s (none if pause is 0) until the receiver answers
+        or `stop_after` s passed; returns the answer and the seconds until it came."""
+        data = tone()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(30)
+            s.connect(str(self.socket_path))
+            start = time.monotonic()
+            s.sendall(self.headers_only({"Content-Length": str(len(data))}) + data[:44])
+            sent = 44
+            while time.monotonic() - start < stop_after:
+                if select.select([s], [], [], pause or 0.1)[0]:
+                    break
+                if pause:
+                    try:
+                        s.sendall(data[sent : sent + 1])
+                        sent += 1
+                    except OSError:
+                        break
+            select.select([s], [], [], 30)
+            elapsed = time.monotonic() - start
+            answer = b""
+            try:
+                while chunk := s.recv(65536):
+                    answer += chunk
+            except ConnectionResetError:
+                pass  # the receiver closed with a byte of ours unread; the answer may be lost, the log has it
+        return answer, elapsed
+
+    def test_an_upload_that_keeps_trickling_is_cut_off_at_its_deadline(self):
+        # every single read returns in time, only the deadline for the whole body stops it
+        self.server.upload_seconds = 1
+        answer, elapsed = self.upload_trickle(pause=0.2, stop_after=6)
+        self.assertIn("PUT /api/recording/01 408", self.log.getvalue())
+        self.assertTrue(answer == b"" or answer.startswith(b"HTTP/1.0 408"), answer[:40])
+        self.assertLess(elapsed, 3)
+        self.assertEqual(self.files(), ["aufnahmen", "saetze.tsv"])
+
+    def test_a_stalled_upload_is_cut_off_at_its_deadline_not_the_read_timeout(self):
+        self.server.upload_seconds = 1
+        answer, elapsed = self.upload_trickle(pause=0, stop_after=6)
+        self.assertTrue(answer.startswith(b"HTTP/1.0 408"), answer[:40])
+        self.assertLess(elapsed, 3)  # the timeout of a single read is 15 s
+        self.assertEqual(self.files(), ["aufnahmen", "saetze.tsv"])
+
     def test_more_than_four_uploads_at_a_time_are_refused(self):
         for _ in range(rs.PUT_SLOTS):
             self.server.put_slots.acquire()
@@ -426,6 +472,32 @@ class ReceiverTest(ReceiverCase):
             self.assertNotIn(forbidden, log)
 
 
+class SocketDirTest(unittest.TestCase):
+    def test_a_socket_folder_of_another_owner_is_refused_and_left_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            kit = root / "kit"
+            kit.mkdir()
+            (kit / "saetze.tsv").write_text(TSV, encoding="utf-8")
+            folder = root / "run"
+            folder.mkdir(mode=0o755)
+            folder.chmod(0o755)
+            # the folder belongs to this user; pretend to be someone else instead of using a folder of root
+            with mock.patch.object(rs.os, "getuid", return_value=os.getuid() + 1):
+                with self.assertRaises(rs.KitError):
+                    rs.prepare_socket_dir(folder)
+                with self.assertRaises(rs.KitError):
+                    rs.RecorderServer(folder / "s.sock", kit, LOGIN, PHONE, OWN, log=io.StringIO())
+            self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o755)
+            self.assertEqual(list(folder.iterdir()), [])
+            self.assertFalse((kit / "aufnahmen").exists())
+            (root / "file").write_text("")
+            with self.assertRaises(rs.KitError):
+                rs.prepare_socket_dir(root / "file")
+            rs.prepare_socket_dir(folder)
+            self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
+
+
 class StartFileTest(unittest.TestCase):
     def test_only_a_private_regular_file_of_this_user_is_read_and_it_is_removed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -443,6 +515,9 @@ class StartFileTest(unittest.TestCase):
             path.chmod(0o640)
             with self.assertRaises(rs.KitError):
                 rs.take_start_file(path)
+            path.chmod(0o600)
+            with mock.patch.object(rs.os, "getuid", return_value=os.getuid() + 1), self.assertRaises(rs.KitError):
+                rs.take_start_file(path)  # another user's file
             (root / "link.json").symlink_to(path)
             path.chmod(0o600)
             with self.assertRaises(rs.KitError):
