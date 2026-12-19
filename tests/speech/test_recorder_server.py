@@ -583,7 +583,7 @@ args = sys.argv[1:]
 state["calls"].append(["tailscale", *args])
 def save():
     json.dump(state, open(state_file, "w"))
-host = "node.example.ts.net"
+host = "devbox.example.ts.net"
 if args == ["status", "--json"]:
     save(); print(json.dumps(state["status"])); sys.exit(0)
 if args == ["ip"]:
@@ -655,12 +655,12 @@ if args == ["--user", "stop", "dictate-recorder.service"]:
 sys.exit(2)
 '''
 
+# Other entries that must stay as they are; invented, not the layout of any real machine.
 OTHER_ENTRIES = {
-    "TCP": {"443": {"HTTPS": True}, "8443": {"HTTPS": True}, "8445": {"HTTPS": True}},
+    "TCP": {"9001": {"HTTPS": True}, "9002": {"TCPForward": "127.0.0.1:9100"}},
     "Web": {
-        "node.example.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3005"}}},
-        "node.example.ts.net:8443": {"Handlers": {"/": {"Path": "/srv/share"}}},
-        "node.example.ts.net:8445": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:18371"}}},
+        "devbox.example.ts.net:9001": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:9000"},
+                                                     "/files/": {"Path": "/srv/example"}}},
     },
 }
 
@@ -767,7 +767,7 @@ class StartStopTest(unittest.TestCase):
         self.assertEqual(run[-5:], ["serve", "--start-file", str(start_file), "--socket", str(self.socket_path)])
         self.assertEqual(self.get_sentences(), 200)
         # the script prints nothing of the other entries
-        for detail in ["127.0.0.1:3005", "/srv/share", "18371", ":8443", ":8445", "node.example"]:
+        for detail in ["127.0.0.1:9000", "/srv/example", "9100", ":9001", ":9002", "devbox"]:
             self.assertNotIn(detail, out)
 
     def test_kit_and_login_reach_the_unit_outside_its_command_line_and_description(self):
@@ -866,7 +866,7 @@ class StartStopTest(unittest.TestCase):
         self.assertIn("wrong: :8447 does not proxy", self.out.getvalue())
 
     def test_a_change_to_another_entry_while_waiting_is_reported(self):
-        self.person_runs("serve", "--yes", "--https=8445", "off", after=0.2)
+        self.person_runs("serve", "--yes", "--https=9001", "off", after=0.2)
         self.publish(after=0.6)
         self.assertEqual(rs.command_start(self.kit, LOGIN, PEER, self.socket_path, wait_seconds=10), 1)
         self.assertIn("warning: the serve config changed beyond :8447", self.out.getvalue())
