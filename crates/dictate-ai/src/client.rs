@@ -1550,27 +1550,25 @@ pub fn sanitize_reply(reply: &str, input: &str, mode: &str) -> String {
     keep_input_breaks(s, input)
 }
 
-/// Most reply words between two aligned words for which [`keep_input_breaks`] still inserts a line break of the input
-/// that the reply dropped. Over a longer rewritten stretch the right place is a guess, so the break is left out.
-const MAX_INSERT_SPAN: usize = 6;
-
 /// Largest table of [`align`] (input words times reply words, 2 bytes each). Beyond it only the common start and end
 /// of the two texts are aligned; a dictation is far below it.
 const MAX_ALIGN_CELLS: usize = 4_000_000;
 
-/// The paragraph rule of the modes that may not create lines. The line breaks of the output are the line breaks of the
-/// input: each run of line breaks in the input (`\n` or `\n\n`, counted between words) is placed once, in order, at the
-/// matching gap of the reply, and every other line break of the reply becomes a space. The matching gap comes from a
-/// word alignment ([`align`]: longest common subsequence of the words, compared without case and punctuation): it lies
-/// between the reply words aligned to the nearest input words before and after the break. Inside that range a line
-/// break the reply already has there wins; without one, the break is inserted at the proportional position if at
-/// least one side is aligned and the range spans at most [`MAX_INSERT_SPAN`] reply words, else it is left out.
+/// The paragraph rule of the modes that may not create lines: a line break survives only where the input has one.
 ///
-/// Safe against a reply that tries to add structure: the reply only chooses where, within the range the alignment
-/// allows, a break of the input lands. Every break of the input is used at most once and written as the input wrote
-/// it, so the output never has more line breaks (counted as `\n`) than the trimmed input, and a one-line input always
-/// gives a one-line output (a Return in a terminal would run a command). Whitespace without a line break stays as the
-/// reply wrote it.
+/// Each run of line breaks in the input (`\n` or `\n\n`, counted between words) may claim one line break of the reply,
+/// and is written as the input wrote it; every unclaimed line break of the reply becomes a space. A run claims a reply
+/// break that lies between the reply words aligned to the nearest input words before and after it ([`align`]: longest
+/// common subsequence of the words, compared without case and punctuation). Several runs between the same two aligned
+/// words claim reply breaks in order; with more reply breaks than runs there, each run takes the one nearest to its
+/// proportional position, leaving enough for the runs after it. A run the reply dropped stays dropped: inserting it
+/// would override a mode that joins lines on purpose (`clean` asks the model to keep them).
+///
+/// Safe against a reply that tries to add structure: the reply only chooses which of its breaks, inside the range the
+/// alignment allows, carries a break of the input. Every run of the input is used at most once and written as the input
+/// wrote it, so the output never has more line breaks (counted as `\n`) than the trimmed input, and a one-line input
+/// always gives a one-line output (a Return in a terminal would run a command). Words and whitespace without a line
+/// break stay as the reply wrote them.
 fn keep_input_breaks(reply: &str, input: &str) -> String {
     let out_words = split_words(reply);
     let in_words = split_words(input);
@@ -1588,39 +1586,37 @@ fn keep_input_breaks(reply: &str, input: &str) -> String {
         .collect();
     // Line breaks to write before reply word j (0 = none)
     let mut chosen = vec![0usize; m];
-    if !breaks.is_empty() && m > 1 {
+    let reply_breaks: Vec<usize> = (1..m).filter(|&j| out_words.gaps[j].contains('\n')).collect();
+    if !breaks.is_empty() && !reply_breaks.is_empty() {
         let keys = |w: &Words| w.words.iter().map(|w| word_key(w)).collect::<Vec<_>>();
         let pairs = align(&keys(&in_words), &keys(&out_words));
-        let reply_breaks: Vec<usize> = (1..m).filter(|&j| out_words.gaps[j].contains('\n')).collect();
-        let mut used = vec![false; m];
-        let mut last = 0usize;
-        for &(g, n) in &breaks {
-            // aligned words around the break: the last one before it and the first one after it (or the text's ends)
-            let p = pairs.partition_point(|&(i, _)| i < g);
-            let before = p.checked_sub(1).map(|k| pairs[k]);
-            let after = pairs.get(p).copied();
-            let (ai, ap) = before.map_or((-1, -1), |(i, j)| (i as isize, j as isize));
-            let (ci, cp) = after.map_or((in_words.words.len() as isize, m as isize), |(i, j)| (i as isize, j as isize));
-            // allowed reply gaps: between the two aligned reply words, never before the previous break
-            let lo = ((ap + 1).max(1) as usize).max(last);
-            let hi = (cp as usize).min(m - 1);
-            if lo > hi {
-                continue;
+        // index of the first aligned pair at or after input word g
+        let anchor = |g: usize| pairs.partition_point(|&(i, _)| i < g);
+        let mut b = 0;
+        while b < breaks.len() {
+            // the runs between the same two aligned words form one block
+            let p = anchor(breaks[b].0);
+            let e = b + breaks[b..].iter().take_while(|&&(g, _)| anchor(g) == p).count();
+            let (ai, ap) = p.checked_sub(1).map_or((-1, -1), |k| (pairs[k].0 as isize, pairs[k].1 as isize));
+            let (ci, cp) = pairs.get(p).map_or((in_words.words.len() as isize, m as isize), |&(i, j)| (i as isize, j as isize));
+            // reply breaks between the two aligned reply words
+            let cands: Vec<usize> = reply_breaks.iter().copied().filter(|&j| j as isize > ap && j as isize <= cp).collect();
+            let (span, total) = ((cp - ap - 1) as usize, (ci - ai - 1) as usize);
+            let mut next = 0;
+            for (q, &(g, n)) in breaks[b..e].iter().enumerate() {
+                // proportional position: the share of unaligned input words before the run, applied to the reply
+                let k = (g as isize - 1 - ai) as usize;
+                let target = (ap + 1) as usize + if total == 0 { 0 } else { (2 * span * k + total) / (2 * total) };
+                // keep one reply break for each later run of the block, if there are enough
+                let later = e - b - q - 1;
+                let upper = if cands.len() >= e - b { cands.len() - later } else { cands.len() };
+                let Some(pick) = (next..upper).min_by_key(|&x| cands[x].abs_diff(target)) else {
+                    break;
+                };
+                chosen[cands[pick]] = n;
+                next = pick + 1;
             }
-            // unaligned input words before the break, in relation to all unaligned ones, gives the reply gap
-            let span = (cp - ap - 1) as usize;
-            let (k, total) = ((g as isize - 1 - ai) as usize, (ci - ai - 1) as usize);
-            let target = (ap + 1) as usize + if total == 0 { 0 } else { (2 * span * k + total) / (2 * total) };
-            let target = target.clamp(lo, hi);
-            let own = reply_breaks.iter().copied().filter(|&j| (lo..=hi).contains(&j) && !used[j]).min_by_key(|&j| j.abs_diff(target));
-            let j = match own {
-                Some(j) => j,
-                None if span <= MAX_INSERT_SPAN && (before.is_some() || after.is_some()) => target,
-                None => continue,
-            };
-            used[j] = true;
-            chosen[j] = chosen[j].max(n);
-            last = j;
+            b = e;
         }
     }
     let mut out = String::with_capacity(reply.len());
@@ -1827,20 +1823,21 @@ mod tests {
     fn sanitize_places_the_input_breaks_where_the_words_align() {
         // one extra break in the middle of a line
         assert_eq!(sanitize_reply("First\nline here.\nSecond line.", "first line here\nsecond line", "clean"), "First line here.\nSecond line.");
-        // the reply moved a break: it goes back to where the input had it
-        assert_eq!(sanitize_reply("Red\ngreen blue yellow.", "red green\n\nblue yellow", "clean"), "Red green\n\nblue yellow.");
-        // fewer breaks than the input: the dropped one is restored, as the input wrote it
-        assert_eq!(sanitize_reply("One two three four.", "one two\n\nthree four", "clean"), "One two\n\nthree four.");
+        // a kept break is written as the input wrote it
         assert_eq!(sanitize_reply("A b\nc d.", "a b\n\nc d", "clean"), "A b\n\nc d.");
-        // a corrected word next to the break: the break stays on the right side of it
-        assert_eq!(sanitize_reply("We meet on the tenth. Fine.", "we meet on the tenht\nfine", "clean"), "We meet on the tenth.\nFine.");
-        assert_eq!(sanitize_reply("Done. Tenth of May.", "done\ntenht of may", "clean"), "Done.\nTenth of May.");
-        // a dropped word between two breaks: both land on the same gap, the longer one wins
-        assert_eq!(sanitize_reply("Alpha gamma.", "alpha\nbeta\n\ngamma", "clean"), "Alpha\n\ngamma.");
-        // nothing aligns (a translating mode): the reply's breaks are used in order, never more than the input had
+        // a break the reply dropped or moved away from its words stays out: a mode may join lines on purpose
+        assert_eq!(sanitize_reply("One two three four.", "one two\n\nthree four", "clean"), "One two three four.");
+        assert_eq!(sanitize_reply("Red\ngreen blue yellow.", "red green\n\nblue yellow", "clean"), "Red green blue yellow.");
+        let joined = "First line, second line, third line.";
+        assert_eq!(sanitize_reply(joined, "first line\nsecond line\nthird line", "mine"), joined);
+        // a corrected word next to the break: the reply's break on the right side of it is kept
+        assert_eq!(sanitize_reply("We meet\non the tenth.\nFine.", "we meet on the tenht\nfine", "clean"), "We meet on the tenth.\nFine.");
+        assert_eq!(sanitize_reply("Done.\nTenth\nof May.", "done\ntenht of may", "clean"), "Done.\nTenth of May.");
+        // nothing aligns (a translating mode), as many breaks as the input: paired in order
+        assert_eq!(sanitize_reply("x\ny\nz z z z z z z z", "a b c d e f g h\ni\nj", "to_de"), "x\ny\nz z z z z z z z");
+        // nothing aligns, more breaks than the input: the one nearest to the input's position stays
         assert_eq!(sanitize_reply("Eins\nzwei\ndrei", "one\ntwo three", "to_de"), "Eins\nzwei drei");
-        // nothing aligns and the reply has no break: none is invented
-        assert_eq!(sanitize_reply("Eins zwei", "one\ntwo", "to_de"), "Eins zwei");
+        assert_eq!(sanitize_reply("Eins\nzwei\ndrei", "one two\nthree", "to_de"), "Eins zwei\ndrei");
         // tabs and spaces without a line break stay as the reply wrote them
         assert_eq!(sanitize_reply("a\tb\n\nc  d", "a b\nc d", "clean"), "a\tb\nc  d");
     }
