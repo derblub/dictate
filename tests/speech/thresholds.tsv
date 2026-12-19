@@ -1,7 +1,10 @@
 # Schwellen für den Vorlese-Testsatz (tests/speech_testset.rs, scripts/check.sh --only speech).
-# Spalten: id, max_cer (höchste Zeichenfehlerrate, die die Mehrheit der Läufe einhalten muss), check (harte Prüfung: exact = getippter Text samt
+# Spalten: id, max_cer (höchste Zeichenfehlerrate, die die Mehrheit der Läufe einhalten muss), check (harte Prüfung(en): exact = getippter Text samt
 # Zeilenumbrüchen und Satzzeichen gleich der Erwartung; ends = erstes und letztes Wort vorhanden; - = keine).
 # marks = nur Satzzeichen und Zeilenumbrüche in derselben Reihenfolge wie erwartet, die Wörter bewertet die CER.
+# start = das erste Wort der Referenz ist das erste Wort des Textes (Latte B4 von PLAN-german-commands.md: kein verschluckter
+# Satzanfang; ein falsch gehörtes erstes Wort zählt auch). Mehrere Prüfungen mit + verbunden (marks+start), alle müssen halten;
+# ends enthält start, steht aber der Vollständigkeit halber dabei: jeder Satz der Datei trägt start (Test testset_and_thresholds_agree).
 # t11/t12 prüfen die Sprachbefehle mit marks statt exact: „Lieber Grüße“ statt „Liebe Grüße“ (Hörfehler, 23.10.2026)
 # ist kein Fehler des Befehls und wird über die CER bewertet.
 # Abgeleitet aus der Ausgangsmessung vom 23.10.2026: Brio-Aufnahmen, 6 Läufe je Satz in 3 Modell-Ladungen
@@ -28,21 +31,21 @@
 # bleiben); die Schwellen bleiben unverändert.
 id	max_cer	check
 total	0.04	-
-t01	0.05	ends
-t02	0.05	ends
-t03	0.05	-
-t04	0.05	-
-t05	0.14	-
-t06	0.11	-
-t07	0.05	-
-t08	0.05	-
-t09	0.05	-
-t10	0.07	-
-t11	0.12	marks
-t12	0.05	marks
-t13	0.05	ends
-t14	0.11	-
-t15	0.07	-
-t16	0.09	-
-t17	0.05	-
-t18	0.09	-
+t01	0.05	ends+start
+t02	0.05	ends+start
+t03	0.05	start
+t04	0.05	marks+start
+t05	0.14	start
+t06	0.11	start
+t07	0.05	start
+t08	0.05	start
+t09	0.05	start
+t10	0.07	start
+t11	0.12	marks+start
+t12	0.05	marks+start
+t13	0.05	ends+start
+t14	0.11	start
+t15	0.07	start
+t16	0.09	start
+t17	0.05	start
+t18	0.09	start

@@ -660,9 +660,10 @@ pub fn system_region() -> Region {
     Region::from_locale(&system_locale())
 }
 
-/// Whether `auto` may fall back to the time zone when no German locale is set. **Off**: Daniel decides whether a
-/// system in `Europe/Vienna` with an English locale should write Austrian forms (see [`auto_region`]).
-pub const TIMEZONE_FALLBACK: bool = false;
+/// Whether `auto` falls back to the time zone when no German locale is set. **On** (decision of 19.12.2026): a system
+/// in `Europe/Vienna` with an English locale writes Austrian forms, one in `Europe/Zurich` or `Europe/Vaduz` Swiss
+/// ones (see [`auto_region`]). A German locale always decides first.
+pub const TIMEZONE_FALLBACK: bool = true;
 
 /// The region of a time zone name: `Europe/Vienna` is Austria, `Europe/Zurich` and `Europe/Vaduz` are Switzerland
 /// (Liechtenstein writes without `ß` and pays in francs); every other zone says nothing.
@@ -685,9 +686,14 @@ pub fn system_timezone() -> Option<String> {
     })
 }
 
+/// The region `auto` stands for on this system: the locale, then the time zone ([`TIMEZONE_FALLBACK`]).
+pub fn system_auto_region() -> Region {
+    auto_region(&system_locale(), system_timezone().as_deref(), TIMEZONE_FALLBACK)
+}
+
 /// The region `auto` stands for. A German locale decides (`de_AT`, `de_CH`, `de_DE`); without one, with `fallback` on
 /// and a time zone that names a region, the zone decides; otherwise Germany. [`Config::region`] passes
-/// [`TIMEZONE_FALLBACK`] (off).
+/// [`TIMEZONE_FALLBACK`] (on).
 pub fn auto_region(locale: &str, timezone: Option<&str>, fallback: bool) -> Region {
     if fallback && !Region::is_german_locale(locale) {
         if let Some(region) = timezone.and_then(region_from_timezone) {
@@ -708,7 +714,7 @@ pub struct Config {
     pub vad_model: String,
     pub language: String,
     /// Region of the German voice commands and spelling (decision D5): `DE`, `AT`, `CH`, or `auto` (the default) for
-    /// the region of the system locale (`de_AT`, `de_CH`, otherwise DE). `CH` writes `ss` for `ß`, Swiss quotes and
+    /// the region of the system locale (`de_AT`, `de_CH`; without a German locale the time zone: `Europe/Vienna` is AT, `Europe/Zurich` and `Europe/Vaduz` CH; otherwise DE). `CH` writes `ss` for `ß`, Swiss quotes and
     /// numbers; `AT` and `CH` add their own command words. Read it with [`Config::region`].
     pub region: String,
     /// Pulse-Quelle, leer = Default
@@ -1190,12 +1196,11 @@ impl Config {
         Region::from_code(&self.region).unwrap_or_else(|| auto_region(locale, None, false))
     }
 
-    /// [`Config::region_in`] for the locale of this process; `auto` may use the time zone when [`TIMEZONE_FALLBACK`] is on.
+    /// [`Config::region_in`] for the locale of this process; `auto` uses the locale, then the time zone ([`TIMEZONE_FALLBACK`]).
     pub fn region(&self) -> Region {
         match Region::from_code(&self.region) {
             Some(region) => region,
-            None if TIMEZONE_FALLBACK => auto_region(&system_locale(), system_timezone().as_deref(), true),
-            None => Region::from_locale(&system_locale()),
+            None => system_auto_region(),
         }
     }
 
@@ -2051,11 +2056,10 @@ format_numbers = \"yes\"
         assert_eq!(system_region(), Region::from_locale(&system_locale()));
     }
 
-    /// The time zone fallback of `auto` is prepared and switched off ([`TIMEZONE_FALLBACK`]).
+    /// The time zone fallback of `auto` is switched on ([`TIMEZONE_FALLBACK`], decision of 19.12.2026).
     #[test]
-    fn timezone_fallback_is_prepared_and_off() {
-        // Daniel decides; nox switches it on
-        const { assert!(!TIMEZONE_FALLBACK) };
+    fn timezone_fallback_is_on() {
+        const { assert!(TIMEZONE_FALLBACK) };
         for (zone, want) in [
             ("Europe/Vienna", Some(Region::At)),
             ("Europe/Zurich", Some(Region::Ch)),
@@ -2066,9 +2070,9 @@ format_numbers = \"yes\"
         ] {
             assert_eq!(region_from_timezone(zone), want, "{zone:?}");
         }
-        // Off: the zone is ignored
+        // Without the fallback the zone is ignored
         assert_eq!(auto_region("en_US.UTF-8", Some("Europe/Vienna"), false), Region::De);
-        // On: only without a German locale
+        // With it: only without a German locale
         assert_eq!(auto_region("en_US.UTF-8", Some("Europe/Vienna"), true), Region::At);
         assert_eq!(auto_region("C", Some("Europe/Zurich"), true), Region::Ch);
         assert_eq!(auto_region("", Some("Europe/Vaduz"), true), Region::Ch);
