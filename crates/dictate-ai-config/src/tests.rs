@@ -172,3 +172,19 @@ fn length_budget_comes_after_the_guard_and_the_prompt() {
     assert!(!PROMPT_REFINE.contains("three times") && !PROMPT_REFINE.contains("times as long"));
     assert!(PROMPT_REFINE.contains("limit for your answer comes at the end"));
 }
+
+/// The reader of `[ai]` for the separate programs (phase 1, block 9): defaults without the section, the file form of the
+/// modes, field errors without the values of the file.
+#[test]
+fn the_section_ai_reads_as_the_configuration_reads_it() {
+    use serde_json::json;
+    assert_eq!(ai_from_value(None).unwrap(), AiCfg::default());
+    assert_eq!(ai_from_value(Some(json!("x"))).unwrap_err(), "ai: must be a table");
+    let c = ai_from_value(Some(json!({"provider": "anthropic", "removed_modes": ["email"], "modes": {"mine": "Do it."}}))).unwrap();
+    assert_eq!(c.provider, "anthropic");
+    assert!(!c.modes.contains_key("email") && c.modes["mine"] == "Do it." && c.modes["clean"] == PROMPT_CLEAN);
+    assert!(ai_from_value(Some(json!({"timeout_ms": 5}))).unwrap_err().starts_with("ai.timeout_ms: "));
+    assert_eq!(ai_from_value(Some(json!({"secret_value_xyz": 1}))).unwrap_err(), "ai: unknown field `secret_value_xyz`");
+    let e = ai_from_value(Some(json!({"timeout_ms": "value_in_file"}))).unwrap_err();
+    assert!(e.starts_with("ai: a key has a value of the wrong type") && !e.contains("value_in_file"), "{e}");
+}

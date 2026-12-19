@@ -161,6 +161,22 @@ fn at_most_max_connections_are_served_at_a_time() {
     }
 }
 
+/// Beyond the limit the owner hears that the server is busy, another uid only the refusal (review of block 9b-1, V2):
+/// the uid is checked before the first byte goes out, as for every connection.
+#[test]
+fn beyond_the_limit_only_the_owner_hears_busy() {
+    let (_client, server) = UnixStream::pair().unwrap();
+    assert_eq!(over_limit(&server, &service(crate::own_uid())), Some("busy: test"));
+    assert_eq!(over_limit(&server, &service(crate::own_uid().wrapping_add(1))), Some("refused: test"));
+}
+
+/// An empty path is refused before anything is created, also the lock file `.lock` in the working directory (review of
+/// block 9b-1, V1).
+#[test]
+fn an_empty_path_is_refused_before_anything_is_created() {
+    assert_eq!(start_error(Path::new("")), EMPTY_PATH);
+}
+
 #[test]
 fn a_request_line_has_one_deadline_however_its_bytes_arrive() {
     let (client, server) = UnixStream::pair().unwrap();

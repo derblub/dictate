@@ -42,6 +42,7 @@
 //! The provider client is the crate `dictate-ai` (block 8), which re-exports everything of this crate, so `INPUT_GUARD`
 //! and the prompts have one definition. The root crate keeps it under the old path `pipeline::ai` until block 11.
 
+pub mod actions;
 mod cfg;
 mod file;
 mod preset;
@@ -50,7 +51,7 @@ mod prompts;
 mod tests;
 
 pub use cfg::{builtin_mode, is_superseded_mode_prompt, AiCfg, BUILTIN_MODES};
-pub use file::{expand_modes, FieldError};
+pub use file::{ai_from_value, expand_modes, FieldError};
 pub use preset::{ai_preset, parse_endpoint, AiPreset, Endpoint, AI_PRESETS, ANTHROPIC_DEFAULT_MODEL, OLLAMA_DEFAULT_MODEL};
 pub use prompts::{
     formality_line, length_budget_note, refine_max_chars, refine_target_chars, replace_tokens, with_guard, with_length_budget, ADDRESS_AUTO, ASK_FRAME,

@@ -944,7 +944,9 @@ exits with code 2 and prints short instructions for preparing a folder — recor
 Start with the logs: `journalctl --user -u dictate -u dictate-ui`. They never contain dictated text, at any log level.
 For more detail set `DICTATE_DEBUG=1` for the daemon (for example with `systemctl --user edit dictate.service`): its log
 then adds timings, character and word counts and engine details, still without the text itself. `DICTATE_LOG` (for
-example `DICTATE_LOG=dictate_ui=debug` for the overlay) sets the level without that switch. Selections, clipboard
+example `DICTATE_LOG=dictate_ui=debug` for the overlay) sets the level without that switch. The separate programs log
+their socket server (refused connections, a stale socket replaced, too many connections) under the target
+`dictate_socket`, so name it next to the program: `DICTATE_LOG=dictate_text=debug,dictate_socket=debug`. Selections, clipboard
 contents, palette input, diagnosis reports and AI answers never appear in a log either (see
 [Privacy and security](#privacy-and-security)). A panic line names the source location; a message that was built at run
 time is left out of it, because it could quote what you were dictating. `dictate transcribe` prints the recognized text

@@ -30,8 +30,6 @@
 //! Fehlermeldungen den Feldpfad, z. B. `ai.timeout_ms`), geschrieben über `toml_edit` (Kommentare des Users bleiben
 //! erhalten, es landen nur Schlüssel in der Datei, die vom Default abweichen oder schon dort stehen).
 
-pub mod actions;
-
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -167,10 +165,10 @@ pub use dictate_ai_config::{
     REFINE_MODE,
 };
 
-/// Obergrenze für `actions.max_chars`; das CLI liest die Markierung höchstens bis zur entsprechenden Bytezahl
-pub const ACTIONS_MAX_CHARS: usize = 30_000;
-/// Obergrenze für `actions.timeout_ms`
-pub const ACTIONS_MAX_TIMEOUT_MS: u64 = 120_000;
+// The catalogue of the built-in text actions, the default prompts of `actions.prompts` and the bounds of `[actions]` live in
+// `dictate-ai-config` (phase 1, block 9), so the program `dictate-actions` reads them without linking this crate; the old
+// paths stay (`dictate_config::actions::BUILTIN`, `dictate_config::ACTION_PROMPTS`).
+pub use dictate_ai_config::actions::{self, ACTIONS_MAX_CHARS, ACTIONS_MAX_TIMEOUT_MS, ACTION_PROMPTS};
 
 /// Textaktionen auf der Markierung (Katalog in `crate::actions`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -195,18 +193,6 @@ pub struct ActionsCfg {
     /// mit der Vorgabe aus [`ACTION_PROMPTS`]). In der Datei stehen nur geänderte Prompts.
     pub prompts: BTreeMap<String, String>,
 }
-
-/// Default system prompts of the built-in text actions (name, prompt), the default of [`ActionsCfg::prompts`]. The
-/// catalog of the actions (`crate::actions::BUILTIN`: key, label, output) takes name and prompt from here, in this
-/// order.
-pub const ACTION_PROMPTS: [(&str, &str); 6] = [
-    ("explain", "Explain the text clearly and concisely for a technically literate reader. Start with a one-sentence summary, then add only what is needed to understand it: key terms, context and implications. Use short paragraphs or a short list, no preamble."),
-    ("translate", "Translate the text: if it is German, into English; otherwise into German. Write idiomatic, grammatically flawless text as a native speaker would, and keep the meaning, tone and register; in German, choose \"du\" or \"Sie\" from the tone of the source and use it throughout. Keep names, product names, code, URLs, file names and numbers unchanged, and keep the line breaks. Output only the translation: no quotes, notes or explanations."),
-    ("rephrase", "Rephrase the text so it reads clearer and more natural. Keep the meaning, language, tone and roughly the length; fix grammar, spelling and punctuation. Keep names, code, URLs and numbers unchanged, and keep the line breaks. Output only the rephrased text: no quotes, notes or explanations."),
-    ("refine_prompt", PROMPT_REFINE),
-    ("analyze_error", "Analyze the error message or log output. Say briefly what went wrong, the most likely cause and how to fix it. To gather more information, suggest only read-only commands that inspect the system (status, logs, versions, listing files or settings); never suggest commands that change, delete, install or restart anything, describe such fixes in words instead. Be concise and use a short list."),
-    ("explain_code", "Explain what the code does, for a developer. Start with a one-sentence summary, then walk through the important parts in order and point out bugs, pitfalls and side effects. Quote identifiers exactly and do not rewrite the code. Be concise."),
-];
 
 impl Default for ActionsCfg {
     fn default() -> Self {
