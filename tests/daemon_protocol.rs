@@ -489,9 +489,8 @@ fn a_client_of_another_user_is_refused() {
         std::thread::sleep(Duration::from_millis(10));
     }
     // `shutdown` is refused like every request: the daemon keeps running
-    let refused = format!(r#"{{"error":"{}","ok":false}}"#, dictate::protocol::peer::REFUSED);
-    assert_eq!(raw_cmd(&sock, "shutdown"), refused);
-    assert_eq!(raw_cmd(&sock, "status"), refused);
+    assert_refused(&sock, "shutdown");
+    assert_refused(&sock, "status");
     std::thread::sleep(Duration::from_millis(100));
     assert!(!t.is_finished(), "a refused shutdown must not stop the daemon");
     // the signal handler is in place: the refusals above come from the acceptor, which starts after it
@@ -500,6 +499,28 @@ fn a_client_of_another_user_is_refused() {
     t.join().unwrap().unwrap();
     assert!(!sock.exists(), "socket removed");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// One request of a client that the daemon refuses. The daemon writes its refusal at once and closes the connection
+/// without reading the request, which can happen before the request is written: the write then fails with
+/// `BrokenPipe`, and a read may fail with `ConnectionReset` (the daemon closed with the request unread). Both count as
+/// refused, like the refusal line; a normal answer, or any other error, fails the test.
+fn assert_refused(sock: &std::path::Path, cmd: &str) {
+    let gone = |e: &std::io::Error| matches!(e.kind(), std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset);
+    let mut s = std::os::unix::net::UnixStream::connect(sock).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    if let Err(e) = writeln!(s, "{}", serde_json::json!({ "cmd": cmd })) {
+        assert!(gone(&e), "{cmd}: writing the request failed with {e}");
+    }
+    let mut line = String::new();
+    match std::io::BufRead::read_line(&mut std::io::BufReader::new(s), &mut line) {
+        Ok(_) => {
+            let refused = serde_json::json!({"ok": false, "error": dictate::protocol::peer::REFUSED});
+            let got: serde_json::Value = serde_json::from_str(line.trim()).unwrap_or_else(|e| panic!("{cmd}: no refusal but {line:?} ({e})"));
+            assert_eq!(got, refused, "{cmd}");
+        }
+        Err(e) => assert!(gone(&e), "{cmd}: reading the reply failed with {e}"),
+    }
 }
 
 /// The daemon binds its socket only in a directory that this user owns and nobody else may enter (review of block 9a,
