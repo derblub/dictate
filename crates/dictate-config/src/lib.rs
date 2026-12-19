@@ -1586,7 +1586,7 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_dir::TestDir;
+    use crate::test_dir::{TestDir, TestPath};
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
@@ -1887,35 +1887,11 @@ email = "e"
         assert_eq!(Config::load(Some(&q)).unwrap(), c);
     }
 
-    fn tmp(name: &str) -> TmpConfig {
-        let d = TestDir::at(std::env::temp_dir().join(format!("dictate-cfg-{}-{name}", std::process::id())));
-        std::fs::create_dir_all(&d).unwrap();
-        TmpConfig(d.join("config.toml"))
-    }
-
-    /// The path of a configuration file in a directory of its own under the temporary directory; the directory goes
-    /// with everything in it when the guard drops, also when the test fails or panics (phase 1, block 9c)
-    struct TmpConfig(PathBuf);
-
-    impl std::ops::Deref for TmpConfig {
-        type Target = Path;
-        fn deref(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl AsRef<Path> for TmpConfig {
-        fn as_ref(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TmpConfig {
-        fn drop(&mut self) {
-            if let Some(dir) = self.0.parent() {
-                let _ = std::fs::remove_dir_all(dir);
-            }
-        }
+    /// The configuration file in a directory of the test; the directory goes with everything in it when the guard
+    /// drops, also when the test fails or panics (phase 1, block 9c)
+    fn tmp(name: &str) -> TestPath {
+        let dir = TestDir::new(&format!("cfg-{name}"));
+        TestPath { path: dir.join("config.toml"), _dir: dir }
     }
 
     fn rich() -> Config {
