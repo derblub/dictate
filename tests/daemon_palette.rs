@@ -45,7 +45,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 /// Fixture: Programme unter `share/applications`, Projekte unter `git`, Werkzeuge unter `bin`.
 struct Fx {
-    /// the directory goes with its guard, after the `Drop` of this struct ran
+    /// the directory goes with its guard when the fixture drops
     root: daemon_common::TempDir,
 }
 
@@ -105,10 +105,6 @@ impl Fx {
         assert_eq!(h.req(r#"{"cmd":"status"}"#)["ok"], true);
         h
     }
-}
-
-impl Drop for Fx {
-    fn drop(&mut self) {}
 }
 
 /// Kontext wie ihn `dictate-ui` aus niri baut: drei Arbeitsflächen (die dritte die leere am Ende), zwei Fenster.

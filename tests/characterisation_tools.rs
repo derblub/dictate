@@ -247,7 +247,7 @@ fn act_requests_reply_shapes() {
 // --- Palette: pal_* ---------------------------------------------------------------------------------------------
 
 struct PalFx {
-    /// the directory goes with its guard, after the `Drop` of this struct ran
+    /// the directory goes with its guard when the fixture drops
     root: daemon_common::TempDir,
 }
 
@@ -274,10 +274,6 @@ impl PalFx {
         assert_eq!(h.req(r#"{"cmd":"status"}"#)["ok"], true);
         h
     }
-}
-
-impl Drop for PalFx {
-    fn drop(&mut self) {}
 }
 
 fn pal_context() -> Value {
@@ -356,7 +352,7 @@ fn pal_requests_reply_shapes() {
 
 /// A fixture system: a root with `proc` and `sys`, a home folder, a folder for fake programs.
 struct DiagFx {
-    /// the directory goes with its guard, after the `Drop` of this struct ran
+    /// the directory goes with its guard when the fixture drops
     dir: daemon_common::TempDir,
 }
 
@@ -417,10 +413,6 @@ impl DiagFx {
         *ctl.diag.lock().unwrap() = Some(self.deps());
         Harness::start_with(cfg, ctl)
     }
-}
-
-impl Drop for DiagFx {
-    fn drop(&mut self) {}
 }
 
 #[test]
