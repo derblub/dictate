@@ -697,7 +697,10 @@ mod tests {
         assert!(f.score("launch_app", "b.desktop", NOW + 50) > 0.0);
         assert_eq!(f.len(), 3);
         // bei Gleichstand der Zeit fliegt der mit dem kleineren Zähler raus
-        let g = with_max(&TempDir::new("frec-evict-tie"), 2);
+        // the guard lives to the end of the test: a temporary one would remove the directory at the end of this
+        // statement, and the store would create it anew, never to be removed (phase 1, block 9c)
+        let tie = TempDir::new("frec-evict-tie");
+        let g = with_max(&tie, 2);
         g.record("launch_app", "x.desktop", NOW).unwrap();
         g.record("launch_app", "x.desktop", NOW).unwrap();
         g.record("launch_app", "y.desktop", NOW).unwrap();

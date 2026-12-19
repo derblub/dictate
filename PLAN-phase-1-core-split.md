@@ -141,7 +141,7 @@ The forbidden column is the end state. Rules marked with a block number become a
 | `dictate-models` | lib | Model catalogue and file checks without loading anything (`CATALOG`, `Engine`, `find`, `default_vad_entry`, `Accepts`: what an engine kind takes, the one table behind the hints of the settings window and the capabilities of the engines); features `cuda` and `onnx` say how the build was made. The SHA-256 check stays in `dictate-settings` | `serde_json`, `dirs` | every other `dictate-*` crate, `whisper-rs`, `ort`, network, UI, Pulse (from block 7) |
 | `dictate-gtk-kit` | lib | Pieces of the Linux front ends that more than one program shares. Block 7 moved the colour palette, the pixel wave and the file helpers (no GTK needed, so the settings window links them without a GTK library); GTK code (layer-shell panel, keys, lock, markdown view) joins when a second GTK program needs it, in the blocks of the tools. **When GTK code moves in, the GTK parts go behind a cargo feature that `dictate-settings` and `dictate-egui-kit` do not enable, or the kit splits into a plain kit and a GTK kit** (those two deny `gtk4*`; the block that moves the code does that and relaxes no rule) | `serde_json`, `libc`; later `gtk4`, `gtk4-layer-shell`, `wayland-*`, `dictate-guard` | `dictate-core`, `dictate-engines`, `dictate-ai`, `dictate-protocol` (from block 7) |
 | `dictate-egui-kit` | lib | Theme, fonts, widgets, file watcher and layout trace of the settings windows | `egui`, `skrifa`, `dirs`, `libc`, `dictate-gtk-kit` (palette and wave) | as `dictate-gtk-kit` (from block 7) |
-| `dictate` (root) | bin + lib | Linux service and CLI: Pulse capture, pre-roll ring, socket server, history, bench, file transcription, simulate, dictation config, migration command | `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-protocol`, `dictate-guard`, `libpulse*`, `signal-hook`, `toml*`, `dirs`, `symphonia`, `rubato`, `hound` | `gtk4*`, `egui`, `eframe`, `niri-ipc` (from block 3); every tool crate (from block 8); `dictate-ai`, `dictate-net`, `rustls`, `socket2`, `httparse`, `webpki-roots` (from block 11) |
+| `dictate` (root) | bin + lib | Linux service and CLI: Pulse capture, pre-roll ring, socket server, history, bench, file transcription, simulate, dictation config, migration command | `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-protocol`, `dictate-guard`, `dictate-socket` (the hang-up watch, block 9c), `libpulse*`, `signal-hook`, `toml*`, `dirs`, `symphonia`, `rubato`, `hound` | `gtk4*`, `egui`, `eframe`, `niri-ipc` (from block 3); every tool crate (from block 8); `dictate-ai`, `dictate-net`, `rustls`, `socket2`, `httparse`, `webpki-roots` (from block 11) |
 | `dictate-ui` | bin (with a library of its parts without GTK, for the unit tests and for the tests of the root package that need both sides of a wire format) | Overlay, hold to talk, text output into the focused field | `dictate-protocol`, `dictate-config`, `dictate-gtk-kit`, `dictate-guard`, `gtk4*`, `niri-ipc`, `wayland-*` | `dictate-core`, `dictate-engines`, `dictate-net` (from block 7); `dictate-ai` (**from block 8**: the typed configuration links only `dictate-ai-config`, see block 8); every tool crate (from block 8) |
 | `dictate-settings` | bin | Settings window of dictation only | `dictate-protocol`, `dictate-config`, `dictate-models`, `dictate-egui-kit`, `dictate-gtk-kit`, `dictate-guard` (filter kinds on the Actions page), `dictate-net` (model downloads only, separate from recognition), `dictate-ai-config` (until block 12: the window keeps the pages of the tools, section 2.4) | `dictate-core`, `dictate-engines`, every tool crate (from block 7); `dictate-ai` (**from block 8**: the AI page needs only the types of `dictate-ai-config`, `ai_models` and `ai_test` go through the daemon to `dictate-text`); `dictate-ai-config` (from block 12, when the tool pages have left the window) |
 | `dictate-hotkey` | bin | Short-lived client for niri bindings | `std`, `dictate-protocol` | everything else (from block 7) |
@@ -822,6 +822,30 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
     the forwards). Checks: the examples run against the program and through the daemon, `deps` refuses an injected
     `dictate-actions → dictate-text`, `probe.py dictate-actions` keeps every needed probe and denies the rest,
     `systemd-analyze --offline` 1.2. Open: the security review of the block; 9c (the panel).
+  - **9b merged (19.12.2026):** 9b-1 as PR #88 (`9e0feb1`), 9b-2 PR A as PR #91 (`3caecc3`), 9b-2 PR B as PR #92
+    (`36f1689`, with the fixes of its review: S1 a blocked selection is not kept, tested; S2 the README says that the
+    daemon still reads the key for the palette and the diagnosis; N1 a counting provider in the examples; N2 only pure
+    `delta` lines are relayed; N3 hand edits of the file documented). Review N4 went to 9c-1.
+  - **9c in three pull requests (19.12.2026, nox)** by size. The preflight of the panel move found that the panel window
+    of the overlay (`bin/dictate-ui/panel.rs`, about 1,300 lines), its automaton `ui::panel` (about 1,600), `markdown`
+    (about 740) and `gate` are shared with the palette and the diagnosis panel, that `dictate-actions` may not link
+    `dictate-protocol` (so the panel needs a client of its own), and that PRIMARY and Copy run on the overlay's
+    data-control device today. Estimate of the move: 3,000 to 4,500 changed lines without renames, 8 to 12 hours, far
+    above one pull request. Order:
+    - **9c-1** (PR #94): review N4 of PR #92, the daemon's hang-up watch is `dictate_socket::watch::Watch` (one copy
+      left); the test directories under the temporary directory are removed by their tests through a guard with `Drop`
+      (`tests/test_dir`, included by each crate for its tests; `tests/daemon_common::TempDir` for the integration
+      tests), also when a test fails or panics, and the directories a `static` shares are removed at exit; only a test
+      program killed by a signal or an abort leaves them; this status.
+    - **9c-2a**: the parts of the panel that the palette and the diagnosis share (panel window, automaton, `markdown`,
+      `gate`) move into `dictate-gtk-kit` behind its `gtk` feature (decision (5) of 18.12.), without a change of
+      behaviour, with a deps probe that `dictate-settings` and `dictate-egui-kit` still link no `gtk4*`.
+    - **9c-2b**: the program `dictate-actions open` with the panel, focus read-only over niri (decision (2); the deps
+      policy `dictate-actions deny niri-ipc` and the unit's `InaccessiblePaths=%t` change only as narrowly as needed and
+      are named in the pull request), Replace over `ui.sock` (decision (3)), one panel at a time and the clearing on
+      session lock in the overlay (decision (4)), the KDL, `tests/wayland/actions.sh` and no `act` module in
+      `dictate-ui`. **Decided by Daniel (19.12.2026):** the overlay also reads PRIMARY and serves Copy over `ui.sock`,
+      like Replace; the panel process gets no Wayland data-control and no clipboard access.
 
 ### Block 10: Tool: palette (`pal_*`)
 

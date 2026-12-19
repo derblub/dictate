@@ -45,7 +45,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 /// Fixture: Programme unter `share/applications`, Projekte unter `git`, Werkzeuge unter `bin`.
 struct Fx {
-    root: PathBuf,
+    /// the directory goes with its guard when the fixture drops
+    root: daemon_common::TempDir,
 }
 
 impl Fx {
@@ -103,12 +104,6 @@ impl Fx {
         // diese Rundreise prüfte der Test zu früh (im CI-Container jedes Mal, lokal nie gesehen; U5c, strace).
         assert_eq!(h.req(r#"{"cmd":"status"}"#)["ok"], true);
         h
-    }
-}
-
-impl Drop for Fx {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 

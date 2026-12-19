@@ -50,7 +50,8 @@ use std::time::{Duration, Instant};
 
 /// Ein Fixture-System: Wurzel mit `proc`, `sys`, Home und Ordner des temp-loggers, ein Ordner für Fake-Programme.
 struct Fx {
-    dir: PathBuf,
+    /// the directory goes with its guard when the fixture drops
+    dir: daemon_common::TempDir,
 }
 
 impl Fx {
@@ -122,12 +123,6 @@ impl Fx {
 
     fn start(&self) -> Harness {
         self.start_with(cfg(), dictate::diagnose::service::SESSION_TTL)
-    }
-}
-
-impl Drop for Fx {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 

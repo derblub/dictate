@@ -446,14 +446,14 @@ pub fn cancel_on_exit() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     /// The control socket of the overlay executes no command of another uid (re-check of block 8): the server serves
     /// only another uid than the one of this test, so the command of the test counts as one of another user. The socket
     /// has mode 0600 in a directory of mode 0700.
     #[test]
     fn a_command_of_another_user_is_refused_and_not_executed() {
-        let dir = std::env::temp_dir().join(format!("dictate-ui-ctl-other-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-ui-ctl-other-{}", std::process::id())));
         let path = dir.join("ui.sock");
         let (tx, rx) = async_channel::unbounded::<Msg>();
         let server = CtlServer::bind_for(path.clone(), tx, protocol::peer::own_uid().wrapping_add(1)).unwrap();
@@ -464,14 +464,12 @@ mod tests {
         assert_eq!(sent, ctl::Sent::Refused(protocol::peer::REFUSED.to_string()));
         assert!(rx.try_recv().is_err(), "a refused command must not reach the main thread");
         drop(server);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Only a stale socket at the path is replaced (review of block 9a, N3): a file or a link there is an error and stays.
     #[test]
     fn a_file_at_the_control_socket_path_is_never_removed() {
-        let dir = std::env::temp_dir().join(format!("dictate-ui-ctl-file-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-ui-ctl-file-{}", std::process::id())));
         protocol::peer::private_dir(&dir).unwrap();
         let file = dir.join("ui.sock");
         std::fs::write(&file, "data").unwrap();
@@ -489,6 +487,5 @@ mod tests {
         drop(UnixListener::bind(&stale).unwrap());
         let (tx, _rx) = async_channel::unbounded::<Msg>();
         drop(CtlServer::bind(stale.clone(), tx).unwrap());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

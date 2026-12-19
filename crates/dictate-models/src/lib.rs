@@ -112,6 +112,10 @@ pub fn expand_tilde(p: &str) -> std::path::PathBuf {
 }
 
 use serde_json::{json, Value};
+// the guard of the test directories, shared by the tests of every crate (only for tests, std only)
+#[cfg(test)]
+#[path = "../../../tests/test_dir/mod.rs"]
+mod test_dir;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Engine {
@@ -486,6 +490,7 @@ pub fn list_json() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
 
     #[test]
     fn catalog_is_consistent() {
@@ -525,8 +530,7 @@ mod tests {
 
     #[test]
     fn installed_lists_only_bin_files() {
-        let d = std::env::temp_dir().join(format!("dictate-models-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = TestDir::at(std::env::temp_dir().join(format!("dictate-models-{}", std::process::id())));
         std::fs::create_dir_all(d.join("sub.bin")).unwrap();
         std::fs::write(d.join("b.bin"), [0u8; 10]).unwrap();
         std::fs::write(d.join("a.bin"), [0u8; 3]).unwrap();
@@ -538,7 +542,6 @@ mod tests {
         assert_eq!(j["catalog"][0]["id"], "large-v3-turbo-q5_0");
         assert!(j["catalog"][0]["sha256"].is_string());
         assert!(installed_in(&d.join("missing")).is_empty());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -555,8 +558,7 @@ mod tests {
         assert_eq!(vad.id, SILERO_VAD_ID);
         assert_eq!(vad.engine, Engine::SileroVad);
 
-        let dir = std::env::temp_dir().join(format!("dictate-default-models-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-default-models-{}", std::process::id())));
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(missing_default_entries_in(&dir).iter().map(|e| e.id).collect::<Vec<_>>(), vec![default.id, vad.id]);
 
@@ -566,7 +568,7 @@ mod tests {
                 std::fs::create_dir_all(&sub).unwrap();
                 sub
             } else {
-                dir.clone()
+                dir.to_path_buf()
             };
             for file in entry.files {
                 std::fs::File::create(base.join(file.name)).unwrap().set_len(file.size).unwrap();
@@ -585,13 +587,11 @@ mod tests {
         install_entry(vad);
         assert!(is_entry_installed_in(vad, &dir));
         assert!(missing_default_entries_in(&dir).is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn configured_paths_present_checks_model_and_vad() {
-        let dir = std::env::temp_dir().join(format!("dictate-configured-models-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-configured-models-{}", std::process::id())));
         std::fs::create_dir_all(&dir).unwrap();
         let whisper = dir.join("model.bin");
         let vad = dir.join("vad.bin");
@@ -615,8 +615,6 @@ mod tests {
             std::fs::write(parakeet.join(name), b"x").unwrap();
         }
         assert_eq!(configured_paths_present(&model, &vad), cfg!(feature = "onnx"));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -632,8 +630,7 @@ mod tests {
 
     #[test]
     fn startup_problem_names_the_real_cause() {
-        let dir = std::env::temp_dir().join(format!("dictate-problem-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-problem-{}", std::process::id())));
         let parakeet = dir.join("parakeet");
         std::fs::create_dir_all(&parakeet).unwrap();
         for name in ["nemo128.onnx", "encoder-model.int8.onnx", "decoder_joint-model.int8.onnx", "vocab.txt"] {
@@ -667,13 +664,11 @@ mod tests {
         if !cfg!(feature = "onnx") {
             assert_eq!(configured_paths_problem(&parakeet, &vad), Some(ModelProblem::EngineUnavailable(NO_ONNX)));
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn engine_gpu_and_display_name_for_paths() {
-        let dir = std::env::temp_dir().join(format!("dictate-engine-path-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-engine-path-{}", std::process::id())));
         let parakeet = dir.join("parakeet-custom");
         std::fs::create_dir_all(&parakeet).unwrap();
         let whisper = dir.join("ggml-small.bin");
@@ -694,6 +689,5 @@ mod tests {
         assert_eq!(display_name(&in_dir.display().to_string()), "ggml-small.bin");
         assert_eq!(display_name("/opt/models/custom.bin"), "/opt/models/custom.bin");
         assert_eq!(display_name("   "), "");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

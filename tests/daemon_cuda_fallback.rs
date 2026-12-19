@@ -125,8 +125,6 @@ fn cuda_missing_falls_back_to_parakeet_cpu_without_modifying_config() {
     assert_eq!(*ctl.finished_models.lock().unwrap(), vec![parakeet]);
     assert_eq!(ctl.loads.load(Ordering::SeqCst), 1);
     assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), original_toml, "config.toml must stay untouched");
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// When a CUDA GPU is present but Whisper fails to load on the GPU (`CudaLoadError`), the daemon falls back to
@@ -170,8 +168,6 @@ fn cuda_gpu_load_failure_falls_back_to_parakeet_cpu() {
     assert_eq!(dictate_app(&h, &mut s, None, "After GPU fail."), "After GPU fail. ");
     assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 2);
     assert_eq!(*ctl.finished_models.lock().unwrap(), vec![parakeet]);
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// Without CUDA and without a usable Parakeet fallback (missing model or missing ONNX), the daemon never crashes and
@@ -243,8 +239,6 @@ fn cuda_missing_without_fallback_reports_clear_guidance_and_recovers_after_insta
     let err2 = r2["error"].as_str().unwrap_or_default();
     assert!(err2.contains("No CUDA GPU found") && err2.contains("no ONNX support") && err2.contains("dictate-cpu"), "{err2}");
     assert_eq!(ctl_no_onnx.load_attempts.load(Ordering::SeqCst), 0);
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// E5 + E6 rule: when CUDA is unavailable and the global model falls back to Parakeet CPU, an explicit Whisper profile
@@ -316,8 +310,6 @@ fn explicit_whisper_profile_fails_without_cuda_while_global_uses_parakeet() {
     // Global dictation still works cleanly.
     assert_eq!(dictate_app(&h, &mut s, Some("firefox"), "Still ok."), "Still ok. ");
     assert_eq!(ctl.loads.load(Ordering::SeqCst), 1);
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// With CUDA available, Whisper (CUDA) remains the unchanged default; in `dictate-cpu` (ONNX without CUDA), Parakeet
@@ -373,8 +365,6 @@ fn cuda_available_keeps_whisper_gpu_and_dictate_cpu_starts_with_parakeet() {
     assert!(gc2["engine"]["reason"].as_str().unwrap_or_default().contains("dictate-cpu"), "{gc2}");
     assert_eq!(dictate_app(&h2, &mut s2, None, "CPU ok."), "CPU ok. ");
     assert_eq!(*ctl_cpu.finished_models.lock().unwrap(), vec![parakeet]);
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// Regression (52-S2 scenario A + 52-M1): when a CUDA GPU load fails without a usable Parakeet fallback:
@@ -439,8 +429,6 @@ fn transient_cuda_failure_without_parakeet_retries_and_preload_does_not_open_set
     let gc = h.req(r#"{"cmd":"get_config"}"#);
     assert_eq!(gc["engine"]["engine"], "Whisper (CUDA)", "{gc}");
     assert_eq!(gc["engine"]["fallback"], false, "{gc}");
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// Regression (52-S2 scenario B, R2-M1, R2-M4): with Parakeet installed, a transient CUDA GPU load failure falls back
@@ -513,8 +501,6 @@ fn transient_cuda_failure_with_parakeet_retries_cuda_after_expiry() {
     assert_eq!(dictate_app(&h, &mut s, None, "Back on CUDA."), "Back on CUDA. ");
     assert_eq!(*ctl.finished_models.lock().unwrap(), vec![parakeet, whisper.clone()]);
     assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), 3);
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// Regression (R2-M1): while the GPU stays broken, CUDA retries run in the background with exponential backoff (never
@@ -574,8 +560,6 @@ fn broken_cuda_backs_off_in_background_without_stalling_dictation() {
     assert!(elapsed_between_retries >= Duration::from_millis(150), "expected backed-off second retry (~200 ms > 100 ms base), got {elapsed_between_retries:?}");
     assert_eq!(ctl.unloads.load(Ordering::SeqCst), 0);
     assert_eq!(ctl.live_sessions.load(Ordering::SeqCst), 1);
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// Regression (55-S1, 55-S3, 55-M3):
@@ -660,8 +644,6 @@ fn off_worker_cuda_retry_does_not_block_dictation_evict_profiles_or_hide_file_er
     // Confirm retries stopped (no further attempts after waiting well past the retry window).
     std::thread::sleep(Duration::from_millis(400));
     assert_eq!(ctl.load_attempts.load(Ordering::SeqCst), attempts_after_stop, "retries must stop after a non-CUDA failure (55-M3)");
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// Regression (52-M4): `Begin` checks the engine cache before `problem`, so an already-loaded global engine keeps
@@ -693,8 +675,6 @@ fn cached_global_engine_keeps_working_after_model_file_deleted() {
     assert_eq!(dictate_app(&h, &mut s, None, "Still cached."), "Still cached. ");
     assert_eq!(ctl.loads.load(Ordering::SeqCst), 1, "must hit cache without reloading");
     assert_eq!(*ctl.finished_models.lock().unwrap(), vec![whisper]);
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// Regression (52-M6): when `allow_fallback` is false (`DICTATE_NO_FALLBACK=1` / `--no-fallback`), the daemon never
@@ -729,8 +709,6 @@ fn no_fallback_disables_automatic_parakeet_switch() {
     let r = h.req(r#"{"cmd":"start"}"#);
     assert_eq!(r["ok"], false, "{r}");
     assert!(r["error"].as_str().unwrap_or_default().contains("DICTATE_NO_FALLBACK"), "{r}");
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// Real binary acceptance test (CUDA build): hiding the GPU via `CUDA_VISIBLE_DEVICES=` prevents Whisper from silently
@@ -845,8 +823,6 @@ fn real_binary_with_hidden_cuda_gpu_never_runs_whisper_on_cpu() {
     let _ = req(r#"{"cmd":"shutdown"}"#);
     let status = child.wait().unwrap();
     assert!(status.success(), "daemon must shut down cleanly, got {status:?}");
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// Real binary acceptance test (`dictate-cpu`: `onnx` without `cuda`): starts with Parakeet directly without searching
@@ -905,6 +881,4 @@ fn real_dictate_cpu_binary_starts_with_parakeet_without_cuda_fallback() {
     let _ = req(r#"{"cmd":"shutdown"}"#);
     let status = child.wait().unwrap();
     assert!(status.success(), "daemon must shut down cleanly, got {status:?}");
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }

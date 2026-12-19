@@ -284,13 +284,13 @@ pub fn verify_installed_in(entries: &[CatalogEntry], dir: &Path, cancel: &Atomic
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
     use std::fs::File;
     use std::time::{Duration, SystemTime};
 
-    fn fixture(id: &str) -> (PathBuf, PathBuf, &'static CatalogEntry) {
+    fn fixture(id: &str) -> (TestDir, PathBuf, &'static CatalogEntry) {
         let entry = models::find(id).unwrap();
-        let dir = std::env::temp_dir().join(format!("dictate-receipt-{id}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-receipt-{id}-{}", std::process::id())));
         let target = if entry.files.len() > 1 {
             let path = dir.join(id);
             fs::create_dir_all(&path).unwrap();
@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn legacy_file_needs_receipt_and_changed_mtime_invalidates_it() {
-        let (dir, path, entry) = fixture("silero-v5.1.2");
+        let (_dir, path, entry) = fixture("silero-v5.1.2");
         let file = File::create(&path).unwrap();
         let expected = &entry.files[0];
         file.set_len(expected.size).unwrap();
@@ -317,12 +317,11 @@ mod tests {
         assert!(!is_verified(&path));
         fs::remove_file(receipt_path(&path, false)).unwrap();
         assert!(!is_verified(&path));
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn bundle_receipt_matches_only_when_every_component_matches() {
-        let (dir, path, entry) = fixture("parakeet-tdt-0.6b-v3-int8");
+        let (_dir, path, entry) = fixture("parakeet-tdt-0.6b-v3-int8");
         let records = entry
             .files
             .iter()
@@ -337,7 +336,6 @@ mod tests {
         assert!(is_verified(&path));
         fs::remove_file(path.join(entry.files.last().unwrap().name)).unwrap();
         assert!(!is_verified(&path));
-        fs::remove_dir_all(dir).unwrap();
     }
 
     /// Eintrag mit echter Prüfsumme über synthetische Inhalte (der Katalog selbst ist nicht nachzubauen)
@@ -354,9 +352,8 @@ mod tests {
         CatalogEntry { id, files: Box::leak(files.into_boxed_slice()), ..*models::find("silero-v5.1.2").unwrap() }
     }
 
-    fn tmp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("dictate-selfcheck-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+    fn tmp(name: &str) -> TestDir {
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-selfcheck-{name}-{}", std::process::id())));
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -377,7 +374,6 @@ mod tests {
         assert!(!needs_verification(&entry, &dir));
         // Ein zweiter Lauf hasht nichts mehr
         assert_eq!(verify_entry_in(&entry, &dir, &cancel), Verdict::Already);
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -395,7 +391,6 @@ mod tests {
         fs::write(&path, b"short").unwrap();
         assert_eq!(verify_entry_in(&entry, &dir, &cancel), Verdict::NotInstalled);
         assert!(!needs_verification(&entry, &dir));
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -409,7 +404,6 @@ mod tests {
         assert_eq!(verify_entry_in(&entry, &dir, &cancel), Verdict::NotInstalled);
         assert!(!receipt_path(&dir.join("ggml-fixture.bin"), false).exists());
         assert_eq!(hash_catalog_file(&dir.join("ggml-fixture.bin"), &entry.files[0], &cancel).err(), Some(HashError::Open));
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -426,7 +420,6 @@ mod tests {
         fs::write(target.join("vocab.txt"), b"vocab").unwrap();
         assert_eq!(verify_entry_in(&entry, &dir, &cancel), Verdict::Verified);
         assert!(verified_against(&target, &entry));
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -451,7 +444,6 @@ mod tests {
         let mut seen = Vec::new();
         verify_installed_in(&entries, &dir, &AtomicBool::new(true), |entry, verdict| seen.push((entry.id, verdict)));
         assert_eq!(seen, [("fixture-small", Verdict::Cancelled)], "the run ends at the first cancelled entry");
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -461,6 +453,5 @@ mod tests {
         fs::write(dir.join("c.bin"), b"cancel me").unwrap();
         assert_eq!(verify_entry_in(&entry, &dir, &AtomicBool::new(true)), Verdict::Cancelled);
         assert!(!receipt_path(&dir.join("c.bin"), false).exists());
-        fs::remove_dir_all(dir).unwrap();
     }
 }

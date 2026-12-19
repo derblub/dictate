@@ -230,6 +230,7 @@ pub fn run_child(exe: &Exe, args: &[&str], timeout: Duration) -> RunResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::{TestDir, TestPath};
     use crate::ui::pal_exec::{execute, Candidate, ExecCtx, Outcome, Programs};
     use serde_json::json;
     use std::io::{BufRead, BufReader, Write};
@@ -239,10 +240,9 @@ mod tests {
     use std::sync::OnceLock;
 
     /// Ein falsches niri im Temp-Ordner (nie das echte): je Verbindung eine Antwort aus `replies`; liefert die Anfragen
-    fn fake_niri(tag: &str, replies: Vec<String>) -> (PathBuf, std::thread::JoinHandle<Vec<String>>) {
-        let dir = std::env::temp_dir().join(format!("dictate-palhost-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+    /// The socket lies in a directory of the test ([`TestPath`]), removed when the returned guard drops.
+    fn fake_niri(tag: &str, replies: Vec<String>) -> (TestPath, std::thread::JoinHandle<Vec<String>>) {
+        let dir = TestDir::new(&format!("palhost-{tag}"));
         let path = dir.join("niri.sock");
         let l = UnixListener::bind(&path).unwrap();
         let h = std::thread::spawn(move || {
@@ -256,7 +256,7 @@ mod tests {
             }
             asked
         });
-        (path, h)
+        (TestPath { path, _dir: dir }, h)
     }
 
     const HANDLED: &str = "{\"Ok\":\"Handled\"}\n";
@@ -278,7 +278,7 @@ mod tests {
         let me = std::process::id();
         let wins = windows_reply(&[window(1, APP_ID, me, "Command palette"), window(2, APP_ID, me + 1, "other"), window(3, "firefox", me, "Mail")]);
         let (p, h) = fake_niri("own", vec![wins.clone(), wins, WORKSPACES.into()]);
-        let mut host = NiriHost::at(p);
+        let mut host = NiriHost::at(p.to_path_buf());
         assert_eq!(host.windows(), Ok(vec![2, 3]));
         let ctx: serde_json::Value = serde_json::from_str(&host.context(Some(1)).unwrap()).unwrap();
         let ids: Vec<u64> = ctx["windows"].as_array().unwrap().iter().map(|w| w["id"].as_u64().unwrap()).collect();
@@ -296,7 +296,7 @@ mod tests {
         // fokussiert ist ein fremdes Fenster: es ist der Fokus, auch im Kontext
         let wins = windows_reply(&[window(1, APP_ID, me, "Command palette"), focused(window(3, "firefox", me, "Mail"))]);
         let (p, h) = fake_niri("open-other", vec![wins, WORKSPACES.into()]);
-        let (focus, ctx) = NiriHost::at(p).opened();
+        let (focus, ctx) = NiriHost::at(p.to_path_buf()).opened();
         assert_eq!(focus, Some((3, Some("firefox".to_string()))));
         let ctx: serde_json::Value = serde_json::from_str(&ctx.unwrap()).unwrap();
         assert_eq!(ctx["focus"], 3);
@@ -304,7 +304,7 @@ mod tests {
         // fokussiert ist das eigene Panel: kein Fokus (ein fremdes Panel mit gleicher app_id wäre nur ein Fenster)
         let wins = windows_reply(&[focused(window(1, APP_ID, me, "Command palette")), window(3, "firefox", me, "Mail")]);
         let (p, h) = fake_niri("open-own", vec![wins, WORKSPACES.into()]);
-        let (focus, ctx) = NiriHost::at(p).opened();
+        let (focus, ctx) = NiriHost::at(p.to_path_buf()).opened();
         assert_eq!(focus, None);
         let ctx: serde_json::Value = serde_json::from_str(&ctx.unwrap()).unwrap();
         assert!(ctx.get("focus").is_none());
@@ -338,7 +338,7 @@ mod tests {
             (NiriOp::Quit, r#"{"Action":{"Quit":{"skip_confirmation":true}}}"#),
         ];
         let (p, h) = fake_niri("ops", vec![HANDLED.to_string(); cases.len()]);
-        let mut host = NiriHost::at(p);
+        let mut host = NiriHost::at(p.to_path_buf());
         for (op, _) in cases {
             assert_eq!(host.niri(op), Ok(()));
         }
@@ -348,7 +348,7 @@ mod tests {
         }
         // eine Ablehnung von niri ist ein Fehler
         let (p, h) = fake_niri("refused", vec!["{\"Err\":\"no such window\"}\n".into()]);
-        assert!(NiriHost::at(p).niri(NiriOp::CloseWindow(9)).is_err());
+        assert!(NiriHost::at(p.to_path_buf()).niri(NiriOp::CloseWindow(9)).is_err());
         h.join().unwrap();
     }
 
@@ -359,6 +359,7 @@ mod tests {
             let dir = std::env::temp_dir().join(format!("dictate-palhost-bin-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
+            crate::test_dir::remove_at_exit(dir.clone());
             for (name, body) in [
                 ("ok", "printf 'Volume: front-left: 1 /  42%% / x\\n'; printf '%s\\n' \"$@\" > \"$0.args\""),
                 ("fails", "echo '' >&2; echo '  Access denied  ' >&2; echo second >&2; exit 3"),
@@ -428,7 +429,7 @@ mod tests {
     #[test]
     fn launch_goes_to_niri_spawn_with_the_absolute_path() {
         let (p, h) = fake_niri("spawn", vec![HANDLED.into()]);
-        let mut host = NiriHost::at(p);
+        let mut host = NiriHost::at(p.to_path_buf());
         let c = Candidate::from_value(&json!({
             "intent": {"intent": "launch_app", "query": "fire"},
             "target": {"kind": "app", "id": "firefox.desktop", "argv": ["firefox", "--new-window", "a b"], "terminal": false},

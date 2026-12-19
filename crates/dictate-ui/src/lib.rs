@@ -61,5 +61,7 @@ pub mod pal_url;
 pub mod panel;
 pub mod selection;
 pub mod sysfs;
+#[cfg(test)]
+mod test_dir;
 pub mod view;
 pub mod voice_owner;

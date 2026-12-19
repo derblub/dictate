@@ -127,7 +127,8 @@ pub struct Dictation {
 pub struct E2e {
     sink: NullSink,
     sock: PathBuf,
-    dir: PathBuf,
+    /// removed when the harness drops, after the daemon stopped
+    dir: daemon_common::TempDir,
     pcm: Arc<Mutex<Vec<f32>>>,
     handle: Option<std::thread::JoinHandle<anyhow::Result<()>>>,
 }
@@ -234,7 +235,6 @@ impl Drop for E2e {
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 

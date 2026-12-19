@@ -163,6 +163,7 @@ fn bit(buf: &[u8], n: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_dir::TestDir;
     use std::io::{Read, Write};
 
     /// Quelltext ohne Kommentare und ohne dieses Testmodul
@@ -211,7 +212,7 @@ mod tests {
 
     #[test]
     fn non_devices_are_closed_unread() {
-        let dir = std::env::temp_dir().join(format!("dictate-keys-test-{}", std::process::id()));
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-keys-test-{}", std::process::id())));
         std::fs::create_dir_all(&dir).unwrap();
         let fifo = dir.join("event0");
         let c = CString::new(fifo.as_os_str().as_bytes()).unwrap();
@@ -237,7 +238,6 @@ mod tests {
         reader.read_to_string(&mut got).ok();
         assert_eq!(got, "keystrokes");
         assert_eq!(std::fs::read(dir.join("event1")).unwrap(), b"plain file");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     trait NonBlock {

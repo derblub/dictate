@@ -28,6 +28,7 @@
 //! Programme, nie niri; Fälle aus `palette_exec.lua` und den Regeln in 6g).
 
 use super::*;
+use crate::test_dir::TestDir;
 use serde_json::json;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -41,6 +42,7 @@ fn bin_dir() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("dictate-palexec-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        crate::test_dir::remove_at_exit(dir.clone());
         for name in [
             "alacritty",
             "kitty",
@@ -499,15 +501,14 @@ fn every_automatic_terminal_gets_the_folder_and_the_command() {
     ];
     assert_eq!(want.each_ref().map(|(n, _)| *n), TERMINALS.map(|t| t.name), "the table and this test list the same terminals");
     for (name, args) in want {
-        let dir = std::env::temp_dir().join(format!("dictate-palexec-term-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-palexec-term-{name}-{}", std::process::id())));
         std::fs::create_dir_all(&dir).unwrap();
         for f in [name, "sh"] {
             let p = dir.join(f);
             std::fs::write(&p, "").unwrap();
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let programs = Programs::with_dirs([dir.clone()]);
+        let programs = Programs::with_dirs([dir.to_path_buf()]);
         let ctx = ExecCtx { confirmed: true, ..ExecCtx::default() };
         let mut h = Rec::new();
         ok(&exec_with(&cand(json!({"intent": "open_project", "query": "p"}), json!({"kind": "project", "path": tmp}), "run"), &ctx, &programs, &mut h));
@@ -515,7 +516,6 @@ fn every_automatic_terminal_gets_the_folder_and_the_command() {
         expect.extend(args);
         expect.push(exe(&dir, "sh"));
         assert_eq!(h.spawned, vec![expect], "{name}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
