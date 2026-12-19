@@ -199,7 +199,7 @@ impl PanelUi {
                 if it.enabled {
                     clickable(&row, &id, &self.tx);
                 }
-                self.items.insert(id, row.clone().upcast());
+                self.insert_item(id, row.clone().upcast());
                 self.body.append(&row);
             }
         }
@@ -246,7 +246,7 @@ impl PanelUi {
         let secs = label("", &["dp-meta"]);
         row.append(&secs);
         self.body.append(&row);
-        self.secs = Some(secs);
+        self.set_secs(secs);
         self.update_secs(p);
         self.start_secs();
         let doc = vbox(0);
@@ -258,7 +258,7 @@ impl PanelUi {
 
     /// Sekunden im Kopf (Sekundentakt)
     pub fn update_secs(&self, p: &Panel) {
-        if let (Some(l), Some(t0)) = (&self.secs, p.run_started) {
+        if let (Some(l), Some(t0)) = (self.secs(), p.run_started) {
             let host = p.grab.as_ref().map(|g| g.host.as_str()).unwrap_or("");
             l.set_text(&format!("{host} · {} s", t0.elapsed().as_secs()));
         }
@@ -334,7 +334,7 @@ impl PanelUi {
     }
 
     /// Hervorhebung der Textaktionen setzen (ohne Neuaufbau, auch der Hinweis der Auswahl)
-    pub fn highlight(&self, p: &Panel) {
+    pub fn highlight(&mut self, p: &Panel) {
         if let Some(h) = &self.hint {
             h.set_text(&select_hint(p));
         }
@@ -377,7 +377,7 @@ impl PanelUi {
                         let c = label(if done { "Copied" } else { "Copy" }, &["dp-copy"]);
                         c.set_valign(gtk::Align::Start);
                         clickable(&c, &id, &self.tx);
-                        self.items.insert(id, c.clone().upcast());
+                        self.insert_item(id, c.clone().upcast());
                         row.append(&c);
                     }
                     row.upcast()

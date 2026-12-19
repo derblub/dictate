@@ -858,7 +858,7 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
       names `dictate_protocol::Source`, which the kit denies). The window `bin/dictate-ui/panel.rs` moved to
       `crates/dictate-gtk-panel/src/lib.rs` as the shared `Shell<M>` (header, rows and buttons, highlight, stylesheet,
       key routing, height fit through `WindowSizer`, layout log); the program's channel type comes in as `M:
-      From<UiEv>`. Kept in `dictate-ui`: `panel.rs` (`PanelUi`, which derefs to the shell, with the diagnosis field and
+      From<UiEv>`. Kept in `dictate-ui`: `panel.rs` (`PanelUi`, which keeps the shell in a private field and derefs to it read-only, with forwarders for what the views change (review S1: no `&mut Shell` outside `panel.rs`, guarded at compile time), with the diagnosis field and
       report, the palette's input line and vanish wait, and the text actions' answer, hint and copy marks; their resets
       stay on `show`, `hide`, `begin_keeping` and `update_palette`), the view of the text actions in `act_view.rs` (next
       to `diag_view.rs` and `pal_view.rs`) and the niri calls (`NiriSizer`). The panel window logs under the target
@@ -872,6 +872,8 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
       session lock in the overlay (decision (4)), the KDL, `tests/wayland/actions.sh` and no `act` module in
       `dictate-ui`. **Decided by Daniel (19.12.2026):** the overlay also reads PRIMARY and serves Copy over `ui.sock`,
       like Replace; the panel process gets no Wayland data-control and no clipboard access.
+      **From the review of 9c-2a (N2), for 9c-2b or block 10:** limit `UiEv` of `dictate-gtk-panel` to the events of
+      `Shell` and carry the program events (diagnosis field, palette line, vanishing frame) in the program type `M`.
 
 ### Block 10: Tool: palette (`pal_*`)
 

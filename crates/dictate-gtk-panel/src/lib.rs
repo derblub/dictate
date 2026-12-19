@@ -82,7 +82,7 @@ const WIDTH_DIAGNOSE: i32 = 800;
 /// was gesendet wird bzw. dasteht
 pub const NO_HYPHENS: &str = "insert_hyphens=\"false\"";
 /// Höchste Höhe des Panels in logischen Pixeln (darüber scrollt der Inhalt); höchstens 85 % des Bildschirms
-pub const MAX_HEIGHT: i32 = 760;
+const MAX_HEIGHT: i32 = 760;
 /// Niedrigste Höhe
 const MIN_HEIGHT: i32 = 160;
 /// Abstand zweier Größenänderungen beim Streaming
@@ -197,7 +197,11 @@ pub trait WindowSizer: Send + 'static {
     fn move_window_by(&self, id: u64, dy: f64) -> Result<(), String>;
 }
 
-/// The shared shell of the panel window; the program keeps the parts of its panels next to it
+/// The shared shell of the panel window; the program keeps the parts of its panels next to it. Every method that
+/// changes the state of the shell takes `&mut self`: a program that wraps the shell with resets of its own (`PanelUi` in
+/// `dictate-ui`) keeps it in a private field and hands out only `&Shell`, so no caller reaches `show`, `hide`, `begin` or
+/// `update_palette` past those resets. Through `&Shell` only reads remain ([`Self::lock_off`], [`Self::look`],
+/// [`Self::shown`], [`Self::secs`]) and the widgets the views draw into.
 pub struct Shell<M: PanelMsg> {
     pub window: gtk::Window,
     title: gtk::Label,
@@ -209,11 +213,11 @@ pub struct Shell<M: PanelMsg> {
     pub footer: gtk::Box,
     /// Eingabefelder der Programme ([`Shell::add_entry`]), in der Reihenfolge ihres Eintrags
     routes: Rc<RefCell<Vec<Route>>>,
-    pub secs: Option<gtk::Label>,
+    secs: Option<gtk::Label>,
     /// Sperr-Erkennung aus: Zeile im Panel (Markierung und Antwort werden beim Sperren nicht gelöscht)
     lock_off: bool,
     secs_timer: Option<glib::SourceId>,
-    pub items: HashMap<String, gtk::Widget>,
+    items: HashMap<String, gtk::Widget>,
     css: gtk::CssProvider,
     pub palette: Palette,
     pub tx: async_channel::Sender<M>,
@@ -225,7 +229,7 @@ pub struct Shell<M: PanelMsg> {
     /// läuft einmal ab)
     resize_later: Rc<std::cell::Cell<bool>>,
     /// Quelle und Ansicht des letzten Neuaufbaus (`None`: verborgen); ein Wechsel stellt Scroll und Höhe neu
-    pub shown: Option<(Source, String)>,
+    shown: Option<(Source, String)>,
 }
 
 pub fn clickable<M: PanelMsg>(w: &impl IsA<gtk::Widget>, id: &str, tx: &async_channel::Sender<M>) {
@@ -405,7 +409,27 @@ impl<M: PanelMsg> Shell<M> {
         self.lock_off
     }
 
-    pub fn set_palette(&self, p: Palette) {
+    /// Quelle und Ansicht des letzten Neuaufbaus (`None`: verborgen)
+    pub fn shown(&self) -> Option<&(Source, String)> {
+        self.shown.as_ref()
+    }
+
+    /// Sekunden im Kopf (Arbeit), falls die Ansicht sie zeigt
+    pub fn secs(&self) -> Option<&gtk::Label> {
+        self.secs.as_ref()
+    }
+
+    /// Die Sekunden-Anzeige der aktuellen Ansicht (der Sekundentakt schreibt hinein)
+    pub fn set_secs(&mut self, l: gtk::Label) {
+        self.secs = Some(l);
+    }
+
+    /// Eine Bedienfläche der aktuellen Ansicht (Hervorhebung, Lage-Log)
+    pub fn insert_item(&mut self, id: String, w: gtk::Widget) {
+        self.items.insert(id, w);
+    }
+
+    fn set_palette(&self, p: Palette) {
         self.css.load_from_string(&css(&p));
     }
 
@@ -446,7 +470,7 @@ impl<M: PanelMsg> Shell<M> {
     /// Ein Eingabefeld des Programms (`slot`: seine Box mit `entry`) zwischen Kopf und Scrollbereich, außerhalb jedes
     /// Neuaufbaus (behält Fokus und Cursor); Reihenfolge wie die Aufrufe. Während der User darin tippt, bekommt es
     /// alle Tasten außer denen, die `to_automaton` nennt ([`Route`])
-    pub fn add_entry(&self, slot: &impl IsA<gtk::Widget>, entry: &gtk::Entry, to_automaton: fn(&str, gdk::ModifierType) -> bool, keeps_releases: bool) {
+    pub fn add_entry(&mut self, slot: &impl IsA<gtk::Widget>, entry: &gtk::Entry, to_automaton: fn(&str, gdk::ModifierType) -> bool, keeps_releases: bool) {
         self.outer.insert_child_after(slot, self.scroller.prev_sibling().as_ref());
         self.routes.borrow_mut().push(Route { entry: entry.downgrade(), to_automaton, keeps_releases });
     }
@@ -509,13 +533,13 @@ impl<M: PanelMsg> Shell<M> {
         self.log_layout();
     }
 
-    pub fn set_title(&self, t: &str) {
+    pub fn set_title(&mut self, t: &str) {
         self.title.set_text(&t.to_uppercase());
     }
 
     /// Nur mit Debug-Log (Prüfschritt `wayland`): Lage der Bedienflächen im Fenster nach dem übernächsten Bild, damit
     /// der Test mit der Maus genau trifft. Nur Kennungen und Zahlen, nie Inhalt.
-    pub fn log_layout(&self) {
+    pub(crate) fn log_layout(&self) {
         if !tracing::enabled!(tracing::Level::DEBUG) {
             return;
         }
@@ -561,7 +585,7 @@ impl<M: PanelMsg> Shell<M> {
     }
 
     /// Hervorhebung ohne Neuaufbau (alle Quellen): genau die Fläche `active` trägt `active`
-    pub fn highlight_active(&self, active: Option<&str>) {
+    pub fn highlight_active(&mut self, active: Option<&str>) {
         for (id, w) in &self.items {
             if Some(id.as_str()) == active {
                 w.add_css_class("active");
@@ -571,7 +595,7 @@ impl<M: PanelMsg> Shell<M> {
         }
     }
 
-    pub fn scroll(&self, s: Scroll) {
+    pub fn scroll(&mut self, s: Scroll) {
         let a = self.scroller.vadjustment();
         let line = 24.0;
         let page = (a.page_size() - line).max(line);

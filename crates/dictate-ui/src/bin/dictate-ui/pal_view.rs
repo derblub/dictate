@@ -184,7 +184,7 @@ impl PanelUi {
         }
         // während der Aufnahme schreibt nur die Stimme in die Zeile
         self.pal_entry.set_editable(view != View::Voice);
-        self.shell.items.insert("input".into(), self.pal_entry.clone().upcast());
+        self.insert_item("input".into(), self.pal_entry.clone().upcast());
         match view {
             View::Voice => self.render_pal_voice(p),
             View::Asking => self.render_pal_asking(p, now),
@@ -273,13 +273,13 @@ impl PanelUi {
         let secs = label("", &["dp-meta"]);
         row.append(&secs);
         self.body.append(&row);
-        self.secs = Some(secs);
+        self.set_secs(secs);
         self.update_pal_secs(p, now);
     }
 
     /// Sekunden der Frage an die KI (Sekundentakt)
     pub fn update_pal_secs(&self, p: &CmdPal, now: Instant) {
-        if let (Some(l), Some(s)) = (&self.secs, p.ask_secs(now)) {
+        if let (Some(l), Some(s)) = (self.secs(), p.ask_secs(now)) {
             l.set_text(&format!("{s} s"));
         }
     }
@@ -327,7 +327,7 @@ impl PanelUi {
                 row.append(&l);
             }
             clickable(&row, &id, &self.tx);
-            self.items.insert(id, row.clone().upcast());
+            self.insert_item(id, row.clone().upcast());
             self.body.append(&row);
         }
     }
@@ -367,7 +367,7 @@ impl PanelUi {
     }
 
     /// Auswahl bewegt oder Eingabe geändert: nur Hervorhebung und Fuß (`Effect::Highlight`, kein Neuaufbau)
-    pub fn highlight_pal(&self, p: &CmdPal) {
+    pub fn highlight_pal(&mut self, p: &CmdPal) {
         if p.confirm.is_none() {
             self.pal_hints(p);
         }

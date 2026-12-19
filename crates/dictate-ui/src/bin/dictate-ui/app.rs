@@ -1370,7 +1370,7 @@ fn apply_panel(this: &Shared, effects: Vec<Effect>) {
                     }
                 }
                 Effect::Highlight => {
-                    if let Some(ui) = a.panel_ui.as_ref() {
+                    if let Some(ui) = a.panel_ui.as_mut() {
                         ui.highlight(&a.panel);
                     }
                 }
@@ -1387,7 +1387,7 @@ fn apply_panel(this: &Shared, effects: Vec<Effect>) {
                     }
                 }
                 Effect::Scroll(s) => {
-                    if let Some(ui) = a.panel_ui.as_ref() {
+                    if let Some(ui) = a.panel_ui.as_mut() {
                         ui.scroll(s);
                     }
                 }
@@ -1496,12 +1496,12 @@ fn apply_diag(this: &Shared, effects: Vec<diag_panel::Effect>) {
                     }
                 }
                 E::Highlight => {
-                    if let Some(ui) = a.panel_ui.as_ref() {
+                    if let Some(ui) = a.panel_ui.as_mut() {
                         ui.highlight_active(a.diag.active.as_deref());
                     }
                 }
                 E::Scroll(s) => {
-                    if let Some(ui) = a.panel_ui.as_ref() {
+                    if let Some(ui) = a.panel_ui.as_mut() {
                         ui.scroll(s);
                     }
                 }
@@ -1826,7 +1826,7 @@ fn apply_pal(this: &Shared, effects: Vec<cmdpal::Effect>) {
                     }
                 }
                 E::Highlight => {
-                    if let Some(ui) = a.panel_ui.as_ref() {
+                    if let Some(ui) = a.panel_ui.as_mut() {
                         ui.highlight_pal(&a.cmdpal);
                     }
                 }

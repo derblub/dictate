@@ -39,6 +39,7 @@
 
 use crate::link::Msg;
 use dictate_gtk_kit::palette::Palette;
+use dictate_gtk_kit::panel::{Item, Scroll};
 pub(crate) use dictate_gtk_panel::{chip, clear, clickable, field_has_focus, hbox, label, markup, vbox, Source, UiEv, APP_ID, NO_HYPHENS};
 use dictate_gtk_panel::{Placement, Shell, WindowSizer};
 use dictate_guard::SecretText;
@@ -46,7 +47,7 @@ use gtk::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::ops::{Deref, DerefMut};
+use std::ops::Deref;
 use std::rc::Rc;
 
 /// Tasten, die auch bei fokussiertem Eingabefeld an den Automaten gehen (alle anderen bekommt das Feld)
@@ -92,8 +93,9 @@ impl WindowSizer for NiriSizer {
 }
 
 pub struct PanelUi {
-    /// The shared window; a view names it directly only where it borrows one of the fields below at the same time
-    pub(crate) shell: Shell<Msg>,
+    /// The shared window. Private and without `DerefMut`: outside this file nobody gets a `&mut Shell`, so `show`,
+    /// `hide`, `begin`, `begin_keeping` and `update_palette` run only through the methods below, with their resets
+    shell: Shell<Msg>,
     /// Eingabefeld „What is wrong?“ der Diagnose: fester Platz zwischen Kopf und Scrollbereich, außerhalb jedes
     /// Neuaufbaus (behält Fokus und Cursor), nur in der Vorschau sichtbar (`diag_view.rs`)
     pub(crate) field_box: gtk::Box,
@@ -118,6 +120,9 @@ pub struct PanelUi {
     pub(crate) copied: Rc<RefCell<HashMap<usize, glib::SourceId>>>,
 }
 
+/// Read access for the views: the widgets they draw into and the getters of the shell (`lock_off`, `look`, `shown`,
+/// `secs`). Every method of the shell that changes its state takes `&mut self` and is not reachable through this; the
+/// views use the forwarders of [`PanelUi`]
 impl Deref for PanelUi {
     type Target = Shell<Msg>;
 
@@ -126,15 +131,18 @@ impl Deref for PanelUi {
     }
 }
 
-impl DerefMut for PanelUi {
-    fn deref_mut(&mut self) -> &mut Shell<Msg> {
-        &mut self.shell
-    }
+/// Compile-time guard (review of 9c-2a, S1): `PanelUi` must never implement `DerefMut`, or `&mut Shell` would be
+/// reachable past the resets. With `DerefMut` both impls below apply and the call in the constant is ambiguous.
+trait NoDerefMut<A> {
+    fn check() {}
 }
+impl<T: ?Sized> NoDerefMut<()> for T {}
+impl<T: ?Sized + std::ops::DerefMut> NoDerefMut<u8> for T {}
+const _: fn() = || <PanelUi as NoDerefMut<_>>::check();
 
 impl PanelUi {
     pub fn new(tx: async_channel::Sender<Msg>, palette: Palette) -> PanelUi {
-        let shell = Shell::new(tx.clone(), palette, NiriSizer);
+        let mut shell = Shell::new(tx.clone(), palette, NiriSizer);
         // Eingabefeld der Diagnose (siehe `field_box`)
         let field_box = vbox(6);
         field_box.add_css_class("dp-field-box");
@@ -284,5 +292,55 @@ impl PanelUi {
         self.doc = None;
         self.hint = None;
         changed
+    }
+
+    // Forwarders to the shell for what the views change (no resets of the parts above are involved)
+
+    pub(crate) fn finish(&mut self, active: Option<&str>, changed: bool, shrink: bool) {
+        self.shell.finish(active, changed, shrink);
+    }
+
+    pub(crate) fn fit(&mut self, shrink: bool) {
+        self.shell.fit(shrink);
+    }
+
+    pub fn fit_pending(&mut self) {
+        self.shell.fit_pending();
+    }
+
+    pub(crate) fn button(&mut self, it: &Item) -> gtk::Box {
+        self.shell.button(it)
+    }
+
+    pub(crate) fn start_secs(&mut self) {
+        self.shell.start_secs();
+    }
+
+    pub(crate) fn stop_secs(&mut self) {
+        self.shell.stop_secs();
+    }
+
+    pub(crate) fn set_secs(&mut self, l: gtk::Label) {
+        self.shell.set_secs(l);
+    }
+
+    pub fn set_lock_off(&mut self, off: bool) -> bool {
+        self.shell.set_lock_off(off)
+    }
+
+    pub(crate) fn insert_item(&mut self, id: String, w: gtk::Widget) {
+        self.shell.insert_item(id, w);
+    }
+
+    pub(crate) fn set_title(&mut self, t: &str) {
+        self.shell.set_title(t);
+    }
+
+    pub fn highlight_active(&mut self, active: Option<&str>) {
+        self.shell.highlight_active(active);
+    }
+
+    pub fn scroll(&mut self, s: Scroll) {
+        self.shell.scroll(s);
     }
 }
