@@ -56,7 +56,8 @@ class ReceiverClientTest {
             val (status, text) = answer(exchange)
             val bytes = text.toByteArray()
             exchange.responseHeaders.add("Content-Type", "application/json")
-            exchange.sendResponseHeaders(status, bytes.size.toLong())
+            // -1: no body at all (0 would mean chunked)
+            exchange.sendResponseHeaders(status, if (bytes.isEmpty()) -1 else bytes.size.toLong())
             exchange.responseBody.use { it.write(bytes) }
         }
         server.start()
@@ -106,6 +107,42 @@ class ReceiverClientTest {
             assertEquals(422, e.status)
             assertEquals("need a 16 kHz mono 16-bit PCM WAV: not mono", e.detail)
             assertTrue(describe(e).contains("Fehler 422"))
+        }
+    }
+
+    @Test
+    fun onlyA201ThatNamesTheIdAndTheBytesConfirmsAnUpload() {
+        val wav = tmp.newFile("07.wav")
+        WavWriter(wav).use { it.write(ShortArray(10)) } // 64 bytes
+        val notConfirmations =
+            listOf(
+                200 to """{"id":"07","bytes":64}""", // another service answering 200
+                204 to "",
+                200 to "{}",
+                201 to "{}",
+                201 to """{"id":"08","bytes":64}""",
+                201 to """{"id":"07","bytes":63}""",
+                201 to "<html>ok</html>",
+            )
+        for ((status, text) in notConfirmations) {
+            answer = { status to text }
+            try {
+                ReceiverClient(base).upload("07", wav)
+                fail("$status $text must not count as stored")
+            } catch (_: ReceiverException.BadAnswer) {
+            }
+        }
+        answer = { 201 to """{"id":"07","bytes":64}""" }
+        ReceiverClient(base).upload("07", wav)
+    }
+
+    @Test
+    fun sentencesNeedA200() {
+        answer = { 204 to "" }
+        try {
+            ReceiverClient(base).fetchSentences()
+            fail("expected an error")
+        } catch (_: ReceiverException.BadAnswer) {
         }
     }
 

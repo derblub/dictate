@@ -82,7 +82,8 @@ class ReceiverClient(
     private val base = baseUrl.trimEnd('/')
 
     fun fetchSentences(): SentenceList {
-        val body = call(URL("$base/api/sentences"), "GET") { }
+        val (status, body) = call(URL("$base/api/sentences"), "GET") { }
+        if (status != 200) throw ReceiverException.BadAnswer("status $status instead of 200")
         try {
             val json = JSONObject(body)
             val array = json.getJSONArray("sentences")
@@ -100,26 +101,40 @@ class ReceiverClient(
         }
     }
 
-    /** Sends one WAV; returns normally only when the receiver confirmed it (201). */
+    /**
+     * Sends one WAV; returns normally only when the receiver confirmed it: status 201 and an answer naming this id
+     * and exactly the bytes sent. Anything else (another service answering 200, a proxy page) is an error, so the
+     * caller keeps the take.
+     */
     fun upload(
         id: String,
         wav: File,
     ) {
         require(ID_PATTERN.matches(id)) { "bad sentence id" }
         val length = wav.length()
-        call(URL("$base/api/recording/$id"), "PUT") { connection ->
-            connection.doOutput = true
-            connection.setRequestProperty("Content-Type", "audio/wav")
-            connection.setFixedLengthStreamingMode(length)
-            connection.outputStream.use { out -> wav.inputStream().use { it.copyTo(out) } }
-        }
+        val (status, body) =
+            call(URL("$base/api/recording/$id"), "PUT") { connection ->
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "audio/wav")
+                connection.setFixedLengthStreamingMode(length)
+                connection.outputStream.use { out -> wav.inputStream().use { it.copyTo(out) } }
+            }
+        if (status != 201) throw ReceiverException.BadAnswer("status $status instead of 201")
+        val confirmed =
+            try {
+                val json = JSONObject(body)
+                json.optString("id") == id && json.optLong("bytes", -1) == length
+            } catch (_: JSONException) {
+                false
+            }
+        if (!confirmed) throw ReceiverException.BadAnswer("the receiver did not confirm this recording")
     }
 
     private fun call(
         url: URL,
         method: String,
         send: (HttpURLConnection) -> Unit,
-    ): String {
+    ): Pair<Int, String> {
         val connection = url.openConnection() as HttpURLConnection
         try {
             connection.requestMethod = method
@@ -133,7 +148,7 @@ class ReceiverClient(
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             val text = stream?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
             if (status !in 200..299) throw ReceiverException.Http(status, errorDetail(text))
-            return text
+            return status to text
         } catch (e: ReceiverException) {
             throw e
         } catch (e: UnknownHostException) {
@@ -172,9 +187,11 @@ fun describe(error: Throwable): String =
             "Sichere Verbindung zum Empfänger fehlgeschlagen. Stimmt die Adresse in den Einstellungen?"
         is ReceiverException.Http ->
             when (error.status) {
-                403 -> "Der Empfänger nimmt nur Anfragen über Tailscale an (Fehler 403)."
+                403 -> "Der Empfänger nimmt nur Anfragen über Tailscale vom eingetragenen Konto an (Fehler 403)."
+                408 -> "Das Senden hat zu lange gedauert (Fehler 408). Ist die Verbindung langsam?"
                 404 -> "Der Empfänger kennt diesen Satz oder diese Adresse nicht (Fehler 404)."
                 413 -> "Die Aufnahme ist zu groß für den Empfänger (Fehler 413)."
+                503 -> "Der Empfänger ist gerade beschäftigt (Fehler 503). Bitte gleich nochmal senden."
                 422 -> "Der Empfänger lehnt das Audioformat ab (Fehler 422): ${error.detail}"
                 else -> "Der Empfänger meldet Fehler ${error.status}${if (error.detail.isEmpty()) "" else ": ${error.detail}"}"
             }

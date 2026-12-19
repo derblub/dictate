@@ -8,7 +8,8 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
   `tests/license_headers.rs` (byte-genau, dann Leerzeile), jedes neue Shell- oder Python-Skript trägt nach dem Shebang
   den Kurzkopf `SCRIPT_HEADER`; der Test im Schritt `unit` findet fehlende. Ausgenommen sind nur fremde Dateien in
   `THIRD_PARTY` (dort: der Gradle-Wrapper `android/testrecorder/gradlew`, Apache-2.0) und Gradle-Ausgaben unter
-  `build/`; Kotlin- und Gradle-Dateien unter `android/` tragen den Kurzkopf mit `//`, ohne Test.
+  `android/**/build/`; Kotlin- und Gradle-Dateien (`.kt`, `.kts`) unter `android/` tragen den Kurzkopf mit `//`
+  (`KOTLIN_HEADER`, ebenfalls geprüft).
 - **Drittlizenzen** (seit U2, `PLAN-lizenz.md`): `THIRD-PARTY-LICENSES.txt` und `licenses/rust-std-*.html` sind
   erzeugt, nie von Hand ändern; nach jeder Änderung an `Cargo.lock`, Features oder `rust-toolchain.toml`
   `scripts/third-party-licenses.py` laufen lassen und das Ergebnis mitcommitten (Schritt `licenses` prüft es und mit

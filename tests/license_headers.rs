@@ -71,6 +71,13 @@ const SCRIPT_HEADER: &str = "\
 # SPDX-License-Identifier: GPL-3.0-or-later
 ";
 
+/// Kurzkopf der Kotlin-Quellen und Gradle-Skripte unter `android/` (`.kt`, `.kts`).
+const KOTLIN_HEADER: &str = "\
+// Copyright (C) 2026 Daniel Kurdoghlian
+// Pushing Pixels, Vienna <https://pushingpixels.at>
+// SPDX-License-Identifier: GPL-3.0-or-later
+";
+
 /// Fremde Dateien, die wie ein Skript aussehen, aber ihren eigenen Lizenzkopf tragen: der Gradle-Wrapper
 /// (Apache-2.0, von Gradle erzeugt) der Android-Werkzeuge unter `android/`.
 const THIRD_PARTY: &[&str] = &["android/testrecorder/gradlew"];
@@ -79,6 +86,7 @@ const THIRD_PARTY: &[&str] = &["android/testrecorder/gradlew"];
 struct Found {
     rust: Vec<PathBuf>,
     scripts: Vec<PathBuf>,
+    kotlin: Vec<PathBuf>,
 }
 
 fn walk(dir: &Path, found: &mut Found) {
@@ -90,8 +98,9 @@ fn walk(dir: &Path, found: &mut Found) {
         let path = entry.path();
         let kind = entry.file_type().unwrap();
         if kind.is_dir() {
-            // `build/`: Ausgaben von Gradle (nie versioniert)
-            if name != "target" && name != "build" && !name.starts_with('.') {
+            // `build/` unter `android/`: Ausgaben von Gradle (nie versioniert); anderswo wird jeder Ordner gelesen
+            let gradle_output = name == "build" && rel(&path).starts_with("android/");
+            if name != "target" && !gradle_output && !name.starts_with('.') {
                 walk(&path, found);
             }
         } else if kind.is_file() {
@@ -100,6 +109,8 @@ fn walk(dir: &Path, found: &mut Found) {
             }
             if name.ends_with(".rs") {
                 found.rust.push(path);
+            } else if name.ends_with(".kt") || name.ends_with(".kts") {
+                found.kotlin.push(path);
             } else if name.ends_with(".sh") || name.ends_with(".py") || starts_with_shebang(&path) {
                 found.scripts.push(path);
             }
@@ -177,6 +188,24 @@ fn every_script_carries_the_short_header() {
         .map(|p| rel(p))
         .collect();
     assert!(missing.is_empty(), "{} scripts without the short license header (after the shebang):\n{}", missing.len(), missing.join("\n"));
+}
+
+#[test]
+fn every_kotlin_file_carries_the_short_header() {
+    let found = found();
+    assert_covers(
+        &found.kotlin,
+        11,
+        &["android/testrecorder/settings.gradle.kts", "android/testrecorder/app/src/main/kotlin/at/pushingpixels/dictate/testrecorder/MainActivity.kt"],
+        ".kt/.kts files",
+    );
+    let missing: Vec<String> = found
+        .kotlin
+        .iter()
+        .filter(|p| !fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display())).starts_with(KOTLIN_HEADER))
+        .map(|p| rel(p))
+        .collect();
+    assert!(missing.is_empty(), "{} .kt/.kts files without the short license header:\n{}", missing.len(), missing.join("\n"));
 }
 
 #[test]

@@ -20,11 +20,12 @@ if (receiverUrl.any { it == '"' || it == '\\' || it.isWhitespace() }) {
 
 android {
     namespace = "at.pushingpixels.dictate.testrecorder"
-    // The installed platform is API 37.2 (android-37.2); plain `compileSdk = 37` asks for 37.0, which is not there.
+    // Pinned to what the development machine has installed: platform API 37.2 (plain `compileSdk = 37` asks for
+    // 37.0) and build tools 37.0.0. An SDK from a system package is read-only, so AGP cannot fetch others; another
+    // machine needs these two packages (`sdkmanager "platforms;android-37.2" "build-tools;37.0.0"`).
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
     }
-    // The SDK under /opt/android-sdk belongs to root, so AGP cannot install anything: pin the installed build tools.
     buildToolsVersion = "37.0.0"
 
     defaultConfig {

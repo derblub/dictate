@@ -19,16 +19,25 @@ only `id` and `sprechtext` to the phone. Recordings land in `<kit>/aufnahmen/<id
 recording of the same sentence replaces the old one.
 
 ```bash
-tests/speech/recorder_server.py start /path/to/kit   # user unit dictate-recorder + `tailscale serve` on :8447
+tests/speech/recorder_server.py start /path/to/kit --login <tailscale login>   # user unit + `tailscale serve` on :8447
 tests/speech/recorder_server.py stop                 # removes exactly that serve entry and the unit
-tests/speech/recorder_server.py serve /path/to/kit --port 8099   # foreground, for trying it out
+tests/speech/recorder_server.py serve /path/to/kit --login <login> --socket /run/user/<uid>/dictate-recorder/r.sock
 ```
 
-The receiver binds to `127.0.0.1` only and refuses every request without the `Tailscale-User-Login` header that
-`tailscale serve` adds. It accepts only ids from the table and only `audio/wav` uploads of at most 15 MB that parse as
-16 kHz mono 16-bit PCM; it serves no files. Its log holds method, route, id and status, never text, audio or header
-values. `start` and `stop` print `tailscale serve status` before and after and change only the `:8447` entry; they
-call `sudo -n tailscale serve` because a serve config with a path handler can only be changed by root.
+The receiver listens on a Unix socket in a private directory (default
+`$XDG_RUNTIME_DIR/dictate-recorder/recorder.sock`, directory 0700, socket 0600), not on a TCP port, so other users
+and web pages in a browser on the machine cannot reach it. `tailscale serve` proxies `:8447` to that socket. A request
+must carry `Host: localhost` (what serve sends to a Unix-socket backend) and a `Tailscale-User-Login` equal to the
+`--login` given at start. Serve removes that header from incoming requests and sets it from the tailnet identity of
+the sending device (untagged devices only), so only that user's devices get through. `--login` is the login
+`tailscale status` shows for the phone's user; it is an argument, never stored in the repository.
+
+The receiver accepts only ids from the table and only `audio/wav` uploads of at most 15 MB (four at a time, each within
+30 seconds) that parse as 16 kHz mono 16-bit PCM; it serves no files. Its log holds method, route, id, status and the
+type of an unexpected error, never text, audio, the login, header values or the kit path. `start` and `stop` print
+`tailscale serve status` before and after, change only the `:8447` entry, and undo a half-finished start. They call
+`sudo -n tailscale serve` because a serve config with a path handler or a Unix-socket backend can only be changed by
+root.
 
 Unit tests: `scripts/check.sh --only recorder`.
 
@@ -49,6 +58,9 @@ build lock (`flock <lock> nice -n 10 ./gradlew …`).
 
 The unit tests cover the WAV writer (header, sizes, sample order) and the upload client against a local test server.
 
+A debug build is debuggable: while a take is not sent yet, someone with USB debugging on the unlocked phone could
+copy it out of the app's storage (`adb run-as`). Takes are deleted once the receiver confirmed them.
+
 ## Install and use
 
 Copy the APK to the phone (for example through a Tailscale-served folder), open it and allow installing from that
@@ -59,7 +71,8 @@ source. Turn Tailscale on, start the receiver, open "Testdiktate":
 - "Aufnahme starten" / "Aufnahme stoppen" with timer and level meter. After stopping the take is sent at once.
 - Then "Anhören", "Nochmal" (record again, replaces the upload), "Weiter"; "Zurück" and "Überspringen" below. The
   numbered tiles show which sentences the receiver already has; tap one to jump there.
-- If sending fails (Tailscale off, receiver stopped) the take stays on the phone and "Erneut senden" retries.
+- If sending fails (Tailscale off, receiver stopped, an answer that is not the receiver's confirmation) the take stays
+  on the phone and "Erneut senden" retries. A completely silent take (another app holds the microphone) is not sent.
 - "Einstellungen" changes the receiver address.
 
 A recording stops by itself after five minutes and when the app goes to the background.

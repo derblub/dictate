@@ -43,11 +43,15 @@ class Recorder(
         val pcm: ByteArray,
         val durationMs: Long,
         val failed: Boolean,
+        /** Not a single non-zero sample: since Android 10 a microphone held by another app delivers silence. */
+        val silent: Boolean,
     )
 
     @Volatile private var running = false
 
     @Volatile private var failed = false
+
+    @Volatile private var anySound = false
     private var thread: Thread? = null
     private val pcm = ByteArrayOutputStream()
     private var elapsedMs = 0L
@@ -69,11 +73,23 @@ class Recorder(
             record.release()
             error("microphone not available")
         }
-        val writer = WavWriter(file)
-        record.startRecording()
-        if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+        val writer =
+            try {
+                WavWriter(file)
+            } catch (e: Exception) {
+                record.release() // never leave the microphone open, for example when the storage is full
+                throw e
+            }
+        val started =
+            try {
+                record.startRecording()
+                record.recordingState == AudioRecord.RECORDSTATE_RECORDING
+            } catch (_: Exception) {
+                false
+            }
+        if (!started) {
             record.release()
-            writer.close()
+            runCatching { writer.close() }
             error("microphone did not start")
         }
         running = true
@@ -96,6 +112,7 @@ class Recorder(
                 }
                 if (n == 0) continue
                 pcm.write(writer.write(buffer, n))
+                if (!anySound) anySound = (0 until n).any { buffer[it].toInt() != 0 }
                 elapsedMs = writer.pcmBytes * 1000 / (SAMPLE_RATE * BYTES_PER_SAMPLE)
                 onProgress(peakLevel(buffer, n), elapsedMs)
                 if (elapsedMs >= maxMs) {
@@ -118,7 +135,7 @@ class Recorder(
         running = false
         thread?.join()
         thread = null
-        return Take(pcm.toByteArray(), elapsedMs, failed)
+        return Take(pcm.toByteArray(), elapsedMs, failed, silent = !anySound)
     }
 }
 

@@ -8,19 +8,31 @@ The kit folder holds saetze.tsv (columns id, sprechtext, solltext). Recordings l
 (16 kHz mono 16-bit PCM), the same name and format scripts outside the repository use; a new recording replaces the
 old one. Files are 0600, the folder 0700.
 
-The server binds to 127.0.0.1 only and is meant to sit behind `tailscale serve`, which adds the
-Tailscale-User-Login header; requests without it are refused. It serves no files:
+The server listens on a Unix socket in a private 0700 directory (no TCP port), so only its own user and root reach
+it; `tailscale serve` (tailscaled runs as root) proxies to it. What a request must carry, and what that proves:
+
+- `Host: localhost`. For a `unix:` backend tailscale serve always sends this Host (the public name goes to
+  X-Forwarded-Host; ipn/ipnlocal/serve.go, v1.106). Anything else is refused.
+- `Tailscale-User-Login` equal to the login given with --login. Serve deletes this header (and its `_` variants) from
+  every incoming request and sets it only for a peer that WhoIs maps to a user on an untagged node, so through serve
+  it names the tailnet user whose device sent the request. A process of the same user on this machine could still
+  connect to the socket and set both headers itself; such a process can read the kit folder anyway.
+
+It serves no files:
 
     GET /api/sentences          {"sentences": [{"id", "text"}], "recorded": [ids]}
-    PUT /api/recording/<id>     one WAV, Content-Type audio/wav, at most 15 MB
+    PUT /api/recording/<id>     one WAV, Content-Type audio/wav, at most 15 MB, at most four at a time
 
-The log names only method, route, id, status and size: never a request body, a sentence, a header value or the kit
-path.
+The log names only method, route, id, status and the type of an unexpected error: never a request body, a sentence,
+a header value, the login or the kit path.
 
 Usage:
-    recorder_server.py serve KIT [--port N]   run in the foreground (port 0: any free port, printed at start)
-    recorder_server.py start KIT              transient user unit dictate-recorder plus `tailscale serve` on :8447
-    recorder_server.py stop                   remove exactly that serve entry and the unit
+    recorder_server.py serve KIT --login LOGIN [--socket PATH]   run in the foreground
+    recorder_server.py start KIT --login LOGIN   transient user unit dictate-recorder plus `tailscale serve` on :8447
+    recorder_server.py stop                      remove exactly that serve entry and the unit
+
+LOGIN is the Tailscale login of the phone's user (as `tailscale status` shows it); it is an argument only, never part
+of the repository. The default socket is $XDG_RUNTIME_DIR/dictate-recorder/recorder.sock.
 
 `start` and `stop` change only the :8447 entry of the serve config, through `sudo -n tailscale serve` (once the
 config holds a path handler, only root may change it); every other entry stays as it is.
@@ -31,25 +43,35 @@ import json
 import os
 import re
 import secrets
+import signal
 import socket
+import socketserver
 import stat
 import struct
 import subprocess
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlsplit
 
 MAX_BYTES = 15 * 1024 * 1024
 SAMPLE_RATE = 16000
 ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+LENGTH_PATTERN = re.compile(r"[0-9]{1,9}")
+LOGIN_PATTERN = re.compile(r"[!-~]{1,256}")  # printable ASCII without spaces, as serve sends a login
+PROXY_HOST = "localhost"
+# Per upload: at most this many at a time, and the whole body within this many seconds (15 MB at 0.5 MB/s).
+PUT_SLOTS = 4
+UPLOAD_SECONDS = 30
+LOGGED_METHODS = frozenset({"GET", "PUT", "POST", "DELETE", "PATCH", "HEAD", "OPTIONS"})
 RECORDINGS = "aufnahmen"
 SENTENCES = "saetze.tsv"
 USER_HEADER = "Tailscale-User-Login"
 UNIT = "dictate-recorder"
 SERVE_PORT = 8447
+SOCKET_NAME = "recorder.sock"
 SYSTEMCTL = "/usr/bin/systemctl"
 SYSTEMD_RUN = "/usr/bin/systemd-run"
 TAILSCALE = "tailscale"
@@ -156,22 +178,52 @@ def prepare_recordings_dir(kit: Path) -> Path:
 
 
 def save_recording(folder: Path, sentence_id: str, data: bytes) -> None:
-    """Writes <folder>/<id>.wav (0600) through a temporary file and an atomic rename; replaces an older recording."""
+    """Writes <folder>/<id>.wav (0600) through a temporary file and an atomic rename; replaces an older recording.
+
+    The temporary name is new (O_EXCL) and never followed (O_NOFOLLOW); the rename replaces a symbolic link at the
+    target instead of writing through it. On any failure the temporary file is removed again.
+    """
     temp = folder / f".{sentence_id}.{secrets.token_hex(8)}.tmp"
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
-        os.fchmod(fd, 0o600)
-        view = memoryview(data)
-        while view:
-            written = os.write(fd, view)
-            view = view[written:]
-        os.fsync(fd)
+        try:
+            os.fchmod(fd, 0o600)
+            view = memoryview(data)
+            while view:
+                written = os.write(fd, view)
+                view = view[written:]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(temp, folder / f"{sentence_id}.wav")
     except BaseException:
-        os.close(fd)
         temp.unlink(missing_ok=True)
         raise
-    os.close(fd)
-    os.replace(temp, folder / f"{sentence_id}.wav")
+
+
+def prepare_socket_dir(folder: Path) -> None:
+    """Creates the socket's directory 0700 if needed; refuses a symbolic link, a non-directory or another owner."""
+    try:
+        folder.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    info = os.lstat(folder)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise KitError("the socket directory must be a directory of this user")
+    os.chmod(folder, 0o700)
+
+
+def default_socket() -> Path:
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    if not runtime.startswith("/"):
+        raise KitError("XDG_RUNTIME_DIR is not set; pass --socket")
+    return Path(runtime) / UNIT / SOCKET_NAME
+
+
+def check_login(login: str) -> str:
+    if not LOGIN_PATTERN.fullmatch(login):
+        raise KitError("--login must be the Tailscale login, printable ASCII without spaces")
+    return login
 
 
 def recorded_ids(folder: Path, ids: list[str]) -> list[str]:
@@ -186,31 +238,66 @@ def recorded_ids(folder: Path, ids: list[str]) -> list[str]:
     return done
 
 
-class RecorderServer(ThreadingHTTPServer):
+class RecorderServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    """HTTP on a Unix socket in a private directory; the socket itself is 0600."""
+
     daemon_threads = True
 
-    def __init__(self, address, kit: Path, log=None):
+    def __init__(self, socket_path: Path, kit: Path, login: str, log=None):
         self.kit = kit
+        self.login = check_login(login)
         self.sentences = load_sentences(kit)
         self.ids = [sentence_id for sentence_id, _ in self.sentences]
         self.id_set = frozenset(self.ids)
+        prepare_socket_dir(socket_path.parent)
         self.folder = prepare_recordings_dir(kit)
         self.write_lock = threading.Lock()
+        self.put_slots = threading.BoundedSemaphore(PUT_SLOTS)
+        self.upload_seconds = UPLOAD_SECONDS
         self.log = log if log is not None else sys.stderr
-        super().__init__(address, Handler)
+        self.socket_path = socket_path
+        try:
+            if stat.S_ISSOCK(os.lstat(socket_path).st_mode):
+                socket_path.unlink()  # left over from a run that was killed
+        except FileNotFoundError:
+            pass
+        old_umask = os.umask(0o177)
+        try:
+            super().__init__(str(socket_path), Handler)
+        finally:
+            os.umask(old_umask)
+        os.chmod(socket_path, 0o600)
+        # BaseHTTPRequestHandler reads these for the environment of CGI handlers; nothing here uses them.
+        self.server_name = PROXY_HOST
+        self.server_port = 0
+
+    def handle_error(self, request, client_address):
+        # The default prints a traceback with paths and values; name only the type of the error.
+        error = sys.exc_info()[0]
+        print(f"- - error {error.__name__ if error else '?'}", file=self.log, flush=True)
+
+    def server_close(self):
+        super().server_close()
+        try:
+            if stat.S_ISSOCK(os.lstat(self.socket_path).st_mode):
+                self.socket_path.unlink()
+        except FileNotFoundError:
+            pass
 
 
 class Handler(BaseHTTPRequestHandler):
     server: RecorderServer
     server_version = "dictate-recorder"
     sys_version = ""
-    timeout = 60
+    timeout = 15  # per socket operation; a whole upload has UPLOAD_SECONDS
     route = "-"
+    body_read = False
 
-    # Logging: only method, route, id, status and size. The base class would log the request line and error texts.
+    # Logging: only method, route, id and status. The base class would log the request line and error texts.
     def log_request(self, code="-", size="-"):
         status = code.value if hasattr(code, "value") else code
-        print(f"{self.command or '-'} {self.route} {status}", file=self.server.log, flush=True)
+        method = self.command if self.command in LOGGED_METHODS else "-"
+        print(f"{method} {self.route} {status}", file=self.server.log, flush=True)
 
     def log_error(self, *args):
         pass
@@ -231,12 +318,22 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def refuse(self, status: int, reason: str) -> None:
+        # Read and drop an announced body first: closing with unread data makes the sender's write fail, and a proxy
+        # in front would then answer 502 instead of passing this refusal on. Only a valid length up to MAX_BYTES,
+        # within the upload deadline; anything else is answered at once.
+        if self.command == "PUT" and not self.body_read and self.headers.get("Transfer-Encoding") is None:
+            lengths = self.headers.get_all("Content-Length") or []
+            if len(lengths) == 1 and LENGTH_PATTERN.fullmatch(lengths[0]) and int(lengths[0]) <= MAX_BYTES:
+                self.read_body(int(lengths[0]), keep=False)
         self.reply(status, {"error": reason})
 
     def authorised(self) -> bool:
-        if (self.headers.get(USER_HEADER) or "").strip():
+        """Only requests that tailscale serve forwarded (Host: localhost) for the expected tailnet user."""
+        hosts = self.headers.get_all("Host") or []
+        logins = self.headers.get_all(USER_HEADER) or []
+        if len(hosts) == 1 and hosts[0].strip().lower() == PROXY_HOST and logins == [self.server.login]:
             return True
-        self.refuse(403, "only through tailscale serve")
+        self.refuse(403, "only through tailscale serve, for the expected user")
         return False
 
     def target(self) -> tuple[str, str] | None:
@@ -285,29 +382,62 @@ class Handler(BaseHTTPRequestHandler):
         if content_type != "audio/wav":
             self.refuse(415, "Content-Type must be audio/wav")
             return
-        if self.headers.get("Transfer-Encoding"):
+        if self.headers.get("Transfer-Encoding") is not None:
             self.refuse(411, "Content-Length required")
             return
-        length_text = self.headers.get("Content-Length")
-        if length_text is None or not length_text.isdigit():
+        lengths = self.headers.get_all("Content-Length") or []
+        if len(lengths) != 1 or not LENGTH_PATTERN.fullmatch(lengths[0]):
             self.refuse(411, "Content-Length required")
             return
-        length = int(length_text)
+        length = int(lengths[0])
         if length > MAX_BYTES:
             self.refuse(413, "larger than 15 MB")
             return
-        data = self.rfile.read(length)
-        if len(data) != length:
-            self.refuse(400, "upload ended early")
+        if not self.server.put_slots.acquire(blocking=False):
+            self.refuse(503, "busy, try again")
             return
         try:
-            check_wav(data)
-        except WavError as e:
-            self.refuse(422, f"need a 16 kHz mono 16-bit PCM WAV: {e}")
-            return
-        with self.server.write_lock:
-            save_recording(self.server.folder, target[1], data)
+            data = self.read_body(length)
+            if data is None:
+                self.refuse(408, "upload too slow or ended early")
+                return
+            try:
+                check_wav(data)
+            except WavError as e:
+                self.refuse(422, f"need a 16 kHz mono 16-bit PCM WAV: {e}")
+                return
+            try:
+                with self.server.write_lock:
+                    save_recording(self.server.folder, target[1], data)
+            except OSError as e:
+                print(f"PUT {self.route} store-error {type(e).__name__}", file=self.server.log, flush=True)
+                self.refuse(500, "could not store the recording")
+                return
+        finally:
+            self.server.put_slots.release()
         self.reply(201, {"id": target[1], "bytes": length})
+
+    def read_body(self, length: int, keep: bool = True) -> bytes | None:
+        """Reads exactly `length` bytes within the upload deadline; None when the client is too slow or stops."""
+        self.body_read = True
+        deadline = time.monotonic() + self.server.upload_seconds
+        parts = []
+        left = length
+        while left:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            self.connection.settimeout(min(self.timeout, remaining))
+            try:
+                chunk = self.rfile.read1(min(left, 65536))
+            except (TimeoutError, OSError):
+                return None
+            if not chunk:
+                return None
+            if keep:
+                parts.append(chunk)
+            left -= len(chunk)
+        return b"".join(parts)
 
     def refuse_method(self):
         self.route = "other"
@@ -316,105 +446,144 @@ class Handler(BaseHTTPRequestHandler):
     do_POST = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = refuse_method
 
 
-def free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def run(args: list[str], check: bool = True) -> subprocess.CompletedProcess:
     return subprocess.run(args, check=check, text=True)
 
 
-def serve_status(label: str) -> set[str]:
-    """Prints `tailscale serve status` and returns the served TCP ports (from the JSON form)."""
+def serve_status(label: str) -> dict:
+    """Prints `tailscale serve status` and returns the JSON form of the config."""
     out = subprocess.run([TAILSCALE, "serve", "status"], capture_output=True, text=True)
     text = out.stdout.strip() or "(no serve config)"
     print(f"--- tailscale serve status {label} ---\n{text}\n", flush=True)
     raw = subprocess.run([TAILSCALE, "serve", "status", "--json"], capture_output=True, text=True, check=True).stdout
-    config = json.loads(raw) if raw.strip() else {}
+    return json.loads(raw) if raw.strip() else {}
+
+
+def served_ports(config: dict) -> set[str]:
     return set((config.get("TCP") or {}).keys())
+
+
+def without_our_entry(config: dict) -> dict:
+    """The config with the :8447 entry removed, to compare everything else byte for byte."""
+    rest = json.loads(json.dumps(config))
+    (rest.get("TCP") or {}).pop(str(SERVE_PORT), None)
+    for name in [n for n in (rest.get("Web") or {}) if n.endswith(f":{SERVE_PORT}")]:
+        del rest["Web"][name]
+    return {k: v for k, v in rest.items() if v}
 
 
 def unit_active() -> bool:
     return subprocess.run([SYSTEMCTL, "--user", "--quiet", "is-active", f"{UNIT}.service"]).returncode == 0
 
 
-def command_start(kit: Path) -> int:
+def socket_answers(path: Path) -> bool:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(1)
+        try:
+            s.connect(str(path))
+            return True
+        except OSError:
+            return False
+
+
+def unpublish() -> int:
+    return run([*SUDO, TAILSCALE, "serve", "--yes", f"--https={SERVE_PORT}", "off"], check=False).returncode
+
+
+def stop_unit() -> int:
+    return run([SYSTEMCTL, "--user", "stop", f"{UNIT}.service"], check=False).returncode
+
+
+def command_start(kit: Path, login: str, socket_path: Path, wait_seconds: float = 10) -> int:
     kit = kit.resolve()
+    check_login(login)
     load_sentences(kit)  # refuse a broken kit before anything starts
     before = serve_status("before")
-    if str(SERVE_PORT) in before:
+    if str(SERVE_PORT) in served_ports(before):
         print(f"Port {SERVE_PORT} is already in the serve config; run `stop` first.", file=sys.stderr)
         return 1
     if unit_active():
         print(f"{UNIT}.service is already running; run `stop` first.", file=sys.stderr)
         return 1
-    port = free_port()
-    run(
-        [
-            SYSTEMD_RUN,
-            "--user",
-            f"--unit={UNIT}",
-            "--collect",
-            "--quiet",
-            "--property=NoNewPrivileges=yes",
-            "--property=UMask=0077",
-            sys.executable,
-            "-I",
-            str(Path(__file__).resolve()),
-            "serve",
-            str(kit),
-            "--port",
-            str(port),
-        ]
-    )
-    deadline = time.monotonic() + 10
-    while True:
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=1):
-                break
-        except OSError:
+    prepare_socket_dir(socket_path.parent)
+    started = published = False
+    try:
+        run(
+            [
+                SYSTEMD_RUN,
+                "--user",
+                f"--unit={UNIT}",
+                "--collect",
+                "--quiet",
+                "--property=NoNewPrivileges=yes",
+                "--property=UMask=0077",
+                sys.executable,
+                "-I",
+                str(Path(__file__).resolve()),
+                "serve",
+                str(kit),
+                "--login",
+                login,
+                "--socket",
+                str(socket_path),
+            ]
+        )
+        started = True
+        deadline = time.monotonic() + wait_seconds
+        while not (unit_active() and socket_answers(socket_path)):
             if time.monotonic() > deadline or not unit_active():
-                print(f"{UNIT}.service did not come up; see `journalctl --user -u {UNIT}`.", file=sys.stderr)
-                run([SYSTEMCTL, "--user", "stop", f"{UNIT}.service"], check=False)
-                return 1
+                raise RuntimeError(f"{UNIT}.service did not come up; see `journalctl --user -u {UNIT}`")
             time.sleep(0.2)
-    published = run([*SUDO, TAILSCALE, "serve", "--bg", "--yes", f"--https={SERVE_PORT}", f"http://127.0.0.1:{port}"],
-                    check=False)
-    if published.returncode != 0:
-        print(f"tailscale serve failed; stopping {UNIT}.service again.", file=sys.stderr)
-        run([SYSTEMCTL, "--user", "stop", f"{UNIT}.service"], check=False)
-        serve_status("after")
+        result = run([*SUDO, TAILSCALE, "serve", "--bg", "--yes", f"--https={SERVE_PORT}", f"unix:{socket_path}"],
+                     check=False)
+        published = True  # also after a failure: `off` below removes a half-written entry
+        if result.returncode != 0:
+            raise RuntimeError("tailscale serve failed")
+        after = serve_status("after")
+        others_kept = without_our_entry(after) == without_our_entry(before)
+        if served_ports(after) != served_ports(before) | {str(SERVE_PORT)} or not others_kept:
+            raise RuntimeError("the serve config changed beyond the :8447 entry")
+    except (Exception, KeyboardInterrupt) as e:
+        print(f"start failed ({e}); undoing what it did.", file=sys.stderr)
+        if published:
+            unpublish()
+        if started:
+            stop_unit()
+        try:
+            serve_status("after undo")
+        except Exception:
+            pass
         return 1
-    after = serve_status("after")
-    if after != before | {str(SERVE_PORT)}:
-        print(f"warning: served ports changed from {sorted(before)} to {sorted(after)}", file=sys.stderr)
-    print(f"{UNIT}.service listens on 127.0.0.1:{port}, published on :{SERVE_PORT}. Stop: {Path(__file__).name} stop")
+    print(f"{UNIT}.service listens on {socket_path}, published on :{SERVE_PORT}. Stop: {Path(__file__).name} stop")
     return 0
 
 
 def command_stop() -> int:
     before = serve_status("before")
     status = 0
-    if str(SERVE_PORT) in before:
-        status |= run([*SUDO, TAILSCALE, "serve", "--yes", f"--https={SERVE_PORT}", "off"], check=False).returncode
+    if str(SERVE_PORT) in served_ports(before):
+        status |= unpublish()
     else:
         print(f"No serve entry on :{SERVE_PORT}.")
     if unit_active():
-        status |= run([SYSTEMCTL, "--user", "stop", f"{UNIT}.service"], check=False).returncode
+        status |= stop_unit()
     else:
         print(f"{UNIT}.service is not running.")
     after = serve_status("after")
-    if after != before - {str(SERVE_PORT)}:
-        print(f"warning: served ports changed from {sorted(before)} to {sorted(after)}", file=sys.stderr)
+    if without_our_entry(after) != without_our_entry(before) or str(SERVE_PORT) in served_ports(after):
+        print(f"warning: the serve config changed beyond the :{SERVE_PORT} entry", file=sys.stderr)
         status = 1
     return 1 if status else 0
 
 
-def command_serve(kit: Path, port: int) -> int:
-    server = RecorderServer(("127.0.0.1", port), kit.resolve())
-    print(f"recorder listening on 127.0.0.1:{server.server_address[1]}", flush=True)
+def command_serve(kit: Path, login: str, socket_path: Path) -> int:
+    server = RecorderServer(socket_path, kit.resolve(), login)
+
+    def terminate(signum, frame):
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, terminate)
+    print("recorder listening on its socket", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -429,16 +598,18 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     serve = sub.add_parser("serve", help="run the receiver in the foreground")
     serve.add_argument("kit", type=Path, help="kit folder with saetze.tsv")
-    serve.add_argument("--port", type=int, default=0, help="port on 127.0.0.1 (0: any free port)")
+    serve.add_argument("--login", required=True, help="Tailscale login of the phone's user")
+    serve.add_argument("--socket", type=Path, help="socket path (default under $XDG_RUNTIME_DIR)")
     start = sub.add_parser("start", help=f"start the user unit {UNIT} and `tailscale serve` on :{SERVE_PORT}")
     start.add_argument("kit", type=Path, help="kit folder with saetze.tsv")
+    start.add_argument("--login", required=True, help="Tailscale login of the phone's user")
     sub.add_parser("stop", help=f"remove the :{SERVE_PORT} serve entry and stop the unit")
     args = parser.parse_args(argv)
     try:
         if args.command == "serve":
-            return command_serve(args.kit, args.port)
+            return command_serve(args.kit, args.login, args.socket or default_socket())
         if args.command == "start":
-            return command_start(args.kit)
+            return command_start(args.kit, args.login, default_socket())
         return command_stop()
     except KitError as e:
         print(f"error: {e}", file=sys.stderr)

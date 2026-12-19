@@ -194,6 +194,11 @@ class RecorderModel(
                 phase = Phase.Idle
                 notice = "Die Aufnahme war zu kurz."
             }
+            result.silent -> {
+                discardTake()
+                phase = Phase.Idle
+                notice = "Die Aufnahme ist völlig still. Benutzt gerade eine andere App das Mikrofon? Bitte nochmal versuchen."
+            }
             else -> {
                 take = result.pcm
                 hasTake = true
