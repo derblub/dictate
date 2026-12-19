@@ -101,7 +101,9 @@ source. Turn Tailscale on, start the receiver, open "Testdiktate":
 - Then "Anhören", "Nochmal" (record again, replaces the upload), "Weiter"; "Zurück" and "Überspringen" below. The
   numbered tiles show which sentences the receiver already has; tap one to jump there.
 - If sending fails (Tailscale off, receiver stopped, an answer that is not the receiver's confirmation) the take stays
-  on the phone and "Erneut senden" retries. A completely silent take (another app holds the microphone) is not sent.
+  on the phone and "Erneut senden" retries. It stays only until you leave the sentence ("Weiter", "Zurück",
+  "Überspringen", a tile) or close or restart the app: then the unsent take is dropped without asking. A completely
+  silent take (another app holds the microphone) is not sent.
 - "Einstellungen" changes the receiver address.
 
 A recording stops by itself after five minutes and when the app goes to the background.
