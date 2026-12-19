@@ -41,6 +41,7 @@
 //! Zeilen: Anfrage `hold`, `toggle`, `cancel`, `actions`, `diagnose`, `palette` oder `paste-last`; Antwort `ok` oder `error <text>`.
 
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -112,16 +113,36 @@ pub fn send(sock: &Path, cmd: UiCmd) -> std::io::Result<Sent> {
 
 /// [`send`], only to a process that runs as `uid` (the uid check of [`crate::peer::connect_as`]; tests pass another uid)
 pub fn send_as(sock: &Path, cmd: UiCmd, uid: u32) -> std::io::Result<Sent> {
-    let mut s = match crate::peer::connect_as(sock, uid) {
+    let s = match crate::peer::connect_as(sock, uid) {
         Ok(s) => s,
         Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused) => return Ok(Sent::NotRunning),
         Err(e) => return Err(e),
     };
     s.set_read_timeout(Some(TIMEOUT))?;
     s.set_write_timeout(Some(TIMEOUT))?;
-    writeln!(s, "{}", cmd.name())?;
+    exchange(s, cmd)
+}
+
+/// One command and its reply on a connected stream. A server of another user refuses at once, without reading, and
+/// closes: the refusal is then already waiting for us when our write fails with `BrokenPipe` (the server closed first)
+/// or `ConnectionReset`. Such a write error is not reported before the reply was read, so the user sees "refused" and
+/// not "Broken pipe". Without a reply the write error stays the result; any other error ends the exchange at once.
+fn exchange(mut s: UnixStream, cmd: UiCmd) -> std::io::Result<Sent> {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionReset};
+    let write_error = match writeln!(s, "{}", cmd.name()) {
+        Ok(()) => None,
+        Err(e) if matches!(e.kind(), BrokenPipe | ConnectionReset) => Some(e),
+        Err(e) => return Err(e),
+    };
     let mut line = String::new();
-    BufReader::new(s).read_line(&mut line)?;
+    let read = BufReader::new(s).read_line(&mut line);
+    match write_error {
+        None => {
+            read?;
+        }
+        Some(e) if !matches!(read, Ok(n) if n > 0) => return Err(e),
+        Some(_) => {}
+    }
     Ok(match line.trim() {
         "ok" => Sent::Ok,
         "" => Sent::Refused("no reply".into()),
@@ -225,5 +246,38 @@ mod tests {
         let e = send_as(&sock, UiCmd::Hold, crate::peer::own_uid().wrapping_add(1)).unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
         assert_eq!(t.join().unwrap(), "");
+    }
+
+    /// The server of another user writes its refusal and closes before the command is written (it never reads): the
+    /// write fails with `BrokenPipe`, and the client still reports the refusal. The peer is closed before the client
+    /// writes, so every run takes this path (a loaded machine reached it only by chance, as a flaky test in `dictate-ui`).
+    #[test]
+    fn a_refusal_that_arrives_before_the_command_is_still_reported() {
+        let (client, server) = UnixStream::pair().unwrap();
+        writeln!(&server, "error {}", crate::peer::REFUSED).unwrap();
+        drop(server);
+        assert_eq!(exchange(client, UiCmd::Hold).unwrap(), Sent::Refused(crate::peer::REFUSED.to_string()));
+    }
+
+    /// Without any reply the write error is what the user gets: no refusal is invented.
+    #[test]
+    fn a_server_that_closes_without_a_reply_is_a_write_error() {
+        let (client, server) = UnixStream::pair().unwrap();
+        drop(server);
+        let e = exchange(client, UiCmd::Hold).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe);
+    }
+
+    /// A server that closes after reading the command, without a reply, is still "no reply" as before.
+    #[test]
+    fn a_server_that_reads_and_closes_gives_no_reply() {
+        let (client, server) = UnixStream::pair().unwrap();
+        let t = std::thread::spawn(move || {
+            let mut line = String::new();
+            BufReader::new(&server).read_line(&mut line).unwrap();
+            line
+        });
+        assert_eq!(exchange(client, UiCmd::Toggle).unwrap(), Sent::Refused("no reply".into()));
+        assert_eq!(t.join().unwrap(), "toggle\n");
     }
 }
