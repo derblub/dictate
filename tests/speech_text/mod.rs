@@ -309,26 +309,26 @@ fn spelling_budget(len: usize) -> usize {
     }
 }
 
-/// `w` is a cardinal of one word, written the German way (`dreiundzwanzig`, `tausendzweihundert`, `einhundert`, also the
-/// ASCII form `dreissig`) or close to it. Close means the number words a recognizer garbles (`zweundzwanzig`,
-/// `tausendweihundert`, `zweitausendsechundzwanzig`): a part of four letters or more may be one edit off and a stray letter may
-/// sit between parts, up to [`spelling_budget`] edits in all. Without this a misspelled number would cost its whole length
-/// against the mask where the plain CER charges one letter. The bare article forms (`ein`, `eine`, `einen` …) are no
-/// numbers, `eins` is; a lone `und` is none.
-fn is_cardinal_word(w: &str) -> bool {
+/// The edits it takes to read `w` as a cardinal of one word, written the German way (`dreiundzwanzig`, `tausendzweihundert`,
+/// `einhundert`, also the ASCII form `dreissig`), or `None` when it is none. A cardinal is allowed to be close: the number words a
+/// recognizer garbles (`zweundzwanzig`, `tausendweihundert`, `zweitausendsechundzwanzig`) are numbers, not long words against the
+/// mask (the plain CER charges one letter for them). A part of four letters or more may be one edit off, up to [`spelling_budget`]
+/// edits in all, but only next to at least one part that is spelled right: `lieben`,
+/// `wundert` and `siegen` are one edit from `sieben` and `hundert` and stay words. The bare article forms (`ein`, `eine`,
+/// `einen` …) are no numbers, `eins` is; a lone `und` is none.
+fn cardinal_cost(w: &str) -> Option<usize> {
     const FAR: usize = usize::MAX / 2;
     let c: Vec<char> = w.chars().collect();
     let n = c.len();
-    // `cost[i][real]`: the fewest edits to read `c[..i]` as number parts, `real` once a part other than `und` and `ein` is in it
+    // `cost[i][exact]`: the fewest edits to read `c[..i]` as number parts, `exact` once a part other than `und` and `ein` is spelled right
     let mut cost = vec![[FAR; 2]; n + 1];
     cost[0][0] = 0;
     for i in 0..n {
-        for real in 0..2 {
-            let here = cost[i][real];
+        for exact in 0..2 {
+            let here = cost[i][exact];
             if here >= FAR {
                 continue;
             }
-            cost[i + 1][real] = cost[i + 1][real].min(here + 1);
             for part in CARDINAL_PARTS {
                 let p: Vec<char> = part.chars().collect();
                 let lens: &[usize] = if p.len() >= 4 { &[p.len() - 1, p.len(), p.len() + 1] } else { &[p.len()] };
@@ -342,28 +342,52 @@ fn is_cardinal_word(w: &str) -> bool {
                     if edits > usize::from(p.len() >= 4) {
                         continue;
                     }
-                    let is_real = usize::from(part != "und" && part != "ein");
-                    let to = &mut cost[j][real | is_real];
+                    let spelled_right = usize::from(edits == 0 && part != "und" && part != "ein");
+                    let to = &mut cost[j][exact | spelled_right];
                     *to = (*to).min(here + edits);
                 }
             }
         }
     }
-    cost[n][1] <= spelling_budget(n)
+    Some(cost[n][1]).filter(|&e| e <= spelling_budget(n))
 }
 
-/// An ordinal (`dritten`, `dreiundzwanzigste`, `hundertsten`): a cardinal stem plus `t` (2 to 19) or `st` (20 up) and an ending.
-fn is_ordinal_word(w: &str) -> bool {
-    ORDINAL_ENDINGS.iter().filter_map(|e| w.strip_suffix(e)).any(|stem| {
-        matches!(stem, "erst" | "dritt" | "siebt" | "acht")
-            || stem.strip_suffix("st").is_some_and(is_cardinal_word)
-            || stem.strip_suffix('t').is_some_and(|c| c != "ein" && is_cardinal_word(c))
-    })
+/// An ordinal (`dritten`, `dreiundzwanzigste`, `hundertsten`): a cardinal stem plus `t` (2 to 19) or `st` (20 and up: tens,
+/// hundreds, thousands) and an ending; the edits as in [`cardinal_cost`]. Not `dreisten`, not `einte`.
+fn ordinal_cost(w: &str) -> Option<usize> {
+    ORDINAL_ENDINGS
+        .iter()
+        .filter_map(|e| w.strip_suffix(e))
+        .filter_map(|stem| {
+            if matches!(stem, "erst" | "dritt" | "siebt" | "acht") {
+                return Some(0);
+            }
+            let big = |c: &str| ["zig", "ßig", "ssig", "hundert", "tausend", "million", "milliarde"].iter().any(|e| c.ends_with(e));
+            let by_st = stem.strip_suffix("st").filter(|c| big(c)).and_then(cardinal_cost);
+            let by_t = stem.strip_suffix('t').filter(|&c| c != "ein").and_then(cardinal_cost);
+            by_st.into_iter().chain(by_t).min()
+        })
+        .min()
 }
 
-/// A word of the normalised text that is a number: digits left over (more than 999 999), a cardinal or an ordinal.
+/// The edits it takes to read a word of the normalised text as a number (digits left over after `words`, a cardinal or an
+/// ordinal), or `None` when it is a word. Zero for a number spelled right.
+fn number_cost(w: &str) -> Option<usize> {
+    if w.chars().all(|c| c.is_ascii_digit()) {
+        return Some(0);
+    }
+    cardinal_cost(w).into_iter().chain(ordinal_cost(w)).min()
+}
+
+/// A word of the normalised text that is a number.
 fn is_number_word(w: &str) -> bool {
-    w.chars().all(|c| c.is_ascii_digit()) || is_cardinal_word(w) || is_ordinal_word(w)
+    number_cost(w).is_some()
+}
+
+/// The words of `s` that [`words_blind`] masks only because they are close to a number, not spelled like one (for the sensitivity
+/// of the measurement: on a correctly spelled reference there must be none).
+pub fn words_masked_by_spelling(s: &str) -> Vec<String> {
+    words(s).into_iter().filter(|w| number_cost(w).is_some_and(|e| e > 0)).collect()
 }
 
 /// The mask that stands for every number expression in [`words_blind`].

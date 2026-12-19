@@ -55,7 +55,7 @@ mod test_root;
 
 use dictate::config::Config;
 use pulse_common::{wav_ms, E2e};
-use speech_text::{char_errors, char_errors_blind, de_cardinal, de_ordinal, marks, prompt_from_env, start_ok, words, words_blind};
+use speech_text::{char_errors, char_errors_blind, de_cardinal, de_ordinal, marks, prompt_from_env, start_ok, words, words_blind, words_masked_by_spelling};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -504,6 +504,13 @@ fn number_blind_normalisation() {
         ["zweier", "achtel", "neuer", "einsatz", "keine", "zweige", "nullen", "sechstel"]
     );
     assert_eq!(words_blind("ein Haus und eine Million"), ["ein", "haus", "und", "#"]);
+    // one edit from a number word is not enough without a part that is spelled right
+    assert_eq!(
+        words_blind("lieben wundert hindert siegen dreisten Hundertwasser Verdacht"),
+        ["lieben", "wundert", "hindert", "siegen", "dreisten", "hundertwasser", "verdacht"]
+    );
+    assert!(words_masked_by_spelling("das wundert mich, sie lieben es, drei und zwanzig").is_empty());
+    assert_eq!(words_masked_by_spelling("zweundzwanzig"), ["zweundzwanzig"]);
 }
 
 #[test]

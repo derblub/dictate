@@ -204,13 +204,18 @@ synthetic audio set (M1); blocks G6 and G7 in 7.3.
 Part 1 of G7. The CER of `tests/speech_text/mod.rs` has a second form, `char_errors_blind` (`words_blind`): after the normalisation of
 `words`, every number expression is one mask word, whatever it looks like (digits, number words, a phone number grouped differently, a
 year as `2020` or `zwanzig zwanzig`, `und` and `Komma` between numbers, `eine Million`, ordinals, `euro und # cent` read as `euro #`).
-A number word the recognizer misspells (`zweundzwanzig`, `tausendweihundert…`) counts as a number as long as it is within the
-edits of `spelling_budget` of a real one; otherwise it would cost its whole length against the mask where the plain CER charges one
-letter. The bare article `ein`/`eine` and words that only start like a number (`Zweier`, `Achtel`, `einzig`, `Viertel`) stay words.
+A number word the recognizer misspells (`zweundzwanzig`, `tausendweihundert…`) counts as a number as long as every part is at most
+one edit from a real one, the whole word is within `spelling_budget` edits and at least one part is spelled right (so `lieben`,
+`wundert`, `verdacht` stay words); otherwise it would cost its whole length against the mask where the plain CER charges one letter.
+**This tolerance decides one verdict:** with exact spelling only, the Parakeet int8 live figure of the 68 PolySchnack clips is
+6.59 % (above the limit of 6.5 %) and the Parakeet speech set of the G5 run in DE 7.69 % (above 4 %); with the tolerance 6.26 % and
+2.56 %. No word of the references is masked by the tolerance alone (checked on the 205 PolySchnack references, the 18 December
+references, the 18 sentences of the speech set and the 367 expected texts of the synthetic set: 0 words; a reference typo in one
+PolySchnack clip, `dreihundertfünfzeigen`, is no longer counted). The bare article `ein`/`eine` and words that only start like a number (`Zweier`, `Achtel`, `einzig`, `Viertel`) stay words.
 What a number is spelled like is measured by the number items (13 in the December set), not by this CER. Both columns are reported
 (`cer_blind` and `total_blind` in the TSV of `speech_testset` and `speech_german`, `speech_german` in the console); the thresholds of
 `tests/speech/thresholds.tsv` stay on the plain CER, so no gate got looser. The mask also shrinks the denominator (number characters are
-easy ones), so a text without a number error can show a slightly higher blind rate (Parakeet, 68 PolySchnack clips: 5.86 % → 6.11 %).
+easy ones), so a text without a number error can show a slightly higher blind rate (Parakeet, 68 PolySchnack clips: 5.86 % → 6.26 %, the number characters it loses were easy ones).
 
 Same tree for every row of Whisper (`ggml-large-v3-turbo-q5_0`, the shipped default) of this table: `main` `95c2286` plus the G7 test
 changes, region DE pinned, no AI, prompt off. Rows marked "G5 run" are stored outputs of the G5 runs, scored again (no new GPU run;
@@ -228,10 +233,10 @@ the stage was the one of 19.12.2026 before G6). Private recordings: only numbers
 | | Whisper turbo `ggml-large-v3-turbo.bin`, G5 run | 5.53 % | 1.28 % |
 | | Parakeet int8, G5 run | 4.78 % | 2.19 % |
 | December dictations, raw engine text | Whisper q5_0, 3 runs; Parakeet int8, G5 run | 10.99 to 11.22 %; 14.25 % | 7.84 to 8.11 %; 12.94 % |
-| PolySchnack, 205 stored transcripts, other runtime, raw → after the stage | Whisper (faster-whisper turbo) | 6.37 % → 6.37 % | 4.97 % → 4.97 % |
-| | Parakeet v3 fp32 | 4.33 % → 4.88 % | 4.11 % → 4.11 % |
-| PolySchnack, 68 clips through dictate (G5 run), raw → after the stage | Whisper q5_0 | 6.78 % → 6.78 % | 4.71 % → 4.71 % |
-| | Parakeet int8 | 5.86 % → 7.34 % | 6.11 % → 6.11 % |
+| PolySchnack, 205 stored transcripts, other runtime, raw → after the stage | Whisper (faster-whisper turbo) | 6.37 % → 6.37 % | 5.03 % → 5.03 % |
+| | Parakeet v3 fp32 | 4.33 % → 4.88 % | 4.21 % → 4.21 % |
+| PolySchnack, 68 clips through dictate (G5 run), raw → after the stage | Whisper q5_0 | 6.78 % → 6.78 % | 4.94 % → 4.94 % |
+| | Parakeet int8 | 5.86 % → 7.34 % | 6.26 % → 6.26 % |
 
 The December dictations lose the phone number that made the plain CER miss the bar (59 of 73 character errors with Whisper): the CER
 falls from 5.5 % to 1.3 to 1.6 % for Whisper and from 4.8 % to 2.2 % for Parakeet. In the PolySchnack clips the stage adds nothing to the
@@ -241,8 +246,8 @@ of the half-converted digit words (`01, sieben, zwei, …`) are invisible to the
 | # | Target | Number-blind measurement | Verdict |
 |---|---|---|---|
 | B3 speech set | ≤ 4 % total, no sentence over its threshold | Whisper 0.43 % (plain 0.39 %), 18 of 18 sentences pass (3 runs each); Parakeet from the G5 run: 2.56 % / 2.07 % (DE / AT) | met |
-| B3 PolySchnack | stage adds ≤ 0.1 points; ≤ 6.5 % Parakeet int8, ≤ 9.0 % Whisper | 68 clips through dictate: Whisper 4.71 %, Parakeet 6.11 %, the stage adds 0.00 points to both; 205 stored transcripts: 4.97 % and 4.11 %, +0.00 | met on the 68 clips and the stored set; the full 207 clips through dictate follow in part 3 (after G6) |
-| B3 December dictations | ≤ 5 % total CER; ≥ 95 % of items exact | CER Whisper 1.28 to 1.55 %, Parakeet 2.19 %: **met**. Items (13 numbers and 39 commands) are unchanged by G7: Whisper 47 to 49 of 52 = 90.4 to 94.2 % (the prompt of D12 reaches 98.1 to 100 %), Parakeet 84.6 % | CER met; items **miss** for both engines: the cause for Whisper is a command word it writes as a mark (`Doppelpunkt`, `Ausrufezeichen`, a second `Komma`, nothing the stage can read), for Parakeet number words it misspells (G6, and the engine choice outside this plan) |
+| B3 PolySchnack | stage adds ≤ 0.1 points; ≤ 6.5 % Parakeet int8, ≤ 9.0 % Whisper | 68 clips through dictate: Whisper 4.94 %, Parakeet 6.26 %, the stage adds 0.00 points to both; 205 stored transcripts: 5.03 % and 4.21 %, +0.00; Parakeet is 0.24 points under its limit, and 6.59 % (over) with exact spelling of number words, see above | met on the 68 clips and the stored set with the tolerance for misspelled number words; the full 207 clips through dictate follow in part 3 (after G6) |
+| B3 December dictations | ≤ 5 % total CER; ≥ 95 % of items exact | CER Whisper 1.28 to 1.55 %, Parakeet 2.19 %: **met**. Items (13 numbers and 39 commands) are unchanged by G7: Whisper 47 to 49 of 52 = 90.4 to 94.2 % (the prompts of D12 reach 96.2 to 100 %), Parakeet 84.6 % | CER met; items **miss** for both engines: the cause for Whisper is a command word it writes as a mark (`Doppelpunkt`, `Ausrufezeichen`, a second `Komma`, nothing the stage can read) and, in q5_0, two number items where Whisper writes digits (`halb 3`, `3 Wochen`) and the item wants the word (recognizer digits stay, 4.3); for Parakeet number words it misspells (G6, and the engine choice outside this plan) |
 | B4 | 0 failures | not touched by G7 (the `start` check uses `words`, not the mask) | as in the table above |
 
 ### Whisper command prompt (G7 part 2, 19.12.2026, measured only)
@@ -251,10 +256,15 @@ Question (Daniel, 19.12.2026): does an `initial_prompt` with the German command 
 **Nothing is switched on:** `initial_prompt` stays empty in the defaults and in every config; the measurement sets it per run with
 `DICTATE_SPEECH_PROMPT` in the tests (`speech_testset`, `speech_german`, `private_set_over_pulse`), no product code changed. Whisper
 `ggml-large-v3-turbo-q5_0`, region DE, no AI, the same build for every row. Two prompts, both under the 200 characters of
-`PROMPT_MAX_CHARS`; they were written from the command list of 4.1, not from the dictations:
+`PROMPT_MAX_CHARS`; P1 and P2 were written from the command list of 4.1 before the dictation texts were read, P3 afterwards to remove an overlap (below):
 
 - **P1, word list:** `Komma, Punkt, Doppelpunkt, Ausrufezeichen, Fragezeichen, neue Zeile, neuer Absatz, Klammer auf, Klammer zu, Anführungszeichen.`
 - **P2, example sentence:** `Sehr geehrte Frau Berger Komma neuer Absatz vielen Dank Punkt Wir melden uns Doppelpunkt morgen Ausrufezeichen Wie geht es Ihnen Fragezeichen Klammer auf bitte Klammer zu Anführungszeichen unten.`
+  **Overlap with the December set:** 10 of its 16 non-command words occur in the December references and so do two of its phrases
+  (`Sehr geehrte`, `Vielen Dank`, common letter phrases; the surname does not). Part of its gain may be priming of those phrases.
+- **P3, example sentence without that overlap:** `Liebe Frau Meier Komma neuer Absatz der Wagen steht bereit Punkt Sind Sie später frei Fragezeichen Ich warte hier Doppelpunkt Montag Ausrufezeichen Klammer auf wichtig Klammer zu Anführungszeichen.`
+  (197 characters; no phrase of two words and no content word in common with the references, only the function words `der`, `ich` and the
+  salutation words `liebe`, `frau`).
 
 December dictations, 3 runs each (range over the runs; items are the 39 command and 13 number items of M5; `start` is the first-word
 check on the 18 sentences):
@@ -264,8 +274,10 @@ check on the 18 sentences):
 | off | 5.53 to 5.76 % | 1.28 to 1.55 % | 36 of 39 | 11 of 13 | 90.4 % | 18 of 18 | 6 of 18 | `Doppelpunkt`, `Ausrufezeichen`, `Komma` (3 of 3 runs each) |
 | P1 | 5.76 to 10.16 % | 1.55 to 6.75 % | 38 of 39 | 11 of 13 | 94.2 % | 17 to 18 | 7 to 8 | `Komma` (2 runs), `Punkt` (1 run) |
 | P2 | 5.61 to 5.69 % | 1.37 to 1.46 % | 38 to 39 of 39 | 12 to 13 of 13 | 98.1 to 100 % | 17 to 18 | 8 | `Komma` (1 run) |
+| P3 | 5.69 % (3 runs) | 1.46 % | 38 of 39 | 12 of 13 | 96.2 % | 17 of 18 | 8 | `Komma` (3 runs) |
 
-- With either prompt Whisper writes `Doppelpunkt` and `Ausrufezeichen` as words, so the stage can read them: the three command misses
+- The two number items that the prompt-off runs miss (all 3 runs, and one of them in the G5 run of the same model) are digits Whisper writes where the item wants the word (`halb 3`, `3 Wochen`); with P2 and P3 it writes the words in most runs, so part of the number gain is a change of Whisper's number style, not of the commands. The live text equals the text the current stage makes of the raw text in 18 of 18 sentences, so the stage did not change between the G5 and the G7 runs.
+- With every prompt Whisper writes `Doppelpunkt` and `Ausrufezeichen` as words, so the stage can read them: the three command misses
   of M5 go away (P2: one `Komma` in one of three runs). The raw text gets worse as text (raw CER 11 → 20 to 24 %, number-blind 8 →
   19 to 24 %) because it now holds the command words instead of marks; that is what the stage is for, the CER after the stage is what counts.
 - **P1 loses text in one run of three:** in one run the longest sentence (20.9 s) lost 13 of its 38 words, which gives the 10.16 %
@@ -276,6 +288,7 @@ check on the 18 sentences):
   sentences that fail: none / `t16` (3 of 3 runs, `Schreib mir` becomes `Schreiben wir`) / `t15` (3 of 3 runs, `Ignoriere`
   becomes `Ignorier`); the other words of these sentences are right. Neither prompt makes a lost first word, only a misheard one,
   which bar B4 counts as a difference.
+- Speech set with P3 (54 runs): total CER 0.67 % (number-blind 0.73 %), first word kept 51 of 54.
 - Synthetic German set (61 rows, one run per row, three runs; prompt off / P1 / P2, range over the three runs): `marks` ok 55 to 56 /
   55 to 56 / 56 to 57, `start` ok 58 to 59 / 60 / 59, exact text 34 to 35 / 35 to 37 / 40 to 41; plain CER 14.8 to 19.1 / 16.0 to 20.1 /
   13.1 to 16.5 %, number-blind CER 6.03 to 7.05 / 7.52 to 8.39 / 3.76 to 4.00 %. Against the known-miss file (which assumes the majority
@@ -992,8 +1005,10 @@ State of 18.12.2026: D1 to D9 and D11 decided by Daniel; D10 decided by nox (fol
 
 Decided by Daniel on 19.12.2026 (after M2):
 
-- **Limits of B3 PolySchnack:** Parakeet v3 int8 **≤ 6.5 %** (through dictate, raw 5.86 %), Whisper large-v3-turbo **≤ 9.0 %** (unchanged). The CER of the bar is the number-blind one from G7 (part 1); the plain CER stays as a second column.
+- **Limits of B3 PolySchnack:** Parakeet v3 int8 **≤ 6.5 %** (through dictate, raw 5.86 %), Whisper large-v3-turbo **≤ 9.0 %** (unchanged).
 - **Whisper command prompt (G7 part 2):** measure only, do not switch on; the numbers go to the plan for Daniel to decide (D12).
+
+Set by the G7 spec (nox, 19.12.2026): the CER of the bar is the number-blind one (`words_blind`), the plain CER stays as a second column.
 
 Decided on 18.12.2026 with the start of G2 (all as proposed):
 
@@ -1024,4 +1039,4 @@ Decided by Daniel on 18.12.2026 (review of PR #79, block G1):
 | D9 | A "capitalise next word" editing command | not in this block | **decided 18.12.:** not in this block |
 | D10 | Whether the AI prompts must also keep AT and CH words and spellings | follow-up for the AI tool, not part of this block | **decided 18.12. (nox):** a follow-up for the AI tool, not part of the German blocks |
 | D11 | Numbers tied to `voice_commands` (review of PR #81, S9) | own switch | **decided 18.12.:** numbers are formatted also with voice commands off, with their own switch `features.format_numbers`, on by default, on the settings page next to the voice commands (G3) |
-| D12 | Switch a Whisper `initial_prompt` with the command words on by default (G7 part 2) | **not decided; nothing is on.** Prompt P2 (example sentence, end of section 3) lifts the December items from 90.4 % to 98.1 to 100 % and cuts the command words Whisper writes as marks, but changes the first word in sentence 17 of the December dictations and in two sentences of the speech set (`t15`, `t16`; bar B4 counts a misheard first word); P1 (word list) is worse. One speaker, 18 dictations | open for Daniel; the options: off (today), P2 as a default for Whisper in German, or P2 only as a setting of the user (`initial_prompt` exists) |
+| D12 | Switch a Whisper `initial_prompt` with the command words on by default (G7 part 2) | **not decided; nothing is on.** Prompt P2 (example sentence, end of section 3) lifts the December items from 90.4 % to 98.1 to 100 % and cuts the command words Whisper writes as marks, but changes the first word in sentence 17 of the December dictations and in two sentences of the speech set (`t15`, `t16`; bar B4 counts a misheard first word); P1 (word list) is worse; P3, which has no phrase in common with the dictations, reaches 96.2 % and the same first-word effect, so the gain does not come from the overlap alone. One speaker, 18 dictations | open for Daniel; the options: off (today), P2 as a default for Whisper in German, or P2 only as a setting of the user (`initial_prompt` exists) |
