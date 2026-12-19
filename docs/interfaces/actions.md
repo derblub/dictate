@@ -174,4 +174,6 @@ server by its tests (`panel_link/tests.rs`); the tests of the program and of dic
   logged; the logs name requests, session numbers, sizes and durations only.
 - Not prevented: a process of the same user with its own Wayland connection can read the selection through data
   control and type through a virtual keyboard anyway. The session gives such a process nothing it does not have; it
-  closes the path for a process that reaches `ui.sock` without a Wayland window of its own.
+  closes the path for a process that reaches `ui.sock` without a Wayland window of its own. Such a process can still open a
+  session without a window: it reads and types nothing, but it holds "one panel at a time" and blocks the text output
+  until the shortcut, the lock, a hang-up or 15 idle minutes end it (each line it sends restarts the idle time).
