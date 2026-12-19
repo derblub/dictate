@@ -503,6 +503,9 @@ class Handler(BaseHTTPRequestHandler):
         The source must be exactly one address of the phone and never one of this machine's: a local process that
         goes through serve arrives from this machine's own Tailscale address with the login of its owner.
         """
+        if not hasattr(self.headers, "get_all"):  # an HTTP/0.9 request line: the base class leaves a plain dict
+            self.reply(400, {"error": "HTTP/1.0 or newer required"})
+            return False
         hosts = self.headers.get_all("Host") or []
         logins = self.headers.get_all(USER_HEADER) or []
         sources = self.headers.get_all(SOURCE_HEADER) or []

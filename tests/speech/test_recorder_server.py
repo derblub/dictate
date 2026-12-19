@@ -201,6 +201,15 @@ class ReceiverTest(ReceiverCase):
                 lines = b"".join(b"X-Forwarded-For: " + s.encode() + b"\r\n" for s in sources)
                 self.assertTrue(self.raw(head + lines + b"\r\n").startswith(b"HTTP/1.0 403"))
 
+    def test_an_http_0_9_request_gets_a_plain_error(self):
+        # no version, so no headers: answered with an error body (HTTP/0.9 has no status line), no exception
+        answer = self.raw(b"GET /api/sentences\r\n")
+        self.assertEqual(json.loads(answer), {"error": "HTTP/1.0 or newer required"})
+        self.assertTrue(self.raw(b"PUT /api/recording/01\r\n").startswith(b"HTTP/1.0 400"))
+        log = self.log.getvalue()
+        self.assertIn("GET /api/sentences 400", log)
+        self.assertNotIn("error", log)
+
     def test_this_machine_is_refused_even_if_listed_as_the_phone(self):
         self.server.peer_addresses = rs.address_set([*PHONE, *OWN])
         for source in OWN:
