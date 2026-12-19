@@ -889,14 +889,19 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
          connection only: no id or token leaves it, and the same requests on any other connection are refused
          (`no panel session`). On top of the peer uid check the overlay accepts a session only while the session is not
          locked and no panel is open; an open panel (its own or another session) is closed instead and the new session
-         refused, as a second Mod+I does today. `read` is served once per session, and only while niri reports that the
-         focused window has the panel's `app_id` and the process id of the session's peer (`SO_PEERCRED`): a process
-         without a visible, focused panel window gets no selection. `replace` and `copy` need a read of the same session
+         refused, as a second Mod+I does today. `read` is served until one succeeded, and only while niri reports (within
+         three seconds) that the focused window has the panel's `app_id` and the process id of the session's peer
+         (`SO_PEERCRED`): a process without a visible, focused panel window gets no selection; a failed check gives
+         nothing and may be asked again. Right before PRIMARY is read and before the clipboard is filled, the overlay
+         checks that the session is still open. `replace` and `copy` need a successful read of the same session
          first; Replace types only into the window the panel names and only while it has the focus (as before). Lock,
          another panel, the end of the overlay or a hang-up end the session: the overlay sends the event `closed` with
          its reason and hangs up. Not prevented: a process of the same user with its own Wayland connection can read the
          selection through data control and type through a virtual keyboard anyway; the session gives such a process no
-         path it does not have, and closes the path for one that reaches `ui.sock` without a Wayland window.
+         path it does not have, and closes the path for one that reaches `ui.sock` without a Wayland window. Such a
+         process can still open a session without a window: it reads and types nothing, but it holds "one panel at a
+         time" and blocks the text output until the shortcut, the lock, a hang-up or 15 idle minutes end it (each line
+         it sends, valid or not, restarts the idle time).
       3. **The palette's handoff** (decision (6), answer of nox): the handoff and its sources stay in `dictate-ui`. The
          overlay starts `dictate-actions open` itself with a one-time secret in an inherited descriptor or the
          environment, never in argv or a log; `panel_open` carries it, the open reply names the source, the preselected
