@@ -34,6 +34,9 @@
 #           Schwellen und Mehrheitsregel in tests/speech/thresholds.tsv); ohne Aufnahmen übersprungen (Aufnahmen unter
 #           $DICTATE_TEST_ROOT/audio/testset, übersteuert von DICTATE_TESTSET_DIR).
 #           DICTATE_SPEECH_RUNS=1 scripts/check.sh --only speech: ein Lauf je Satz statt Mehrheit aus drei (schneller)
+#           Danach, wenn $DICTATE_TEST_ROOT/audio/german/index.tsv da ist (scripts/synth-german-testset.py), der synthetische
+#           deutsche Satz (tests/speech_german.rs: marks und start je Zeile, bekannte Fehlschläge in
+#           tests/speech/german-known-misses.tsv); Ergebnis speech-german.tsv
 #   gpu     übrige GPU-/Pulse-Tests (engine_real, stream_real ohne bench_*, daemon_pulse_real, daemon_audio_real,
 #           audio::tests::list_sources_real); Testaudio unter $DICTATE_TEST_ROOT/audio (nicht im Repo, fehlt es,
 #           scheitert der Schritt)
@@ -114,7 +117,16 @@ step_speech() {
     return $SKIP
   fi
   need pactl && need paplay &&
-    DICTATE_NO_FALLBACK=1 DICTATE_SPEECH_OUT="$RUN/speech.tsv" cargo test --release --test speech_testset testset_over_pulse -- --ignored --nocapture --test-threads=1
+    DICTATE_NO_FALLBACK=1 DICTATE_SPEECH_OUT="$RUN/speech.tsv" cargo test --release --test speech_testset testset_over_pulse -- --ignored --nocapture --test-threads=1 &&
+    step_speech_german
+}
+# Synthetic German set (tests/speech_german.rs, scripts/synth-german-testset.py): runs only when its audio exists
+step_speech_german() {
+  if [[ ! -f "$GERMAN_AUDIO/index.tsv" ]]; then
+    echo "no synthetic German set in $GERMAN_AUDIO, skipped (scripts/synth-german-testset.py)"
+    return 0
+  fi
+  DICTATE_NO_FALLBACK=1 DICTATE_SPEECH_OUT="$RUN/speech-german.tsv" cargo test --release --test speech_german german_set_over_pulse -- --ignored --nocapture --test-threads=1
 }
 step_gpu() {
   need pactl && need paplay && need sox && need pipewire && need wireplumber && need pipewire-pulse && need pw-cli || return 1
@@ -177,6 +189,7 @@ esac
 dictate_test_root || exit 2
 LOGROOT=$DICTATE_TEST_ROOT/logs/check
 TESTSET_AUDIO=${DICTATE_TESTSET_DIR:-$DICTATE_TEST_ROOT/audio/testset}
+GERMAN_AUDIO=${DICTATE_GERMAN_DIR:-$DICTATE_TEST_ROOT/audio/german}
 mkdir -p "$LOGROOT"
 exec 9>"$LOGROOT/.lock"
 flock -n 9 || { echo "FAILED: another scripts/check.sh is running (lock $LOGROOT/.lock)" >&2; exit 1; }

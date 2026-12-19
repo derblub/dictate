@@ -1,0 +1,34 @@
+# Known reproducible misses of the synthetic German set (tests/speech_german.rs). One line per engine, row and check with
+# its cause; never edited to make a run green. Columns: engine (whisper, parakeet), id (row of
+# crates/dictate-finish/tests/german/set.tsv), check (marks, start), cause.
+engine	id	check	cause
+whisper	l01	marks	the recognizer glues the command and the next word ("Zeilewelt"), so no command word is left
+whisper	n69	start	the recognizer writes the counted number words as one digit string ("1212")
+whisper	r05	marks	the recognizer writes "Sankt Gallen" as one word ("Sandgallen"), so the place list does not match
+whisper	p21	start	the recognizer mishears the first word ("Er" as "Es"), a recognition error and no lost start
+whisper	p02	marks	the recognizer hears "Beistrich" as "bei Strich", so the Austrian comma command is not found
+whisper	n19	marks	the recognizer writes the digits itself with a point ("25.000"); the stage keeps recognizer digits, so CH gets no apostrophe
+parakeet	e01	marks	the recognizer puts a comma inside the command phrase ("löscht, das letzte Wort"), so it is no command
+parakeet	a14	marks	the recognizer glues the command word and "innen" ("DoppelpunktInnen"), so no gender form is built
+parakeet	g12	marks	the recognizer glues the command word and "innen" ("DoppelpunktInnen")
+parakeet	g24	marks	the recognizer glues the command word and "innen" ("DoppelpunktInnen")
+parakeet	l01	marks	the recognizer glues the command and the next word ("Zeilenwelt"), so no command word is left
+parakeet	l06	marks	the recognizer writes the paragraph command as a comma and a sentence end ("endet, neuer Absatz."), the comma stays before the break
+parakeet	n43	marks	the recognizer mishears "Uhr" and glues it to the command ("Urpunkt")
+parakeet	n85	marks	the recognizer separates the spoken digit pairs with commas, so the stage finds no number
+parakeet	m01	marks	the recognizer writes the spoken "Komma" as a comma itself; the pause-comma rule before an opening bracket drops it
+parakeet	m13	marks	the recognizer writes the spoken "Komma" as a comma itself; the pause-comma rule before a dash drops it
+parakeet	r05	marks	the recognizer writes "Sankt Gallen" as one word ("Sandgallen"), so the place list does not match
+parakeet	r25	marks	the recognizer glues "Sankt Gallen" ("Sanktgallen") and writes the command "Punkt" as a word
+parakeet	r25	start	the recognizer glues "Sankt Gallen" ("Sanktgallen"), so the place list does not match and the first word differs
+parakeet	p41	marks	the recognizer hears "Beistrich" as "bei Strich", so the Austrian comma command is not found
+parakeet	n86	marks	the recognizer writes the digits itself and glues them ("066412 3456")
+parakeet	r32	marks	the recognizer misspells the place names ("Lavanthal"), so the place list does not match and "Sankt" stays
+parakeet	p02	marks	the recognizer hears "Beistrich" as "bei Strich" (glued to the next word), so the Austrian comma command is not found
+parakeet	r08	marks	the recognizer ends the sentence with an exclamation mark
+parakeet	n03	marks	the recognizer glues "Franken" and the cents ("Frankenfünfzig"), so the currency rule finds no "Franken" word
+parakeet	n30	marks	the recognizer writes the digit words separated by commas, which stops the digit-string rule
+parakeet	r30	marks	the recognizer writes "St" without the dot, so the place rule has nothing to change
+parakeet	p37	marks	the recognizer puts a comma inside the command ("Klammer, auf"), so it is no command
+parakeet	r31	marks	the recognizer mishears the place names ("Dessitz"), so the place list does not match and "Sankt" stays
+parakeet	r31	start	the recognizer mishears the place names, so "Sankt" stays and the first word differs from "St."

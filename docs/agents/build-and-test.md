@@ -55,6 +55,16 @@ die Schritte laufen, die ihre Änderung berührt; die volle Suite (ca. 25 min, g
   Läufen einen Halbsatz aus (CER 0,104/0,094, max 0,09), der nächste Lauf 0,0; Schwelle nicht angefasst (`PLAN-wayland.md`
   6e, Abschluss).
 
+- **Deutscher synthetischer Satz** (G5 von `PLAN-german-commands.md`, 6.3): `scripts/synth-german-testset.py` liest die
+  gesprochenen Zeilen von `crates/dictate-finish/tests/german/set.tsv`, spricht sie mit lokalen Stimmen (Piper, Apptor; Namen
+  und Lizenzen im Plan, M7) und legt `<id>.wav` samt `index.tsv` unter `$DICTATE_TEST_ROOT/audio/german/` ab (nicht im Repo;
+  Aufruf im Kopf des Skripts, Python mit `onnxruntime`, `numpy`, `num2words`). `tests/speech_german.rs` spielt sie wie
+  den Testsatz ab (Schritt `speech`, danach, nur wenn der Ordner da ist) und prüft je Zeile `marks` und `start`;
+  bekannte, reproduzierbare Fehlschläge mit Ursache stehen in `tests/speech/german-known-misses.tsv` (nie zum Grünmachen
+  ändern). Derselbe Test hat einen privaten Lauf (`private_set_over_pulse`, nur mit `DICTATE_PRIVATE_DIR` und
+  `DICTATE_PRIVATE_OUT`): fremde oder private Aufnahmen werden an Ort und Stelle gelesen, Texte nur in die Ausgabedatei
+  (Modus 0600), im Terminal nur Kennungen und Zeiten.
+
 - **Wayland-Tests** nur im verschachtelten niri (`tests/wayland/nested/harness.sh`: kopfloses sway, eigener
   Laufzeitordner unter `$DICTATE_TEST_ROOT/wl-run`), nie gegen die echte Sitzung, nie `niri msg` an das echte niri,
   keine uinput-Geräte; `dictate-ui` liest den Tastenzustand dort aus einer Datei (`--fake-keys`). `crates/dictate-ui/src/keys.rs`
