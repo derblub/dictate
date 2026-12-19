@@ -687,8 +687,9 @@ header; no block logs text (the existing privacy tests stay green).
     locale of the settings window for `Automatic`, the service uses its own; `de_LI` (Liechtenstein, no `ß`, francs) is
     DE for `auto`, `region = "CH"` covers it; with two vocabulary keys of the same form in CH (`Straße`, `Strasse`) the
     key written like the text wins. The time zone fallback of `auto` (`Europe/Vienna` is AT, `Europe/Zurich` and
-    `Europe/Vaduz` are CH, only without a German locale) is prepared as `auto_region` and switched off
-    (`TIMEZONE_FALLBACK`); Daniel decides.
+    `Europe/Vaduz` are CH, only without a German locale) is on since 19.12.2026 (`TIMEZONE_FALLBACK`, Daniel's decision,
+    G5 branch): `Config::region()` and the settings window read `system_auto_region()`, `region_in` stays a pure function
+    of the locale.
 
 **G5: measurement against the bar (after G4).**
 - Goal: B2 to B5 measured; t04 gets its expected text and `marks`; the new `start` check on all 18 sentences of
