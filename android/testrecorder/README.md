@@ -87,6 +87,10 @@ build lock (`flock <lock> nice -n 10 ./gradlew …`).
 
 The unit tests cover the WAV writer (header, sizes, sample order) and the upload client against a local test server.
 
+Gradle checks every dependency and plugin against the SHA-256 sums in `gradle/verification-metadata.xml`. After
+changing a version, regenerate the file with the same tasks plus `--write-verification-metadata sha256` and review
+its diff before committing it.
+
 A debug build is debuggable: while a take is not sent yet, someone with USB debugging on the unlocked phone could
 copy it out of the app's storage (`adb run-as`). Takes are deleted once the receiver confirmed them.
 
