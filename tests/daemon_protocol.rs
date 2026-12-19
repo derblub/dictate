@@ -505,7 +505,7 @@ fn a_client_of_another_user_is_refused() {
 /// The daemon binds its socket only in a directory that this user owns and nobody else may enter (review of block 9a,
 /// S2): a socket path in a directory of another user is an error, and nothing is left there. As a normal user that
 /// directory is `/tmp` (root's, open to all); as root (CI containers) a private test directory handed to `nobody`, so
-/// the owner alone decides.
+/// the owner alone decides. The owner check alone, on any machine: `dictate_socket::tests::a_socket_directory_is_private_or_not_used`.
 #[test]
 fn a_socket_directory_of_another_user_is_not_used() {
     let own = (dictate::protocol::peer::own_uid() == 0).then(|| {
@@ -516,7 +516,17 @@ fn a_socket_directory_of_another_user_is_not_used() {
     let dir = own.clone().unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
     let sock = dir.join(format!("dictate-foreign-{}.sock", std::process::id()));
     let state = temp_dir();
-    let err = dictate::daemon::run_at(quick_cfg(), &sock, mock_deps(&state, dictate::protocol::peer::own_uid()), false).unwrap_err();
+    // in a thread with a time limit: should the check ever go, the daemon would bind there and serve instead of
+    // returning, and the test must fail rather than hang the CI job (review of block 9a, Q1)
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (s2, deps) = (sock.clone(), mock_deps(&state, dictate::protocol::peer::own_uid()));
+    std::thread::spawn(move || {
+        let _ = tx.send(dictate::daemon::run_at(quick_cfg(), &s2, deps, false));
+    });
+    let err = match rx.recv_timeout(Duration::from_secs(10)) {
+        Ok(r) => r.unwrap_err(),
+        Err(_) => panic!("the daemon started in {} instead of refusing the directory", dir.display()),
+    };
     assert_eq!(err.to_string(), format!("{} must be a directory owned by you with mode 0700 (it is not used)", dir.display()));
     assert!(std::fs::symlink_metadata(&sock).is_err(), "no socket left behind");
     assert!(std::fs::symlink_metadata(sock.with_extension("lock")).is_err(), "no lock file left behind");

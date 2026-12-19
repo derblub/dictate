@@ -881,7 +881,7 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "dictate-guard",
- "libc",
+ "dictate-socket",
  "serde",
  "serde_json",
 ]
@@ -911,11 +911,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "dictate-socket"
+version = "0.4.0"
+dependencies = [
+ "dictate-guard",
+ "libc",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "dictate-text"
 version = "0.4.0"
 dependencies = [
  "dictate-ai",
  "dictate-guard",
+ "dictate-socket",
  "dirs",
  "libc",
  "serde_json",
