@@ -850,7 +850,7 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
     - **9c-2a**: the parts of the panel that the palette and the diagnosis share (panel window, automaton, `markdown`,
       `gate`) move into `dictate-gtk-kit` behind its `gtk` feature (decision (5) of 18.12.), without a change of
       behaviour, with a deps probe that `dictate-settings` and `dictate-egui-kit` still link no `gtk4*`.
-      **Done as decided on 19.12.2026 (see above; PR #PRNUM):** `gate.rs` and `markdown.rs` moved whole into
+      **Done as decided on 19.12.2026 (see above; PR #96):** `gate.rs` and `markdown.rs` moved whole into
       `dictate-gtk-kit` (`dictate-ui` re-exports them under the old names); from the automaton `ui::panel` only what
       the diagnosis and the palette use moved (`dictate_gtk_kit::panel`: `Item`, `ItemKind`, `Mods`, `Scroll`,
       `plural`, `DAEMON_DOWN`, `SHOW_DELAY`), together with the placement math of the window (`Placement`,
