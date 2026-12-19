@@ -93,6 +93,12 @@ impl Region {
         }
     }
 
+    /// Whether the locale names the German language (`de`, `de_AT`, `de-CH.UTF-8`).
+    pub fn is_german_locale(locale: &str) -> bool {
+        let name = locale.trim().split(['.', '@']).next().unwrap_or("");
+        name.split(['_', '-']).next().is_some_and(|l| l.eq_ignore_ascii_case("de"))
+    }
+
     /// Region of a POSIX locale name (`de_AT.UTF-8`, `de_CH`, `de-CH`): Austria and Switzerland for German locales of
     /// those countries, Germany for everything else (decision D5).
     pub fn from_locale(locale: &str) -> Region {
@@ -180,5 +186,7 @@ mod tests {
         ] {
             assert_eq!(Region::from_locale(locale), want, "{locale:?}");
         }
+        assert!(Region::is_german_locale("de_AT.UTF-8") && Region::is_german_locale("DE") && Region::is_german_locale(" de-CH "));
+        assert!(!Region::is_german_locale("en_US.UTF-8") && !Region::is_german_locale("C") && !Region::is_german_locale(""));
     }
 }

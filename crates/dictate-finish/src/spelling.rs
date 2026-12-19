@@ -41,17 +41,28 @@ use crate::lang::{Lang, Language, Region};
 use crate::KEEP;
 use std::borrow::Cow;
 
-/// Places whose `Sankt` is written `St.`: the part of the name after it. The source is the German label of the
-/// municipalities of Austria, Switzerland and Germany in Wikidata (CC0), which follows the official municipality
-/// registers of the three countries: every municipality whose name starts with `St.` there (query of 18.12.2026, see the
-/// G4 entry of `PLAN-german-commands.md`). Left out on purpose:
+/// Places whose `Sankt` is written `St.`: the part of the name after it.
 ///
-/// - places whose official name is `Sankt …` (Sankt Augustin, Sankt Goar, most of Styria), because they are written out;
-/// - bare names that are also the saint of a feast (Martin, Peter, Florian, Oswald, Veit, Michael, Nikolaus, …): `Sankt
-///   Martin` stays as spoken and only the long forms of the places are on the list (`St. Martin im Innkreis`).
+/// **Source:** the German labels of the municipalities of Austria, Switzerland and Germany in Wikidata (CC0), checked
+/// on 19.12.2026 against the official municipality registers: the Gemeindeverzeichnis of Statistik Austria, the amtliche
+/// Gemeindeverzeichnis of the Swiss Federal Statistical Office (BFS) and the Gemeindeverzeichnis of Destatis. The
+/// registers decide: a name is on the list when a register writes `St.` for a current municipality. Nothing of the
+/// registers is copied beyond the names themselves. Left out on purpose:
 ///
-/// Matching ignores case and needs a word boundary after the name, so `Sankt Gallenkirch` is not `Sankt Gallen`.
+/// - places a register writes `Sankt …` (Sankt Augustin, Sankt Goar, most of Styria, Sankt Johann im Saggautal): they
+///   stay as spoken;
+/// - single-word names that are the given name of a saint with a feast (Martin, Peter, Florian, Oswald, Urban,
+///   Nikolaus, Silvester, …): `Sankt Martin` stays, only the long forms of the places are on the list
+///   (`St. Martin im Innkreis`). The exceptions are the three names the plan lists, Gallen, Moritz and Johann.
+///
+/// Known collisions: Sankt Gallen in Styria and Sankt Johann in Rhineland-Palatinate are written out officially and
+/// become `St. Gallen` and `St. Johann` like the Swiss city and the Baden-Württemberg municipality, which dominate. The
+/// bare `Johann` does not match before a place suffix (`Sankt Johann im Saggautal` stays), see [`GUARDED`].
+///
+/// Matching ignores case, treats `ß` and `ss` alike (the recognizer writes `Jessnitz` in Switzerland) and needs a word
+/// boundary after the name, so `Sankt Gallenkirch` is not `Sankt Gallen`.
 pub const SAINT_PLACES: &[&str] = &[
+    "Aegidi",
     "Aegyd am Neuwalde",
     "Andrä im Lungau",
     "Andrä-Wördern",
@@ -78,10 +89,12 @@ pub const SAINT_PLACES: &[&str] = &[
     "Georgen bei Obernberg am Inn",
     "Georgen bei Salzburg",
     "Georgen im Attergau",
+    "Georgen im Lavanttal",
     "Georgen im Schwarzwald",
     "Gilgen",
     "Gotthard im Mühlkreis",
     "Ingbert",
+    "Jakob im Rosental",
     "Jakob in Defereggen",
     "Jakob in Haus",
     "Johann",
@@ -90,12 +103,14 @@ pub const SAINT_PLACES: &[&str] = &[
     "Johann im Pongau",
     "Johann im Walde",
     "Johann in Tirol",
+    "Kanzian am Klopeiner See",
     "Kathrein am Hauenstein",
     "Leon-Rot",
     "Leonhard am Forst",
     "Leonhard am Hornerwald",
     "Leonhard bei Freistadt",
     "Leonhard im Pitztal",
+    "Margareten im Rosental",
     "Margarethen an der Raab",
     "Margarethen an der Sierning",
     "Margarethen im Lungau",
@@ -103,24 +118,27 @@ pub const SAINT_PLACES: &[&str] = &[
     "Marienkirchen am Hausruck",
     "Marienkirchen an der Polsenz",
     "Marienkirchen bei Schärding",
-    "Märgen",
     "Martin am Tennengebirge",
+    "Martin bei Lofer",
     "Martin im Innkreis",
     "Martin im Mühlkreis",
     "Martin-Karlsbach",
     "Michael im Lungau",
     "Moritz",
+    "Märgen",
     "Nikola an der Donau",
     "Oswald bei Freistadt",
     "Oswald bei Haslach",
     "Pantaleon-Erla",
+    "Paul im Lavanttal",
     "Peter am Hart",
     "Peter am Kammersberg",
     "Peter am Wimberg",
     "Peter in der Au",
     "Pölten",
-    "Ruprecht-Falkendorf",
     "Sigmund im Sellrain",
+    "Stefan im Gailtal",
+    "Stefan-Afiesl",
     "Thomas am Blasenstein",
     "Ulrich am Pillersee",
     "Ulrich bei Steyr",
@@ -135,6 +153,14 @@ pub const SAINT_PLACES: &[&str] = &[
     "Wendel",
     "Wolfgang im Salzkammergut",
 ];
+
+/// Entries of [`SAINT_PLACES`] that are the start of places the registers write out: they do not match when a place
+/// suffix follows (`Sankt Johann im Saggautal`, `Sankt Johann in der Haide` stay; `Sankt Johann in Tirol` has its own
+/// entry). A hyphen joined to the name already stops a match (`Sankt Johann-Köppling`).
+const GUARDED: &[&str] = &["Johann"];
+
+/// Words that start a place suffix after a guarded name.
+const PLACE_SUFFIX: &[&str] = &["am", "an", "auf", "bei", "im", "in", "ob", "unter"];
 
 /// One entry of the Denglisch list: the words the recognizer writes apart, the spelling, and the endings that may
 /// follow the last word and stay attached (`E Mails` → `E-Mails`).
@@ -178,23 +204,55 @@ fn word_spans(text: &str) -> Vec<(usize, usize)> {
     spans
 }
 
-/// `rest` starts with `name` (case does not matter) and the name ends at a word boundary: no letter or digit follows,
-/// and no hyphen joined to one (`Gallen-Winkeln` is not `Gallen`).
-fn starts_with_name(rest: &str, name: &str) -> bool {
-    let mut it = rest.chars();
-    for expected in name.chars() {
-        match it.next() {
-            Some(c) if c == expected || c.to_lowercase().eq(expected.to_lowercase()) => {}
-            _ => return false,
+/// The characters of `c` as compared by the lists: lowercase, and `ß` as `ss`.
+fn fold_char(c: char) -> impl Iterator<Item = char> {
+    let eszett = c == 'ß' || c == 'ẞ';
+    let (a, b) = if eszett { (Some('s'), Some('s')) } else { (None, None) };
+    a.into_iter().chain(b).chain(c.to_lowercase().filter(move |_| !eszett))
+}
+
+/// The byte length of the start of `rest` that is `name` (case does not matter, `ß` and `ss` are alike) when the name
+/// ends at a word boundary: no letter or digit follows, and no hyphen joined to one (`Gallen-Winkeln` is not `Gallen`).
+fn name_len(rest: &str, name: &str) -> Option<usize> {
+    let want: Vec<char> = name.chars().flat_map(fold_char).collect();
+    let mut k = 0;
+    let mut end = 0;
+    for (i, c) in rest.char_indices() {
+        if k == want.len() {
+            break;
         }
+        for f in fold_char(c) {
+            if want.get(k) != Some(&f) {
+                return None;
+            }
+            k += 1;
+        }
+        end = i + c.len_utf8();
     }
-    let mut after = it;
-    match after.next() {
+    if k != want.len() {
+        return None;
+    }
+    let mut after = rest[end..].chars();
+    let boundary = match after.next() {
         None => true,
         Some(c) if c.is_alphanumeric() => false,
         Some('-') => !after.next().is_some_and(char::is_alphanumeric),
         Some(_) => true,
-    }
+    };
+    boundary.then_some(end)
+}
+
+/// `rest` (the text after `Sankt `) starts with a listed place.
+fn starts_with_place(rest: &str) -> bool {
+    SAINT_PLACES.iter().any(|p| {
+        let Some(end) = name_len(rest, p) else { return false };
+        if !GUARDED.contains(p) {
+            return true;
+        }
+        // a guarded name followed by a place suffix is a longer place that the registers write out
+        let next = rest[end..].strip_prefix(' ').and_then(|r| r.split(|c: char| !c.is_alphanumeric()).next()).unwrap_or("");
+        !PLACE_SUFFIX.iter().any(|w| w.eq_ignore_ascii_case(next))
+    })
 }
 
 /// The text of `lang` with its regional spelling and the built-in lists applied.
@@ -221,7 +279,7 @@ fn lists(text: &str) -> Option<String> {
         let word = &text[s..e];
         // `Sankt` + one space + a place of the list: only the first word changes; the dot carries the command marker, so
         // the profile `strip` keeps it
-        if eq_ci(word, "Sankt") && text[e..].starts_with(' ') && SAINT_PLACES.iter().any(|p| starts_with_name(&text[e + 1..], p)) {
+        if eq_ci(word, "Sankt") && text[e..].starts_with(' ') && starts_with_place(&text[e + 1..]) {
             edits.push((s, e, format!("St{KEEP}.")));
             i += 1;
             continue;
@@ -331,6 +389,33 @@ mod tests {
         assert_eq!(run("Sankt Gallen", english), "Sankt Gallen");
         let both = Lang { language: Language::Both, region: Region::De };
         assert_eq!(run("Sankt Gallen", both), "Sankt Gallen");
+    }
+
+    /// S2 of the review of PR #87: the bare `Johann` does not take places the registers write out, the Carinthian and
+    /// Salzburg municipalities the first list missed are there, and `ß` and `ss` are alike.
+    #[test]
+    fn registers_decide_the_list() {
+        let l = de(Region::At);
+        for (spoken, typed) in [
+            ("Wir fahren nach Sankt Paul im Lavanttal", "Wir fahren nach St. Paul im Lavanttal"),
+            ("Sankt Stefan-Afiesl und Sankt Georgen im Lavanttal", "St. Stefan-Afiesl und St. Georgen im Lavanttal"),
+            ("Sankt Kanzian am Klopeiner See", "St. Kanzian am Klopeiner See"),
+            ("Sankt Martin bei Lofer", "St. Martin bei Lofer"),
+            ("Sankt Johann in Tirol und Sankt Johann im Pongau", "St. Johann in Tirol und St. Johann im Pongau"),
+            ("Sankt Johann, Sankt Johann.", "St. Johann, St. Johann."),
+            // written out by the registers
+            ("Sankt Johann im Saggautal", "Sankt Johann im Saggautal"),
+            ("Sankt Johann in der Haide", "Sankt Johann in der Haide"),
+            ("Sankt Johann bei Herberstein", "Sankt Johann bei Herberstein"),
+            ("Sankt Johann-Köppling", "Sankt Johann-Köppling"),
+            // a bare saint of a feast, no place
+            ("Sankt Silvester und Sankt Urban und Sankt Gerold", "Sankt Silvester und Sankt Urban und Sankt Gerold"),
+            // ß and ss are alike, also when the recognizer writes the Swiss form
+            ("Sankt Anton an der Jessnitz", "St. Anton an der Jessnitz"),
+            ("Sankt Anton an der Jeßnitz", "St. Anton an der Jeßnitz"),
+        ] {
+            assert_eq!(run(spoken, l), typed);
+        }
     }
 
     #[test]

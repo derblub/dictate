@@ -616,8 +616,8 @@ header; no block logs text (the existing privacy tests stay green).
 - Check: `scripts/check.sh --only fmt,xref,deps,clippy,unit,gui`.
 - **Done (18.12.2026, PR for G4):**
   - **Region key (D5):** `region` in the dictation configuration (`dictate-config`), next to `language`: `auto` (default),
-    `DE`, `AT`, `CH`. `auto` follows the system locale (`LC_ALL`, `LC_MESSAGES`, `LANG`: `de_AT` is AT, `de_CH` is CH,
-    anything else DE; `Region::from_locale`, a pure function; only `dictate-config` reads the environment). Deviation from
+    `DE`, `AT`, `CH`. `auto` follows the formats of the system locale (`LC_ALL`, `LC_MONETARY`, `LANG`, the first one set, review of
+    PR #87 S1; the language of the messages does not count): `de_AT` is AT, `de_CH` is CH, anything else DE; `Region::from_locale`, a pure function; only `dictate-config` reads the environment). Deviation from
     the wording of D5: the stored default is the value `auto`, not a computed DE/AT/CH, so nothing is frozen into the file
     when the user never sets it, tests do not depend on the machine's locale, and an old file without the key loads
     unchanged. Only a deviation is saved. A change is live (no model reload). The service passes it into `FinishOptions`
@@ -627,14 +627,21 @@ header; no block logs text (the existing privacy tests stay green).
   - **CH spelling:** `crates/dictate-finish/src/spelling.rs`, after the command pass and before the vocabulary; `ß` → `ss`,
     `ẞ` → `SS`, in every dictation language. The user's key is also matched in the form the stages write it
     (`stage_keys`, the former `number_keys`), so a key with `ß` or `E Mail` still matches and the user's value wins.
-  - **`St.` list:** `SAINT_PLACES`, 82 names (German dictation only). Source: the German labels of the municipalities of
-    Austria, Switzerland and Germany in Wikidata (CC0), queried on 18.12.2026 (items of the classes municipality of
-    Austria, of Switzerland, of Germany; label starting with `St. ` or `Sankt `). Only names whose label starts with `St.`
-    are on the list; places written `Sankt` there (Sankt Augustin, Sankt Goar, most of Styria) stay as spoken. Bare saint
-    names that are also feasts (Martin, Peter, Florian, Oswald, Veit, Michael, Stephan, Nikolaus, …) are left out; only
-    the long forms of those places are on the list (`St. Martin im Innkreis`). The names of the plan, Gallen, Moritz and
-    Johann, are on the list. The dot carries the command marker, so the profile `strip` keeps it. The labels were not
-    checked against the registers entry by entry; Wikidata follows them.
+  - **`St.` list:** `SAINT_PLACES`, 90 names (German dictation only). Source: the German labels of the municipalities of
+    Austria, Switzerland and Germany in Wikidata (CC0), queried on 18.12.2026, then checked on 19.12.2026 against the
+    official registers: the Gemeindeverzeichnis of Statistik Austria, the amtliche Gemeindeverzeichnis of the BFS and the
+    Gemeindeverzeichnis of Destatis (review of PR #87, S2; the registers decide, only the names are used). A name is on
+    the list when a register writes `St.` for a current municipality; that added nine names the labels had as `Sankt` or lacked
+    (Sankt Paul im Lavanttal, Sankt Georgen im Lavanttal, Sankt Kanzian am Klopeiner See, Sankt Martin bei Lofer,
+    Sankt Stefan-Afiesl, Sankt Aegidi, …) and removed one the register no longer has (`St. Ruprecht-Falkendorf`). Places a
+    register writes `Sankt …` (Sankt Augustin, Sankt Goar, most of Styria) stay as spoken. Single-word names that are the
+    given name of a saint with a feast (Martin, Peter, Florian, Oswald, Urban, Silvester, Gerold, …) are left out;
+    only their long forms are on the list (`St. Martin im Innkreis`); the plan's own names Gallen, Moritz and Johann are
+    on it. The bare `Johann` does not match before a place suffix, so `Sankt Johann im Saggautal` and `Sankt Johann in der
+    Haide` stay (`St. Johann in Tirol`, `im Pongau`, `am Walde`, `am Wimberg`, `im Walde` have entries of their own).
+    Known collisions: the Styrian Sankt Gallen and the Rhineland-Palatinate Sankt Johann are written out officially and
+    become `St.` like the Swiss city and the Baden-Württemberg municipality. `ß` and `ss` match alike. The dot
+    carries the command marker, so the profile `strip` keeps it.
   - **Denglisch list (D8):** `E Mail`, `E Mail Adresse`, `Merge Request`, `Pull Request` (plural endings attached), German
     dictation only. `E-Mail` is the Duden spelling; the two request compounds follow the same hyphenation and are not
     Duden entries. `Open Source`, loanwords and German verb forms stay.
@@ -646,7 +653,14 @@ header; no block logs text (the existing privacy tests stay green).
   - **Left as limits (not defined by the plan):** R2 as a word rule, R3 (`im Jahr zwanzig dreißig Fälle`), English quote
     glyphs per region (always `“ ”`), the recognizer comma before an ellipsis (stays), `Sankt` before a place that is only
     written `St.` in the municipality's own usage (Sankt Peter-Ording). Not in this block: a switch for the Denglisch
-    list (D8 says on by default; the user's vocabulary overrides it).
+    list (D8 says on by default; the user's vocabulary overrides it, with `features.vocabulary` on). Limits found in the
+    review of PR #87: the Denglisch list also writes `Pull-Request` in an English sentence of a German dictation; after
+    `„A“, sie sagte,` the comma before the next quote goes (a writer would put a colon; row q17); the page shows the
+    locale of the settings window for `Automatic`, the service uses its own; `de_LI` (Liechtenstein, no `ß`, francs) is
+    DE for `auto`, `region = "CH"` covers it; with two vocabulary keys of the same form in CH (`Straße`, `Strasse`) the
+    key written like the text wins. The time zone fallback of `auto` (`Europe/Vienna` is AT, `Europe/Zurich` and
+    `Europe/Vaduz` are CH, only without a German locale) is prepared as `auto_region` and switched off
+    (`TIMEZONE_FALLBACK`); Daniel decides.
 
 **G5: measurement against the bar (after G4).**
 - Goal: B2 to B5 measured; t04 gets its expected text and `marks`; the new `start` check on all 18 sentences of

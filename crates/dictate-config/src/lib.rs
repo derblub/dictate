@@ -648,15 +648,63 @@ pub const REGION_AUTO: &str = "auto";
 /// The values of `region`.
 pub const REGIONS: [&str; 4] = [REGION_AUTO, "DE", "AT", "CH"];
 
-/// The locale the process runs in: `LC_ALL`, then `LC_MESSAGES`, then `LANG` (the first one that is set and not
-/// empty), empty without any. Only the locale name is read, nothing else of the environment.
+/// The locale variables `region = "auto"` reads, strongest first. The region is about formats (numbers, currency, time,
+/// quotes, spelling), so the category of the formats counts, not the language of the messages (`LC_MESSAGES`): a
+/// system with English messages and Swiss formats is Swiss. `LC_MONETARY` is the one that carries the region of a
+/// "Formats" setting of a desktop; `LANG` is the fallback.
+pub const LOCALE_VARIABLES: [&str; 3] = ["LC_ALL", "LC_MONETARY", "LANG"];
+
+/// The first of [`LOCALE_VARIABLES`] that `get` knows and that is not empty, empty without any. A pure function so the
+/// order can be tested without touching the environment.
+pub fn locale_from(get: impl Fn(&str) -> Option<String>) -> String {
+    LOCALE_VARIABLES.iter().filter_map(|k| get(k)).find(|v| !v.trim().is_empty()).unwrap_or_default()
+}
+
+/// The locale this process runs in ([`locale_from`] on the environment). Only the locale names are read.
 pub fn system_locale() -> String {
-    ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|k| std::env::var(k).ok()).find(|v| !v.trim().is_empty()).unwrap_or_default()
+    locale_from(|k| std::env::var(k).ok())
 }
 
 /// The region of the system locale (`de_AT.UTF-8` → AT, `de_CH` → CH, anything else → DE).
 pub fn system_region() -> Region {
     Region::from_locale(&system_locale())
+}
+
+/// Whether `auto` may fall back to the time zone when no German locale is set. **Off**: Daniel decides whether a
+/// system in `Europe/Vienna` with an English locale should write Austrian forms (see [`auto_region`]).
+pub const TIMEZONE_FALLBACK: bool = false;
+
+/// The region of a time zone name: `Europe/Vienna` is Austria, `Europe/Zurich` and `Europe/Vaduz` are Switzerland
+/// (Liechtenstein writes without `ß` and pays in francs); every other zone says nothing.
+pub fn region_from_timezone(zone: &str) -> Option<Region> {
+    match zone.trim() {
+        "Europe/Vienna" => Some(Region::At),
+        "Europe/Zurich" | "Europe/Vaduz" => Some(Region::Ch),
+        _ => None,
+    }
+}
+
+/// The time zone of this system: `TZ` (a zone name, with or without a leading `:`), else the target of
+/// `/etc/localtime` below `zoneinfo/`. `None` when neither gives a name.
+pub fn system_timezone() -> Option<String> {
+    let from_env = std::env::var("TZ").ok().map(|v| v.trim().trim_start_matches(':').to_string()).filter(|v| !v.is_empty());
+    from_env.or_else(|| {
+        let target = std::fs::read_link("/etc/localtime").ok()?;
+        let target = target.to_string_lossy().into_owned();
+        target.split_once("zoneinfo/").map(|(_, zone)| zone.to_string())
+    })
+}
+
+/// The region `auto` stands for. A German locale decides (`de_AT`, `de_CH`, `de_DE`); without one, with `fallback` on
+/// and a time zone that names a region, the zone decides; otherwise Germany. [`Config::region`] passes
+/// [`TIMEZONE_FALLBACK`] (off).
+pub fn auto_region(locale: &str, timezone: Option<&str>, fallback: bool) -> Region {
+    if fallback && !Region::is_german_locale(locale) {
+        if let Some(region) = timezone.and_then(region_from_timezone) {
+            return region;
+        }
+    }
+    Region::from_locale(locale)
 }
 
 /// Standard und Obergrenze für `max_gain_db` (Verstärkung leiser Eingänge, `gain.rs`)
@@ -799,6 +847,18 @@ impl ReloadKind {
 }
 
 /// Modell-, VAD-, Sprach- und Thread-Änderungen erfordern ein neues Laden des Modells, alles andere gilt sofort.
+/// `region` is written the way it is spoken: `ch`, ` At ` and `AUTO` are the values `CH`, `AT` and `auto`. Anything
+/// else is left for [`Config::validate`] to reject.
+fn normalize_region(v: &mut Value) {
+    let Some(Value::String(region)) = v.get_mut("region") else { return };
+    let trimmed = region.trim();
+    if trimmed.eq_ignore_ascii_case(REGION_AUTO) {
+        *region = REGION_AUTO.to_string();
+    } else if let Some(r) = Region::from_code(trimmed) {
+        *region = r.code().to_string();
+    }
+}
+
 pub fn reload_kind(old: &Config, new: &Config) -> ReloadKind {
     if old.model != new.model || old.vad_model != new.vad_model || old.language != new.language || old.threads != new.threads {
         ReloadKind::Model
@@ -845,6 +905,7 @@ impl Config {
     /// Prompts werden mit der Vorgabe ergänzt (Aktionen lassen sich nicht entfernen).
     pub fn from_value(mut v: Value) -> Result<Config, ConfigError> {
         migrate_alias(&mut v);
+        normalize_region(&mut v);
         fill_action_prompts(&mut v);
         let c: Config = serde_path_to_error::deserialize(v).map_err(|e| {
             let path = e.path().to_string();
@@ -1136,12 +1197,16 @@ impl Config {
     /// region of the locale (decision D5). A value that is none of the four cannot pass [`Config::validate`] and counts
     /// as `auto`.
     pub fn region_in(&self, locale: &str) -> Region {
-        Region::from_code(&self.region).unwrap_or_else(|| Region::from_locale(locale))
+        Region::from_code(&self.region).unwrap_or_else(|| auto_region(locale, None, false))
     }
 
-    /// [`Config::region_in`] for the locale of this process.
+    /// [`Config::region_in`] for the locale of this process; `auto` may use the time zone when [`TIMEZONE_FALLBACK`] is on.
     pub fn region(&self) -> Region {
-        self.region_in(&system_locale())
+        match Region::from_code(&self.region) {
+            Some(region) => region,
+            None if TIMEZONE_FALLBACK => auto_region(&system_locale(), system_timezone().as_deref(), true),
+            None => Region::from_locale(&system_locale()),
+        }
     }
 
     /// Clone of this config pointing at `model` (used for per-profile model loading and checks).
@@ -1955,8 +2020,11 @@ format_numbers = \"yes\"
         }
         // only the four values; the error names the key
         assert_eq!(field_of("region = \"FR\""), "region");
-        assert_eq!(field_of("region = \"ch\""), "region");
         assert_eq!(field_of("region = \"\""), "region");
+        // written the way it is spoken: the value is normalised on load
+        for (written, want) in [("ch", "CH"), (" At ", "AT"), ("de", "DE"), ("AUTO", "auto")] {
+            assert_eq!(Config::from_toml(&format!("region = \"{written}\"\n")).unwrap().region, want, "{written:?}");
+        }
         assert!(Config::from_toml("region = 3").is_err());
         // only a deviation is saved
         assert!(!Config::default().render_toml("").unwrap().contains("region"));
@@ -1972,12 +2040,53 @@ format_numbers = \"yes\"
         assert_eq!(reload_kind(&Config::default(), &Config { region: "AT".into(), ..Config::default() }), ReloadKind::Live);
     }
 
-    /// `system_locale` takes `LC_ALL` before `LC_MESSAGES` before `LANG`; the mapping itself is `Region::from_locale`.
+    /// S1 of the review of PR #87: the locale of `auto` is the first of `LC_ALL`, `LC_MONETARY`, `LANG`; the language of
+    /// the messages (`LC_MESSAGES`) does not count.
     #[test]
-    fn system_region_is_a_region() {
-        // The environment of the test run is whatever it is; only the shape is fixed here
-        let locale = system_locale();
-        assert_eq!(system_region(), Region::from_locale(&locale));
+    fn auto_reads_the_format_category_before_the_language() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string());
+        // English messages, Swiss formats: Switzerland
+        let swiss = locale_from(env(&[("LANG", "en_US.UTF-8"), ("LC_MESSAGES", "en_US.UTF-8"), ("LC_MONETARY", "de_CH.UTF-8"), ("LC_NUMERIC", "de_CH.UTF-8")]));
+        assert_eq!(swiss, "de_CH.UTF-8");
+        assert_eq!(Region::from_locale(&swiss), Region::Ch);
+        // An Austrian system with English messages: Austria
+        let austrian = locale_from(env(&[("LANG", "de_AT.UTF-8"), ("LC_MESSAGES", "en_US.UTF-8")]));
+        assert_eq!(Region::from_locale(&austrian), Region::At);
+        // LC_ALL beats both, an empty variable is skipped, nothing set is empty
+        assert_eq!(locale_from(env(&[("LC_ALL", "de_CH"), ("LC_MONETARY", "de_AT"), ("LANG", "de_DE")])), "de_CH");
+        assert_eq!(locale_from(env(&[("LC_ALL", ""), ("LC_MONETARY", " "), ("LANG", "de_AT")])), "de_AT");
+        assert_eq!(locale_from(env(&[("LC_MESSAGES", "de_AT")])), "");
+        assert_eq!(Region::from_locale(&locale_from(env(&[]))), Region::De);
+        assert_eq!(system_region(), Region::from_locale(&system_locale()));
+    }
+
+    /// The time zone fallback of `auto` is prepared and switched off ([`TIMEZONE_FALLBACK`]).
+    #[test]
+    fn timezone_fallback_is_prepared_and_off() {
+        assert!(!TIMEZONE_FALLBACK, "Daniel decides; nox switches it on");
+        for (zone, want) in [
+            ("Europe/Vienna", Some(Region::At)),
+            ("Europe/Zurich", Some(Region::Ch)),
+            ("Europe/Vaduz", Some(Region::Ch)),
+            ("Europe/Berlin", None),
+            ("America/New_York", None),
+            ("", None),
+        ] {
+            assert_eq!(region_from_timezone(zone), want, "{zone:?}");
+        }
+        // Off: the zone is ignored
+        assert_eq!(auto_region("en_US.UTF-8", Some("Europe/Vienna"), false), Region::De);
+        // On: only without a German locale
+        assert_eq!(auto_region("en_US.UTF-8", Some("Europe/Vienna"), true), Region::At);
+        assert_eq!(auto_region("C", Some("Europe/Zurich"), true), Region::Ch);
+        assert_eq!(auto_region("", Some("Europe/Vaduz"), true), Region::Ch);
+        assert_eq!(auto_region("en_US.UTF-8", Some("Europe/Berlin"), true), Region::De);
+        assert_eq!(auto_region("en_US.UTF-8", None, true), Region::De);
+        // A German locale always decides
+        assert_eq!(auto_region("de_DE.UTF-8", Some("Europe/Vienna"), true), Region::De);
+        assert_eq!(auto_region("de_CH.UTF-8", Some("Europe/Vienna"), true), Region::Ch);
+        // `Config::region_in` never reads the zone
+        assert_eq!(Config::default().region_in("en_US.UTF-8"), Region::De);
     }
 
     /// F5 Schritt 3: der Vorlauf-Puffer (Mikrofon dauerhaft offen) ist aus, bis der User ihn einschaltet; ein Wechsel

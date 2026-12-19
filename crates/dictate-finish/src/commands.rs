@@ -563,7 +563,13 @@ impl Out {
         let clause = rest.trim_matches(' ');
         let Some(clause) = clause.strip_suffix(',') else { return false };
         let words = clause.split(' ').filter(|w| !w.is_empty()).count();
+        // A clause that starts with its subject (`sie sagte`) opens new speech instead of interrupting it (`„A“, sie
+        // sagte „B“`): the accompanying clause of direct speech starts with the verb (`rief sie`)
+        let subject_first = clause.split(' ').find(|w| !w.is_empty()).is_none_or(|w| {
+            w.starts_with(char::is_uppercase) || matches!(w.to_lowercase().as_str(), "er" | "sie" | "es" | "ich" | "wir" | "ihr" | "du" | "man")
+        });
         closed_by_command
+            && !subject_first
             && self.ends_with_whisper_mark()
             && (1..=6).contains(&words)
             && !clause.contains(['.', '?', '!', ':', ';', '\n', KEEP, '(', ')', '[', ']', '„', '“', '”', '«', '»', ','])

@@ -186,6 +186,60 @@ fn process_gives_the_text_of_the_set() {
     assert!(bad.is_empty(), "{} rows differ between process and the stages\n{}", bad.len(), bad.join("\n"));
 }
 
+/// Review of PR #87, nit 10: the user's vocabulary comes after the built-in stages, in the whole pipeline. Rows of the
+/// set run through `process` with a vocabulary; a swap of the stages or a missing key form shows here, not only in the
+/// unit tests of the crate.
+#[test]
+fn vocabulary_wins_over_the_stages_in_process() {
+    let replacements: BTreeMap<String, String> = [("Sankt Gallen", "Gallen (SG)"), ("E Mail", "Email"), ("Straße", "Weg"), ("Merge-Request", "MR")]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
+    let run = |input: &str, reg: Region| {
+        let opts = dictate_finish::FinishOptions {
+            voice_commands: true,
+            format_numbers: true,
+            vocabulary: true,
+            replacements: &replacements,
+            profiles_enabled: false,
+            profiles: &[],
+            trailing_space: false,
+            default_ai_mode: "",
+            lang: german(reg),
+        };
+        dictate_finish::process(&opts, input, None, None, None).text
+    };
+    for reg in ALL_REGIONS {
+        assert_eq!(run("Wir fahren nach Sankt Gallen", reg), "Wir fahren nach Gallen (SG)", "{reg:?}");
+        assert_eq!(run("Ich schicke dir eine E Mail", reg), "Ich schicke dir eine Email", "{reg:?}");
+        assert_eq!(run("Der Merge Request ist offen", reg), "Der MR ist offen", "{reg:?}");
+        // the key with ß matches in every region, also in Switzerland where the text has `ss` by then
+        assert_eq!(run("Die Straße ist lang", reg), "Die Weg ist lang", "{reg:?}");
+    }
+    // without the key the list and the Swiss spelling apply
+    assert_eq!(
+        dictate_finish::process(
+            &dictate_finish::FinishOptions {
+                replacements: &BTreeMap::new(),
+                vocabulary: true,
+                voice_commands: true,
+                format_numbers: true,
+                profiles_enabled: false,
+                profiles: &[],
+                trailing_space: false,
+                default_ai_mode: "",
+                lang: german(Region::Ch)
+            },
+            "Die Straße",
+            None,
+            None,
+            None
+        )
+        .text,
+        "Die Strasse"
+    );
+}
+
 fn first_word(s: &str) -> Option<String> {
     s.split_whitespace().next().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
 }
@@ -242,6 +296,9 @@ const AUTO_DIFFERS: &[(&str, &str)] = &[
     ("r26", "Er wohnt (Sankt Gallen)"),
     ("r27", "sankt gallen und sankt moritz"),
     ("r30", "Wir fahren nach Sankt Gallen und lesen die Straße"),
+    ("r31", "Sankt Anton an der Jessnitz und Sankt Anton an der Jeßnitz"),
+    ("r32", "Wir fahren nach Sankt Paul im Lavanttal und Sankt Stefan-Afiesl"),
+    ("r34", "Sankt Johann in Tirol und Sankt Johann im Pongau"),
     ("d02", "Der Merge Request ist offen"),
     ("d03", "Ich schicke dir eine E Mail"),
     ("d06", "Zwei E Mails und ein Pull Request sind da"),
