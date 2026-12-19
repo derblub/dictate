@@ -250,11 +250,11 @@ fn number_mode(opts: &FinishOptions, lang: Lang) -> Option<numbers::Mode> {
 /// the keys the spelling stage makes useless (the text no longer holds their form, `Straße` in Switzerland), which are
 /// replaced instead of doubled. Without the added keys a key the user wrote the way it is spoken would never match
 /// again, and the built-in stages would win over the user. When the written form is a key of its own, that key wins.
-fn stage_keys<'a>(
-    replacements: &'a BTreeMap<String, String>,
+fn stage_keys(
+    replacements: &BTreeMap<String, String>,
     mode: Option<numbers::Mode>,
     lang: Lang,
-) -> (Vec<(String, &'a String)>, std::collections::BTreeSet<&'a String>) {
+) -> (Vec<(String, &String)>, std::collections::BTreeSet<&String>) {
     let mut added = Vec::new();
     let mut dropped = std::collections::BTreeSet::new();
     for (k, v) in replacements {
