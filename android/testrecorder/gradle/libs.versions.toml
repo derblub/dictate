@@ -1,0 +1,28 @@
+[versions]
+# AGP 9 compiles Kotlin itself (built-in Kotlin, Kotlin Gradle plugin 2.2.10 as its runtime dependency); the Compose
+# compiler plugin must carry that same Kotlin version, so it stays at 2.2.10 although lint names newer ones.
+agp = "9.5.3"
+kotlin = "2.2.10"
+# Compose 1.13 needs compileSdk 37.1 or newer; the platform here is 37.2.
+compose-bom = "2026.12.00"
+activity-compose = "1.13.1"
+lifecycle = "2.11.1"
+core-ktx = "1.20.0"
+junit = "4.13.2"
+# org.json is part of Android; the JVM unit tests need the real library instead of the android.jar stub.
+json = "20261213"
+
+[libraries]
+compose-bom = { module = "androidx.compose:compose-bom", version.ref = "compose-bom" }
+compose-material3 = { module = "androidx.compose.material3:material3" }
+compose-ui = { module = "androidx.compose.ui:ui" }
+compose-foundation = { module = "androidx.compose.foundation:foundation" }
+activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity-compose" }
+lifecycle-viewmodel = { module = "androidx.lifecycle:lifecycle-viewmodel", version.ref = "lifecycle" }
+core-ktx = { module = "androidx.core:core-ktx", version.ref = "core-ktx" }
+junit = { module = "junit:junit", version.ref = "junit" }
+json = { module = "org.json:json", version.ref = "json" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }

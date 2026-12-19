@@ -16,6 +16,15 @@ env:
   CMAKE_CUDA_ARCHITECTURES: "86"
 
 jobs:
+  # The Android tool under android/ is not built in CI (no Android SDK in the container); this only checks that every
+  # committed gradle-wrapper.jar is one Gradle published.
+  gradle-wrapper:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: gradle/actions/wrapper-validation@v6
+
   lint:
     runs-on: ubuntu-latest
     container: archlinux:latest
@@ -38,6 +47,7 @@ jobs:
       # deps and licenses read the lock file and the local registry cache only (--offline): fetch it first
       - run: cargo fetch --locked
       - run: scripts/check.sh --only deps
+      - run: scripts/check.sh --only recorder
       - run: scripts/check.sh --only licenses
       - run: scripts/check.sh --only clippy
 

@@ -6,7 +6,7 @@ Bau und Hitze), unverändert verschoben.
 ## Bauen und installieren
 
 ```bash
-scripts/check.sh --list        # Prüfschritte: fmt xref deps licenses clippy unit wayland gui speech gpu (billig zuerst)
+scripts/check.sh --list        # Prüfschritte: fmt xref deps recorder licenses clippy unit wayland gui speech gpu (billig zuerst)
 scripts/check.sh --only fmt,clippy,unit   # nur betroffene Schritte; ohne --only alles, Abbruch beim ersten Fehler
 cargo build --release          # Toolchain 1.95.0 über rust-toolchain.toml (eframe 0.37); Default-Toolchain 1.91 bleibt
 scripts/install.sh             # (--cpu, --cuda --onnx; --dry-run zeigt die Befehle) installiert dictate, dictate-ui, dictate-hotkey und dictate-settings nach ~/.cargo/bin
@@ -44,6 +44,8 @@ die Schritte laufen, die ihre Änderung berührt; die volle Suite (ca. 25 min, g
 | Gemeinsame Teile von Overlay und Einstellungsfenster (`crates/dictate-gtk-kit/src/{wave,palette,fsutil}.rs`) | `fmt,clippy,gui,wayland`, dazu `--bin dictate-settings`, `-p dictate-ui`, `-p dictate-gtk-kit` |
 | Audio, Engine, Streaming, Pipeline-Text | `fmt,clippy,unit,speech` (`gpu` bei Engine/Streaming/Audio) |
 | Diagnose (Rust: Katalog, Proben, Filter, KI, Dienst) | `fmt,clippy,unit` |
+| Empfänger für Testdiktate vom Handy (`tests/speech/recorder_server.py`) | `recorder` |
+| Android-Werkzeug `android/testrecorder/` (nicht in `check.sh` und CI: kein Android-SDK dort) | `./gradlew testDebugUnitTest lintDebug assembleDebug` unter dem Host-Lock (README dort); bei `gradlew` auch `unit` (Lizenzkopf-Ausnahme) |
 | Units (`systemd/*.service`) und alles, was `dictate` oder `dictate-ui` als Kindprozess startet (Katalog der Diagnose, Kurzläufer der Palette) | `tests/systemd/probe.py dictate`, `tests/systemd/probe.py dictate-ui`, `tests/systemd/programs.py` (je unter 1 min, lesend, nicht in `check.sh`: sie brauchen den User-Manager), `systemd-analyze --user security --offline=yes systemd/<unit>.service`; bei `dictate-ui.service` dazu `DICTATE_UI_UNDER_UNIT=1 tests/wayland/run.sh`, bei `dictate.service` die GPU-Tests über `tests/systemd/under-unit.py dictate -- <Test-Binary> --ignored …` |
 | Wayland-Oberfläche und Textausgabe (`crates/dictate-ui/`, `niri/dictate-binds.kdl`; die KDL auch `gui`, dort prüft `tests/gui/lib.sh` das Schweben von `dictate-settings`). `wayland` = `tests/wayland/run.sh` mit `output.sh`, `actions.sh`, `diagnose.sh` (Diagnose-Panel, Boot-Hinweis), `palette.sh` (Befehlspalette gegen Mock und Fake-Programme, P1–P27), `lock.sh`, `logout.sh` (P28, beendet das verschachtelte niri, darum zuletzt) | `fmt,clippy,unit,wayland` (gezielt statt `unit`: `cargo test --release -p dictate-ui` (Binary **und** Bibliothek, 2 s), bei `crates/dictate-ui/src/pal_*`/`cmdpal*` auch `--lib palette::ui_mirror`; nur die Bibliothek ließ `sources_stay_apart` vier Commits lang rot) |
 

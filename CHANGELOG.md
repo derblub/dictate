@@ -5,6 +5,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Development tool for recording the speech test sentences on a phone: a small Android app under
+  `android/testrecorder/` and its receiver `tests/speech/recorder_server.py`, reached through `tailscale serve`
+  (see `android/testrecorder/README.md`). Not part of the installed programs.
+
 ### Changed
 
 - AI rewriting of dictated text runs in a program of its own, `dictate-text`, started by its socket unit; the daemon
