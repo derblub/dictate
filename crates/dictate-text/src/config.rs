@@ -28,7 +28,8 @@
 //! has one writer, the daemon). The file form of the modes (`[ai.modes]` as changes to the built-in modes,
 //! `ai.removed_modes`, superseded built-in prompts) is read by the same function as in `dictate-config`
 //! ([`dictate_ai::expand_modes`]), and the same checks apply ([`dictate_ai::AiCfg::check`]), so both programs see the
-//! same modes. The other sections of the file are not read.
+//! same modes; [`dictate_ai::ai_from_value`] does both and is shared with `dictate-actions`. The other sections of the
+//! file are not read.
 
 use dictate_ai::AiCfg;
 use std::path::Path;
@@ -46,27 +47,13 @@ pub fn load(path: &Path) -> Result<AiCfg, String> {
     from_toml(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// [`load`] on the text of a file.
+/// [`load`] on the text of a file: the section `[ai]` through [`dictate_ai::ai_from_value`], the one reader of the
+/// section for the separate programs (phase 1, block 9).
 pub fn from_toml(text: &str) -> Result<AiCfg, String> {
     // `message()` instead of `Display`: the latter quotes the line of the file
     let doc: toml::Table = toml::from_str(text).map_err(|e| format!("not a valid TOML file ({})", e.message().trim()))?;
-    let Some(ai) = doc.get("ai") else { return Ok(AiCfg::default()) };
-    let mut v = serde_json::to_value(ai).map_err(|e| format!("ai: {e}"))?;
-    let Some(section) = v.as_object_mut() else { return Err("ai: must be a table".into()) };
-    dictate_ai::expand_modes(section).map_err(|e| e.to_string())?;
-    let cfg: AiCfg = serde_json::from_value(v).map_err(|e| type_error(&e))?;
-    cfg.check().map_err(|e| e.to_string())?;
-    Ok(cfg)
-}
-
-/// The error of serde for `[ai]` without the value it quotes (`invalid type: string "...", expected u64`): an unknown key
-/// keeps its name, any other error says only that a key has the wrong kind of value.
-fn type_error(e: &serde_json::Error) -> String {
-    let msg = e.to_string();
-    match msg.strip_prefix("unknown field `").and_then(|rest| rest.split_once('`')) {
-        Some((key, _)) if key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => format!("ai: unknown field `{key}`"),
-        _ => "ai: a key has a value of the wrong type (see the settings window or the README for the keys of [ai])".into(),
-    }
+    let section = doc.get("ai").map(serde_json::to_value).transpose().map_err(|e| format!("ai: {e}"))?;
+    dictate_ai::ai_from_value(section)
 }
 
 #[cfg(test)]

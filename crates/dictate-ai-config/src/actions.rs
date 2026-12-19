@@ -24,14 +24,32 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! The built-in text actions as data: name, key, label, what happens with the answer and the default prompt. The
-//! catalogue is configuration-shaped (the default of `actions.prompts` comes from [`crate::ACTION_PROMPTS`]) and read by
-//! the settings window, the overlay and the daemon; the daemon's menu and prompt building stay in the root package
-//! (`actions::catalog`) until the tool block of the text actions.
+//! The built-in text actions as data: name, key, label, what happens with the answer and the default prompt, and the
+//! bounds of the section `[actions]`. The catalogue is configuration-shaped (the default of `actions.prompts` is
+//! [`ACTION_PROMPTS`]) and read by the settings window, the overlay and the program `dictate-actions`, which builds the
+//! menu and the prompts from it. It moved here from `dictate-config` in phase 1, block 9, so that program reaches it
+//! through `dictate-ai` without linking the configuration of dictation; `dictate-config` re-exports it under the old
+//! paths.
 
-use crate::ACTION_PROMPTS;
-use dictate_ai_config::{builtin_mode, REFINE_MODE};
+use crate::{builtin_mode, PROMPT_REFINE, REFINE_MODE};
 use serde::Serialize;
+
+/// Upper bound of `actions.max_chars`; the CLI reads the selection at most up to the matching number of bytes
+pub const ACTIONS_MAX_CHARS: usize = 30_000;
+/// Upper bound of `actions.timeout_ms`
+pub const ACTIONS_MAX_TIMEOUT_MS: u64 = 120_000;
+
+/// Default system prompts of the built-in text actions (name, prompt), the default of `actions.prompts` in the
+/// configuration (`ActionsCfg::prompts` of `dictate-config`). The catalogue [`BUILTIN`] (key, label, output) takes name
+/// and prompt from here, in this order.
+pub const ACTION_PROMPTS: [(&str, &str); 6] = [
+    ("explain", "Explain the text clearly and concisely for a technically literate reader. Start with a one-sentence summary, then add only what is needed to understand it: key terms, context and implications. Use short paragraphs or a short list, no preamble."),
+    ("translate", "Translate the text: if it is German, into English; otherwise into German. Write idiomatic, grammatically flawless text as a native speaker would, and keep the meaning, tone and register; in German, choose \"du\" or \"Sie\" from the tone of the source and use it throughout. Keep names, product names, code, URLs, file names and numbers unchanged, and keep the line breaks. Output only the translation: no quotes, notes or explanations."),
+    ("rephrase", "Rephrase the text so it reads clearer and more natural. Keep the meaning, language, tone and roughly the length; fix grammar, spelling and punctuation. Keep names, code, URLs and numbers unchanged, and keep the line breaks. Output only the rephrased text: no quotes, notes or explanations."),
+    ("refine_prompt", PROMPT_REFINE),
+    ("analyze_error", "Analyze the error message or log output. Say briefly what went wrong, the most likely cause and how to fix it. To gather more information, suggest only read-only commands that inspect the system (status, logs, versions, listing files or settings); never suggest commands that change, delete, install or restart anything, describe such fixes in words instead. Be concise and use a short list."),
+    ("explain_code", "Explain what the code does, for a developer. Start with a one-sentence summary, then walk through the important parts in order and point out bugs, pitfalls and side effects. Quote identifiers exactly and do not rewrite the code. Be concise."),
+];
 
 /// Was mit dem Ergebnis geschieht.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -59,13 +77,13 @@ pub struct Builtin {
     pub label: &'static str,
     pub output: Output,
     pub prompt: &'static str,
-    /// Die Antwort ist ein ausgearbeiteter, deutlich längerer Text ([`refine_max_chars`] statt etwa Eingabelänge)
+    /// Die Antwort ist ein ausgearbeiteter, deutlich längerer Text ([`crate::refine_max_chars`] statt etwa Eingabelänge)
     pub grows: bool,
     /// Eingebauter KI-Modus mit derselben Aufgabe und demselben Vorgabe-Prompt; solange der Modus unverändert ist,
     /// steht er nicht ein zweites Mal als `mode:<name>` im Menü
     pub mode: Option<&'static str>,
-    /// Änderungen gegenüber der Markierung standardmäßig markieren ([`diff::words`]); nur bei [`Output::Replace`]
-    /// sinnvoll. Aus bei Übersetzungen (jedes Wort ist neu) und bei Refine prompt (der Text wird neu geschrieben).
+    /// Änderungen gegenüber der Markierung standardmäßig markieren (Wortdiff `diff::words` von `dictate-actions`); nur
+    /// bei [`Output::Replace`] sinnvoll. Aus bei Übersetzungen (jedes Wort ist neu) und bei Refine prompt (der Text wird neu geschrieben).
     pub marks: bool,
 }
 
