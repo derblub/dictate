@@ -93,6 +93,11 @@ fn mock(status: u64, body: Value, delay_ms: u64) -> (String, Arc<AtomicUsize>) {
     (url, calls)
 }
 
+/// A provider that no request may reach: it counts every call and answers it with HTTP 500.
+fn no_call_expected() -> (String, Arc<AtomicUsize>) {
+    mock(500, json!({"error": "no call expected"}), 0)
+}
+
 /// Sends `req` and reads lines up to the reply: the `delta` lines joined, and the reply.
 fn exchange(c: &mut BufReader<UnixStream>, req: &Value) -> (String, Value) {
     writeln!(c.get_mut(), "{req}").unwrap();
@@ -145,8 +150,8 @@ fn every_example_gives_its_replies() {
         let dir = Dir::new();
         let (url, calls) = match ex.get("provider") {
             Some(p) => mock(p["status"].as_u64().unwrap(), p["body"].clone(), p["delay_ms"].as_u64().unwrap_or(0)),
-            // nothing listens here: a case without a provider must not call one
-            None => ("http://127.0.0.1:9".into(), Arc::new(AtomicUsize::new(0))),
+            // a case without a provider must not call one: this one counts every call and fails it
+            None => no_call_expected(),
         };
         let config = dir.0.join("config.toml");
         std::fs::write(&config, ex["config"].as_str().unwrap().replace("$URL", &url)).unwrap();
@@ -183,6 +188,35 @@ fn every_example_gives_its_replies() {
         n += 1;
     }
     assert!(n >= 18, "{n} examples");
+}
+
+/// A selection blocked for its secret is not kept at all: after the file switches from `block` to `local_only` (with a
+/// local server, where `local_only` would let a new grab through), `act_run` on the old selection still answers
+/// `Blocked` and nothing reaches the provider.
+#[test]
+fn a_blocked_selection_is_not_kept_for_a_later_run() {
+    let dir = Dir::new();
+    let (url, calls) = no_call_expected();
+    let config = dir.0.join("config.toml");
+    let file = |secrets: &str| {
+        format!("language = \"en\"\n[features]\nactions = true\n[actions]\nsecrets = \"{secrets}\"\n[ai]\nprovider = \"ollama\"\nendpoint = \"{url}\"\nmodel = \"m1\"\n")
+    };
+    std::fs::write(&config, file("block")).unwrap();
+    let a = Actions::new(Options::new(config.clone())).unwrap();
+    let grab = || handle(json!({"cmd": "act_grab", "text": example_secret(), "app": "firefox"}).to_string().as_bytes(), &a, &|| None);
+    let g = grab();
+    assert_eq!((g["blocked"].clone(), g["target"]["cloud"].clone()), (json!(true), json!(false)), "{g}");
+    let id = g["id"].as_str().unwrap().to_string();
+    std::fs::write(&config, file("local_only")).unwrap();
+    for action in ["explain", "rephrase", "mode:clean"] {
+        let r = handle(json!({"cmd": "act_run", "id": id, "action": action}).to_string().as_bytes(), &a, &|| None);
+        assert_eq!(r["ok"], false, "{action}: {r}");
+        assert!(r["error"].as_str().is_some_and(|e| e.starts_with("Blocked")), "{action}: {r}");
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "a blocked selection reached the provider");
+    // the other way round: under `local_only` a new grab of the same text is allowed (so the runs above had a reason
+    // to send, had the text been kept)
+    assert_eq!(grab()["blocked"], false);
 }
 
 #[test]

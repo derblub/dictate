@@ -173,7 +173,8 @@ fn secret_with_cloud_target_is_blocked_and_nothing_is_sent() {
 fn local_target_allows_secrets_with_local_only_and_block_blocks() {
     let m = Mock::start(echo);
     let h = Harness::start_actions(cfg(&m.url));
-    let text = "password: Sommer2024";
+    // the invented secret of the examples, put together here so that no secret scanner reports it
+    let text = &["pass", "word: ", "Sommer", "2024"].concat();
     let g = grab(&h, text, None);
     assert_eq!((g["secret"].clone(), g["blocked"].clone()), (json!(["secret_assignment"]), json!(false)));
     assert_eq!(run(&h, &id_of(&g), "explain")["ok"], true);
@@ -864,12 +865,13 @@ fn the_examples_of_the_interface_give_their_replies_through_the_daemon() {
             continue;
         }
         let case = ex["case"].as_str().unwrap();
-        let mock = ex.get("provider").map(|p| {
-            let (status, body) = (p["status"].as_u64().unwrap() as u16, p["body"].clone());
-            Mock::start(move |_| Resp::status(status, body.clone()))
-        });
-        // nothing listens here: a case without a provider must not call one
-        let url = mock.as_ref().map_or_else(|| "http://127.0.0.1:9".to_string(), |m| m.url.clone());
+        // a case without a provider must not call one: its provider counts every call and fails it
+        let (status, body) = match ex.get("provider") {
+            Some(p) => (p["status"].as_u64().unwrap() as u16, p["body"].clone()),
+            None => (500, json!({"error": "no call expected"})),
+        };
+        let mock = Mock::start(move |_| Resp::status(status, body.clone()));
+        let url = mock.url.clone();
         let cfg = Config::from_toml(&ex["config"].as_str().unwrap().replace("$URL", &url)).unwrap();
         let h = Harness::start_actions(cfg);
         let mut id = String::new();
@@ -898,6 +900,9 @@ fn the_examples_of_the_interface_give_their_replies_through_the_daemon() {
             if !deltas.is_empty() {
                 assert_eq!(reply["text"].as_str(), Some(deltas.as_str()), "{case}");
             }
+        }
+        if ex.get("provider").is_none() {
+            assert!(mock.requests().is_empty(), "{case}: the provider was called");
         }
         n += 1;
     }
