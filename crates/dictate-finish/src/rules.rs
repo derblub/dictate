@@ -116,6 +116,38 @@ pub enum Rule {
     GenderGlue,
     /// 5.1 rule 6 extended: a command noun right after `mit`, `ohne`, `für` or `in` is a word
     Preposition,
+    /// G6, a recognizer form: spoken digits and the groups of a phone number go on across the recognizer's pause commas
+    /// once the digits before the first comma are a digit string (`null eins, sieben, zwei` → `0172`; number stage)
+    DigitCommas,
+    /// G6: a recognizer comma right before or after a spoken `Komma` between two numbers is a pause (`sieben, Komma zwei`
+    /// → `7,2`; number stage)
+    CommaBeforeKomma,
+    /// G6: a currency glued to the spoken cents after a number (`zweitausend Frankenfünfzig`; number stage)
+    GluedCurrency,
+    /// G6: a recognizer digit token right after another one is part of a digit sequence (`066 412 3456 Euro`), never an
+    /// amount (number stage)
+    DigitGroups,
+    /// G6, decision of 19.12.2026: in Switzerland the thousands groups of recognizer digits take the apostrophe
+    /// (`25.000` → `25'000`; number stage)
+    SwissGroups,
+    /// G6: a command glued to the next word (`neue Zeilewelt`) or to `innen` (`DoppelpunktInnen`) is split off
+    GluedWord,
+    /// G6: an opening or closing quote or an exclamation mark joined by a hyphen to the word before (`Ja-Anführungszeichen
+    /// zu`, `Hallo-Ausrufezeichen`) is split off; never inside a noun phrase (`ein klares Ja-Ausrufezeichen`)
+    HyphenGlue,
+    /// G6: a recognizer comma after the first word of an opening bracket or quote phrase before its closing phrase
+    /// (`Klammer, auf … Klammer zu`), or of a delete phrase at the end of a sentence (`löscht, das letzte Wort.`), does
+    /// not stop the phrase
+    PhraseComma,
+    /// G6: in Austria `bei Strich` is the comma (`Beistrich` as two words), also joined by a hyphen to a lowercase word or
+    /// to the last word (`bei Strich-danke`)
+    BeiStrich,
+    /// G6: `St` without its dot and `Sankt` glued to the place become `St.` before a listed place (`St Gallen`,
+    /// `Sanktgallen`; spelling stage)
+    SaintForms,
+    /// G6, decision of 19.12.2026: a comma right before a bracket or a dash is dropped, also a spoken `Komma` (`Ruf mich
+    /// Komma Klammer auf` → `Ruf mich (`)
+    CommaBeforeBracket,
 }
 
 impl Rule {
@@ -138,6 +170,17 @@ impl Rule {
         Rule::ScratchQuote,
         Rule::GenderGlue,
         Rule::Preposition,
+        Rule::DigitCommas,
+        Rule::CommaBeforeKomma,
+        Rule::GluedCurrency,
+        Rule::DigitGroups,
+        Rule::SwissGroups,
+        Rule::GluedWord,
+        Rule::HyphenGlue,
+        Rule::PhraseComma,
+        Rule::BeiStrich,
+        Rule::SaintForms,
+        Rule::CommaBeforeBracket,
     ];
 }
 
@@ -178,6 +221,8 @@ const HEAD_GENDER: &[(&str, Gender)] = &[
     ("strichpunkt", M),
     ("bindestrich", M),
     ("beistrich", M),
+    // `bei Strich`, how both recognizers write the spoken `Beistrich` (G6)
+    ("strich", M),
     ("komma", N),
     ("fragezeichen", N),
     ("ausrufezeichen", N),
@@ -210,6 +255,11 @@ pub fn gender_of(head: &str) -> Option<Gender> {
 /// The plural of the head noun is the same word („die Fragezeichen“, „die Sternchen“): every `…zeichen` and `…chen`.
 pub fn plural_same(head: &str) -> bool {
     head.ends_with("zeichen") || head.ends_with("chen")
+}
+
+/// `w` (lowercase) is a determiner, quantifier or contracted preposition of rule 6 (`der`, `ein`, `zum`).
+pub(crate) fn is_determiner(w: &str) -> bool {
+    !determiner(w).is_empty()
 }
 
 /// Determiners and the gender and adjective ending each one allows (any case): „der“ is masculine nominative (der neue
@@ -699,7 +749,7 @@ const EN_SUBJECTS: &[&str] = &["i", "you", "he", "she", "we", "they"];
 const OPENING_QUOTES: &[char] = &['„', '“', '"', '«', '»', '‚', '\'', '‹'];
 
 /// Sentence marks of the recognizer after which a scratch phrase counts (D7).
-fn ends_sentence(t: &Tok) -> bool {
+pub(crate) fn ends_sentence(t: &Tok) -> bool {
     let core = t.orig.trim_end_matches(['"', '\'', '“', '”', '»', '«', ')']);
     // A mark the number stage wrote (`2.` of a date) is no sentence end
     let mut rev = core.chars().rev();
