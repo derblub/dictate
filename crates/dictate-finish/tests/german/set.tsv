@@ -22,6 +22,10 @@
 #   recognizer comma before a spoken dash is dropped); p30 and a93 changed (B1, decision of Daniel: `drei Punkte` is no
 #   command any more, it stays words).
 # - version 1 (18.12.2026, re-check of PR #84): rows a108-a113, n83-n86 and g17-g24. No expectation changed.
+# - version 1 (18.12.2026, block G4): rows r01-r30 (region, CH spelling, `St.`), d01-d11 (Denglisch list, D8) and q11-q16 (N-c).
+#   A row of every region holds in CH with `ss` for `ß` (section 4.4). No expectation changed.
+# - version 1 (19.12.2026, review of PR #87): rows r31-r35 and q17; the `St.` rows (class place) no longer name D8, which is the
+#   Denglisch decision. No expectation changed.
 id	region	class	input	expected	decision	note
 p01	*	punct	Das ist erledigt Punkt	Das ist erledigt.		
 p02	AT	punct	Das passt Beistrich danke	Das passt, danke		Beistrich: Austrian form of the comma
@@ -337,3 +341,56 @@ g21	*	gender	Das Zimmer Doppelpunkt innen ist es dunkel	Das Zimmer: innen ist es
 g22	*	gender	Die Köch Doppelpunkt innen kommen	Die Köch:innen kommen	D4	S-b: a stem the first fix missed
 g23	*	gender	Die Beamt Sternchen innen kommen	Die Beamt*innen kommen	D4	S-b
 g24	*	gender	Die Meinung der Lehrer Doppelpunkt innen	Die Meinung der Lehrer:innen	D4	genitive plural with der
+r01	CH	region	Liebe Grüße aus der Straße	Liebe Grüsse aus der Strasse	D5	CH spelling: ß becomes ss (section 4.4)
+r02	AT	region	Im Jänner und im Feber ist es kalt	Im Jänner und im Feber ist es kalt		Austrian vocabulary is never corrected
+r03	CH	region	Wir parkieren das Velo beim Spital	Wir parkieren das Velo beim Spital		Swiss vocabulary is never corrected
+r04	AT	region	Ein Sackerl Marillen und ein Becher Obers	Ein Sackerl Marillen und ein Becher Obers		
+r05	*	place	Wir fahren nach Sankt Gallen	Wir fahren nach St. Gallen		Sankt before a place of the built-in list
+r06	*	place	Am Sankt Martins Tag	Am Sankt Martins Tag		
+r07	DE	region	Liebe Grüße aus der Straße	Liebe Grüße aus der Straße	D5	minimal pair of r01: ß stays outside Switzerland
+r08	AT	region	Liebe Grüße aus der Straße	Liebe Grüße aus der Straße	D5	minimal pair of r01
+r09	*	region	Heuer gibt es viel Karfiol und Kren	Heuer gibt es viel Karfiol und Kren		AT vocabulary stays in every region
+r10	*	region	Das Trottoir ist frei und wir grillieren heute	Das Trottoir ist frei und wir grillieren heute		CH vocabulary stays in every region
+r11	*	region	Der Marillenknödel kommt mit Obers und Staubzucker	Der Marillenknödel kommt mit Obers und Staubzucker		
+r12	*	region	Das Velo steht am Trottoir vor dem Spital	Das Velo steht am Trottoir vor dem Spital		
+r13	CH	region	Sie rief Anführungszeichen auf Große Grüße Anführungszeichen zu	Sie rief «Grosse Grüsse»	D5	spelling after the command pass, quotes of the region
+r14	DE,AT	region	Sie rief Anführungszeichen auf Große Grüße Anführungszeichen zu	Sie rief „Große Grüße“	D5	minimal pair of r13
+r15	CH	region	Die Straße Komma die Gasse Punkt	Die Strasse, die Gasse.	D5	ß before a spoken mark
+r16	CH	region	Wir lesen ein großes Ausrufezeichen	Wir lesen ein grosses Ausrufezeichen	D5	command noun that is a word, spelling still applies
+r17	CH	region	Das Spiel ist süß Punkt neue Zeile Gruß	Das Spiel ist süss.\nGruss	D5	also across a line break
+r18	CH	region	Er ist groß geworden	Er ist gross geworden	D5	Swiss spelling does not touch umlauts
+r19	CH	region	Er rief Anführungszeichen auf Gieß das Gemüse Anführungszeichen zu	Er rief «Giess das Gemüse»	D5	
+r20	*	place	Sankt Moritz und Sankt Pölten liegen weit auseinander	St. Moritz und St. Pölten liegen weit auseinander		
+r21	*	place	Wir fahren nach Sankt Johann im Pongau	Wir fahren nach St. Johann im Pongau		a place of Austria
+r22	*	place	Das Fest von Sankt Martin feiern wir im November	Das Fest von Sankt Martin feiern wir im November		a feast: no generic rule
+r23	*	place	Sankt Nikolaus kommt am sechsten Dezember	Sankt Nikolaus kommt am 6. Dezember		a feast, the date is G3
+r24	*	place	In Sankt Augustin und in Sankt Goar	In Sankt Augustin und in Sankt Goar		places that are written Sankt officially stay
+r25	*	place	Sankt Gallen Punkt neue Zeile weiter	St. Gallen.\nWeiter		before a spoken mark
+r26	*	place	Er wohnt Klammer auf Sankt Gallen Klammer zu	Er wohnt (St. Gallen)		behind a spoken bracket
+r27	*	place	sankt gallen und sankt moritz	St. gallen und St. moritz		lowercase-only input
+r28	*	place	Sankt Galler Stiftsbibliothek	Sankt Galler Stiftsbibliothek		a longer word is no match
+r29	*	place	Sankt Gallen-Winkeln liegt im Osten	Sankt Gallen-Winkeln liegt im Osten		a hyphenated name that is not on the list
+r30	CH	place	Wir fahren nach Sankt Gallen und lesen die Straße	Wir fahren nach St. Gallen und lesen die Strasse	D5	both rules in one sentence
+d01	*	denglisch	Ich habe den Branch gemergt und gepusht	Ich habe den Branch gemergt und gepusht		
+d02	*	denglisch	Der Merge Request ist offen	Der Merge-Request ist offen	D8	
+d03	*	denglisch	Ich schicke dir eine E Mail	Ich schicke dir eine E-Mail	D8	
+d04	*	denglisch	Das ist Open Source und läuft lokal	Das ist Open Source und läuft lokal	D8	Open Source stays
+d05	*	denglisch	Wir haben das Deployment gepusht und das Meeting upgedatet	Wir haben das Deployment gepusht und das Meeting upgedatet		loanwords and German verb forms pass unchanged
+d06	*	denglisch	Zwei E Mails und ein Pull Request sind da	Zwei E-Mails und ein Pull-Request sind da	D8	plural ending stays attached
+d07	*	denglisch	Die E Mail Adresse fehlt noch	Die E-Mail-Adresse fehlt noch	D8	
+d08	*	denglisch	Der Merge Request Punkt neue Zeile weiter	Der Merge-Request.\nWeiter	D8	before a spoken mark
+d09	*	denglisch	Per E-Mail und per Email geht es auch	Per E-Mail und per Email geht es auch	D8	already written forms stay
+d10	*	denglisch	Die Mail kommt von einem E Mail Programm	Die Mail kommt von einem E-Mail Programm	D8	only the listed words are joined
+d11	CH	denglisch	Die E Mail ist groß	Die E-Mail ist gross	D5,D8	both rules in one sentence
+q11	DE,AT	quote	Anführungszeichen auf Komm Anführungszeichen zu, rief sie, Anführungszeichen auf schnell Anführungszeichen zu.	„Komm“, rief sie, „schnell“.		N-c of the review of PR #84: the comma before a second opening quote is grammar
+q12	CH	quote	Anführungszeichen auf Komm Anführungszeichen zu, rief sie, Anführungszeichen auf schnell Anführungszeichen zu.	«Komm», rief sie, «schnell».		N-c, Swiss quotes
+q13	DE,AT	quote	Er sagte, Anführungszeichen auf ja Anführungszeichen zu.	Er sagte „ja“.		minimal pair of q11: no closing quote before, the pause comma goes
+q14	DE,AT	quote	Anführungszeichen auf Komm Anführungszeichen zu, sagte sie. Dann, Anführungszeichen auf nein Anführungszeichen zu.	„Komm“, sagte sie. Dann „nein“.		minimal pair of q11: a sentence ended in between
+q15	DE,AT	quote	Anführungszeichen auf Komm Anführungszeichen zu, rief sie und lief schon davon als er, Anführungszeichen auf warte Anführungszeichen zu.	„Komm“, rief sie und lief schon davon als er „warte“.		minimal pair of q11: the clause is longer than six words
+q16	DE,AT	quote	Anführungszeichen auf Komm Anführungszeichen zu und sie rief, Anführungszeichen auf schnell Anführungszeichen zu.	„Komm“ und sie rief „schnell“.		minimal pair of q11: no comma after the first quote
+q17	DE,AT	quote	Er sagte, Anführungszeichen auf A Anführungszeichen zu, sie sagte, Anführungszeichen auf B Anführungszeichen zu.	Er sagte „A“, sie sagte „B“.		minimal pair of q11 (review of PR #87, nit 3): a clause that starts with its subject opens new speech, the comma goes; the colon a writer would add is a known limit
+r31	CH	region	Sankt Anton an der Jessnitz und Sankt Anton an der Jeßnitz	St. Anton an der Jessnitz und St. Anton an der Jessnitz	D5	ß and ss are alike in the St. list, the output is Swiss (review of PR #87, nit 9)
+r32	AT	place	Wir fahren nach Sankt Paul im Lavanttal und Sankt Stefan-Afiesl	Wir fahren nach St. Paul im Lavanttal und St. Stefan-Afiesl		municipalities of the registers that a label list missed (review of PR #87, S2)
+r33	*	place	Sankt Johann im Saggautal und Sankt Johann in der Haide	Sankt Johann im Saggautal und Sankt Johann in der Haide		written out by the register: the bare Johann does not take a place suffix
+r34	*	place	Sankt Johann in Tirol und Sankt Johann im Pongau	St. Johann in Tirol und St. Johann im Pongau		minimal pair of r33: the long forms have their own entries
+r35	*	place	Sankt Silvester und Sankt Urban kommen im Kalender vor	Sankt Silvester und Sankt Urban kommen im Kalender vor		bare saints stay, also where a register writes St.

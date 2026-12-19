@@ -614,6 +614,53 @@ header; no block logs text (the existing privacy tests stay green).
   tests, `README.md` (user text, English).
 - Acceptance: all r- and d-rows for their regions; the whole set green in DE, AT and CH; B1 100 %.
 - Check: `scripts/check.sh --only fmt,xref,deps,clippy,unit,gui`.
+- **Done (18.12.2026, PR for G4):**
+  - **Region key (D5):** `region` in the dictation configuration (`dictate-config`), next to `language`: `auto` (default),
+    `DE`, `AT`, `CH`. `auto` follows the formats of the system locale (`LC_ALL`, `LC_MONETARY`, `LANG`, the first one set, review of
+    PR #87 S1; the language of the messages does not count): `de_AT` is AT, `de_CH` is CH, anything else DE; `Region::from_locale`, a pure function; only `dictate-config` reads the environment). Deviation from
+    the wording of D5: the stored default is the value `auto`, not a computed DE/AT/CH, so nothing is frozen into the file
+    when the user never sets it, tests do not depend on the machine's locale, and an old file without the key loads
+    unchanged. Only a deviation is saved. A change is live (no model reload). The service passes it into `FinishOptions`
+    (`src/pipeline/mod.rs`, `Config::region()`); the settings page General › Region (combo, English hint, the automatic
+    entry names the region the locale gives) round-trips it. The systemd unit sets no locale itself; the service gets it
+    from the user manager, and without one the result is DE.
+  - **CH spelling:** `crates/dictate-finish/src/spelling.rs`, after the command pass and before the vocabulary; `ß` → `ss`,
+    `ẞ` → `SS`, in every dictation language. The user's key is also matched in the form the stages write it
+    (`stage_keys`, the former `number_keys`), so a key with `ß` or `E Mail` still matches and the user's value wins.
+  - **`St.` list:** `SAINT_PLACES`, 90 names (German dictation only). Source: the German labels of the municipalities of
+    Austria, Switzerland and Germany in Wikidata (CC0), queried on 18.12.2026, then checked on 19.12.2026 against the
+    official registers: the Gemeindeverzeichnis of Statistik Austria, the amtliche Gemeindeverzeichnis of the BFS and the
+    Gemeindeverzeichnis of Destatis (review of PR #87, S2; the registers decide, only the names are used). A name is on
+    the list when a register writes `St.` for a current municipality; that added nine names the labels had as `Sankt` or lacked
+    (Sankt Paul im Lavanttal, Sankt Georgen im Lavanttal, Sankt Kanzian am Klopeiner See, Sankt Martin bei Lofer,
+    Sankt Stefan-Afiesl, Sankt Aegidi, …) and removed one the register no longer has (`St. Ruprecht-Falkendorf`). Places a
+    register writes `Sankt …` (Sankt Augustin, Sankt Goar, most of Styria) stay as spoken. Single-word names that are the
+    given name of a saint with a feast (Martin, Peter, Florian, Oswald, Urban, Silvester, Gerold, …) are left out;
+    only their long forms are on the list (`St. Martin im Innkreis`); the plan's own names Gallen, Moritz and Johann are
+    on it. The bare `Johann` does not match before a place suffix, so `Sankt Johann im Saggautal` and `Sankt Johann in der
+    Haide` stay (`St. Johann in Tirol`, `im Pongau`, `am Walde`, `am Wimberg`, `im Walde` have entries of their own).
+    Known collisions: the Styrian Sankt Gallen and the Rhineland-Palatinate Sankt Johann are written out officially and
+    become `St.` like the Swiss city and the Baden-Württemberg municipality. `ß` and `ss` match alike. The dot
+    carries the command marker, so the profile `strip` keeps it.
+  - **Denglisch list (D8):** `E Mail`, `E Mail Adresse`, `Merge Request`, `Pull Request` (plural endings attached), German
+    dictation only. `E-Mail` is the Duden spelling; the two request compounds follow the same hyphenation and are not
+    Duden entries. `Open Source`, loanwords and German verb forms stay.
+  - **N-c:** the recognizer comma before an opening quote stays when it follows a closing quote with its accompanying
+    comma and a clause of up to six words without a sentence mark (`„Komm“, rief sie, „schnell“.`, rows q11 to q16).
+    q09 (a grammatical comma behind a closing bracket) stays a documented limit: it cannot be told from p12 by a local rule.
+  - **Set:** rows r01-r30, d01-d11, q11-q16; the harness runs the stage behind the commands and a test checks that
+    `process` gives the same text for every row; a row of every region holds in CH with `ss` for `ß`. Latency: M4 below.
+  - **Left as limits (not defined by the plan):** R2 as a word rule, R3 (`im Jahr zwanzig dreißig Fälle`), English quote
+    glyphs per region (always `“ ”`), the recognizer comma before an ellipsis (stays), `Sankt` before a place that is only
+    written `St.` in the municipality's own usage (Sankt Peter-Ording). Not in this block: a switch for the Denglisch
+    list (D8 says on by default; the user's vocabulary overrides it, with `features.vocabulary` on). Limits found in the
+    review of PR #87: the Denglisch list also writes `Pull-Request` in an English sentence of a German dictation; after
+    `„A“, sie sagte,` the comma before the next quote goes (a writer would put a colon; row q17); the page shows the
+    locale of the settings window for `Automatic`, the service uses its own; `de_LI` (Liechtenstein, no `ß`, francs) is
+    DE for `auto`, `region = "CH"` covers it; with two vocabulary keys of the same form in CH (`Straße`, `Strasse`) the
+    key written like the text wins. The time zone fallback of `auto` (`Europe/Vienna` is AT, `Europe/Zurich` and
+    `Europe/Vaduz` are CH, only without a German locale) is prepared as `auto_region` and switched off
+    (`TIMEZONE_FALLBACK`); Daniel decides.
 
 **G5: measurement against the bar (after G4).**
 - Goal: B2 to B5 measured; t04 gets its expected text and `marks`; the new `start` check on all 18 sentences of
@@ -642,6 +689,10 @@ Results so far:
   baseline for it. Same text on blub, release build, 1,000 runs: G1 head `379eb38` p50 50 µs, p99 90–108 µs; G3 p50
   132 µs, p99 186–205 µs (two runs each). Under the 1 ms budget of B5. After the review fixes of PR #81: p50 133 µs,
   p99 189–230 µs (two runs).
+- **M4 after G4 (18.12.2026):** same host, release build, 1,000 runs, other builds running on it. The G3 text (as in the
+  lines below): p50 183–190 µs, p99 256–355 µs; with a G4 part (`ß`, a listed place, the Denglisch list) in DE, AT and CH:
+  p50 190–200 µs, p99 245–392 µs (two runs). The spelling stage alone on 300 words: p50 40 µs, p99 64 µs. About 40 µs
+  more than before G4 (p50 147 and 156 µs at the review of PR #84); under the 1 ms budget of B5.
 - **M4 after the review fixes of PR #84 (18.12.2026):** the B5 dictation now holds three G2 sentences (quotes,
   brackets, gender form, slash, ellipsis), so it is no baseline for G2's numbers. Same text on blub, release build,
   1,000 runs: p50 147 and 156 µs, p99 191 and 284 µs (two runs). Under the 1 ms budget of B5.
@@ -682,10 +733,10 @@ Decided by Daniel on 18.12.2026 (review of PR #79, block G1):
 | D2 | Number style: words up to twelve in running text; thousands separator from five digits (always with currency); time `8:15` without `Uhr` (as in the December references) or `8:15 Uhr`; `€` after the amount; CH `CHF 1'200.50` with apostrophe; percent with a space | as written in 4.3 | **decided 17.12.:** as in 4.3; the time is `8:15` without `Uhr` (G3) |
 | D3 | Group phone numbers after a known mobile prefix per region | yes, AT, DE and CH mobile prefixes only, otherwise one digit string | **decided 17.12.:** yes, after a known AT, DE or CH mobile prefix only; otherwise one digit string (G3) |
 | D4 | Spoken gender forms (`:innen`, `*innen`, `_innen`); singular forms (`:in`) | plural forms as in 4.6, never generated; singular forms not supported (collide with the preposition `in`) | **decided 18.12.:** as proposed; `Doppelpunkt`, `Sternchen` and `Unterstrich` glue on both sides only before `innen`, which stays lowercase; never generated; no singular (G2, rows a14 to a16, a23, g01 to g08) |
-| D5 | Source of the region | key in the dictation configuration, default from the system locale (`de_AT`, `de_CH`, otherwise DE) | **decided 18.12.:** as proposed; its own key in the dictation configuration, default from the system locale (G4) |
+| D5 | Source of the region | key in the dictation configuration, default from the system locale (`de_AT`, `de_CH`, otherwise DE) | **decided 18.12.:** as proposed; its own key in the dictation configuration, default from the system locale (G4). Done: `region`, values `DE`, `AT`, `CH` and the default `auto` (follows the locale; Daniel to confirm that the stored default is `auto`) |
 | D6 | Next line after a comma and a break starts lowercase (letter style) | yes; changes one existing test | **decided 17.12.:** yes; `whisper_mark_before_paragraph_stays` changes with it (G1) |
 | D7 | Scratch only at the end of a dictation or before a recognizer mark | yes (5.1) | **decided 17.12.:** scratch counts only at the end of a dictation or before a sentence mark of the recognizer; in the middle of a sentence it is text (G1) |
-| D8 | Built-in Denglisch spelling list on by default in German | yes, user vocabulary wins | **decided 18.12.:** yes, on by default in German, the user vocabulary wins (G4) |
+| D8 | Built-in Denglisch spelling list on by default in German | yes, user vocabulary wins | **decided 18.12.:** yes, on by default in German, the user vocabulary wins (G4). Done; no switch of its own |
 | D9 | A "capitalise next word" editing command | not in this block | **decided 18.12.:** not in this block |
 | D10 | Whether the AI prompts must also keep AT and CH words and spellings | follow-up for the AI tool, not part of this block | **decided 18.12. (nox):** a follow-up for the AI tool, not part of the German blocks |
 | D11 | Numbers tied to `voice_commands` (review of PR #81, S9) | own switch | **decided 18.12.:** numbers are formatted also with voice commands off, with their own switch `features.format_numbers`, on by default, on the settings page next to the voice commands (G3) |
