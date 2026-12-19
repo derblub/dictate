@@ -914,6 +914,20 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
       - **9c-2b-2**: `crates/dictate-actions-panel` and `dictate-actions open`, the handoff (decision 3 above), no `act`
         module, no `act_view.rs` and no automaton `Panel` in `dictate-ui`, review N2, the KDL, `tests/wayland/actions.sh`
         and the deps rules of decision 1.
+    - **Status of 9c-2b-1 (19.12.2026): PR #99.** Wire types and client `dictate_socket::panel` (`Link`), the automaton
+      `dictate_ui::panel_link`, the server part `bin/dictate-ui/panel_link.rs` (`Sessions`, reader and writer thread per
+      session, `read_for` and `copy_for` check that the session is still open right before PRIMARY and the clipboard),
+      `niri::focus_is` (focused window: `app_id` and process id), the glue in `app.rs` (one panel at a time with the
+      built-in panels, lock, `queue_replace` shared with the built-in panel), the interface in
+      `docs/interfaces/actions.md` with four examples on `ui.sock` (run by the overlay's tests, skipped by the program's
+      and the forward's), `sources_stay_apart` knows `panel_link.rs` (PRIMARY asked only there and in `act.rs`), rule in
+      `docs/agents/wayland-ui.md` and the rule map. A failed read (window check or output) gives nothing and may be
+      asked again; only a successful read counts. No deps rule and no unit changed (`systemd-analyze --offline`:
+      dictate-ui 1.4, dictate-actions 1.2, dictate 5.9). Checks: `check.sh --only
+      fmt,xref,deps,licenses,clippy,unit,gui,wayland` green (2695 s: clippy 562, unit 965, wayland 537, gui 223); no
+      new entry under `/tmp` after the unit run. Main merged in after PR #98 (the two flaky tests). Open for 9c-2b-2:
+      everything of its item above; the panel program is the first real client of the session, so the window check runs
+      against a real niri only there (`tests/wayland/actions.sh`).
 
 ### Block 10: Tool: palette (`pal_*`)
 
