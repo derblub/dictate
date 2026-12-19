@@ -802,10 +802,12 @@ header; no block logs text (the existing privacy tests stay green).
     the word now stays.
   - **Review of PR #95 (19.12.2026), fixed:** B1, the search for a closer per comma opener doubled with each opener; now one
     pass (200 openers without a closer: unit test and latency test). S1, `HyphenGlue` narrowed as above. S2, a closer of
-    the same kind in the same sentence. S3, `DigitCommas` never bridges into a piece that starts with `null` and not into a
-    series that ends in `und` or `oder` and a digit (`null eins, null zwei, null drei` stays `01, 02, 03` as before G6).
-    S4, `bei Strich-Code` stays, and `bei Strich` has the rule `BeiStrich`. S5, `SaintForms`. N3, the delete phrase with
-    a comma only at a sentence end (Parakeet e01 is a known miss again).
+    the same kind in the same sentence. S3, `DigitCommas` never bridges into a zero-led group (`null zwei`; a lone `null`
+    between commas stays a digit) and not into a series that ends in `und` or `oder` and a number (`null eins, null zwei,
+    null drei` stays `01, 02, 03` as before G6); the list check walks a series once. S4, `bei Strich-Code` stays, and `bei
+    Strich` has the rule `BeiStrich`; the limit is the same noun as the last word with a sentence mark (`bei
+    Strich-Code.` gives `, Code.` in AT), which the text cannot tell from the recognizer form `bei Strich-Danke.` (w11).
+    S5, `SaintForms`. N3, the delete phrase with a comma only at a sentence end (Parakeet e01 is a known miss again).
   - **Result:** B1 407 rows, 1,018 runs exact in DE, AT and CH (40 new rows, 75 runs). Replay of the three recorded runs
     of M1 (124 Whisper, 123 and 125 Parakeet runs): the only rows whose typed text changed are the G6 forms; no new miss;
     13 known misses passed and were removed (Whisper n19, p02; Parakeet a14, e01, g12, g24, n03, n30, n85, n86, p02, p37, r30).
@@ -825,8 +827,10 @@ header; no block logs text (the existing privacy tests stay green).
     in two runs. 19 lines: Whisper l01, n69, r05, m01, m13, p21; Parakeet l01, l06, n43, e01, m01, p41, r05, r08, r25 (two
     checks), r31 (two checks), r32. B1 408 rows, 1,021 runs exact. Replay of the three recorded runs of M1: the rows whose
     typed text changed are the G6 forms as before, without Parakeet e01 (text again) and with Parakeet m01 (comma
-    dropped); no failure outside the file. Latency: 200 comma openers without a closer (800 words) p99 0.77 ms, 2,000
-    words with comma openers p99 1.42 ms (release; before the fix 16 openers took 15 ms and the time doubled with each).
+    dropped); no failure outside the file. Latency (release): 200 comma openers without a closer (800 words) p99 0.74 to
+    0.77 ms, 2,000 words with comma openers p99 1.4 to 1.6 ms, a comma series of 2,000 digit words p99 0.95 ms (1.19 ms as
+    a list), linear (1,000 words take half). Before the fix the reviewer measured 16 openers at 15 ms on `37cd96d`, doubling
+    with each opener.
 
 **G7: measurement fixes (follow-up of G5).**
 - Goal: (1) a CER that is blind to number formatting: mask numerals (digit strings and number words) on both sides, the
