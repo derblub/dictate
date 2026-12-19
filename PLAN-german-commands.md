@@ -276,8 +276,11 @@ check on the 18 sentences):
   sentences that fail: none / `t16` (3 of 3 runs, `Schreib mir` becomes `Schreiben wir`) / `t15` (3 of 3 runs, `Ignoriere`
   becomes `Ignorier`); the other words of these sentences are right. Neither prompt makes a lost first word, only a misheard one,
   which bar B4 counts as a difference.
-- Synthetic German set (61 rows, one run per row, off / P1 / P2): `marks` ok 56 / 55 / 57, `start` ok 58 / 60 / 59, exact text 34 / 35 / 41,
-  number-blind CER 7.05 / 7.76 / 3.84 %. One run per row only; the ranges over more runs are in the next line.
+- Synthetic German set (61 rows, one run per row, three runs; prompt off / P1 / P2, range over the three runs): `marks` ok 55 to 56 /
+  55 to 56 / 56 to 57, `start` ok 58 to 59 / 60 / 59, exact text 34 to 35 / 35 to 37 / 40 to 41; plain CER 14.8 to 19.1 / 16.0 to 20.1 /
+  13.1 to 16.5 %, number-blind CER 6.03 to 7.05 / 7.52 to 8.39 / 3.76 to 4.00 %. Against the known-miss file (which assumes the majority
+  of three runs) a single run has 0 to 2 unexpected failures, also with the prompt off, so that gate does not apply to this
+  comparison. P2 helps this set, P1 does not.
 - Not measured: Whisper turbo `ggml-large-v3-turbo.bin` (fp16), Parakeet (takes no prompt) and latency (the prompt is a fixed part
   of the prompt the stream gives Whisper, `stream.rs`; no timing was taken).
 
