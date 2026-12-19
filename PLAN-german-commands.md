@@ -299,7 +299,7 @@ check on the 18 sentences):
 - Not measured: Whisper turbo `ggml-large-v3-turbo.bin` (fp16), Parakeet (takes no prompt) and latency (the prompt is a fixed part
   of the prompt the stream gives Whisper, `stream.rs`; no timing was taken).
 
-Reading for D12: P2 brings the December items over the 95 % target (98.1 to 100 % against 90.4 %) at the price of one misheard first
+Reading for D12 (decided by Daniel, see section 9): P2 brings the December items over the 95 % target (98.1 to 100 % against 90.4 %) at the price of one misheard first
 word in sentence 17 and in two sentences of the read speech set (`t15`, `t16`), which fail the `start` check of B4 with the
 prompt on. P1 is worse on every row of the comparison. The measurement is one speaker, one microphone and 18 dictations, so the effect is
 a hint, not a result.
@@ -1104,7 +1104,7 @@ State of 18.12.2026: D1 to D9 and D11 decided by Daniel; D10 decided by nox (fol
 Decided by Daniel on 19.12.2026 (after M2):
 
 - **Limits of B3 PolySchnack:** Parakeet v3 int8 **≤ 6.5 %** (through dictate, raw 5.86 %), Whisper large-v3-turbo **≤ 9.0 %** (unchanged).
-- **Whisper command prompt (G7 part 2):** measure only, do not switch on; the numbers go to the plan for Daniel to decide (D12).
+- **Whisper command prompt (G7 part 2):** measure only, do not switch on; the numbers go to the plan for Daniel to decide (D12). **D12, decided later the same day:** off by default, offered as a setting the user can switch on, with the neutral prompt P3 (section 3, "Whisper command prompt").
 
 Set by the G7 spec (nox, 19.12.2026): the CER of the bar is the number-blind one (`words_blind`), the plain CER stays as a second column.
 
@@ -1151,4 +1151,4 @@ Decided by Daniel on 18.12.2026 (review of PR #79, block G1):
 | D9 | A "capitalise next word" editing command | not in this block | **decided 18.12.:** not in this block |
 | D10 | Whether the AI prompts must also keep AT and CH words and spellings | follow-up for the AI tool, not part of this block | **decided 18.12. (nox):** a follow-up for the AI tool, not part of the German blocks |
 | D11 | Numbers tied to `voice_commands` (review of PR #81, S9) | own switch | **decided 18.12.:** numbers are formatted also with voice commands off, with their own switch `features.format_numbers`, on by default, on the settings page next to the voice commands (G3) |
-| D12 | Switch a Whisper `initial_prompt` with the command words on by default (G7 part 2) | **not decided; nothing is on.** Prompt P2 (example sentence, end of section 3) lifts the December items from 90.4 % to 98.1 to 100 % and cuts the command words Whisper writes as marks, but changes the first word in sentence 17 of the December dictations and in two sentences of the speech set (`t15`, `t16`; bar B4 counts a misheard first word); P1 (word list) is worse; P3, which has no phrase in common with the dictations, reaches 96.2 % and the same first-word effect, so the gain does not come from the overlap alone. One speaker, 18 dictations | open for Daniel; the options: off (today), P2 as a default for Whisper in German, or P2 only as a setting of the user (`initial_prompt` exists) |
+| D12 | Switch a Whisper `initial_prompt` with the command words on by default (G7 part 2) | Measured, numbers at the end of section 3: P2 and P3 lift the December items (98.1 to 100 % and 96.2 %, off 90.4 %) and bring back the command words Whisper writes as marks, but a prompt changes the first word in sentence 17 of the December dictations and in two sentences of the speech set (`t15`, `t16`; bar B4); P1 (word list) is worse. One speaker, 18 dictations | **decided by Daniel 19.12.:** the prompt stays **off by default** and is offered as a **setting the user can switch on**, with the neutral prompt **P3** (it shares no phrase with the December dictations). Not built in the G7 PR; nox starts the setting as a separate small pull request after the G7 PR is merged |
