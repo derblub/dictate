@@ -211,8 +211,9 @@ mod tests {
     }
 
     /// Alle Module des Binaries (`sources_stay_apart` prüft die Liste gegen den Ordner; ein neues muss dazu)
-    const MODULES: [(&str, &str); 19] = [
+    const MODULES: [(&str, &str); 20] = [
         ("act.rs", include_str!("act.rs")),
+        ("act_view.rs", include_str!("act_view.rs")),
         ("app.rs", include_str!("app.rs")),
         ("clip.rs", include_str!("clip.rs")),
         ("diag.rs", include_str!("diag.rs")),
@@ -239,7 +240,8 @@ mod tests {
     /// beide nur mit einem über den Suchpfad aufgelösten absoluten Pfad (`ui::pal_exec::Exe`/`Launch`, deren Felder nur
     /// `pal_exec` setzen kann): ein `Command::new(exe.path())` in `pal_host.rs` (Kurzläufer) und ein `Action::Spawn` in
     /// `niri.rs` (langlebige Programme, E10); `SpawnSh` nirgends. Die Teile ohne GTK (Bibliothek des Pakets,
-    /// `dictate-gtk-kit`, `ctl.rs` in `dictate-protocol`) starten gar keinen Prozess
+    /// `dictate-gtk-kit`, `ctl.rs` in `dictate-protocol`) und das Fenster der Panels (`dictate-gtk-panel`, block 9c)
+    /// starten gar keinen Prozess
     #[test]
     fn no_shell_anywhere() {
         const SHELLS: [&str; 5] = ["sh", "bash", "zsh", "dash", "fish"];
@@ -279,9 +281,10 @@ mod tests {
         let niri = code(include_str!("niri.rs"));
         assert!(niri.contains("pub fn spawn_at(path: &Path, launch: Launch)"));
         // die Teile ohne GTK (die Bibliothek dieses Pakets, die Teile in `dictate-gtk-kit` und der Steuer-Socket in
-        // `dictate-protocol`) starten nichts
+        // `dictate-protocol`) und das Fenster der Panels in `dictate-gtk-panel` (bis block 9c `panel.rs` hier) starten
+        // nichts
         let mut seen = 0;
-        for dir in ["src", "../dictate-gtk-kit/src", "../dictate-protocol/src"] {
+        for dir in ["src", "../dictate-gtk-kit/src", "../dictate-gtk-panel/src", "../dictate-protocol/src"] {
             for e in std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir)).unwrap() {
                 let path = e.unwrap().path();
                 // `dictate-protocol` hat nur `ctl.rs` mit dem Kürzel-Client zu diesem Zweck; sein Draht-Client spricht den Daemon

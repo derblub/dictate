@@ -178,7 +178,7 @@ impl PanelUi {
         let enabled = d.items().iter().find(|i| i.id == "symptom").is_some_and(|i| i.enabled);
         self.field.set_sensitive(enabled);
         self.field_box.set_visible(true);
-        self.items.insert("symptom".into(), self.field.clone().upcast());
+        self.shell.items.insert("symptom".into(), self.field.clone().upcast());
     }
 
     fn row(&mut self, r: Row) -> gtk::Box {
@@ -482,7 +482,7 @@ impl PanelUi {
             let set = |c: &str, on: bool| if on { t.head.add_css_class(c) } else { t.head.remove_css_class(c) };
             set("active", active);
             set("bar", active || fresh);
-            self.items.insert(format!("sec:{}", t.section), t.head.clone());
+            self.shell.items.insert(format!("sec:{}", t.section), t.head.clone());
         }
     }
 

@@ -16,7 +16,7 @@ Aus der früheren `CLAUDE.md` (Abschnitt „Arbeitsweise mit Agenten“ und Fall
   `gtk::init` setzt die `app_id` der Fenster (`dictate-panel`, Fensterregel in `niri/dictate-binds.kdl`). Schreibende
   niri-Aktionen (`set_window_height`, `move_window_by`) nur auf das eigene Fenster (`niri::own_window`/`placement`:
   `app_id` **und** eigene PID, Entscheidung 13). Ragt das Panel nach dem Wachsen unten hinaus, schiebt es der Resizer
-  relativ hoch (`niri::shift_into_view`; niri behält die Oberkante und klemmt nicht, `SetFixed` zählt im
+  relativ hoch (`dictate_gtk_kit::panel::shift_into_view`; niri behält die Oberkante und klemmt nicht, `SetFixed` zählt im
   Arbeitsbereich, den IPC nicht nennt). Hover im Panel baut nichts neu auf (`Effect::Highlight`), sonst verschluckt der Neuaufbau Klicks.
   Die Sperre (`lock.rs`) läuft über gio im Hauptthread, Abos nur mit Absender `org.freedesktop.login1`, vor
   `GetSession`; `exit-on-close` aus (sonst endete `dictate-ui` mit 0, ohne Neustart), Neuverbindung mit Backoff.
@@ -39,7 +39,7 @@ Aus der früheren `CLAUDE.md` (Abschnitt „Arbeitsweise mit Agenten“ und Fall
   prüft der Schritt `gui`; seit W6 Block B kommen die Klickziele dort aus dem Lage-Log, nicht aus festen Zahlen.
 - **dictate-ui, Regeln aus W5 (Befehlspalette):** Neue Module in `crates/dictate-ui/src/bin/dictate-ui/` in `MODULES`
   (`sources_stay_apart`). `no_shell_anywhere` erlaubt genau ein `Command::new(exe.path())` (`pal_host.rs`) und genau ein
-  `Action::Spawn` (`niri.rs`), kein `SpawnSh`; die Teile ohne GTK (Bibliothek von `crates/dictate-ui`, `crates/dictate-gtk-kit`, `ctl.rs` in `dictate-protocol`) starten keinen Prozess; Programme nur über die Naht
+  `Action::Spawn` (`niri.rs`), kein `SpawnSh`; die Teile ohne GTK (Bibliothek von `crates/dictate-ui`, `crates/dictate-gtk-kit`, `ctl.rs` in `dictate-protocol`) und das Fenster der Panels (`crates/dictate-gtk-panel`) starten keinen Prozess; Programme nur über die Naht
   `Programs` (Suchpfad, Tests legen ihn auf Fake-Programme, `run.sh` bricht ohne sie ab). Jede niri-Aktion nur mit
   der ID aus dem Kandidaten bzw. dem Fenster vor dem Öffnen, nie „das fokussierte“. Nie `{:?}` auf Palettentypen;
   `CallErr` und `pal::Origin` ohne `Debug`. Jeder Auftrag an eine Bahn in `pal.rs` antwortet genau einmal. In `app.rs`

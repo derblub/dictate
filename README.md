@@ -962,7 +962,8 @@ Start with the logs: `journalctl --user -u dictate -u dictate-ui` (and `-u dicta
 post-processing and text actions). They never contain dictated text, at any log level.
 For more detail set `DICTATE_DEBUG=1` for the daemon (for example with `systemctl --user edit dictate.service`): its log
 then adds timings, character and word counts and engine details, still without the text itself. `DICTATE_LOG` (for
-example `DICTATE_LOG=dictate_ui=debug` for the overlay) sets the level without that switch. The separate programs log
+example `DICTATE_LOG=dictate_ui=debug,dictate_gtk_panel=debug` for the overlay; the panel window logs under
+`dictate_gtk_panel`) sets the level without that switch. The separate programs log
 their socket server (refused connections, a stale socket replaced, too many connections) under the target
 `dictate_socket`, so name it next to the program: `DICTATE_LOG=dictate_text=debug,dictate_socket=debug` (or
 `dictate_actions=debug,dictate_socket=debug`). Selections, clipboard

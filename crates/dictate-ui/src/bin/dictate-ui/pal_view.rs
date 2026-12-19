@@ -184,7 +184,7 @@ impl PanelUi {
         }
         // während der Aufnahme schreibt nur die Stimme in die Zeile
         self.pal_entry.set_editable(view != View::Voice);
-        self.items.insert("input".into(), self.pal_entry.clone().upcast());
+        self.shell.items.insert("input".into(), self.pal_entry.clone().upcast());
         match view {
             View::Voice => self.render_pal_voice(p),
             View::Asking => self.render_pal_asking(p, now),

@@ -24,34 +24,44 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Panel der Textaktionen als schwebendes GTK-Fenster (PLAN-wayland.md 3.3 und 6d Punkt 2): `app_id` `dictate-panel`
-//! (Fensterregel in `niri/dictate-binds.kdl`: schwebend, fokussiert), ohne Fensterdekoration, Inhalt je Zustand aus
-//! dem Automaten `ui::panel`. Gezeichnet wird nur; jede Eingabe (Tasten, Klick, Hover, Fokusverlust, Schließen über
-//! niri) geht als [`UiEv`] über den Kanal an den Hauptthread, nie direkt in den Automaten (keine Wiedereintritte, wenn
-//! GTK beim Neuaufbau Signale schickt).
+//! The window of the panels of the overlay (text actions, diagnosis, command palette) as a floating GTK window: `app_id`
+//! `dictate-panel` (window rule in `niri/dictate-binds.kdl`: floating, focused), no decoration. Phase 1, block 9c of
+//! `PLAN-phase-1-core-split.md` moved the shared shell here from `dictate-ui` (`bin/dictate-ui/panel.rs`), so that the
+//! tools can show the same panel later. It is a crate of its own and not a feature of `dictate-gtk-kit`: with resolver 2
+//! a feature that `dictate-ui` turns on would hold for the whole workspace build, and `dictate-settings` and
+//! `dictate-egui-kit` link the kit and deny `gtk4*` in that build too (decision of 19.12.2026, plan block 9). Only
+//! `dictate-ui` links this crate; it links no compositor client and no protocol crate: the program passes the niri calls
+//! of the height fit in as a [`WindowSizer`] and its message type as `M` (`M: From<UiEv>`, one channel for everything).
+//!
+//! What a panel draws stays with its program: the text actions, the diagnosis (with its field "What is wrong?") and the
+//! command palette (with its input line) live in `dictate-ui`; their entries join the shell through [`Shell::add_entry`].
+//!
+//! Gezeichnet wird nur; jede Eingabe (Tasten, Klick, Hover, Fokusverlust, Schließen über niri) geht als [`UiEv`] über
+//! den Kanal an den Hauptthread, nie direkt in einen Automaten (keine Wiedereintritte, wenn GTK beim Neuaufbau Signale
+//! schickt).
 //!
 //! Bedienelemente sind keine GTK-Knöpfe, sondern nicht fokussierbare Flächen: alle Tasten gehen an den Automaten
 //! (Totzeit, `stale`-Tasten), Maus und Tastatur teilen eine Hervorhebung, ein Klick löst beim Loslassen auf demselben
-//! Element aus. Kein Text ist auswählbar (eine eigene Auswahl übernähme PRIMARY); einzige Ausnahme ist das Eingabefeld
-//! „What is wrong?“ der Diagnose (`field`, Lesart im Kopf von `diag_view.rs`).
+//! Element aus. Kein Text ist auswählbar (eine eigene Auswahl übernähme PRIMARY); einzige Ausnahme sind die Eingabefelder
+//! der Programme ([`Shell::add_entry`]).
 //!
-//! Größe (Entscheidung 13): Breite aus der Fensterregel, Höhe passend zum Inhalt bis [`MAX_HEIGHT`] (darüber scrollt die
-//! Antwort), gesetzt über niri-IPC (`SetWindowHeight` nur auf das eigene Fenster, `niri::own_window`), damit niris
-//! Resize-Shader wirkt. Während des Streamings wächst das Panel nur (kein Springen), beim Zustandswechsel passt es sich
-//! an. Ragt es danach unten aus dem Ausgang, schiebt der Resizer es um den Überstand hoch (`niri::shift_into_view`). Farben aus der Noctalia-Palette (`ui::palette`), Schrift aus GTK, Ecken 12.
+//! Größe (Entscheidung 13): Breite je [`Source`], Höhe passend zum Inhalt bis [`MAX_HEIGHT`] (darüber scrollt der
+//! Inhalt), gesetzt über niri-IPC (`SetWindowHeight` nur auf das eigene Fenster, [`WindowSizer::own_window`]), damit
+//! niris Resize-Shader wirkt. Während des Streamings wächst das Panel nur (kein Springen), beim Zustandswechsel passt es
+//! sich an. Ragt es danach unten aus dem Ausgang, schiebt der Resizer es um den Überstand hoch
+//! ([`dictate_gtk_kit::panel::shift_into_view`]). Farben aus der Noctalia-Palette (`dictate_gtk_kit::palette`), Schrift
+//! aus GTK, Ecken 12.
 //!
 //! Gemeinsame Hülle (PLAN-wayland.md 6e Punkt 3, Entscheidung Daniel 21.11.: dasselbe Fenster `dictate-panel`, ein
 //! Panel zur Zeit): Kopf mit ✕, Zeilen und Knöpfe als [`clickable`] Flächen, Hervorhebung ohne Neuaufbau
-//! ([`PanelUi::highlight_active`]), Lage-Log für Klicktests, Höhe über niri. Was gezeichnet wird, entscheidet die
-//! [`Source`]: Textaktionen hier ([`PanelUi::render`]), die Diagnose in `diag_view.rs`, die Befehlspalette in
-//! `pal_view.rs` (mit der Eingabezeile `PanelUi::pal_entry`, W5).
+//! ([`Shell::highlight_active`]), Lage-Log für Klicktests, Höhe über niri.
 //!
 //! Text der Markierung und der Antwort nie loggen.
 
-use crate::link::Msg;
-use crate::ui::markdown::{self, Block, Look};
-use crate::ui::palette::{Palette, RADIUS, RADIUS_CHIP, RADIUS_CONTROL};
-use crate::ui::panel::{noun, plural, Item, ItemKind, Mods, Panel, Phase, Scroll, Source as TextSource};
+use dictate_gtk_kit::markdown::Look;
+use dictate_gtk_kit::palette::{Palette, RADIUS, RADIUS_CHIP, RADIUS_CONTROL};
+pub use dictate_gtk_kit::panel::Placement;
+use dictate_gtk_kit::panel::{shift_into_view, Item, ItemKind, Mods, Scroll};
 use dictate_guard::SecretText;
 use gtk::prelude::*;
 use gtk::{gdk, glib, pango};
@@ -70,9 +80,9 @@ const WIDTH: i32 = 720;
 const WIDTH_DIAGNOSE: i32 = 800;
 /// Pango setzt beim Umbruch mitten im Wort sonst Trennstriche, die nicht im Text stehen: Bericht und Befehle zeigen genau,
 /// was gesendet wird bzw. dasteht
-pub(crate) const NO_HYPHENS: &str = "insert_hyphens=\"false\"";
+pub const NO_HYPHENS: &str = "insert_hyphens=\"false\"";
 /// Höchste Höhe des Panels in logischen Pixeln (darüber scrollt der Inhalt); höchstens 85 % des Bildschirms
-const MAX_HEIGHT: i32 = 760;
+pub const MAX_HEIGHT: i32 = 760;
 /// Niedrigste Höhe
 const MIN_HEIGHT: i32 = 160;
 /// Abstand zweier Größenänderungen beim Streaming
@@ -123,30 +133,36 @@ pub enum UiEv {
     CloseRequest,
     /// Sekundentakt während der Arbeit
     Tick,
-    /// Diagnose: Inhalt des Eingabefelds geändert (nur echte Eingabe mit Fokus; `Debug` zeigt nur die Länge)
+    /// Diagnose: Inhalt des Eingabefelds geändert (nur echte Eingabe mit Fokus; `Debug` zeigt nur die Länge); kommt
+    /// vom Feld der Diagnose in `dictate-ui`
     FieldText(SecretText),
     /// Diagnose: das Eingabefeld hat den Fokus bekommen (Klick hinein)
     FieldFocus,
     /// Palette: die Eingabezeile hat sich geändert (ohne Text: der Hauptthread liest ihn beim Verarbeiten, sonst überholte
     /// ein Tippereignis im Kanal ein programmatisches Setzen aus Verlauf oder Stimme)
     PalChanged,
-    /// Palette, Abgang: niri hat den durchsichtigen Frame der Öffnung `gen` (`PanelUi::vanish`, Entscheidung 17)
+    /// Palette, Abgang: niri hat den durchsichtigen Frame der Öffnung `gen` (`PanelUi::vanish` in `dictate-ui`, Entscheidung 17)
     Vanished(u64),
 }
 
-/// Tasten, die auch bei fokussiertem Eingabefeld an den Automaten gehen (alle anderen bekommt das Feld)
-const FIELD_KEYS: [&str; 5] = ["Escape", "Return", "KP_Enter", "Tab", "ISO_Left_Tab"];
+/// An entry of the program in the panel (the diagnosis field, the palette's input line): while the user types in it,
+/// it keeps every key except those `to_automaton` names; `keeps_releases`: the releases of the keys it keeps do not go
+/// to the automaton either
+struct Route {
+    entry: glib::WeakRef<gtk::Entry>,
+    to_automaton: fn(&str, gdk::ModifierType) -> bool,
+    keeps_releases: bool,
+}
 
-/// Tasten, die auch bei fokussierter Eingabezeile der Palette an den Automaten gehen (dazu Ctrl+J/M); alle anderen
-/// bekommt die Zeile (Cursor, Löschen, Einfügen, Ctrl+C/G nach L24)
-const PAL_KEYS: [&str; 7] = ["Escape", "Return", "KP_Enter", "Tab", "ISO_Left_Tab", "Up", "Down"];
-
-fn pal_key(name: &str, state: gdk::ModifierType) -> bool {
-    PAL_KEYS.contains(&name) || (state.contains(gdk::ModifierType::CONTROL_MASK) && matches!(name, "j" | "m" | "J" | "M"))
+impl Route {
+    /// Does this entry keep the key `name`?
+    fn keeps(&self, name: &str, state: gdk::ModifierType) -> bool {
+        self.entry.upgrade().is_some_and(|e| typing_in(&e)) && !(self.to_automaton)(name, state)
+    }
 }
 
 /// Liegt der Fokus im Eingabefeld (der `gtk::Entry` selbst hat ihn nie, sondern sein inneres `GtkText`)?
-pub(crate) fn field_has_focus(e: &gtk::Entry) -> bool {
+pub fn field_has_focus(e: &gtk::Entry) -> bool {
     e.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN)
 }
 
@@ -164,37 +180,43 @@ enum ResizeCmd {
     Height(i32),
 }
 
-pub struct PanelUi {
-    pub(crate) window: gtk::Window,
+/// Messages of the program to its main thread: `M::from(UiEv)` wraps the panel's input
+pub trait PanelMsg: From<UiEv> + 'static {}
+impl<M: From<UiEv> + 'static> PanelMsg for M {}
+
+/// The niri calls of the height fit (Entscheidung 13), passed in by the program: only on its own window (`app_id`
+/// **and** its own PID), never without an ID. The thread of the resizer calls them.
+pub trait WindowSizer: Send + 'static {
+    /// niri ID of the own window with `app_id`; `None`: none (not mapped yet)
+    fn own_window(&self, app_id: &str) -> Result<Option<u64>, String>;
+    /// Set the height (logical pixels) of the window `id`
+    fn set_window_height(&self, id: u64, height: i32) -> Result<(), String>;
+    /// Placement of the own window `id`; `None`: gone, not floating or output unknown
+    fn placement(&self, id: u64, app_id: &str) -> Result<Option<Placement>, String>;
+    /// Move the floating window `id` by `dy` logical pixels vertically
+    fn move_window_by(&self, id: u64, dy: f64) -> Result<(), String>;
+}
+
+/// The shared shell of the panel window; the program keeps the parts of its panels next to it
+pub struct Shell<M: PanelMsg> {
+    pub window: gtk::Window,
     title: gtk::Label,
     close_btn: gtk::Box,
-    pub(crate) scroller: gtk::ScrolledWindow,
-    pub(crate) body: gtk::Box,
-    pub(crate) footer: gtk::Box,
-    /// Eingabefeld „What is wrong?“ der Diagnose: fester Platz zwischen Kopf und Scrollbereich, außerhalb jedes
-    /// Neuaufbaus (behält Fokus und Cursor), nur in der Vorschau sichtbar (`diag_view.rs`)
-    pub(crate) field_box: gtk::Box,
-    pub(crate) field: gtk::Entry,
-    field_changed: glib::SignalHandlerId,
-    /// Eingabezeile der Befehlspalette: fester Platz zwischen Kopf und Scrollbereich, außerhalb jedes Neuaufbaus, nur
-    /// bei der Quelle Palette sichtbar (`pal_view.rs`)
-    pub(crate) pal_box: gtk::Box,
-    pub(crate) pal_entry: gtk::Entry,
-    pal_changed: glib::SignalHandlerId,
-    /// Teile der Palette, die ohne Neuaufbau nachgezogen werden (Aufnahme, Pegel)
-    pub(crate) pal: crate::pal_view::PalParts,
-    /// Antwort (Arbeit, Ergebnis): wird beim Streaming allein neu aufgebaut
-    doc: Option<gtk::Box>,
-    pub(crate) secs: Option<gtk::Label>,
-    /// Hinweis unter den Aktionen (hängt von der Hervorhebung ab)
-    hint: Option<gtk::Label>,
+    /// Kopf, Felder der Programme, Scrollbereich, Fuß
+    outer: gtk::Box,
+    pub scroller: gtk::ScrolledWindow,
+    pub body: gtk::Box,
+    pub footer: gtk::Box,
+    /// Eingabefelder der Programme ([`Shell::add_entry`]), in der Reihenfolge ihres Eintrags
+    routes: Rc<RefCell<Vec<Route>>>,
+    pub secs: Option<gtk::Label>,
     /// Sperr-Erkennung aus: Zeile im Panel (Markierung und Antwort werden beim Sperren nicht gelöscht)
     lock_off: bool,
     secs_timer: Option<glib::SourceId>,
-    pub(crate) items: HashMap<String, gtk::Widget>,
+    pub items: HashMap<String, gtk::Widget>,
     css: gtk::CssProvider,
-    pub(crate) palette: Palette,
-    pub(crate) tx: async_channel::Sender<Msg>,
+    pub palette: Palette,
+    pub tx: async_channel::Sender<M>,
     resize: std::sync::mpsc::Sender<ResizeCmd>,
     /// Zuletzt verlangte Höhe und Zeitpunkt (Streaming: höchstens alle [`RESIZE_EVERY`])
     height: Option<i32>,
@@ -203,16 +225,10 @@ pub struct PanelUi {
     /// läuft einmal ab)
     resize_later: Rc<std::cell::Cell<bool>>,
     /// Quelle und Ansicht des letzten Neuaufbaus (`None`: verborgen); ein Wechsel stellt Scroll und Höhe neu
-    pub(crate) shown: Option<(Source, String)>,
-    /// Codeblöcke, deren Copy gerade gelang („Copied“ für 1,5 s)
-    copied: Rc<RefCell<HashMap<usize, glib::SourceId>>>,
-    /// Diagnose, Vorschau: der gezeichnete Bericht (bleibt bei ↑/↓ stehen, siehe `diag_view.rs`)
-    pub(crate) report: Option<crate::diag_view::Report>,
-    /// Abgang der Palette: Frame-Uhr und Handler, der auf den durchsichtigen Frame wartet (`pal_view.rs`)
-    pub(crate) vanish_wait: Rc<RefCell<Option<(gdk::FrameClock, glib::SignalHandlerId)>>>,
+    pub shown: Option<(Source, String)>,
 }
 
-pub(crate) fn clickable(w: &impl IsA<gtk::Widget>, id: &str, tx: &async_channel::Sender<Msg>) {
+pub fn clickable<M: PanelMsg>(w: &impl IsA<gtk::Widget>, id: &str, tx: &async_channel::Sender<M>) {
     let w = w.as_ref();
     let click = gtk::GestureClick::new();
     click.set_button(1);
@@ -221,20 +237,20 @@ pub(crate) fn clickable(w: &impl IsA<gtk::Widget>, id: &str, tx: &async_channel:
         // nur wenn Druck und Loslassen auf demselben Element liegen
         let inside = ww.upgrade().is_some_and(|w| x >= 0.0 && y >= 0.0 && x <= f64::from(w.width()) && y <= f64::from(w.height()));
         if inside {
-            let _ = tx2.send_blocking(Msg::Panel(UiEv::Activate(id2.clone())));
+            let _ = tx2.send_blocking(M::from(UiEv::Activate(id2.clone())));
         }
     });
     w.add_controller(click);
     let motion = gtk::EventControllerMotion::new();
     let (tx3, id3) = (tx.clone(), id.to_string());
     motion.connect_enter(move |_, _, _| {
-        let _ = tx3.send_blocking(Msg::Panel(UiEv::Hover(Some(id3.clone()))));
+        let _ = tx3.send_blocking(M::from(UiEv::Hover(Some(id3.clone()))));
     });
     w.add_controller(motion);
     w.set_cursor_from_name(Some("pointer"));
 }
 
-pub(crate) fn label(text: &str, classes: &[&str]) -> gtk::Label {
+pub fn label(text: &str, classes: &[&str]) -> gtk::Label {
     let l = gtk::Label::new(Some(text));
     l.set_xalign(0.0);
     l.set_wrap(true);
@@ -246,35 +262,35 @@ pub(crate) fn label(text: &str, classes: &[&str]) -> gtk::Label {
     l
 }
 
-pub(crate) fn markup(m: &str, classes: &[&str]) -> gtk::Label {
+pub fn markup(m: &str, classes: &[&str]) -> gtk::Label {
     let l = label("", classes);
     l.set_markup(m);
     l
 }
 
-pub(crate) fn clear(b: &gtk::Box) {
+pub fn clear(b: &gtk::Box) {
     while let Some(c) = b.first_child() {
         b.remove(&c);
     }
 }
 
-pub(crate) fn hbox(spacing: i32) -> gtk::Box {
+pub fn hbox(spacing: i32) -> gtk::Box {
     gtk::Box::new(gtk::Orientation::Horizontal, spacing)
 }
 
-pub(crate) fn vbox(spacing: i32) -> gtk::Box {
+pub fn vbox(spacing: i32) -> gtk::Box {
     gtk::Box::new(gtk::Orientation::Vertical, spacing)
 }
 
-pub(crate) fn chip(key: &str) -> gtk::Label {
+pub fn chip(key: &str) -> gtk::Label {
     let l = gtk::Label::new(Some(key));
     l.add_css_class("dp-chip");
     l.set_valign(gtk::Align::Center);
     l
 }
 
-impl PanelUi {
-    pub fn new(tx: async_channel::Sender<Msg>, palette: Palette) -> PanelUi {
+impl<M: PanelMsg> Shell<M> {
+    pub fn new(tx: async_channel::Sender<M>, palette: Palette, sizer: impl WindowSizer) -> Shell<M> {
         let window = gtk::Window::new();
         window.set_title(Some("dictate: text actions"));
         window.set_decorated(false);
@@ -307,118 +323,63 @@ impl PanelUi {
         scroller.set_child(Some(&body));
         let footer = hbox(8);
         footer.add_css_class("dp-footer");
-        // Eingabefeld der Diagnose (siehe `field_box`)
-        let field_box = vbox(6);
-        field_box.add_css_class("dp-field-box");
-        field_box.append(&label("WHAT IS WRONG?", &["dp-group-plain"]));
-        let field = gtk::Entry::new();
-        field.add_css_class("dp-field");
-        field.set_placeholder_text(Some("Optional: the problem in a few words"));
-        // kein Undo: Strg+Z holte sonst nach Schließen oder Sperre (Feld geleert) ein altes Symptom zurück
-        field.set_enable_undo(false);
-        // Eingabemethoden (fcitx5, ibus) sollen das ungefilterte Symptom nicht lernen (Durchsicht W4, F3)
-        field.set_input_hints(gtk::InputHints::PRIVATE);
-        field_box.append(&field);
-        field_box.append(&label("Tab or click to type. Enter applies it to the report below, Esc discards the change.", &["dp-meta"]));
-        field_box.set_visible(false);
-        let (t6, fw) = (tx.clone(), field.downgrade());
-        let field_changed = field.connect_changed(move |e| {
-            // nur echte Eingabe (Fokus im Feld); programmatisches `set_text` blockiert den Handler zusätzlich
-            if fw.upgrade().is_some_and(|f| field_has_focus(&f)) {
-                let _ = t6.send_blocking(Msg::Panel(UiEv::FieldText(SecretText::new(e.text().to_string()))));
-            }
-        });
-        let focus = gtk::EventControllerFocus::new();
-        let t7 = tx.clone();
-        focus.connect_enter(move |_| {
-            let _ = t7.send_blocking(Msg::Panel(UiEv::FieldFocus));
-        });
-        field.add_controller(focus);
-        // Eingabezeile der Palette (siehe `pal_box`): wie das Feld der Diagnose ohne Undo, privat für Eingabemethoden,
-        // höchstens so lang wie die Eingabe im Daemon
-        let pal_box = vbox(6);
-        pal_box.add_css_class("dp-field-box");
-        let pal_entry = gtk::Entry::new();
-        pal_entry.add_css_class("dp-field");
-        pal_entry.set_placeholder_text(Some("Search windows, apps and projects, or type a command"));
-        pal_entry.set_max_length(i32::try_from(crate::ui::cmdpal::MAX_INPUT).unwrap_or(i32::MAX));
-        pal_entry.set_enable_undo(false);
-        pal_entry.set_input_hints(gtk::InputHints::PRIVATE);
-        pal_box.append(&pal_entry);
-        pal_box.set_visible(false);
-        let t8 = tx.clone();
-        let pal_changed = pal_entry.connect_changed(move |_| {
-            // programmatisches Setzen blockiert den Handler (`set_pal_text`)
-            let _ = t8.send_blocking(Msg::Panel(UiEv::PalChanged));
-        });
         outer.append(&header);
-        outer.append(&pal_box);
-        outer.append(&field_box);
         outer.append(&scroller);
         outer.append(&footer);
         window.set_child(Some(&outer));
 
-        // Tasten im Capture: vor jedem Kind, alle gehen an den Automaten. Ausnahme: liegt der Fokus im Eingabefeld der
-        // Diagnose, bekommt das Feld alle Tasten außer `FIELD_KEYS`, und der Automat sieht sie nicht (ein „c“ im Feld
-        // löste sonst Copy aus). Ebenso die Eingabezeile der Palette mit ihrer eigenen Liste (`PAL_KEYS`). Das Loslassen
-        // geht wie bisher an den Automaten, außer im Feld der Diagnose (für die Palette speist es nur die Totzeit,
-        // `Gate::release`). Entschieden wird hier synchron am Fokus, nicht am Zustand des Automaten.
+        // Tasten im Capture: vor jedem Kind, alle gehen an den Automaten. Ausnahme: liegt der Fokus in einem Eingabefeld
+        // des Programms ([`Shell::add_entry`]), bekommt das Feld alle Tasten außer seinen `to_automaton`, und der
+        // Automat sieht sie nicht (ein „c“ im Feld der Diagnose löste sonst Copy aus). Das Loslassen geht an den
+        // Automaten, außer bei einem Feld mit `keeps_releases` (das der Diagnose; für die Palette speist es nur die
+        // Totzeit, `Gate::release`). Entschieden wird hier synchron am Fokus, nicht am Zustand des Automaten.
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let (t2, fw2, pw2) = (tx.clone(), field.downgrade(), pal_entry.downgrade());
+        let routes: Rc<RefCell<Vec<Route>>> = Rc::default();
+        let (t2, r2) = (tx.clone(), routes.clone());
         keys.connect_key_pressed(move |_, key, _, state| {
             let Some(name) = key.name() else { return glib::Propagation::Stop };
-            if fw2.upgrade().is_some_and(|f| typing_in(&f)) && !FIELD_KEYS.contains(&name.as_str()) {
+            if r2.borrow().iter().any(|r| r.keeps(&name, state)) {
                 return glib::Propagation::Proceed;
             }
-            if pw2.upgrade().is_some_and(|e| typing_in(&e)) && !pal_key(&name, state) {
-                return glib::Propagation::Proceed;
-            }
-            let _ = t2.send_blocking(Msg::Panel(UiEv::Key { name: name.to_string(), mods: mods(state), down: true }));
+            let _ = t2.send_blocking(M::from(UiEv::Key { name: name.to_string(), mods: mods(state), down: true }));
             glib::Propagation::Stop
         });
-        let (t3, fw3) = (tx.clone(), field.downgrade());
+        let (t3, r3) = (tx.clone(), routes.clone());
         keys.connect_key_released(move |_, key, _, state| {
             let Some(name) = key.name() else { return };
-            if fw3.upgrade().is_some_and(|f| typing_in(&f)) && !FIELD_KEYS.contains(&name.as_str()) {
+            if r3.borrow().iter().any(|r| r.keeps_releases && r.keeps(&name, state)) {
                 return;
             }
-            let _ = t3.send_blocking(Msg::Panel(UiEv::Key { name: name.to_string(), mods: mods(state), down: false }));
+            let _ = t3.send_blocking(M::from(UiEv::Key { name: name.to_string(), mods: mods(state), down: false }));
         });
         window.add_controller(keys);
         let t4 = tx.clone();
         window.connect_is_active_notify(move |w| {
             if !w.is_active() && w.is_visible() {
-                let _ = t4.send_blocking(Msg::Panel(UiEv::FocusLost));
+                let _ = t4.send_blocking(M::from(UiEv::FocusLost));
             }
         });
         let t5 = tx.clone();
         window.connect_close_request(move |_| {
-            let _ = t5.send_blocking(Msg::Panel(UiEv::CloseRequest));
+            let _ = t5.send_blocking(M::from(UiEv::CloseRequest));
             glib::Propagation::Stop
         });
 
         let css = gtk::CssProvider::new();
         gtk::style_context_add_provider_for_display(&WidgetExt::display(&window), &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
         let (rtx, rrx) = std::sync::mpsc::channel::<ResizeCmd>();
-        std::thread::Builder::new().name("panel-size".into()).spawn(move || resizer(rrx)).expect("thread");
-        let ui = PanelUi {
+        std::thread::Builder::new().name("panel-size".into()).spawn(move || resizer(rrx, sizer)).expect("thread");
+        let ui = Shell {
             window,
             title,
             close_btn,
+            outer,
             scroller,
             body,
             footer,
-            field_box,
-            field,
-            field_changed,
-            pal_box,
-            pal_entry,
-            pal_changed,
-            pal: Default::default(),
-            doc: None,
+            routes,
             secs: None,
-            hint: None,
             lock_off: false,
             secs_timer: None,
             items: HashMap::new(),
@@ -430,9 +391,6 @@ impl PanelUi {
             resized_at: None,
             resize_later: Rc::new(std::cell::Cell::new(false)),
             shown: None,
-            copied: Rc::new(RefCell::new(HashMap::new())),
-            report: None,
-            vanish_wait: Rc::new(RefCell::new(None)),
         };
         ui.set_palette(palette);
         ui
@@ -443,7 +401,7 @@ impl PanelUi {
         std::mem::replace(&mut self.lock_off, off) != off
     }
 
-    pub(crate) fn lock_off(&self) -> bool {
+    pub fn lock_off(&self) -> bool {
         self.lock_off
     }
 
@@ -452,104 +410,59 @@ impl PanelUi {
     }
 
     pub fn update_palette(&mut self, p: Palette) {
-        // der Bericht trägt Farben im Markup: beim nächsten Zeichnen neu
-        self.report = None;
         self.palette = p.clone();
         self.set_palette(p);
     }
 
-    pub(crate) fn look(&self) -> Look {
+    pub fn look(&self) -> Look {
         let p = &self.palette;
         Look { tail: p.on_surface_variant.hex(), code_bg: p.outline_variant.hex(), mono: "monospace".into(), error: p.error.hex(), accent: p.primary.hex() }
     }
 
+    /// Zeigen; Felder, die nur eine Quelle hat, setzt das Programm vorher sichtbar (sonst misst niri die erste Höhe
+    /// ohne sie)
     pub fn show(&mut self, source: Source) {
-        // nach einem Abgang der Palette wieder deckend (vor dem Zeigen, nie in `hide`: ein deckender Frame vor dem
-        // Verbergen wäre wieder im Bild)
-        self.stop_vanish();
-        self.window.set_opacity(1.0);
         self.window.set_title(Some(source.window_title()));
         self.window.set_default_size(source.width(), -1);
-        // die Eingabezeile nur bei der Palette (vor dem Zeigen: sonst misst niri die erste Höhe ohne sie)
-        self.pal_box.set_visible(source == Source::Palette);
         self.height = None;
         self.window.present();
         let _ = self.resize.send(ResizeCmd::Mapped);
         info!("panel shown");
     }
 
+    /// Verbergen und leeren; die Teile der Programme leeren diese selbst
     pub fn hide(&mut self) {
         self.stop_secs();
-        self.stop_vanish();
         // Fokus abgeben: GTK behielte ihn sonst an einem Feld, das das nächste Panel verbirgt (siehe `typing_in`)
         gtk::prelude::GtkWindowExt::set_focus(&self.window, None::<&gtk::Widget>);
         self.window.set_visible(false);
-        self.set_field_text("");
-        self.field_box.set_visible(false);
-        self.set_pal_text("");
-        self.pal_entry.set_editable(true);
-        self.pal_box.set_visible(false);
-        self.pal = Default::default();
         clear(&self.body);
         clear(&self.footer);
-        self.doc = None;
-        self.hint = None;
-        self.report = None;
         self.items.clear();
-        for (_, id) in self.copied.borrow_mut().drain() {
-            id.remove();
-        }
         self.shown = None;
         debug!("panel hidden");
     }
 
-    /// Text des Eingabefelds setzen, ohne dass `changed` ihn als Eingabe meldet
-    pub(crate) fn set_field_text(&self, t: &str) {
-        if self.field.text() == t {
-            return;
-        }
-        self.field.block_signal(&self.field_changed);
-        self.field.set_text(t);
-        self.field.unblock_signal(&self.field_changed);
-    }
-
-    /// Text der Eingabezeile der Palette setzen (Verlauf, Stimme, Leeren), ohne dass `changed` ihn als Eingabe meldet;
-    /// der Cursor steht danach am Ende
-    pub(crate) fn set_pal_text(&self, t: &str) {
-        if self.pal_entry.text() != t {
-            self.pal_entry.block_signal(&self.pal_changed);
-            self.pal_entry.set_text(t);
-            self.pal_entry.unblock_signal(&self.pal_changed);
-        }
-        self.pal_entry.set_position(-1);
-    }
-
-    /// Fokus ins Eingabefeld (Cursor ans Ende) bzw. heraus (`Effect::Field`)
-    pub fn field_focus(&self, on: bool) {
-        if on {
-            if !field_has_focus(&self.field) {
-                // ohne Markieren: `grab_focus` markierte den ganzen Inhalt (`gtk-entry-select-on-focus`), und die
-                // Markierung böte das ungefilterte Symptom als PRIMARY an (Durchsicht W4, F1)
-                self.field.grab_focus_without_selecting();
-            }
-            self.field.set_position(-1);
-        } else if field_has_focus(&self.field) {
-            gtk::prelude::GtkWindowExt::set_focus(&self.window, None::<&gtk::Widget>);
-        }
+    /// Ein Eingabefeld des Programms (`slot`: seine Box mit `entry`) zwischen Kopf und Scrollbereich, außerhalb jedes
+    /// Neuaufbaus (behält Fokus und Cursor); Reihenfolge wie die Aufrufe. Während der User darin tippt, bekommt es
+    /// alle Tasten außer denen, die `to_automaton` nennt ([`Route`])
+    pub fn add_entry(&self, slot: &impl IsA<gtk::Widget>, entry: &gtk::Entry, to_automaton: fn(&str, gdk::ModifierType) -> bool, keeps_releases: bool) {
+        self.outer.insert_child_after(slot, self.scroller.prev_sibling().as_ref());
+        self.routes.borrow_mut().push(Route { entry: entry.downgrade(), to_automaton, keeps_releases });
     }
 
     /// Sekundentakt (`UiEv::Tick`) starten, falls er nicht läuft
-    pub(crate) fn start_secs(&mut self) {
+    pub fn start_secs(&mut self) {
         if self.secs_timer.is_none() {
             let tx = self.tx.clone();
             self.secs_timer = Some(glib::timeout_add_local(Duration::from_secs(1), move || {
-                let _ = tx.send_blocking(Msg::Panel(UiEv::Tick));
+                let _ = tx.send_blocking(M::from(UiEv::Tick));
                 glib::ControlFlow::Continue
             }));
         }
     }
 
-    pub(crate) fn stop_secs(&mut self) {
+    pub fn stop_secs(&mut self) {
         if let Some(id) = self.secs_timer.take() {
             id.remove();
         }
@@ -558,13 +471,13 @@ impl PanelUi {
 
     /// Neuaufbau beginnen: Inhalt, Knöpfe und Bedienflächen leeren (✕ bleibt). `true`: Quelle oder Ansicht hat
     /// gewechselt
-    pub(crate) fn begin(&mut self, source: Source, view: String) -> bool {
+    pub fn begin(&mut self, source: Source, view: String) -> bool {
         self.begin_keeping(source, view, None)
     }
 
     /// Wie [`Self::begin`], aber `keep` (ein Kind des Inhalts) bleibt stehen, samt seiner gemessenen Größe (Bericht der
     /// Diagnose bei ↑/↓)
-    pub(crate) fn begin_keeping(&mut self, source: Source, view: String, keep: Option<&gtk::Widget>) -> bool {
+    pub fn begin_keeping(&mut self, source: Source, view: String, keep: Option<&gtk::Widget>) -> bool {
         let key = Some((source, view));
         let changed = self.shown != key;
         self.shown = key;
@@ -578,21 +491,16 @@ impl PanelUi {
                     }
                 }
             }
-            None => {
-                clear(&self.body);
-                self.report = None;
-            }
+            None => clear(&self.body),
         }
         clear(&self.footer);
-        self.doc = None;
-        self.hint = None;
         self.items.clear();
         self.items.insert("close".into(), self.close_btn.clone().upcast());
         changed
     }
 
     /// Neuaufbau abschließen: Hervorhebung, beim Wechsel nach oben, Höhe (`shrink`: auch kleiner), Lage-Log
-    pub(crate) fn finish(&mut self, active: Option<&str>, changed: bool, shrink: bool) {
+    pub fn finish(&mut self, active: Option<&str>, changed: bool, shrink: bool) {
         self.highlight_active(active);
         if changed {
             self.scroller.vadjustment().set_value(0.0);
@@ -601,63 +509,13 @@ impl PanelUi {
         self.log_layout();
     }
 
-    pub(crate) fn set_title(&self, t: &str) {
+    pub fn set_title(&self, t: &str) {
         self.title.set_text(&t.to_uppercase());
-    }
-
-    /// Inhalt der Textaktionen ganz neu aufbauen
-    pub fn render(&mut self, p: &Panel) {
-        let phase_changed = self.begin(Source::Actions, format!("{:?}", p.phase));
-        if p.phase != Phase::Working {
-            self.stop_secs();
-        }
-        let title = match (p.phase, &p.action) {
-            (Phase::Working | Phase::Result, Some(a)) => a.label.clone(),
-            (Phase::Error, Some(a)) if p.err.as_ref().is_some_and(|e| e.retry) => a.label.clone(),
-            _ => match p.source {
-                TextSource::Selection => "Text actions",
-                TextSource::Question => "Ask",
-                TextSource::Clipboard => "Explain clipboard",
-            }
-            .to_string(),
-        };
-        self.set_title(&title);
-        match p.phase {
-            Phase::Closed => {}
-            Phase::Grabbing => {
-                let what = match p.source {
-                    TextSource::Selection => "Reading the selection…",
-                    TextSource::Question => "Checking the question…",
-                    TextSource::Clipboard => "Reading the clipboard…",
-                };
-                self.body.append(&label(what, &["dp-soft"]));
-            }
-            Phase::Select => self.render_select(p),
-            Phase::Working => self.render_working(p),
-            Phase::Result => self.render_result(p),
-            Phase::Error => self.render_error(p),
-        }
-        if self.lock_off && p.phase != Phase::Closed {
-            let l = label(
-                &format!("Lock detection is off: the {} and the answer are not cleared when the screen locks.", noun(p.source)),
-                &["dp-meta", "dp-error"],
-            );
-            l.set_margin_top(12);
-            self.body.append(&l);
-            debug!("panel: lock detection off notice shown");
-        }
-        self.render_buttons(p);
-        if let Some(h) = &self.hint {
-            h.set_text(&select_hint(p));
-        }
-        // Beim Zustandswechsel passt sich die Höhe an; beim Start der Arbeit schrumpft sie nicht (die Antwort wächst
-        // gleich wieder hinein)
-        self.finish(p.active.as_deref(), phase_changed, phase_changed && p.phase != Phase::Working);
     }
 
     /// Nur mit Debug-Log (Prüfschritt `wayland`): Lage der Bedienflächen im Fenster nach dem übernächsten Bild, damit
     /// der Test mit der Maus genau trifft. Nur Kennungen und Zahlen, nie Inhalt.
-    pub(crate) fn log_layout(&self) {
+    pub fn log_layout(&self) {
         if !tracing::enabled!(tracing::Level::DEBUG) {
             return;
         }
@@ -680,249 +538,7 @@ impl PanelUi {
         });
     }
 
-    fn render_select(&mut self, p: &Panel) {
-        let Some(g) = &p.grab else { return };
-        let soft = self.palette.on_surface_variant.hex();
-        let info = if p.source == TextSource::Question {
-            format!("<b>Your question</b><span foreground=\"{soft}\">, {}</span>", plural(g.chars, "character", "characters"))
-        } else {
-            let from = match p.source {
-                TextSource::Clipboard => " from the clipboard".to_string(),
-                _ => p.target.app_id.as_deref().map(|a| format!(" from {a}")).unwrap_or_default(),
-            };
-            format!(
-                "<b>{}</b><span foreground=\"{soft}\">, {}{}</span>",
-                plural(g.chars, "character", "characters"),
-                plural(g.lines, "line", "lines"),
-                markdown::esc(&from)
-            )
-        };
-        self.body.append(&markup(&info, &[]));
-        if !g.any_allowed() && !g.secret.is_empty() {
-            let b = vbox(8);
-            b.add_css_class("dp-secret");
-            b.set_margin_top(16);
-            b.append(&label("Nothing was sent", &["dp-strong"]));
-            for k in &g.secret {
-                b.append(&label(&secret_name(k), &["dp-error"]));
-            }
-            let why = match (p.source, g.cloud) {
-                (TextSource::Question, _) => format!(
-                    "Your AI server is in the cloud ({}), so a question with a secret is not sent. Ask again without the secret, or switch to a local server.",
-                    g.host
-                ),
-                (TextSource::Clipboard, _) => format!(
-                    "Your AI server is in the cloud ({}), so clipboard text with a secret is not sent. Copy the text without the secret, or switch to a local server.",
-                    g.host
-                ),
-                (TextSource::Selection, true) => format!(
-                    "Your AI server is in the cloud ({}), so actions are off for selections with secrets. Select the text without the secret, or switch to a local server.",
-                    g.host
-                ),
-                (TextSource::Selection, false) => {
-                    "Actions are off for selections with secrets (Settings › Actions › Privacy). Select the text without the secret.".to_string()
-                }
-            };
-            b.append(&label(&why, &["dp-soft"]));
-            self.body.append(&b);
-            return;
-        }
-        let where_ = if g.cloud {
-            format!("Sends to <b>{}</b> when you pick an action", markdown::esc(&g.host))
-        } else {
-            format!("Runs on <b>{}</b>", markdown::esc(&g.host))
-        };
-        let w = markup(&where_, &["dp-soft"]);
-        w.set_margin_top(4);
-        self.body.append(&w);
-        if !g.secret.is_empty() {
-            let names: Vec<String> = g.secret.iter().map(|k| secret_name(k)).collect();
-            let l = label(&format!("Contains: {}. It stays on this machine.", names.join(", ")), &["dp-soft"]);
-            l.set_margin_top(4);
-            self.body.append(&l);
-        }
-        let pv = vbox(4);
-        pv.add_css_class("dp-preview");
-        pv.set_margin_top(16);
-        pv.append(&label(&g.preview, &[]));
-        let shown = g.preview.lines().count() as u64;
-        if g.lines > shown {
-            pv.append(&label(&plural(g.lines - shown, "more line", "more lines"), &["dp-meta"]));
-        }
-        self.body.append(&pv);
-        if g.actions.is_empty() {
-            self.body.append(&label("No actions configured. Open Settings › Actions.", &["dp-soft"]));
-        }
-        let items = p.items();
-        for (replace, head) in [(false, "Answer in this panel"), (true, "Replace the selection")] {
-            let list: Vec<_> = g.actions.iter().filter(|a| a.replaces() == replace).collect();
-            if list.is_empty() {
-                continue;
-            }
-            let base = group_model(&list);
-            let h = hbox(8);
-            h.add_css_class("dp-group");
-            let hl = label(&head.to_uppercase(), &[]);
-            hl.set_hexpand(true);
-            h.append(&hl);
-            h.append(&label(&base, &["dp-meta"]));
-            self.body.append(&h);
-            for a in list {
-                let id = format!("action:{}", a.name);
-                let Some(it) = items.iter().find(|i| i.id == id) else { continue };
-                let row = hbox(16);
-                row.add_css_class("dp-row");
-                if !it.enabled {
-                    row.add_css_class("disabled");
-                }
-                row.append(&chip(&a.key));
-                let l = label(&a.label, &[]);
-                l.set_hexpand(true);
-                l.set_valign(gtk::Align::Center);
-                row.append(&l);
-                if !a.allowed {
-                    row.append(&label("Blocked", &["dp-meta"]));
-                } else if !a.model.is_empty() && a.model != base {
-                    row.append(&label(&a.model, &["dp-meta"]));
-                }
-                if it.enabled {
-                    clickable(&row, &id, &self.tx);
-                }
-                self.items.insert(id, row.clone().upcast());
-                self.body.append(&row);
-            }
-        }
-        let l = label(&select_hint(p), &["dp-meta"]);
-        l.set_margin_top(16);
-        self.body.append(&l);
-        self.hint = Some(l);
-    }
-
-    /// Frage der Palette über der Antwort: eine Zeile, gekürzt, damit klar ist, worauf geantwortet wird (Lua
-    /// `question_line`)
-    fn question_line(&self, p: &Panel) {
-        if p.source != TextSource::Question || p.question.trim().is_empty() {
-            return;
-        }
-        let mut q = p.question.split_whitespace().collect::<Vec<_>>().join(" ");
-        if q.chars().count() > 160 {
-            let mut cut: String = q.chars().take(157).collect();
-            cut.push('…');
-            dictate_guard::wipe(&mut q);
-            q = cut;
-        }
-        let l = label(&q, &["dp-soft"]);
-        l.set_margin_bottom(16);
-        self.body.append(&l);
-        dictate_guard::wipe(&mut q);
-    }
-
-    fn render_working(&mut self, p: &Panel) {
-        let Some(a) = &p.action else { return };
-        let g = p.grab.as_ref();
-        self.question_line(p);
-        let title = if a.replaces() || a.name.starts_with("mode:") {
-            format!("Rewriting {}", plural(g.map_or(0, |g| g.chars), "character", "characters"))
-        } else if p.text.is_empty() {
-            "Waiting for the answer".to_string()
-        } else {
-            "Answering".to_string()
-        };
-        let row = hbox(16);
-        let t = label(&title, &["dp-soft"]);
-        t.set_hexpand(true);
-        row.append(&t);
-        let secs = label("", &["dp-meta"]);
-        row.append(&secs);
-        self.body.append(&row);
-        self.secs = Some(secs);
-        self.update_secs(p);
-        self.start_secs();
-        let doc = vbox(0);
-        doc.set_margin_top(16);
-        self.body.append(&doc);
-        self.doc = Some(doc);
-        self.fill_doc(p, true);
-    }
-
-    /// Sekunden im Kopf (Sekundentakt)
-    pub fn update_secs(&self, p: &Panel) {
-        if let (Some(l), Some(t0)) = (&self.secs, p.run_started) {
-            let host = p.grab.as_ref().map(|g| g.host.as_str()).unwrap_or("");
-            l.set_text(&format!("{host} · {} s", t0.elapsed().as_secs()));
-        }
-    }
-
-    fn render_result(&mut self, p: &Panel) {
-        self.question_line(p);
-        let replace = p.result_output.as_deref() == Some("replace");
-        let head = if replace {
-            label(if !p.diff.is_empty() && p.show_marks { "NEW TEXT, CHANGES MARKED" } else { "NEW TEXT" }, &["dp-group-accent"])
-        } else {
-            let model =
-                p.action.as_ref().map(|a| a.model.clone()).filter(|m| !m.is_empty()).or_else(|| p.grab.as_ref().map(|g| g.model.clone())).unwrap_or_default();
-            markup(&format!("Answer from <b>{}</b>", markdown::esc(&model)), &["dp-soft"])
-        };
-        self.body.append(&head);
-        let doc = vbox(0);
-        doc.set_margin_top(16);
-        self.body.append(&doc);
-        self.doc = Some(doc);
-        self.fill_doc(p, false);
-        if p.truncated {
-            self.body.append(&label("Cut at the length limit.", &["dp-meta"]));
-        } else if let Some(n) = &p.note {
-            self.body.append(&label(n, &["dp-meta"]));
-        }
-        if replace {
-            let app = p.target.app_id.clone().unwrap_or_else(|| "the window".into());
-            let hint = match p.replace_blocker() {
-                Some(why) => why.to_string(),
-                None => format!("Replaces the selection in {app}. Keep that window focused after the panel closes."),
-            };
-            let l = label(&hint, &["dp-meta"]);
-            l.set_margin_top(12);
-            self.body.append(&l);
-        }
-        if let Some(n) = &p.notice {
-            let l = label(n, &["dp-error"]);
-            l.set_margin_top(12);
-            self.body.append(&l);
-        }
-    }
-
-    fn render_error(&mut self, p: &Panel) {
-        let Some(e) = &p.err else { return };
-        let t = label(&e.title, &[if e.neutral { "dp-strong" } else { "dp-error" }]);
-        self.body.append(&t);
-        if let Some(b) = &e.body {
-            let l = label(b, &["dp-soft"]);
-            l.set_margin_top(8);
-            self.body.append(&l);
-        }
-    }
-
-    fn render_buttons(&mut self, p: &Panel) {
-        let left = hbox(8);
-        let right = hbox(8);
-        left.set_hexpand(true);
-        for it in p.items().into_iter().filter(|i| i.kind != ItemKind::Row) {
-            let b = self.button(&it);
-            if it.left {
-                left.append(&b);
-            } else {
-                right.append(&b);
-            }
-        }
-        if p.phase == Phase::Working {
-            let hint = if p.text.is_empty() { "Esc stops and keeps your selection." } else { "The answer appears as it arrives." };
-            left.append(&label(hint, &["dp-meta"]));
-        }
-        self.footer.append(&left);
-        self.footer.append(&right);
-    }
-
-    pub(crate) fn button(&mut self, it: &Item) -> gtk::Box {
+    pub fn button(&mut self, it: &Item) -> gtk::Box {
         let b = hbox(8);
         b.add_css_class("dp-btn");
         b.add_css_class(match it.kind {
@@ -944,16 +560,8 @@ impl PanelUi {
         b
     }
 
-    /// Hervorhebung der Textaktionen setzen (ohne Neuaufbau, auch der Hinweis der Auswahl)
-    pub fn highlight(&self, p: &Panel) {
-        if let Some(h) = &self.hint {
-            h.set_text(&select_hint(p));
-        }
-        self.highlight_active(p.active.as_deref());
-    }
-
-    /// Hervorhebung ohne Neuaufbau (beide Quellen): genau die Fläche `active` trägt `active`
-    pub(crate) fn highlight_active(&self, active: Option<&str>) {
+    /// Hervorhebung ohne Neuaufbau (alle Quellen): genau die Fläche `active` trägt `active`
+    pub fn highlight_active(&self, active: Option<&str>) {
         for (id, w) in &self.items {
             if Some(id.as_str()) == active {
                 w.add_css_class("active");
@@ -961,103 +569,6 @@ impl PanelUi {
                 w.remove_css_class("active");
             }
         }
-    }
-
-    /// Antwort neu füllen (Streaming oder Ergebnis); wer am Ende stand, bleibt am Ende
-    fn fill_doc(&mut self, p: &Panel, streaming: bool) {
-        let Some(doc) = self.doc.clone() else { return };
-        clear(&doc);
-        let look = self.look();
-        let replace = p.result_output.as_deref() == Some("replace");
-        if replace && !streaming {
-            let m = if !p.diff.is_empty() && p.show_marks { markdown::marked_markup(&p.diff, &look) } else { markdown::esc(&p.text) };
-            doc.append(&markup(&m, &["dp-doc"]));
-            return;
-        }
-        let mut prev_item = false;
-        for b in markdown::parse(&p.text) {
-            let is_item = matches!(b, Block::Item { .. });
-            let w: gtk::Widget = match &b {
-                Block::Gap => {
-                    let g = vbox(0);
-                    g.set_size_request(-1, 12);
-                    g.upcast()
-                }
-                Block::Code { text, index } => {
-                    let row = hbox(8);
-                    row.add_css_class("dp-code");
-                    row.set_margin_top(8);
-                    row.set_margin_bottom(8);
-                    let t = markdown::esc(if text.is_empty() { " " } else { text });
-                    let l = markup(&format!("<span {NO_HYPHENS}>{t}</span>"), &["dp-mono"]);
-                    l.set_wrap_mode(pango::WrapMode::Char);
-                    l.set_hexpand(true);
-                    row.append(&l);
-                    if !streaming {
-                        let id = format!("copy_block:{index}");
-                        let done = self.copied.borrow().contains_key(index);
-                        let c = label(if done { "Copied" } else { "Copy" }, &["dp-copy"]);
-                        c.set_valign(gtk::Align::Start);
-                        clickable(&c, &id, &self.tx);
-                        self.items.insert(id, c.clone().upcast());
-                        row.append(&c);
-                    }
-                    row.upcast()
-                }
-                Block::Item { level, marker, spans } => {
-                    let row = hbox(8);
-                    row.set_margin_start(*level as i32 * 24);
-                    if prev_item {
-                        row.set_margin_top(4);
-                    }
-                    let m = label(marker, &["dp-marker"]);
-                    m.set_valign(gtk::Align::Start);
-                    row.append(&m);
-                    let l = markup(&markdown::spans_markup(spans, &look), &["dp-doc"]);
-                    l.set_hexpand(true);
-                    row.append(&l);
-                    row.upcast()
-                }
-                Block::Heading(spans) => markup(&markdown::spans_markup(spans, &look), &["dp-doc", "dp-heading"]).upcast(),
-                Block::Quote(spans) => markup(&markdown::spans_markup(spans, &look), &["dp-doc", "dp-quote"]).upcast(),
-                Block::Para(spans) => markup(&markdown::spans_markup(spans, &look), &["dp-doc"]).upcast(),
-            };
-            prev_item = is_item;
-            doc.append(&w);
-        }
-    }
-
-    /// Streaming: nur die Antwort neu
-    pub fn stream(&mut self, p: &Panel) {
-        let adj = self.scroller.vadjustment();
-        let follow = adj.value() + adj.page_size() >= adj.upper() - 4.0;
-        if self.doc.is_none() || p.phase != Phase::Working {
-            return self.render(p);
-        }
-        self.fill_doc(p, true);
-        self.fit(false);
-        if follow {
-            let a = adj.clone();
-            glib::idle_add_local_once(move || a.set_value(a.upper() - a.page_size()));
-        }
-    }
-
-    /// Codeblock `index` kopiert: „Copied“ für 1,5 s
-    pub fn block_copied(&mut self, index: usize, p: &Panel) {
-        let tx = self.tx.clone();
-        let copied = self.copied.clone();
-        let id = glib::timeout_add_local_once(Duration::from_millis(1500), move || {
-            copied.borrow_mut().remove(&index);
-            let _ = tx.send_blocking(Msg::Panel(UiEv::Tick));
-        });
-        if let Some(old) = self.copied.borrow_mut().insert(index, id) {
-            old.remove();
-        }
-        self.render(p);
-    }
-
-    pub fn copied_shown(&self) -> bool {
-        !self.copied.borrow().is_empty()
     }
 
     pub fn scroll(&self, s: Scroll) {
@@ -1077,7 +588,7 @@ impl PanelUi {
 
     /// Höhe passend zum Inhalt über niri (Entscheidung 13). `shrink`: auch kleiner werden (Zustandswechsel außer zur
     /// Arbeit); sonst nur wachsen, beim Streaming höchstens alle [`RESIZE_EVERY`]
-    pub(crate) fn fit(&mut self, shrink: bool) {
+    pub fn fit(&mut self, shrink: bool) {
         if !self.window.is_visible() {
             return;
         }
@@ -1088,7 +599,7 @@ impl PanelUi {
                     let (tx, pending) = (self.tx.clone(), self.resize_later.clone());
                     glib::timeout_add_local_once(RESIZE_EVERY.saturating_sub(t.elapsed()), move || {
                         pending.set(false);
-                        let _ = tx.send_blocking(Msg::Panel(UiEv::Tick));
+                        let _ = tx.send_blocking(M::from(UiEv::Tick));
                     });
                 }
                 return;
@@ -1131,41 +642,6 @@ impl PanelUi {
     }
 }
 
-/// Hinweis unter den Aktionen: was die hervorgehobene Aktion sendet
-fn select_hint(p: &Panel) -> String {
-    let Some(g) = &p.grab else { return String::new() };
-    match p.active.as_deref().and_then(|id| id.strip_prefix("action:")).and_then(|n| g.actions.iter().find(|a| a.name == n)) {
-        Some(a) if g.cloud => format!("Click an action or press its key. {} sends {}.", a.label, plural(g.chars, "character", "characters")),
-        Some(a) => format!("Click an action or press its key. {} runs on {}.", a.label, g.host),
-        None => "Click an action or press its key.".to_string(),
-    }
-}
-
-/// Beschreibung einer Geheimnis-Art (`secrets::describe`), sonst die Kennung lesbar gemacht
-fn secret_name(kind: &str) -> String {
-    match dictate_guard::secrets::describe(kind) {
-        Some(d) => d.to_string(),
-        None => {
-            let s = kind.replace('_', " ");
-            let mut c = s.chars();
-            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
-        }
-    }
-}
-
-fn group_model(list: &[&crate::ui::panel::ActionInfo]) -> String {
-    let mut count: HashMap<&str, usize> = HashMap::new();
-    let mut best = ("", 0);
-    for a in list {
-        let n = count.entry(a.model.as_str()).or_default();
-        *n += 1;
-        if *n > best.1 {
-            best = (a.model.as_str(), *n);
-        }
-    }
-    best.0.to_string()
-}
-
 fn mods(state: gdk::ModifierType) -> Mods {
     Mods {
         shift: state.contains(gdk::ModifierType::SHIFT_MASK),
@@ -1176,7 +652,7 @@ fn mods(state: gdk::ModifierType) -> Mods {
 }
 
 /// Thread für die Höhe: sucht die eigene Fenster-ID und setzt die zuletzt verlangte Höhe (ältere verfallen)
-fn resizer(rx: std::sync::mpsc::Receiver<ResizeCmd>) {
+fn resizer(rx: std::sync::mpsc::Receiver<ResizeCmd>, sizer: impl WindowSizer) {
     let mut id: Option<u64> = None;
     while let Ok(mut cmd) = rx.recv() {
         // nur der neueste Wunsch zählt
@@ -1198,7 +674,7 @@ fn resizer(rx: std::sync::mpsc::Receiver<ResizeCmd>) {
         if id.is_none() {
             // das Fenster erscheint bei niri erst nach dem Mappen: kurz nachfragen
             for _ in 0..10 {
-                match crate::niri::own_window(APP_ID) {
+                match sizer.own_window(APP_ID) {
                     Ok(Some(w)) => {
                         id = Some(w);
                         break;
@@ -1215,17 +691,17 @@ fn resizer(rx: std::sync::mpsc::Receiver<ResizeCmd>) {
             debug!("panel: own window not found, height {h} not set");
             continue;
         };
-        if let Err(e) = crate::niri::set_window_height(w, h) {
+        if let Err(e) = sizer.set_window_height(w, h) {
             warn!("panel: cannot set the height: {e}");
             id = None;
             continue;
         }
         // Oberkante bleibt bei niri: ragt das Panel jetzt unten hinaus, um den Überstand hochschieben (Befund Block C)
-        match crate::niri::placement(w, APP_ID) {
+        match sizer.placement(w, APP_ID) {
             Ok(Some(p)) => {
-                if let Some(dy) = crate::niri::shift_into_view(&p, h) {
+                if let Some(dy) = shift_into_view(&p, h) {
                     debug!("panel: move up {:.0} (top {:.0}, height {h}, output {:.0})", -dy, p.top, p.output_height);
-                    if let Err(e) = crate::niri::move_window_by(w, dy) {
+                    if let Err(e) = sizer.move_window_by(w, dy) {
                         warn!("panel: cannot move the window: {e}");
                     }
                 }
@@ -1316,7 +792,7 @@ window.dictate-panel .dp-ev:hover {{ background-color: {acc16}; }}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::palette::{Rgb, FALLBACK};
+    use dictate_gtk_kit::palette::{Rgb, FALLBACK};
 
     /// Entscheidung 22: auf gefüllten Akzentflächen steht `on_primary`, nie `surface` (Palette mit unterscheidbaren
     /// Rollen, damit die Prüfung nicht an Tokyo Night hängt, wo beide fast gleich sind)

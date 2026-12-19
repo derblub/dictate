@@ -1,0 +1,21 @@
+# Copyright (C) 2026 Daniel Kurdoghlian
+# Pushing Pixels, Vienna <https://pushingpixels.at>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "dictate-gtk-panel"
+description = "The GTK window of the panels of the overlay (text actions, diagnosis, command palette): shell, widgets, stylesheet, height fit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# A crate of its own and not a feature of dictate-gtk-kit: with resolver 2 a feature that dictate-ui turns on would hold
+# for the whole workspace build, where dictate-settings and dictate-egui-kit deny gtk4 (plan block 9, decision of
+# 19.12.2026). No compositor client: the program passes the niri calls in (`WindowSizer`).
+[dependencies]
+dictate-gtk-kit = { path = "../dictate-gtk-kit" }
+dictate-guard = { path = "../dictate-guard" }
+async-channel = "2"
+tracing = "0.1"
+gtk = { package = "gtk4", version = "0.11.5", features = ["v4_24"] }

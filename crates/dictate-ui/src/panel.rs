@@ -33,9 +33,9 @@
 //! Schließen, `run_gen` bei jedem Start und Abbruch einer Aktion: eine Antwort mit älterer Nummer wird verworfen
 //! (Befund 10). Die `act`-Aufrufe außer `run` laufen im Binary seriell (ein `clear` trifft nie eine neuere Markierung).
 //!
-//! Totzeit (Befund 9, gemeinsam mit der Diagnose in [`crate::gate`]): nach jedem Zustandswechsel lösen für
-//! [`crate::gate::DEADTIME`] weder Tasten noch Klicks aus, und Tasten, die beim Wechsel gedrückt waren, erst nach
-//! ihrem Loslassen (kein doppeltes `r`). Ein Drücken binnen [`crate::gate::REPEAT_GAP`] nach dem Loslassen derselben
+//! Totzeit (Befund 9, gemeinsam mit der Diagnose in [`dictate_gtk_kit::gate`]): nach jedem Zustandswechsel lösen für
+//! [`dictate_gtk_kit::gate::DEADTIME`] weder Tasten noch Klicks aus, und Tasten, die beim Wechsel gedrückt waren, erst nach
+//! ihrem Loslassen (kein doppeltes `r`). Ein Drücken binnen [`dictate_gtk_kit::gate::REPEAT_GAP`] nach dem Loslassen derselben
 //! Taste gilt als Wiederholung (X schickte bei Autorepeat Loslassen und Drücken; GTK unter Wayland wiederholt nur mit
 //! Drücken; beide Formen sind getestet).
 //!
@@ -59,17 +59,12 @@
 //! Aus der Palette geöffnet, meldet [`Effect::Chosen`] einmal je Öffnung das erste Ergebnis (Häufigkeit `pal_chosen`,
 //! wie `on_success` in Lua; Lesart L34).
 
-use crate::gate::{Gate, IDLE};
-use crate::markdown::DiffPiece;
+use dictate_gtk_kit::gate::{Gate, IDLE};
+use dictate_gtk_kit::markdown::DiffPiece;
+pub use dictate_gtk_kit::panel::{plural, Item, ItemKind, Mods, Scroll, DAEMON_DOWN, SHOW_DELAY};
 use dictate_guard::wipe;
 pub use dictate_protocol::Source;
-use std::time::{Duration, Instant};
-
-/// Der Wartezustand beim Lesen der Markierung erscheint erst nach dieser Zeit (kurze Grabs ohne Flackern)
-pub const SHOW_DELAY: Duration = Duration::from_millis(150);
-
-/// Meldung des Daemons, wenn er fehlt (gleicher Text wie im CLI)
-pub const DAEMON_DOWN: &str = "The dictate daemon is not running";
+use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -228,33 +223,6 @@ pub enum RunEv {
     },
 }
 
-/// Taste nach `gdk::Key::name()` (X-Keysym-Namen) samt Modifikatoren
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Mods {
-    pub shift: bool,
-    pub ctrl: bool,
-    pub alt: bool,
-    pub logo: bool,
-}
-
-impl Mods {
-    /// Nur Shift oder nichts: sonst ist es kein Aktionskürzel (Super ist beim Öffnen oft noch gehalten)
-    pub fn plain(self) -> bool {
-        !self.ctrl && !self.alt && !self.logo
-    }
-}
-
-/// Bildlauf in der Antwort (führt das GTK-Panel aus)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Scroll {
-    LineUp,
-    LineDown,
-    PageUp,
-    PageDown,
-    Top,
-    Bottom,
-}
-
 /// Folgen für den Hauptthread
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
@@ -307,29 +275,6 @@ pub enum Effect {
     Chosen,
 }
 
-/// Art eines bedienbaren Elements
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ItemKind {
-    /// Zeile der Aktionsliste
-    Row,
-    Primary,
-    Secondary,
-    Ghost,
-}
-
-/// Ein bedienbares Element des aktuellen Zustands (Knopf oder Zeile), in Reihenfolge für Tab
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Item {
-    pub id: String,
-    pub label: String,
-    /// Tasten-Chip (`Enter`, `Esc`, `c`, …)
-    pub key: Option<String>,
-    pub kind: ItemKind,
-    pub enabled: bool,
-    /// Links in der Knopfzeile (Back, Show changes)
-    pub left: bool,
-}
-
 fn item(id: &str, label: &str, key: Option<&str>, kind: ItemKind, left: bool) -> Item {
     Item { id: id.into(), label: label.into(), key: key.map(str::to_string), kind, enabled: true, left }
 }
@@ -359,10 +304,6 @@ pub fn preview(text: &str) -> dictate_guard::SecretText {
 
 pub const PREVIEW_LINES: usize = 6;
 pub const PREVIEW_CHARS: usize = 400;
-
-pub fn plural(n: u64, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
 
 #[derive(Debug)]
 pub struct Panel {
@@ -1101,7 +1042,8 @@ pub fn run_error(msg: &str, source: Source) -> ErrInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gate::DEADTIME;
+    use dictate_gtk_kit::gate::DEADTIME;
+    use std::time::Duration;
 
     fn grab(replace_ok: bool) -> GrabInfo {
         let a = |key: &str, name: &str, output: &str, allowed: bool| ActionInfo {
