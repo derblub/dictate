@@ -170,7 +170,7 @@ pub use dictate_ai_config::{
 // paths stay (`dictate_config::actions::BUILTIN`, `dictate_config::ACTION_PROMPTS`).
 pub use dictate_ai_config::actions::{self, ACTIONS_MAX_CHARS, ACTIONS_MAX_TIMEOUT_MS, ACTION_PROMPTS};
 
-/// Textaktionen auf der Markierung (Katalog in `crate::actions`).
+/// Textaktionen auf der Markierung (Katalog in `dictate_ai_config::actions`, ausgeführt von `dictate-actions`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ActionsCfg {

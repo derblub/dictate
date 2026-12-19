@@ -74,6 +74,23 @@ fn ask(sock: &Path, req: &Value) -> Value {
     serde_json::from_str(&line).unwrap()
 }
 
+/// The reply of a server that refuses this client (another uid), or `None` when it closed the connection before the
+/// request was written or read: it answers such a client at once and closes without reading, so the write may fail with
+/// `BrokenPipe` and the read with `ConnectionReset`. Both count as refused, like the refusal line; any other error fails.
+fn ask_refused(sock: &Path, req: &Value) -> Option<Value> {
+    let gone = |e: &std::io::Error| matches!(e.kind(), std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset);
+    let mut s = UnixStream::connect(sock).unwrap();
+    if let Err(e) = writeln!(s, "{req}") {
+        assert!(gone(&e), "writing the request failed with {e}");
+    }
+    let mut line = String::new();
+    match BufReader::new(s).read_line(&mut line) {
+        Ok(_) => Some(serde_json::from_str(&line).unwrap_or_else(|e| panic!("no reply but {line:?} ({e})"))),
+        Err(e) if gone(&e) => None,
+        Err(e) => panic!("reading the reply failed with {e}"),
+    }
+}
+
 fn start_error(path: &Path) -> String {
     match start(path) {
         Ok(_) => panic!("started on {}", path.display()),
@@ -102,7 +119,8 @@ fn the_socket_is_private() {
 fn a_connection_of_another_user_gets_only_the_refusal() {
     let dir = Dir::new("other");
     let server = Running::start(&dir.0.join("t.sock"), service(crate::own_uid().wrapping_add(1)), Echo).unwrap();
-    assert_eq!(ask(server.path(), &json!({"cmd": "x"})), json!({"ok": false, "error": "refused: test"}));
+    let got = ask_refused(server.path(), &json!({"cmd": "x"}));
+    assert!(got.is_none() || got == Some(json!({"ok": false, "error": "refused: test"})), "{got:?}");
 }
 
 #[test]

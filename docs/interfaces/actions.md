@@ -1,0 +1,117 @@
+# Interface: dictation and `dictate-actions`
+
+`dictate-actions` is the separate program of the text actions (phase 1, block 9 of `PLAN-phase-1-core-split.md`,
+decision D1): a client grabs a text (the selection, or from the command palette the clipboard or a question), gets the
+actions with a preview of the AI target, runs one, and fetches its result. During the transition release the clients
+(the action panel and the palette of `dictate-ui`) still send the five `act_*` requests to the dictation socket, and
+dictation (`dictate daemon`) forwards them to the program line by line. This file is the whole contract; neither side
+links the other's types. The example lines are in [actions.jsonl](actions.jsonl), and both sides test against them:
+`crates/dictate-actions/src/server/tests.rs` runs every example against the program and a mock provider,
+`tests/daemon_actions.rs` runs the same examples through dictation's forward.
+
+## Socket
+
+- Path: `$XDG_RUNTIME_DIR/dictate-actions.sock`; `DICTATE_ACTIONS_SOCKET` overrides it on both sides (tests, a second
+  instance). The socket unit `dictate-actions.socket` listens there and starts `dictate-actions.service` on the first
+  connection; without socket activation the program binds the path itself (`dictate-actions serve --socket PATH`).
+  Without `DICTATE_ACTIONS_SOCKET` and without an absolute `XDG_RUNTIME_DIR` there is no socket: the program exits with
+  an error, and dictation answers the text actions with a fixed notice (below). A shared directory such as `/tmp` is
+  never used: a path the program binds itself must lie in a directory that the user owns with mode 0700 (created so if
+  missing; only that directory is checked, not the ones above it), as for the other sockets of dictate.
+- Mode 0600 from the moment the socket exists. The program reads the peer credentials of every connection
+  (`SO_PEERCRED`) and answers a connection of another uid with the fixed error
+  `refused: dictate-actions serves only the user who runs it`, then closes it. Dictation reads the credentials of the
+  program before it sends anything and sends nothing to a process of another uid.
+- Binding the path itself, the program takes a lock file next to the socket (`<path>.lock`), replaces a stale socket,
+  but never a socket that someone listens on (the one of `dictate-actions.socket`) and never a file that is not a
+  socket.
+- JSON lines: one request object per line (UTF-8, at most 1 MiB), one reply object per request, in order; before the
+  reply of an answering `act_run` come `{"delta": "..."}` lines (below). A connection may carry several requests. Each
+  request line must be complete within two minutes from the moment the program waits for it, otherwise the connection
+  is closed. At most 16 connections are served at a time; one more gets
+  `busy: dictate-actions serves too many connections` and is closed (a connection of another user gets the refusal
+  instead, its uid is checked first).
+- Texts (the selection, the clipboard, a question, an answer) cross the interface only over the socket: never as an
+  argument, an environment variable or a file. Neither side writes them to a log (only sizes, kinds, names of actions
+  and durations), also not with `DICTATE_DEBUG` or `DICTATE_LOG=debug`. The program wipes them after use. Log lines of
+  the socket server come under the target `dictate_socket`, the requests under `dictate_actions`:
+  `DICTATE_LOG=dictate_actions=debug,dictate_socket=debug` shows both.
+
+## Requests
+
+Every reply has `ok`. With `"ok": false` it has `error`, a text for the user, and sometimes more fields (below); with
+`"ok": true` the fields below. In `actions.jsonl` an example is a sequence of steps on one connection; `$ID` stands for
+the `id` of the last `act_grab`, `$CONFIG` for the file the program reads, `$URL` for the address of the mock provider.
+
+| Request | Fields | Reply |
+|---|---|---|
+| `act_grab` | `text`; optional `app` (the `app_id` of the focused window), `source` (`selection`, the default; `clipboard` or `question` from the command palette), `config` | `id`, `source`, `chars`, `lines`, `target` (`host`, `model`, `cloud`), `secret` (kinds found), `blocked`, `replace_ok`, `actions` (each `key`, `name`, `label`, `output`, `allowed`, `model`) |
+| `act_run` | `id`, `action` (a `name` of the grab's `actions`), optional `config` | `text`, `output` (`answer` or `replace`), `truncated`; optional `note` (a refined prompt longer than aimed for) and `diff` (`[op, piece]` with `=`, `-`, `+`; only for Rephrase and the AI modes other than translation, and only while at most half of the words change) |
+| `act_cancel` | `id`, optional `config` | nothing (idempotent) |
+| `act_result` | `id`, optional `config` | `text`, `output`, `truncated`, `action` |
+| `act_clear` | optional `config` | nothing |
+
+- One session: `act_grab` replaces the previous one completely (a running call is cancelled, text and result are
+  cleared). Ids count up, so an old id never reaches the new session. A session expires five minutes after its last
+  use, never during a call.
+- `act_grab` sends nothing. It checks the switch (`features.actions` for the selection, `palette.enabled` for the
+  palette's sources), the size (`actions.max_chars`), the AI target and the secret filter: a secret blocks a cloud
+  target (and with `actions.secrets = "block"` every target for a selection); a blocked text is not kept at all. For the
+  clipboard this reply is the preview: its text goes to the provider only with `act_run`, after the user confirmed in
+  the panel. `replace_ok` is false in a terminal (`actions.terminal_classes`) and for the palette's sources.
+- `act_run` repeats the checks against the settings of the moment: a changed AI target since the grab gives
+  `AI server changed, select again`, a block gives `Blocked: ...` with the field `secret`, a size above the limit the
+  field `field` (`actions.max_chars`). Answering actions stream: `{"delta": "..."}` lines with pieces of the answer
+  (at most one line per 50 ms), whose concatenation is the `text` of the reply. AI modes (`mode:<name>`) do not stream:
+  their text is checked as a whole. A second `act_run` or an `act_cancel` cancels a running call, whose reply is then
+  `{"ok": false, "error": "Cancelled", "cancelled": true}`. Errors of the provider never quote it (`AI error: HTTP 404
+  (model or address not found)`, `AI timeout after 30 s`).
+- Cancel: if the client closes the connection while a provider call runs, the program cancels the call.
+- Any other `cmd` gets `unknown request`; a missing field gets `<cmd> needs "<field>"`; an unknown `source` gets
+  `act_grab "source" must be "selection", "clipboard" or "question"`; a line that is no JSON object gets a fixed error
+  that names the position, never the content.
+
+## Configuration
+
+Until block 12 the program reads, read-only and again for every request, these keys of the configuration file of
+dictation (`~/.config/dictate/config.toml`, or `dictate-actions serve --config PATH`): the section `[actions]`, the
+switch `features.actions`, the language of dictation `language` (the default answer language), `palette.enabled`,
+`palette.model` and the section `[ai]`. `[ai]` is read with the same function as `dictate-text` reads it
+(`dictate_ai::ai_from_value`: the file form of the modes, the checks of the section); for the other keys the defaults,
+bounds and messages are those of dictation (`tests/actions_config_agreement.rs` reads sample files with both). The
+settings window writes the file through the daemon as before, so every section has one writer. A file the program
+cannot read gives the error `configuration: <file>: <field>: <message>`; the messages never quote a key, an endpoint or
+a value of the wrong type. The key is read from `api_key_file` for each call, by this program only, and goes only to
+the provider.
+
+Dictation and the program must read the same file, as for `dictate-text`:
+
+- Without `DICTATE_ACTIONS_SOCKET`, dictation forwards only when its own configuration file is the default one (the
+  program of the session reads that), and every forwarded request carries `config`, the absolute path of the daemon's
+  file. The program compares it with the file it reads; if they differ it answers
+  `{"ok": false, "error": "refused: dictate-actions reads another configuration file than the request names",
+  "other_config": true}` without keeping or sending anything, and dictation answers with the notice of the other
+  configuration file.
+- With `DICTATE_ACTIONS_SOCKET`, the caller names an instance of its own: `dictate-actions serve --config FILE --socket
+  PATH` together with `DICTATE_ACTIONS_SOCKET=PATH dictate daemon --config FILE`.
+
+## Dictation's side
+
+- The dictation socket forwards `act_grab`, `act_run`, `act_cancel`, `act_result` and `act_clear` (transition release,
+  plan section 2.4 and D5): it checks the request as before (line limits, fields), sends it to the program, relays the
+  `delta` lines as they come (also on a subscriber connection, between the events) and answers with the program's reply
+  unchanged. If the client hangs up, dictation closes the connection to the program, and the program cancels its call.
+  It waits for the reply of `act_run` up to the upper bound of `actions.timeout_ms` plus two seconds, for the others ten
+  seconds.
+- When no reply comes, the reply is `{"ok": false, "error": <the text of the case>}` (plan section 2.4):
+  - socket path missing: `text actions moved to the separate program dictate-actions; install it to use them (install
+    its units as the README says, then: systemctl --user enable --now dictate-actions.socket)`
+  - connection refused: `dictate-actions is installed but not running (systemctl --user restart dictate-actions.socket)`
+  - no answer in time: `dictate-actions is installed but did not answer in time (unit dictate-actions.service)`
+  - the socket belongs to another uid: `the socket of dictate-actions belongs to another user, nothing was sent (check
+    DICTATE_ACTIONS_SOCKET)`
+  - neither `DICTATE_ACTIONS_SOCKET` nor `XDG_RUNTIME_DIR`: `dictate-actions cannot be reached: XDG_RUNTIME_DIR is not
+    set (start dictate in the user session, or set DICTATE_ACTIONS_SOCKET)`
+  - another configuration file without `DICTATE_ACTIONS_SOCKET`: `dictate runs with another configuration file than
+    dictate-actions reads (start dictate-actions serve --config FILE --socket PATH and set DICTATE_ACTIONS_SOCKET=PATH
+    for dictate)`

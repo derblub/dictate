@@ -38,18 +38,17 @@
 //!   `features.preroll` (off by default) a stream runs all the time instead (`preroll::Standing`): idle, it only fills a
 //!   ring of 500 ms in memory, and at the start it puts the ring in front of the recording; without the switch the
 //!   microphone is open only while listening.
-//! - Accept-Thread und je Verbindung ein Thread; je Subscriber zusätzlich ein Schreib-Thread. KI-Aufrufe
-//!   (`ai_test`, `ai_models`, Textaktionen `act_run`) laufen auf dem Verbindungs-Thread, der Kern liefert nur kurz die
+//! - Accept-Thread und je Verbindung ein Thread; je Subscriber zusätzlich ein Schreib-Thread. Weitergeleitete Anfragen
+//!   an die eigenen Programme (`ai_test` und `ai_models` an `dictate-text`, die Textaktionen `act_*` an
+//!   `dictate-actions`, phase 1, blocks 8 and 9) laufen auf dem Verbindungs-Thread, der Kern liefert nur kurz die
 //!   Einstellungen.
 //! - Befehlspalette (`pal_*`, `palette::Palette`): wie die KI-Aufrufe auf dem Verbindungs-Thread; der Kern gibt nur die
 //!   Einstellungen weiter (`Palette::configure`) und wartet nie auf Quellen oder Häufigkeit.
 //! - Diagnose (`diag_*`, `diagnose::service::Diagnose`): Sammeln und Prüfen auf dem Verbindungs-Thread (bis zu 15 s,
 //!   Fortschritt als Zwischenzeilen, Abbruch beim Auflegen); der Kern liefert nur die Einstellungen. Ein eigener
 //!   Ablauf-Thread löscht die Sitzung nach höchstens 30 min.
-//! - Ablauf-Thread der Textaktionen (`actions::store::Sweeper`): löscht die Markierung nach `actions::store::TTL`.
 //! - Signal-Thread (nur im echten Betrieb): SIGTERM/SIGINT → `Msg::Quit`.
 
-use crate::actions::store::{self as act_store, ActResult, NewSelection, ResultError, RunError, SecretText, Store as ActStore, TargetKey};
 use crate::audio::{AudioSource, Capture, Level, LevelMeter, PulseSource};
 use crate::config::{reload_kind, Config, OverlayCfg, ReloadKind, SCHEMA};
 use crate::diagnose::service::{CollectRequest, DiagDeps, Diagnose};
@@ -63,6 +62,7 @@ use crate::preroll::{Standing, StandingEvent};
 use crate::protocol::{self, Cmd, Event, Reply, Request, State};
 use crate::stream::{Partial, Streamer};
 use dictate_core::session::SessionId;
+use dictate_guard::SecretText;
 use live::{EngineSlot, Feed};
 
 mod live;
@@ -218,14 +218,29 @@ impl Session for RealSession {
     }
 }
 
+/// Where the daemon reaches its separate programs (phase 1, blocks 8 and 9): `dictate-text` for the AI rewriting and the
+/// forwarded `ai_models` and `ai_test`, `dictate-actions` for the forwarded `act_*` requests. The real entry points take
+/// [`Tools::of`] the configuration file, read once at start; tests pass sockets of their own, as `DICTATE_TEXT_SOCKET` and
+/// `DICTATE_ACTIONS_SOCKET` do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tools {
+    pub text: crate::tool::Target,
+    pub actions: crate::tool::Target,
+}
+
+impl Tools {
+    /// The targets of a daemon that read its configuration from `config`, from the environment of this process.
+    pub fn of(config: Option<&Path>) -> Tools {
+        Tools { text: crate::text_tool::target(config), actions: crate::actions_tool::TOOL.target(config) }
+    }
+}
+
 #[derive(Clone)]
 pub struct Deps {
     pub backend: Arc<dyn Backend>,
     pub audio: Arc<dyn AudioSource>,
     /// Verlaufsdatei (`history.jsonl`)
     pub history: PathBuf,
-    /// Lebensdauer einer Markierung der Textaktionen ohne Benutzung (`actions::store::TTL`; Tests kürzer)
-    pub act_ttl: Duration,
     /// Programmumgebung der Befehlspalette (XDG-Verzeichnisse, Locale); `None` = die des Prozesses, Tests setzen eigene
     /// Verzeichnisse. Die Datei der Häufigkeit (`frecency.json`) liegt neben der Verlaufsdatei.
     pub palette_env: Option<crate::palette::sources::DesktopEnv>,
@@ -243,7 +258,6 @@ impl Deps {
             backend: Arc::new(RealBackend { allow_fallback }),
             audio: Arc::new(PulseSource::default()),
             history: crate::pipeline::history::default_path(),
-            act_ttl: act_store::TTL,
             palette_env: None,
             diagnose: DiagDeps::system(),
             client_uid: protocol::peer::own_uid(),
@@ -421,9 +435,10 @@ enum Msg {
     EngineFailed(String),
     /// KI-Einstellungen für `ai_models`/`ai_test` (die Verbindung ruft selbst, damit der Kern nicht wartet)
     AiCfg(Sender<crate::config::AiCfg>),
-    /// Ganze Konfiguration für die Textaktionen (`features.actions`, `actions`, `ai`, `language`); wie bei `AiCfg`
-    /// ruft die Verbindung selbst
-    ActCfg(Sender<Box<Config>>),
+    /// Ganze Konfiguration für den KI-Pfad der Befehlspalette (`pal_ask`) und die Diagnose (bis zu ihren Blöcken 10 und
+    /// 11); wie bei `AiCfg` ruft die Verbindung selbst. Until block 9 the text actions read it too; they read the file now
+    /// (`dictate-actions`)
+    Cfg(Sender<Box<Config>>),
     Quit,
 }
 
@@ -2375,7 +2390,7 @@ impl Core {
             Msg::AiCfg(tx) => {
                 let _ = tx.send(self.desired().ai.clone());
             }
-            Msg::ActCfg(tx) => {
+            Msg::Cfg(tx) => {
                 let _ = tx.send(Box::new(self.desired().clone()));
             }
             Msg::WindowCapture { toggle, focus, reply } => {
@@ -2745,7 +2760,7 @@ fn read_limited_line(r: &mut BufReader<UnixStream>) -> std::io::Result<Line> {
         return Ok(Line::Eof);
     }
     if !buf.ends_with('\n') && n > MAX_SET_CONFIG_LINE {
-        act_store::wipe(&mut buf);
+        dictate_guard::wipe(&mut buf);
         return Ok(Line::TooLarge);
     }
     let t = buf.trim();
@@ -2755,7 +2770,7 @@ fn read_limited_line(r: &mut BufReader<UnixStream>) -> std::io::Result<Line> {
     // die Zeile kann eine Markierung sein (`act_grab`): den ungekürzten Puffer nicht unüberschrieben freigeben
     let mut out = String::with_capacity(t.len());
     out.push_str(t);
-    act_store::wipe(&mut buf);
+    dictate_guard::wipe(&mut buf);
     Ok(Line::Text(out))
 }
 
@@ -2774,18 +2789,18 @@ fn too_large() -> String {
 
 /// Führt eine Anfrage aus. Was keinen Kernzustand braucht (Quellen, Modelle), beantwortet die Verbindung selbst,
 /// damit der Kern nie auf Pulse oder die Platte wartet.
-/// `lines` öffnet bei Bedarf einen Schreiber auf dieselbe Verbindung für Zwischenzeilen vor der Antwort (`act_run`),
-/// `peer` eine Kopie der Verbindung, an der `pal_ask` bemerkt, dass der Client aufgelegt hat.
+/// `lines` öffnet bei Bedarf einen Schreiber auf dieselbe Verbindung für Zwischenzeilen vor der Antwort (die `delta`-Zeilen
+/// von `act_run`, der Fortschritt von `diag_collect`), `peer` eine Kopie der Verbindung, an der `pal_ask` und die
+/// Weiterleitungen bemerken, dass der Client aufgelegt hat.
 #[allow(clippy::too_many_arguments)]
 fn execute(
     req: Request,
     owner: Option<u64>,
     core: &Sender<Msg>,
     audio: &dyn AudioSource,
-    acts: &ActStore,
     palette: &Palette,
     diag: &Diagnose,
-    text: &crate::text_tool::Target,
+    tools: &Tools,
     lines: &dyn Fn() -> Option<LineOut>,
     peer: &dyn Fn() -> Option<UnixStream>,
 ) -> Reply {
@@ -2800,39 +2815,26 @@ fn execute(
         // connection, the core only hands over the settings for the waiting time
         Request::AiModels => match ai_cfg(core) {
             Err(r) => r,
-            Ok(cfg) => forward_text(text, &json!({"cmd": "ai_models"}), Duration::from_millis(cfg.timeout_ms.max(10_000)) + crate::text_tool::GRACE, peer),
+            Ok(cfg) => {
+                forward_text(&tools.text, &json!({"cmd": "ai_models"}), Duration::from_millis(cfg.timeout_ms.max(10_000)) + crate::text_tool::GRACE, peer)
+            }
         },
         Request::AiTest { mode, text: input } => match ai_cfg(core) {
             Err(r) => r,
             Ok(cfg) => {
                 let wait = crate::text_tool::rewrite_wait(&cfg, &mode);
                 let mut req = json!({"cmd": "ai_test", "mode": mode, "text": input});
-                let r = forward_text(text, &req, wait, peer);
+                let r = forward_text(&tools.text, &req, wait, peer);
                 if let Some(Value::String(t)) = req.get_mut("text") {
-                    act_store::wipe(t);
+                    dictate_guard::wipe(t);
                 }
                 r
             }
         },
-        Request::ActGrab { text, app, source } => act_grab(text, app, source, core, acts),
-        Request::ActRun { id, action } => act_run(&id, &action, core, acts, lines),
-        Request::ActCancel { id } => {
-            if let Some(id) = parse_act_id(&id) {
-                if acts.cancel(id) {
-                    info!("act cancel");
-                }
-            }
-            // idempotent: ohne laufenden Aufruf (schon fertig, ersetzt, abgelaufen) gibt es nichts abzubrechen
-            Reply::data(json!({}))
-        }
-        Request::ActResult { id } => match parse_act_id(&id).ok_or(ResultError::Unknown).and_then(|id| acts.result(id)) {
-            Ok(r) => Reply::data(json!({"text": r.text.as_str(), "output": r.output.as_str(), "truncated": r.truncated, "action": r.action})),
-            Err(ResultError::Unknown) => Reply::err(UNKNOWN_SELECTION),
-            Err(ResultError::NotReady) => Reply::err("No result yet"),
-        },
-        Request::ActClear => {
-            acts.clear();
-            Reply::data(json!({}))
+        // Forwarded to dictate-actions (phase 1, block 9; transition release, plan section 2.4), line by line with the
+        // `delta` lines of a streamed answer
+        req @ (Request::ActGrab { .. } | Request::ActRun { .. } | Request::ActCancel { .. } | Request::ActResult { .. } | Request::ActClear) => {
+            forward_actions(&tools.actions, &req, lines, peer)
         }
         Request::PalAsk { input, context, env } => pal_ask(input, context, env, core, palette, peer),
         Request::PalResolve { .. } | Request::PalChosen { .. } | Request::PalSourcesRefresh | Request::PalFrecencyClear => pal_request(req, palette),
@@ -2907,7 +2909,7 @@ fn pal_ask(
         Err(e) => return pal_error(e),
     };
     drop(context);
-    let cfg = match act_cfg(core) {
+    let cfg = match full_cfg(core) {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -2971,7 +2973,7 @@ fn diag_request(req: Request, core: &Sender<Msg>, diag: &Diagnose, lines: &dyn F
         Request::DiagClear => return diag.clear(),
         _ => {}
     }
-    let cfg = match act_cfg(core) {
+    let cfg = match full_cfg(core) {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -3059,370 +3061,17 @@ fn watch_hangup(stream: &UnixStream, cancel: &CancelFlag, done: &AtomicBool) {
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// Textaktionen (`act_*`): laufen auf dem Verbindungs-Thread; Texte nie ins Log, nur Zahlen und Arten
-
-const ACTIONS_OFF: &str = "Text actions are off (Settings › Actions)";
-const UNKNOWN_SELECTION: &str = "Unknown or expired selection, select again";
-
-fn act_cfg(core: &Sender<Msg>) -> Result<Box<Config>, Reply> {
+/// Ganze Konfiguration vom Kern (`pal_ask`, Diagnose).
+fn full_cfg(core: &Sender<Msg>) -> Result<Box<Config>, Reply> {
     let (tx, rx) = mpsc::channel();
-    if core.send(Msg::ActCfg(tx)).is_err() {
+    if core.send(Msg::Cfg(tx)).is_err() {
         return Err(Reply::err("daemon is shutting down"));
     }
     rx.recv().map_err(|_| Reply::err("daemon is shutting down"))
 }
 
-/// Ids sind Dezimalzahlen als String (`"7"`); alles andere ist unbekannt.
-fn parse_act_id(id: &str) -> Option<u64> {
-    id.trim().parse().ok()
-}
-
-/// Ziel der KI wie aufgelöst, mit Host für die Vorschau; Fehler als Antwort.
-fn act_target(ai: &crate::config::AiCfg) -> Result<(TargetKey, String), Reply> {
-    crate::pipeline::ai::resolve(ai).map_err(|e| Reply::err(format!("AI error: {e}")))?;
-    let (protocol, base) = ai.resolved();
-    let host = crate::config::parse_endpoint(&base).map(|e| e.host).unwrap_or_default();
-    Ok((TargetKey { protocol, base, cloud: ai.is_cloud() }, host))
-}
-
-/// Hinweis, wenn die Antwort einer wachsenden Aktion (`chars` Zeichen bei `input` Zeichen Markierung) länger ist als
-/// ihr Ziel [`crate::config::refine_target_chars`]; sonst `None`.
-fn long_note(input: usize, chars: usize) -> Option<String> {
-    (chars > crate::config::refine_target_chars(input)).then(|| {
-        let factor = chars as f64 / input.max(1) as f64;
-        format!("Longer than aimed for: {factor:.1} times the selection (target at most {} times). Check it before replacing.", crate::config::REFINE_GROWTH)
-    })
-}
-
-fn too_long(source: act_store::Source, chars: usize, max: usize) -> Reply {
-    let what = match source {
-        act_store::Source::Selection => "Selection",
-        act_store::Source::Clipboard => "Clipboard text",
-        act_store::Source::Question => "Question",
-    };
-    Reply::field_err(format!("{what} too long: {chars} characters, at most {max} (Settings › Actions)"), "actions.max_chars")
-}
-
-/// Liste der Arten für Meldungen: „Private key, GitHub token“
-fn describe_secrets(kinds: &[&str]) -> String {
-    kinds.iter().map(|k| crate::actions::secrets::describe(k).unwrap_or(k)).collect::<Vec<_>>().join(", ")
-}
-
-/// Schalter der Herkunft: die Markierung gehört den Textaktionen, Zwischenablage und Frage der Befehlspalette.
-fn source_off(cfg: &Config, source: act_store::Source) -> Option<Reply> {
-    if source.is_palette() {
-        (!cfg.palette.enabled).then(|| Reply::err(crate::palette::service::DISABLED))
-    } else {
-        (!cfg.features.actions).then(|| Reply::err(ACTIONS_OFF))
-    }
-}
-
-/// Aktionen einer Sitzung: der Katalog für die Markierung, sonst die eine Aktion der Palette.
-fn source_actions(cfg: &Config, source: act_store::Source) -> Vec<crate::actions::Action> {
-    match crate::actions::source_action(cfg, source) {
-        Some(a) => vec![a],
-        None => crate::actions::catalog(cfg),
-    }
-}
-
-/// Modell einer Aktion: bei der Markierung `actions.model` (KI-Modi ihr eigenes), bei der Palette `palette.model`
-/// (leer = Vorgabe des Servers, dieselbe Kette wie beim KI-Pfad der Palette).
-fn source_model<'a>(cfg: &'a Config, source: act_store::Source, mode: Option<&str>) -> &'a str {
-    if source.is_palette() {
-        cfg.palette.model_for(&cfg.ai)
-    } else {
-        cfg.actions.model_for(mode, &cfg.ai)
-    }
-}
-
-/// `actions.secrets = "block"` gilt nur für Markierungen; die Palette sperrt bei einem Geheimnis die Cloud und erlaubt
-/// lokale Server (wie `pal_ask`, PLAN-palette.md „Geheimnisse“).
-fn block_all_secrets(cfg: &Config, source: act_store::Source) -> bool {
-    !source.is_palette() && cfg.actions.secrets == "block"
-}
-
-/// `act_grab`: Text prüfen und als neue Sitzung speichern (die vorige wird in jedem Fall gelöscht). Für die
-/// Zwischenablage ist das die Vorschau: gesendet wird erst mit `act_run`, also nach der Bestätigung im Panel.
-fn act_grab(text: SecretText, app: Option<String>, source: act_store::Source, core: &Sender<Msg>, acts: &ActStore) -> Reply {
-    acts.clear();
-    let cfg = match act_cfg(core) {
-        Ok(c) => c,
-        Err(r) => return r,
-    };
-    if let Some(r) = source_off(&cfg, source) {
-        return r;
-    }
-    if text.as_str().trim().is_empty() {
-        return Reply::err(match source {
-            act_store::Source::Selection => "Nothing selected",
-            act_store::Source::Clipboard => "The clipboard is empty",
-            act_store::Source::Question => "Nothing to ask",
-        });
-    }
-    let chars = text.as_str().chars().count();
-    if chars > cfg.actions.max_chars {
-        return too_long(source, chars, cfg.actions.max_chars);
-    }
-    let (target, host) = match act_target(&cfg.ai) {
-        Ok(t) => t,
-        Err(r) => return r,
-    };
-    let lines = text.as_str().lines().count();
-    let secret = crate::actions::secrets::scan(text.as_str());
-    let blocked = !secret.is_empty() && (target.cloud || block_all_secrets(&cfg, source));
-    let replace_ok = !source.is_palette() && app.as_deref().is_some_and(|a| !cfg.actions.is_terminal(a));
-    let cloud = target.cloud;
-    // gesperrt: der Text wird gar nicht gespeichert (`text` überschreibt sich beim Freigeben)
-    let id = acts.grab(NewSelection { text: (!blocked).then_some(text), chars, target, secret: secret.clone(), source });
-    let actions: Vec<Value> = source_actions(&cfg, source)
-        .iter()
-        .map(|a| {
-            json!({
-                "key": a.key.to_string(),
-                "name": a.name,
-                "label": a.label,
-                "output": a.output.as_str(),
-                "allowed": !blocked,
-                "model": source_model(&cfg, source, a.mode.as_deref()),
-            })
-        })
-        .collect();
-    info!("act grab ({}): {chars} chars, {lines} lines, cloud={cloud}, secrets {secret:?}, blocked={blocked}, replace_ok={replace_ok}", source.as_str());
-    Reply::data(json!({
-        "id": id.to_string(),
-        "source": source.as_str(),
-        "chars": chars,
-        "lines": lines,
-        "target": {"host": host, "model": source_model(&cfg, source, None), "cloud": cloud},
-        "secret": secret,
-        "blocked": blocked,
-        "replace_ok": replace_ok,
-        "actions": actions,
-    }))
-}
-
 /// Schreibt eine Zeile (ohne `\n`) auf die Verbindung einer Anfrage, vor deren Antwort
 type LineOut = Box<dyn FnMut(&str) -> std::io::Result<()> + Send>;
-
-/// Höchstens eine `delta`-Zeile je Intervall (das erste Stück geht sofort)
-const DELTA_INTERVAL: Duration = Duration::from_millis(50);
-/// Ab so viel gesammeltem Text geht die Zeile auch vor dem Intervall raus
-const DELTA_MAX_BYTES: usize = 4096;
-
-/// Was der Schreiber der Zwischenzeilen geschafft hat (fürs Log)
-#[derive(Default)]
-struct DeltaStats {
-    lines: usize,
-    first_ms: Option<u128>,
-}
-
-/// Schreiber der Zwischenzeilen von `act_run` auf eigenem Thread: bündelt die Stücke von `ai::ask`, damit das Panel
-/// nicht mit Tausenden Zeilen geflutet wird. Das erste Stück und jedes nach einer Pause ab [`DELTA_INTERVAL`] geht
-/// sofort raus (Zeit bis zum ersten Text), sonst höchstens eine Zeile je Intervall, früher ab [`DELTA_MAX_BYTES`].
-/// Endet, wenn der Sender fällt, und schreibt dann den Rest, also immer vor der Antwortzeile. Scheitert das Schreiben
-/// (Client weg), wird der KI-Aufruf über `cancel` abgebrochen und der Rest nur noch verworfen.
-fn send_deltas(rx: Receiver<String>, mut out: LineOut, cancel: CancelFlag, started: Instant) -> DeltaStats {
-    let mut stats = DeltaStats::default();
-    let mut pending = String::new();
-    let mut last_sent: Option<Instant> = None;
-    let mut broken = false;
-    let mut flush = |pending: &mut String, stats: &mut DeltaStats, broken: &mut bool| {
-        if !*broken {
-            let mut line = protocol::delta_line(pending);
-            if out(&line).is_ok() {
-                stats.lines += 1;
-                stats.first_ms.get_or_insert(started.elapsed().as_millis());
-            } else {
-                *broken = true;
-                cancel.store(true, Ordering::Relaxed);
-            }
-            act_store::wipe(&mut line);
-        }
-        act_store::wipe(pending);
-    };
-    loop {
-        let next = match last_sent {
-            Some(t) if !pending.is_empty() => match rx.recv_timeout((t + DELTA_INTERVAL).saturating_duration_since(Instant::now())) {
-                Ok(s) => Some(s),
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => break,
-            },
-            _ => match rx.recv() {
-                Ok(s) => Some(s),
-                Err(_) => break,
-            },
-        };
-        if let Some(mut s) = next {
-            pending.push_str(&s);
-            act_store::wipe(&mut s);
-        }
-        let due = last_sent.is_none_or(|t| t.elapsed() >= DELTA_INTERVAL) || pending.len() >= DELTA_MAX_BYTES;
-        if due && !pending.is_empty() {
-            flush(&mut pending, &mut stats, &mut broken);
-            last_sent = Some(Instant::now());
-        }
-    }
-    if !pending.is_empty() {
-        flush(&mut pending, &mut stats, &mut broken);
-    }
-    stats
-}
-
-/// Freie Anfrage einer Aktion mit gestreamter Antwort: Stücke gehen über [`send_deltas`] als Zwischenzeilen an den
-/// Client. Ohne Schreiber (Verbindung nicht klonbar) oder Thread ohne Streaming.
-fn ask_streamed(
-    ai: &crate::config::AiCfg,
-    model: &str,
-    prompt: &str,
-    text: &str,
-    opts: crate::pipeline::ai::AskOpts,
-    cancel: &CancelFlag,
-    lines: &dyn Fn() -> Option<LineOut>,
-) -> (Result<crate::pipeline::ai::Answer, crate::pipeline::ai::AiError>, DeltaStats) {
-    let plain = |opts| (crate::pipeline::ai::ask(ai, Some(model), prompt, text, &opts, Some(cancel)), DeltaStats::default());
-    let Some(out) = lines() else { return plain(opts) };
-    let (tx, rx) = mpsc::channel::<String>();
-    let (c, started) = (cancel.clone(), Instant::now());
-    let Ok(writer) = std::thread::Builder::new().name("dictate-act-delta".into()).spawn(move || send_deltas(rx, out, c, started)) else {
-        return plain(opts);
-    };
-    let r = {
-        let send = |d: &str| {
-            let _ = tx.send(d.to_string());
-        };
-        crate::pipeline::ai::ask(ai, Some(model), prompt, text, &opts.on_delta(&send), Some(cancel))
-    };
-    drop(tx);
-    (r, writer.join().unwrap_or_default())
-}
-
-/// `act_run`: Aktion auf der gespeicherten Markierung. Prüft Schalter, Ziel und Sperre gegen den jetzigen Stand der
-/// Einstellungen, ruft die KI (Modi über `rewrite_as`, sonst `ask`) und speichert das Ergebnis für `act_result`.
-///
-/// Freie Aktionen (`ask`) streamen: vor der Antwort kommen `{"delta":"…"}`-Zeilen über `lines`. KI-Modi nicht: ihre
-/// Antwort ist ein Ersatztext, der erst als Ganzes geprüft und bereinigt wird (abgeschnitten = Fehler, Länge gegen die
-/// Eingabe, Präambel und umschließende Anführungszeichen erst am Ende erkennbar, Zeilenumbrüche je nach Gesamtzahl
-/// eingeebnet). Gestreamte Stücke wären also nicht der Endtext oder würden nachträglich verworfen; das Panel zeigt
-/// dort bis zum geprüften Ergebnis die Wartezeit.
-fn act_run(id: &str, action: &str, core: &Sender<Msg>, acts: &ActStore, lines: &dyn Fn() -> Option<LineOut>) -> Reply {
-    let Some(id) = parse_act_id(id) else {
-        return Reply::err(UNKNOWN_SELECTION);
-    };
-    let cfg = match act_cfg(core) {
-        Ok(c) => c,
-        Err(r) => return r,
-    };
-    let Some(source) = acts.source(id) else {
-        return Reply::err(UNKNOWN_SELECTION);
-    };
-    if let Some(r) = source_off(&cfg, source) {
-        acts.clear();
-        return r;
-    }
-    let Some(act) = source_actions(&cfg, source).into_iter().find(|a| a.name == action) else {
-        return Reply::err(format!("Unknown action \"{action}\""));
-    };
-    let (target, _) = match act_target(&cfg.ai) {
-        Ok(t) => t,
-        Err(r) => return r,
-    };
-    // Geheimnisfilter gegen den jetzt gültigen Server: hat sich das Ziel seit dem Greifen geändert, gilt die Prüfung
-    // nicht mehr (`TargetChanged`), sonst sperrt ein Geheimnis die Cloud wie beim Greifen
-    let ticket = match acts.begin_run(id, &target, block_all_secrets(&cfg, source)) {
-        Ok(t) => t,
-        Err(RunError::Unknown) => return Reply::err(UNKNOWN_SELECTION),
-        Err(RunError::TargetChanged) => return Reply::err("AI server changed, select again"),
-        Err(RunError::Blocked(kinds)) => {
-            let what = match source {
-                act_store::Source::Selection => "the selection contains",
-                act_store::Source::Clipboard => "the clipboard contains",
-                act_store::Source::Question => "the question contains",
-            };
-            return Reply::err(format!("Blocked: {what} secrets ({})", describe_secrets(&kinds))).with("secret", json!(kinds));
-        }
-    };
-    if ticket.chars > cfg.actions.max_chars {
-        acts.finish_run(id, ticket.seq, None);
-        return too_long(source, ticket.chars, cfg.actions.max_chars);
-    }
-    let model = source_model(&cfg, source, act.mode.as_deref());
-    let timeout_ms = cfg.actions.timeout_ms;
-    let started = Instant::now();
-    let mut stats = DeltaStats::default();
-    let r = match &act.mode {
-        // KI-Modus: derselbe Prompt und dieselbe Prüfung wie beim Diktat, Zeitgrenze der Textaktionen
-        Some(mode) => {
-            let mut ai = cfg.ai.clone();
-            ai.timeout_ms = timeout_ms;
-            crate::pipeline::ai::rewrite_as(&ai, model, mode, ticket.text.as_str(), Some(&ticket.cancel)).map(|t| (t, false))
-        }
-        None => {
-            let opts = crate::pipeline::ai::AskOpts::new(timeout_ms, crate::actions::max_tokens(act.output, act.grows, ticket.chars));
-            // wachsende Aktion (Refine prompt): mit dem Längenlimit dieser Markierung am Ende des System-Prompts
-            let prompt = act.prompt_for(ticket.chars);
-            let (r, s) = ask_streamed(&cfg.ai, model, &prompt, ticket.text.as_str(), opts, &ticket.cancel, lines);
-            stats = s;
-            r.map(|a| (a.text, a.truncated))
-        }
-    };
-    let ms = started.elapsed().as_millis();
-    let streamed = match stats.first_ms {
-        Some(first) => format!(", {} delta lines, first after {first} ms", stats.lines),
-        None => String::new(),
-    };
-    match r {
-        Ok((text, truncated)) => {
-            // Steuerzeichen außer `\n`/`\t` raus: das Ergebnis kann getippt werden
-            let text = SecretText::new(crate::pipeline::ai::strip_controls(&text));
-            let chars = text.as_str().chars().count();
-            let result = ActResult { action: act.name.clone(), output: act.output, text: text.clone(), truncated };
-            if !acts.finish_run(id, ticket.seq, Some(result)) {
-                // währenddessen abgebrochen, ersetzt oder gelöscht
-                info!("act run {}: cancelled after {ms} ms", act.name);
-                return cancelled();
-            }
-            let mut reply = json!({"text": text.as_str(), "output": act.output.as_str(), "truncated": truncated});
-            // Wachsende Aktion (Refine prompt) über dem Ziel, aber unter der harten Grenze (`max_tokens`): zeigen und
-            // sagen, statt einen brauchbaren, etwas zu langen Prompt als Fehler wegzuwerfen; der User entscheidet
-            if let Some(n) = act.grows.then(|| long_note(ticket.chars, chars)).flatten().filter(|_| !truncated) {
-                reply["note"] = json!(n);
-            }
-            // Änderungen zum Markieren im Panel; die Stücke werden direkt nach dem Übertragen ins JSON überschrieben
-            let mut marked = String::new();
-            if act.output == crate::actions::Output::Replace && act.marks && !truncated {
-                if let Some(mut d) = crate::actions::diff::words(ticket.text.as_str(), text.as_str()) {
-                    reply["diff"] = d.iter().map(|(op, s)| json!([op.as_str(), s])).collect();
-                    marked = format!(", diff with {} pieces", d.len());
-                    for (_, s) in &mut d {
-                        crate::actions::store::wipe(s);
-                    }
-                }
-            }
-            info!(
-                "act run {} with {model}: {} -> {chars} chars{} in {ms} ms{streamed}{marked}",
-                act.name,
-                ticket.chars,
-                if truncated { " (truncated)" } else { "" }
-            );
-            Reply::data(reply)
-        }
-        Err(crate::pipeline::ai::AiError::Cancelled) => {
-            acts.finish_run(id, ticket.seq, None);
-            info!("act run {}: cancelled after {ms} ms", act.name);
-            cancelled()
-        }
-        Err(e) => {
-            acts.finish_run(id, ticket.seq, None);
-            info!("act run {} with {model}: failed after {ms} ms", act.name);
-            Reply::err(match e {
-                crate::pipeline::ai::AiError::Timeout(t) => format!("AI timeout after {} s", t.div_ceil(1000)),
-                // nie Servertext ans Panel (wie `pal_ask`): ein fremder Endpunkt schriebe sonst beliebigen Text hinein
-                e => format!("AI error: {}", e.client_text()),
-            })
-        }
-    }
-}
 
 fn cancelled() -> Reply {
     Reply::err("Cancelled").with("cancelled", json!(true))
@@ -3444,8 +3093,46 @@ fn forward_text(target: &crate::text_tool::Target, req: &Value, wait: Duration, 
     let _watch = peer().and_then(|s| HangupWatch::start(s, cancel.clone()));
     match target.request(req, wait, Some(&cancel)) {
         Ok(v) => Reply::data(v),
-        Err(e) => Reply::err(e.message()),
+        Err(e) => Reply::err(crate::text_tool::message(&e)),
     }
+}
+
+/// Sends a forwarded `act_*` request to `dictate-actions` and answers with its reply unchanged; the `delta` lines before the
+/// reply of `act_run` go to the client as they come, through `lines` (on a subscriber connection between the events). A
+/// missing, refused or silent program gives the fixed text of [`crate::actions_tool`]. If the client hangs up meanwhile,
+/// the connection to the program is closed and the program cancels its call. The request line and the relayed lines may
+/// hold the selection or the answer: they are wiped after use.
+fn forward_actions(target: &crate::tool::Target, req: &Request, lines: &dyn Fn() -> Option<LineOut>, peer: &dyn Fn() -> Option<UnixStream>) -> Reply {
+    let wait = if matches!(req, Request::ActRun { .. }) { crate::actions_tool::RUN_WAIT } else { crate::actions_tool::WAIT };
+    let mut line = req.to_line();
+    let parsed = serde_json::from_str::<Value>(&line);
+    dictate_guard::wipe(&mut line);
+    let Ok(mut v) = parsed else { return Reply::err("internal: the request has no JSON form") };
+    let cancel: CancelFlag = Arc::new(AtomicBool::new(false));
+    let _watch = peer().and_then(|s| HangupWatch::start(s, cancel.clone()));
+    let mut out = lines();
+    let mut relay = |l: &str| out.as_mut().is_none_or(|o| o(l).is_ok());
+    let r = target.exchange(&v, wait, Some(&cancel), &mut relay);
+    if let Some(Value::String(t)) = v.get_mut("text") {
+        dictate_guard::wipe(t);
+    }
+    match r {
+        Ok(reply) => tool_reply(reply),
+        Err(e) => Reply::err(crate::actions_tool::TOOL.message(&e)),
+    }
+}
+
+/// The reply object of a program as the daemon's reply: `ok`, `error` and every other field as they came.
+fn tool_reply(v: Value) -> Reply {
+    let Value::Object(mut m) = v else { return Reply::err("internal: the answer of the program is no JSON object") };
+    let ok = m.remove("ok") == Some(Value::Bool(true));
+    let error = m.remove("error");
+    let mut r =
+        if ok { Reply::data(json!({})) } else { Reply::err(error.as_ref().and_then(Value::as_str).unwrap_or("the program answered without an error text")) };
+    for (k, val) in m {
+        r = r.with(&k, val);
+    }
+    r
 }
 
 /// Own connection: the opening reply precedes the app ID, so slow focus IPC cannot hold up Pulse.
@@ -3471,16 +3158,7 @@ fn window_capture(toggle: bool, reader: &mut BufReader<UnixStream>, out: &mut Un
 }
 
 #[allow(clippy::too_many_arguments)]
-fn handle_conn(
-    stream: UnixStream,
-    core: Sender<Msg>,
-    ids: Arc<AtomicU64>,
-    audio: Arc<dyn AudioSource>,
-    acts: ActStore,
-    palette: Palette,
-    diag: Diagnose,
-    text_sock: Arc<crate::text_tool::Target>,
-) {
+fn handle_conn(stream: UnixStream, core: Sender<Msg>, ids: Arc<AtomicU64>, audio: Arc<dyn AudioSource>, palette: Palette, diag: Diagnose, tools: Arc<Tools>) {
     let Ok(mut out) = stream.try_clone() else { return };
     let _ = out.set_write_timeout(Some(Duration::from_secs(2)));
     let mut reader = BufReader::new(stream);
@@ -3499,7 +3177,7 @@ fn handle_conn(
         let parsed = Request::parse(&line);
         let fits = parsed.as_ref().map_or(true, |req| check_size(&line, req));
         // Zeilen können Markierungen enthalten (`act_grab`), Antworten Ergebnisse (`act_run`, `act_result`)
-        act_store::wipe(&mut line);
+        dictate_guard::wipe(&mut line);
         let reply = match parsed {
             Err(e) => Reply::err(e),
             Ok(_) if !fits => {
@@ -3511,7 +3189,7 @@ fn handle_conn(
                 return;
             }
             Ok(Request::Subscribe) => {
-                subscribe(reader, out, core, ids.fetch_add(1, Ordering::Relaxed), audio, acts, palette, diag, text_sock);
+                subscribe(reader, out, core, ids.fetch_add(1, Ordering::Relaxed), audio, palette, diag, tools);
                 return;
             }
             Ok(req) => {
@@ -3520,12 +3198,12 @@ fn handle_conn(
                     Some(Box::new(move |l: &str| write_line(&mut s, l)))
                 };
                 let peer = || out.try_clone().ok();
-                execute(req, None, &core, audio.as_ref(), &acts, &palette, &diag, &text_sock, &lines, &peer)
+                execute(req, None, &core, audio.as_ref(), &palette, &diag, &tools, &lines, &peer)
             }
         };
         let mut text = reply.to_line();
         let written = write_line(&mut out, &text);
-        act_store::wipe(&mut text);
+        dictate_guard::wipe(&mut text);
         if written.is_err() {
             return;
         }
@@ -3542,10 +3220,9 @@ fn subscribe(
     core: Sender<Msg>,
     id: u64,
     audio: Arc<dyn AudioSource>,
-    acts: ActStore,
     palette: Palette,
     diag: Diagnose,
-    text_sock: Arc<crate::text_tool::Target>,
+    tools: Arc<Tools>,
 ) {
     let (stx, srx) = mpsc::sync_channel::<Arc<str>>(256);
     if core.send(Msg::Subscribe(id, stx)).is_err() {
@@ -3585,7 +3262,7 @@ fn subscribe(
         }
         let parsed = Request::parse(&line);
         let fits = parsed.as_ref().map_or(true, |req| check_size(&line, req));
-        act_store::wipe(&mut line);
+        dictate_guard::wipe(&mut line);
         let reply = match parsed {
             Err(e) => Reply::err(e),
             Ok(_) if !fits => {
@@ -3604,13 +3281,13 @@ fn subscribe(
                     }))
                 };
                 let peer = || out.lock().ok()?.try_clone().ok();
-                execute(req, Some(id), &core, audio.as_ref(), &acts, &palette, &diag, &text_sock, &lines, &peer)
+                execute(req, Some(id), &core, audio.as_ref(), &palette, &diag, &tools, &lines, &peer)
             }
         };
         let Ok(mut o) = out.lock() else { break };
         let mut text = reply.to_line();
         let written = write_line(&mut o, &text);
-        act_store::wipe(&mut text);
+        dictate_guard::wipe(&mut text);
         if written.is_err() {
             break;
         }
@@ -3631,24 +3308,16 @@ pub fn run_at_path(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps:
 
 /// Wie [`run_at_path`], mit eigenen [`Timings`] (Tests verkürzen die Wartezeiten).
 pub fn run_at_path_with_timings(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps: Deps, timings: Timings, handle_signals: bool) -> Result<()> {
-    let text = crate::text_tool::target(config_path.as_deref());
-    run_with_text_target(cfg, config_path, sock, deps, timings, text, handle_signals)
+    let tools = Tools::of(config_path.as_deref());
+    run_with_tools(cfg, config_path, sock, deps, timings, tools, handle_signals)
 }
 
-/// Wie [`run_at_path_with_timings`], with the target of `dictate-text` (phase 1, block 8): the AI rewriting of a session
-/// and the forwarded `ai_models` and `ai_test` go there, or nowhere ([`crate::text_tool::Target::Off`]). The other entry
-/// points take [`crate::text_tool::target`] of the configuration file, read once at start; tests pass a socket of their
-/// own, as `DICTATE_TEXT_SOCKET` does.
+/// Wie [`run_at_path_with_timings`], with the targets of the separate programs ([`Tools`]): the AI rewriting of a session
+/// and the forwarded `ai_models` and `ai_test` go to `dictate-text`, the forwarded `act_*` requests to `dictate-actions`,
+/// or nowhere ([`crate::tool::Target::Off`]). The other entry points take [`Tools::of`] the configuration file, read once
+/// at start; tests pass sockets of their own.
 #[allow(clippy::too_many_arguments)]
-pub fn run_with_text_target(
-    cfg: Config,
-    config_path: Option<PathBuf>,
-    sock: &Path,
-    deps: Deps,
-    timings: Timings,
-    text_sock: crate::text_tool::Target,
-    handle_signals: bool,
-) -> Result<()> {
+pub fn run_with_tools(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps: Deps, timings: Timings, tools: Tools, handle_signals: bool) -> Result<()> {
     ensure_dir(sock)?;
     // Eine Instanz: Sperrdatei neben dem Socket, lebt so lange wie der Prozess
     let lock_path: PathBuf = sock.with_extension("lock");
@@ -3682,7 +3351,7 @@ pub fn run_with_text_target(
     let last_typed: LastTyped = Arc::new(Mutex::new(None));
     let ai_cancel: CancelFlag = Arc::new(AtomicBool::new(false));
     let worker = {
-        let (core_tx, backend, cfg, lt, ac, ts) = (tx.clone(), deps.backend.clone(), cfg.clone(), last_typed.clone(), ai_cancel.clone(), text_sock.clone());
+        let (core_tx, backend, cfg, lt, ac, ts) = (tx.clone(), deps.backend.clone(), cfg.clone(), last_typed.clone(), ai_cancel.clone(), tools.text.clone());
         std::thread::Builder::new().name("dictate-engine".into()).spawn(move || worker_main(wrx, core_tx, backend, cfg, lt, ac, ts))?
     };
     // Modell im Hintergrund vorladen, sobald Modell (bzw. E6-Parakeet-Rückfall) und Silero-VAD vorliegen
@@ -3709,8 +3378,6 @@ pub fn run_with_text_target(
         })?;
     }
 
-    // Textaktionen: Speicher der Markierung, geteilt von den Verbindungs-Threads; der Ablauf-Thread endet mit `sweeper`
-    let (acts, sweeper) = ActStore::start(deps.act_ttl)?;
     // Befehlspalette: Quellen und Häufigkeit entstehen erst beim ersten Zugriff; `frecency.json` liegt neben dem Verlauf.
     // Vorher holt der Start eine Häufigkeit ab, die noch unter dem alten Namen `palette.json` liegt (dem Namen der
     // Farbdatei von Noctalia, `PLAN-wayland.md` 6h, V1), bevor Noctalia sie überschreibt.
@@ -3735,7 +3402,7 @@ pub fn run_with_text_target(
         let audio = deps.audio.clone();
         let client_uid = deps.client_uid;
         let palette = palette.clone();
-        let text = Arc::new(text_sock);
+        let tools = Arc::new(tools);
         std::thread::Builder::new().name("dictate-accept".into()).spawn(move || {
             for conn in listener.incoming() {
                 if stopping.load(Ordering::Relaxed) {
@@ -3751,10 +3418,8 @@ pub fn run_with_text_target(
                     warn!("refused a connection of another user");
                     continue;
                 }
-                let (core_tx, ids, audio, acts, palette, diag, text) =
-                    (core_tx.clone(), ids.clone(), audio.clone(), acts.clone(), palette.clone(), diag.clone(), text.clone());
-                let _ =
-                    std::thread::Builder::new().name("dictate-conn".into()).spawn(move || handle_conn(conn, core_tx, ids, audio, acts, palette, diag, text));
+                let (core_tx, ids, audio, palette, diag, tools) = (core_tx.clone(), ids.clone(), audio.clone(), palette.clone(), diag.clone(), tools.clone());
+                let _ = std::thread::Builder::new().name("dictate-conn".into()).spawn(move || handle_conn(conn, core_tx, ids, audio, palette, diag, tools));
             }
         })?
     };
@@ -3820,7 +3485,6 @@ pub fn run_with_text_target(
     let _ = UnixStream::connect(sock);
     let _ = acceptor.join();
     // Markierung löschen, Ablauf-Thread beenden
-    drop(sweeper);
     drop(diag_sweeper);
     let _ = std::fs::remove_file(sock);
     let _ = std::fs::remove_file(&lock_path);
@@ -3830,17 +3494,7 @@ pub fn run_with_text_target(
 
 #[cfg(test)]
 mod tests {
-    use super::{long_note, session_with, Arc, Config, Engine, Mutex, Result};
-
-    #[test]
-    fn long_note_only_above_the_refine_target() {
-        // Ziel: dreifache Eingabe, ohne Untergrenze in Zeichen
-        assert_eq!(long_note(40, 120), None);
-        assert!(long_note(40, 121).is_some());
-        assert_eq!(long_note(200, 600), None);
-        let n = long_note(200, 840).unwrap();
-        assert!(n.contains("4.2 times") && n.contains("at most 3 times"), "{n}");
-    }
+    use super::{session_with, Arc, Config, Engine, Mutex, Result};
 
     /// Attrappe: zeichnet Prompts, Sprachen und Aufrufe auf, die sie über den Trait erreichen
     #[derive(Default)]

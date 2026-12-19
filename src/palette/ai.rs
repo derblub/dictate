@@ -45,7 +45,7 @@
 //! - **Die Antwort ist nur Eingabe für die Prüfung** ([`super::intent::parse_validated`]): unbekannte Absicht, unbekannte
 //!   Felder (auch ein gesetzter Parameter einer anderen Absicht im flachen Schema), fehlende Pflichtfelder, Bereiche =
 //!   Fehler mit englischer Meldung ohne Eingabetext und ohne Text des Modells.
-//! - **Geheimnisse:** Vor jedem Cloud-Aufruf läuft der Geheimnisfilter ([`crate::actions::secrets::scan`]); ein Treffer
+//! - **Geheimnisse:** Vor jedem Cloud-Aufruf läuft der Geheimnisfilter ([`dictate_guard::secrets::scan`]); ein Treffer
 //!   sperrt die Cloud, ein lokaler Server bleibt erlaubt (wie `actions.secrets = "local_only"`; „lokal“ nach
 //!   [`crate::config::AiCfg::is_cloud`], dieselbe Regel wie bei den Textaktionen).
 //! - **Nie loggen:** Eingabe und Antwort kommen in keine Logzeile, auch nicht mit `DICTATE_DEBUG`.
@@ -95,7 +95,7 @@ impl fmt::Display for AskError {
             AskError::Empty => f.write_str("Nothing to ask"),
             AskError::TooLong(n) => write!(f, "Input too long: {n} characters, at most {MAX_INPUT_CHARS}"),
             AskError::Blocked(kinds) => {
-                let names: Vec<&str> = kinds.iter().map(|k| crate::actions::secrets::describe(k).unwrap_or(k)).collect();
+                let names: Vec<&str> = kinds.iter().map(|k| dictate_guard::secrets::describe(k).unwrap_or(k)).collect();
                 write!(f, "Blocked: the input contains secrets ({}) and the AI server is in the cloud", names.join(", "))
             }
             AskError::Ai(AiError::Timeout(ms)) => write!(f, "AI timeout after {} s", ms.div_ceil(1000)),
@@ -345,7 +345,7 @@ pub fn ask_intent(ai_cfg: &AiCfg, palette: &PaletteCfg, input: &str, cancel: &Ca
     }
     let target = ai::resolve(ai_cfg).map_err(AskError::Ai)?;
     if ai_cfg.is_cloud() {
-        let found = crate::actions::secrets::scan(input);
+        let found = dictate_guard::secrets::scan(input);
         if !found.is_empty() {
             return Err(AskError::Blocked(found));
         }
@@ -557,7 +557,7 @@ mod tests {
         let c = cloud_cfg();
         assert!(c.is_cloud());
         let input = "open -----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\n-----END OPENSSH PRIVATE KEY-----";
-        assert!(!crate::actions::secrets::scan(input).is_empty(), "der Testtext muss ein Geheimnis sein");
+        assert!(!dictate_guard::secrets::scan(input).is_empty(), "der Testtext muss ein Geheimnis sein");
         let e = ask_intent(&c, &PaletteCfg::default(), input, &cancel).unwrap_err();
         assert!(matches!(e, AskError::Blocked(_)), "{e:?}");
         let m = e.to_string();

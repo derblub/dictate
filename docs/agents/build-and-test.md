@@ -87,9 +87,10 @@ die Schritte laufen, die ihre Änderung berührt; die volle Suite (ca. 25 min, g
   `/etc/profile.d/cuda.sh`. `build.rs` von whisper-rs-sys beobachtet `CMAKE_*`/`CUDA*` nicht: eine Änderung wirkt
   erst nach `cargo clean -p whisper-rs-sys` (nur mit Daniels Zustimmung, 10 min Bauzeit).
 - Die echte niri-Sitzung, `dictate.service` und `dictate-ui.service` nur bewusst anfassen. Tests laufen im
-  verschachtelten niri bzw. mit eigenem Socket (`DICTATE_SOCKET`), eigenem Socket von `dictate-text`
-  (`DICTATE_TEXT_SOCKET` oder eigenes `XDG_RUNTIME_DIR`; die Rust-Tests geben ihn dem Daemon über
-  `daemon::run_with_text_target`) und eigener Config (`--config`). Prozesse nur per PID
+  verschachtelten niri bzw. mit eigenem Socket (`DICTATE_SOCKET`), eigenen Sockets von `dictate-text` und
+  `dictate-actions` (`DICTATE_TEXT_SOCKET`, `DICTATE_ACTIONS_SOCKET` oder eigenes `XDG_RUNTIME_DIR`; die Rust-Tests geben
+  sie dem Daemon über `daemon::run_with_tools`, Textaktionen mit `Harness::start_actions`) und eigener Config
+  (`--config`). Prozesse nur per PID
   beenden, nie `pkill -f`.
 
 - Mehrere Agents im selben Repo: nur eigene Pfade stagen, nie `git add -A`. Keine Attributionszeilen in Commits.

@@ -33,7 +33,7 @@ use super::*;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const EXAMPLES: &str = include_str!("../../../../docs/interfaces/text.jsonl");
 
@@ -114,6 +114,23 @@ fn ask(sock: &Path, req: &Value) -> Value {
     serde_json::from_str(&line).unwrap()
 }
 
+/// The reply of a server that refuses this client (another uid), or `None` when it closed the connection before the
+/// request was written or read: it answers such a client at once and closes without reading, so the write may fail with
+/// `BrokenPipe` and the read with `ConnectionReset`. Both count as refused, like the refusal line; any other error fails.
+fn ask_refused(sock: &Path, req: &Value) -> Option<Value> {
+    let gone = |e: &std::io::Error| matches!(e.kind(), std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset);
+    let mut c = UnixStream::connect(sock).unwrap();
+    if let Err(e) = writeln!(c, "{req}") {
+        assert!(gone(&e), "writing the request failed with {e}");
+    }
+    let mut line = String::new();
+    match BufReader::new(c).read_line(&mut line) {
+        Ok(_) => Some(serde_json::from_str(&line).unwrap_or_else(|e| panic!("no reply but {line:?} ({e})"))),
+        Err(e) if gone(&e) => None,
+        Err(e) => panic!("reading the reply failed with {e}"),
+    }
+}
+
 #[test]
 fn every_example_gives_its_reply() {
     let mut n = 0;
@@ -136,7 +153,12 @@ fn every_example_gives_its_reply() {
             req["config"] = json!(opts.config.to_str().unwrap());
         }
         let server = Running::start(&dir.0.join("dictate-text.sock"), opts).unwrap();
-        assert_eq!(ask(server.path(), &req), ex["reply"], "{case}");
+        if ex.get("peer").is_some() {
+            let got = ask_refused(server.path(), &req);
+            assert!(got.is_none() || got.as_ref() == Some(&ex["reply"]), "{case}: {got:?}");
+        } else {
+            assert_eq!(ask(server.path(), &req), ex["reply"], "{case}");
+        }
         n += 1;
     }
     assert!(n >= 9, "{n} examples");

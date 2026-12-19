@@ -23,4 +23,6 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben. Details: [syste
   Pflichtproben in `tests/systemd/inside.py` (Konfiguration lesen, TCP, Namensauflösung) zeigt `probe.py dictate-text`.
   Eine neue Lese- oder Netzquelle des Programms braucht dort eine Probe. `%t` und `/run/dbus` sind für das Programm
   unzugänglich (`InaccessiblePaths`, Review Block 8, S2); die Bus-Proben unter „options“ müssen verweigert bleiben.
-  Braucht es je etwas unter `%t`, ist das eine neue Entscheidung, keine Lockerung nebenbei.
+  Braucht es je etwas unter `%t`, ist das eine neue Entscheidung, keine Lockerung nebenbei. `dictate-actions.service`
+  (Block 9) hat dieselbe Härtung und dieselben Pflichtproben (`probe.py dictate-actions`); beide Units ändern sich
+  gemeinsam oder mit begründeter Abweichung.

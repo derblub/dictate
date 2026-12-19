@@ -36,7 +36,7 @@
 //! tragen nur die Daten; ein Test vergleicht ihre Felder mit dem Katalog.
 
 use super::catalog::{self, Class, Group, IntentSpec};
-use crate::actions::BUILTIN;
+use crate::config::actions::BUILTIN;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;

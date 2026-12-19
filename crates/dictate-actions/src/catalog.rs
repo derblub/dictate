@@ -24,29 +24,20 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Textaktionen auf der Markierung: Katalog der Aktionen mit Taste, Ausgabeart und fertigem System-Prompt.
+//! Textaktionen auf der Markierung: Katalog der Aktionen mit Taste, Ausgabeart und fertigem System-Prompt (moved from
+//! `src/actions/mod.rs` of the root package in phase 1, block 9; it reads the program's own [`Config`]).
 //!
 //! Eingebaute Aktionen (Prompts in `actions.prompts` editierbar), danach bei `actions.include_ai_modes` die KI-Modi
 //! aus `ai.modes` auf den Tasten 1..9 (ohne den Modus, den eine eingebaute Aktion unverändert abdeckt, siehe
-//! [`dictate_config::actions::Builtin::mode`]). Vor jedem Prompt steht derselbe feste, nicht editierbare Schutzrahmen wie bei
+//! [`dictate_ai::actions::Builtin::mode`]). Vor jedem Prompt steht derselbe feste, nicht editierbare Schutzrahmen wie bei
 //! den KI-Modi ([`dictate_ai::INPUT_GUARD`]); Antwort-Aktionen bekommen am Ende die Antwortsprache.
 
-pub mod diff;
-pub mod store;
-
-// The secret filter and the code ranges live in the leaf crate `dictate-guard` (phase 1, block 3); the old paths stay.
-// The binaries that include this file by path use only part of it.
 use crate::config::Config;
-// The catalogue of the built-in actions lives in `dictate-config` (phase 1, block 7), because the settings window and the
-// overlay read it without linking this module, which builds the prompts.
-pub use dictate_config::actions::{covered_mode, Output, BUILTIN};
-// The prompt guard and the fixed prompts live in the leaf crate `dictate-ai` (phase 1, block 3c); `replace_tokens` stays
-// reachable under the old path.
-#[allow(unused_imports)]
-pub use dictate_ai::replace_tokens;
-use dictate_ai::{refine_max_chars, refine_target_chars, with_guard, with_length_budget, ASK_FRAME, REFINE_MODE};
-#[allow(unused_imports)]
-pub use dictate_guard::{markdown, secrets};
+use crate::store::Source;
+// The catalogue of the built-in actions lives in `dictate-ai-config` (phase 1, block 9), which the settings window and the
+// overlay read through `dictate-config`; this module builds the menu and the prompts from it.
+pub use dictate_ai::actions::{covered_mode, Output, BUILTIN};
+use dictate_ai::{refine_max_chars, refine_target_chars, replace_tokens, with_guard, with_length_budget, ASK_FRAME, REFINE_MODE};
 use serde::Serialize;
 
 /// Höchstens so viele KI-Modi (Tasten 1..9).
@@ -66,16 +57,16 @@ pub struct Action {
     /// Fertiger System-Prompt inklusive festem Zusatz
     #[serde(skip)]
     pub prompt: String,
-    /// Siehe [`dictate_config::actions::Builtin::grows`]; KI-Modi prüfen ihre Länge selbst (`pipeline::ai::rewrite_as`)
+    /// Siehe [`dictate_ai::actions::Builtin::grows`]; KI-Modi prüfen ihre Länge selbst (`dictate_ai::rewrite_as`)
     #[serde(skip)]
     pub grows: bool,
-    /// Siehe [`dictate_config::actions::Builtin::marks`]; KI-Modi ja, außer den Übersetzungsmodi ([`TRANSLATION_MODES`]) und `prompt`
+    /// Siehe [`dictate_ai::actions::Builtin::marks`]; KI-Modi ja, außer den Übersetzungsmodi ([`TRANSLATION_MODES`]) und `prompt`
     #[serde(skip)]
     pub marks: bool,
 }
 
 impl Action {
-    /// System-Prompt für eine Anfrage mit `chars` Zeichen Markierung: bei einer wachsenden Aktion ([`dictate_config::actions::Builtin::grows`])
+    /// System-Prompt für eine Anfrage mit `chars` Zeichen Markierung: bei einer wachsenden Aktion ([`dictate_ai::actions::Builtin::grows`])
     /// mit dem festen Längenzusatz [`dictate_ai::length_budget_note`] am Ende (dasselbe Limit wie beim Modus
     /// `prompt` im Diktat, [`refine_target_chars`]), sonst [`Action::prompt`]. KI-Modi laufen über `rewrite_as` und
     /// bekommen ihn dort.
@@ -88,7 +79,7 @@ impl Action {
     }
 }
 
-/// Eingebaute KI-Modi, die übersetzen: ihr Ergebnis wird nicht markiert (siehe [`dictate_config::actions::Builtin::marks`])
+/// Eingebaute KI-Modi, die übersetzen: ihr Ergebnis wird nicht markiert (siehe [`dictate_ai::actions::Builtin::marks`])
 pub const TRANSLATION_MODES: [&str; 2] = ["to_en", "to_de"];
 
 /// Markiert ein KI-Modus seine Änderungen? Ja, außer beim Übersetzen und beim Modus `prompt` (wie Refine prompt:
@@ -231,7 +222,7 @@ pub fn catalog(cfg: &Config) -> Vec<Action> {
     out
 }
 
-/// Längengrenze der Antwort in Tokens für `pipeline::ai::ask` bei `chars` Zeichen Eingabe.
+/// Längengrenze der Antwort in Tokens für `dictate_ai::ask` bei `chars` Zeichen Eingabe.
 ///
 /// - Antwort-Aktionen (Erklären, Fehleranalyse): 4096 Tokens, rund 3000 Wörter. Länger als das ist keine Erklärung
 ///   mehr; was darüber hinausgeht, kommt als `truncated` zurück und das Panel sagt es.
@@ -256,11 +247,11 @@ pub fn max_tokens(output: Output, grows: bool, chars: usize) -> u64 {
 ///   `actions.prompts` und Antwortsprache, wie bei einer Markierung. Der Inhalt der Zwischenablage ist fremder Text.
 /// - [`Source::Question`] (`ask`): Frage beantworten mit dem festen Rahmen [`dictate_ai::ASK_FRAME`] statt des
 ///   Schutzrahmens (Begründung dort).
-pub fn source_action(cfg: &Config, source: store::Source) -> Option<Action> {
+pub fn source_action(cfg: &Config, source: Source) -> Option<Action> {
     match source {
-        store::Source::Selection => None,
-        store::Source::Clipboard => find(cfg, "explain"),
-        store::Source::Question => Some(Action {
+        Source::Selection => None,
+        Source::Clipboard => find(cfg, "explain"),
+        Source::Question => Some(Action {
             key: 'a',
             name: ASK.into(),
             label: "Ask".into(),
@@ -484,14 +475,14 @@ mod tests {
     #[test]
     fn palette_sources_have_one_action_each() {
         let mut c = Config::default();
-        assert!(source_action(&c, store::Source::Selection).is_none());
+        assert!(source_action(&c, Source::Selection).is_none());
         // Zwischenablage: fremder Text, also `explain` mit Schutzrahmen und Antwortsprache (auch der eigene Prompt)
         c.actions.prompts.insert("explain".into(), "Say what it means.".into());
-        let e = source_action(&c, store::Source::Clipboard).unwrap();
+        let e = source_action(&c, Source::Clipboard).unwrap();
         assert_eq!((e.name.as_str(), e.output), ("explain", Output::Answer));
         assert!(e.prompt.starts_with(&format!("{INPUT_GUARD}\n")) && e.prompt.contains("Say what it means.\nAnswer in German"), "{}", e.prompt);
         // Frage: eigener Rahmen statt Schutzrahmen (der sagt „never answer“), unabhängig von `actions.prompts`
-        let a = source_action(&c, store::Source::Question).unwrap();
+        let a = source_action(&c, Source::Question).unwrap();
         assert_eq!((a.name.as_str(), a.label.as_str(), a.output, a.grows, a.mode.clone()), (ASK, "Ask", Output::Answer, false, None));
         assert_eq!(a.prompt, dictate_ai::ASK_FRAME);
         assert!(!a.prompt.contains(INPUT_GUARD) && !a.prompt.contains("Never answer"));

@@ -34,11 +34,11 @@
 use dictate_ai::{AiError, CancelFlag};
 use dictate_socket::server::{err, Handler, Service};
 pub use dictate_socket::server::{IDLE, MAX_CONNECTIONS, MAX_LINE};
+use dictate_socket::watch::Watch;
 use serde_json::{json, Value};
-use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{debug, info};
@@ -198,7 +198,7 @@ fn rewrite(cmd: &str, mode: &str, text: &str, opts: &Options, peer: &dyn Fn() ->
     let cancel: CancelFlag = Arc::new(AtomicBool::new(false));
     let timeout_ms = dictate_ai::call_timeout_ms(&cfg, mode);
     let started = Instant::now();
-    let watch = Watch::start(peer(), cancel.clone(), started + Duration::from_millis(timeout_ms));
+    let watch = Watch::start(peer(), cancel.clone(), Some(started + Duration::from_millis(timeout_ms)));
     let r = dictate_ai::rewrite_with(&cfg, mode, text, Some(&cancel));
     let r = match r {
         Err(AiError::Cancelled) if watch.as_ref().is_some_and(Watch::timed_out) => Err(AiError::Timeout(timeout_ms)),
@@ -214,66 +214,6 @@ fn rewrite(cmd: &str, mode: &str, text: &str, opts: &Options, peer: &dyn Fn() ->
         }
         Err(e) if cmd == "rewrite" => Some(err(e.event_message())),
         Err(e) => Some(err(e.to_string())),
-    }
-}
-
-/// Sets the cancel flag while a call runs when the client closes the connection (as the daemon does for `pal_ask`) or
-/// when the deadline of the call passes (then [`Watch::timed_out`] is true).
-struct Watch {
-    done: Arc<AtomicBool>,
-    timed_out: Arc<AtomicBool>,
-}
-
-impl Watch {
-    fn start(stream: Option<UnixStream>, cancel: CancelFlag, deadline: Instant) -> Option<Watch> {
-        let (done, timed_out) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-        let (d, t) = (done.clone(), timed_out.clone());
-        std::thread::Builder::new().name("dictate-text-watch".into()).spawn(move || watch(stream, &cancel, &d, deadline, &t)).ok()?;
-        Some(Watch { done, timed_out })
-    }
-
-    fn timed_out(&self) -> bool {
-        self.timed_out.load(Ordering::Relaxed)
-    }
-}
-
-impl Drop for Watch {
-    fn drop(&mut self) {
-        self.done.store(true, Ordering::Relaxed);
-    }
-}
-
-fn watch(mut stream: Option<UnixStream>, cancel: &CancelFlag, done: &AtomicBool, deadline: Instant, timed_out: &AtomicBool) {
-    while !done.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
-        if Instant::now() >= deadline {
-            timed_out.store(true, Ordering::Relaxed);
-            cancel.store(true, Ordering::Relaxed);
-            return;
-        }
-        let Some(s) = stream.as_ref() else {
-            std::thread::sleep(Duration::from_millis(50));
-            continue;
-        };
-        // Without `events`, poll reports only POLLHUP, POLLERR and POLLNVAL: data the client sends early does not wake it,
-        // and a closed AF_UNIX connection sets POLLHUP even with unread data.
-        let mut p = libc::pollfd { fd: s.as_raw_fd(), events: 0, revents: 0 };
-        // SAFETY: a valid pollfd; the connection lives as long as this thread
-        let n = unsafe { libc::poll(&mut p, 1, 50) };
-        if n < 0 {
-            if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
-                stream = None;
-            }
-            continue;
-        }
-        if n == 0 {
-            continue;
-        }
-        if p.revents & (libc::POLLHUP | libc::POLLERR) != 0 {
-            cancel.store(true, Ordering::Relaxed);
-            return;
-        }
-        // anything else (POLLNVAL): no hang-up to watch any more, the deadline still holds
-        stream = None;
     }
 }
 
