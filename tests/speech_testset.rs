@@ -55,7 +55,7 @@ mod test_root;
 
 use dictate::config::Config;
 use pulse_common::{wav_ms, E2e};
-use speech_text::{char_errors, de_cardinal, de_ordinal, marks, start_ok, words};
+use speech_text::{char_errors, char_errors_blind, de_cardinal, de_ordinal, marks, prompt_from_env, start_ok, words, words_blind};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -251,14 +251,15 @@ fn testset_over_pulse() {
     }
     cfg.features.ai = false;
     cfg.features.history = false;
+    cfg.initial_prompt = prompt_from_env();
     // The expected texts hold the forms of the region DE; `auto` would follow the locale and the time zone of the machine.
     // `DICTATE_SPEECH_REGION=AT` measures the same sentences with the Austrian stage (G5 did, for the machine of the author).
     cfg.region = std::env::var("DICTATE_SPEECH_REGION").ok().filter(|r| matches!(r.as_str(), "DE" | "AT" | "CH")).unwrap_or_else(|| "DE".into());
     let e = E2e::start(cfg);
 
     let out = out_path();
-    let mut tsv = format!("# speech_testset runs={k} all={all} audio={} limits={}\n", dir.display(), limits_file());
-    tsv.push_str("id\trun\tcheck\tcer\tmax_cer\thard\trun_ok\treference\ttext\traw\n");
+    let mut tsv = format!("# speech_testset runs={k} all={all} audio={} limits={} prompt={:?}\n", dir.display(), limits_file(), prompt_from_env());
+    tsv.push_str("id\trun\tcheck\tcer\tmax_cer\thard\trun_ok\treference\ttext\traw\tcer_blind\n");
     let mut runs: Vec<Vec<Run>> = rows.iter().map(|_| Vec::new()).collect();
     let mut texts: Vec<Vec<String>> = rows.iter().map(|_| Vec::new()).collect();
     for round in 1..=k {
@@ -271,7 +272,8 @@ fn testset_over_pulse() {
             let w = wav(&r.id);
             let d = e.dictate(&w, LEAD_MS, wav_ms(&w), STOP_AFTER_MS, &format!("{}-{round}", r.id));
             let (dist, len) = char_errors(r.reference(), &d.text);
-            let run = Run { dist, len, max, hard: hard_checks(check, r, &d.text) };
+            let blind = char_errors_blind(r.reference(), &d.text);
+            let run = Run { dist, len, blind, max, hard: hard_checks(check, r, &d.text) };
             let ok = run.cer_ok() && run.hard != Some(false);
             let hard_s = match run.hard {
                 None => "-",
@@ -279,16 +281,24 @@ fn testset_over_pulse() {
                 Some(false) => "FAIL",
             };
             let ok_s = if ok { "ok" } else { "FAIL" };
-            println!("{} #{round} {ok_s:4} cer {:.3} (max {max:.2}) hard {hard_s:4} {:<28} {:?}", r.id, run.cer(), r.what, d.text);
+            println!(
+                "{} #{round} {ok_s:4} cer {:.3} (blind {:.3}, max {max:.2}) hard {hard_s:4} {:<28} {:?}",
+                r.id,
+                run.cer(),
+                run.cer_blind(),
+                r.what,
+                d.text
+            );
             writeln!(
                 tsv,
-                "{}\t{round}\t{}\t{:.4}\t{max:.2}\t{hard_s}\t{ok_s}\t{}\t{}\t{}",
+                "{}\t{round}\t{}\t{:.4}\t{max:.2}\t{hard_s}\t{ok_s}\t{}\t{}\t{}\t{:.4}",
                 r.id,
                 check.iter().map(|c| format!("{c:?}")).collect::<Vec<_>>().join("+"),
                 run.cer(),
                 esc(r.reference()),
                 esc(&d.text),
-                esc(&d.raw)
+                esc(&d.raw),
+                run.cer_blind()
             )
             .unwrap();
             runs[i].push(run);
@@ -321,16 +331,20 @@ fn testset_over_pulse() {
     let rounds = if all { k } else { k / 2 + 1 };
     let (dist_sum, len_sum) = runs.iter().flat_map(|rs| &rs[..rounds]).fold((0, 0), |(d, l), x| (d + x.dist, l + x.len));
     let total = dist_sum as f64 / len_sum.max(1) as f64;
+    // The same rounds with the number-blind normalisation (reported next to the total, the thresholds stay on the plain CER)
+    let (blind_dist, blind_len) = runs.iter().flat_map(|rs| &rs[..rounds]).fold((0, 0), |(d, l), x| (d + x.blind.0, l + x.blind.1));
+    let total_blind = blind_dist as f64 / blind_len.max(1) as f64;
     // Teilmenge (DICTATE_SPEECH_IDS): nur berichten, die Schwelle gilt für den ganzen Testsatz
     let total_ok = only.is_some() || total <= limits.total;
     writeln!(tsv, "total\t{rounds}\t{total:.4}\t-\t{:.2}\t-\t-\t{}", limits.total, if total_ok { "ok" } else { "FAIL" }).unwrap();
     if let Some(p) = out.parent() {
         std::fs::create_dir_all(p).unwrap();
     }
+    writeln!(tsv, "total_blind\t{rounds}\t{total_blind:.4}\t-\t-\t-\t-\t-").unwrap();
     std::fs::write(&out, tsv).unwrap();
     let n_runs: usize = runs.iter().map(Vec::len).sum();
     println!(
-        "total CER {total:.4} (max {:.2}) over rounds 1-{rounds}, {} sentence(s), {n_runs} run(s), majority of {k}, results: {}",
+        "total CER {total:.4} (max {:.2}, number-blind {total_blind:.4}) over rounds 1-{rounds}, {} sentence(s), {n_runs} run(s), majority of {k}, results: {}",
         limits.total,
         rows.len(),
         out.display()
@@ -349,6 +363,8 @@ const RUNS: usize = 3;
 struct Run {
     dist: usize,
     len: usize,
+    /// (distance, length) with the number-blind normalisation, reported only
+    blind: (usize, usize),
     /// Schwelle des Satzes
     max: f64,
     hard: Option<bool>,
@@ -357,6 +373,9 @@ struct Run {
 impl Run {
     fn cer(&self) -> f64 {
         self.dist as f64 / self.len.max(1) as f64
+    }
+    fn cer_blind(&self) -> f64 {
+        self.blind.0 as f64 / self.blind.1.max(1) as f64
     }
     fn cer_ok(&self) -> bool {
         self.cer() <= self.max
@@ -450,6 +469,44 @@ fn normalization_matches_spoken_form() {
 }
 
 #[test]
+fn number_blind_normalisation() {
+    let blind = |a: &str, b: &str| char_errors_blind(a, b).0;
+    // a number is one mask word, however it is written or grouped
+    assert_eq!(blind("Rufen Sie 0171 12 34 56 an", "Rufen Sie 01711 23456 an"), 0);
+    assert_eq!(blind("Rufen Sie null eins sieben eins eins zwei drei vier fünf sechs an", "Rufen Sie 0171 123456 an"), 0);
+    assert!(char_errors("Rufen Sie 0171 12 34 56 an", "Rufen Sie 01711 23456 an").0 > 0, "the plain CER still counts the grouping");
+    assert_eq!(blind("Es sind dreiundzwanzig Leute", "Es sind 23 Leute"), 0);
+    assert_eq!(blind("Nummer vier zwei null acht", "Nummer 4208"), 0);
+    assert_eq!(blind("im Jahr zwanzig zwanzig", "im Jahr 2020"), 0);
+    assert_eq!(blind("Am dreiundzwanzigsten Oktober um vierzehn Uhr dreißig", "Am 23. Oktober um 14:30"), 0);
+    assert_eq!(blind("zwei Komma fünf Prozent mehr", "2,5 % mehr"), 0);
+    assert_eq!(blind("zweihundertdreiundvierzig Euro und fünfzig Cent", "243,50 €"), 0);
+    assert_eq!(blind("eine Million Euro", "1.000.000 Euro"), 0);
+    assert_eq!(blind("das Dreißigste und das Erste", "das 30. und das 1."), 0);
+    // the words around a number still count, the number itself does not
+    assert_eq!(char_errors_blind("kommt um 5 Uhr", "kommen um 5 Uhr"), (2, 11));
+    assert_eq!(blind("kommt um 5 Uhr", "kommt um 5 Uhr heute"), 5);
+    assert_eq!(blind("kommt um 5 Uhr", "kommt um fünf"), 3);
+    // a number that is missing entirely is one error against the mask, not zero
+    assert_eq!(blind("kommt um 5 Uhr", "kommt um Uhr"), 1);
+    // text without numbers is scored like the plain CER
+    for (a, b) in [("Liebe Grüße,\nDaniel.", "Lieber Grüße, Daniel."), ("ein Mann, eine Frau", "ein Mann eine Frauen")] {
+        assert_eq!(char_errors_blind(a, b), char_errors(a, b));
+    }
+    // a number word the recognizer misspells is still a number, not a long word against the mask
+    assert_eq!(blind("um zweiundzwanzig Uhr", "um zweundzwanzig Uhr"), 0);
+    assert_eq!(blind("am dreiundzwanzigsten Oktober zweitausendsechsundzwanzig", "am dreiundzwanzigten Oktober zweitausendsechundzwanzig"), 0);
+    assert_eq!(blind("tausendzweihundertneunundvierzig Euro", "tausendweihundertneunundvierzig Euro"), 0);
+    // words that only look like numbers stay words
+    assert_eq!(words_blind("einzig Zweifel Viertel einen Mann"), ["einzig", "zweifel", "viertel", "einen", "mann"]);
+    assert_eq!(
+        words_blind("Zweier Achtel Neuer Einsatz keine Zweige Nullen Sechstel"),
+        ["zweier", "achtel", "neuer", "einsatz", "keine", "zweige", "nullen", "sechstel"]
+    );
+    assert_eq!(words_blind("ein Haus und eine Million"), ["ein", "haus", "und", "#"]);
+}
+
+#[test]
 fn cer_and_hard_checks() {
     assert_eq!(char_errors("Liebe Grüße,\nDaniel.", "Lieber Grüße, Daniel."), (1, 16));
     let row = |exp: &str| Row { id: "t".into(), what: String::new(), spoken: String::new(), expected: Some(exp.into()) };
@@ -479,7 +536,7 @@ fn cer_and_hard_checks() {
 
 #[test]
 fn majority_verdict_stops_once_settled() {
-    let run = |cer_ok: bool, hard: Option<bool>| Run { dist: if cer_ok { 0 } else { 10 }, len: 100, max: 0.05, hard };
+    let run = |cer_ok: bool, hard: Option<bool>| Run { dist: if cer_ok { 0 } else { 10 }, len: 100, blind: (0, 100), max: 0.05, hard };
     let (ok, bad) = (run(true, None), run(false, None));
     assert_eq!(verdict(&[], 3), Verdict::Open);
     assert_eq!(verdict(&[ok], 3), Verdict::Open);
@@ -497,7 +554,7 @@ fn majority_verdict_stops_once_settled() {
     assert_eq!(verdict(&[cer_only, cer_only], 3), Verdict::Fail);
     assert_eq!(verdict(&[run(true, Some(true)), cer_only], 3), Verdict::Open);
     // Mehrheit ≤ Schwelle ist Median ≤ Schwelle
-    let r = |dist| Run { dist, len: 100, max: 0.05, hard: None };
+    let r = |dist| Run { dist, len: 100, blind: (0, 100), max: 0.05, hard: None };
     assert_eq!(median_cer(&[r(9), r(0), r(3)]), 0.03);
     assert_eq!(median_cer(&[r(0), r(6)]), 0.03);
 }

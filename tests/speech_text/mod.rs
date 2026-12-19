@@ -28,6 +28,12 @@
 //! test set and the checks `marks` and `start`. Included with `mod speech_text;` (the tests are separate targets).
 #![allow(dead_code)]
 
+/// `DICTATE_SPEECH_PROMPT`: the initial prompt the measurement gives Whisper (G7 part 2, `PLAN-german-commands.md`); unset or
+/// empty is off, which is the default of the product. Parakeet takes no prompt.
+pub fn prompt_from_env() -> String {
+    std::env::var("DICTATE_SPEECH_PROMPT").unwrap_or_default()
+}
+
 const UNITS: [&str; 20] = [
     "null",
     "eins",
@@ -248,6 +254,164 @@ pub fn words(s: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// The parts a German cardinal is written from; a word is a cardinal when it splits into these without a rest.
+const CARDINAL_PARTS: [&str; 39] = [
+    "null",
+    "eins",
+    "ein",
+    "zwei",
+    "zwo",
+    "drei",
+    "vier",
+    "fünf",
+    "sechs",
+    "sech",
+    "sieben",
+    "acht",
+    "neun",
+    "zehn",
+    "elf",
+    "zwölf",
+    "dreizehn",
+    "vierzehn",
+    "fünfzehn",
+    "sechzehn",
+    "siebzehn",
+    "achtzehn",
+    "neunzehn",
+    "zwanzig",
+    "dreißig",
+    "dreissig",
+    "vierzig",
+    "fünfzig",
+    "sechzig",
+    "siebzig",
+    "achtzig",
+    "neunzig",
+    "hundert",
+    "tausend",
+    "und",
+    "million",
+    "millionen",
+    "milliarde",
+    "milliarden",
+];
+const ORDINAL_ENDINGS: [&str; 5] = ["e", "en", "er", "es", "em"];
+
+/// Edits a word may need before it stops being a number: none up to 5 characters, then one more per 8 characters.
+fn spelling_budget(len: usize) -> usize {
+    if len <= 5 {
+        0
+    } else {
+        len / 8 + 1
+    }
+}
+
+/// `w` is a cardinal of one word, written the German way (`dreiundzwanzig`, `tausendzweihundert`, `einhundert`, also the
+/// ASCII form `dreissig`) or close to it. Close means the number words a recognizer garbles (`zweundzwanzig`,
+/// `tausendweihundert`, `zweitausendsechundzwanzig`): a part of four letters or more may be one edit off and a stray letter may
+/// sit between parts, up to [`spelling_budget`] edits in all. Without this a misspelled number would cost its whole length
+/// against the mask where the plain CER charges one letter. The bare article forms (`ein`, `eine`, `einen` …) are no
+/// numbers, `eins` is; a lone `und` is none.
+fn is_cardinal_word(w: &str) -> bool {
+    const FAR: usize = usize::MAX / 2;
+    let c: Vec<char> = w.chars().collect();
+    let n = c.len();
+    // `cost[i][real]`: the fewest edits to read `c[..i]` as number parts, `real` once a part other than `und` and `ein` is in it
+    let mut cost = vec![[FAR; 2]; n + 1];
+    cost[0][0] = 0;
+    for i in 0..n {
+        for real in 0..2 {
+            let here = cost[i][real];
+            if here >= FAR {
+                continue;
+            }
+            cost[i + 1][real] = cost[i + 1][real].min(here + 1);
+            for part in CARDINAL_PARTS {
+                let p: Vec<char> = part.chars().collect();
+                let lens: &[usize] = if p.len() >= 4 { &[p.len() - 1, p.len(), p.len() + 1] } else { &[p.len()] };
+                for &len in lens {
+                    let j = i + len;
+                    // `und` joins two parts and never opens or closes a word
+                    if j > n || (part == "und" && (i == 0 || j == n)) {
+                        continue;
+                    }
+                    let edits = levenshtein(&c[i..j], &p);
+                    if edits > usize::from(p.len() >= 4) {
+                        continue;
+                    }
+                    let is_real = usize::from(part != "und" && part != "ein");
+                    let to = &mut cost[j][real | is_real];
+                    *to = (*to).min(here + edits);
+                }
+            }
+        }
+    }
+    cost[n][1] <= spelling_budget(n)
+}
+
+/// An ordinal (`dritten`, `dreiundzwanzigste`, `hundertsten`): a cardinal stem plus `t` (2 to 19) or `st` (20 up) and an ending.
+fn is_ordinal_word(w: &str) -> bool {
+    ORDINAL_ENDINGS.iter().filter_map(|e| w.strip_suffix(e)).any(|stem| {
+        matches!(stem, "erst" | "dritt" | "siebt" | "acht")
+            || stem.strip_suffix("st").is_some_and(is_cardinal_word)
+            || stem.strip_suffix('t').is_some_and(|c| c != "ein" && is_cardinal_word(c))
+    })
+}
+
+/// A word of the normalised text that is a number: digits left over (more than 999 999), a cardinal or an ordinal.
+fn is_number_word(w: &str) -> bool {
+    w.chars().all(|c| c.is_ascii_digit()) || is_cardinal_word(w) || is_ordinal_word(w)
+}
+
+/// The mask that stands for every number expression in [`words_blind`].
+pub const NUMBER_MASK: &str = "#";
+
+/// Like [`words`], but a number expression is one mask word, whatever it looks like: digits, number words, a phone number
+/// grouped in a different way, a year as `zwanzig zwanzig` or `2020`, `und` and `Komma` between numbers, `eine Million`.
+/// Currency words are left alone (`# euro #`), only `euro und # cent` is read as `euro #` because `24,90 €` has neither
+/// `und` nor `cent`. What a number is spelled like is measured by the number items of the sets, not by this normalisation.
+pub fn words_blind(s: &str) -> Vec<String> {
+    let w = words(s);
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < w.len() {
+        // `eine Million`: the article belongs to the number
+        let opens = is_number_word(&w[i]) || (matches!(w[i].as_str(), "ein" | "eine") && w.get(i + 1).is_some_and(|n| n.starts_with("milli")));
+        if !opens {
+            out.push(w[i].clone());
+            i += 1;
+            continue;
+        }
+        // one run: numbers, with `und` or `komma` between two of them
+        let mut j = i + 1;
+        loop {
+            match w.get(j).map(String::as_str) {
+                Some(x) if is_number_word(x) => j += 1,
+                Some("und" | "komma") if w.get(j + 1).is_some_and(|n| is_number_word(n)) => j += 2,
+                _ => break,
+            }
+        }
+        // amounts: `euro und fünfzig cent` is `euro #`, a `cent` after a number is part of it
+        if matches!(w.get(j).map(String::as_str), Some("cent" | "cents" | "rappen")) {
+            j += 1;
+        }
+        if out.len() >= 2 && out[out.len() - 1] == "und" && matches!(out[out.len() - 2].as_str(), "euro" | "franken") {
+            out.pop();
+        }
+        out.push(NUMBER_MASK.into());
+        i = j;
+    }
+    out
+}
+
+/// [`char_errors`] after [`words_blind`]: errors in everything that is not a number, the number items measure the numbers.
+pub fn char_errors_blind(reference: &str, hypothesis: &str) -> (usize, usize) {
+    let r: Vec<char> = words_blind(reference).concat().chars().collect();
+    let h: Vec<char> = words_blind(hypothesis).concat().chars().collect();
+    (levenshtein(&r, &h), r.len())
 }
 
 pub fn levenshtein(a: &[char], b: &[char]) -> usize {

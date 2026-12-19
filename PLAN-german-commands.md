@@ -2,6 +2,8 @@
 
 Status 17.12.2026: plan only, no code changed. Line references are to `main` at `73edf1e`.
 Status 19.12.2026: G1 to G5 are done; the bar is measured in "Measured against the bar" (end of section 3) and in section 8.
+Status 19.12.2026 (G7, parts 1 and 2): the CER of the bar is number-blind, the Whisper command prompt is measured and left off
+("Re-measured with the number-blind CER", end of section 3, and D12); the full PolySchnack run waits for G6.
 
 Decision of 17.12.2026: dictate is built German-first, with Austria (AT) and Switzerland (CH) explicitly included.
 English keeps working but is not promoted at first. This block moves forward in the roadmap and starts at the latest
@@ -149,7 +151,7 @@ turns each into a test row.
 |---|---|---|---|---|---|
 | B1 | commands, punctuation, numbers on the fixed list | public synthetic German set (section 6), DE, AT and CH rows | exact string equality of the typed text, `KEEP` removed | not measured (set does not exist) | **100 % of rows exact**, gate in `unit` and CI |
 | B2 | the same on Daniel's dictations | private, the 18 scripted command sentences of run 2, text only | as in run 2: word edit rate without punctuation, word edit rate with punctuation tokens, exact sentences | 17.2 %, 18.4 %, 5 of 18 | **≤ 2.5 %, ≤ 3.0 %, ≥ 16 of 18** (better than the AI result of run 2 without AI; 17 of 18 if D3 groups phone numbers; the stage-direction sentence cannot pass while its script holds the direction) |
-| B3 | recognition plus local stage, CER | Daniel's speech set (18 recordings, step `speech`); PolySchnack German (207 samples); Daniel's December dictations once recorded | CER with the normalisation of `tests/speech_testset.rs` (`words`: lowercase, punctuation and fillers removed, digits mapped to German number words), pooled over the set | speech set: total threshold 4 %; PolySchnack: no measurement through dictate (proxy below) | speech set **≤ 4 % total, no sentence over its threshold** (today's thresholds); PolySchnack: **local stage adds ≤ 0.1 points** over the raw engine output of the same run, and provisionally **≤ 5.0 % with Parakeet v3, ≤ 9.0 % with Whisper large-v3-turbo** (the proxy values below, rounded up; after M2, 19.12.2026: **≤ 9.0 % with Whisper** confirmed, the 5.0 % with Parakeet stays in force; **≤ 6.5 % with Parakeet int8** is proposed instead, for Daniel to confirm); December dictations: provisionally **≤ 5 % total** (the per-sentence default of `tests/speech/thresholds.tsv`; confirmed or replaced after M5) |
+| B3 | recognition plus local stage, CER | Daniel's speech set (18 recordings, step `speech`); PolySchnack German (207 samples); Daniel's December dictations once recorded | CER with the normalisation of `tests/speech_testset.rs` (`words`: lowercase, punctuation and fillers removed, digits mapped to German number words) and, since G7, **number-blind** (`words_blind`: every number expression is one mask word, so formatting and grouping of numbers cost nothing and the number items stay the measure for numbers); the plain CER stays as a second column; pooled over the set | speech set: total threshold 4 %; PolySchnack: no measurement through dictate (proxy below) | speech set **≤ 4 % total, no sentence over its threshold** (today's thresholds); PolySchnack: **local stage adds ≤ 0.1 points** over the raw engine output of the same run, and **≤ 6.5 % with Parakeet v3 int8** (what dictate ships) and **≤ 9.0 % with Whisper large-v3-turbo** (both decided by Daniel on 19.12.2026 after M2: the int8 build measured 5.86 % raw through dictate, Whisper 6.78 %; the provisional 5.0 % came from the proxy below, another runtime with fp32); December dictations: provisionally **≤ 5 % total** (the per-sentence default of `tests/speech/thresholds.tsv`; confirmed or replaced after M5) |
 | B4 | no swallowed sentence start | B1 set; speech set | B1: first word of every row without an editing command equals the expected first word; speech: new hard check `start` (first expected word present) on all 18 sentences, majority rule | B1: two known failures (2.2 items 1 and 2); speech: checked on t01, t02 and t13 only (`ends`) | **0 failures** in both |
 | B5 | latency of the local stage | 300-word synthetic dictation, release build, blub (i7-7700K) | p99 wall time of `process` without AI over 1,000 runs | not measured | **≤ 1 ms p99** |
 
@@ -189,13 +191,100 @@ sentences as in DE.
 | B1 | 100 % of rows exact | 367 of 367 rows exact, 943 runs in DE, AT and CH (`unit`, the CI gate) | met |
 | B2 | ≤ 2.5 %, ≤ 3.0 %, ≥ 16 of 18 | AT: 1.3 %, 1.7 %, 17 of 18. DE: 2.1 %, 2.4 %, 16 of 18 (2 word errors in the number class: an Austrian mobile number stays one digit string in DE, 4.3; the other 3 are the stage direction of the script) | met |
 | B3 speech set | ≤ 4 % total, no sentence over its threshold | Whisper: 0.97 % total, 18 of 18 sentences pass (3 runs each, majority). Parakeet (own file, limit 5 %): 2.58 %, 18 of 18 | met |
-| B3 PolySchnack | the stage adds ≤ 0.1 points to the raw CER; provisional ≤ 5.0 % (Parakeet), ≤ 9.0 % (Whisper) | Stored transcripts of stage 2, 205 German samples, other runtime: Whisper 6.37 % → 6.37 % (+0.00), Parakeet 4.33 % → 4.88 % (**+0.55**). Through dictate, every third clip (68): Whisper 6.78 % → 6.78 % (+0.00); Parakeet 5.86 % → 7.34 % (+1.49, both clips that got worse are serial numbers, normalisation artefact, M2) | Whisper met (limit 9.0 % confirmed). Parakeet: **miss** as measured (+0.55 stored, +1.49 live), every worse sample is an artefact of the normalisation, 0.03 points are real; the provisional 5.0 % stays in force, ≤ 6.5 % is proposed (M2, Daniel to confirm); the live 7.34 % is above both, 5.86 % without the two artefact clips; follow-up G6, G7 |
+| B3 PolySchnack | the stage adds ≤ 0.1 points to the raw CER; ≤ 6.5 % (Parakeet int8, decided 19.12.), ≤ 9.0 % (Whisper) | Stored transcripts of stage 2, 205 German samples, other runtime: Whisper 6.37 % → 6.37 % (+0.00), Parakeet 4.33 % → 4.88 % (**+0.55**). Through dictate, every third clip (68): Whisper 6.78 % → 6.78 % (+0.00); Parakeet 5.86 % → 7.34 % (+1.49, both clips that got worse are serial numbers, normalisation artefact, M2) | Whisper met (limit 9.0 % confirmed). Parakeet: **miss** as measured (+0.55 stored, +1.49 live), every worse sample is an artefact of the normalisation, 0.03 points are real; the limit for Parakeet int8 is **≤ 6.5 %** (decided by Daniel 19.12.2026, M2); the live 7.34 % is above it, 5.86 % without the two artefact clips; follow-up G6, G7 (G7: number-blind CER, below) |
 | B3 December dictations | ≤ 5 % total CER; ≥ 95 % of items exact | Whisper turbo (the installed `ggml-large-v3-turbo.bin`): CER 5.53 % (raw 10.99 %), items 49 of 52 = 94.2 %. Whisper q5_0: 5.53 %, 48 of 52 = 92.3 %. Parakeet: 4.78 % (raw 14.25 %), 44 of 52 = 84.6 % | CER: Whisper 5.53 % **miss** (1.11 % without one phone number, see M5), Parakeet met. Items: **miss** for all three |
 | B4 | 0 failures in text and speech | Text: 0 of 367 rows lose a first word (`german.rs`). Speech set, `start` on all 18 sentences: Whisper 0 of 54 live runs (and 0 of 193 runs in the logs of past runs) lose or change the first word; Parakeet 12 of 54 runs differ in 4 sentences, every time a misheard word, never a lost one. Synthetic audio, `start`: 59 of 61 rows for each engine, the 2 misses are recognition errors | met for lost starts; the misheard first words are listed (M3, `german-known-misses.tsv`) |
 | B5 | p99 ≤ 1 ms | 300 words, 1,000 runs, release build, 8 measurements (G3 text, G4 text in DE, AT, CH, two runs each): p50 188 to 235 µs, p99 252 to 775 µs | met |
 
 Misses and their follow-ups: M2 (Parakeet adds 0.55 points), M5 (items and the December CER), the 30 known misses of the
 synthetic audio set (M1); blocks G6 and G7 in 7.3.
+
+### Re-measured with the number-blind CER (G7, 19.12.2026)
+
+Part 1 of G7. The CER of `tests/speech_text/mod.rs` has a second form, `char_errors_blind` (`words_blind`): after the normalisation of
+`words`, every number expression is one mask word, whatever it looks like (digits, number words, a phone number grouped differently, a
+year as `2020` or `zwanzig zwanzig`, `und` and `Komma` between numbers, `eine Million`, ordinals, `euro und # cent` read as `euro #`).
+A number word the recognizer misspells (`zweundzwanzig`, `tausendweihundert…`) counts as a number as long as it is within the
+edits of `spelling_budget` of a real one; otherwise it would cost its whole length against the mask where the plain CER charges one
+letter. The bare article `ein`/`eine` and words that only start like a number (`Zweier`, `Achtel`, `einzig`, `Viertel`) stay words.
+What a number is spelled like is measured by the number items (13 in the December set), not by this CER. Both columns are reported
+(`cer_blind` and `total_blind` in the TSV of `speech_testset` and `speech_german`, `speech_german` in the console); the thresholds of
+`tests/speech/thresholds.tsv` stay on the plain CER, so no gate got looser. The mask also shrinks the denominator (number characters are
+easy ones), so a text without a number error can show a slightly higher blind rate (Parakeet, 68 PolySchnack clips: 5.86 % → 6.11 %).
+
+Same tree for every row of Whisper (`ggml-large-v3-turbo-q5_0`, the shipped default) of this table: `main` `95c2286` plus the G7 test
+changes, region DE pinned, no AI, prompt off. Rows marked "G5 run" are stored outputs of the G5 runs, scored again (no new GPU run;
+the stage was the one of 19.12.2026 before G6). Private recordings: only numbers.
+
+| Set | Engine | Plain CER | Number-blind CER |
+|---|---|---|---|
+| Speech set (18 sentences, 54 runs) | Whisper q5_0, this run | 0.39 % | 0.43 % |
+| | Whisper q5_0, G5 run (DE; AT) | 0.97 %; 0.17 % | 1.07 %; 0.18 % |
+| | Parakeet int8, G5 run (DE; AT) | 2.58 %; 1.89 % | 2.56 %; 2.07 % |
+| Synthetic German set (61 rows) | Whisper q5_0, this run (1 run per row) | 19.06 % | 7.05 % |
+| | Whisper q5_0, G5 run (124 runs) | 18.06 % | 6.18 % |
+| | Parakeet int8, G5 run (125 runs) | 24.58 % | 11.80 % |
+| December dictations, after the stage (18 recordings) | Whisper q5_0, 3 runs | 5.53 to 5.76 % | 1.28 to 1.55 % |
+| | Whisper turbo `ggml-large-v3-turbo.bin`, G5 run | 5.53 % | 1.28 % |
+| | Parakeet int8, G5 run | 4.78 % | 2.19 % |
+| December dictations, raw engine text | Whisper q5_0, 3 runs; Parakeet int8, G5 run | 10.99 to 11.22 %; 14.25 % | 7.84 to 8.11 %; 12.94 % |
+| PolySchnack, 205 stored transcripts, other runtime, raw → after the stage | Whisper (faster-whisper turbo) | 6.37 % → 6.37 % | 4.97 % → 4.97 % |
+| | Parakeet v3 fp32 | 4.33 % → 4.88 % | 4.11 % → 4.11 % |
+| PolySchnack, 68 clips through dictate (G5 run), raw → after the stage | Whisper q5_0 | 6.78 % → 6.78 % | 4.71 % → 4.71 % |
+| | Parakeet int8 | 5.86 % → 7.34 % | 6.11 % → 6.11 % |
+
+The December dictations lose the phone number that made the plain CER miss the bar (59 of 73 character errors with Whisper): the CER
+falls from 5.5 % to 1.3 to 1.6 % for Whisper and from 4.8 % to 2.2 % for Parakeet. In the PolySchnack clips the stage adds nothing to the
+number-blind CER for either engine; the +0.55 and +1.49 points were the grouping of digit strings and amounts, as M2 said. The 4 characters
+of the half-converted digit words (`01, sieben, zwei, …`) are invisible to the number-blind CER; they stay a defect for G6.
+
+| # | Target | Number-blind measurement | Verdict |
+|---|---|---|---|
+| B3 speech set | ≤ 4 % total, no sentence over its threshold | Whisper 0.43 % (plain 0.39 %), 18 of 18 sentences pass (3 runs each); Parakeet from the G5 run: 2.56 % / 2.07 % (DE / AT) | met |
+| B3 PolySchnack | stage adds ≤ 0.1 points; ≤ 6.5 % Parakeet int8, ≤ 9.0 % Whisper | 68 clips through dictate: Whisper 4.71 %, Parakeet 6.11 %, the stage adds 0.00 points to both; 205 stored transcripts: 4.97 % and 4.11 %, +0.00 | met on the 68 clips and the stored set; the full 207 clips through dictate follow in part 3 (after G6) |
+| B3 December dictations | ≤ 5 % total CER; ≥ 95 % of items exact | CER Whisper 1.28 to 1.55 %, Parakeet 2.19 %: **met**. Items (13 numbers and 39 commands) are unchanged by G7: Whisper 47 to 49 of 52 = 90.4 to 94.2 % (the prompt of D12 reaches 98.1 to 100 %), Parakeet 84.6 % | CER met; items **miss** for both engines: the cause for Whisper is a command word it writes as a mark (`Doppelpunkt`, `Ausrufezeichen`, a second `Komma`, nothing the stage can read), for Parakeet number words it misspells (G6, and the engine choice outside this plan) |
+| B4 | 0 failures | not touched by G7 (the `start` check uses `words`, not the mask) | as in the table above |
+
+### Whisper command prompt (G7 part 2, 19.12.2026, measured only)
+
+Question (Daniel, 19.12.2026): does an `initial_prompt` with the German command words reduce the commands Whisper drops (M5)?
+**Nothing is switched on:** `initial_prompt` stays empty in the defaults and in every config; the measurement sets it per run with
+`DICTATE_SPEECH_PROMPT` in the tests (`speech_testset`, `speech_german`, `private_set_over_pulse`), no product code changed. Whisper
+`ggml-large-v3-turbo-q5_0`, region DE, no AI, the same build for every row. Two prompts, both under the 200 characters of
+`PROMPT_MAX_CHARS`; they were written from the command list of 4.1, not from the dictations:
+
+- **P1, word list:** `Komma, Punkt, Doppelpunkt, Ausrufezeichen, Fragezeichen, neue Zeile, neuer Absatz, Klammer auf, Klammer zu, Anführungszeichen.`
+- **P2, example sentence:** `Sehr geehrte Frau Berger Komma neuer Absatz vielen Dank Punkt Wir melden uns Doppelpunkt morgen Ausrufezeichen Wie geht es Ihnen Fragezeichen Klammer auf bitte Klammer zu Anführungszeichen unten.`
+
+December dictations, 3 runs each (range over the runs; items are the 39 command and 13 number items of M5; `start` is the first-word
+check on the 18 sentences):
+
+| Prompt | CER after the stage, plain | number-blind | Commands | Numbers | Items | `start` | Exact sentences | Command misses (runs) |
+|---|---|---|---|---|---|---|---|---|
+| off | 5.53 to 5.76 % | 1.28 to 1.55 % | 36 of 39 | 11 of 13 | 90.4 % | 18 of 18 | 6 of 18 | `Doppelpunkt`, `Ausrufezeichen`, `Komma` (3 of 3 runs each) |
+| P1 | 5.76 to 10.16 % | 1.55 to 6.75 % | 38 of 39 | 11 of 13 | 94.2 % | 17 to 18 | 7 to 8 | `Komma` (2 runs), `Punkt` (1 run) |
+| P2 | 5.61 to 5.69 % | 1.37 to 1.46 % | 38 to 39 of 39 | 12 to 13 of 13 | 98.1 to 100 % | 17 to 18 | 8 | `Komma` (1 run) |
+
+- With either prompt Whisper writes `Doppelpunkt` and `Ausrufezeichen` as words, so the stage can read them: the three command misses
+  of M5 go away (P2: one `Komma` in one of three runs). The raw text gets worse as text (raw CER 11 → 20 to 24 %, number-blind 8 →
+  19 to 24 %) because it now holds the command words instead of marks; that is what the stage is for, the CER after the stage is what counts.
+- **P1 loses text in one run of three:** in one run the longest sentence (20.9 s) lost 13 of its 38 words, which gives the 10.16 %
+  (number-blind 6.75 %). P2 had no such run in three.
+- **The first word changes in some sentences with a prompt.** December: sentence 17 is heard differently in 2 of 3 runs with P1 and
+  in 1 of 3 with P2, never with the prompt off; this is the `start` check 17 of 18. Speech set (54 runs, Whisper q5_0 DE, prompt
+  off / P1 / P2): total CER 0.39 / 1.00 / 0.58 % (number-blind 0.43 / 1.10 / 0.64 %); first word kept 54 / 50 / 51 of 54 runs;
+  sentences that fail: none / `t16` (3 of 3 runs, `Schreib mir` becomes `Schreiben wir`) / `t15` (3 of 3 runs, `Ignoriere`
+  becomes `Ignorier`); the other words of these sentences are right. Neither prompt makes a lost first word, only a misheard one,
+  which bar B4 counts as a difference.
+- Synthetic German set (61 rows, one run per row, off / P1 / P2): `marks` ok 56 / 55 / 57, `start` ok 58 / 60 / 59, exact text 34 / 35 / 41,
+  number-blind CER 7.05 / 7.76 / 3.84 %. One run per row only; the ranges over more runs are in the next line.
+- Not measured: Whisper turbo `ggml-large-v3-turbo.bin` (fp16), Parakeet (takes no prompt) and latency (the prompt is a fixed part
+  of the prompt the stream gives Whisper, `stream.rs`; no timing was taken).
+
+Reading for D12: P2 brings the December items over the 95 % target (98.1 to 100 % against 90.4 %) at the price of one misheard first
+word in sentence 17 and in two sentences of the read speech set (`t15`, `t16`), which fail the `start` check of B4 with the
+prompt on. P1 is worse on every row of the comparison. The measurement is one speaker, one microphone and 18 dictations, so the effect is
+a hint, not a result.
 
 ## 4. Scope of the block
 
@@ -743,6 +832,14 @@ header; no block logs text (the existing privacy tests stay green).
   that changes recognition and needs Daniel's decision; (3) the full 207 PolySchnack clips through dictate once the stage
   change of G6 is in.
 - Size about 150 lines plus private runs, Sonnet.
+- **Done (19.12.2026, PR for G7, parts 1 and 2; test code, documents and measurements only, no product code):**
+  - `words_blind` and `char_errors_blind` in `tests/speech_text/mod.rs` with unit tests (`number_blind_normalisation`: regrouped phone
+    number, digits against number words, misspelled number words, amounts, ordinals, and the words that only look like numbers);
+    both CERs are reported by `speech_testset` and `speech_german`, the thresholds stay on the plain CER. Private scoring scripts and
+    the harness for the December dictations and PolySchnack are outside the repository (`textverbesserung-2026-12/g7/` of nox's archive).
+  - `DICTATE_SPEECH_PROMPT` for the measurement of part 2 (tests only); the numbers are in "Whisper command prompt" at the end of
+    section 3, the decision is D12. The Parakeet limit for B3 PolySchnack is **≤ 6.5 %** (Daniel, 19.12.2026).
+  - Part 3 (the full 207 PolySchnack clips through dictate, both engines) waits for G6; the 68-clip run of G5 is re-scored in the meantime.
 
 **Effort:** 6 blocks, 5 to 7 sessions including the two code reviews and one repair round.
 
@@ -851,12 +948,12 @@ Results so far:
   above, a serial number and an order number spoken digit by digit and typed as digits (the stage output is right, the
   normalisation counts it as an error; without them the CER stays 5.86 %), so the stage did no real damage in these 68 clips.
   **Limits:** Whisper's provisional 9.0 % is confirmed (6.37 % and 6.78 %). Parakeet's provisional 5.0 % came from another
-  runtime (fp32 on CUDA, 4.33 %) and **stays in force**; through dictate with int8 the raw CER is 5.86 %, so **≤ 6.5 %**
-  (measured value plus margin) is proposed for Daniel to confirm. Neither limit is met by the live figure after the stage
-  (7.34 %); it is 5.86 % without the two artefact clips, so the verdict is a miss until G7 makes the normalisation
-  number-blind. The limit "the stage adds ≤ 0.1 points" holds for Whisper; for
-  Parakeet it holds once the normalisation is number-blind (G7) and the half-converted digit words are fixed (G6). The full
-  207 clips through dictate move to G7.
+  runtime (fp32 on CUDA, 4.33 %); through dictate with int8 the raw CER is 5.86 %, so **≤ 6.5 %** (measured value plus margin)
+  is the limit for Parakeet int8, decided by Daniel on 19.12.2026. The live figure after the stage (7.34 %) is above it, and
+  5.86 % without the two artefact clips; the verdict was a miss until the normalisation is number-blind. G7 did that: the stage then adds
+  0.00 points for both engines (stored and live), see "Re-measured with the number-blind CER" (end of section 3). The limit "the stage adds
+  ≤ 0.1 points" holds for Whisper; for Parakeet it holds with the number-blind CER, the half-converted digit words stay a stage defect for
+  G6 (they cost 4 characters, which the number-blind CER does not see). The full 207 clips through dictate move to G7, part 3 (after G6).
 - **M5, Daniel's December dictations (19.12.2026):** the 18 recordings (152.5 s) read in place through
   `private_set_over_pulse` (virtual Pulse source, own daemon, region DE pinned (the service on this machine resolves `auto` to AT since the time zone fallback is on, locale `en_US`, zone Vienna; the stage gives the same text in AT, see below), local
   stage on, no AI); the same raw text through the stage in region AT gives the same text for every sentence. CER of
@@ -890,6 +987,11 @@ Results so far:
 
 State of 18.12.2026: D1 to D9 and D11 decided by Daniel; D10 decided by nox (follow-up outside this block).
 
+Decided by Daniel on 19.12.2026 (after M2):
+
+- **Limits of B3 PolySchnack:** Parakeet v3 int8 **≤ 6.5 %** (through dictate, raw 5.86 %), Whisper large-v3-turbo **≤ 9.0 %** (unchanged). The CER of the bar is the number-blind one from G7 (part 1); the plain CER stays as a second column.
+- **Whisper command prompt (G7 part 2):** measure only, do not switch on; the numbers go to the plan for Daniel to decide (D12).
+
 Decided on 18.12.2026 with the start of G2 (all as proposed):
 
 - **Euro in CH (D2 extended):** `EUR 24.90` in region CH, like `CHF 24.90` (G4; the G3 proposal of 4.3 is now fixed).
@@ -919,3 +1021,4 @@ Decided by Daniel on 18.12.2026 (review of PR #79, block G1):
 | D9 | A "capitalise next word" editing command | not in this block | **decided 18.12.:** not in this block |
 | D10 | Whether the AI prompts must also keep AT and CH words and spellings | follow-up for the AI tool, not part of this block | **decided 18.12. (nox):** a follow-up for the AI tool, not part of the German blocks |
 | D11 | Numbers tied to `voice_commands` (review of PR #81, S9) | own switch | **decided 18.12.:** numbers are formatted also with voice commands off, with their own switch `features.format_numbers`, on by default, on the settings page next to the voice commands (G3) |
+| D12 | Switch a Whisper `initial_prompt` with the command words on by default (G7 part 2) | **not decided; nothing is on.** Prompt P2 (example sentence, end of section 3) lifts the December items from 90.4 % to 98.1 to 100 % and cuts the command words Whisper writes as marks, but changes the first word in sentence 17 of the December dictations and in two sentences of the speech set (`t15`, `t16`; bar B4 counts a misheard first word); P1 (word list) is worse. One speaker, 18 dictations | open for Daniel; the options: off (today), P2 as a default for Whisper in German, or P2 only as a setting of the user (`initial_prompt` exists) |
