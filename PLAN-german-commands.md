@@ -3,7 +3,7 @@
 Status 17.12.2026: plan only, no code changed. Line references are to `main` at `73edf1e`.
 Status 19.12.2026: G1 to G5 are done; the bar is measured in "Measured against the bar" (end of section 3) and in section 8.
 Status 19.12.2026 (G7, parts 1 and 2): the CER of the bar is number-blind, the Whisper command prompt is measured and left off
-("Re-measured with the number-blind CER", end of section 3, and D12); the full PolySchnack run (part 3) follows on the G6 state.
+("Re-measured with the number-blind CER", end of section 3, and D12); the full PolySchnack run (part 3, on the G6 state) is in "Part 3: PolySchnack through dictate" (end of section 3).
 G6 (recognizer forms) is done in its PR (7.3).
 
 Decision of 17.12.2026: dictate is built German-first, with Austria (AT) and Switzerland (CH) explicitly included.
@@ -248,9 +248,39 @@ of the half-converted digit words (`01, sieben, zwei, …`) are invisible to the
 | # | Target | Number-blind measurement | Verdict |
 |---|---|---|---|
 | B3 speech set | ≤ 4 % total, no sentence over its threshold | Whisper 0.43 % (plain 0.39 %), 18 of 18 sentences pass (3 runs each); Parakeet from the G5 run: 2.56 % / 2.07 % (DE / AT) | met |
-| B3 PolySchnack | stage adds ≤ 0.1 points; ≤ 6.5 % Parakeet int8, ≤ 9.0 % Whisper | 68 clips through dictate: Whisper 4.94 %, Parakeet 6.26 %, the stage adds 0.00 points to both; 205 stored transcripts: 5.03 % and 4.21 %, +0.00; Parakeet is 0.24 points under its limit, and 6.59 % (over) with exact spelling of number words, see above | met on the 68 clips and the stored set with the tolerance for misspelled number words; the full 207 clips through dictate follow in part 3 (after G6) |
+| B3 PolySchnack | stage adds ≤ 0.1 points; ≤ 6.5 % Parakeet int8, ≤ 9.0 % Whisper | 68 clips through dictate: Whisper 4.94 %, Parakeet 6.26 %, the stage adds 0.00 points to both; 205 stored transcripts: 5.03 % and 4.21 %, +0.00; Parakeet is 0.24 points under its limit, and 6.59 % (over) with exact spelling of number words, see above | met on the 68 clips and the stored set with the tolerance for misspelled number words; the full run is in Part 3 below: Whisper met, **Parakeet int8 8.04 % miss** |
 | B3 December dictations | ≤ 5 % total CER; ≥ 95 % of items exact | CER Whisper 1.28 to 1.55 %, Parakeet 2.19 %: **met**. Items (13 numbers and 39 commands) are unchanged by G7: Whisper 47 to 49 of 52 = 90.4 to 94.2 % (the prompts of D12 reach 96.2 to 100 %), Parakeet 84.6 % | CER met; items **miss** for both engines: the cause for Whisper is a command word it writes as a mark (`Doppelpunkt`, `Ausrufezeichen`, a second `Komma`, nothing the stage can read) and, in q5_0, two number items where Whisper writes digits (`halb 3`, `3 Wochen`) and the item wants the word (recognizer digits stay, 4.3); for Parakeet number words it misspells (G6, and the engine choice outside this plan) |
 | B4 | 0 failures | not touched by G7 (the `start` check uses `words`, not the mask) | as in the table above |
+
+### Part 3: PolySchnack through dictate (G7, 19.12.2026)
+
+All 207 clips of the German PolySchnack set (`stufe2/de/audio`, public data, read in place, 1,220 s of audio) through the whole chain
+with `private_set_over_pulse` (virtual Pulse source, own daemon, local stage on, no AI, region DE, prompt off), once per engine, on the
+tree `main` `75e8c0a` (with G6) plus the G7 test changes: Whisper `ggml-large-v3-turbo-q5_0` (the shipped default) and Parakeet v3 int8
+(`--features onnx`). The scored set is the 205 German clips as in M2 (the two English `fqs_en` clips are left out; with them in, the
+figures are given too). The live typed text equals the text of the stage on the raw text in 205 of 205 clips for both engines.
+
+| Engine | Plain CER, raw → after the stage | Number-blind CER, raw → after the stage | Limit | Verdict |
+|---|---|---|---|---|
+| Whisper q5_0, 205 clips | 6.68 % → 6.68 % (+0.00) | 5.45 % → 5.45 % (+0.00) | ≤ 9.0 % | **met**, the stage adds 0.00 |
+| Parakeet int8, 205 clips | 7.79 % → 8.45 % (+0.66, 4 clips worse, none better) | 8.04 % → 8.04 % (+0.00) | ≤ 6.5 % | **miss**; the stage adds 0.00 to the number-blind CER |
+| Whisper, all 207 | 9.05 % → 9.05 % | 7.99 % → 7.99 % | | (the two English clips add 2.4 points for Whisper, 0.4 for Parakeet) |
+| Parakeet, all 207 | 8.23 % → 8.87 % | 8.50 % → 8.50 % | | |
+
+- **Why Parakeet misses:** the category `radio` (8 clips, 476 reference characters). Through dictate Parakeet int8 shares at most 2 words with the
+  reference in each of the 8 clips (English-looking or unrelated text, for one clip an English sentence) and writes nothing for one; that is 359 of its
+  998 number-blind errors (75 %). Without `radio` Parakeet has 5.35 % (met) and Whisper 4.42 %. The stored transcripts of fp32 in
+  another runtime (4.21 %) get the same clips right (0 to 41 errors per clip), so the cause is the int8 model or the chain around it
+  (Pulse, resampling, VAD, streaming), not the clips; it is **not diagnosed** here. The 68 clips of the G5 run (every third clip)
+  held fewer of them, which is why they gave 6.26 %. Follow-up: a diagnosis of Parakeet on bandwidth-limited audio, which also bears on
+  the fp32 CUDA design note (PR #89); the limit of 6.5 % stays as decided and is not met by int8 on the full set.
+- **The stage adds to the plain CER of Parakeet** (+0.66 points, 4 clips: `zahlen_001`, `zahlen_002`, `zahlen_003`, `medizin_005`),
+  but nothing to the number-blind one. Three are the number normalisation (a digit series spoken digit by digit and an amount typed as
+  `243,50 €`, the stage output is right) and one is a number inside a sentence. One is a stage defect that the number-blind CER does
+  not see: for `null eins sieben …` Parakeet writes `null ein sieben …` and the stage typed `null ein 723456789`, so a lone `ein`
+  in a digit series is not read as `eins` (G6 reads `eins` and the commas, not `ein`). Follow-up for a later rule.
+- Per category, Parakeet's other largest numbers of errors are `fqs_de` (120 of 940), `pa` (54), `film` (47); Whisper's are `radio`
+  (150 of 476, the same category), `fqs_de` (99), `jura` (58).
 
 ### Whisper command prompt (G7 part 2, 19.12.2026, measured only)
 
@@ -952,7 +982,7 @@ header; no block logs text (the existing privacy tests stay green).
     the harness for the December dictations and PolySchnack are outside the repository (`textverbesserung-2026-12/g7/` of nox's archive).
   - `DICTATE_SPEECH_PROMPT` for the measurement of part 2 (tests only); the numbers are in "Whisper command prompt" at the end of
     section 3, the decision is D12. The Parakeet limit for B3 PolySchnack is **≤ 6.5 %** (Daniel, 19.12.2026).
-  - Part 3 (the full 207 PolySchnack clips through dictate, both engines) waits for G6; the 68-clip run of G5 is re-scored in the meantime.
+  - Part 3 (the full 207 PolySchnack clips through dictate, both engines, on the state with G6): numbers in "Part 3: PolySchnack through dictate" (end of section 3). Whisper meets its limit, Parakeet int8 misses 6.5 % (8.04 %), cause in the radio category.
 
 **Effort:** 6 blocks, 5 to 7 sessions including the two code reviews and one repair round.
 
@@ -1067,7 +1097,7 @@ Results so far:
   5.86 % without the two artefact clips; the verdict was a miss until the normalisation is number-blind. G7 did that: the stage then adds
   0.00 points for both engines (stored and live), see "Re-measured with the number-blind CER" (end of section 3). The limit "the stage adds
   ≤ 0.1 points" holds for Whisper; for Parakeet it holds with the number-blind CER, the half-converted digit words stay a stage defect for
-  G6 (they cost 4 characters, which the number-blind CER does not see). The full 207 clips through dictate move to G7, part 3 (after G6).
+  G6 (they cost 4 characters, which the number-blind CER does not see). The full 207 clips through dictate were run in G7, part 3 (end of section 3).
 - **M5, Daniel's December dictations (19.12.2026):** the 18 recordings (152.5 s) read in place through
   `private_set_over_pulse` (virtual Pulse source, own daemon, region DE pinned (the service on this machine resolves `auto` to AT since the time zone fallback is on, locale `en_US`, zone Vienna; the stage gives the same text in AT, see below), local
   stage on, no AI); the same raw text through the stage in region AT gives the same text for every sentence. CER of
