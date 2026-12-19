@@ -2,11 +2,12 @@
 # its cause; never edited to make a run green. Columns: engine (whisper, parakeet), id (row of
 # crates/dictate-finish/tests/german/set.tsv), check (marks, start), cause.
 # Block G6 (19.12.2026) removed the misses that the recorded recognizer output of M1 no longer gives (`german_replay` over the
-# result files of G5, and the live Whisper run of the step `speech`) and gave the rest their cause again.
+# result files of G5; for Whisper also a live run, which added m13) and gave the rest their cause again.
 engine	id	check	cause
 whisper	l01	marks	the recognizer ends the sentence with an exclamation mark ("Zeilewelt!"); the glued command is read since G6 (row w01)
 whisper	n69	start	the recognizer writes the counted number words as one digit string ("1212"); the stage never turns recognizer digits into words (4.3)
 whisper	r05	marks	the recognizer writes "Sankt Gallen" as one word ("Sandgallen"), so the place list does not match
+whisper	m13	marks	the recognizer writes the spoken "Komma" as a comma ("gut, Gedankenstrich"); a recognizer comma before a dash is a pause and is dropped (G6 in the plan, row w37); before G6 it passed only when the recognizer glued the comma to the word ("gut,Gedankenstrich")
 whisper	p21	start	the recognizer mishears the first word ("Er" as "Es"), a recognition error and no lost start
 parakeet	l01	marks	the recognizer glues "Zeilen" and the next word ("Zeilenwelt"), the form of real compounds ("neue Zeilenlänge"), so it stays a word (row w02); it also ends with an exclamation mark
 parakeet	l06	marks	the recognizer writes a comma before the paragraph command ("endet, neuer Absatz."); a mark before a break stays, it can be a spoken comma (row w38)

@@ -96,3 +96,6 @@ Er hat null, eins oder zwei Punkte.
 Die Eurozone und die Frankenstärke.
 Die Sanktion gilt ab heute.
 Wir brauchen fünf St Schrauben.
+Achte auf Anführungszeichen, auf Kommas und auf Punkte.
+Es gibt Anführungszeichen, unten und oben.
+Den Rest lösche, alles andere bleibt.

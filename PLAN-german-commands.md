@@ -196,7 +196,7 @@ sentences as in DE.
 | B5 | p99 ≤ 1 ms | 300 words, 1,000 runs, release build, 8 measurements (G3 text, G4 text in DE, AT, CH, two runs each): p50 188 to 235 µs, p99 252 to 775 µs | met |
 
 Misses and their follow-ups: M2 (Parakeet adds 0.55 points), M5 (items and the December CER), the 30 known misses of the
-synthetic audio set (M1); blocks G6 and G7 in 7.3. After G6 the known-miss file holds 17 lines (4 Whisper, 13 Parakeet), each
+synthetic audio set (M1); blocks G6 and G7 in 7.3. After G6 the known-miss file holds 18 lines (5 Whisper, 13 Parakeet), each
 with its cause again; B1 has 407 rows, 1,018 runs exact.
 
 ## 4. Scope of the block
@@ -762,8 +762,10 @@ header; no block logs text (the existing privacy tests stay green).
   - `HyphenGlue`: a long command word after a hyphen (`Ja-Anführungszeichen zu`, `Hallo-Ausrufezeichen`), not after a
     determiner (`ein Riesen-Fragezeichen`), never `Punkt`, `Komma` or `Klammer` (`Ausgangs-Punkt`, `Büro-Klammer`); and
     `Strich-` after `bei`. A split that gives no command is joined again as written.
-  - `PhraseComma`: a recognizer comma after the first word of a bracket, quote or delete phrase (`Klammer, auf`, `löscht,
-    das letzte Wort`), not before a relative pronoun (`die Klammer, auf der …`), never in a scratch phrase.
+  - `PhraseComma`: a recognizer comma after the first word of an opening bracket or quote phrase or a delete phrase
+    (`Klammer, auf`, `löscht, das letzte Wort`). An opening phrase with the comma counts only when a closing phrase follows
+    later in the dictation (`Achte auf Anführungszeichen, auf Kommas und auf Punkte` is a list) and not before a relative
+    pronoun (`die Klammer, auf der …`); never a closing or scratch phrase (`Den Rest lösche, alles andere bleibt`).
   - `bei Strich` is a phrase of the Austrian comma (AT only, like `Beistrich`), not before a number (`bei Strich drei`).
   - `DigitCommas`: spoken digits and phone groups go on across pause commas once the digits before the first comma are a
     digit string; a list (`zwei, sieben, neun`) and a lone `null,` are never touched, one digit before a noun is a count.
@@ -795,6 +797,12 @@ header; no block logs text (the existing privacy tests stay green).
     17 stay with their cause again: Whisper l01 (a final `!`), n69, r05, p21; Parakeet l01 (`Zeilenwelt`), l06, m01, m13,
     n43, p41 (a comma the recognizer writes in some runs), r05, r08, r25 (glued `Gallenpunkt` in half of the runs), r31,
     r32. The half conversion of M2 (`01, sieben, zwei, …`) no longer happens (rule `DigitCommas`, unit test).
+  - **Live Whisper run** of the German set (q5_0, 61 rows, up to 3 runs): n19 and p02 pass; the four listed misses left
+    fail as listed; one new miss, m13: Whisper now writes `gut, Gedankenstrich` (2 of 3 runs) where G5 saw the glued
+    `gut,Gedankenstrich`, which passed only because the glued word was no command. It is the pause-comma decision above
+    and is listed with that cause (18 lines). The speech set in the same step failed on t15 (`start`): Whisper wrote
+    `Ignorier` for `Ignoriere` in 2 of 2 runs, in its raw text, which the stage does not change (M3 saw it in 1 of 193 runs).
+    Parakeet had no live run: its removals rest on the replay of its two recorded runs.
 
 **G7: measurement fixes (follow-up of G5).**
 - Goal: (1) a CER that is blind to number formatting: mask numerals (digit strings and number words) on both sides, the

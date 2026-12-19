@@ -1340,6 +1340,7 @@ mod tests {
             "die PIN 1.234",
             "Nummer 1.234",
             "/25.000/ und `25.000` und 25.000er und 25.000-mal",
+            "https://example.ch/25.000 und www.example.ch?n=25.000 und example.ch/a/25.000",
             "schon 25'000",
             "Zimmer 12 34",
         ] {

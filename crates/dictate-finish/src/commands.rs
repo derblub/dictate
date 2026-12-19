@@ -283,7 +283,8 @@ const GENDER_HEADS: &[&str] = &["doppelpunkt", "sternchen", "unterstrich"];
 const LINE_ADJECTIVES: &[&str] = &["neue", "neuer", "nächste"];
 
 /// First words of the phrases whose first word may carry a recognizer comma (`Klammer, auf`, `löscht, das letzte
-/// Wort`), lowercase with `ß` as `ss`. Never the scratch phrases (`alles, löschen` would discard a dictation).
+/// Wort`), lowercase with `ß` as `ss`; only for the delete-word and the opening phrases ([`Phrase::german`]), never the
+/// scratch phrases (`lösche, alles` would discard a dictation).
 const COMMA_HEADS: &[&str] = &["klammer", "anführungszeichen", "anführung", "gänsefüsschen", "lösch", "lösche", "löscht"];
 
 /// Relative pronouns and articles: after `Klammer, auf` one of them makes it a clause (`die Klammer, auf der das Bild
@@ -499,11 +500,21 @@ impl Table {
             if inner.iter().all(|t| !t.trailing_mark) {
                 return true;
             }
-            // G6: a recognizer comma after the first word (`Klammer, auf`); a relative pronoun after a bracket or quote
-            // phrase makes it a clause (`die Klammer, auf der …`)
-            let clause = p.cmd.act != Act::DeleteWord && toks.get(i + n).is_some_and(|t| RELATIVE.contains(&t.norm.as_str()));
-            p.comma_after_first && rules.on(Rule::PhraseComma) && toks[i].orig.ends_with(',') && inner[1..].iter().all(|t| !t.trailing_mark) && !clause
+            // G6: a recognizer comma after the first word (`Klammer, auf`, `löscht, das letzte Wort`)
+            if !(p.comma_after_first && rules.on(Rule::PhraseComma) && toks[i].orig.ends_with(',') && inner[1..].iter().all(|t| !t.trailing_mark)) {
+                return false;
+            }
+            // An opening bracket or quote with the comma counts only when a closing phrase follows later in the dictation
+            // (`Achte auf Anführungszeichen, auf Kommas und Punkte` is a list), and never before a relative pronoun (`die
+            // Klammer, auf der …`)
+            let clause = toks.get(i + n).is_some_and(|t| RELATIVE.contains(&t.norm.as_str()));
+            p.cmd.act == Act::DeleteWord || (!clause && self.closes_later(toks, i + n, rules))
         })
+    }
+
+    /// A closing bracket or quote phrase starts at some word from `from` on.
+    fn closes_later(&self, toks: &[Tok], from: usize, rules: Rules) -> bool {
+        (from..toks.len()).any(|j| self.match_at(toks, j, rules).is_some_and(|q| matches!(q.cmd.act, Act::Close(_) | Act::Quote { open: false })))
     }
 }
 
@@ -519,7 +530,8 @@ impl Phrase {
         };
         let gender = rules::gender_of(&head);
         let adjectives = p.split_whitespace().take_while(|w| w.chars().next().is_some_and(char::is_lowercase)).map(str::to_lowercase).collect();
-        let comma_after_first = words.len() > 1 && COMMA_HEADS.contains(&words[0].as_str());
+        let opening = matches!(cmd.act, Act::Open(_) | Act::Quote { open: true });
+        let comma_after_first = words.len() > 1 && COMMA_HEADS.contains(&words[0].as_str()) && (opening || cmd.act == Act::DeleteWord);
         Phrase { words, cmd, german: true, gender, head, adjectives, comma_after_first }
     }
 
@@ -1381,6 +1393,10 @@ mod tests {
             "Wir brauchen Anführungszeichen, auf die man achtet",
             "Das ist alles, löschen wir es",
             "Er löscht, das ist alles",
+            "Den Rest lösche, alles andere bleibt",
+            "Den Rest lösch, alles",
+            "Achte auf Anführungszeichen, auf Kommas und auf Punkte",
+            "Es gibt Anführungszeichen, unten und oben",
         ] {
             assert_eq!(run_in(same, de), same, "{same:?}");
         }
@@ -1402,7 +1418,7 @@ mod tests {
         };
         assert_eq!(without("Hallo neue Zeilewelt", Rule::GluedWord), "Hallo neue Zeilewelt");
         assert_eq!(without("Er rief Hallo-Ausrufezeichen", Rule::HyphenGlue), "Er rief Hallo-Ausrufezeichen");
-        assert_eq!(without("Hallo Klammer, auf Welt", Rule::PhraseComma), "Hallo Klammer, auf Welt");
+        assert_eq!(without("Hallo Klammer, auf Welt Klammer zu", Rule::PhraseComma), "Hallo Klammer, auf Welt)");
     }
 
     #[test]
