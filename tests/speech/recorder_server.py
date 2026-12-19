@@ -9,14 +9,24 @@ The kit folder holds saetze.tsv (columns id, sprechtext, solltext). Recordings l
 old one. Files are 0600, the folder 0700.
 
 The server listens on a Unix socket in a private 0700 directory (no TCP port), so only its own user and root reach
-it; `tailscale serve` (tailscaled runs as root) proxies to it. What a request must carry, and what that proves:
+it directly; `tailscale serve` (tailscaled runs as root) proxies to it. What a request must carry, and what that
+proves (ipn/ipnlocal/serve.go, v1.106):
 
-- `Host: localhost`. For a `unix:` backend tailscale serve always sends this Host (the public name goes to
-  X-Forwarded-Host; ipn/ipnlocal/serve.go, v1.106). Anything else is refused.
-- `Tailscale-User-Login` equal to the login given with --login. Serve deletes this header (and its `_` variants) from
-  every incoming request and sets it only for a peer that WhoIs maps to a user on an untagged node, so through serve
-  it names the tailnet user whose device sent the request. A process of the same user on this machine could still
-  connect to the socket and set both headers itself; such a process can read the kit folder anyway.
+- `Host: localhost`. For a `unix:` backend serve always sends this Host (the public name goes to X-Forwarded-Host).
+  Anything else is refused.
+- `X-Forwarded-For` naming exactly one address of the phone. Serve sets this header to the Tailscale address the
+  connection came from, replacing whatever the sender put there. --peer names the phone by its Tailscale IP or device
+  name; `serve` and `start` read its addresses once at start (`tailscale status --json`, no root), all of them, so the
+  phone may come over IPv4 or IPv6. This is the check that keeps out the machine itself: serve also listens on this
+  machine's own Tailscale addresses for local processes, and such a connection, from any user on this machine, comes
+  from one of those addresses. A request from one of them (`tailscale ip`, read at start) is always refused.
+- `Tailscale-User-Login` equal to --login. Serve deletes this header (and its `_` variants) from every incoming
+  request and sets it from WhoIs for a device that is not tagged. On its own it would not be enough: for a local
+  connection WhoIs names the owner of this machine, often the same person as the phone's user.
+
+So through serve only the phone gets in, as long as no process on this machine can send from the phone's address
+(that needs root). A process of the receiver's own user can still connect to the socket directly and set all three
+headers itself; such a process can read the kit folder anyway. Other users of this machine cannot reach the socket.
 
 It serves no files:
 
@@ -24,20 +34,22 @@ It serves no files:
     PUT /api/recording/<id>     one WAV, Content-Type audio/wav, at most 15 MB, at most four at a time
 
 The log names only method, route, id, status and the type of an unexpected error: never a request body, a sentence,
-a header value, the login or the kit path. An error that stops the script prints only its type or a fixed text. `start`
-hands kit and login to the unit in a 0600 file next to the socket, which the unit reads and removes, and gives the unit
-a fixed description: journald stores the command line and the description of a unit with its log lines.
+a header value, the login, the phone or the kit path. An error that stops the script prints only its type or a fixed
+text. `start` hands kit, login and the phone's addresses to the unit in a 0600 file next to the socket, which the unit
+reads and removes, and gives the unit a fixed description: journald stores the command line and the description of a
+unit with its log lines.
 
 Usage:
-    recorder_server.py serve KIT --login LOGIN [--socket PATH]   run in the foreground
-    recorder_server.py start KIT --login LOGIN [--wait S]   start the user unit dictate-recorder, print the command
-                                                 that publishes it on :8447, wait for that entry and check it
+    recorder_server.py serve KIT --login LOGIN --peer PHONE [--socket PATH]   run in the foreground
+    recorder_server.py start KIT --login LOGIN --peer PHONE [--wait S]   start the user unit dictate-recorder, print
+                                                 the command that publishes it on :8447, wait for that entry and
+                                                 check it
     recorder_server.py stop [--wait S]           stop the unit, print the command that removes the :8447 entry,
                                                  wait until it is gone
     recorder_server.py check                     is the unit running and :8447 published to its socket?
 
-LOGIN is the Tailscale login of the phone's user (as `tailscale status` shows it); it is an argument only, never part
-of the repository. The default socket is $XDG_RUNTIME_DIR/dictate-recorder/recorder.sock.
+LOGIN is the Tailscale login of the phone's user and PHONE the phone's Tailscale IP or device name (as `tailscale
+status` shows them); both are arguments only, never part of the repository. The default socket is $XDG_RUNTIME_DIR/dictate-recorder/recorder.sock.
 
 This script never changes the serve config and never calls sudo: changing it needs root (a config with a path handler
 or a Unix-socket backend), so `start` and `stop` print the one `sudo tailscale serve` command for :8447 to run by hand.
@@ -47,6 +59,7 @@ the config.
 """
 
 import argparse
+import ipaddress
 import json
 import os
 import re
@@ -77,6 +90,7 @@ LOGGED_METHODS = frozenset({"GET", "PUT", "POST", "DELETE", "PATCH", "HEAD", "OP
 RECORDINGS = "aufnahmen"
 SENTENCES = "saetze.tsv"
 USER_HEADER = "Tailscale-User-Login"
+SOURCE_HEADER = "X-Forwarded-For"
 UNIT = "dictate-recorder"
 SERVE_PORT = 8447
 SOCKET_NAME = "recorder.sock"
@@ -263,11 +277,106 @@ def take_start_file(path: Path) -> dict:
         settings = json.loads(data) if len(data) <= START_FILE_MAX else None
     except ValueError:
         settings = None
-    if not isinstance(settings, dict) or not isinstance(settings.get("kit"), str) or not isinstance(
-        settings.get("login"), str
+    if (
+        not isinstance(settings, dict)
+        or not isinstance(settings.get("kit"), str)
+        or not isinstance(settings.get("login"), str)
+        or not isinstance(settings.get("peer"), list)
+        or not isinstance(settings.get("own"), list)
     ):
         raise KitError("the start file is not one that `start` wrote")
+    settings["peer"], settings["own"] = address_set(settings["peer"]), address_set(settings["own"])
     return settings
+
+
+def tailnet_address(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """One IP address (an IPv4-mapped IPv6 address counts as the IPv4 one), or None for anything else."""
+    try:
+        address = ipaddress.ip_address(value.strip())
+    except ValueError:
+        return None
+    if address.version == 6:
+        if address.scope_id:
+            return None
+        if address.ipv4_mapped:
+            return address.ipv4_mapped
+    return address
+
+
+def address_set(values) -> frozenset:
+    """Addresses as compared in requests; refuses anything that is not an IP address."""
+    found = set()
+    for value in values:
+        known = isinstance(value, (str, ipaddress.IPv4Address, ipaddress.IPv6Address))
+        address = tailnet_address(str(value)) if known else None
+        if address is None:
+            raise KitError("not a Tailscale address")
+        found.add(address)
+    return frozenset(found)
+
+
+def read_tailscale(args: list[str]) -> str:
+    """Runs a reading `tailscale` command as this user (no root) and returns what it printed."""
+    try:
+        out = subprocess.run([TAILSCALE, *args], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise KitError(f"cannot run `{TAILSCALE_NAME} {args[0]}` as this user ({type(e).__name__})") from None
+    if out.returncode != 0:
+        raise KitError(f"`{TAILSCALE_NAME} {args[0]}` failed as this user (exit status {out.returncode})")
+    return out.stdout
+
+
+def node_addresses(node: dict) -> set:
+    values = node.get("TailscaleIPs") or []
+    return {a for a in (tailnet_address(v) for v in values if isinstance(v, str)) if a is not None}
+
+
+def node_names(node: dict) -> set[str]:
+    """The names --peer may use for a device: its host name, its MagicDNS name and that name's first label."""
+    names = set()
+    host = node.get("HostName")
+    if isinstance(host, str):
+        names.add(host.lower())
+    dns = node.get("DNSName")
+    if isinstance(dns, str):
+        full = dns.rstrip(".").lower()
+        names.update({full, full.split(".")[0]})
+    names.discard("")
+    return names
+
+
+def resolve_peer(peer: str) -> tuple[frozenset, frozenset]:
+    """The Tailscale addresses of the device --peer names (its Tailscale IP or device name) and this machine's own.
+
+    Read once at start with `tailscale status --json` and `tailscale ip`, both without root. An IP selects the device
+    that has it, and all addresses of that device count, so the phone may come over IPv4 or IPv6. Anything but exactly
+    one other device is refused; errors name neither devices nor addresses.
+    """
+    try:
+        status = json.loads(read_tailscale(["status", "--json"]))
+    except ValueError:
+        raise KitError(f"`{TAILSCALE_NAME} status --json` did not print JSON") from None
+    if not isinstance(status, dict):
+        raise KitError(f"`{TAILSCALE_NAME} status --json` did not print an object")
+    own = node_addresses(status.get("Self") if isinstance(status.get("Self"), dict) else {})
+    own |= {a for a in (tailnet_address(v) for v in read_tailscale(["ip"]).split()) if a is not None}
+    if not own:
+        raise KitError("this machine has no Tailscale address; is Tailscale up?")
+    wanted = tailnet_address(peer)
+    name = peer.strip().rstrip(".").lower()
+    matches = []
+    peers = status.get("Peer") if isinstance(status.get("Peer"), dict) else {}
+    for node in peers.values():
+        if not isinstance(node, dict):
+            continue
+        addresses = node_addresses(node)
+        if (wanted in addresses) if wanted is not None else (name in node_names(node)):
+            matches.append(addresses)
+    if len(matches) != 1 or not matches[0]:
+        raise KitError("--peer must name exactly one other device of the tailnet, by its Tailscale IP or device name")
+    if matches[0] & own:
+        raise KitError("--peer must be another device than this machine")
+    return frozenset(matches[0]), frozenset(own)
 
 
 def default_socket() -> Path:
@@ -300,9 +409,13 @@ class RecorderServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer)
 
     daemon_threads = True
 
-    def __init__(self, socket_path: Path, kit: Path, login: str, log=None):
+    def __init__(self, socket_path: Path, kit: Path, login: str, peer_addresses, own_addresses, log=None):
         self.kit = kit
         self.login = check_login(login)
+        self.peer_addresses = address_set(peer_addresses)
+        self.own_addresses = address_set(own_addresses)
+        if not self.peer_addresses or not self.own_addresses or self.peer_addresses & self.own_addresses:
+            raise KitError("the phone needs Tailscale addresses of its own, none of this machine's")
         self.sentences = load_sentences(kit)
         self.ids = [sentence_id for sentence_id, _ in self.sentences]
         self.id_set = frozenset(self.ids)
@@ -385,12 +498,25 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(status, {"error": reason})
 
     def authorised(self) -> bool:
-        """Only requests that tailscale serve forwarded (Host: localhost) for the expected tailnet user."""
+        """Only requests that tailscale serve forwarded (Host: localhost) from the phone, for the expected user.
+
+        The source must be exactly one address of the phone and never one of this machine's: a local process that
+        goes through serve arrives from this machine's own Tailscale address with the login of its owner.
+        """
         hosts = self.headers.get_all("Host") or []
         logins = self.headers.get_all(USER_HEADER) or []
-        if len(hosts) == 1 and hosts[0].strip().lower() == PROXY_HOST and logins == [self.server.login]:
+        sources = self.headers.get_all(SOURCE_HEADER) or []
+        source = tailnet_address(sources[0]) if len(sources) == 1 else None
+        if (
+            len(hosts) == 1
+            and hosts[0].strip().lower() == PROXY_HOST
+            and logins == [self.server.login]
+            and source is not None
+            and source not in self.server.own_addresses
+            and source in self.server.peer_addresses
+        ):
             return True
-        self.refuse(403, "only through tailscale serve, for the expected user")
+        self.refuse(403, "only through tailscale serve, from the expected phone and user")
         return False
 
     def target(self) -> tuple[str, str] | None:
@@ -599,11 +725,12 @@ def wait_for(condition, seconds: float) -> dict | None:
         time.sleep(min(POLL_SECONDS, max(0.0, deadline - time.monotonic())))
 
 
-def command_start(kit: Path, login: str, socket_path: Path, wait_seconds: float = WAIT_SECONDS,
+def command_start(kit: Path, login: str, peer: str, socket_path: Path, wait_seconds: float = WAIT_SECONDS,
                   unit_seconds: float = 10) -> int:
     kit = kit.resolve()
     check_login(login)
     load_sentences(kit)  # refuse a broken kit before anything starts
+    peer_addresses, own_addresses = resolve_peer(peer)  # here, as the unit has no business calling tailscale
     try:
         before = serve_config()
     except StatusError as e:
@@ -617,7 +744,8 @@ def command_start(kit: Path, login: str, socket_path: Path, wait_seconds: float 
         return 1
     prepare_socket_dir(socket_path.parent)
     start_file = socket_path.parent / START_FILE
-    write_start_file(start_file, {"kit": str(kit), "login": login})
+    write_start_file(start_file, {"kit": str(kit), "login": login, "peer": sorted(map(str, peer_addresses)),
+                                  "own": sorted(map(str, own_addresses))})
     # Only fixed words and the runtime paths go into argv and the description: journald keeps both.
     run(
         [
@@ -748,8 +876,8 @@ def command_stop(socket_path: Path, wait_seconds: float = WAIT_SECONDS) -> int:
     return 1 if status else 0
 
 
-def command_serve(kit: Path, login: str, socket_path: Path) -> int:
-    server = RecorderServer(socket_path, kit.resolve(), login)
+def command_serve(kit: Path, login: str, peer_addresses, own_addresses, socket_path: Path) -> int:
+    server = RecorderServer(socket_path, kit.resolve(), login, peer_addresses, own_addresses)
 
     def terminate(signum, frame):
         raise SystemExit(0)
@@ -771,29 +899,34 @@ def main(argv: list[str] | None = None) -> int:
     serve = sub.add_parser("serve", help="run the receiver in the foreground")
     serve.add_argument("kit", type=Path, nargs="?", help="kit folder with saetze.tsv")
     serve.add_argument("--login", help="Tailscale login of the phone's user")
+    serve.add_argument("--peer", help="the phone: its Tailscale IP or device name")
     serve.add_argument("--start-file", type=Path, help=argparse.SUPPRESS)  # written by `start`, removed on reading
     serve.add_argument("--socket", type=Path, help="socket path (default under $XDG_RUNTIME_DIR)")
     start = sub.add_parser("start", help=f"start the user unit {UNIT}, print the command for :{SERVE_PORT}, wait")
     start.add_argument("kit", type=Path, help="kit folder with saetze.tsv")
     start.add_argument("--login", required=True, help="Tailscale login of the phone's user")
+    start.add_argument("--peer", required=True, help="the phone: its Tailscale IP or device name")
     start.add_argument("--wait", type=float, default=WAIT_SECONDS, help="seconds to wait for the serve entry")
     stop = sub.add_parser("stop", help=f"stop the unit, print the command that removes :{SERVE_PORT}, wait")
     stop.add_argument("--wait", type=float, default=WAIT_SECONDS, help="seconds to wait until the entry is gone")
     sub.add_parser("check", help=f"is the unit running and :{SERVE_PORT} published to its socket?")
     args = parser.parse_args(argv)
     if args.command == "serve":
-        from_start = args.start_file is not None and args.kit is None and args.login is None
-        if not from_start and (args.start_file is not None or args.kit is None or args.login is None):
-            parser.error("serve needs KIT and --login")
+        given = [args.kit, args.login, args.peer]
+        from_start = args.start_file is not None and given == [None, None, None]
+        if not from_start and (args.start_file is not None or None in given):
+            parser.error("serve needs KIT, --login and --peer")
     # Errors name only their type (or a text of this script): a traceback would put paths and values into the journal.
     try:
         if args.command == "serve":
             if args.start_file is not None:
                 settings = take_start_file(args.start_file)
-                return command_serve(Path(settings["kit"]), settings["login"], args.socket or default_socket())
-            return command_serve(args.kit, args.login, args.socket or default_socket())
+                return command_serve(Path(settings["kit"]), settings["login"], settings["peer"], settings["own"],
+                                     args.socket or default_socket())
+            peer_addresses, own_addresses = resolve_peer(args.peer)
+            return command_serve(args.kit, args.login, peer_addresses, own_addresses, args.socket or default_socket())
         if args.command == "start":
-            return command_start(args.kit, args.login, default_socket(), args.wait)
+            return command_start(args.kit, args.login, args.peer, default_socket(), args.wait)
         if args.command == "check":
             return command_check(default_socket())
         return command_stop(default_socket(), args.wait)

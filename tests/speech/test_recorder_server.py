@@ -35,7 +35,20 @@ _spec.loader.exec_module(rs)
 
 TSV = "id\tsprechtext\tsolltext\n01\tErster Testsatz Punkt\tErster Testsatz.\n02\tZweiter Testsatz Komma ja\tZweiter Testsatz, ja\n"
 LOGIN = "tester@example.com"
-USER = {"Tailscale-User-Login": LOGIN}
+# Invented tailnet: this machine, the phone (--peer) and another device of the same user.
+OWN = ["100.64.0.1", "fd7a:115c:a1e0::1"]
+PHONE = ["100.64.0.2", "fd7a:115c:a1e0::2"]
+OTHER_DEVICE = ["100.64.0.3", "fd7a:115c:a1e0::3"]
+PEER = "phone"
+STATUS = {
+    "Self": {"HostName": "devbox", "DNSName": "devbox.example.ts.net.", "TailscaleIPs": OWN},
+    "Peer": {
+        "nodekey:1": {"HostName": "phone", "DNSName": "phone.example.ts.net.", "TailscaleIPs": PHONE},
+        "nodekey:2": {"HostName": "laptop", "DNSName": "laptop.example.ts.net.", "TailscaleIPs": OTHER_DEVICE},
+    },
+}
+# What tailscale serve sends along with a request from the phone
+USER = {"Tailscale-User-Login": LOGIN, "X-Forwarded-For": PHONE[0]}
 
 
 def tone(rate=16000, channels=1, bits=16, seconds=0.25, audio_format=1) -> bytes:
@@ -81,7 +94,7 @@ class ReceiverCase(unittest.TestCase):
         self.start_server()
 
     def start_server(self):
-        self.server = rs.RecorderServer(self.socket_path, self.kit, LOGIN, log=self.log)
+        self.server = rs.RecorderServer(self.socket_path, self.kit, LOGIN, PHONE, OWN, log=self.log)
         self.thread = threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True)
         self.thread.start()
 
@@ -133,10 +146,14 @@ class ReceiverTest(ReceiverCase):
 
     def test_requests_without_the_expected_login_are_refused(self):
         self.assertEqual(self.request("GET", "/api/sentences")[0], 403)
-        self.assertEqual(self.request("GET", "/api/sentences", headers={"Tailscale-User-Login": "other@example.com"})[0], 403)
-        self.assertEqual(self.request("GET", "/api/sentences", headers={"Tailscale-User-Login": LOGIN.upper()})[0], 403)
+        for login in ["other@example.com", LOGIN.upper(), "  "]:
+            with self.subTest(login=login):
+                status, body = self.request("GET", "/api/sentences", headers={**USER, "Tailscale-User-Login": login})
+                self.assertEqual(status, 403)
+                self.assertNotIn("Testsatz".encode(), body)
+                self.assertEqual(self.put("01", tone(), headers={**USER, "Tailscale-User-Login": login})[0], 403)
         self.assertEqual(self.put("01", tone(), headers={})[0], 403)
-        self.assertEqual(self.put("01", tone(), headers={"Tailscale-User-Login": "  "})[0], 403)
+        self.assertEqual(self.put("01", tone(), headers={"X-Forwarded-For": PHONE[0]})[0], 403)
         self.assertEqual(self.request("GET", "/api/sentences", headers=USER)[0], 200)
         self.assertFalse((self.kit / "aufnahmen" / "01.wav").exists())
 
@@ -148,14 +165,48 @@ class ReceiverTest(ReceiverCase):
                 self.assertEqual(status, 403)
                 self.assertNotIn("Testsatz".encode(), body)
         self.assertEqual(self.put("01", tone(), headers={**USER, "Host": "evil.example"})[0], 403)
-        two_hosts = b"GET /api/sentences HTTP/1.1\r\nHost: localhost\r\nHost: evil.example\r\nTailscale-User-Login: " + LOGIN.encode() + b"\r\n\r\n"
+        two_hosts = (b"GET /api/sentences HTTP/1.1\r\nHost: localhost\r\nHost: evil.example\r\nTailscale-User-Login: "
+                     + LOGIN.encode() + b"\r\nX-Forwarded-For: " + PHONE[0].encode() + b"\r\n\r\n")
         self.assertTrue(self.raw(two_hosts).startswith(b"HTTP/1.0 403"))
         self.assertFalse((self.kit / "aufnahmen" / "01.wav").exists())
 
     def test_two_login_headers_are_refused(self):
         request = (b"GET /api/sentences HTTP/1.1\r\nHost: localhost\r\nTailscale-User-Login: " + LOGIN.encode()
-                   + b"\r\nTailscale-User-Login: " + LOGIN.encode() + b"\r\n\r\n")
+                   + b"\r\nTailscale-User-Login: " + LOGIN.encode() + b"\r\nX-Forwarded-For: " + PHONE[0].encode()
+                   + b"\r\n\r\n")
         self.assertTrue(self.raw(request).startswith(b"HTTP/1.0 403"))
+
+    def source(self, value: str) -> int:
+        return self.request("GET", "/api/sentences", headers={**USER, "X-Forwarded-For": value})[0]
+
+    def test_only_requests_from_the_phone_get_through(self):
+        # serve sets X-Forwarded-For to the address the connection came from; a local process going through serve
+        # comes from this machine's own address, with the login of the machine's owner
+        for source in [*OWN, "::ffff:100.64.0.1", *OTHER_DEVICE, "100.64.0.20", "phone", "", f"{PHONE[0]}:41641",
+                       f"[{PHONE[1]}]", f"{PHONE[0]}, {PHONE[0]}", f"{OWN[0]}, {PHONE[0]}", f"{PHONE[1]}%tailscale0"]:
+            with self.subTest(source=source):
+                self.assertEqual(self.source(source), 403)
+                self.assertEqual(self.put("01", tone(), headers={**USER, "X-Forwarded-For": source})[0], 403)
+        self.assertEqual(self.request("GET", "/api/sentences", headers={"Tailscale-User-Login": LOGIN})[0], 403)
+        self.assertEqual(self.files(), ["aufnahmen", "saetze.tsv"])
+        # the phone over IPv4 or IPv6, in any spelling of its address
+        for source in [*PHONE, "FD7A:115C:A1E0:0:0:0:0:2", "::ffff:100.64.0.2"]:
+            with self.subTest(source=source):
+                self.assertEqual(self.source(source), 200)
+
+    def test_two_source_headers_are_refused(self):
+        head = b"GET /api/sentences HTTP/1.1\r\nHost: localhost\r\nTailscale-User-Login: " + LOGIN.encode() + b"\r\n"
+        for sources in [[PHONE[0], PHONE[0]], [PHONE[0], PHONE[1]], [OWN[0], PHONE[0]], [PHONE[0], OWN[0]]]:
+            with self.subTest(sources=sources):
+                lines = b"".join(b"X-Forwarded-For: " + s.encode() + b"\r\n" for s in sources)
+                self.assertTrue(self.raw(head + lines + b"\r\n").startswith(b"HTTP/1.0 403"))
+
+    def test_this_machine_is_refused_even_if_listed_as_the_phone(self):
+        self.server.peer_addresses = rs.address_set([*PHONE, *OWN])
+        for source in OWN:
+            with self.subTest(source=source):
+                self.assertEqual(self.source(source), 403)
+        self.assertEqual(self.source(PHONE[0]), 200)
 
     # --- sentences ---
 
@@ -361,7 +412,8 @@ class ReceiverTest(ReceiverCase):
         log = self.log.getvalue()
         self.assertIn("PUT /api/recording/01 201", log)
         self.assertIn("- - 501", log)
-        for forbidden in ["Testsatz", LOGIN, "secret-path", "saetze", str(self.kit), "RIFF", "\x1b", "foo"]:
+        for forbidden in ["Testsatz", LOGIN, "secret-path", "saetze", str(self.kit), "RIFF", "\x1b", "foo", "100.64.",
+                          "fd7a"]:
             self.assertNotIn(forbidden, log)
 
 
@@ -370,13 +422,15 @@ class StartFileTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             path = root / "start.json"
-            rs.write_start_file(path, {"kit": "/k", "login": LOGIN})
+            settings = {"kit": "/k", "login": LOGIN, "peer": PHONE, "own": OWN}
+            rs.write_start_file(path, settings)
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-            self.assertEqual(rs.take_start_file(path), {"kit": "/k", "login": LOGIN})
+            self.assertEqual(rs.take_start_file(path), {**settings, "peer": rs.address_set(PHONE),
+                                                        "own": rs.address_set(OWN)})
             self.assertFalse(path.exists())
             with self.assertRaises(rs.KitError):  # already taken
                 rs.take_start_file(path)
-            rs.write_start_file(path, {"kit": "/k", "login": LOGIN})
+            rs.write_start_file(path, settings)
             path.chmod(0o640)
             with self.assertRaises(rs.KitError):
                 rs.take_start_file(path)
@@ -384,9 +438,13 @@ class StartFileTest(unittest.TestCase):
             path.chmod(0o600)
             with self.assertRaises(rs.KitError):
                 rs.take_start_file(root / "link.json")
-            path.write_text("[]")
-            with self.assertRaises(rs.KitError):
-                rs.take_start_file(path)
+            for text in ["[]", json.dumps({**settings, "peer": "phone"}), json.dumps({**settings, "own": ["x"]}),
+                         json.dumps({"kit": "/k", "login": LOGIN})]:
+                with self.subTest(text=text):
+                    path.write_text(text)
+                    path.chmod(0o600)
+                    with self.assertRaises(rs.KitError):
+                        rs.take_start_file(path)
 
 
 class KitTest(unittest.TestCase):
@@ -417,13 +475,16 @@ class KitTest(unittest.TestCase):
             (root / "elsewhere").mkdir()
             (root / "link").symlink_to(root / "elsewhere")
             with self.assertRaises(rs.KitError):  # socket folder is a symbolic link
-                rs.RecorderServer(root / "link" / "s.sock", kit, LOGIN, log=io.StringIO())
+                rs.RecorderServer(root / "link" / "s.sock", kit, LOGIN, PHONE, OWN, log=io.StringIO())
             for login in ["", "a b", "x\n", "é@example.com"]:
                 with self.subTest(login=login), self.assertRaises(rs.KitError):
-                    rs.RecorderServer(root / "run" / "s.sock", kit, login, log=io.StringIO())
+                    rs.RecorderServer(root / "run" / "s.sock", kit, login, PHONE, OWN, log=io.StringIO())
+            for phone, own in [([], OWN), (PHONE, []), ([*PHONE, OWN[0]], OWN), (["phone"], OWN)]:
+                with self.subTest(phone=phone, own=own), self.assertRaises(rs.KitError):
+                    rs.RecorderServer(root / "run" / "s.sock", kit, LOGIN, phone, own, log=io.StringIO())
             (kit / "aufnahmen").symlink_to(root / "elsewhere")
             with self.assertRaises(rs.KitError):  # recordings folder is a symbolic link
-                rs.RecorderServer(root / "run" / "s.sock", kit, LOGIN, log=io.StringIO())
+                rs.RecorderServer(root / "run" / "s.sock", kit, LOGIN, PHONE, OWN, log=io.StringIO())
 
 
 # The fakes share one state file (serve config, calls, unit pid); each holds a lock on it for its whole run, so a
@@ -439,6 +500,10 @@ state["calls"].append(["tailscale", *args])
 def save():
     json.dump(state, open(state_file, "w"))
 host = "node.example.ts.net"
+if args == ["status", "--json"]:
+    save(); print(json.dumps(state["status"])); sys.exit(0)
+if args == ["ip"]:
+    save(); print("\n".join(state["status"]["Self"]["TailscaleIPs"])); sys.exit(0)
 if args == ["serve", "status", "--json"]:
     save()
     if state.get("fail_status"):
@@ -530,7 +595,7 @@ class StartStopTest(unittest.TestCase):
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o700)
         self.state_file = self.bin / "tailscale.json"
-        self.write_state({"config": json.loads(json.dumps(OTHER_ENTRIES)), "calls": []})
+        self.write_state({"config": json.loads(json.dumps(OTHER_ENTRIES)), "status": STATUS, "calls": []})
         self.kit = self.root / "kit"
         self.kit.mkdir()
         (self.kit / "saetze.tsv").write_text(TSV, encoding="utf-8")
@@ -570,7 +635,8 @@ class StartStopTest(unittest.TestCase):
         return [c[1:] for c in self.state()["calls"] if c[0] == program]
 
     def changing_calls(self):
-        return [c for c in self.calls("tailscale") if c != ["serve", "status", "--json"]]
+        reading = [["serve", "status", "--json"], ["status", "--json"], ["ip"]]
+        return [c for c in self.calls("tailscale") if c not in reading]
 
     def person_runs(self, *args, after=0.5):
         '''The person at the terminal runs the printed command (without sudo: the fake needs no root).'''
@@ -591,7 +657,7 @@ class StartStopTest(unittest.TestCase):
 
     def start_and_publish(self):
         self.publish()
-        self.assertEqual(rs.command_start(self.kit, LOGIN, self.socket_path, wait_seconds=10), 0, self.out.getvalue())
+        self.assertEqual(rs.command_start(self.kit, LOGIN, PEER, self.socket_path, wait_seconds=10), 0, self.out.getvalue())
 
     def test_the_script_never_calls_sudo_or_changes_the_serve_config(self):
         self.assertFalse(hasattr(rs, "SUDO"))
@@ -625,7 +691,8 @@ class StartStopTest(unittest.TestCase):
         self.start_and_publish()
         run = self.calls("systemd-run")[0]
         self.assertIn("--description=dictate test recorder", run)
-        for private in [str(self.kit), str(self.kit.resolve()), self.kit.name + "/", LOGIN, LOGIN.split("@")[0]]:
+        for private in [str(self.kit), str(self.kit.resolve()), self.kit.name + "/", LOGIN, LOGIN.split("@")[0], PEER,
+                        "100.64.", "fd7a"]:
             for arg in run:
                 self.assertNotIn(private, arg)
         # the unit read the file and removed it; only the socket is left in the private folder
@@ -636,7 +703,7 @@ class StartStopTest(unittest.TestCase):
             self.skipTest("root may write into a 0500 folder")
         self.kit.chmod(0o500)  # the recordings folder cannot be created
         try:
-            self.assertEqual(rs.command_start(self.kit, LOGIN, self.socket_path, wait_seconds=0.3), 1)
+            self.assertEqual(rs.command_start(self.kit, LOGIN, PEER, self.socket_path, wait_seconds=0.3), 1)
             self.assertFalse(rs.unit_active())
             journal = (self.bin / "systemd-run.log").read_text()
             self.assertEqual(journal.strip(), "error: PermissionError")
@@ -644,11 +711,52 @@ class StartStopTest(unittest.TestCase):
             # the same in the foreground
             self.out.seek(0)
             self.out.truncate(0)
-            argv = ["serve", str(self.kit), "--login", LOGIN, "--socket", str(self.socket_path)]
+            argv = ["serve", str(self.kit), "--login", LOGIN, "--peer", PEER, "--socket", str(self.socket_path)]
             self.assertEqual(rs.main(argv), 2)
             self.assertEqual(self.out.getvalue().strip(), "error: PermissionError")
         finally:
             self.kit.chmod(0o700)
+
+    def test_the_peer_is_found_by_ip_or_name_with_all_its_addresses(self):
+        phone, own = rs.address_set(PHONE), rs.address_set(OWN)
+        for peer in ["phone", "PHONE", "phone.example.ts.net", "phone.example.ts.net.", *PHONE, "100.64.0.2 "]:
+            with self.subTest(peer=peer):
+                self.assertEqual(rs.resolve_peer(peer), (phone, own))
+        self.assertEqual(rs.resolve_peer("laptop"), (rs.address_set(OTHER_DEVICE), own))
+
+    def test_this_machine_an_unknown_or_an_ambiguous_peer_is_refused(self):
+        for peer in ["devbox", *OWN, "nobody", "100.64.0.99", "", "phone.other.ts.net", "example"]:
+            with self.subTest(peer=peer), self.assertRaises(rs.KitError) as caught:
+                rs.resolve_peer(peer)
+            for detail in ["100.64.", "fd7a", "laptop", "devbox."]:
+                self.assertNotIn(detail, str(caught.exception))
+        state = self.state()
+        state["status"]["Peer"]["nodekey:3"] = {"HostName": "phone", "DNSName": "phone-1.example.ts.net.",
+                                                 "TailscaleIPs": ["100.64.0.4"]}
+        self.write_state(state)
+        with self.assertRaises(rs.KitError):
+            rs.resolve_peer("phone")
+        # a device that also claims one of this machine's addresses
+        state["status"]["Peer"]["nodekey:3"] = {"HostName": "odd", "TailscaleIPs": ["100.64.0.5", OWN[0]]}
+        self.write_state(state)
+        with self.assertRaises(rs.KitError):
+            rs.resolve_peer("odd")
+
+    def test_start_refuses_an_unknown_peer_before_starting_anything(self):
+        with self.assertRaises(rs.KitError):
+            rs.command_start(self.kit, LOGIN, "nobody", self.socket_path, wait_seconds=0.3)
+        self.assertEqual(self.calls("systemd-run"), [])
+        self.assertEqual(self.changing_calls(), [])
+
+    def test_the_started_receiver_takes_only_the_phone(self):
+        self.start_and_publish()
+        conn = UnixConnection(self.socket_path)
+        try:
+            conn.request("GET", "/api/sentences", headers={**USER, "X-Forwarded-For": OWN[0]})
+            self.assertEqual(conn.getresponse().status, 403)
+        finally:
+            conn.close()
+        self.assertEqual(self.get_sentences(), 200)
 
     def test_check_reports_a_running_and_published_receiver(self):
         self.start_and_publish()
@@ -657,46 +765,46 @@ class StartStopTest(unittest.TestCase):
         self.assertIn("ok: dictate-recorder.service is running", self.out.getvalue())
 
     def test_check_names_the_command_when_not_published(self):
-        self.assertEqual(rs.command_start(self.kit, LOGIN, self.socket_path, wait_seconds=0.3), 1)
+        self.assertEqual(rs.command_start(self.kit, LOGIN, PEER, self.socket_path, wait_seconds=0.3), 1)
         self.out.truncate(0)
         self.assertEqual(rs.command_check(self.socket_path), 1)
         self.assertIn(f"sudo tailscale serve --bg --yes --https=8447 unix:{self.socket_path}", self.out.getvalue())
 
     def test_start_without_the_entry_keeps_the_receiver_and_says_what_to_do(self):
-        self.assertEqual(rs.command_start(self.kit, LOGIN, self.socket_path, wait_seconds=0.3), 1)
+        self.assertEqual(rs.command_start(self.kit, LOGIN, PEER, self.socket_path, wait_seconds=0.3), 1)
         self.assertTrue(rs.unit_active())
         self.assertIn("recorder_server.py check", self.out.getvalue())
         self.assertEqual(self.changing_calls(), [])
 
     def test_an_entry_to_another_backend_is_reported(self):
         self.publish(target="http://127.0.0.1:9999")
-        self.assertEqual(rs.command_start(self.kit, LOGIN, self.socket_path, wait_seconds=10), 1)
+        self.assertEqual(rs.command_start(self.kit, LOGIN, PEER, self.socket_path, wait_seconds=10), 1)
         self.assertIn("wrong: :8447 does not proxy", self.out.getvalue())
 
     def test_a_change_to_another_entry_while_waiting_is_reported(self):
         self.person_runs("serve", "--yes", "--https=8445", "off", after=0.2)
         self.publish(after=0.6)
-        self.assertEqual(rs.command_start(self.kit, LOGIN, self.socket_path, wait_seconds=10), 1)
+        self.assertEqual(rs.command_start(self.kit, LOGIN, PEER, self.socket_path, wait_seconds=10), 1)
         self.assertIn("warning: the serve config changed beyond :8447", self.out.getvalue())
 
     def test_start_refuses_when_8447_is_taken(self):
         state = self.state()
         state["config"]["TCP"]["8447"] = {"HTTPS": True}
         self.write_state(state)
-        self.assertEqual(rs.command_start(self.kit, LOGIN, self.socket_path, wait_seconds=0.3), 1)
+        self.assertEqual(rs.command_start(self.kit, LOGIN, PEER, self.socket_path, wait_seconds=0.3), 1)
         self.assertEqual(self.calls("systemd-run"), [])
 
     def test_an_unreadable_serve_config_starts_nothing_and_says_how_to_check(self):
         state = self.state()
         state["fail_status"] = True
         self.write_state(state)
-        self.assertEqual(rs.command_start(self.kit, LOGIN, self.socket_path, wait_seconds=0.3), 1)
+        self.assertEqual(rs.command_start(self.kit, LOGIN, PEER, self.socket_path, wait_seconds=0.3), 1)
         self.assertEqual(self.calls("systemd-run"), [])
         self.assertIn("sudo tailscale serve status", self.out.getvalue())
 
     def test_a_receiver_that_never_comes_up_is_stopped(self):
         with mock.patch.object(rs, "socket_answers", return_value=False):
-            self.assertEqual(rs.command_start(self.kit, LOGIN, self.socket_path, wait_seconds=0.3, unit_seconds=1), 1)
+            self.assertEqual(rs.command_start(self.kit, LOGIN, PEER, self.socket_path, wait_seconds=0.3, unit_seconds=1), 1)
         self.assertFalse(rs.unit_active())
         self.assertNotIn("sudo tailscale serve --bg", self.out.getvalue())
 

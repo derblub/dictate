@@ -19,10 +19,11 @@ only `id` and `sprechtext` to the phone. Recordings land in `<kit>/aufnahmen/<id
 recording of the same sentence replaces the old one.
 
 ```bash
-tests/speech/recorder_server.py start /path/to/kit --login <tailscale login>   # user unit, then the serve command
+tests/speech/recorder_server.py start /path/to/kit --login <login> --peer <phone>   # user unit, then the serve command
 tests/speech/recorder_server.py check                # unit running, :8447 published to its socket?
 tests/speech/recorder_server.py stop                 # stop the unit, then the command that removes :8447
-tests/speech/recorder_server.py serve /path/to/kit --login <login> --socket /run/user/<uid>/dictate-recorder/r.sock
+tests/speech/recorder_server.py serve /path/to/kit --login <login> --peer <phone> \
+  --socket /run/user/<uid>/dictate-recorder/r.sock
 ```
 
 The script never changes the `tailscale serve` config and never calls `sudo`. Changing that config needs root here (a
@@ -39,20 +40,33 @@ config with a path handler or a Unix-socket backend), so you run the one command
 The script prints only facts about `:8447`, never the other entries. If the config cannot be read as the user, it says
 so and asks you to look at `sudo tailscale serve status` yourself.
 
+`--login` is the login of the phone's user and `--peer` the phone, by its Tailscale IP or device name, both as
+`tailscale status` shows them. They are arguments, never stored in the repository. The receiver reads the phone's
+addresses once at start (`tailscale status --json`, no root), all of them, so the phone may connect over IPv4 or IPv6.
+
 The receiver listens on a Unix socket in a private directory (default
-`$XDG_RUNTIME_DIR/dictate-recorder/recorder.sock`, directory 0700, socket 0600), not on a TCP port, so other users
-and web pages in a browser on the machine cannot reach it. `tailscale serve` proxies `:8447` to that socket. A request
-must carry `Host: localhost` (what serve sends to a Unix-socket backend) and a `Tailscale-User-Login` equal to the
-`--login` given at start. Serve removes that header from incoming requests and sets it from the tailnet identity of
-the sending device (untagged devices only), so only that user's devices get through. `--login` is the login
-`tailscale status` shows for the phone's user; it is an argument, never stored in the repository.
+`$XDG_RUNTIME_DIR/dictate-recorder/recorder.sock`, directory 0700, socket 0600), not on a TCP port, and
+`tailscale serve` proxies `:8447` to that socket. A request must carry what serve sends for a request from the phone:
+
+- `Host: localhost`, which serve sends to a Unix-socket backend;
+- `X-Forwarded-For` with exactly one of the phone's addresses. Serve sets it to the Tailscale address the connection
+  came from, whatever the sender put there;
+- `Tailscale-User-Login` equal to `--login`. Serve removes that header from incoming requests and sets it from the
+  tailnet identity of the sending device (untagged devices only).
+
+What this protects: serve also listens on the development machine's own Tailscale addresses, for local programs.
+Such a connection, from any user on the machine, arrives from one of those addresses and carries the login of the
+machine's owner, which is often the phone's user too. The source check refuses it, and requests from the machine's own
+addresses (`tailscale ip`) are always refused. Other devices of the same user are refused as well. What it does not
+protect against: root, and programs of the user who runs the receiver, which can connect to the socket directly and
+set these headers themselves (they can read the kit folder anyway). Other users cannot reach the socket itself.
 
 The receiver accepts only ids from the table and only `audio/wav` uploads of at most 15 MB (four at a time, each within
 30 seconds) that parse as 16 kHz mono 16-bit PCM; it serves no files. Its log holds method, route, id, status and the
-type of an unexpected error, never text, audio, the login, header values or the kit path. journald stores a unit's
-command line and description with each of its lines, so `start` puts neither kit path nor login there: it hands them
-to the unit in a 0600 file next to the socket, which the unit reads and removes, and gives the unit a fixed
-description. An error that stops the receiver prints only its type.
+type of an unexpected error, never text, audio, the login, the phone, header values or the kit path. journald stores
+a unit's command line and description with each of its lines, so `start` puts neither kit path, login nor phone
+there: it hands them to the unit in a 0600 file next to the socket, which the unit reads and removes, and gives the
+unit a fixed description. An error that stops the receiver prints only its type.
 
 Unit tests: `scripts/check.sh --only recorder`.
 
