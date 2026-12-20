@@ -95,6 +95,30 @@ pub fn accept(stream: &UnixStream, uid: u32) -> bool {
     false
 }
 
+/// What a failed write means to a client. A server of another user writes its refusal ([`accept`]) and closes without
+/// reading, so a write that comes after that close fails with `BrokenPipe` or `ConnectionReset` while the refusal is
+/// already queued for reading. `Ok(None)`: written. `Ok(Some(e))`: the peer is gone, read the reply before reporting
+/// `e` ([`settle_write`]). `Err(e)`: any other error, which ends the exchange at once.
+pub fn after_write(written: std::io::Result<()>) -> std::io::Result<Option<std::io::Error>> {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionReset};
+    match written {
+        Ok(()) => Ok(None),
+        Err(e) if matches!(e.kind(), BrokenPipe | ConnectionReset) => Ok(Some(e)),
+        Err(e) => Err(e),
+    }
+}
+
+/// The result of the read that followed a write: without a failed write it is the read's own result; after a failed
+/// write ([`after_write`]) a reply of at least one byte wins, and without one the write error stays the result (no
+/// refusal is invented).
+pub fn settle_write(write_error: Option<std::io::Error>, read: std::io::Result<usize>) -> std::io::Result<usize> {
+    match (write_error, read) {
+        (None, read) => read,
+        (Some(_), Ok(n)) if n > 0 => Ok(n),
+        (Some(e), _) => Err(e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

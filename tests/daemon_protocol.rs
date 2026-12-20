@@ -478,24 +478,17 @@ fn a_client_of_another_user_is_refused() {
 
 /// One request of a client that the daemon refuses. The daemon writes its refusal at once and closes the connection
 /// without reading the request, which can happen before the request is written: the write then fails with
-/// `BrokenPipe`, and a read may fail with `ConnectionReset` (the daemon closed with the request unread). Both count as
-/// refused, like the refusal line; a normal answer, or any other error, fails the test.
+/// `BrokenPipe`, and the client (`Conn::send`) still reads the refusal queued before the close. Every run ends with
+/// exactly the refusal; a write or read error, or a normal answer, fails the test.
 fn assert_refused(sock: &std::path::Path, cmd: &str) {
-    let gone = |e: &std::io::Error| matches!(e.kind(), std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset);
-    let mut s = std::os::unix::net::UnixStream::connect(sock).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    if let Err(e) = writeln!(s, "{}", serde_json::json!({ "cmd": cmd })) {
-        assert!(gone(&e), "{cmd}: writing the request failed with {e}");
-    }
-    let mut line = String::new();
-    match std::io::BufRead::read_line(&mut std::io::BufReader::new(s), &mut line) {
-        Ok(_) => {
-            let refused = serde_json::json!({"ok": false, "error": dictate::protocol::peer::REFUSED});
-            let got: serde_json::Value = serde_json::from_str(line.trim()).unwrap_or_else(|e| panic!("{cmd}: no refusal but {line:?} ({e})"));
-            assert_eq!(got, refused, "{cmd}");
-        }
-        Err(e) => assert!(gone(&e), "{cmd}: reading the reply failed with {e}"),
-    }
+    use dictate::protocol::client::Conn;
+    let mut c = Conn::open(sock).unwrap().expect("a daemon listens");
+    c.send(&serde_json::json!({ "cmd": cmd }).to_string()).unwrap_or_else(|e| panic!("{cmd}: sending failed with {e:#}"));
+    let r = match c.reply(Instant::now() + Duration::from_secs(5), &mut |_, _| Ok(())) {
+        Ok(r) => r,
+        Err(e) => panic!("{cmd}: no refusal but {}", e.message()),
+    };
+    assert_eq!(r.v, serde_json::json!({"ok": false, "error": dictate::protocol::peer::REFUSED}), "{cmd}");
 }
 
 /// The daemon binds its socket only in a directory that this user owns and nobody else may enter (review of block 9a,
