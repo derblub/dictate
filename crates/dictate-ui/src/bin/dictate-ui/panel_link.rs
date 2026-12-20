@@ -167,7 +167,9 @@ impl Sessions {
                 out.end();
                 return (None, vec![]);
             };
-            self.start = start;
+            if !self.link.is_open() {
+                self.start = start;
+            }
             opened = Some(*id);
         }
         let effects = self.handle(m, own_open, locked);

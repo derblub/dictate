@@ -219,11 +219,13 @@ fn one_panel_at_a_time_and_the_lock_end_a_session() {
     let e = Link::launched(&path, SecretText::new(TEST_SECRET.into()), |_| {}).err().expect("refused");
     assert_eq!(e, LinkErr::Refused(wire::NO_SESSION.into()));
     assert!(closed.lock().unwrap().is_empty());
-    // a second panel_open with a new ticket closes the open session and is refused
+    // a second panel_open with a new ticket while open is refused without displacing the open session
     let e = open_admitted(&path, &ticket, |_| {}).err().expect("refused");
-    assert_eq!(e, LinkErr::Refused("a panel was open; it was closed".into()));
-    assert_eq!(first.read().unwrap_err(), LinkErr::Closed("toggled".into()));
-    assert_eq!(*closed.lock().unwrap(), ["toggled"]);
+    assert_eq!(e, LinkErr::Refused("a panel is open already".into()));
+    assert!(closed.lock().unwrap().is_empty());
+    let (source, text) = first.read().unwrap();
+    assert_eq!((source.as_str(), text.as_str()), ("selection", "hallo welt"));
+    first.close();
     // the lock ends the session, also with a read done
     let (closed, on_closed) = closed_log();
     let mut link = open_admitted(&path, &ticket, on_closed).unwrap();

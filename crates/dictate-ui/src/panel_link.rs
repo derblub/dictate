@@ -31,7 +31,8 @@
 //!
 //! Rules (decisions (3) and (4) of 18.12.2026, decision 2 of 9c-2b):
 //! - One session at a time, and only while no panel of the overlay is open and the desktop is not locked. A new
-//!   `panel_open` while a panel is open closes that panel and is refused (the panel shortcut toggles, as before).
+//!   `panel_open` while a session is open is refused without closing the open session (the overlay toggles via its
+//!   shortcut handler before issuing a launch ticket).
 //! - The session is its connection: requests of another connection never reach the automaton (the server refuses them
 //!   with `no panel session`), and every effect names the connection it belongs to.
 //! - `read` after the window check of the server ([`Effect::StartRead`]), until one succeeded (a failed check or read
@@ -156,12 +157,8 @@ impl PanelLink {
         if locked {
             return vec![Effect::Refuse { id, error: "the session is locked".into() }];
         }
-        if let Some(open) = self.cur.take() {
-            return vec![
-                Effect::Close { id: open.id, reason: Closed::Toggled },
-                Effect::Output { blocked: false },
-                Effect::Refuse { id, error: "a panel was open; it was closed".into() },
-            ];
+        if self.cur.is_some() {
+            return vec![Effect::Refuse { id, error: "a panel is open already".into() }];
         }
         if own_open {
             return vec![Effect::CloseOwn, Effect::Refuse { id, error: "a panel was open; it was closed".into() }];
@@ -363,11 +360,12 @@ mod tests {
 
     #[test]
     fn one_panel_at_a_time() {
-        // a second panel_open closes the open session and is refused (the shortcut toggles)
+        // a second panel_open while a session is open is refused without closing the open session
         let mut l = opened();
-        assert_eq!(names(&l.open(2, 200, KIND_ACTIONS, false, false)), ["close 1 toggled", "output blocked false", "refuse 2 a panel was open; it was closed"]);
-        assert!(!l.is_open());
+        assert_eq!(names(&l.open(2, 200, KIND_ACTIONS, false, false)), ["refuse 2 a panel is open already"]);
+        assert_eq!(l.current(), Some(1));
         // a panel of the overlay is open: it closes, nothing opens
+        let mut l = PanelLink::new();
         assert_eq!(names(&l.open(3, 300, KIND_ACTIONS, true, false)), ["close own", "refuse 3 a panel was open; it was closed"]);
         assert!(!l.is_open());
         // a panel of the overlay is asked for while a session is open: the session closes, the overlay opens nothing

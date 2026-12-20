@@ -157,8 +157,6 @@ impl Request {
 pub enum Closed {
     /// The session of the desktop was locked (or the machine went to sleep)
     Locked,
-    /// The panel shortcut came again while the panel was open (a new `panel_open`): the open panel closes
-    Toggled,
     /// Another panel of the overlay was asked for (one panel at a time)
     AnotherPanel,
     /// No request for [`IDLE`]
@@ -170,7 +168,6 @@ impl Closed {
     pub fn as_str(self) -> &'static str {
         match self {
             Closed::Locked => "locked",
-            Closed::Toggled => "toggled",
             Closed::AnotherPanel => "another_panel",
             Closed::Idle => "idle",
             Closed::NoWindow => "no_window",
