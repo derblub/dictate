@@ -992,9 +992,10 @@ use the documented diagnosis request before the diagnosis leaves.
   `tests/systemd/probe.py dictate`, `tests/systemd/probe.py dictate-palette`, `tests/systemd/programs.py`,
   `tests/systemd/programs.py --panel-only` and
   `systemd-analyze --user security --offline=yes systemd/dictate-palette.service`.
-- **Review (proposed for Daniel's confirmation):** security review (new network process with key file and
-  `StateDirectory=dictate` writes in `10b-2`; `ui.sock` palette session, voice forwarding, handoffs and desktop command
-  execution in `10c-1`/`10c-2`), matching blocks 8 and 9.
+- **Review:** security reviews with Opus are planned after `10b-2`, `10c-1` and `10c-2` (nox decision): new network
+  process with key file and `StateDirectory=dictate` writes in `10b-2`, `ui.sock` palette session, voice forwarding and
+  handoffs in `10c-1`, and the `dictate-palette-panel` binary with desktop command execution in `10c-2` (matching
+  blocks 8 and 9).
 - **Measurement (20.12.2026, at `37bf9fb` after PR #104):**
   - **Files to move: 25 files, 17,503 lines, 305 unit tests** (~3x block 9's 5,826 lines across `dictate-actions` and
     `dictate-actions-panel`):
@@ -1116,7 +1117,7 @@ use the documented diagnosis request before the diagnosis leaves.
 - **Preflight and split (20.12.2026): five pull requests, in strict order.** At 17,503 moving lines (~3x block 9) plus
   new service, panel, `ui.sock` voice/handoff protocol, units and Wayland/systemd harness wiring, block 10 far exceeds
   one session. Each sub-block below stays independently mergeable and green with at most ~2,400 non-rename changed lines.
-  - **Technical proposals (proposed by this plan; product choices are D7 and D8 in section 4):**
+  - **Technical proposals (proposed by this plan; product decisions D7 and D8 in section 4 are decided):**
     1. *Two-binary split (`dictate-palette` + `dictate-palette-panel`),* directly inheriting block 9c-2b decision 1:
        the socket-activated service holds network access, the key file and `StateDirectory=dictate`, links no GTK or
        `niri-ipc` and spawns no children; `dictate-palette open` relays to the overlay and
@@ -1217,8 +1218,8 @@ use the documented diagnosis request before the diagnosis leaves.
       forward with three distinct failure notices (9b-2 PR B); `DICTATE_PALETTE_SOCKET="$RUN/no-dictate-palette.sock"` in
       `step_unit` so test daemons never reach the session service (block 8 nit); counting provider in interface example
       tests (PR #92 `N1`); `TempDir` `Drop` guards (PR #94); negative deps probe (`dictate-palette -> dictate-actions`
-      and `dictate-palette -> gtk4*` refused). **Security review gate** on service, state writes, request wiping and unit
-      before panel cutover.
+      and `dictate-palette -> gtk4*` refused). **Security review (Opus, nox decision)** after `10b-2` on the service,
+      state writes, request wiping and unit.
   - **10c-1 — Panel session on `ui.sock` for `kind = "palette"`** (~1 session; ~1,100 to 1,500 changed lines; high risk,
     Opus):
     - *Goal:* extend `dictate_socket::panel` and `dictate-ui`'s `panel_link`/`launch`/`app` to support `kind = "palette"`
@@ -1246,7 +1247,9 @@ use the documented diagnosis request before the diagnosis leaves.
       `Link` hang-up on drop, 1024-byte bounded first line (`R1`), `pid == 0` refusal, no dead `Closed` variants (`N4`),
       in-flight interruption test (`N2`) and S4 reliance documented (PR #99 `S1`/`S2`/`N2`/`N4`, PR #104 `N2`/`N4`);
       preserve handoff `question` across failed read and wipe on success/lock/cancel (PR #104 `N5`); `sources_stay_apart`
-      and output-thread `Still` check right before PRIMARY/CLIPBOARD/Copy (PR #99 `N3`, PR #104 `R2`).
+      and output-thread `Still` check right before PRIMARY/CLIPBOARD/Copy (PR #99 `N3`, PR #104 `R2`). **Security review
+      (Opus, nox decision)** after `10c-1` on the `ui.sock` palette session, ticket admission, per-kind rights, voice
+      forwarding and handoffs.
   - **10c-2 — Panel binary `crates/dictate-palette-panel`, `dictate-palette open` and cutover** (~1.5 to 2 sessions;
     ~1,800 to 2,400 non-rename changed lines, +5,717 renamed lines; high risk, Opus):
     - *Goal:* create `crates/dictate-palette-panel` (in `members` + `default-members`); `git mv` `cmdpal.rs`,
@@ -1286,8 +1289,9 @@ use the documented diagnosis request before the diagnosis leaves.
       `packaging/aur/{PKGBUILD,dictate-cpu/PKGBUILD}` and `scripts/install.sh` updated for both binaries and units
       (PR #104 `f6ea9d8`); `mock_daemon.py` serves `dictate-palette.sock` alongside `dictate-actions.sock` and Wayland
       scripts `unset DICTATE_PALETTE_SOCKET`; `lock.sh` counts revoked sessions before locking (PR #104 `N3`); mandatory
-      real-niri run both standalone and under `DICTATE_UI_UNDER_UNIT=1` (9a, 9c-2b-2). **Security review** of `10c-1`
-      and `10c-2` before closing block 10.
+      real-niri run both standalone and under `DICTATE_UI_UNDER_UNIT=1` (9a, 9c-2b-2). **Security review (Opus, nox
+      decision)** after `10c-2` on `dictate-palette-panel`, command execution, deps/`deny-src` rules and cutover before
+      closing block 10.
   - **Total block 10 size:** 5 pull requests (`10a`, `10b-1`, `10b-2`, `10c-1`, `10c-2`), **4.5 to 6.5 implementation
     sessions** plus **1 to 2 sessions** for security review and follow-ups (**5.5 to 8.5 sessions** total, matching
     block 9's 7 PRs).
@@ -1388,17 +1392,18 @@ use the documented diagnosis request before the diagnosis leaves.
 
 14 blocks, nominally 14 sessions. Blocks 2, 11, 12 and 13 carry their own split rule, and in practice block 9 split
 into 7 pull requests (6 to 8 sessions including review) and block 10 splits into 5 pull requests (`10a` through `10c-2`,
-4.5 to 6.5 implementation sessions plus 1 to 2 sessions for security review and follow-ups). With block 10 proposed as
-the seventh security-relevant block (alongside 8, 9, 11, 12, 13 and the security part of 3), the original 18 to 23
+4.5 to 6.5 implementation sessions plus 1 to 2 sessions for security review and follow-ups). With block 10 as the
+seventh security-relevant block (Opus security reviews planned after `10b-2`, `10c-1` and `10c-2`, alongside 8, 9, 11,
+12, 13 and the security part of 3), the original 18 to 23
 session estimate grows accordingly for the split tool blocks (blocks 9 and 10 together account for ~12 to 16 sessions
 before blocks 11 to 14). A bound of 14 one-session blocks alone cannot reach that range; the difference is splitting
 large moves to keep pull requests reviewable, security review and real-niri verification.
 
 ## 4. Decisions
 
-D1 to D6 were decided by Daniel on 17.12.2026; the blocks above follow them. Where a decision needed a detail that Daniel
-did not state, the detail is marked as a proposal of this plan and still needs his confirmation. D7 and D8 are open
-product questions for block 10, each with a recommendation.
+D1 to D6 were decided by Daniel on 17.12.2026 and D7 and D8 on 21.12.2026; the blocks above follow them. Where a
+decision needed a detail that Daniel did not state, the detail is marked as a proposal of this plan and still needs his
+confirmation.
 
 - **D1 One or two programs for AI rewriting and text actions: decided, two programs.** `dictate-text` rewrites the final
   text of a dictation session (block 8); `dictate-actions` runs the text actions on the selection (block 9). Each has its
@@ -1426,28 +1431,21 @@ product questions for block 10, each with a recommendation.
   lock against concurrent writes; besides that each window writes only its own file (block 12). Detail proposed by this
   plan: the page is a widget over plain values, and reading and writing `ai.toml` under the lock live next to the reader
   in `dictate-ai`, so `dictate-egui-kit` keeps its rule of not linking `dictate-ai`.
-- **D7 Where the palette answers free questions (`ask`) and explains the clipboard (`explain_clipboard`): open,
-  recommendation A.** (Deferred from block 9b proposal 4.)
-  - **A (recommended):** keep `ask` (`ASK_FRAME`) and `explain_clipboard` in `dictate-actions` / `dictate-actions-panel`;
-    `dictate-palette-panel` hands them off through the overlay as today. If a user installs `dictate-palette` without
-    `dictate-actions` under D3, selecting `ask`, `explain_clipboard` or a text action shows a clear notice naming
-    `dictate-actions`.
-  - **B:** move `ask` (and optionally `explain_clipboard`) into `dictate-palette` / `dictate-palette-panel` so
-    standalone `dictate-palette` answers questions without installing `dictate-actions`.
-  - **Reason for A:** `dictate-actions` already owns the streaming answer panel, fenced-code copy, secret preview,
-    `ASK_FRAME` tests and the CLIPBOARD exception (`sources_stay_apart`). Moving `ask` or `explain_clipboard` would
-    duplicate the answer view and grant a second panel binary `ui.sock` CLIPBOARD `read` and `copy` access. Proposal
-    for block 12 under A: once `palette.toml` splits from `config.toml`, `dictate-actions` uses `ai.toml`'s default
-    model (or `actions.toml`'s model override) for `ask` and `explain_clipboard`.
-- **D8 Palette entries whose target tool (`dictate-actions`, `dictate-diagnose`) is not installed: open, recommendation
-  A.** (Product behaviour under D3 split packages.)
-  - **A (recommended):** keep offering `ask`, `explain_clipboard`, `text_action` and (when `diagnose.enabled` is true)
-    `diagnose` in the palette catalogue; selecting one when its target tool is missing shows a clear, neutral notice
-    naming the missing package and unit (matching D2 and section 2.4).
-  - **B:** hide palette entries whose target tool is not installed on the machine.
-  - **Reason for A:** silently hiding commands makes features disappear without explanation, and probing whether another
-    tool is installed would force `dictate-palette.service` (which denies `%t` via `InaccessiblePaths=%t`) to inspect
-    other sockets or binaries. Showing an install notice matches D2 (`dictate-text`) without widening the sandbox.
+- **D7 Where the palette answers free questions (`ask`) and explains the clipboard (`explain_clipboard`): decided, A
+  (Daniel, 21.12.2026).** Keep `ask` (`ASK_FRAME`) and `explain_clipboard` in `dictate-actions` /
+  `dictate-actions-panel`; `dictate-palette-panel` hands them off through the overlay as today. If a user installs
+  `dictate-palette` without `dictate-actions` under D3, selecting `ask`, `explain_clipboard` or a text action shows a
+  clear notice naming `dictate-actions`. Reason: `dictate-actions` already owns the streaming answer panel, fenced-code
+  copy, secret preview, `ASK_FRAME` tests and the CLIPBOARD exception (`sources_stay_apart`); moving them would
+  duplicate the answer view and grant a second panel binary `ui.sock` CLIPBOARD `read` and `copy` access. Detail
+  proposed by this plan for block 12: once `palette.toml` splits from `config.toml`, `dictate-actions` uses `ai.toml`'s
+  default model (or `actions.toml`'s model override) for `ask` and `explain_clipboard`.
+- **D8 Palette entries whose target tool (`dictate-actions`, `dictate-diagnose`) is not installed: decided, A (Daniel,
+  21.12.2026).** Keep offering `ask`, `explain_clipboard`, `text_action` and (when `diagnose.enabled` is true)
+  `diagnose` in the palette catalogue; selecting one when its target tool is missing shows a clear, neutral notice
+  naming the missing package and unit (matching D2 and section 2.4). Reason: silently hiding commands makes features
+  disappear without explanation, and probing whether another tool is installed would force `dictate-palette.service`
+  (which denies `%t` via `InaccessiblePaths=%t`) to inspect other sockets or binaries.
 
 ## 5. Out of scope for Phase 1
 
