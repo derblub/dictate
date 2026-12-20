@@ -726,8 +726,9 @@ Parakeet in the CUDA build, open **Model**, download `parakeet-tdt-0.6b-v3-int8`
 **Use** and apply the change.
 
 On Linux, dictate automatically selects the more accurate fp32 encoder with the int8 decoder and joiner when
-`MemTotal` in `/proc/meminfo` is **at least 16 GiB** and no cgroup v2 memory limit is lower. It checks
-`memory.max` for the process and its parent groups. If RAM is unknown or below the threshold, dictate uses int8.
+`MemTotal` in `/proc/meminfo` is **at least 16 GiB** and no detected cgroup memory limit is lower. At startup,
+dictate checks `memory.max` (v2) or `memory.limit_in_bytes` (v1) for the process and its parent groups under
+the standard mounts. If RAM is unknown or below the threshold, dictate uses int8.
 The catalog keeps the int8 base installed and adds 2.3 GiB for fp32 (about 3.15 GB total).
 
 Existing installations can dictate with int8 immediately. The daemon checks or downloads both fp32 files in
@@ -737,7 +738,8 @@ If another installer is working, dictate waits for it in the background. After a
 the daemon can retry on a subsequent start at least 15 minutes later.
 
 If the fp32 encoder fails to load or warm up, dictate uses int8 until restart. If the process dies during fp32
-startup, a restart within ten minutes uses int8. Keep the int8 base in the catalog folder. For a manually managed
+startup, a restart within ten minutes uses int8. Settings also shows when another process is starting fp32 or the
+startup marker is inaccessible. Keep the int8 base in the catalog folder. For a manually managed
 folder, add `encoder-model.onnx` and `encoder-model.onnx.data` from the same export yourself. The daemon only
 downloads into the catalog folder.
 

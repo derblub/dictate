@@ -232,19 +232,35 @@ impl Memory {
         Self { total_kib, limit_kib: None }
     }
 
-    // A unit can inherit a tighter limit even when its own memory.max says "max".
+    // A unit can inherit a tighter limit even when its own limit is missing or unlimited.
     fn with_cgroup(mut self, membership: &std::path::Path, root: &std::path::Path) -> Self {
         let Ok(groups) = std::fs::read_to_string(membership) else { return self };
-        let Some(path) = groups.lines().find_map(|line| line.strip_prefix("0::/")) else { return self };
-        let path = std::path::Path::new(path);
-        if path.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
-            return self;
-        }
-        self.limit_kib = path
-            .ancestors()
-            .filter_map(|ancestor| {
-                let text = std::fs::read_to_string(root.join(ancestor).join("memory.max")).ok()?;
-                Some(text.trim().parse::<u64>().ok()? / 1024)
+        self.limit_kib = groups
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.splitn(3, ':');
+                let id = fields.next()?;
+                let controllers = fields.next()?;
+                let path = std::path::Path::new(fields.next()?.strip_prefix('/')?);
+                if path.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+                    return None;
+                }
+                let (mount, file) = if id == "0" && controllers.is_empty() {
+                    (root.to_owned(), "memory.max")
+                } else if controllers.split(',').any(|controller| controller == "memory") {
+                    (root.join("memory"), "memory.limit_in_bytes")
+                } else {
+                    return None;
+                };
+                path.ancestors()
+                    .filter_map(|ancestor| {
+                        let text = std::fs::read_to_string(mount.join(ancestor).join(file)).ok()?;
+                        let bytes = text.trim().parse::<u64>().ok()?;
+                        // v1 represents unlimited memory as LONG_MAX rounded down to a page.
+                        const V1_UNLIMITED: u64 = (i64::MAX as u64) & !0xffff;
+                        (file == "memory.max" || bytes < V1_UNLIMITED).then_some(bytes / 1024)
+                    })
+                    .min()
             })
             .min();
         self
@@ -668,6 +684,33 @@ mod tests {
         assert!(read().prefers_fp32());
         std::fs::write(&info, "MemTotal: 4194304 kB").unwrap();
         assert!(!read().prefers_fp32());
+    }
+
+    #[test]
+    fn cgroup_v1_memory_limit_handles_missing_unlimited_and_hybrid_hierarchies() {
+        let dir = TestDir::new("memory-v1");
+        let proc = dir.join("cgroup");
+        let info = dir.join("meminfo");
+        let read = || Memory::read(&info).with_cgroup(&proc, &dir);
+        std::fs::write(&info, "MemTotal: 67108864 kB").unwrap();
+        assert_eq!(read().limit_kib, None);
+        std::fs::write(&proc, "2:cpu,memory:/slice/unit\n0::/slice/unit\n").unwrap();
+        assert_eq!(read().limit_kib, None);
+        let parent = dir.join("memory/slice");
+        std::fs::create_dir_all(parent.join("unit")).unwrap();
+        let limit = parent.join("memory.limit_in_bytes");
+        std::fs::write(&limit, "2147483648\n").unwrap();
+        assert!(!read().prefers_fp32());
+        assert_eq!(read().limit_kib, Some(2 * 1024 * 1024));
+        std::fs::write(&limit, "9223372036854771712\n").unwrap();
+        assert_eq!(read().limit_kib, None);
+        assert!(read().prefers_fp32());
+        std::fs::write(parent.join("unit/memory.limit_in_bytes"), "17179869184").unwrap();
+        assert!(read().prefers_fp32());
+        std::fs::write(dir.join("memory.max"), "4294967296").unwrap();
+        assert_eq!(read().limit_kib, Some(4 * 1024 * 1024));
+        std::fs::write(&proc, "2:memory:/slice/unit\n").unwrap();
+        assert_eq!(read().limit_kib, Some(16 * 1024 * 1024));
     }
 
     #[test]

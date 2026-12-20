@@ -45,14 +45,14 @@ use crate::whisper::SileroVad;
 use crate::{Capabilities, DecodeOpts, Engine, EngineOptions, Segment};
 use anyhow::{anyhow, ensure, Context, Result};
 use dictate_models::{
-    verification::{encoder_records, hash_catalog_file, StartGuard, VerifiedFile},
+    verification::{encoder_records, StartBlock, StartGuard, VerifiedFile},
     Memory, FP32_ENCODER,
 };
 use ort::session::Session;
 use ort::value::Tensor;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -113,8 +113,17 @@ fn model_files(dir: &Path, managed: bool) -> Result<[PathBuf; 4]> {
 #[derive(Default)]
 struct Choice {
     verified: OnceLock<Option<Vec<VerifiedFile>>>,
-    failed: AtomicBool,
+    fallback: OnceLock<&'static str>,
     active: Mutex<Option<std::sync::Weak<str>>>,
+}
+
+impl Choice {
+    fn pin_int8(&self, label: &'static str) -> &'static str {
+        self.fallback.get_or_init(|| {
+            tracing::warn!("Parakeet: using {label} until restart");
+            label
+        })
+    }
 }
 
 fn choice(dir: &Path) -> Arc<Choice> {
@@ -122,6 +131,21 @@ fn choice(dir: &Path) -> Arc<Choice> {
     static CHOICES: OnceLock<Mutex<HashMap<PathBuf, Arc<Choice>>>> = OnceLock::new();
     let key = dir.canonicalize().unwrap_or_else(|_| dir.to_owned());
     CHOICES.get_or_init(Mutex::default).lock().unwrap().entry(key).or_default().clone()
+}
+
+// Count actual catalog reads on this thread, independent of concurrent tests.
+#[cfg(test)]
+thread_local! {
+    static MODEL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(not(test))]
+use dictate_models::verification::hash_catalog_file;
+
+#[cfg(test)]
+fn hash_catalog_file(path: &Path, file: &dictate_models::CatalogFile, cancel: &AtomicBool) -> Result<VerifiedFile, dictate_models::verification::HashError> {
+    MODEL_READS.set(MODEL_READS.get() + 1);
+    dictate_models::verification::hash_catalog_file(path, file, cancel)
 }
 
 /// Only custom folders without an installer need to hash a complete pair on load.
@@ -157,26 +181,41 @@ struct Encoder<T> {
 impl<T> Encoder<T> {
     fn load(base: &Path, choice: Arc<Choice>, prefer: bool, managed: bool, load: impl Fn(&Path) -> Result<T>) -> Result<Self> {
         let mut enc = Self { session: None, base: base.to_owned(), choice, label: Arc::from("pending"), warming_fp32: false, guard: None };
-        if prefer && !enc.choice.failed.load(Ordering::Relaxed) {
+        if prefer && enc.choice.fallback.get().is_none() {
             if managed {
-                enc.guard = StartGuard::begin(base.parent().context("missing model directory")?);
-                if enc.guard.is_none() {
-                    enc.choice.failed.store(true, Ordering::Relaxed);
-                    enc.set(load(base)?, "int8 (fp32 startup guard)");
-                    return Ok(enc);
+                match StartGuard::begin(base.parent().context("missing model directory")?) {
+                    Ok(guard) => {
+                        if guard.repaired {
+                            tracing::warn!("Parakeet: repaired malformed fp32 startup marker (invalid length)");
+                        }
+                        enc.guard = Some(guard);
+                    }
+                    Err(block) => {
+                        let label = enc.choice.pin_int8(match block {
+                            StartBlock::Interrupted => "int8 (previous fp32 startup interrupted)",
+                            StartBlock::Busy => "int8 (another process is starting fp32)",
+                            StartBlock::Inaccessible => "int8 (fp32 startup marker inaccessible)",
+                            StartBlock::NotRegular => "int8 (fp32 startup marker is not a regular file)",
+                            StartBlock::MultipleLinks => "int8 (fp32 startup marker has multiple links)",
+                            StartBlock::Malformed => "int8 (cannot repair invalid fp32 startup marker length)",
+                        });
+                        enc.set(load(base)?, label);
+                        return Ok(enc);
+                    }
                 }
             }
             if let Ok(session) = load(&base.with_file_name(FP32_ENCODER[0].name)) {
                 enc.warming_fp32 = true;
-                enc.set(session, "fp32");
+                let label = if enc.guard.as_ref().is_some_and(|guard| guard.repaired) { "fp32 (repaired invalid startup marker length)" } else { "fp32" };
+                enc.set(session, label);
                 return Ok(enc);
             }
             enc.fail();
         }
         let label = if base.ends_with(FP32_ENCODER[0].name) {
             "fp32 (custom model)"
-        } else if enc.choice.failed.load(Ordering::Relaxed) {
-            "int8 (fp32 load failed)"
+        } else if let Some(label) = enc.choice.fallback.get() {
+            *label
         } else if Memory::system().prefers_fp32() {
             "int8 (fp32 unavailable at startup)"
         } else {
@@ -193,9 +232,7 @@ impl<T> Encoder<T> {
     }
 
     fn fail(&mut self) {
-        if !self.choice.failed.swap(true, Ordering::Relaxed) {
-            tracing::warn!("Parakeet fp32 encoder failed to initialize, using int8 until restart");
-        }
+        self.choice.pin_int8("int8 (fp32 load failed)");
         self.finish_start();
     }
 
@@ -676,6 +713,21 @@ mod tests {
     }
 
     #[test]
+    fn managed_selection_never_reads_model_data_on_receipt_miss() {
+        let dir = TestDir::new("managed-receipt-miss");
+        for file in FP32_ENCODER {
+            std::fs::File::create(dir.join(file.name)).unwrap().set_len(file.size).unwrap();
+        }
+        MODEL_READS.set(0);
+        assert!(!initial_encoder(&dir));
+        assert_eq!(MODEL_READS.get(), 0);
+        // Positive control: the same complete but corrupt pair in a custom
+        // directory reaches the reader and fails the first checksum.
+        assert!(custom_records(&dir).is_none());
+        assert_eq!(MODEL_READS.get(), 1);
+    }
+
+    #[test]
     fn partial_upgrade_stays_on_int8_until_restart() {
         let dir = TestDir::new("encoder-upgrade");
         let model = dir.join(FP32_ENCODER[0].name);
@@ -752,15 +804,41 @@ mod tests {
         let process = choice(&dir);
         let load = |path: &Path| Ok(path.to_owned());
         let start = |state| Encoder::load(&base, state, true, true, load).unwrap();
-        assert_eq!(start(process.clone()).session.unwrap(), base);
+        let first = start(process.clone());
+        assert_eq!(first.session.as_ref().unwrap(), &base);
+        let reason = encoder_status(&dir);
+        drop(first);
         std::fs::remove_file(marker).unwrap();
-        assert_eq!(start(process).session.unwrap(), base);
+        let reloaded = start(process);
+        assert_eq!(reloaded.session.as_ref().unwrap(), &base);
+        assert_eq!(encoder_status(&dir), reason);
+        assert!(reason.contains("interrupted"));
         let mut next = start(Arc::default());
         assert_eq!(next.session.as_ref().unwrap(), &dir.join("encoder-model.onnx"));
         next.finish_start();
         let error = next.run::<()>(load, |_| anyhow::bail!("runtime failure")).unwrap_err();
         assert_eq!(error.to_string(), "runtime failure");
-        assert!(!next.choice.failed.load(Ordering::Relaxed));
+        assert!(next.choice.fallback.get().is_none());
+    }
+
+    #[test]
+    fn malformed_private_marker_is_repaired_and_live_lock_is_distinct() {
+        let dir = TestDir::new("marker-repair");
+        let base = dir.join("encoder-model.int8.onnx");
+        let marker = dir.join(".dictate-fp32-starting");
+        std::fs::write(&marker, b"invalid length").unwrap();
+        let start = |state| Encoder::load(&base, state, true, true, |path| Ok(path.to_owned())).unwrap();
+        let mut first = start(Arc::default());
+        assert_eq!(first.session.as_ref().unwrap(), &dir.join("encoder-model.onnx"));
+        assert_eq!(marker.metadata().unwrap().len(), 1);
+        assert!(first.label.contains("repaired"));
+        let contender = start(choice(&dir));
+        assert_eq!(contender.session.as_ref().unwrap(), &base);
+        assert!(encoder_status(&dir).contains("another process"));
+        first.finish_start();
+        assert_eq!(marker.metadata().unwrap().len(), 0);
+        let _reload = start(choice(&dir));
+        assert!(encoder_status(&dir).contains("another process"));
     }
 
     #[test]

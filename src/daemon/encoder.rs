@@ -102,7 +102,7 @@ impl Upgrade {
             State::Ready => ("Parakeet fp32 encoder verified. Restart dictate to use it.".into(), false),
             State::Failed => ("Parakeet fp32 download failed. Keeping int8. Restart after 15 minutes to retry.".into(), false),
         };
-        json!({"label": label,"running":running})
+        json!({"label":label,"running":running,"deferred":matches!(*state,State::Deferred)})
     }
 }
 

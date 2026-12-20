@@ -13,7 +13,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- Parakeet automatically uses the fp32 encoder with the int8 decoder when RAM and any cgroup v2 memory limits
+- Parakeet automatically uses the fp32 encoder with the int8 decoder when RAM and detected cgroup memory limits
   allow at least 16 GiB. Existing catalog installations use int8 during background verification or download
   (2.3 GiB) and switch on restart. Settings shows the active encoder, download progress and updated disk usage.
   Failed loads or warm-up runs fall back to int8. A restart guard and a 15-minute download retry delay prevent

@@ -126,39 +126,86 @@ const ENCODER_RECEIPT: &str = ".dictate-fp32-verified.json";
 /// A killed process leaves a nonempty marker. The OS releases its lock, so a
 /// service restart can distinguish an interrupted attempt from a normal exit.
 /// Keep the inode in place to serialize concurrent starts.
-pub struct StartGuard(fs::File);
+pub struct StartGuard {
+    file: fs::File,
+    pub repaired: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StartBlock {
+    Interrupted,
+    Busy,
+    Inaccessible,
+    NotRegular,
+    MultipleLinks,
+    Malformed,
+}
+
+impl From<io::Error> for StartBlock {
+    fn from(_: io::Error) -> Self {
+        Self::Inaccessible
+    }
+}
 
 impl StartGuard {
-    pub fn begin(dir: &Path) -> Option<Self> {
+    pub fn begin(dir: &Path) -> Result<Self, StartBlock> {
         Self::at(dir, std::time::SystemTime::now())
     }
 
-    fn at(dir: &Path, now: std::time::SystemTime) -> Option<Self> {
-        let marker = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(dir.join(".dictate-fp32-starting"))
-            .ok()?;
-        marker.try_lock().ok()?;
-        let meta = marker.metadata().ok()?;
-        if !meta.is_file() || meta.nlink() != 1 || meta.len() > 1 {
-            return None;
+    fn at(dir: &Path, now: std::time::SystemTime) -> Result<Self, StartBlock> {
+        let path = dir.join(".dictate-fp32-starting");
+        // Do not open a FIFO, device or symlink. Check the descriptor again under lock.
+        if path.symlink_metadata().is_ok_and(|meta| !meta.is_file()) {
+            return Err(StartBlock::NotRegular);
         }
-        if meta.len() != 0 && now.duration_since(meta.modified().ok()?).is_ok_and(|age| age < std::time::Duration::from_secs(600)) {
-            return None;
+        let file = OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+        file.try_lock().map_err(|error| match error {
+            fs::TryLockError::WouldBlock => StartBlock::Busy,
+            fs::TryLockError::Error(_) => StartBlock::Inaccessible,
+        })?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(StartBlock::NotRegular);
         }
-        marker.set_len(1).ok()?;
-        Some(Self(marker))
+        if meta.nlink() != 1 {
+            return Err(StartBlock::MultipleLinks);
+        }
+        if meta.len() == 1 && now.duration_since(meta.modified()?).is_ok_and(|age| age < std::time::Duration::from_secs(600)) {
+            return Err(StartBlock::Interrupted);
+        }
+        // Only repair a single-link regular file owned by the model directory's owner.
+        // Never unlink the locked inode or alter an alias of another file.
+        let repaired = meta.len() > 1;
+        if repaired {
+            if meta.uid() != dir.metadata()?.uid() {
+                return Err(StartBlock::Malformed);
+            }
+            file.set_len(0).map_err(|_| StartBlock::Malformed)?;
+        }
+        file.set_len(1)?;
+        Ok(Self { file, repaired })
     }
 }
 
 impl Drop for StartGuard {
     fn drop(&mut self) {
-        let _ = self.0.set_len(0);
+        let _ = self.file.set_len(0);
     }
+}
+
+#[test]
+fn unsafe_start_markers_are_reported_without_changing_their_target() {
+    let dir = crate::test_dir::TestDir::new("fp32-marker");
+    let marker = dir.join(".dictate-fp32-starting");
+    let other = dir.join("other");
+    fs::write(&other, b"keep").unwrap();
+    std::os::unix::fs::symlink(&other, &marker).unwrap();
+    assert!(matches!(StartGuard::begin(&dir), Err(StartBlock::NotRegular)));
+    fs::remove_file(&marker).unwrap();
+    fs::hard_link(&other, &marker).unwrap();
+    assert!(matches!(StartGuard::begin(&dir), Err(StartBlock::MultipleLinks)));
+    assert_eq!(fs::read(&other).unwrap(), b"keep");
+    assert!(matches!(StartGuard::begin(&other), Err(StartBlock::Inaccessible)));
 }
 
 #[test]
@@ -166,14 +213,14 @@ fn interrupted_fp32_start_blocks_an_immediate_restart_but_expires() {
     use std::time::Duration;
     let dir = crate::test_dir::TestDir::new("fp32-restart");
     let guard = StartGuard::begin(&dir).unwrap();
-    assert!(StartGuard::begin(&dir).is_none());
+    assert!(matches!(StartGuard::begin(&dir), Err(StartBlock::Busy)));
     drop(guard);
-    assert!(StartGuard::begin(&dir).is_some());
+    assert!(StartGuard::begin(&dir).is_ok());
     let path = dir.join(".dictate-fp32-starting");
     fs::write(&path, [1]).unwrap();
     let time = path.metadata().unwrap().modified().unwrap();
-    assert!(StartGuard::at(&dir, time + Duration::from_secs(2)).is_none());
-    assert!(StartGuard::at(&dir, time + Duration::from_secs(600)).is_some());
+    assert!(matches!(StartGuard::at(&dir, time + Duration::from_secs(2)), Err(StartBlock::Interrupted)));
+    assert!(StartGuard::at(&dir, time + Duration::from_secs(600)).is_ok());
 }
 
 pub fn encoder_records(path: &Path) -> Option<Vec<VerifiedFile>> {

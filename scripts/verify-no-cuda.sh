@@ -29,7 +29,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-for cmd in readelf ldd python3 pactl paplay; do
+for cmd in cp readelf ldd python3 pactl paplay; do
   command -v "$cmd" >/dev/null || { echo "FAILED: missing $cmd" >&2; exit 1; }
 done
 for bin in dictate dictate-ui dictate-settings; do
@@ -85,13 +85,15 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-mkdir -p "$TMP/data/dictate/models/parakeet-tdt-0.6b-v3-int8" "$TMP/config/dictate" "$TMP/state" "$TMP/cache" "$TMP/run/dictate"
+MODEL_DIR="$TMP/data/dictate/models/parakeet-tdt-0.6b-v3-int8"
+mkdir -p "$MODEL_DIR" "$TMP/config/dictate" "$TMP/state" "$TMP/cache" "$TMP/run/dictate"
 chmod 700 "$TMP/run" "$TMP/run/dictate"
 for f in nemo128.onnx encoder-model.int8.onnx decoder_joint-model.int8.onnx vocab.txt; do
   [[ -f $PARAKEET_SRC/$f ]] || { echo "FAILED: missing $PARAKEET_SRC/$f" >&2; exit 1; }
-  ln -s "$PARAKEET_SRC/$f" "$TMP/data/dictate/models/parakeet-tdt-0.6b-v3-int8/$f"
+  cp --reflink=auto -- "$PARAKEET_SRC/$f" "$MODEL_DIR/$f"
+  [[ -f $MODEL_DIR/$f && ! -L $MODEL_DIR/$f ]] || { echo "FAILED: expected a regular file for $f" >&2; exit 1; }
 done
-ln -s "$VAD_SRC" "$TMP/data/dictate/models/ggml-silero-v5.1.2.bin"
+cp --reflink=auto -- "$VAD_SRC" "$TMP/data/dictate/models/ggml-silero-v5.1.2.bin"
 
 export XDG_DATA_HOME="$TMP/data"
 export XDG_CONFIG_HOME="$TMP/config"
@@ -105,13 +107,12 @@ EMPTY_CFG="$TMP/empty.toml"
 
 echo "==> verifying missing-model guidance without models"
 missing_out=$(XDG_DATA_HOME="$TMP/empty-data" "$BIN_DIR/dictate" --config "$EMPTY_CFG" transcribe "$WAV" 2>&1 || true)
-echo "$missing_out" | grep -q 'Parakeet model folder not found' || { echo "FAILED: missing-model message unexpected: $missing_out" >&2; exit 1; }
+echo "$missing_out" | grep -q 'Parakeet model folder not found' || { echo "FAILED: missing-model message unexpected" >&2; exit 1; }
 echo "ok   missing default model prints guided hint"
 
 echo "==> verifying CLI batch transcribe (default Parakeet int8)"
 batch_out=$("$BIN_DIR/dictate" --config "$EMPTY_CFG" transcribe "$WAV")
-echo "batch: $batch_out"
-echo "$batch_out" | grep -Eiq "$EXPECT" || { echo "FAILED: batch transcript '$batch_out' did not match /$EXPECT/i" >&2; exit 1; }
+echo "$batch_out" | grep -Eiq "$EXPECT" || { echo "FAILED: unexpected batch result" >&2; exit 1; }
 echo "ok   CLI batch transcribe recognized expected sentence"
 
 echo "==> verifying CLI --stream transcribe (default Parakeet int8)"
@@ -121,8 +122,7 @@ import json, sys
 texts = [json.loads(line).get("text", "") for line in sys.stdin if line.strip().startswith("{") and json.loads(line).get("event") == "final"]
 print(texts[-1] if texts else "")
 ')
-echo "stream final: $stream_final"
-echo "$stream_final" | grep -Eiq "$EXPECT" || { echo "FAILED: stream transcript '$stream_final' did not match /$EXPECT/i" >&2; exit 1; }
+echo "$stream_final" | grep -Eiq "$EXPECT" || { echo "FAILED: unexpected stream result" >&2; exit 1; }
 echo "ok   CLI --stream transcribe recognized expected sentence"
 
 if ! pactl info >/dev/null 2>&1; then
@@ -140,6 +140,8 @@ PULSE_MOD=$(pactl load-module module-null-sink "sink_name=$SINK" sink_properties
 DAEMON_CFG="$TMP/daemon.toml"
 printf 'source = "%s.monitor"\nidle_unload_s = 0\n' "$SINK" >"$DAEMON_CFG"
 
+# Keep the managed int8 fixture offline, including on hosts eligible for fp32.
+: >"$MODEL_DIR/.dictate-fp32-retry"
 echo "==> verifying daemon startup and live dictation over virtual Pulse sink"
 "$BIN_DIR/dictate" --config "$DAEMON_CFG" daemon >"$TMP/daemon.log" 2>&1 &
 DAEMON_PID=$!
@@ -172,7 +174,18 @@ def req(obj):
         return json.loads(s.makefile().readline())
 
 cfg = req({"cmd": "get_config"})
-assert cfg.get("ok") and cfg.get("model_ready") is True, cfg
+assert cfg.get("ok") and cfg.get("model_ready") is True, "default model not ready"
+deadline = time.monotonic() + 20
+while (cfg.get("parakeet_upgrade") or {}).get("running") or "Encoder: pending" in cfg["engine"]["reason"]:
+    if time.monotonic() >= deadline:
+        raise SystemExit("daemon did not finish selecting the offline encoder")
+    time.sleep(0.1)
+    cfg = req({"cmd": "get_config"})
+reason = cfg["engine"]["reason"]
+assert "Encoder: int8" in reason, "expected the default int8 encoder"
+if "parakeet_upgrade" in cfg or "fp32 unavailable at startup" in reason:
+    assert (cfg.get("parakeet_upgrade") or {}).get("deferred"), "expected a deferred offline upgrade"
+    print("ok   background fp32 download deferred")
 
 sub = socket.socket(socket.AF_UNIX)
 sub.settimeout(30.0)
@@ -180,7 +193,7 @@ sub.connect(sock_path)
 sub.sendall(b'{"cmd":"subscribe"}\n')
 f = sub.makefile()
 init_ev = json.loads(f.readline())
-assert init_ev.get("event") == "state", f"subscribe failed: {init_ev}"
+assert init_ev.get("event") == "state", "subscribe failed"
 
 r = req({"cmd": "start"})
 assert r.get("ok"), r
@@ -202,9 +215,8 @@ while True:
         final_text = ev.get("text", "")
         break
 
-print(f"daemon final: {final_text!r}")
 if not re.search(expect, final_text or "", re.IGNORECASE):
-    raise SystemExit(f"daemon final {final_text!r} did not match /{expect}/i")
+    raise SystemExit("unexpected live dictation result")
 
 r = req({"cmd": "shutdown"})
 assert r.get("ok"), r

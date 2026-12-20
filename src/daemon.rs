@@ -3524,7 +3524,8 @@ mod tests {
             }
         }
         let dir = crate::test_dir::TestDir::new("mock-upgrade");
-        let sock = dir.join("control.sock");
+        // Let the daemon create its private socket directory regardless of the test runner's umask.
+        let sock = dir.join("run/control.sock");
         let deps = Deps {
             backend: Arc::new(Mock),
             audio: Arc::new(Mock),
@@ -3537,10 +3538,15 @@ mod tests {
         let daemon = std::thread::spawn(move || run_at(Config::default(), &path, deps, true));
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut client = loop {
-            if let Ok(stream) = UnixStream::connect(&sock) {
-                break stream;
+            let error = match UnixStream::connect(&sock) {
+                Ok(stream) => break stream,
+                Err(error) => error,
+            };
+            if daemon.is_finished() {
+                daemon.join().unwrap().expect("daemon startup failed");
+                panic!("daemon exited before accepting a client");
             }
-            assert!(Instant::now() < deadline);
+            assert!(Instant::now() < deadline, "connecting to test daemon: {error}");
             std::thread::sleep(Duration::from_millis(10));
         };
         client.write_all(b"{\"cmd\":\"shutdown\"}\n").unwrap();
