@@ -24,63 +24,7 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Private files written atomically: owner-only folders (0700) and files (0600), temp file in the same folder,
-//! `fsync`, rename or hard link. Neutral home for the palette (`frecency.json`) and the diagnosis (boot hint), so neither
-//! tool links the other (moved from `palette::sources::frecency` in block 2 of the phase 1 plan).
+//! Owner-only atomic file writes, now in `dictate-socket` (block 10a of the phase 1 plan). Kept as a re-export for the
+//! diagnosis boot hint and the palette until both have left this crate (blocks 10 and 11).
 
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-/// Legt `path` mit `bytes` an, ohne eine vorhandene Datei zu ersetzen (`AlreadyExists`): Temp-Datei im selben Ordner
-/// (0600, exklusiv), `fsync`, `hard_link` auf den Zielnamen, Temp-Name entfernen.
-pub fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = temp_name(path);
-    let result = (|| {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::hard_link(&tmp, path)
-    })();
-    let _ = std::fs::remove_file(&tmp);
-    result
-}
-
-static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-/// Temp-Name neben `path` (`.<name>.tmp-<pid>-<n>`).
-fn temp_name(path: &Path) -> PathBuf {
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    dir.join(format!(".{name}.tmp-{}-{}", std::process::id(), TMP_COUNTER.fetch_add(1, Ordering::Relaxed)))
-}
-
-/// Der Eintrag im Ordner soll einen Absturz überleben; scheitert das, bleibt die Datei trotzdem gültig.
-pub fn sync_dir(dir: &Path) {
-    if let Ok(d) = std::fs::File::open(dir) {
-        let _ = d.sync_all();
-    }
-}
-
-/// Schreibt `bytes` nach `path`: Ordner 0700 anlegen, Temp-Datei im selben Ordner (0600, exklusiv angelegt) schreiben,
-/// `fsync`, über `path` umbenennen, Ordner `fsync`en.
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    let tmp = temp_name(path);
-    let result = (|| {
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-        return result;
-    }
-    sync_dir(dir);
-    Ok(())
-}
+pub use dictate_socket::private_file::{sync_dir, write_atomic, write_new};

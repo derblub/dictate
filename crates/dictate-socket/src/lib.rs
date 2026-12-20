@@ -33,6 +33,8 @@
 //! - the server of the tools ([`server`]): a socket with mode 0600 from the start, a lock file, socket activation, the
 //!   uid check on every connection, a limited number of connections and one deadline per request line.
 //! - the hang-up watch of a running request ([`watch`]): the client closed the connection or the deadline passed.
+//! - owner-only atomic file writes ([`private_file`], block 10a): the state files of the tools (the palette's
+//!   `frecency.json`, the diagnosis boot hint); pure `std`, so the crate gets no dependency from it.
 //!
 //! The crate links only `dictate-guard` (to wipe lines after use), `serde_json`, `libc` and `tracing`, so that every tool
 //! may link it (`scripts/deps-policy.txt`).
@@ -43,6 +45,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 
 pub mod panel;
+pub mod private_file;
 pub mod server;
 pub mod watch;
 // the guard of the test directories, shared by the tests of every crate (only for tests, std only)
