@@ -35,6 +35,7 @@ use dictate_socket::panel::{Link, LinkErr, KIND_ACTIONS};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex};
 
 type Log = Arc<Mutex<Vec<String>>>;
@@ -64,6 +65,10 @@ fn open_admitted(path: &Path, slot: &TicketSlot, on_closed: impl Fn(&str) + Send
 /// selection is `hallo welt` once the focused window belongs to `focused_pid`). `Msg::Quit` stands for the lock,
 /// `Msg::OverlayClick` for a shortcut of a panel of the overlay. The other effects are recorded
 fn main_thread(rx: async_channel::Receiver<Msg>, tx: async_channel::Sender<Msg>, focused_pid: u32, ticket: TicketSlot) -> Log {
+    main_thread_with_focus(rx, tx, Arc::new(AtomicU32::new(focused_pid)), ticket)
+}
+
+fn main_thread_with_focus(rx: async_channel::Receiver<Msg>, tx: async_channel::Sender<Msg>, focused_pid: Arc<AtomicU32>, ticket: TicketSlot) -> Log {
     let log: Log = Arc::default();
     let rec = log.clone();
     std::thread::spawn(move || {
@@ -84,7 +89,12 @@ fn main_thread(rx: async_channel::Receiver<Msg>, tx: async_channel::Sender<Msg>,
                 match e {
                     Effect::Output { blocked } => rec.push(format!("output blocked {blocked}")),
                     Effect::StartRead { id, pid } => {
-                        let res = read_for(id, pid, &current, &|p| Ok(p == focused_pid), &|| Ok(SecretText::new("hallo welt".into())));
+                        let source = s.start.source;
+                        let question = s.start.question.clone();
+                        let res = read_for(id, pid, &current, &|p| Ok(p == focused_pid.load(Ordering::SeqCst)), &|| match source {
+                            Source::Question => Ok(question.clone()),
+                            _ => Ok(SecretText::new("hallo welt".into())),
+                        });
                         let _ = tx.send_blocking(Msg::Link(LinkMsg::ReadDone { id, res }));
                     }
                     Effect::StartCopy { id, text } => {
@@ -530,4 +540,50 @@ fn a_request_after_panel_open_in_the_same_write_is_served() {
     r.read_line(&mut second).unwrap();
     assert!(is_open_reply(&first), "{first}");
     assert_eq!(second.trim(), r#"{"ok":true,"source":"selection","text":"hallo welt"}"#);
+}
+
+/// Review of PR #104, N5: if the first `read` fails (e.g. window not yet focused), the palette question stays
+/// available for the retry and is wiped once a read succeeds.
+#[test]
+fn a_failed_read_preserves_the_question_for_a_retry() {
+    let (_d, path, _server, tx, rx) = server("question-retry", dictate_socket::own_uid());
+    let ticket: TicketSlot = Arc::default();
+    let start = crate::launch::Start {
+        source: Source::Question,
+        question: SecretText::new("what is a monad?".into()),
+        meta: serde_json::json!({"source": "question", "handoff": true, "lock_off": false}),
+    };
+    *ticket.lock().unwrap() =
+        Some(crate::launch::Ticket::for_test(std::process::id(), SecretText::new(TEST_SECRET.into()), Instant::now() + crate::launch::WAIT, start));
+    let focused = Arc::new(AtomicU32::new(std::process::id().wrapping_add(1)));
+    let _log = main_thread_with_focus(rx, tx, focused.clone(), ticket);
+
+    let mut link = Link::launched(&path, SecretText::new(TEST_SECRET.into()), |_| {}).unwrap();
+    // first read fails because the panel window does not have focus yet
+    assert_eq!(link.read().unwrap_err(), LinkErr::Refused("The panel window does not have the focus".into()));
+    // once the panel window is focused, a second read still receives the full question
+    focused.store(std::process::id(), Ordering::SeqCst);
+    let (source, text) = link.read().unwrap();
+    assert_eq!((source.as_str(), text.as_str()), ("question", "what is a monad?"));
+    assert_eq!(link.read().unwrap_err(), LinkErr::Refused("the text was read already".into()));
+    link.close();
+
+    // unit check: ReadDone(Ok) wipes start.question while ReadDone(Err) preserves it
+    let mut s = Sessions::default();
+    let (otx, _orx) = mpsc::channel();
+    let start = crate::launch::Start { source: Source::Question, question: SecretText::new("secret q".into()), meta: serde_json::json!({}) };
+    let mut slot = Some(crate::launch::Ticket::for_test(10, SecretText::new(TEST_SECRET.into()), Instant::now() + crate::launch::WAIT, start));
+    let (opened, _) = s.admit(
+        &mut slot,
+        LinkMsg::Open { id: 1, pid: 10, kind: KIND_ACTIONS.into(), secret: SecretText::new(TEST_SECRET.into()), out: Writer(otx) },
+        false,
+        false,
+    );
+    assert_eq!(opened, Some(1));
+    s.handle(LinkMsg::Req { id: 1, req: Request::Read }, false, false);
+    s.handle(LinkMsg::ReadDone { id: 1, res: Err("not focused".into()) }, false, false);
+    assert_eq!(s.start.question.as_str(), "secret q", "failed read must keep the question");
+    s.handle(LinkMsg::Req { id: 1, req: Request::Read }, false, false);
+    s.handle(LinkMsg::ReadDone { id: 1, res: Ok(SecretText::new("secret q".into())) }, false, false);
+    assert!(s.start.question.as_str().is_empty(), "successful read must wipe the question");
 }

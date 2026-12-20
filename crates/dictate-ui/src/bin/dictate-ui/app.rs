@@ -1371,7 +1371,7 @@ fn apply_link(this: &Shared, effects: Vec<crate::ui::panel_link::Effect>) {
                     id,
                     pid,
                     a.sessions.start.source,
-                    std::mem::take(&mut a.sessions.start.question),
+                    a.sessions.start.question.clone(),
                     a.sessions.current(),
                     a.out.as_ref().map(Output::handle),
                     a.tx.clone(),
@@ -1958,7 +1958,12 @@ mod tests {
         );
         // read and copy run with the session of the automaton, the text output of the overlay and the way back
         let apply = body("apply_link");
-        assert!(apply.contains("start_read(") && apply.contains("a.sessions.start.source") && apply.contains("a.sessions.start.question"));
+        assert!(
+            apply.contains("start_read(")
+                && apply.contains("a.sessions.start.source")
+                && apply.contains("a.sessions.start.question.clone()")
+                && !apply.contains("std::mem::take(&mut a.sessions.start.question)")
+        );
         assert!(apply.contains("start_copy(id, text, a.sessions.current(), a.out.as_ref().map(Output::handle), a.tx.clone())"));
         assert!(apply.contains("set_panel_visible(blocked)") && apply.contains("queue_replace(a, text.as_str().to_string(), window)"));
         // Review of PR #104, N1: the 10-second ticket timeout reports a timeout, not a missing install

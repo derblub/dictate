@@ -200,7 +200,15 @@ impl Sessions {
                 }
                 effects
             }
-            LinkMsg::ReadDone { id, res } => self.link.read_done(id, res),
+            LinkMsg::ReadDone { id, res } => {
+                let ok = res.is_ok();
+                let effects = self.link.read_done(id, res);
+                if ok && !effects.is_empty() {
+                    // Consume and wipe the question only once a read actually succeeded.
+                    self.start.question = SecretText::default();
+                }
+                effects
+            }
             LinkMsg::CopyDone { id, res, .. } => self.link.copy_done(id, res),
         };
         self.route(effects)
