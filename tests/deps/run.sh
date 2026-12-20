@@ -107,5 +107,36 @@ case_ "allow: an unlisted package behind an allowed one fails" 1 "e links r (not
 case_ "allow: an allow rule holds only in its set" 1 "e links r (not in the allow list of e; feature set: workspace)" $'e allow p\ne allow q\ne allow r default'
 case_ "allow: deny rules still hold next to an allow list" 1 "e links q (rule: e deny q; feature set: no-default)" $'e allow p\ne allow q\ne allow r\ne deny q'
 
+# deny-src (review of PR #104, N6): checks non-test, non-comment Rust sources under src/
+cat >"$fx/q/src/lib.rs" <<'RS'
+// std::net::TcpStream in a line comment does not count
+/* std::fs::read in a block comment does not count */
+pub fn ok() -> &'static str { "https://example.invalid" }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn uses_fs_in_tests_only() {
+        let _ = std::fs::read("ignored");
+    }
+}
+RS
+case_ "deny-src: comments and #[cfg(test)] mod tests pass" 0 "deps: ok" $'q deny-src std::net\nq deny-src std::fs'
+case_ "deny-src: --list prints source rules" 0 "q deny-src std::net (source)" 'q deny-src std::net' --list
+case_ "deny-src: feature set is rejected" 1 "takes no feature set" 'q deny-src std::net default'
+cat >"$fx/r/src/lib.rs" <<'RS'
+pub fn leak() {
+    let _ = std::net::TcpStream::connect("127.0.0.1:80");
+}
+RS
+case_ "deny-src: planted std::net fails with named rule" 1 "r source r/src/lib.rs:2 uses std::net (rule: r deny-src std::net)" 'r deny-src std::net'
+cat >"$fx/r/src/lib.rs" <<'RS'
+pub fn leak() {
+    let _ = std::fs::read("/etc/passwd");
+}
+RS
+case_ "deny-src: planted std::fs fails with named rule" 1 "r source r/src/lib.rs:2 uses std::fs (rule: r deny-src std::fs)" 'r deny-src std::fs'
+: >"$fx/r/src/lib.rs"
+
 [[ $failed -eq 0 ]] || { echo "FAILED: tests/deps/run.sh" >&2; exit 1; }
 echo "deps tests: ok"

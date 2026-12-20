@@ -224,6 +224,20 @@ enum Message {
     Closed(String),
 }
 
+/// Handle to shut down a [`Link`]'s Unix socket from another thread (e.g. on focus loss),
+/// aborting any in-flight `read` or `copy` without requiring callers to import `std::net`.
+pub struct Interrupt(UnixStream);
+
+impl Interrupt {
+    pub fn from_stream(stream: UnixStream) -> Self {
+        Self(stream)
+    }
+
+    pub fn shutdown(self) -> std::io::Result<()> {
+        self.0.shutdown(Shutdown::Both)
+    }
+}
+
 /// The panel's end of a session: one connection, a reader thread for replies and the event `closed`. Dropping it
 /// hangs up at once: the overlay ends the session ([`Link::close`] says so politely first)
 pub struct Link {
@@ -311,8 +325,8 @@ impl Link {
     }
 
     /// Interrupt even an in-flight read or copy when the window loses focus.
-    pub fn interrupt_handle(&self) -> std::io::Result<UnixStream> {
-        self.stream.try_clone()
+    pub fn interrupt_handle(&self) -> std::io::Result<Interrupt> {
+        self.stream.try_clone().map(Interrupt)
     }
 
     /// The number the overlay gave the session (for logs)
@@ -590,7 +604,7 @@ mod tests {
         let started = std::time::Instant::now();
         let reader = std::thread::spawn(move || link.read());
         in_flight_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        interrupt.shutdown(Shutdown::Both).unwrap();
+        interrupt.shutdown().unwrap();
         let res = reader.join().unwrap();
         assert_eq!(res.err(), Some(LinkErr::Closed("hangup".into())));
         assert!(started.elapsed() < Duration::from_secs(5), "interrupted read must unblock before reply_wait");

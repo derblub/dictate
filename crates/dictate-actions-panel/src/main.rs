@@ -34,7 +34,7 @@ use dictate_actions_panel::{Effect, GrabInfo, Panel, Phase, RunEv, Source, Targe
 use dictate_gtk_kit::palette;
 use dictate_gtk_panel::{Shell, UiEv, APP_ID};
 use dictate_guard::{wipe_bytes, SecretText};
-use dictate_socket::panel::{Link, LinkErr, Request};
+use dictate_socket::panel::{Interrupt, Link, LinkErr, Request};
 use gtk::glib;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -59,7 +59,7 @@ impl std::ops::Deref for PanelUi {
 }
 
 enum Msg {
-    Ready(Target, serde_json::Value, std::os::unix::net::UnixStream),
+    Ready(Target, serde_json::Value, Interrupt),
     Panel(UiEv),
     Grab(u64, Result<GrabInfo, String>, SecretText),
     Run(u64, u64, RunEv),
@@ -174,16 +174,10 @@ fn worker(secret: SecretText, tx: async_channel::Sender<Msg>, jobs: mpsc::Receiv
 /// loss, so ending the session promptly on focus loss relies on this handler closing the panel and shutting down the
 /// session socket immediately (which also interrupts any in-flight `read` or `copy` on the worker thread and frees
 /// dictation output). The overlay's backstops if the panel ever hangs are `IDLE`, a panel shortcut, and screen lock.
-fn handle_ui_event(
-    p: &mut Panel,
-    interrupt: &mut Option<std::os::unix::net::UnixStream>,
-    event: UiEv,
-    now: Instant,
-    on_tick: impl FnOnce(&Panel),
-) -> Vec<Effect> {
+fn handle_ui_event(p: &mut Panel, interrupt: &mut Option<Interrupt>, event: UiEv, now: Instant, on_tick: impl FnOnce(&Panel)) -> Vec<Effect> {
     if matches!(event, UiEv::FocusLost | UiEv::CloseRequest) {
         if let Some(handle) = interrupt.take() {
-            let _ = handle.shutdown(std::net::Shutdown::Both);
+            let _ = handle.shutdown();
         }
     }
     match event {
@@ -334,7 +328,7 @@ mod tests {
 
         let (client, mut peer) = UnixStream::pair().unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-        let mut interrupt = Some(client);
+        let mut interrupt = Some(Interrupt::from_stream(client));
 
         let effects = handle_ui_event(&mut panel, &mut interrupt, UiEv::FocusLost, now, |_| {});
         assert!(!panel.is_open(), "focus loss must close the panel");

@@ -5,12 +5,16 @@
 # Dependency rules of the workspace (PLAN-phase-1-core-split.md, section 2.1), checked by scripts/check-deps.sh (step
 # `deps` of scripts/check.sh and of the CI job `lint`).
 #
-# One rule per line, fields separated by spaces:   crate  deny|allow  package-pattern  [feature-set]
+# One rule per line, fields separated by spaces:
+#   crate  deny|allow  package-pattern  [feature-set]
+#   crate  deny-src    source-token
 #   crate            workspace member whose normal dependencies (`cargo tree -e normal`, host platform) are checked; a
 #                    crate with an allow list also with its build and dev dependencies (`-e normal,build,dev`)
 #   deny             no package of the crate's tree may match the pattern
 #   allow            once a crate has one allow rule, every package of its tree must match an allow rule of the crate
 #                    in that feature set; anything else fails, also a package that only comes with an allowed one
+#   deny-src         no non-test, non-comment Rust source under the crate's `src/` may contain `source-token`
+#                    (catches stdlib networking or file I/O that `cargo tree` cannot see; takes no feature-set)
 #   package-pattern  shell glob on the package name as cargo prints it (`rustls`, `gtk4*`, `dictate-*`); `-` and `_`
 #                    differ, `|` is no alternative, the crate itself never matches
 #   feature-set      optional, compared exactly with one of the sets below; without it the rule holds in all of them:
@@ -691,6 +695,10 @@ dictate-actions-panel  deny  webpki-roots
 dictate-actions-panel  deny  reqwest
 dictate-actions-panel  deny  ureq*
 dictate-actions-panel  deny  hyper*
+dictate-actions-panel  deny  minreq*
+dictate-actions-panel  deny  attohttpc*
+dictate-actions-panel  deny  isahc*
+dictate-actions-panel  deny  curl*
 dictate-actions-panel  deny  openssl*
 dictate-actions-panel  deny  native-tls
 dictate-actions-panel  deny  tokio*
@@ -701,3 +709,16 @@ dictate-actions-panel  deny  libpulse*
 dictate-actions-panel  deny  eframe
 dictate-actions-panel  deny  egui
 dictate-actions-panel  deny  wayland-*
+# Source-level rules (review of PR #104, N6): Cargo trees cannot see std::net or std::fs, so the panel also forbids
+# standard-library networking and direct file I/O in its own sources (palette loading stays in dictate-gtk-kit, and
+# Unix socket shutdown goes through dictate_socket::panel::Interrupt).
+dictate-actions-panel  deny-src  std::net
+dictate-actions-panel  deny-src  TcpStream
+dictate-actions-panel  deny-src  TcpListener
+dictate-actions-panel  deny-src  UdpSocket
+dictate-actions-panel  deny-src  SocketAddr
+dictate-actions-panel  deny-src  ToSocketAddrs
+dictate-actions-panel  deny-src  std::fs
+dictate-actions-panel  deny-src  fs::
+dictate-actions-panel  deny-src  File::open
+dictate-actions-panel  deny-src  OpenOptions
