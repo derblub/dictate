@@ -898,8 +898,9 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
          another panel, the end of the overlay or a hang-up end the session: the overlay sends the event `closed` with
          its reason and hangs up. Not prevented: a process of the same user with its own Wayland connection can read the
          selection through data control and type through a virtual keyboard anyway; the session gives such a process no
-         path it does not have, and closes the path for one that reaches `ui.sock` without a Wayland window. Such a
-         process can still open a session without a window: it reads and types nothing, but it holds "one panel at a
+         path it does not have. The niri check binds the session to the process that connected; it does not authenticate the
+         process that reads the reply (review of block 9c-2b-1, N1), so it gives no gain against processes of the same
+         uid. Such a process can open a session without a window: it reads and types nothing, but it holds "one panel at a
          time" and blocks the text output until the shortcut, the lock, a hang-up or 15 idle minutes end it (each line
          it sends, valid or not, restarts the idle time).
       3. **The palette's handoff** (decision (6), answer of nox): the handoff and its sources stay in `dictate-ui`. The
@@ -918,7 +919,8 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
         without the session and from another uid; the interface in `docs/interfaces/actions.{md,jsonl}`.
       - **9c-2b-2**: `crates/dictate-actions-panel` and `dictate-actions open`, the handoff (decision 3 above), no `act`
         module, no `act_view.rs` and no automaton `Panel` in `dictate-ui`, review N2, the KDL, `tests/wayland/actions.sh`
-        and the deps rules of decision 1.
+        and the deps rules of decision 1; plus S3, S4, the order rule of N1 and the run against a real niri (review of 9c-2b-1,
+        below), before the real panel ships.
     - **Status of 9c-2b-1 (19.12.2026): PR #99.** Wire types and client `dictate_socket::panel` (`Link`), the automaton
       `dictate_ui::panel_link`, the server part `bin/dictate-ui/panel_link.rs` (`Sessions`, reader and writer thread per
       session, `read_for` and `copy_for` check that the session is still open right before PRIMARY and the clipboard),
@@ -933,6 +935,26 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
       new entry under `/tmp` after the unit run. Main merged in after PR #98 (the two flaky tests). Open for 9c-2b-2:
       everything of its item above; the panel program is the first real client of the session, so the window check runs
       against a real niri only there (`tests/wayland/actions.sh`).
+    - **Review of 9c-2b-1 (20.12.2026) and what PR #99 did with it.** Fixed in the PR: S1 (a request without a reply in
+      time ends the session, `REPLY_WAIT` 25 s derived from the server's worst case of 18.1 s and pinned by a
+      compile-time assertion, replies that nobody takes are wiped), S2 (`Link` hangs up when it is dropped), S5 (a child
+      process as the connecting client, the wiring of `read_task` and `copy_task`, the uid check of the client), N1 (the
+      wording: the niri check binds the session to the connecting process and does not authenticate the reader), N2 (first
+      line at most 1024 bytes, read byte by byte, a following request is served, one-time secret up to 256 bytes), N3
+      (the output thread asks `Still` directly before PRIMARY, CLIPBOARD and the copy, for the session and `act.rs`),
+      N4 (process id 0 refused), N5 (an empty `replace` queues nothing). **Moved to 9c-2b-2, to be done before the real
+      panel ships:**
+      - **S3, a session without a window:** a deadline from `panel_open` to the first passed window check (about 10 s,
+        then `closed` with the reason `no_window`); the block of the text output from `panel_open` stays (rule W3). The
+        one-time secret of decision 3 for every `panel_open`, not only for the handoff, so that no third process opens a
+        session or closes the real one.
+      - **S4, focus loss:** the panel sends `close` when it loses the focus (written into `actions.md` and tested), or the
+        overlay ends the session when niri reports another focused window; releasing the output only while the session
+        stays open would break rule W3.
+      - **N1, order:** the panel sends `panel_open` before it shows its window (that `panel_open` ends an old session, so
+        a reused process id cannot match); for a real binding to the process the secret or `SO_PEERPIDFD`.
+      - **The run against a real niri and under the unit** (`PrivateUsers=yes`, the process id of niri against
+        `SO_PEERCRED`) in `tests/wayland/actions.sh`.
 
 ### Block 10: Tool: palette (`pal_*`)
 

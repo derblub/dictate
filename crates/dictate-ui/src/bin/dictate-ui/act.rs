@@ -37,7 +37,7 @@
 //! Text gehen nie ins Log und nie in argv; gesendete und gelesene Zeilen werden überschrieben.
 
 use crate::link::Msg;
-use crate::output::OutTx;
+use crate::output::{OutTx, Still};
 use crate::protocol::Request;
 use crate::sock_client::{wipe_value, Conn, ReadErr, ReplyLine};
 use crate::ui::panel::{self, GrabInfo, RunEv, DAEMON_DOWN};
@@ -173,6 +173,13 @@ fn ev_name(ev: &RunEv) -> &'static str {
     }
 }
 
+/// Gehört der Auftrag noch zur Öffnung `g`? Der Ausgabe-Thread fragt unmittelbar vor dem Lesen und vor dem Setzen der
+/// Zwischenablage (Durchsicht Block 9c-2b-1, N3), `locked` und `close` ändern `gen`
+fn still_of(gen: &Arc<AtomicU64>, g: u64) -> Still {
+    let gen = gen.clone();
+    Arc::new(move || gen.load(Ordering::SeqCst) == g)
+}
+
 /// Eine Anfrage, eine Antwort; `Ok(None)`: kein Daemon
 fn request(sock: &std::path::Path, line: &str) -> Result<Option<ReplyLine>, String> {
     let Some(mut c) = Conn::open(sock).map_err(|e| format!("{e:#}"))? else { return Ok(None) };
@@ -181,14 +188,14 @@ fn request(sock: &std::path::Path, line: &str) -> Result<Option<ReplyLine>, Stri
 }
 
 /// Ein Auftrag; `false`: der Hauptthread ist weg
-fn worker(job: Job, sock: &std::path::Path, out: &OutTx, gen: &AtomicU64, back: &async_channel::Sender<Msg>) -> bool {
+fn worker(job: Job, sock: &std::path::Path, out: &OutTx, gen: &Arc<AtomicU64>, back: &async_channel::Sender<Msg>) -> bool {
     match job {
         Job::Grab { gen: g, app, source, question } => {
             if gen.load(Ordering::SeqCst) != g {
                 debug!("act_grab skipped (panel closed before it started)");
                 return true;
             }
-            let res = grab(sock, out, app, source, question);
+            let res = grab(sock, out, app, source, question, still_of(gen, g));
             if res.is_ok() && gen.load(Ordering::SeqCst) != g {
                 // währenddessen geschlossen oder gesperrt (deren `act_clear` lief vielleicht schon): die eben angelegte
                 // Sitzung nicht im Daemon liegen lassen
@@ -211,11 +218,7 @@ fn worker(job: Job, sock: &std::path::Path, out: &OutTx, gen: &AtomicU64, back: 
         }
         Job::Copy { gen: g, id, block } => {
             // wie beim Greifen: nach Schließen oder Sperre nichts mehr kopieren
-            let res = if gen.load(Ordering::SeqCst) == g {
-                copy(sock, out, &id, block, &|| gen.load(Ordering::SeqCst) == g)
-            } else {
-                Err("The panel was closed".into())
-            };
+            let res = if gen.load(Ordering::SeqCst) == g { copy(sock, out, &id, block, still_of(gen, g)) } else { Err("The panel was closed".into()) };
             back.send_blocking(Msg::Act(ActMsg::Copied { gen: g, block, res })).is_ok()
         }
     }
@@ -233,11 +236,11 @@ fn simple(sock: &std::path::Path, req: &Request) {
 /// Text der Quelle lesen und übergeben: PRIMARY, CLIPBOARD (nur hier und nur für die Quelle `clipboard`) oder die
 /// Frage aus dem Panel. Auch ein misslungenes Lesen ersetzt die vorige Sitzung im Daemon (`act_clear`). Für die
 /// Palette geht kein `app` mit (Replace gibt es dort nicht; der Daemon setzt `replace_ok` nur für die Markierung)
-fn grab(sock: &std::path::Path, out: &OutTx, app: Option<String>, source: Source, question: SecretText) -> Result<GrabInfo, String> {
+fn grab(sock: &std::path::Path, out: &OutTx, app: Option<String>, source: Source, question: SecretText, still: Still) -> Result<GrabInfo, String> {
     let t = Instant::now();
     let read = match source {
-        Source::Selection => out.read_primary(READ_WAIT),
-        Source::Clipboard => out.read_clipboard(READ_WAIT),
+        Source::Selection => out.read_primary(READ_WAIT, still),
+        Source::Clipboard => out.read_clipboard(READ_WAIT, still),
         Source::Question => Ok(question),
     };
     let text = match read {
@@ -314,7 +317,7 @@ fn run(sock: &std::path::Path, id: &str, action: &str, on_delta: &mut dyn FnMut(
 
 /// `act_result` holen und in CLIPBOARD legen; mit `block` nur dieser Codeblock (Regeln `actions::markdown`). `current`:
 /// gehört der Auftrag noch zur offenen Sitzung (vor dem Setzen der Zwischenablage erneut geprüft)
-fn copy(sock: &std::path::Path, out: &OutTx, id: &str, block: Option<usize>, current: &dyn Fn() -> bool) -> Result<u64, String> {
+fn copy(sock: &std::path::Path, out: &OutTx, id: &str, block: Option<usize>, current: Still) -> Result<u64, String> {
     let mut r = match request(sock, &Request::ActResult { id: id.to_string() }.to_line()) {
         Ok(Some(r)) => r,
         Ok(None) => return Err(DAEMON_DOWN.into()),
@@ -346,7 +349,7 @@ fn copy(sock: &std::path::Path, out: &OutTx, id: &str, block: Option<usize>, cur
     if !current() {
         return Err("The panel was closed".into());
     }
-    out.copy(text, COPY_WAIT).map_err(|e| format!("Cannot copy: {e}"))?;
+    out.copy(text, COPY_WAIT, current).map_err(|e| format!("Cannot copy: {e}"))?;
     info!("copied {chars} chars{}", block.map(|b| format!(" (code block {b})")).unwrap_or_default());
     Ok(chars)
 }

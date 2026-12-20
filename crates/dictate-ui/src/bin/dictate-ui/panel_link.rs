@@ -35,7 +35,7 @@
 //! Only names of requests, session numbers, sizes and durations are logged, never a text.
 
 use crate::link::Msg;
-use crate::output::OutTx;
+use crate::output::{OutTx, Still};
 use crate::ui::panel_link::{Effect, PanelLink, Reply};
 use dictate_guard::{wipe, wipe_bytes, SecretText};
 use dictate_socket::panel::{self as wire, Closed, Request};
@@ -325,7 +325,26 @@ pub fn check_window(pid: u32, focus_is: &dyn Fn(u32) -> Result<bool, String>) ->
 }
 
 /// The error of a read or copy whose session ended before it began
-pub const ENDED: &str = "The panel was closed";
+pub const ENDED: &str = crate::output::ENDED;
+
+/// Longest time of a request of the panel that the overlay may need to answer: `read` (the window check, then the text
+/// output; see [`dictate_socket::panel::REPLY_WAIT`])
+const READ_WORST_CASE: Duration = Duration::from_millis(
+    FOCUS_WAIT.as_millis() as u64
+        // the last question starts just before FOCUS_WAIT is over and may take the write and the read timeout of niri
+        + 2 * crate::niri::TIMEOUT.as_millis() as u64
+        + FOCUS_EVERY.as_millis() as u64
+        + OUTPUT_WAIT.as_millis() as u64
+        + crate::selection::TIMEOUT.as_millis() as u64,
+);
+/// What the panel waits for a reply beyond [`READ_WORST_CASE`]: the Wayland round trip of the output thread and the
+/// scheduling of the threads, which no timeout limits
+const RESERVE: Duration = Duration::from_secs(5);
+// the panel must not give up (and hang up) before the overlay can have answered; a longer server side breaks the build
+const _: () = assert!(
+    wire::REPLY_WAIT.as_millis() >= READ_WORST_CASE.as_millis() + RESERVE.as_millis(),
+    "REPLY_WAIT of the panel is shorter than the slowest reply of the overlay"
+);
 
 /// Window check, then the selection, for session `id` (`read` reads PRIMARY); nothing is read once `id` is no longer
 /// the open session (`current`), checked right before the read
@@ -351,13 +370,40 @@ pub fn copy_for(id: u64, current: &AtomicU64, text: SecretText, copy: &dyn Fn(Se
     copy(text)
 }
 
+/// Is session `id` still the open one? The output thread asks right before it reads or copies (review of block 9c-2b-1,
+/// N3: a lock that comes while the request waits behind a dictation job stops it)
+fn still_of(id: u64, current: &Arc<AtomicU64>) -> Still {
+    let current = current.clone();
+    Arc::new(move || current.load(Ordering::SeqCst) == id)
+}
+
+/// What the read helper thread does: the window check with the `app_id` of the panel (`focus_is` gets it and the
+/// process), then the selection (`read_primary` gets the check of the output thread); a seam for the tests, which must
+/// never ask the real niri
+pub fn read_task(
+    id: u64,
+    pid: u32,
+    current: &Arc<AtomicU64>,
+    focus_is: &dyn Fn(&str, u32) -> Result<bool, String>,
+    read_primary: &dyn Fn(Still) -> Result<SecretText, String>,
+) -> Result<SecretText, String> {
+    let still = still_of(id, current);
+    read_for(id, pid, current, &|pid| focus_is(dictate_gtk_panel::APP_ID, pid), &|| read_primary(still.clone()))
+}
+
+/// What the copy helper thread does (see [`read_task`])
+pub fn copy_task(id: u64, current: &Arc<AtomicU64>, text: SecretText, copy: &dyn Fn(SecretText, Still) -> Result<(), String>) -> Result<(), String> {
+    let still = still_of(id, current);
+    copy_for(id, current, text, &|t| copy(t, still.clone()))
+}
+
 /// [`Effect::StartRead`]: window check, then PRIMARY, in a helper thread
 pub fn start_read(id: u64, pid: u32, current: Arc<AtomicU64>, out: Option<OutTx>, tx: async_channel::Sender<Msg>) {
     let spawned = std::thread::Builder::new().name("panel-read".into()).spawn(move || {
         let t = Instant::now();
         let res = match out {
             None => Err("The text output is not running".to_string()),
-            Some(out) => read_for(id, pid, &current, &|pid| crate::niri::focus_is(dictate_gtk_panel::APP_ID, pid), &|| out.read_primary(OUTPUT_WAIT)),
+            Some(out) => read_task(id, pid, &current, &crate::niri::focus_is, &|still| out.read_primary(OUTPUT_WAIT, still)),
         };
         match &res {
             Ok(text) => info!("panel session {id}: selection read, {} chars in {} ms", text.as_str().chars().count(), t.elapsed().as_millis()),
@@ -376,7 +422,7 @@ pub fn start_copy(id: u64, text: SecretText, current: Arc<AtomicU64>, out: Optio
         let chars = text.as_str().chars().count();
         let res = match out {
             None => Err("The text output is not running".to_string()),
-            Some(out) => copy_for(id, &current, text, &|t| out.copy(t, OUTPUT_WAIT).map_err(|e| format!("Cannot copy: {e}"))),
+            Some(out) => copy_task(id, &current, text, &|t, still| out.copy(t, OUTPUT_WAIT, still).map_err(|e| format!("Cannot copy: {e}"))),
         };
         if res.is_ok() {
             info!("panel session {id}: copied {chars} chars");

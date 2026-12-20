@@ -90,13 +90,13 @@ pub enum Cmd {
     Disarm,
     /// Markierung (PRIMARY) lesen für die Textaktionen (`primary.rs`); zwischen zwei Aufträgen ausgeführt, nur wenn
     /// der Anspruch noch im Slot liegt
-    ReadPrimary(Claim<()>, std::sync::mpsc::Sender<Result<SecretText, String>>),
+    ReadPrimary(Claim<(Still, ())>, std::sync::mpsc::Sender<Result<SecretText, String>>),
     /// CLIPBOARD als Text lesen, nur für die Absicht `explain_clipboard` der Palette (`clip::read_clipboard_text`,
     /// Lesart L8); wie `ReadPrimary` zwischen zwei Aufträgen und nur mit Anspruch
-    ReadClipboard(Claim<()>, std::sync::mpsc::Sender<Result<SecretText, String>>),
+    ReadClipboard(Claim<(Still, ())>, std::sync::mpsc::Sender<Result<SecretText, String>>),
     /// Text in CLIPBOARD legen (Copy der Textaktionen, eigene Quelle, die `dictate-ui` weiter bedient); der Text liegt
     /// im Slot
-    Copy(Claim<SecretText>, std::sync::mpsc::Sender<Result<(), String>>),
+    Copy(Claim<(Still, SecretText)>, std::sync::mpsc::Sender<Result<(), String>>),
 }
 
 /// Anspruch auf einen Befehl mit Frist: wer den Inhalt zuerst aus dem Slot nimmt, entscheidet. Der Ausgabe-Thread führt
@@ -104,6 +104,33 @@ pub enum Cmd {
 /// sonst wartet er auf das (dann schon laufende) Ergebnis. So stimmen Rückmeldung und Wirkung immer überein: ein als
 /// gescheitert gemeldetes Copy setzt CLIPBOARD nie später doch noch (Durchsicht W3 M1)
 pub type Claim<T> = Arc<std::sync::Mutex<Option<T>>>;
+
+/// Does the request still belong to its panel session? The output thread asks right before it reads PRIMARY or CLIPBOARD
+/// or fills the clipboard, on its own thread, so a lock or a closed panel that came while the request waited in the
+/// queue (behind a running job) is seen (review of block 9c-2b-1, N3). The main thread flips what it reads
+pub type Still = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// The error of a read or copy whose panel closed before the output thread began it
+pub const ENDED: &str = "The panel was closed";
+
+/// What the output thread finds when it takes a claimed command
+#[derive(Debug, PartialEq, Eq)]
+enum Start<T> {
+    /// The caller gave up first: do nothing
+    GivenUp,
+    /// The panel closed meanwhile: do nothing, answer [`ENDED`]
+    Ended,
+    Go(T),
+}
+
+/// Takes the claim and asks `still` right away (the output thread does this directly before the access)
+fn start<T>(slot: &Claim<(Still, T)>) -> Start<T> {
+    match claim(slot) {
+        None => Start::GivenUp,
+        Some((still, payload)) if still() => Start::Go(payload),
+        Some(_) => Start::Ended,
+    }
+}
 
 fn claim<T>(c: &Claim<T>) -> Option<T> {
     c.lock().unwrap_or_else(|e| e.into_inner()).take()
@@ -140,20 +167,22 @@ impl OutTx {
         }
     }
 
-    /// Markierung lesen; wartet höchstens `max` (ein laufender Auftrag der Ausgabe geht vor)
-    pub fn read_primary(&self, max: Duration) -> Result<SecretText, String> {
-        self.claimed((), Cmd::ReadPrimary, max, Err("Cannot read the selection: the text output is busy. Try again.".into()))
+    /// Markierung lesen; wartet höchstens `max` (ein laufender Auftrag der Ausgabe geht vor). `still`: der Ausgabe-Thread
+    /// liest nur, wenn es unmittelbar davor noch `true` ist (sonst `ENDED`)
+    pub fn read_primary(&self, max: Duration, still: Still) -> Result<SecretText, String> {
+        self.claimed((still, ()), Cmd::ReadPrimary, max, Err("Cannot read the selection: the text output is busy. Try again.".into()))
     }
 
     /// CLIPBOARD lesen, nur für `explain_clipboard` (Aufrufer allein `act.rs`, Test `sources_stay_apart`); wartet
     /// höchstens `max` wie [`OutTx::read_primary`]
-    pub fn read_clipboard(&self, max: Duration) -> Result<SecretText, String> {
-        self.claimed((), Cmd::ReadClipboard, max, Err("Cannot read the clipboard: the text output is busy. Try again.".into()))
+    pub fn read_clipboard(&self, max: Duration, still: Still) -> Result<SecretText, String> {
+        self.claimed((still, ()), Cmd::ReadClipboard, max, Err("Cannot read the clipboard: the text output is busy. Try again.".into()))
     }
 
-    /// Text in CLIPBOARD legen (wartet höchstens `max`, ein laufender Auftrag geht vor)
-    pub fn copy(&self, text: SecretText, max: Duration) -> Result<(), String> {
-        self.claimed(text, Cmd::Copy, max, Err("the text output is busy".into()))
+    /// Text in CLIPBOARD legen (wartet höchstens `max`, ein laufender Auftrag geht vor); `still` wie bei
+    /// [`OutTx::read_primary`]
+    pub fn copy(&self, text: SecretText, max: Duration, still: Still) -> Result<(), String> {
+        self.claimed((still, text), Cmd::Copy, max, Err("the text output is busy".into()))
     }
 }
 
@@ -332,9 +361,17 @@ impl Worker {
                         self.im_since = None;
                     }
                     Ok(Cmd::ReadPrimary(slot, reply)) => {
-                        if claim(&slot).is_none() {
-                            debug!("primary: request given up before it started, not read");
-                            continue;
+                        match start(&slot) {
+                            Start::Go(()) => {}
+                            Start::GivenUp => {
+                                debug!("primary: request given up before it started, not read");
+                                continue;
+                            }
+                            Start::Ended => {
+                                debug!("primary: the panel closed before the read, not read");
+                                let _ = reply.send(Err(ENDED.into()));
+                                continue;
+                            }
                         }
                         let t = Instant::now();
                         let r = crate::primary::read_primary(&mut self.wl);
@@ -342,22 +379,35 @@ impl Worker {
                         let _ = reply.send(r);
                     }
                     Ok(Cmd::ReadClipboard(slot, reply)) => {
-                        if claim(&slot).is_none() {
-                            debug!("clipboard: request given up before it started, not read");
-                            continue;
+                        match start(&slot) {
+                            Start::Go(()) => {}
+                            Start::GivenUp => {
+                                debug!("clipboard: request given up before it started, not read");
+                                continue;
+                            }
+                            Start::Ended => {
+                                debug!("clipboard: the panel closed before the read, not read");
+                                let _ = reply.send(Err(ENDED.into()));
+                                continue;
+                            }
                         }
                         let t = Instant::now();
                         let r = crate::clip::read_clipboard_text(&mut self.wl);
                         debug!("clipboard read in {} ms ({})", t.elapsed().as_millis(), if r.is_ok() { "ok" } else { "failed" });
                         let _ = reply.send(r);
                     }
-                    Ok(Cmd::Copy(slot, reply)) => {
-                        let Some(text) = claim(&slot) else {
+                    Ok(Cmd::Copy(slot, reply)) => match start(&slot) {
+                        Start::Go(text) => {
+                            let _ = reply.send(clip::copy(&mut self.wl, text));
+                        }
+                        Start::GivenUp => {
                             debug!("copy: given up before it started, clipboard untouched");
-                            continue;
-                        };
-                        let _ = reply.send(clip::copy(&mut self.wl, text));
-                    }
+                        }
+                        Start::Ended => {
+                            debug!("copy: the panel closed before the copy, clipboard untouched");
+                            let _ = reply.send(Err(ENDED.into()));
+                        }
+                    },
                     Ok(Cmd::Job(job, cfg)) => {
                         let done = self.job(&job, &cfg);
                         info!("output {}: {done:?}", job.describe());
@@ -772,6 +822,10 @@ fn wait_mods_with(wl: &mut Wl, open_keys: &OpenKeys, stopped: &dyn Fn() -> bool,
 mod tests {
     use super::*;
 
+    fn always() -> Still {
+        Arc::new(|| true)
+    }
+
     fn out_tx() -> (OutTx, std::sync::mpsc::Receiver<Cmd>) {
         // SAFETY: eventfd ohne Vorbedingungen, frisch angelegt
         let wake = Arc::new(unsafe { OwnedFd::from_raw_fd(libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK)) });
@@ -783,7 +837,7 @@ mod tests {
     #[test]
     fn copy_given_up_is_never_executed_later() {
         let (out, rx) = out_tx();
-        let r = out.copy(SecretText::new("Antwort".into()), Duration::from_millis(30));
+        let r = out.copy(SecretText::new("Antwort".into()), Duration::from_millis(30), always());
         assert_eq!(r, Err("the text output is busy".to_string()));
         // erst jetzt kommt der Ausgabe-Thread dran: der Slot ist leer, er tut nichts
         match rx.try_recv() {
@@ -797,20 +851,37 @@ mod tests {
         let (out, rx) = out_tx();
         let worker = std::thread::spawn(move || {
             let Ok(Cmd::Copy(slot, reply)) = rx.recv() else { panic!("no copy") };
-            let text = claim(&slot).expect("claimed in time");
+            let (_, text) = claim(&slot).expect("claimed in time");
             // länger als die Frist des Aufrufers
             std::thread::sleep(Duration::from_millis(120));
             assert_eq!(text.as_str(), "Antwort");
             reply.send(Ok(())).unwrap();
         });
-        assert_eq!(out.copy(SecretText::new("Antwort".into()), Duration::from_millis(30)), Ok(()));
+        assert_eq!(out.copy(SecretText::new("Antwort".into()), Duration::from_millis(30), always()), Ok(()));
         worker.join().unwrap();
+    }
+
+    /// Review of block 9c-2b-1, N3: the output thread asks `still` right when it takes the claim, so a lock or a closed
+    /// panel that came while the command waited behind a job stops the read or the copy
+    #[test]
+    fn a_command_of_a_closed_panel_is_not_started() {
+        let open = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let flag = open.clone();
+        let still: Still = Arc::new(move || flag.load(std::sync::atomic::Ordering::SeqCst));
+        let slot: Claim<(Still, &str)> = Arc::new(std::sync::Mutex::new(Some((still.clone(), "text"))));
+        assert_eq!(start(&slot), Start::Go("text"));
+        assert_eq!(start(&slot), Start::GivenUp, "the claim is taken once");
+        // the panel closes while the command waits in the queue
+        let slot: Claim<(Still, &str)> = Arc::new(std::sync::Mutex::new(Some((still, "text"))));
+        open.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(start(&slot), Start::Ended);
+        assert_eq!(start(&slot), Start::GivenUp);
     }
 
     #[test]
     fn primary_read_given_up_is_skipped() {
         let (out, rx) = out_tx();
-        assert!(out.read_primary(Duration::from_millis(30)).is_err());
+        assert!(out.read_primary(Duration::from_millis(30), always()).is_err());
         match rx.try_recv() {
             Ok(Cmd::ReadPrimary(slot, _)) => assert!(claim(&slot).is_none()),
             _ => panic!("no read queued"),
@@ -820,7 +891,7 @@ mod tests {
     #[test]
     fn clipboard_read_given_up_is_skipped() {
         let (out, rx) = out_tx();
-        assert!(out.read_clipboard(Duration::from_millis(30)).is_err());
+        assert!(out.read_clipboard(Duration::from_millis(30), always()).is_err());
         match rx.try_recv() {
             Ok(Cmd::ReadClipboard(slot, _)) => assert!(claim(&slot).is_none()),
             _ => panic!("no read queued"),

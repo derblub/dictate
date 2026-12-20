@@ -2063,6 +2063,36 @@ mod tests {
     use super::{format_error_notice, format_model_missing_notice};
     use crate::protocol::{BACKGROUND_LOAD_ERROR_PREFIX, GLOBAL_LOAD_PROFILE_ACTIVE_PREFIX, OPENING_MODEL_SETTINGS};
 
+    /// The body of `fn name` of this file (up to the next function at the left margin)
+    fn body(name: &str) -> String {
+        let src = include_str!("app.rs");
+        let src = &src[..src.find("#[cfg(test)]\nmod tests {").expect("tests module")];
+        let start = src.find(&format!("\nfn {name}(")).unwrap_or_else(|| panic!("fn {name}"));
+        let rest = &src[start + 1..];
+        rest[..rest[1..].find("\n}\n").map_or(rest.len(), |e| e + 3)].to_string()
+    }
+
+    /// Review of block 9c-2b-1, S5: the wiring of the panel session in `app.rs` needs a GTK main thread, so a test cannot
+    /// run it; the places that end a session or feed it are checked in the source, as `sources_stay_apart` does. The
+    /// behaviour of the automaton behind them is tested in `ui::panel_link` and `panel_link/tests.rs`
+    #[test]
+    fn the_panel_session_is_wired_into_the_lock_the_shortcuts_and_the_effects() {
+        // the lock ends the session and carries out what that means (hang up, free the text output)
+        let locked = body("locked");
+        let at = locked.find("sessions.lock()").expect("the lock ends the session");
+        assert!(locked[at..].contains("apply_link(this, effects)"), "the effects of the lock are carried out");
+        // a panel of the overlay ends it (one panel at a time)
+        assert!(body("session_closed_for_own_panel").contains("sessions.own_panel_asked()"));
+        // `panel_open` is decided with the state of the overlay: its own panels and the lock
+        let msg = body("link_msg");
+        assert!(msg.contains("own_panel_open(&a)") && msg.contains("session_locked(&a)") && msg.contains("sessions.handle(m, own, locked)"));
+        // read and copy run with the session of the automaton, the text output of the overlay and the way back
+        let apply = body("apply_link");
+        assert!(apply.contains("start_read(id, pid, a.sessions.current(), a.out.as_ref().map(Output::handle), a.tx.clone())"));
+        assert!(apply.contains("start_copy(id, text, a.sessions.current(), a.out.as_ref().map(Output::handle), a.tx.clone())"));
+        assert!(apply.contains("set_panel_visible(blocked)") && apply.contains("queue_replace(a, text.as_str().to_string(), window)"));
+    }
+
     #[test]
     fn model_missing_notice_keeps_short_e3a_copy_and_preserves_specific_e5_and_e6_messages() {
         // Generic E3a missing model keeps the concise wording.

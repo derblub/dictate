@@ -164,6 +164,10 @@ impl PanelLink {
             Request::Replace { window, text } => {
                 s.replaced = true;
                 // the panel is hidden: its Replace and later dictation may type again
+                if text.as_str().is_empty() {
+                    // as the built-in panel: an empty text only closes it, nothing is queued or typed
+                    return vec![Effect::Output { blocked: false }, Effect::Reply { id, reply: Reply::Ok }];
+                }
                 vec![Effect::Output { blocked: false }, Effect::Replace { text, window }, Effect::Reply { id, reply: Reply::Ok }]
             }
             Request::Copy { .. } if s.copying => error("a copy is running"),
@@ -291,6 +295,16 @@ mod tests {
         assert_eq!(names(&l.request(1, Request::Close)), ["output blocked false", "reply 1 ok", "end 1"]);
         assert!(!l.is_open());
         assert_eq!(names(&l.request(1, Request::Read)), ["refuse 1 no panel session"]);
+    }
+
+    /// Review of block 9c-2b-1, N5: as the built-in panel, a Replace with an empty text queues no job
+    #[test]
+    fn an_empty_replace_types_nothing() {
+        let mut l = opened();
+        l.request(1, Request::Read);
+        l.read_done(1, Ok(text("hallo")));
+        assert_eq!(names(&l.request(1, Request::Replace { window: 7, text: text("") })), ["output blocked false", "reply 1 ok"]);
+        assert_eq!(names(&l.request(1, Request::Replace { window: 7, text: text("neu") })), ["reply 1 error replaced already"]);
     }
 
     #[test]

@@ -363,6 +363,6 @@ mod tests {
         assert_eq!(count("output.rs", "read_clipboard_text("), 1, "one caller in the output thread");
         assert_eq!(count("act.rs", ".read_clipboard("), 1, "one request in act.rs");
         assert_eq!(count("panel_link.rs", ".read_primary("), 1, "one request of the panel session, after its window check");
-        assert!(code(include_str!("act.rs")).contains("Source::Clipboard => out.read_clipboard(READ_WAIT)"), "only for the source clipboard");
+        assert!(code(include_str!("act.rs")).contains("Source::Clipboard => out.read_clipboard(READ_WAIT, still)"), "only for the source clipboard");
     }
 }

@@ -60,7 +60,7 @@ use tracing::{info, warn};
 
 /// Frist je Anfrage; unter Last antwortete das verschachtelte niri in bis zu 960 ms. Eine unbekannte Antwort heißt
 /// tippen statt einfügen und beendet die Ausgabe bei der Fokusprüfung, darum lieber etwas länger warten
-const TIMEOUT: Duration = Duration::from_millis(1500);
+pub const TIMEOUT: Duration = Duration::from_millis(1500);
 /// Längste Antwortzeile (ein Fenster mit Titel; Titel können lang sein)
 const MAX_REPLY: u64 = 256 * 1024;
 

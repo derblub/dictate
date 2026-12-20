@@ -39,6 +39,7 @@ use crate::server::{Lines, Next};
 use dictate_guard::{wipe, SecretText};
 use serde_json::{json, Value};
 use std::io::Write;
+use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::mpsc;
@@ -50,9 +51,15 @@ pub const OPEN: &str = "panel_open";
 pub const NO_SESSION: &str = "no panel session";
 /// The panel kind of the text actions (the only one so far)
 pub const KIND_ACTIONS: &str = "actions";
-/// Longest wait of a panel for a reply: reading the selection waits for the window check (3 s) and the text output
-/// (10 s)
-pub const REPLY_WAIT: Duration = Duration::from_secs(15);
+/// Longest wait of a panel for a reply. The slowest reply is `read` (`dictate-ui`, `panel_link.rs`): the window check
+/// asks niri until 3 s have passed, and a question that starts just before that may take 2 x 1.5 s more; the text
+/// output then gets 10 s to start, and the read itself takes up to 2 s (the timeout of the selection). That is 18.1 s,
+/// and 25 s leaves a reserve for the Wayland round trip of the output thread. `dictate-ui` pins the relation with a
+/// compile-time assertion (`panel_link.rs`), so a longer server side fails the build instead of a panel.
+///
+/// A panel that gets no reply in time ends the session ([`Link`] hangs up): a late reply must never be taken for the
+/// reply of the next request, and the overlay frees "one panel at a time" and the text output at once.
+pub const REPLY_WAIT: Duration = Duration::from_secs(25);
 /// The overlay ends a session without a request for this long ([`Closed::Idle`])
 pub const IDLE: Duration = Duration::from_secs(15 * 60);
 
@@ -199,24 +206,37 @@ enum Message {
     Closed(String),
 }
 
-/// The panel's end of a session: one connection, a reader thread for replies and the event `closed`
+/// The panel's end of a session: one connection, a reader thread for replies and the event `closed`. Dropping it
+/// hangs up at once: the overlay ends the session ([`Link::close`] says so politely first)
 pub struct Link {
     stream: UnixStream,
     replies: mpsc::Receiver<Message>,
     session: u64,
-    /// The overlay ended the session (the reason)
+    /// The session is over: the overlay ended it (the reason), or this end did after a request without a reply
+    /// (`broken`)
     closed: Option<String>,
+    /// How long a request waits for its reply ([`REPLY_WAIT`]; shorter in the tests)
+    reply_wait: Duration,
 }
 
+/// The reason of a session that this end hung up after a request got no reply in time
+pub const BROKEN: &str = "broken";
+
 impl Link {
-    /// Opens a session at the overlay's socket `path`; `on_closed` runs on the reader thread when the overlay ends the
-    /// session (with the reason, or `hangup`), also during a request
+    /// Opens a session at the overlay's socket `path`; `on_closed` runs on the reader thread when the session ends (with
+    /// the reason of the overlay, or `hangup` when the connection ends for any other cause, also when this end hung up:
+    /// [`Link::close`], dropping the link, or a request without a reply), also during a request
     pub fn open(path: &Path, kind: &str, on_closed: impl Fn(&str) + Send + 'static) -> Result<Link, LinkErr> {
         Link::open_as(path, kind, crate::own_uid(), on_closed)
     }
 
     /// [`Link::open`] to an overlay that runs as `uid` only (tests pass another uid)
     pub fn open_as(path: &Path, kind: &str, uid: u32, on_closed: impl Fn(&str) + Send + 'static) -> Result<Link, LinkErr> {
+        Link::open_waiting(path, kind, uid, REPLY_WAIT, on_closed)
+    }
+
+    /// [`Link::open_as`] with the wait for a reply as a parameter (the tests use a short one)
+    fn open_waiting(path: &Path, kind: &str, uid: u32, reply_wait: Duration, on_closed: impl Fn(&str) + Send + 'static) -> Result<Link, LinkErr> {
         let stream = match UnixStream::connect(path) {
             Ok(s) => s,
             Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused) => return Err(LinkErr::NotRunning),
@@ -243,7 +263,9 @@ impl Link {
                         let _ = tx.send(Message::Closed(reason));
                         return;
                     }
-                    if tx.send(Message::Reply(v)).is_err() {
+                    // nobody waits for it (the link is gone): the text of a late reply is wiped here
+                    if let Err(mpsc::SendError(Message::Reply(mut v))) = tx.send(Message::Reply(v)) {
+                        wipe_value(&mut v);
                         return;
                     }
                 }
@@ -251,7 +273,7 @@ impl Link {
                 let _ = tx.send(Message::Closed("hangup".into()));
             })
             .map_err(|e| LinkErr::Broken(e.to_string()))?;
-        let mut link = Link { stream, replies, session: 0, closed: None };
+        let mut link = Link { stream, replies, session: 0, closed: None, reply_wait };
         let v = link.request(&Request::Open { kind: kind.to_string() })?;
         link.session = v["session"].as_u64().unwrap_or_default();
         Ok(link)
@@ -262,23 +284,33 @@ impl Link {
         self.session
     }
 
-    /// Sends `req` and waits for its reply; an error reply is [`LinkErr::Refused`]
+    /// Sends `req` and waits for its reply; an error reply is [`LinkErr::Refused`]. A request that gets no reply in
+    /// time, or cannot be sent, ends the session ([`BROKEN`]): the link hangs up, so a late reply is never taken for the
+    /// reply of a later request, and every further request is [`LinkErr::Closed`]
     pub fn request(&mut self, req: &Request) -> Result<Value, LinkErr> {
-        // an event `closed` that came while the panel waited: the overlay has hung up already
-        if let Ok(Message::Closed(reason)) = self.replies.try_recv() {
-            self.closed = Some(reason);
+        // what came while the panel did not wait: the event `closed` (the overlay has hung up already); a reply nobody
+        // asked for is wiped
+        while let Ok(m) = self.replies.try_recv() {
+            match m {
+                Message::Closed(reason) => self.closed = Some(reason),
+                Message::Reply(mut v) => wipe_value(&mut v),
+            }
         }
         if let Some(reason) = &self.closed {
             return Err(LinkErr::Closed(reason.clone()));
         }
         let mut line = req.to_line();
-        let _ = self.stream.set_write_timeout(Some(REPLY_WAIT));
+        let _ = self.stream.set_write_timeout(Some(self.reply_wait));
         let sent = self.stream.write_all(line.as_bytes());
         wipe(&mut line);
         // the overlay may have answered and hung up before the line went out (a refusal of another uid, the event
         // `closed`): that answer counts, not the broken pipe. The reader thread always passes on a reply or the hang-up
-        match self.replies.recv_timeout(REPLY_WAIT) {
-            Err(_) if sent.is_err() => Err(LinkErr::Broken(sent.err().map(|e| e.to_string()).unwrap_or_default())),
+        match self.replies.recv_timeout(self.reply_wait) {
+            Err(_) => {
+                let why = sent.err().map(|e| e.to_string()).unwrap_or_else(|| "no reply from dictate-ui".into());
+                self.hang_up(BROKEN);
+                Err(LinkErr::Broken(why))
+            }
             Ok(Message::Reply(v)) if v["ok"] == true => Ok(v),
             Ok(Message::Reply(mut v)) => {
                 let e = v["error"].as_str().unwrap_or("refused").to_string();
@@ -289,8 +321,13 @@ impl Link {
                 self.closed = Some(reason.clone());
                 Err(LinkErr::Closed(reason))
             }
-            Err(_) => Err(LinkErr::Broken("no reply from dictate-ui".into())),
         }
+    }
+
+    /// Ends the session from this end: no request is sent any more, and the overlay sees the hang-up
+    fn hang_up(&mut self, reason: &str) {
+        self.closed.get_or_insert_with(|| reason.to_string());
+        let _ = self.stream.shutdown(Shutdown::Both);
     }
 
     /// The text of the session's source: `(source, text)`
@@ -307,17 +344,31 @@ impl Link {
 
     /// Replace the selection in `window` with `text`
     pub fn replace(&mut self, window: u64, text: SecretText) -> Result<(), LinkErr> {
-        self.request(&Request::Replace { window, text }).map(drop)
+        self.request(&Request::Replace { window, text }).map(|mut v| wipe_value(&mut v))
     }
 
     /// Put `text` into the clipboard
     pub fn copy(&mut self, text: SecretText) -> Result<(), LinkErr> {
-        self.request(&Request::Copy { text }).map(drop)
+        self.request(&Request::Copy { text }).map(|mut v| wipe_value(&mut v))
     }
 
     /// Ends the session (the overlay frees "one panel at a time" and the text output)
     pub fn close(mut self) {
         let _ = self.request(&Request::Close);
+    }
+}
+
+impl Drop for Link {
+    /// A panel that lets go of its link without [`Link::close`] (an error path, a panic) hangs up: the overlay ends the
+    /// session at once and frees "one panel at a time" and the text output, instead of waiting for [`IDLE`]. A reply
+    /// that is still queued is wiped
+    fn drop(&mut self) {
+        let _ = self.stream.shutdown(Shutdown::Both);
+        while let Ok(m) = self.replies.try_recv() {
+            if let Message::Reply(mut v) = m {
+                wipe_value(&mut v);
+            }
+        }
     }
 }
 
@@ -363,5 +414,110 @@ mod tests {
         let mut v = json!({"text": "geheim", "list": ["a", {"b": "c"}], "n": 3});
         wipe_value(&mut v);
         assert_eq!(v, json!({"text": "", "list": ["", {"b": ""}], "n": 3}));
+    }
+
+    // --- the panel's end against a server that the test plays --------------------------------------------------------
+
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::net::UnixListener;
+    use std::sync::{Arc, Mutex};
+
+    fn dir(tag: &str) -> crate::test_dir::TestDir {
+        let d = crate::test_dir::TestDir::at(std::env::temp_dir().join(format!("dictate-socket-panel-{tag}-{}", std::process::id())));
+        crate::private_dir(&d).unwrap();
+        d
+    }
+
+    /// The server's side of one session: it accepts, reads the `panel_open` line and answers it
+    fn accepted(l: &UnixListener) -> BufReader<UnixStream> {
+        let (s, _) = l.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut r = BufReader::new(s);
+        let mut line = String::new();
+        r.read_line(&mut line).unwrap();
+        assert!(line.contains(OPEN), "{line}");
+        writeln!(r.get_ref(), r#"{{"ok":true,"session":1}}"#).unwrap();
+        r
+    }
+
+    /// Review of block 9c-2b-1, S1: a request that gets no reply in time ends the session. The reply that comes late is
+    /// never taken for the reply of the next request, and the server sees the hang-up
+    #[test]
+    fn a_request_without_a_reply_ends_the_session() {
+        let d = dir("noreply");
+        let path = d.join("ui.sock");
+        let l = UnixListener::bind(&path).unwrap();
+        // the server answers the first `read` only when the test says so, after the panel gave up
+        let (late_tx, late_rx) = mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let mut r = accepted(&l);
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            assert!(line.contains("\"read\""), "{line}");
+            // the panel hangs up: the next read of this connection is the end of it, nothing else was sent
+            line.clear();
+            let n = r.read_line(&mut line).unwrap();
+            let sent_after = (n, line.clone());
+            late_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            // the late reply goes to a connection that is gone: it may fail, which is no matter
+            let _ = writeln!(r.get_ref(), r#"{{"ok":true,"source":"selection","text":"spät"}}"#);
+            sent_after
+        });
+        let (closed, on_closed) = {
+            let log: Arc<Mutex<Vec<String>>> = Arc::default();
+            let rec = log.clone();
+            (log, move |reason: &str| rec.lock().unwrap().push(reason.to_string()))
+        };
+        let mut link = Link::open_waiting(&path, KIND_ACTIONS, crate::own_uid(), Duration::from_millis(300), on_closed).unwrap();
+        assert!(matches!(link.read().unwrap_err(), LinkErr::Broken(_)));
+        late_tx.send(()).unwrap();
+        // the late reply must not become the reply of a later request: every request is refused as closed
+        for _ in 0..3 {
+            assert_eq!(link.read().unwrap_err(), LinkErr::Closed(BROKEN.into()));
+            assert_eq!(link.copy(SecretText::new("x".into())).unwrap_err(), LinkErr::Closed(BROKEN.into()));
+        }
+        assert_eq!(server.join().unwrap(), (0, String::new()), "the server saw the hang-up and nothing more");
+        // the reader thread reports the end of the connection to the panel
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while closed.lock().unwrap().is_empty() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(*closed.lock().unwrap(), ["hangup"]);
+    }
+
+    /// Review of block 9c-2b-1, S2: a panel that drops its link without `close` hangs up at once
+    #[test]
+    fn dropping_the_link_hangs_up() {
+        let d = dir("drop");
+        let path = d.join("ui.sock");
+        let l = UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            let mut r = accepted(&l);
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap()
+        });
+        let link = Link::open(&path, KIND_ACTIONS, |_| {}).unwrap();
+        assert_eq!(link.session(), 1);
+        drop(link);
+        assert_eq!(server.join().unwrap(), 0, "the server read the end of the connection, within its 10 s");
+    }
+
+    /// Review of block 9c-2b-1, S5: the panel's own check of the uid. A server of another uid gets nothing, not even the
+    /// `panel_open`
+    #[test]
+    fn a_server_of_another_uid_is_sent_nothing() {
+        let d = dir("otheruid");
+        let path = d.join("ui.sock");
+        let l = UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut got = Vec::new();
+            std::io::Read::read_to_end(&mut s, &mut got).unwrap();
+            got
+        });
+        let e = Link::open_as(&path, KIND_ACTIONS, crate::own_uid().wrapping_add(1), |_| {}).err().expect("refused");
+        assert_eq!(e, LinkErr::Refused(crate::OTHER_USER.to_string()));
+        assert!(server.join().unwrap().is_empty(), "nothing was sent");
     }
 }

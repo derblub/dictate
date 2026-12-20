@@ -29,6 +29,7 @@
 
 use super::*;
 use crate::link::CtlServer;
+use crate::output::Still;
 use crate::test_dir::TestDir;
 use dictate_socket::panel::{Link, LinkErr, KIND_ACTIONS};
 use serde_json::Value;
@@ -256,4 +257,139 @@ fn nothing_is_read_or_copied_for_a_session_that_ended() {
     current.store(1, Ordering::SeqCst);
     assert_eq!(read_for(1, 7, &current, &|_| Ok(true), &read).unwrap().as_str(), "x");
     assert!(touched.get());
+}
+
+/// Review of block 9c-2b-1, S5: the read asks niri for the panel window (`app_id` of `dictate-gtk-panel`) of the process of
+/// the session, reads only after a yes, and gives the output thread the check of the session
+#[test]
+fn the_read_asks_for_the_panel_window_of_the_session_process() {
+    let current = Arc::new(AtomicU64::new(3));
+    let asked = std::cell::RefCell::new(Vec::new());
+    let read_with = |still: Still| {
+        // the check of the output thread follows the open session
+        let before = still();
+        current.store(0, Ordering::SeqCst);
+        let after = still();
+        current.store(3, Ordering::SeqCst);
+        assert_eq!((before, after), (true, false));
+        Ok(SecretText::new("x".into()))
+    };
+    let res = read_task(
+        3,
+        4242,
+        &current,
+        &|app, pid| {
+            asked.borrow_mut().push((app.to_string(), pid));
+            Ok(true)
+        },
+        &read_with,
+    );
+    assert_eq!(res.unwrap().as_str(), "x");
+    assert_eq!(*asked.borrow(), [(dictate_gtk_panel::APP_ID.to_string(), 4242)]);
+    assert!(!dictate_gtk_panel::APP_ID.is_empty());
+    // another window has the focus: nothing is read
+    let read = std::cell::Cell::new(false);
+    let res = read_task(3, 4242, &current, &|_, _| Ok(false), &|_| {
+        read.set(true);
+        Ok(SecretText::default())
+    });
+    assert_eq!(res.err().as_deref(), Some("The panel window does not have the focus"));
+    assert!(!read.get(), "nothing was read");
+}
+
+/// Review of block 9c-2b-1, S5 and N3: the copy gets the check of the output thread, and nothing is copied for a session
+/// that ended
+#[test]
+fn the_copy_gets_the_check_of_the_output_thread() {
+    let current = Arc::new(AtomicU64::new(3));
+    let seen = std::cell::Cell::new(None);
+    let res = copy_task(3, &current, SecretText::new("kopie".into()), &|t, still| {
+        assert_eq!(t.as_str(), "kopie");
+        seen.set(Some(still()));
+        current.store(0, Ordering::SeqCst);
+        seen.set(seen.get().map(|b: bool| b && !still()));
+        Ok(())
+    });
+    assert_eq!((res, seen.get()), (Ok(()), Some(true)));
+    // the session ended: the copy does not even start
+    let res = copy_task(3, &current, SecretText::new("kopie".into()), &|_, _| panic!("copied for a session that ended"));
+    assert_eq!(res, Err(ENDED.to_string()));
+}
+
+/// The role of this test depends on the environment: with the socket in it, it is the panel program (a child process of
+/// the test that starts it); without, it starts two such children. Review of block 9c-2b-1, S5 and the probe A2: the
+/// process id of the session is the one of the process that connected, not the overlay's own
+#[test]
+fn the_session_pid_is_the_pid_of_the_connecting_process() {
+    const SOCKET: &str = "DICTATE_TEST_PANEL_CHILD_SOCKET";
+    const MARK: &str = "CHILD-RESULT:";
+    if let Some(path) = std::env::var_os(SOCKET) {
+        // the child: connect, ask for the selection, say what came
+        let result = match Link::open(Path::new(&path), KIND_ACTIONS, |_| {}).and_then(|mut l| l.read()) {
+            Ok((source, text)) => format!("{MARK} ok {source} {}", text.as_str()),
+            Err(e) => format!("{MARK} err {e:?}"),
+        };
+        println!("{result}");
+        return;
+    }
+    let name = format!("{}::the_session_pid_is_the_pid_of_the_connecting_process", module_path!().split_once("::").unwrap().1);
+    // the window of `focused` has the focus: the child's own, or the one of this process
+    let run = |tag: &str, child_is_focused: bool| -> String {
+        let (_d, path, _server, tx, rx) = server(tag, dictate_socket::own_uid());
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.as_str(), "--nocapture", "--test-threads=1"])
+            .env(SOCKET, &path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        // the opening of the child waits in the channel until the main thread runs
+        let focused = if child_is_focused { child.id() } else { std::process::id() };
+        let _log = main_thread(rx, tx, focused);
+        let out = child.wait_with_output().unwrap();
+        // libtest prints "test NAME ... " in front of the line of the child
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        said.lines().find_map(|l| l.find(MARK).map(|at| l[at..].to_string())).unwrap_or_else(|| "the child said nothing".into())
+    };
+    assert_eq!(run("childfocus", true), format!("{MARK} ok selection hallo welt"));
+    // the focused window belongs to this process, not to the one that connected: refused
+    assert_eq!(run("parentfocus", false), format!("{MARK} err Refused(\"The panel window does not have the focus\")"));
+}
+
+/// The first line of a connection is read up to [`crate::link::FIRST_LINE_MAX`] bytes with its newline (review of block
+/// 9c-2b-1, N2): a `panel_open` of that length opens a session, one byte more is `no panel session`
+#[test]
+fn the_first_line_is_limited_to_its_documented_length() {
+    let padded = |total: usize| {
+        let base = r#"{"cmd":"panel_open","kind":"actions","pad":""}"#.len() + 1;
+        format!(r#"{{"cmd":"panel_open","kind":"actions","pad":"{}"}}"#, "x".repeat(total - base))
+    };
+    for (tag, total, want) in [("cap", crate::link::FIRST_LINE_MAX, "opened"), ("capplus", crate::link::FIRST_LINE_MAX + 1, "refused")] {
+        let (_d, path, _server, tx, rx) = server(tag, dictate_socket::own_uid());
+        let _log = main_thread(rx, tx, std::process::id());
+        let line = padded(total);
+        assert_eq!(line.len() + 1, total);
+        let reply = raw(&path, &line);
+        match want {
+            "opened" => assert!(reply.starts_with(r#"{"ok":true,"session":"#), "{tag}: {reply}"),
+            _ => assert_eq!(reply, r#"{"error":"no panel session","ok":false}"#, "{tag}"),
+        }
+    }
+}
+
+/// Review of block 9c-2b-1, N2: a request sent in the same write as `panel_open` is served, not lost with a buffer
+#[test]
+fn a_request_after_panel_open_in_the_same_write_is_served() {
+    let (_d, path, _server, tx, rx) = server("pipelined", dictate_socket::own_uid());
+    let _log = main_thread(rx, tx, std::process::id());
+    let mut s = UnixStream::connect(&path).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write!(s, "{}\n{}\n", r#"{"cmd":"panel_open","kind":"actions"}"#, r#"{"cmd":"read"}"#).unwrap();
+    let mut r = BufReader::new(&s);
+    let (mut first, mut second) = (String::new(), String::new());
+    r.read_line(&mut first).unwrap();
+    r.read_line(&mut second).unwrap();
+    assert!(first.starts_with(r#"{"ok":true,"session":"#), "{first}");
+    assert_eq!(second.trim(), r#"{"ok":true,"source":"selection","text":"hallo welt"}"#);
 }
