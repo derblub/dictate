@@ -168,7 +168,18 @@ fn worker(secret: SecretText, tx: async_channel::Sender<Msg>, jobs: mpsc::Receiv
     }
 }
 
-fn input(ui: &mut PanelUi, p: &mut Panel, event: UiEv, now: Instant) -> Vec<Effect> {
+fn handle_ui_event(
+    p: &mut Panel,
+    interrupt: &mut Option<std::os::unix::net::UnixStream>,
+    event: UiEv,
+    now: Instant,
+    on_tick: impl FnOnce(&Panel),
+) -> Vec<Effect> {
+    if matches!(event, UiEv::FocusLost | UiEv::CloseRequest) {
+        if let Some(handle) = interrupt.take() {
+            let _ = handle.shutdown(std::net::Shutdown::Both);
+        }
+    }
     match event {
         UiEv::Key { name, mods, down: true } => p.key_press(&name, mods, now),
         UiEv::Key { name, down: false, .. } => {
@@ -180,11 +191,7 @@ fn input(ui: &mut PanelUi, p: &mut Panel, event: UiEv, now: Instant) -> Vec<Effe
         UiEv::FocusLost => p.focus_lost(),
         UiEv::CloseRequest => p.close(),
         UiEv::Tick => {
-            ui.update_secs(p);
-            ui.shell.fit_pending();
-            if p.phase == Phase::Result && !ui.copied_shown() {
-                ui.render(p);
-            }
+            on_tick(p);
             vec![]
         }
     }
@@ -217,14 +224,13 @@ async fn events(mut ui: PanelUi, rx: async_channel::Receiver<Msg>, jobs: mpsc::S
                 effects
             }
             Msg::Closed => panel.close(),
-            Msg::Panel(ev) => {
-                if matches!(ev, UiEv::FocusLost | UiEv::CloseRequest) {
-                    if let Some(handle) = interrupt.take() {
-                        let _ = handle.shutdown(std::net::Shutdown::Both);
-                    }
+            Msg::Panel(ev) => handle_ui_event(&mut panel, &mut interrupt, ev, now, |p| {
+                ui.update_secs(p);
+                ui.shell.fit_pending();
+                if p.phase == Phase::Result && !ui.copied_shown() {
+                    ui.render(p);
                 }
-                input(&mut ui, &mut panel, ev, now)
-            }
+            }),
             Msg::Grab(gen, res, question) => {
                 if let Err(e) = &res {
                     if e == dictate_socket::panel::CLIPBOARD_PASSWORD {
@@ -303,4 +309,32 @@ fn main() {
     });
     glib::MainContext::default().block_on(events(ui, rx, jobs));
     let _ = io.join();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::os::unix::net::UnixStream;
+
+    /// Review of PR #104, P2: losing focus closes the panel and shuts down the session socket immediately.
+    #[test]
+    fn focus_loss_closes_panel_and_shuts_down_session_socket() {
+        let now = Instant::now();
+        let mut panel = Panel::new();
+        panel.toggle(Target::default(), now);
+        panel.visible = true;
+        assert!(panel.is_open());
+
+        let (client, mut peer) = UnixStream::pair().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut interrupt = Some(client);
+
+        let effects = handle_ui_event(&mut panel, &mut interrupt, UiEv::FocusLost, now, |_| {});
+        assert!(!panel.is_open(), "focus loss must close the panel");
+        assert!(effects.contains(&Effect::Hide), "focus loss must hide the window: {effects:?}");
+        assert!(effects.contains(&Effect::Clear), "focus loss must clear the selection: {effects:?}");
+        assert!(interrupt.is_none(), "focus loss must consume the interrupt handle");
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0, "focus loss must shut down the session socket");
+    }
 }
