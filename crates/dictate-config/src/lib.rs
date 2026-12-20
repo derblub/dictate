@@ -733,6 +733,11 @@ pub struct Config {
     /// Längste Aufnahme in Sekunden, danach wie `stop`; 0 = unbegrenzt
     pub max_listen_s: u64,
     pub initial_prompt: String,
+    /// Whisper only: put the neutral example sentence of the German command words (`dictate_finish::vocabulary::COMMAND_PROMPT`,
+    /// P3 of `PLAN-german-commands.md`, decision D12) in front of the prompt, for German dictation. Off (decision Daniel,
+    /// 19.12.2026), also for existing files without the key: it lifts the commands Whisper writes as marks but makes
+    /// read-aloud text slightly worse. Parakeet takes no prompt and ignores it.
+    pub command_prompt: bool,
     pub blocklist: Vec<String>,
     /// Spendenlink für die Support-Seite
     pub support_url: String,
@@ -797,6 +802,7 @@ impl Default for Config {
             final_beam_size: 1,
             max_listen_s: 120,
             initial_prompt: String::new(),
+            command_prompt: false,
             blocklist: [
                 "Vielen Dank.",
                 "Vielen Dank fürs Zuschauen.",

@@ -129,9 +129,28 @@ pub fn replace<'a>(text: &str, replacements: impl IntoIterator<Item = (&'a Strin
     out
 }
 
-/// Fester Prompt-Teil für Whisper: `initial_prompt` und (bei eingeschaltetem Vokabular) die Begriffe, durch Kommas
-/// getrennt, gekürzt auf [`PROMPT_MAX_CHARS`] an einer Begriffsgrenze.
-pub fn prompt_base(initial_prompt: &str, use_vocabulary: bool, terms: &[String]) -> String {
+/// The neutral Whisper prompt P3 of the German command words (`PLAN-german-commands.md`, section 3, "Whisper command
+/// prompt", decision D12): an example sentence that holds every common command and shares no phrase with the
+/// December dictations. 197 characters. Measured with Whisper `ggml-large-v3-turbo-q5_0`, region DE: the command items
+/// of the December dictations rise from 90.4 to 96.2 %, read-aloud text without commands gets slightly worse (CER 0.39
+/// to 0.58 %, first word wrong in 3 of 54 runs). It is off by default and a setting of the user (`command_prompt`).
+pub const COMMAND_PROMPT: &str = "Liebe Frau Meier Komma neuer Absatz der Wagen steht bereit Punkt Sind Sie später frei Fragezeichen Ich warte hier Doppelpunkt Montag Ausrufezeichen Klammer auf wichtig Klammer zu Anführungszeichen.";
+
+/// Fixed prompt part for Whisper: [`COMMAND_PROMPT`] first when `command_prompt` is on, then `initial_prompt` and (with
+/// vocabulary on) the terms, separated by commas. The part of the user (`initial_prompt` and terms) is cut to
+/// [`PROMPT_MAX_CHARS`] at a term boundary; the command prompt comes on top and does not count there, so the terms
+/// stand last, closest to the audio.
+pub fn prompt_base(command_prompt: bool, initial_prompt: &str, use_vocabulary: bool, terms: &[String]) -> String {
+    let user = user_prompt(initial_prompt, use_vocabulary, terms);
+    match (command_prompt, user.is_empty()) {
+        (false, _) => user,
+        (true, true) => COMMAND_PROMPT.to_string(),
+        (true, false) => format!("{COMMAND_PROMPT} {user}"),
+    }
+}
+
+/// The part of the user: `initial_prompt` and the vocabulary terms, cut to [`PROMPT_MAX_CHARS`].
+fn user_prompt(initial_prompt: &str, use_vocabulary: bool, terms: &[String]) -> String {
     let mut base = tail_chars(initial_prompt.trim(), PROMPT_MAX_CHARS);
     if !use_vocabulary {
         return base;
@@ -187,5 +206,24 @@ mod tests {
         assert_eq!(rep("Herr Müller, Herr Müllers, über müller", &r), "Herr Mueller, Herr Müllers, über Mueller");
         assert_eq!(rep("ich schreibe c++ code", &r), "ich schreibe C++ code");
         assert_eq!(rep("", &r), "");
+    }
+
+    #[test]
+    fn command_prompt_is_p3_and_comes_before_the_user_part() {
+        // the text of D12, 197 characters, within the limit of the prompt part
+        assert_eq!(COMMAND_PROMPT.chars().count(), 197);
+        assert!(COMMAND_PROMPT.starts_with("Liebe Frau Meier Komma neuer Absatz") && COMMAND_PROMPT.ends_with("Klammer zu Anführungszeichen."));
+        let terms = vec!["PostgreSQL".to_string(), "chezmoi".to_string()];
+        // off: exactly what it was before the setting
+        assert_eq!(prompt_base(false, "Diktat.", true, &terms), "Diktat. PostgreSQL, chezmoi");
+        assert_eq!(prompt_base(false, "", false, &terms), "");
+        // on: the command prompt, then the user part
+        assert_eq!(prompt_base(true, "", false, &[]), COMMAND_PROMPT);
+        assert_eq!(prompt_base(true, "Diktat.", true, &terms), format!("{COMMAND_PROMPT} Diktat. PostgreSQL, chezmoi"));
+        // the user part keeps its own limit, the command prompt does not take it away
+        let long = (0..100).map(|i| format!("Begriff{i}")).collect::<Vec<_>>();
+        let p = prompt_base(true, "", true, &long);
+        assert!(p.starts_with(COMMAND_PROMPT) && p.chars().count() <= COMMAND_PROMPT.chars().count() + 1 + PROMPT_MAX_CHARS, "{}", p.len());
+        assert_eq!(p, format!("{COMMAND_PROMPT} {}", prompt_base(false, "", true, &long)));
     }
 }

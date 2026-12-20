@@ -442,3 +442,7 @@ w38	*	recognizer	Der Satz endet, neuer Absatz. Hier geht es weiter.	Der Satz end
 w39	*	recognizer	Das ist ein Riesen-Fragezeichen für uns.	Das ist ein Riesen-Fragezeichen für uns.		a hyphenated noun after a determiner stays
 w40	AT	recognizer	Der Pegel steht bei Strich drei.	Der Pegel steht bei Strich drei.		bei Strich before a number is a mark on a scale
 w41	*	recognizer	Das ist falsch löscht, das letzte Wort.	Das ist		e01 form at the end of the dictation, where a scratch phrase counts (D7)
+w42	DE	recognizer	Die Nummer ist null ein sieben zwei drei vier fünf sechs sieben acht neun	Die Nummer ist 0172 3456789	D3	G7 part 3, Parakeet: a lone ein between two digits is the digit 1
+w43	AT	recognizer	Die Nummer ist null ein sieben zwei drei vier fünf sechs sieben acht neun	Die Nummer ist 01723456789	D3	G7 part 3: no Austrian mobile prefix, one digit string
+w44	*	recognizer	Die PIN ist vier ein sieben zwei.	Die PIN ist 4172.		G7 part 3: after a cue word
+w45	*	recognizer	Ich habe ein Haus und ein zwei Tage Zeit.	Ich habe ein Haus und ein zwei Tage Zeit.		G7 part 3: the article and a count stay

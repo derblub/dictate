@@ -27,12 +27,21 @@
 //! Replacements and the prompt rule live in `dictate-finish` (phase 1, block 5); `prompt_base` reads the configuration.
 
 use crate::config::Config;
+use dictate_finish::lang::Language;
 pub use dictate_finish::vocabulary::{replace, PROMPT_MAX_CHARS};
 
 /// Fester Prompt-Teil für Whisper: `initial_prompt` und (bei eingeschaltetem Vokabular) die Begriffe, durch Kommas
 /// getrennt, gekürzt auf [`PROMPT_MAX_CHARS`] an einer Begriffsgrenze.
 pub fn prompt_base(cfg: &Config) -> String {
-    dictate_finish::vocabulary::prompt_base(&cfg.initial_prompt, cfg.features.vocabulary, &cfg.vocabulary.terms)
+    prompt_for_language(cfg, &cfg.language)
+}
+
+/// [`prompt_base`] for a session in `language` (a profile may name another than `cfg.language`). The prompt of the
+/// German command words (`command_prompt`, decision D12) is only for German dictation: for English or `auto` it would
+/// steer the recognizer toward German.
+pub fn prompt_for_language(cfg: &Config, language: &str) -> String {
+    let command_prompt = cfg.command_prompt && Language::from_code(language) == Language::German;
+    dictate_finish::vocabulary::prompt_base(command_prompt, &cfg.initial_prompt, cfg.features.vocabulary, &cfg.vocabulary.terms)
 }
 
 #[cfg(test)]
@@ -57,5 +66,14 @@ mod tests {
         c.features.vocabulary = false;
         c.initial_prompt = "Nur das.".into();
         assert_eq!(prompt_base(&c), "Nur das.");
+    }
+
+    #[test]
+    fn prompt_base_adds_the_command_prompt_only_when_asked() {
+        let mut c = Config::default();
+        assert_eq!(prompt_base(&c), "");
+        c.command_prompt = true;
+        assert_eq!(prompt_base(&c), dictate_finish::vocabulary::COMMAND_PROMPT);
+        assert_eq!(prompt_for_language(&c, "en"), "");
     }
 }

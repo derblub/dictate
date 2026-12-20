@@ -127,6 +127,9 @@ pub enum Rule {
     /// G6: a recognizer digit token right after another one is part of a digit sequence (`066 412 3456 Euro`), never an
     /// amount (number stage)
     DigitGroups,
+    /// G7 part 3: a lone `ein` between two spoken digits is the digit 1 (`null ein sieben …`, how Parakeet writes `null
+    /// eins sieben …`); never before a noun, at the start or at the end of a digit string (number stage)
+    DigitEin,
     /// G6, decision of 19.12.2026: in Switzerland the thousands groups of recognizer digits take the apostrophe
     /// (`25.000` → `25'000`; number stage)
     SwissGroups,
@@ -174,6 +177,7 @@ impl Rule {
         Rule::CommaBeforeKomma,
         Rule::GluedCurrency,
         Rule::DigitGroups,
+        Rule::DigitEin,
         Rule::SwissGroups,
         Rule::GluedWord,
         Rule::HyphenGlue,
