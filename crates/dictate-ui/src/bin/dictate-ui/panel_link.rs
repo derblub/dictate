@@ -1,0 +1,438 @@
+// Copyright (C) 2026 Daniel Kurdoghlian
+// Pushing Pixels, Vienna <https://pushingpixels.at>
+//
+// This program is free software; you can redistribute it and/or modify it
+// under the terms of the GNU General Public License as published by the Free
+// Software Foundation; either version 3 of the License, or (at your option)
+// any later version.
+//
+// This program is distributed in the hope that it will be useful, but
+// WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+// or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+// for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, see <https://www.gnu.org/licenses>.
+//
+// Additional permission under GNU GPL version 3 section 7
+//
+// If you modify this Program, or any covered work, by linking or combining
+// it with NVIDIA CUDA (the libraries of the NVIDIA CUDA Toolkit, such as
+// libcudart, libcublas and libcublasLt, and the CUDA driver library libcuda
+// of the NVIDIA driver) (or a modified version of that library), containing
+// parts covered by the terms of the NVIDIA CUDA Toolkit End User License
+// Agreement or the NVIDIA Driver License Agreement, the licensors of this
+// Program grant you additional permission to convey the resulting work.
+
+//! The server part of the panel session on `ui.sock` (phase 1, block 9c-2b of `PLAN-phase-1-core-split.md`): the
+//! control socket ([`crate::link::CtlServer`], peer uid checked) hands a connection whose first line is JSON to
+//! [`accept`]. Only `panel_open` starts a session; every other request on a fresh connection gets `no panel session`. A
+//! session has a reader thread (requests to the main thread as [`LinkMsg`]) and a writer thread (replies and the event
+//! `closed`); the automaton `ui::panel_link` decides on the main thread. Reading the selection first checks over niri
+//! that the focused window is the panel window of the session's process ([`check_window`]), then reads PRIMARY on the
+//! output thread; Copy goes to the output thread as well.
+//!
+//! Only names of requests, session numbers, sizes and durations are logged, never a text.
+
+use crate::link::Msg;
+use crate::output::{OutTx, Still};
+use crate::ui::panel_link::{Effect, PanelLink, Reply};
+use dictate_guard::{wipe, wipe_bytes, SecretText};
+use dictate_socket::panel::{self as wire, Closed, Request};
+use dictate_socket::server::{err, write_line, Lines, Next};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tracing::{debug, info, warn};
+
+/// Longest wait for the focus check: the panel shows its window right before it asks for the text, and niri may take
+/// up to 1.5 s for an answer under load (`niri.rs`)
+const FOCUS_WAIT: Duration = Duration::from_secs(3);
+/// Pause between two focus checks
+const FOCUS_EVERY: Duration = Duration::from_millis(100);
+/// Longest wait for the output thread when reading or copying (a running dictation job goes first)
+const OUTPUT_WAIT: Duration = Duration::from_secs(10);
+/// Write timeout of a session's replies
+const WRITE: Duration = Duration::from_secs(5);
+
+/// Messages of the session threads to the main thread
+pub enum LinkMsg {
+    /// `panel_open` on connection `id` of process `pid`; `out` writes on it
+    Open { id: u64, pid: u32, kind: String, out: Writer },
+    /// A further request of connection `id`
+    Req { id: u64, req: Request },
+    /// Connection `id` is closed (`idle`: no request for `IDLE`)
+    Gone { id: u64, idle: bool },
+    /// Result of the window check and the read of the selection
+    ReadDone { id: u64, res: Result<SecretText, String> },
+    /// Result of a copy
+    CopyDone { id: u64, res: Result<(), String> },
+}
+
+enum Out {
+    Line(Value),
+    Close(Closed),
+    End,
+}
+
+/// The writing end of a session connection; dropping the last one also hangs up
+#[derive(Clone)]
+pub struct Writer(mpsc::Sender<Out>);
+
+impl Writer {
+    /// Write one reply (wiped after writing)
+    pub fn reply(&self, v: Value) {
+        let _ = self.0.send(Out::Line(v));
+    }
+
+    /// Send the event `closed` and hang up
+    pub fn close(&self, reason: Closed) {
+        let _ = self.0.send(Out::Close(reason));
+    }
+
+    /// Hang up after the replies before
+    pub fn end(&self) {
+        let _ = self.0.send(Out::End);
+    }
+}
+
+/// The automaton with the writers of its connections: carries out the effects on the sockets itself and returns the
+/// others (output, the overlay's own panels, read, copy, Replace) to the main thread
+#[derive(Default)]
+pub struct Sessions {
+    link: PanelLink,
+    writers: HashMap<u64, Writer>,
+    /// The connection of the open session (0: none), for the helper threads: they check it right before they read the
+    /// selection or fill the clipboard, so nothing happens for a session that ended meanwhile (lock, close)
+    current: Arc<AtomicU64>,
+}
+
+impl Sessions {
+    /// The number of the open session as the helper threads see it
+    pub fn current(&self) -> Arc<AtomicU64> {
+        self.current.clone()
+    }
+
+    /// Is a session open?
+    pub fn is_open(&self) -> bool {
+        self.link.is_open()
+    }
+
+    /// A message of the session threads. `own_open`: the overlay shows or opens a panel itself; `locked`: the desktop is
+    /// locked
+    pub fn handle(&mut self, m: LinkMsg, own_open: bool, locked: bool) -> Vec<Effect> {
+        let effects = match m {
+            LinkMsg::Open { id, pid, kind, out } => {
+                info!("panel session {id}: open asked");
+                self.writers.insert(id, out);
+                self.link.open(id, pid, &kind, own_open, locked)
+            }
+            LinkMsg::Req { id, req } => {
+                debug!("panel session {id}: {}", req.name());
+                self.link.request(id, req)
+            }
+            LinkMsg::Gone { id, idle } => {
+                let effects = self.link.gone(id, idle);
+                if self.writers.contains_key(&id) {
+                    info!("panel session {id}: {}", if idle { "idle, closed" } else { "the panel hung up" });
+                }
+                effects
+            }
+            LinkMsg::ReadDone { id, res } => self.link.read_done(id, res),
+            LinkMsg::CopyDone { id, res } => self.link.copy_done(id, res),
+        };
+        self.route(effects)
+    }
+
+    /// The desktop was locked: the session ends with `closed` `locked`
+    pub fn lock(&mut self) -> Vec<Effect> {
+        let effects = self.link.lock();
+        self.route(effects)
+    }
+
+    /// The overlay is asked for a panel of its own: an open session ends (`another_panel`); `true` if one was open
+    pub fn own_panel_asked(&mut self) -> (bool, Vec<Effect>) {
+        let (open, effects) = self.link.own_panel_asked();
+        (open, self.route(effects))
+    }
+
+    fn route(&mut self, effects: Vec<Effect>) -> Vec<Effect> {
+        let mut rest = Vec::new();
+        for e in effects {
+            match e {
+                Effect::Reply { id, reply } => {
+                    if let Some(w) = self.writers.get(&id) {
+                        w.reply(match reply {
+                            Reply::Opened(n) => {
+                                info!("panel session {n}: open");
+                                wire::opened(n)
+                            }
+                            Reply::Ok => wire::ok(),
+                            Reply::Read { source, text } => wire::read_reply(source, text),
+                            Reply::Error(e) => err(e),
+                        });
+                    }
+                }
+                Effect::Refuse { id, error } => {
+                    if let Some(w) = self.writers.remove(&id) {
+                        info!("panel session {id}: refused: {error}");
+                        w.reply(err(error));
+                        w.end();
+                    }
+                }
+                Effect::Close { id, reason } => {
+                    if let Some(w) = self.writers.remove(&id) {
+                        info!("panel session {id}: closed ({})", reason.as_str());
+                        w.close(reason);
+                    }
+                }
+                Effect::End { id } => {
+                    if let Some(w) = self.writers.remove(&id) {
+                        info!("panel session {id}: closed by the panel");
+                        w.end();
+                    }
+                }
+                other => rest.push(other),
+            }
+        }
+        // a connection that is not the session any more (it hung up) keeps no writer
+        let cur = self.link.current();
+        self.writers.retain(|id, _| Some(*id) == cur);
+        self.current.store(cur.unwrap_or(0), Ordering::SeqCst);
+        rest
+    }
+}
+
+/// Number of the next connection (and session)
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// A connection of the user (uid checked) whose first line `line` is JSON. The line is wiped here
+pub fn accept(stream: UnixStream, line: &mut String, tx: &async_channel::Sender<Msg>) {
+    let req = Request::parse(line.as_bytes());
+    wipe(line);
+    let kind = match req {
+        Ok(Request::Open { kind }) => kind,
+        Ok(r) => {
+            info!("panel session: {} refused, the connection has no session", r.name());
+            let _ = write_line(&stream, &err(wire::NO_SESSION));
+            return;
+        }
+        Err(_) => {
+            info!("panel session: a request without a session refused");
+            let _ = write_line(&stream, &err(wire::NO_SESSION));
+            return;
+        }
+    };
+    let pid = match dictate_socket::peer_pid(&stream) {
+        Ok(p) => p,
+        Err(e) => {
+            warn!("panel session: no peer process id ({e}), refused");
+            let _ = write_line(&stream, &err("no process id of the panel"));
+            return;
+        }
+    };
+    let (Ok(read), Ok(write)) = (stream.try_clone(), stream.try_clone()) else { return };
+    let id = NEXT.fetch_add(1, Ordering::Relaxed) + 1;
+    let (otx, orx) = mpsc::channel();
+    let out = Writer(otx);
+    if let Err(e) = std::thread::Builder::new().name("panel-out".into()).spawn(move || writer(write, orx)) {
+        warn!("panel session: cannot start a thread: {e}");
+        return;
+    }
+    // first the opening, then the reader: its requests come after it in the same channel
+    if tx.send_blocking(Msg::Link(LinkMsg::Open { id, pid, kind, out: out.clone() })).is_err() {
+        out.end();
+        return;
+    }
+    let tx = tx.clone();
+    if let Err(e) = std::thread::Builder::new().name("panel-in".into()).spawn(move || reader(read, id, out, tx)) {
+        warn!("panel session: cannot start a thread: {e}");
+    }
+    drop(stream);
+}
+
+fn writer(stream: UnixStream, rx: mpsc::Receiver<Out>) {
+    let _ = stream.set_write_timeout(Some(WRITE));
+    for o in rx {
+        match o {
+            Out::Line(mut v) => {
+                let r = write_line(&stream, &v);
+                wire::wipe_value(&mut v);
+                if r.is_err() {
+                    break;
+                }
+            }
+            Out::Close(reason) => {
+                let _ = write_line(&stream, &reason.event());
+                break;
+            }
+            Out::End => break,
+        }
+    }
+    let _ = stream.shutdown(std::net::Shutdown::Both);
+}
+
+fn reader(stream: UnixStream, id: u64, out: Writer, tx: async_channel::Sender<Msg>) {
+    let mut lines = Lines::new(stream);
+    loop {
+        let waited = Instant::now();
+        let msg = match lines.next(wire::IDLE) {
+            Next::Line(mut l) => {
+                let req = Request::parse(&l);
+                wipe_bytes(&mut l);
+                match req {
+                    Ok(req) => LinkMsg::Req { id, req },
+                    Err(e) => {
+                        out.reply(err(e));
+                        continue;
+                    }
+                }
+            }
+            Next::TooLong => {
+                out.reply(err("request too long"));
+                out.end();
+                LinkMsg::Gone { id, idle: false }
+            }
+            Next::End => LinkMsg::Gone { id, idle: waited.elapsed() >= wire::IDLE },
+        };
+        let gone = matches!(msg, LinkMsg::Gone { .. });
+        if tx.send_blocking(Msg::Link(msg)).is_err() || gone {
+            return;
+        }
+    }
+}
+
+/// Is the focused window the panel window (`app_id` of `dictate-gtk-panel`) of process `pid`? Asked again until
+/// [`FOCUS_WAIT`], because the panel asks for the text right after it showed its window
+pub fn check_window(pid: u32, focus_is: &dyn Fn(u32) -> Result<bool, String>) -> Result<(), String> {
+    let until = Instant::now() + FOCUS_WAIT;
+    loop {
+        let answer = focus_is(pid);
+        if let Err(e) = &answer {
+            debug!("panel session: niri: {e}");
+        }
+        match answer {
+            Ok(true) => return Ok(()),
+            _ if Instant::now() < until => std::thread::sleep(FOCUS_EVERY),
+            Ok(false) => return Err("The panel window does not have the focus".into()),
+            Err(_) => return Err("Cannot check the panel window over niri".into()),
+        }
+    }
+}
+
+/// The error of a read or copy whose session ended before it began
+pub const ENDED: &str = crate::output::ENDED;
+
+/// Longest time of a request of the panel that the overlay may need to answer: `read` (the window check, then the text
+/// output; see [`dictate_socket::panel::REPLY_WAIT`])
+const READ_WORST_CASE: Duration = Duration::from_millis(
+    FOCUS_WAIT.as_millis() as u64
+        // the last question starts just before FOCUS_WAIT is over and may take the write and the read timeout of niri
+        + 2 * crate::niri::TIMEOUT.as_millis() as u64
+        + FOCUS_EVERY.as_millis() as u64
+        + OUTPUT_WAIT.as_millis() as u64
+        + crate::selection::TIMEOUT.as_millis() as u64,
+);
+/// What the panel waits for a reply beyond [`READ_WORST_CASE`]: the Wayland round trip of the output thread and the
+/// scheduling of the threads, which no timeout limits
+const RESERVE: Duration = Duration::from_secs(5);
+// the panel must not give up (and hang up) before the overlay can have answered; a longer server side breaks the build
+const _: () = assert!(
+    wire::REPLY_WAIT.as_millis() >= READ_WORST_CASE.as_millis() + RESERVE.as_millis(),
+    "REPLY_WAIT of the panel is shorter than the slowest reply of the overlay"
+);
+
+/// Window check, then the selection, for session `id` (`read` reads PRIMARY); nothing is read once `id` is no longer
+/// the open session (`current`), checked right before the read
+pub fn read_for(
+    id: u64,
+    pid: u32,
+    current: &AtomicU64,
+    focus_is: &dyn Fn(u32) -> Result<bool, String>,
+    read: &dyn Fn() -> Result<SecretText, String>,
+) -> Result<SecretText, String> {
+    check_window(pid, focus_is)?;
+    if current.load(Ordering::SeqCst) != id {
+        return Err(ENDED.into());
+    }
+    read()
+}
+
+/// Fill the clipboard for session `id` (`copy`), unless it is no longer the open session (`current`)
+pub fn copy_for(id: u64, current: &AtomicU64, text: SecretText, copy: &dyn Fn(SecretText) -> Result<(), String>) -> Result<(), String> {
+    if current.load(Ordering::SeqCst) != id {
+        return Err(ENDED.into());
+    }
+    copy(text)
+}
+
+/// Is session `id` still the open one? The output thread asks right before it reads or copies (review of block 9c-2b-1,
+/// N3: a lock that comes while the request waits behind a dictation job stops it)
+fn still_of(id: u64, current: &Arc<AtomicU64>) -> Still {
+    let current = current.clone();
+    Arc::new(move || current.load(Ordering::SeqCst) == id)
+}
+
+/// What the read helper thread does: the window check with the `app_id` of the panel (`focus_is` gets it and the
+/// process), then the selection (`read_primary` gets the check of the output thread); a seam for the tests, which must
+/// never ask the real niri
+pub fn read_task(
+    id: u64,
+    pid: u32,
+    current: &Arc<AtomicU64>,
+    focus_is: &dyn Fn(&str, u32) -> Result<bool, String>,
+    read_primary: &dyn Fn(Still) -> Result<SecretText, String>,
+) -> Result<SecretText, String> {
+    let still = still_of(id, current);
+    read_for(id, pid, current, &|pid| focus_is(dictate_gtk_panel::APP_ID, pid), &|| read_primary(still.clone()))
+}
+
+/// What the copy helper thread does (see [`read_task`])
+pub fn copy_task(id: u64, current: &Arc<AtomicU64>, text: SecretText, copy: &dyn Fn(SecretText, Still) -> Result<(), String>) -> Result<(), String> {
+    let still = still_of(id, current);
+    copy_for(id, current, text, &|t| copy(t, still.clone()))
+}
+
+/// [`Effect::StartRead`]: window check, then PRIMARY, in a helper thread
+pub fn start_read(id: u64, pid: u32, current: Arc<AtomicU64>, out: Option<OutTx>, tx: async_channel::Sender<Msg>) {
+    let spawned = std::thread::Builder::new().name("panel-read".into()).spawn(move || {
+        let t = Instant::now();
+        let res = match out {
+            None => Err("The text output is not running".to_string()),
+            Some(out) => read_task(id, pid, &current, &crate::niri::focus_is, &|still| out.read_primary(OUTPUT_WAIT, still)),
+        };
+        match &res {
+            Ok(text) => info!("panel session {id}: selection read, {} chars in {} ms", text.as_str().chars().count(), t.elapsed().as_millis()),
+            Err(e) => info!("panel session {id}: no selection: {e}"),
+        }
+        let _ = tx.send_blocking(Msg::Link(LinkMsg::ReadDone { id, res }));
+    });
+    if let Err(e) = spawned {
+        warn!("panel session: cannot start a thread: {e}");
+    }
+}
+
+/// [`Effect::StartCopy`] in a helper thread
+pub fn start_copy(id: u64, text: SecretText, current: Arc<AtomicU64>, out: Option<OutTx>, tx: async_channel::Sender<Msg>) {
+    let spawned = std::thread::Builder::new().name("panel-copy".into()).spawn(move || {
+        let chars = text.as_str().chars().count();
+        let res = match out {
+            None => Err("The text output is not running".to_string()),
+            Some(out) => copy_task(id, &current, text, &|t, still| out.copy(t, OUTPUT_WAIT, still).map_err(|e| format!("Cannot copy: {e}"))),
+        };
+        if res.is_ok() {
+            info!("panel session {id}: copied {chars} chars");
+        }
+        let _ = tx.send_blocking(Msg::Link(LinkMsg::CopyDone { id, res }));
+    });
+    if let Err(e) = spawned {
+        warn!("panel session: cannot start a thread: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests;

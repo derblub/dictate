@@ -100,7 +100,9 @@ pub trait Clip: Send + 'static {
 
 impl Clip for OutTx {
     fn copy(&self, text: SecretText) -> Result<(), String> {
-        OutTx::copy(self, text, COPY_WAIT)
+        // no check on the output thread here: the diagnosis checks its `gen` itself right before (`copy`); the check of the
+        // output thread (review of block 9c-2b-1, N3) is for the text actions and the panel session
+        OutTx::copy(self, text, COPY_WAIT, std::sync::Arc::new(|| true))
     }
 }
 

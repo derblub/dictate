@@ -308,7 +308,7 @@ fn connection(stream: UnixStream, service: &Service, handler: &dyn Handler) {
         }
     }
     let Ok(read) = stream.try_clone() else { return };
-    let mut lines = Lines { stream: read, pending: Vec::new() };
+    let mut lines = Lines::new(read);
     loop {
         let mut line = match lines.next(IDLE) {
             Next::Line(l) => l,
@@ -333,13 +333,14 @@ fn connection(stream: UnixStream, service: &Service, handler: &dyn Handler) {
 }
 
 /// Request lines of one connection: one deadline per line, counted from the moment the server waits for it, however the
-/// client spreads its bytes. Bytes after a newline wait for the next line; everything read is wiped after use.
-struct Lines {
+/// client spreads its bytes. Bytes after a newline wait for the next line; everything read is wiped after use. Also the
+/// reader of both ends of the panel session ([`crate::panel`]).
+pub struct Lines {
     stream: UnixStream,
     pending: Vec<u8>,
 }
 
-enum Next {
+pub enum Next {
     /// A line with its newline (without one if the client closed after it)
     Line(Vec<u8>),
     /// Longer than [`MAX_LINE`]
@@ -349,7 +350,13 @@ enum Next {
 }
 
 impl Lines {
-    fn next(&mut self, limit: Duration) -> Next {
+    /// Lines read from `stream` (its read timeout is set for each read)
+    pub fn new(stream: UnixStream) -> Lines {
+        Lines { stream, pending: Vec::new() }
+    }
+
+    /// The next line, within `limit`
+    pub fn next(&mut self, limit: Duration) -> Next {
         let deadline = Instant::now() + limit;
         let mut chunk = vec![0u8; 8192];
         let next = loop {

@@ -888,7 +888,7 @@ Environment variables:
 | `DICTATE_LOG` | log filter in `tracing` syntax (for example `debug`), replaces the default level |
 | `DICTATE_NO_FALLBACK=1` | no automatic switch to Parakeet when CUDA is missing (since the next release, see [Models and engines](#automatic-fallback-without-cuda)) |
 | `DICTATE_SOCKET` | path of the daemon's control socket instead of `$XDG_RUNTIME_DIR/dictate/control.sock` |
-| `DICTATE_UI_SOCKET` | path of the overlay's control socket (the hotkey commands) instead of `$XDG_RUNTIME_DIR/dictate/ui.sock` |
+| `DICTATE_UI_SOCKET` | path of the overlay's control socket (the hotkey commands and the panel session of the text actions) instead of `$XDG_RUNTIME_DIR/dictate/ui.sock` |
 | `DICTATE_TEXT_SOCKET` | for the daemon: the socket of an own `dictate-text` instead of `$XDG_RUNTIME_DIR/dictate-text.sock` (see [AI post-processing](#ai-post-processing)) |
 | `DICTATE_ACTIONS_SOCKET` | for the daemon: the socket of an own `dictate-actions` instead of `$XDG_RUNTIME_DIR/dictate-actions.sock` (see [Text actions](#text-actions-on-the-selection)) |
 | `DICTATE_SETTINGS_LOCK` | path of the settings window's lock file (one window at a time) instead of `$XDG_RUNTIME_DIR/dictate/settings.lock` |

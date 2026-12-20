@@ -46,6 +46,7 @@ use crate::output::{Done, Output};
 use crate::overlay::Overlay;
 use crate::pal::{Origin, PalIo, PalMsg};
 use crate::panel::{PanelUi, UiEv};
+use crate::panel_link::{LinkMsg, Sessions};
 use crate::protocol::{self, Event, State};
 use crate::ui::boot_hint::{self, Asker, Next, Timing};
 use crate::ui::cmdpal::{self, CmdPal, Lane, VoicePhase};
@@ -209,6 +210,8 @@ struct App {
     voice: VoiceOwner,
     /// The daemon's control socket, resolved once at start
     sock: PathBuf,
+    /// The panel session of a panel program on `ui.sock` (`panel_link.rs`, block 9c-2b)
+    sessions: Sessions,
 }
 
 type Shared = Rc<RefCell<App>>;
@@ -278,6 +281,7 @@ pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs) 
         out_cfg: OutCfg::default(),
         panel: Panel::new(),
         panel_ui: None,
+        sessions: Sessions::default(),
         act,
         opening: None,
         open_cancelled: false,
@@ -469,6 +473,7 @@ fn handle_msg(this: &Shared, msg: Msg) {
             }
         }
         Msg::Act(m) => act_msg(this, m),
+        Msg::Link(m) => link_msg(this, m),
         Msg::Diag(m) => diag_msg(this, m),
         Msg::Panel(ev) => panel_ev(this, ev),
         Msg::Lock(ev) => {
@@ -1018,7 +1023,7 @@ fn render(this: &Shared) {
 
 /// Boot-Hinweis nur, wenn das Overlay sonst nichts zeigt, kein Panel offen und die Sitzung nicht gesperrt ist
 fn overlay_free(a: &App) -> bool {
-    a.notice.is_none() && !a.in_flight() && !a.panel.is_open() && !a.diag.is_open() && !a.cmdpal.is_open() && a.opening.is_none() && !session_locked(a)
+    a.notice.is_none() && !a.in_flight() && !own_panel_open(a) && !a.sessions.is_open() && !session_locked(a)
 }
 
 /// Nach `after` den Daemon fragen, ob der vorige Boot unsauber endete (`diag_boot_hint`), in einem Hilfsthread
@@ -1148,6 +1153,9 @@ fn stop_polling(this: &Shared) {
 /// Mod+I: offen schließt; zu: erst den Fokus merken (Hilfsthread), dann öffnen. Eine offene Diagnose oder Palette
 /// schließt nur (ein Panel zur Zeit)
 fn actions_key(this: &Shared) {
+    if session_closed_for_own_panel(this, "text actions") {
+        return;
+    }
     if this.borrow().diag.is_open() {
         info!("text actions: the diagnosis is open, closing it");
         let effects = this.borrow_mut().diag.close();
@@ -1198,7 +1206,8 @@ fn act_msg(this: &Shared, m: ActMsg) {
                 if mine {
                     a.opening = None;
                 }
-                let go = mine && !std::mem::take(&mut a.open_cancelled) && !session_locked(&a) && !a.diag.is_open() && !a.cmdpal.is_open();
+                let go =
+                    mine && !std::mem::take(&mut a.open_cancelled) && !session_locked(&a) && !a.diag.is_open() && !a.cmdpal.is_open() && !a.sessions.is_open();
                 if go && !a.panel.is_open() {
                     info!("text actions: opening (window {})", if target.window.is_some() { "known" } else { "unknown" });
                     a.panel.toggle(target, now)
@@ -1301,6 +1310,10 @@ fn locked(this: &Shared, reason: crate::ui::lock::Reason) {
         a.panel.close()
     };
     apply_panel(this, effects);
+    // the panel session of a panel program ends (`closed` `locked`); its read, copy or Replace that ends later goes
+    // nowhere
+    let effects = this.borrow_mut().sessions.lock();
+    apply_link(this, effects);
     // die Diagnose ebenso (legt einen laufenden Aufruf auf, `diag_clear` ging schon oben)
     let effects = this.borrow_mut().diag.close();
     apply_diag(this, effects);
@@ -1313,6 +1326,98 @@ fn locked(this: &Shared, reason: crate::ui::lock::Reason) {
 /// Sitzung gerade gesperrt (dann öffnet das Panel nicht, auch nicht über den Steuer-Socket)
 fn session_locked(a: &App) -> bool {
     a.logind.as_ref().is_some_and(Logind::locked)
+}
+
+/// Replace of the text actions (the built-in panel or a panel session): queue an output job that types `text` into
+/// `window` once it has the focus again; returns the notice
+fn queue_replace(a: &mut App, text: String, window: u64) -> (String, NoticeKind) {
+    let chars = text.chars().count() as u64;
+    let id = a.queue.push_replace(text, window);
+    a.replaces.insert(id, chars);
+    info!("text actions: replace queued as output job {id} ({chars} chars)");
+    a.pump_output();
+    (format!("Replacing {}. Mod+Ctrl+E stops", crate::ui::panel::plural(chars, "character", "characters")), NoticeKind::Info)
+}
+
+// --- Panel session of a panel program on `ui.sock` (block 9c-2b) -------------------------------------------------
+
+/// Does the overlay show a panel of its own, or is it opening one?
+fn own_panel_open(a: &App) -> bool {
+    a.panel.is_open() || a.diag.is_open() || a.cmdpal.is_open() || a.opening.is_some()
+}
+
+/// A shortcut of a panel of the overlay while a panel session is open: the session ends and nothing opens (one panel
+/// at a time). `true` if a session was open
+fn session_closed_for_own_panel(this: &Shared, what: &str) -> bool {
+    let (open, effects) = this.borrow_mut().sessions.own_panel_asked();
+    if open {
+        info!("{what}: a panel program is open, closing it");
+    }
+    apply_link(this, effects);
+    open
+}
+
+fn link_msg(this: &Shared, m: LinkMsg) {
+    let effects = {
+        let mut a = this.borrow_mut();
+        let (own, locked) = (own_panel_open(&a), session_locked(&a));
+        a.sessions.handle(m, own, locked)
+    };
+    apply_link(this, effects);
+}
+
+/// The effects of the panel session that are not writes on its socket
+fn apply_link(this: &Shared, effects: Vec<crate::ui::panel_link::Effect>) {
+    use crate::ui::panel_link::Effect as E;
+    let mut close_own = false;
+    let mut notices = vec![];
+    {
+        let mut a = this.borrow_mut();
+        let a = &mut *a;
+        for e in effects {
+            match e {
+                // while a session is open its window has the focus: dictation output waits, as for the built-in panel
+                E::Output { blocked } => {
+                    if let Some(o) = &a.out {
+                        o.set_panel_visible(blocked);
+                    }
+                }
+                E::CloseOwn => close_own = true,
+                E::StartRead { id, pid } => crate::panel_link::start_read(id, pid, a.sessions.current(), a.out.as_ref().map(Output::handle), a.tx.clone()),
+                E::StartCopy { id, text } => crate::panel_link::start_copy(id, text, a.sessions.current(), a.out.as_ref().map(Output::handle), a.tx.clone()),
+                E::Replace { text, window } => notices.push(queue_replace(a, text.as_str().to_string(), window)),
+                // written by `Sessions` itself
+                E::Reply { .. } | E::Refuse { .. } | E::Close { .. } | E::End { .. } => {}
+            }
+        }
+    }
+    if close_own {
+        close_own_panels(this);
+    }
+    for (t, k) in notices {
+        notice(this, t, k);
+    }
+}
+
+/// A panel session was asked for while the overlay shows or opens a panel itself: that panel closes (one panel at a
+/// time; the session is refused)
+fn close_own_panels(this: &Shared) {
+    if this.borrow().diag.is_open() {
+        let effects = this.borrow_mut().diag.close();
+        apply_diag(this, effects);
+    }
+    if this.borrow().cmdpal.is_open() {
+        let effects = this.borrow_mut().cmdpal.close();
+        apply_pal(this, effects);
+    }
+    if this.borrow().panel.is_open() {
+        let effects = this.borrow_mut().panel.close();
+        apply_panel(this, effects);
+    }
+    let mut a = this.borrow_mut();
+    if a.opening.is_some() {
+        a.open_cancelled = true;
+    }
 }
 
 /// Folgen des Automaten ausführen, dann den Zeitgeber neu stellen
@@ -1340,14 +1445,7 @@ fn apply_panel(this: &Shared, effects: Vec<Effect>) {
                 Effect::CancelRun { id } => a.act.cancel(id),
                 Effect::Clear => a.act.clear(),
                 Effect::Copy { gen, id, block } => a.act.copy(gen, id, block),
-                Effect::Replace { text, window } => {
-                    let chars = text.chars().count() as u64;
-                    let id = a.queue.push_replace(text, window);
-                    a.replaces.insert(id, chars);
-                    info!("text actions: replace queued as output job {id} ({chars} chars)");
-                    notices.push((format!("Replacing {}. Mod+Ctrl+E stops", crate::ui::panel::plural(chars, "character", "characters")), NoticeKind::Info));
-                    a.pump_output();
-                }
+                Effect::Replace { text, window } => notices.push(queue_replace(a, text, window)),
                 Effect::Show => {
                     // vor dem Zeigen: der Ausgabe-Thread schreibt ab jetzt nichts mehr (Fokus beim Panel)
                     if let Some(o) = &a.out {
@@ -1539,6 +1637,9 @@ fn apply_diag(this: &Shared, effects: Vec<diag_panel::Effect>) {
 /// Mod+Shift+I (`dictate-ui diagnose`): offene Diagnose schließt; ein offenes (oder sich öffnendes) Panel der
 /// Textaktionen schließt nur (wie unter Awesome); zu: öffnen, außer die Sitzung ist gesperrt
 fn diagnose_key(this: &Shared) {
+    if session_closed_for_own_panel(this, "diagnose") {
+        return;
+    }
     let now = Instant::now();
     let mut refused = false;
     let (pe, de) = {
@@ -1641,6 +1742,9 @@ fn schedule_diag(this: &Shared) {
 /// schließt nur (ein Panel zur Zeit); zu: Fokus und Kontext im Hilfsthread holen, dann öffnen, außer die Sitzung ist
 /// gesperrt
 fn palette_key(this: &Shared) {
+    if session_closed_for_own_panel(this, "palette") {
+        return;
+    }
     let mut refused = false;
     let (pe, de, ce) = {
         let mut a = this.borrow_mut();
@@ -1747,7 +1851,7 @@ fn pal_handoff(this: &Shared, intent: &'static str, h: Handoff, origin: Origin) 
     let now = Instant::now();
     let pe = {
         let mut a = this.borrow_mut();
-        if session_locked(&a) || a.opening.is_some() || a.panel.is_open() || a.diag.is_open() || a.cmdpal.is_open() {
+        if session_locked(&a) || own_panel_open(&a) || a.sessions.is_open() {
             info!("palette: {intent} not handed over (lock, shortcut or another panel came first)");
             return;
         }
@@ -1958,6 +2062,36 @@ fn schedule_pal(this: &Shared) {
 mod tests {
     use super::{format_error_notice, format_model_missing_notice};
     use crate::protocol::{BACKGROUND_LOAD_ERROR_PREFIX, GLOBAL_LOAD_PROFILE_ACTIVE_PREFIX, OPENING_MODEL_SETTINGS};
+
+    /// The body of `fn name` of this file (up to the next function at the left margin)
+    fn body(name: &str) -> String {
+        let src = include_str!("app.rs");
+        let src = &src[..src.find("#[cfg(test)]\nmod tests {").expect("tests module")];
+        let start = src.find(&format!("\nfn {name}(")).unwrap_or_else(|| panic!("fn {name}"));
+        let rest = &src[start + 1..];
+        rest[..rest[1..].find("\n}\n").map_or(rest.len(), |e| e + 3)].to_string()
+    }
+
+    /// Review of block 9c-2b-1, S5: the wiring of the panel session in `app.rs` needs a GTK main thread, so a test cannot
+    /// run it; the places that end a session or feed it are checked in the source, as `sources_stay_apart` does. The
+    /// behaviour of the automaton behind them is tested in `ui::panel_link` and `panel_link/tests.rs`
+    #[test]
+    fn the_panel_session_is_wired_into_the_lock_the_shortcuts_and_the_effects() {
+        // the lock ends the session and carries out what that means (hang up, free the text output)
+        let locked = body("locked");
+        let at = locked.find("sessions.lock()").expect("the lock ends the session");
+        assert!(locked[at..].contains("apply_link(this, effects)"), "the effects of the lock are carried out");
+        // a panel of the overlay ends it (one panel at a time)
+        assert!(body("session_closed_for_own_panel").contains("sessions.own_panel_asked()"));
+        // `panel_open` is decided with the state of the overlay: its own panels and the lock
+        let msg = body("link_msg");
+        assert!(msg.contains("own_panel_open(&a)") && msg.contains("session_locked(&a)") && msg.contains("sessions.handle(m, own, locked)"));
+        // read and copy run with the session of the automaton, the text output of the overlay and the way back
+        let apply = body("apply_link");
+        assert!(apply.contains("start_read(id, pid, a.sessions.current(), a.out.as_ref().map(Output::handle), a.tx.clone())"));
+        assert!(apply.contains("start_copy(id, text, a.sessions.current(), a.out.as_ref().map(Output::handle), a.tx.clone())"));
+        assert!(apply.contains("set_panel_visible(blocked)") && apply.contains("queue_replace(a, text.as_str().to_string(), window)"));
+    }
 
     #[test]
     fn model_missing_notice_keeps_short_e3a_copy_and_preserves_specific_e5_and_e6_messages() {

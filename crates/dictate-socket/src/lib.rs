@@ -42,6 +42,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
+pub mod panel;
 pub mod server;
 pub mod watch;
 // the guard of the test directories, shared by the tests of every crate (only for tests, std only)
@@ -60,6 +61,26 @@ pub fn own_uid() -> u32 {
 
 /// The uid of the process at the other end of a connection (`SO_PEERCRED`).
 pub fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
+    peer_cred(stream).map(|c| c.uid)
+}
+
+/// The process id of the other end of a connection, as it was when the connection was made (`SO_PEERCRED`); the panel
+/// session compares it with the process of the focused window ([`panel`]).
+pub fn peer_pid(stream: &UnixStream) -> std::io::Result<u32> {
+    peer_cred(stream).and_then(|c| pid_of(c.pid))
+}
+
+/// A process id of `SO_PEERCRED` as a number: a positive one only. The kernel reports 0 for a process outside of this
+/// process's PID namespace, and no window of a compositor has the process id 0, so a session of such a process could
+/// never pass the window check; it is refused here instead of by that coincidence (review of block 9c-2b-1, N4).
+pub fn pid_of(pid: libc::pid_t) -> std::io::Result<u32> {
+    match u32::try_from(pid) {
+        Ok(p) if p > 0 => Ok(p),
+        _ => Err(Error::new(ErrorKind::InvalidData, "no process id")),
+    }
+}
+
+fn peer_cred(stream: &UnixStream) -> std::io::Result<libc::ucred> {
     let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     // SAFETY: `cred` and `len` are valid for writing and `len` is the size of `cred`
@@ -67,7 +88,7 @@ pub fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
     if rc != 0 {
         return Err(Error::last_os_error());
     }
-    Ok(cred.uid)
+    Ok(cred)
 }
 
 /// `Ok` if the process at the other end runs as `uid`; an error of kind `PermissionDenied` ([`OTHER_USER`]) if not,
@@ -175,6 +196,12 @@ mod tests {
         let c = UnixStream::connect(&sock).unwrap();
         let (s, _) = l.accept().unwrap();
         assert_eq!(peer_uid(&c).unwrap(), own_uid());
+        assert_eq!(peer_pid(&s).unwrap(), std::process::id());
+        // a peer outside of the PID namespace has the id 0 (and a negative id is no process either)
+        assert_eq!(pid_of(1).unwrap(), 1);
+        for bad in [0, -1] {
+            assert_eq!(pid_of(bad).unwrap_err().kind(), ErrorKind::InvalidData, "{bad}");
+        }
         assert!(check(&c, own_uid()).is_ok());
         let e = check(&s, own_uid().wrapping_add(1)).unwrap_err();
         assert_eq!((e.kind(), e.to_string()), (ErrorKind::PermissionDenied, OTHER_USER.to_string()));

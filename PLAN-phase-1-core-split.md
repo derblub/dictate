@@ -136,18 +136,19 @@ The forbidden column is the end state. Rules marked with a block number become a
 | `dictate-ai` | lib | Provider client: ask, structured answer, model list, streamed deltas, cancel flag, capability caches (since block 8); re-exports `dictate-ai-config`, so a tool links one AI crate | `dictate-ai-config`, `dictate-net`, `serde_json`, `dirs` (`~/` in the key path), `unicode-segmentation` (grapheme boundaries of streamed answers) | `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-protocol` (from block 3); `dictate-config`, `dictate-models`, UI, Pulse (from block 8) |
 | `dictate-ai-config` | lib | The network-free part of the AI: `AiCfg` (the section `[ai]`), presets, `INPUT_GUARD`, `ASK_FRAME`, the default prompts of the modes, `BUILTIN_MODES` and the list of superseded prompts (PR #76). Split from `dictate-ai` in block 8 (see the decision there), so that the configuration and the front ends link the AI types without the network. Since block 9 also the reader of `[ai]` for the separate programs (`ai_from_value`) and the catalogue of the built-in text actions (`actions::BUILTIN`, `ACTION_PROMPTS`, the bounds of `[actions]`), which `dictate-config` re-exports | `serde`, `serde_json` (`expand_modes`, since block 8), `url` | every `dictate-*` crate, network, UI, Pulse; allow list (from block 8) |
 | `dictate-protocol` | lib | Wire types of the dictation socket (JSON lines), socket path, client, the control socket of the overlay (`ctl`, shared with `dictate-hotkey`); also the wire types `Source` (`act_grab`) and `OverlayCfg` (the `overlay` event), which block 7 moved here; the peer checks `peer` re-export those of `dictate-socket` (block 9) | `serde`, `serde_json`, `anyhow`, `dictate-guard`, `dictate-socket` (from block 9; brings `libc` and `tracing`, also into `dictate-hotkey` through this crate) | network (`dictate-net`, `url`, TLS crates), UI, engines, the core, the configuration, every tool crate (from block 7) |
-| `dictate-socket` | lib | The socket server and the peer checks that every program shares (from block 9, decision of 18.12.2026): the private directory of a socket or lock file, the uid of the other end (`SO_PEERCRED`), and the server of the tools (mode 0600 from the start, lock file, socket activation, uid check, connection slots, one deadline per line). `dictate-protocol` re-exports its checks; `dictate-text` serves on it, the later tools too | `dictate-guard`, `serde_json`, `libc`, `tracing` | everything else: no program, configuration, network, UI or audio server (allow list, from block 9) |
+| `dictate-socket` | lib | The socket server and the peer checks that every program shares (from block 9, decision of 18.12.2026): the private directory of a socket or lock file, the uid of the other end (`SO_PEERCRED`), and the server of the tools (mode 0600 from the start, lock file, socket activation, uid check, connection slots, one deadline per line); since block 9c-2b also the wire types and the panel's client of the panel session on the overlay's `ui.sock` (`panel`), and the process id of the other end. `dictate-protocol` re-exports its checks; `dictate-text` serves on it, the later tools too | `dictate-guard`, `serde_json`, `libc`, `tracing` | everything else: no program, configuration, network, UI or audio server (allow list, from block 9) |
 | `dictate-config` | lib | Dictation configuration: types, defaults, validation, reload kinds, file location, migration logic; it re-exports the catalogue of the built-in text actions (`actions::BUILTIN`, `ACTION_PROMPTS`), which lives in `dictate-ai-config` since block 9. Tool sections stay typed as before until their tool block, then opaque TOML (block 12 at the latest); the `[ai]` section is typed through `dictate-ai-config` until block 12 (see the decisions in blocks 7 and 8) | `serde`, `serde_json`, `toml`, `toml_edit`, `serde_path_to_error`, `dirs`, `url`, `dictate-models`, `dictate-protocol`, `dictate-finish` (profile type), `dictate-ai-config` (until block 12) | network (`dictate-net`, TLS crates), `dictate-ai` (from block 8), UI, engines, the core, Pulse, every tool crate (from block 7) |
 | `dictate-models` | lib | Model catalogue and file checks without loading anything (`CATALOG`, `Engine`, `find`, `default_vad_entry`, `Accepts`: what an engine kind takes, the one table behind the hints of the settings window and the capabilities of the engines); features `cuda` and `onnx` say how the build was made. The SHA-256 check stays in `dictate-settings` | `serde_json`, `dirs` | every other `dictate-*` crate, `whisper-rs`, `ort`, network, UI, Pulse (from block 7) |
 | `dictate-gtk-kit` | lib | Pieces of the Linux front ends that more than one program shares. Block 7 moved the colour palette, the pixel wave and the file helpers (no GTK needed, so the settings window links them without a GTK library); GTK code (layer-shell panel, keys, lock, markdown view) joins when a second GTK program needs it, in the blocks of the tools. **When GTK code moves in, the GTK parts go behind a cargo feature that `dictate-settings` and `dictate-egui-kit` do not enable, or the kit splits into a plain kit and a GTK kit** (those two deny `gtk4*`; the block that moves the code does that and relaxes no rule). **Block 9c took the split** (a feature holds in the unified workspace build, see block 9): the plain parts of the panels (`gate`, `markdown`, `panel`) are here, the GTK window is `dictate-gtk-panel` | `serde_json`, `libc`; `dictate-guard` for the tests | `dictate-core`, `dictate-engines`, `dictate-ai`, `dictate-protocol` (from block 7); `gtk4*`, `niri-ipc`, `dictate-gtk-panel` (from block 9) |
-| `dictate-gtk-panel` | lib | The GTK window of the panels of the overlay (since block 9c, decision of 19.12.2026 in block 9): shell with header, rows and buttons, stylesheet, key routing to the program's entries, height fit over the compositor calls the program passes in (`WindowSizer`), layout log | `gtk4`, `async-channel`, `tracing`, `dictate-gtk-kit`, `dictate-guard` | every program and tool crate, `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-models`, `dictate-ai*`, `dictate-protocol`, `dictate-socket`, `dictate-net`, `dictate-config`, `dictate-egui-kit`, network, Pulse, `niri-ipc`, egui (from block 9) |
+| `dictate-gtk-panel` | lib | The GTK window of the panels of the overlay and of `dictate-actions-panel` (since block 9c, decision of 19.12.2026 in block 9): shell with header, rows and buttons, stylesheet, key routing to the program's entries, height fit over the compositor calls the program passes in (`WindowSizer`), layout log | `gtk4`, `async-channel`, `tracing`, `dictate-gtk-kit`, `dictate-guard` | every program and tool crate, `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-models`, `dictate-ai*`, `dictate-protocol`, `dictate-socket`, `dictate-net`, `dictate-config`, `dictate-egui-kit`, network, Pulse, `niri-ipc`, egui (from block 9) |
 | `dictate-egui-kit` | lib | Theme, fonts, widgets, file watcher and layout trace of the settings windows | `egui`, `skrifa`, `dirs`, `libc`, `dictate-gtk-kit` (palette and wave) | as `dictate-gtk-kit` (from block 7) |
 | `dictate` (root) | bin + lib | Linux service and CLI: Pulse capture, pre-roll ring, socket server, history, bench, file transcription, simulate, dictation config, migration command | `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-protocol`, `dictate-guard`, `dictate-socket` (the hang-up watch, block 9c), `libpulse*`, `signal-hook`, `toml*`, `dirs`, `symphonia`, `rubato`, `hound` | `gtk4*`, `egui`, `eframe`, `niri-ipc` (from block 3); every tool crate (from block 8); `dictate-ai`, `dictate-net`, `rustls`, `socket2`, `httparse`, `webpki-roots` (from block 11) |
-| `dictate-ui` | bin (with a library of its parts without GTK, for the unit tests and for the tests of the root package that need both sides of a wire format) | Overlay, hold to talk, text output into the focused field | `dictate-protocol`, `dictate-config`, `dictate-gtk-kit`, `dictate-gtk-panel` (from block 9), `dictate-guard`, `gtk4*`, `niri-ipc`, `wayland-*` | `dictate-core`, `dictate-engines`, `dictate-net` (from block 7); `dictate-ai` (**from block 8**: the typed configuration links only `dictate-ai-config`, see block 8); every tool crate (from block 8) |
+| `dictate-ui` | bin (with a library of its parts without GTK, for the unit tests and for the tests of the root package that need both sides of a wire format) | Overlay, hold to talk, text output into the focused field; the panel session on `ui.sock` (block 9c-2b) | `dictate-protocol`, `dictate-config`, `dictate-gtk-kit`, `dictate-gtk-panel` (from block 9), `dictate-socket` (the wire types of the panel session, block 9c-2b), `dictate-guard`, `gtk4*`, `niri-ipc`, `wayland-*` | `dictate-core`, `dictate-engines`, `dictate-net` (from block 7); `dictate-ai` (**from block 8**: the typed configuration links only `dictate-ai-config`, see block 8); every tool crate (from block 8) |
 | `dictate-settings` | bin | Settings window of dictation only | `dictate-protocol`, `dictate-config`, `dictate-models`, `dictate-egui-kit`, `dictate-gtk-kit`, `dictate-guard` (filter kinds on the Actions page), `dictate-net` (model downloads only, separate from recognition), `dictate-ai-config` (until block 12: the window keeps the pages of the tools, section 2.4) | `dictate-core`, `dictate-engines`, every tool crate (from block 7); `dictate-ai` (**from block 8**: the AI page needs only the types of `dictate-ai-config`, `ai_models` and `ai_test` go through the daemon to `dictate-text`); `dictate-ai-config` (from block 12, when the tool pages have left the window); `dictate-gtk-panel` (from block 9) |
 | `dictate-hotkey` | bin | Short-lived client for niri bindings | `std`, `dictate-protocol` | everything else (from block 7) |
 | `dictate-text` | bin | AI rewriting of the final text of a dictation session (D1, D2) | `dictate-ai`, `dictate-guard`, `dictate-socket` (from block 9), `dictate-gtk-kit`, `dictate-egui-kit` | `dictate`, `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-protocol`, the other tools (from block 8) |
-| `dictate-actions` | bin | Text actions on PRIMARY with preview (D1) | as `dictate-text`, plus `dictate-socket` and `niri-ipc` (read-only query of the focused window for the panel, decision of 18.12.2026) | as `dictate-text` (from block 9) |
+| `dictate-actions` | bin | Text actions on PRIMARY with preview (D1): the socket-activated service with network access and the key file; `dictate-actions open` replaces itself with `dictate-actions-panel` (block 9c-2b) | as `dictate-text`, plus `dictate-socket` | as `dictate-text` (from block 9); `gtk4*`, `niri-ipc`, `wayland-*` (from block 9); `dictate-gtk-panel`, `dictate-actions-panel` (from block 9c-2b) |
+| `dictate-actions-panel` | bin | The window of the text actions (from block 9c-2b, decision 1 of 9c-2b): automaton and view of the panel, focus read-only over niri (decision (2) of 18.12.2026), a client of `dictate-actions.sock` for every AI request and of the overlay's panel session on `ui.sock` for the selection, Replace and Copy | `gtk4`, `async-channel`, `dictate-gtk-panel`, `dictate-gtk-kit`, `dictate-guard`, `dictate-socket`, `niri-ipc`, `serde_json`, `tracing` | `dictate-ai`, `dictate-net`, `rustls*`, `socket2`, `httparse`, `url`, `webpki-roots` (no provider client, never the key file), `dictate-protocol`, `dictate-config`, `dictate-core`, `dictate-engines`, `dictate-finish`, every program crate (from block 9c-2b) |
 | `dictate-palette` | bin | Command palette with its window | as `dictate-text`, plus `dictate-socket` and `niri-ipc` (read-only query of the focused window) | as `dictate-text` (from block 10) |
 | `dictate-diagnose` | bin | Read-only probe catalogue, reports, AI explanation, diagnosis panel | as `dictate-text` | as `dictate-text` (from block 11) |
 
@@ -874,6 +875,86 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
       like Replace; the panel process gets no Wayland data-control and no clipboard access.
       **From the review of 9c-2a (N2), for 9c-2b or block 10:** limit `UiEv` of `dictate-gtk-panel` to the events of
       `Shell` and carry the program events (diagnosis field, palette line, vanishing frame) in the program type `M`.
+    - **Decisions for 9c-2b (19.12.2026, nox):**
+      1. **The panel is a package and binary of its own**, `crates/dictate-actions-panel` (`dictate-actions-panel`).
+         `dictate-actions open` replaces itself with it (`exec` of the binary next to its own executable, so the process
+         id stays the one the panel session checks). Reason: the socket-activated service has network access and reads
+         the key file; it links no `gtk4*`, `dictate-gtk-panel` or `niri-ipc`. Its rules `deny gtk4*` and
+         `deny niri-ipc` stay as they are, `deny dictate-gtk-panel` and `deny dictate-actions-panel` join, in every
+         feature set. The panel package denies `dictate-ai`, `dictate-net` and every HTTP or TLS crate (it has no
+         provider client and never reads the key file: every AI request goes through `dictate-actions.sock`), also
+         `dictate-protocol`, `dictate-config` and every program crate. The service's unit does not change.
+      2. **The panel session on `ui.sock`.** A connection whose first line is the JSON request `panel_open` becomes the
+         session and stays open. Every request of the session (`read`, `replace`, `copy`, `close`) goes over that
+         connection only: no id or token leaves it, and the same requests on any other connection are refused
+         (`no panel session`). On top of the peer uid check the overlay accepts a session only while the session is not
+         locked and no panel is open; an open panel (its own or another session) is closed instead and the new session
+         refused, as a second Mod+I does today. `read` is served until one succeeded, and only while niri reports (within
+         three seconds) that the focused window has the panel's `app_id` and the process id of the session's peer
+         (`SO_PEERCRED`): a process without a visible, focused panel window gets no selection; a failed check gives
+         nothing and may be asked again. Right before PRIMARY is read and before the clipboard is filled, the overlay
+         checks that the session is still open. `replace` and `copy` need a successful read of the same session
+         first; Replace types only into the window the panel names and only while it has the focus (as before). Lock,
+         another panel, the end of the overlay or a hang-up end the session: the overlay sends the event `closed` with
+         its reason and hangs up. Not prevented: a process of the same user with its own Wayland connection can read the
+         selection through data control and type through a virtual keyboard anyway; the session gives such a process no
+         path it does not have. The niri check binds the session to the process that connected; it does not authenticate the
+         process that reads the reply (review of block 9c-2b-1, N1), so it gives no gain against processes of the same
+         uid. Such a process can open a session without a window: it reads and types nothing, but it holds "one panel at a
+         time" and blocks the text output until the shortcut, the lock, a hang-up or 15 idle minutes end it (each line
+         it sends, valid or not, restarts the idle time).
+      3. **The palette's handoff** (decision (6), answer of nox): the handoff and its sources stay in `dictate-ui`. The
+         overlay starts `dictate-actions open` itself with a one-time secret in an inherited descriptor or the
+         environment, never in argv or a log; `panel_open` carries it, the open reply names the source, the preselected
+         action and the origin window, and `read` returns the question or the CLIPBOARD text once, within a few seconds
+         of the start. These texts go only to that session and are dropped on lock; one panel at a time holds as today.
+      4. **Copy** stays on CLIPBOARD (decision 12); PRIMARY is only the source the overlay reads for the panel.
+    - **Preflight of 9c-2b (19.12.2026): two pull requests.** Estimate without renames: the session (wire types and
+      client in `dictate-socket`, the automaton of the session in the library of `dictate-ui`, the server part and the
+      glue of the overlay, tests, interface) about 1,500 changed lines; the panel program (automaton `Panel`, view, a
+      client of `dictate-actions.sock`, focus, `exec` entry, the handoff, removal of `act`, review N2, KDL,
+      `tests/wayland/actions.sh`, deps rules) about 2,500. Order:
+      - **9c-2b-1**: the panel session on `ui.sock` (decision 2 above) with one panel at a time and the clearing on lock
+        in the overlay, next to the built-in panel, which stays until 9c-2b-2; tests that each request is refused
+        without the session and from another uid; the interface in `docs/interfaces/actions.{md,jsonl}`.
+      - **9c-2b-2**: `crates/dictate-actions-panel` and `dictate-actions open`, the handoff (decision 3 above), no `act`
+        module, no `act_view.rs` and no automaton `Panel` in `dictate-ui`, review N2, the KDL, `tests/wayland/actions.sh`
+        and the deps rules of decision 1; plus S3, S4, the order rule of N1 and the run against a real niri (review of 9c-2b-1,
+        below), before the real panel ships.
+    - **Status of 9c-2b-1 (19.12.2026): PR #99.** Wire types and client `dictate_socket::panel` (`Link`), the automaton
+      `dictate_ui::panel_link`, the server part `bin/dictate-ui/panel_link.rs` (`Sessions`, reader and writer thread per
+      session, `read_for` and `copy_for` check that the session is still open right before PRIMARY and the clipboard),
+      `niri::focus_is` (focused window: `app_id` and process id), the glue in `app.rs` (one panel at a time with the
+      built-in panels, lock, `queue_replace` shared with the built-in panel), the interface in
+      `docs/interfaces/actions.md` with four examples on `ui.sock` (run by the overlay's tests, skipped by the program's
+      and the forward's), `sources_stay_apart` knows `panel_link.rs` (PRIMARY asked only there and in `act.rs`), rule in
+      `docs/agents/wayland-ui.md` and the rule map. A failed read (window check or output) gives nothing and may be
+      asked again; only a successful read counts. No deps rule and no unit changed (`systemd-analyze --offline`:
+      dictate-ui 1.4, dictate-actions 1.2, dictate 5.9). Checks: `check.sh --only
+      fmt,xref,deps,licenses,clippy,unit,gui,wayland` green (2695 s: clippy 562, unit 965, wayland 537, gui 223); no
+      new entry under `/tmp` after the unit run. Main merged in after PR #98 (the two flaky tests). Open for 9c-2b-2:
+      everything of its item above; the panel program is the first real client of the session, so the window check runs
+      against a real niri only there (`tests/wayland/actions.sh`).
+    - **Review of 9c-2b-1 (20.12.2026) and what PR #99 did with it.** Fixed in the PR: S1 (a request without a reply in
+      time ends the session, `REPLY_WAIT` 25 s derived from the server's worst case of 18.1 s and pinned by a
+      compile-time assertion, replies that nobody takes are wiped), S2 (`Link` hangs up when it is dropped), S5 (a child
+      process as the connecting client, the wiring of `read_task` and `copy_task`, the uid check of the client), N1 (the
+      wording: the niri check binds the session to the connecting process and does not authenticate the reader), N2 (first
+      line at most 1024 bytes, read byte by byte, a following request is served, one-time secret up to 256 bytes), N3
+      (the output thread asks `Still` directly before PRIMARY, CLIPBOARD and the copy, for the session and `act.rs`),
+      N4 (process id 0 refused), N5 (an empty `replace` queues nothing). **Moved to 9c-2b-2, to be done before the real
+      panel ships:**
+      - **S3, a session without a window:** a deadline from `panel_open` to the first passed window check (about 10 s,
+        then `closed` with the reason `no_window`); the block of the text output from `panel_open` stays (rule W3). The
+        one-time secret of decision 3 for every `panel_open`, not only for the handoff, so that no third process opens a
+        session or closes the real one.
+      - **S4, focus loss:** the panel sends `close` when it loses the focus (written into `actions.md` and tested), or the
+        overlay ends the session when niri reports another focused window; releasing the output only while the session
+        stays open would break rule W3.
+      - **N1, order:** the panel sends `panel_open` before it shows its window (that `panel_open` ends an old session, so
+        a reused process id cannot match); for a real binding to the process the secret or `SO_PEERPIDFD`.
+      - **The run against a real niri and under the unit** (`PrivateUsers=yes`, the process id of niri against
+        `SO_PEERCRED`) in `tests/wayland/actions.sh`.
 
 ### Block 10: Tool: palette (`pal_*`)
 

@@ -146,6 +146,10 @@ fn every_example_gives_its_replies() {
     let mut n = 0;
     for line in EXAMPLES.lines().filter(|l| !l.trim().is_empty()) {
         let ex: Value = serde_json::from_str(line).unwrap();
+        // the panel session on the overlay's socket: run by the tests of `dictate-ui`
+        if ex.get("socket").is_some() {
+            continue;
+        }
         let case = ex["case"].as_str().unwrap();
         let dir = Dir::new();
         let (url, calls) = match ex.get("provider") {

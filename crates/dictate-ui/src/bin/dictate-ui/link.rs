@@ -36,7 +36,7 @@ use crate::ui::ctl::{self, UiCmd};
 use crate::ui::hold::DaemonCmd;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -96,6 +96,8 @@ pub enum Msg {
     Panel(crate::panel::UiEv),
     /// Sperr-Erkennung über logind (`lock.rs`)
     Lock(crate::lock::LockEv),
+    /// The panel session on this control socket (`panel_link.rs`, block 9c-2b)
+    Link(crate::panel_link::LinkMsg),
     /// Tastaturen für das Halten Nummer `gen` sind offen (im Hilfsthread geöffnet)
     Keys {
         gen: u64,
@@ -407,11 +409,20 @@ impl CtlServer {
                         let _ = writeln!(&s, "error {}", protocol::peer::REFUSED);
                         continue;
                     }
-                    let mut line = String::new();
-                    if BufReader::new(&s).take(256).read_line(&mut line).is_err() {
+                    let Some((mut line, too_long)) = first_line(&s, FIRST_LINE_MAX, ctl::TIMEOUT) else { continue };
+                    // a JSON line is a request of a panel (only `panel_open` starts a session, block 9c-2b). The bytes
+                    // after the first line stay in the socket for the reader of the session
+                    if line.starts_with('{') {
+                        if too_long {
+                            let _ = dictate_socket::server::write_line(&s, &dictate_socket::server::err(dictate_socket::panel::NO_SESSION));
+                            dictate_guard::wipe(&mut line);
+                        } else {
+                            crate::panel_link::accept(s, &mut line, &tx);
+                        }
                         continue;
                     }
                     let (cmd, mut reply) = ctl::answer(&line);
+                    dictate_guard::wipe(&mut line);
                     if let Some(c) = cmd {
                         if matches!(c, UiCmd::Hold | UiCmd::Toggle) {
                             debug!(target: "dictate_capture", stage = "ui_hotkey_ipc");
@@ -425,6 +436,56 @@ impl CtlServer {
             })
             .map_err(|e| e.to_string())?;
         Ok(CtlServer { path, _lock: lock })
+    }
+}
+
+/// The longest first line of a connection to the control socket, with its newline, in bytes: a command of the shortcuts
+/// is a few bytes, and the `panel_open` of a panel program is about 50 bytes plus the one-time secret that block 9c-2b-2
+/// adds (at most 256 bytes of printable ASCII, so that nothing needs escaping). A longer line is cut at this length: a
+/// panel program gets `no panel session`, a command an error. Further lines of a session are limited by
+/// `dictate_socket::server::MAX_LINE` (1 MiB)
+pub const FIRST_LINE_MAX: usize = 1024;
+
+/// The first line of `s` (with its newline) or what came before the end of the connection, at most `max` bytes, within
+/// `within` in all, and whether it was cut at `max`; `None` if the line did not end in time (or the connection broke) or
+/// it is no UTF-8 text. Read byte by byte, so that nothing after the newline is taken from the socket (a panel that sends `read` right after `panel_open` is served by the session's
+/// reader) and no buffer outlives the line; the bytes are wiped here when they are no line, the caller wipes the string.
+fn first_line(s: &UnixStream, max: usize, within: Duration) -> Option<(String, bool)> {
+    let deadline = Instant::now() + within;
+    let mut bytes = Vec::with_capacity(64);
+    let mut byte = [0u8; 1];
+    let complete = loop {
+        if bytes.len() >= max {
+            break true;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || s.set_read_timeout(Some(left)).is_err() {
+            break false;
+        }
+        match (&*s).read(&mut byte) {
+            Ok(0) => break !bytes.is_empty(),
+            Ok(_) => {
+                bytes.push(byte[0]);
+                if byte[0] == b'\n' {
+                    break true;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break false,
+        }
+    };
+    if !complete {
+        dictate_guard::wipe_bytes(&mut bytes);
+        return None;
+    }
+    // cut at `max` without its newline: too long (a line that ends at the end of the connection is no longer than `max`)
+    let too_long = bytes.len() >= max && bytes.last() != Some(&b'\n');
+    match String::from_utf8(bytes) {
+        Ok(line) => Some((line, too_long)),
+        Err(e) => {
+            dictate_guard::wipe_bytes(&mut e.into_bytes());
+            None
+        }
     }
 }
 
