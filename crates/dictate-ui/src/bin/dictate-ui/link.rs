@@ -83,6 +83,7 @@ pub enum Msg {
     PalChanged,
     Vanished(u64),
     ChildExited(u32),
+    TicketExpired(u32),
     WindowDeadline(u64),
     /// Diagnose: Zwischenzeilen und Antworten des Daemons (`diag.rs`)
     Diag(crate::diag::DiagMsg),

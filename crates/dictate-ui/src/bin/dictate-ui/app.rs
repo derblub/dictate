@@ -462,7 +462,18 @@ fn handle_msg(this: &Shared, msg: Msg) {
                 a.ticket = None;
                 a.act_origin = None;
                 drop(a);
-                notice(this, "Cannot start text actions. Install dictate-actions and dictate-actions-panel.".into(), NoticeKind::Info);
+                info!("text actions: panel process exited before connecting");
+                notice(this, "Text actions exited before opening".into(), NoticeKind::Info);
+            }
+        }
+        Msg::TicketExpired(pid) => {
+            let mut a = this.borrow_mut();
+            if a.ticket.as_ref().is_some_and(|t| t.pid == pid) {
+                a.ticket = None;
+                a.act_origin = None;
+                drop(a);
+                info!("text actions: launch ticket expired before panel connected");
+                notice(this, "Text actions did not start in time".into(), NoticeKind::Info);
             }
         }
         Msg::WindowDeadline(id) => {
@@ -1207,7 +1218,7 @@ fn start_panel(this: &Shared, mut start: Start) {
             let pid = ticket.pid;
             a.ticket = Some(ticket);
             glib::timeout_add_local_once(launch::WAIT, move || {
-                let _ = tx.try_send(Msg::ChildExited(pid));
+                let _ = tx.try_send(Msg::TicketExpired(pid));
             });
         }
         Err(_) => {
@@ -1950,6 +1961,13 @@ mod tests {
         assert!(apply.contains("start_read(") && apply.contains("a.sessions.start.source") && apply.contains("a.sessions.start.question"));
         assert!(apply.contains("start_copy(id, text, a.sessions.current(), a.out.as_ref().map(Output::handle), a.tx.clone())"));
         assert!(apply.contains("set_panel_visible(blocked)") && apply.contains("queue_replace(a, text.as_str().to_string(), window)"));
+        // Review of PR #104, N1: the 10-second ticket timeout reports a timeout, not a missing install
+        let start = body("start_panel");
+        assert!(start.contains("Msg::TicketExpired(pid)") && !start.contains("Msg::ChildExited(pid)"));
+        let dispatch = body("handle_msg");
+        assert!(dispatch.contains("Msg::TicketExpired(pid)") && dispatch.contains("Text actions did not start in time"));
+        assert!(dispatch.contains("Text actions exited before opening"));
+        assert!(!dispatch.contains("Install dictate-actions"));
     }
 
     #[test]
