@@ -33,20 +33,37 @@ use crate::output::Still;
 use crate::test_dir::TestDir;
 use dictate_socket::panel::{Link, LinkErr, KIND_ACTIONS};
 use serde_json::Value;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 type Log = Arc<Mutex<Vec<String>>>;
+type TicketSlot = Arc<Mutex<Option<crate::launch::Ticket>>>;
+
+const TEST_SECRET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 fn dir(tag: &str) -> TestDir {
     TestDir::at(std::env::temp_dir().join(format!("dictate-ui-panel-{tag}-{}", std::process::id())))
 }
 
-/// The main thread of the overlay, played: [`Sessions`] with fake output (the selection is `hallo welt` once the focused
-/// window belongs to `focused_pid`). `Msg::Quit` stands for the lock, `Msg::OverlayClick` for a shortcut of a panel of
-/// the overlay. The other effects are recorded
-fn main_thread(rx: async_channel::Receiver<Msg>, tx: async_channel::Sender<Msg>, focused_pid: u32) -> Log {
+fn issue_ticket(slot: &TicketSlot, pid: u32, secret: &str, until: Instant) {
+    let start = crate::launch::Start {
+        source: Source::Selection,
+        question: SecretText::default(),
+        meta: serde_json::json!({"source": "selection", "lock_off": false}),
+    };
+    *slot.lock().unwrap() = Some(crate::launch::Ticket::for_test(pid, SecretText::new(secret.into()), until, start));
+}
+
+fn open_admitted(path: &Path, slot: &TicketSlot, on_closed: impl Fn(&str) + Send + 'static) -> Result<Link, LinkErr> {
+    issue_ticket(slot, std::process::id(), TEST_SECRET, Instant::now() + crate::launch::WAIT);
+    Link::launched(path, SecretText::new(TEST_SECRET.into()), on_closed)
+}
+
+/// The main thread of the overlay, played: [`Sessions::admit`] with a real launch ticket slot and fake output (the
+/// selection is `hallo welt` once the focused window belongs to `focused_pid`). `Msg::Quit` stands for the lock,
+/// `Msg::OverlayClick` for a shortcut of a panel of the overlay. The other effects are recorded
+fn main_thread(rx: async_channel::Receiver<Msg>, tx: async_channel::Sender<Msg>, focused_pid: u32, ticket: TicketSlot) -> Log {
     let log: Log = Arc::default();
     let rec = log.clone();
     std::thread::spawn(move || {
@@ -55,10 +72,8 @@ fn main_thread(rx: async_channel::Receiver<Msg>, tx: async_channel::Sender<Msg>,
         while let Ok(m) = rx.recv_blocking() {
             let effects = match m {
                 Msg::Link(m) => {
-                    if matches!(m, LinkMsg::Open { .. }) {
-                        s.start.meta = serde_json::json!({"source":"selection","lock_off":false});
-                    }
-                    s.handle(m, false, false)
+                    let mut guard = ticket.lock().unwrap();
+                    s.admit(&mut guard, m, false, false).1
                 }
                 Msg::Quit => s.lock(),
                 Msg::OverlayClick => s.own_panel_asked().1,
@@ -167,8 +182,9 @@ fn each_request_is_refused_from_another_uid() {
 #[test]
 fn a_session_reads_copies_replaces_and_closes() {
     let (_d, path, _server, tx, rx) = server("session", dictate_socket::own_uid());
-    let log = main_thread(rx, tx, std::process::id());
-    let mut link = Link::open(&path, KIND_ACTIONS, |_| {}).unwrap();
+    let ticket: TicketSlot = Arc::default();
+    let log = main_thread(rx, tx, std::process::id(), ticket.clone());
+    let mut link = open_admitted(&path, &ticket, |_| {}).unwrap();
     assert!(link.session() > 0);
     // a session is its connection: the same request on another connection is refused
     assert_eq!(raw(&path, REQUESTS[0]), r#"{"error":"no panel session","ok":false}"#);
@@ -184,8 +200,9 @@ fn a_session_reads_copies_replaces_and_closes() {
 #[test]
 fn the_selection_needs_the_focused_panel_window_of_the_session() {
     let (_d, path, _server, tx, rx) = server("focus", dictate_socket::own_uid());
-    let _log = main_thread(rx, tx, std::process::id().wrapping_add(1));
-    let mut link = Link::open(&path, KIND_ACTIONS, |_| {}).unwrap();
+    let ticket: TicketSlot = Arc::default();
+    let _log = main_thread(rx, tx, std::process::id().wrapping_add(1), ticket.clone());
+    let mut link = open_admitted(&path, &ticket, |_| {}).unwrap();
     assert_eq!(link.read().unwrap_err(), LinkErr::Refused("The panel window does not have the focus".into()));
     assert_eq!(link.copy(SecretText::new("x".into())).unwrap_err(), LinkErr::Refused("nothing was read in this session".into()));
     assert_eq!(link.replace(7, SecretText::new("x".into())).unwrap_err(), LinkErr::Refused("nothing was read in this session".into()));
@@ -194,28 +211,33 @@ fn the_selection_needs_the_focused_panel_window_of_the_session() {
 #[test]
 fn one_panel_at_a_time_and_the_lock_end_a_session() {
     let (_d, path, _server, tx, rx) = server("one", dictate_socket::own_uid());
-    let _log = main_thread(rx, tx.clone(), std::process::id());
-    // a second panel_open closes the open session and is refused (the shortcut toggles)
+    let ticket: TicketSlot = Arc::default();
+    let _log = main_thread(rx, tx.clone(), std::process::id(), ticket.clone());
+    // a second panel_open without a new ticket is refused and does not displace the open session
     let (closed, on_closed) = closed_log();
-    let mut first = Link::open(&path, KIND_ACTIONS, on_closed).unwrap();
-    let e = Link::open(&path, KIND_ACTIONS, |_| {}).err().expect("refused");
+    let mut first = open_admitted(&path, &ticket, on_closed).unwrap();
+    let e = Link::launched(&path, SecretText::new(TEST_SECRET.into()), |_| {}).err().expect("refused");
+    assert_eq!(e, LinkErr::Refused(wire::NO_SESSION.into()));
+    assert!(closed.lock().unwrap().is_empty());
+    // a second panel_open with a new ticket closes the open session and is refused
+    let e = open_admitted(&path, &ticket, |_| {}).err().expect("refused");
     assert_eq!(e, LinkErr::Refused("a panel was open; it was closed".into()));
     assert_eq!(first.read().unwrap_err(), LinkErr::Closed("toggled".into()));
     assert_eq!(*closed.lock().unwrap(), ["toggled"]);
     // the lock ends the session, also with a read done
     let (closed, on_closed) = closed_log();
-    let mut link = Link::open(&path, KIND_ACTIONS, on_closed).unwrap();
+    let mut link = open_admitted(&path, &ticket, on_closed).unwrap();
     link.read().unwrap();
     tx.send_blocking(Msg::Quit).unwrap();
     wait_for(&closed, &["locked"]);
     assert_eq!(link.copy(SecretText::new("x".into())).unwrap_err(), LinkErr::Closed("locked".into()));
     // a panel of the overlay is asked for
     let (closed, on_closed) = closed_log();
-    let _link = Link::open(&path, KIND_ACTIONS, on_closed).unwrap();
+    let _link = open_admitted(&path, &ticket, on_closed).unwrap();
     tx.send_blocking(Msg::OverlayClick).unwrap();
     wait_for(&closed, &["another_panel"]);
     // after all that a new session opens
-    Link::open(&path, KIND_ACTIONS, |_| {}).unwrap().close();
+    open_admitted(&path, &ticket, |_| {}).unwrap().close();
 }
 
 /// The examples of `docs/interfaces/actions.jsonl` for this socket (`"socket": "ui.sock"`), step by step on one
@@ -231,12 +253,18 @@ fn the_examples_of_the_interface_on_ui_sock() {
         let case = ex["case"].as_str().unwrap();
         let (_d, path, _server, tx, rx) = server(&format!("example{n}"), dictate_socket::own_uid());
         let focused = if ex["focus"] == "panel" { std::process::id() } else { std::process::id().wrapping_add(1) };
-        let _log = main_thread(rx, tx, focused);
+        let ticket: TicketSlot = Arc::default();
+        issue_ticket(&ticket, std::process::id(), TEST_SECRET, Instant::now() + crate::launch::WAIT);
+        let _log = main_thread(rx, tx, focused, ticket);
         let s = UnixStream::connect(&path).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         let mut replies = BufReader::new(s.try_clone().unwrap());
         for step in ex["steps"].as_array().unwrap() {
-            writeln!(&s, "{}", step["request"]).unwrap();
+            let mut req = step["request"].clone();
+            if req["secret"] == "$SECRET" {
+                req["secret"] = TEST_SECRET.into();
+            }
+            writeln!(&s, "{req}").unwrap();
             let mut got = String::new();
             replies.read_line(&mut got).unwrap();
             let got: Value = serde_json::from_str(&got).unwrap_or_else(|e| panic!("{case}: {e}: {got:?}"));
@@ -341,8 +369,8 @@ fn the_session_pid_is_the_pid_of_the_connecting_process() {
     const SOCKET: &str = "DICTATE_TEST_PANEL_CHILD_SOCKET";
     const MARK: &str = "CHILD-RESULT:";
     if let Some(path) = std::env::var_os(SOCKET) {
-        // the child: connect, ask for the selection, say what came
-        let result = match Link::open(Path::new(&path), KIND_ACTIONS, |_| {}).and_then(|mut l| l.read()) {
+        // the child: connect with its launch secret, ask for the selection, say what came
+        let result = match Link::launched(Path::new(&path), SecretText::new(TEST_SECRET.into()), |_| {}).and_then(|mut l| l.read()) {
             Ok((source, text)) => format!("{MARK} ok {source} {}", text.as_str()),
             Err(e) => format!("{MARK} err {e:?}"),
         };
@@ -362,8 +390,10 @@ fn the_session_pid_is_the_pid_of_the_connecting_process() {
             .spawn()
             .unwrap();
         // the opening of the child waits in the channel until the main thread runs
+        let ticket: TicketSlot = Arc::default();
+        issue_ticket(&ticket, child.id(), TEST_SECRET, Instant::now() + crate::launch::WAIT);
         let focused = if child_is_focused { child.id() } else { std::process::id() };
-        let _log = main_thread(rx, tx, focused);
+        let _log = main_thread(rx, tx, focused, ticket);
         let out = child.wait_with_output().unwrap();
         // libtest prints "test NAME ... " in front of the line of the child
         let said = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -374,17 +404,103 @@ fn the_session_pid_is_the_pid_of_the_connecting_process() {
     assert_eq!(run("parentfocus", false), format!("{MARK} err Refused(\"The panel window does not have the focus\")"));
 }
 
+/// Review of PR #104, S1: socket-level ticket admission checks the secret, expiry and single use (replay),
+/// without burning a valid ticket on a wrong secret or displacing an open session.
+#[test]
+fn ticket_admission_checks_secret_expiry_and_replay() {
+    let (_d, path, _server, tx, rx) = server("admit", dictate_socket::own_uid());
+    let ticket: TicketSlot = Arc::default();
+    let _log = main_thread(rx, tx, std::process::id(), ticket.clone());
+    // no ticket issued
+    assert_eq!(Link::launched(&path, SecretText::new(TEST_SECRET.into()), |_| {}).err().expect("refused"), LinkErr::Refused(wire::NO_SESSION.into()));
+    // expired ticket for our own PID and right secret is refused
+    issue_ticket(&ticket, std::process::id(), TEST_SECRET, Instant::now());
+    assert_eq!(Link::launched(&path, SecretText::new(TEST_SECRET.into()), |_| {}).err().expect("refused"), LinkErr::Refused(wire::NO_SESSION.into()));
+    // valid ticket: wrong secret is refused and does not consume the ticket
+    issue_ticket(&ticket, std::process::id(), TEST_SECRET, Instant::now() + crate::launch::WAIT);
+    let wrong = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+    assert_eq!(Link::launched(&path, SecretText::new(wrong.into()), |_| {}).err().expect("refused"), LinkErr::Refused(wire::NO_SESSION.into()));
+    // right secret and PID opens the session
+    let mut link = Link::launched(&path, SecretText::new(TEST_SECRET.into()), |_| {}).unwrap();
+    let (source, text) = link.read().unwrap();
+    assert_eq!((source.as_str(), text.as_str()), ("selection", "hallo welt"));
+    // replaying the same secret while open is refused and leaves the session intact
+    assert_eq!(Link::launched(&path, SecretText::new(TEST_SECRET.into()), |_| {}).err().expect("refused"), LinkErr::Refused(wire::NO_SESSION.into()));
+    link.copy(SecretText::new("still alive".into())).unwrap();
+    link.close();
+    // replaying the consumed secret after close is still refused
+    assert_eq!(Link::launched(&path, SecretText::new(TEST_SECRET.into()), |_| {}).err().expect("refused"), LinkErr::Refused(wire::NO_SESSION.into()));
+}
+
+/// Review of PR #104, S1 (probes P1a and P1b): a ticket issued for a child process refuses the right secret from the
+/// parent (wrong PID, same uid) without burning the ticket, admits the child (right PID and secret), and refuses a
+/// replay of the same secret.
+#[test]
+fn ticket_admission_binds_to_the_child_pid() {
+    const SOCKET: &str = "DICTATE_TEST_PANEL_ADMIT_SOCKET";
+    const MARK: &str = "ADMIT-CHILD:";
+    if let Some(path) = std::env::var_os(SOCKET) {
+        let mut raw_secret = vec![0u8; TEST_SECRET.len()];
+        std::io::stdin().read_exact(&mut raw_secret).unwrap();
+        let secret = String::from_utf8(raw_secret).unwrap();
+        let result = match Link::launched(Path::new(&path), SecretText::new(secret.clone()), |_| {}) {
+            Ok(mut link) => {
+                let read = link.read();
+                let replay = Link::launched(Path::new(&path), SecretText::new(secret), |_| {}).err();
+                link.close();
+                match read {
+                    Ok((source, text)) => format!("{MARK} ok {source} {} | replay {replay:?}", text.as_str()),
+                    Err(e) => format!("{MARK} read_err {e:?}"),
+                }
+            }
+            Err(e) => format!("{MARK} open_err {e:?}"),
+        };
+        println!("{result}");
+        return;
+    }
+    let name = format!("{}::ticket_admission_binds_to_the_child_pid", module_path!().split_once("::").unwrap().1);
+    let (_d, path, _server, tx, rx) = server("admitpid", dictate_socket::own_uid());
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name.as_str(), "--nocapture", "--test-threads=1"])
+        .env(SOCKET, &path)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let ticket: TicketSlot = Arc::default();
+    issue_ticket(&ticket, child.id(), TEST_SECRET, Instant::now() + crate::launch::WAIT);
+    let _log = main_thread(rx, tx, child.id(), ticket.clone());
+    // parent process (wrong PID, right secret): must be refused and must not consume the child's ticket
+    assert_eq!(
+        Link::launched(&path, SecretText::new(TEST_SECRET.into()), |_| {}).err().expect("refused"),
+        LinkErr::Refused(wire::NO_SESSION.into()),
+        "wrong PID with the right secret must be refused"
+    );
+    assert!(ticket.lock().unwrap().is_some(), "wrong PID attempt must not burn the ticket");
+    // release the child by sending the secret on stdin
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(TEST_SECRET.as_bytes()).unwrap();
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    let line = said.lines().find_map(|l| l.find(MARK).map(|at| l[at..].to_string())).unwrap_or_else(|| "the child said nothing".into());
+    assert_eq!(line, format!("{MARK} ok selection hallo welt | replay Some(Refused(\"{}\"))", wire::NO_SESSION));
+}
+
 /// The first line of a connection is read up to [`crate::link::FIRST_LINE_MAX`] bytes with its newline (review of block
 /// 9c-2b-1, N2): a `panel_open` of that length opens a session, one byte more is `no panel session`
 #[test]
 fn the_first_line_is_limited_to_its_documented_length() {
     let padded = |total: usize| {
-        let base = r#"{"cmd":"panel_open","kind":"actions","pad":""}"#.len() + 1;
-        format!(r#"{{"cmd":"panel_open","kind":"actions","pad":"{}"}}"#, "x".repeat(total - base))
+        let base = format!(r#"{{"cmd":"panel_open","kind":"actions","secret":"{TEST_SECRET}","pad":""}}"#).len() + 1;
+        format!(r#"{{"cmd":"panel_open","kind":"actions","secret":"{TEST_SECRET}","pad":"{}"}}"#, "x".repeat(total - base))
     };
     for (tag, total, want) in [("cap", crate::link::FIRST_LINE_MAX, "opened"), ("capplus", crate::link::FIRST_LINE_MAX + 1, "refused")] {
         let (_d, path, _server, tx, rx) = server(tag, dictate_socket::own_uid());
-        let _log = main_thread(rx, tx, std::process::id());
+        let ticket: TicketSlot = Arc::default();
+        issue_ticket(&ticket, std::process::id(), TEST_SECRET, Instant::now() + crate::launch::WAIT);
+        let _log = main_thread(rx, tx, std::process::id(), ticket);
         let line = padded(total);
         assert_eq!(line.len() + 1, total);
         let reply = raw(&path, &line);
@@ -399,10 +515,13 @@ fn the_first_line_is_limited_to_its_documented_length() {
 #[test]
 fn a_request_after_panel_open_in_the_same_write_is_served() {
     let (_d, path, _server, tx, rx) = server("pipelined", dictate_socket::own_uid());
-    let _log = main_thread(rx, tx, std::process::id());
+    let ticket: TicketSlot = Arc::default();
+    issue_ticket(&ticket, std::process::id(), TEST_SECRET, Instant::now() + crate::launch::WAIT);
+    let _log = main_thread(rx, tx, std::process::id(), ticket);
     let mut s = UnixStream::connect(&path).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    s.write_all(b"{\"cmd\":\"panel_open\",\"kind\":\"actions\"}\n{\"cmd\":\"read\"}\n").unwrap();
+    let payload = format!("{{\"cmd\":\"panel_open\",\"kind\":\"actions\",\"secret\":\"{TEST_SECRET}\"}}\n{{\"cmd\":\"read\"}}\n");
+    s.write_all(payload.as_bytes()).unwrap();
     let mut r = BufReader::new(&s);
     let (mut first, mut second) = (String::new(), String::new());
     r.read_line(&mut first).unwrap();

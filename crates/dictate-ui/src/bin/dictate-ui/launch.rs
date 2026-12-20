@@ -52,6 +52,13 @@ pub struct Ticket {
     pub start: Start,
 }
 
+#[cfg(test)]
+impl Ticket {
+    pub fn for_test(pid: u32, secret: SecretText, until: Instant, start: Start) -> Self {
+        Self { pid, secret, until, start }
+    }
+}
+
 pub fn redeem(slot: &mut Option<Ticket>, pid: u32, secret: &SecretText) -> Option<Start> {
     let t = slot.as_ref()?;
     if pid != t.pid || Instant::now() >= t.until || t.secret.as_str() != secret.as_str() {

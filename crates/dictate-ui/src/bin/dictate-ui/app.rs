@@ -1284,9 +1284,14 @@ fn queue_replace(a: &mut App, text: String, window: u64) -> (String, NoticeKind)
 
 // --- Panel session of a panel program on `ui.sock` (block 9c-2b) -------------------------------------------------
 
-/// Does the overlay show a panel of its own, or is it opening one?
+/// Does the overlay show a panel of its own, or is it opening one (including a pending action-panel launch)?
 fn own_panel_open(a: &App) -> bool {
-    a.ticket.is_some() || a.diag.is_open() || a.cmdpal.is_open() || a.opening.is_some()
+    a.ticket.is_some() || own_window_open(a)
+}
+
+/// Does the overlay show or open one of its own built-in panels (diagnosis or command palette)?
+fn own_window_open(a: &App) -> bool {
+    a.diag.is_open() || a.cmdpal.is_open() || a.opening.is_some()
 }
 
 /// A shortcut of a panel of the overlay while a panel session is open: the session ends and nothing opens (one panel
@@ -1310,24 +1315,18 @@ fn link_msg(this: &Shared, m: LinkMsg) {
             notice(this, format!("Copied {}", crate::ui::panel::plural(*chars, "character", "characters")), NoticeKind::Info);
         }
     }
-    let effects = {
+    let (opened, effects) = {
         let mut a = this.borrow_mut();
-        if let LinkMsg::Open { id, pid, secret, out, .. } = &m {
-            let Some(start) = launch::redeem(&mut a.ticket, *pid, secret) else {
-                out.reply(dictate_socket::server::err(dictate_socket::panel::NO_SESSION));
-                out.end();
-                return;
-            };
-            a.sessions.start = start;
-            let tx = a.tx.clone();
-            let id = *id;
-            glib::timeout_add_local_once(launch::WAIT, move || {
-                let _ = tx.try_send(Msg::WindowDeadline(id));
-            });
-        }
-        let (own, locked) = (own_panel_open(&a), session_locked(&a));
-        a.sessions.handle(m, own, locked)
+        let a = &mut *a;
+        let (own, locked) = (own_window_open(a), session_locked(a));
+        a.sessions.admit(&mut a.ticket, m, own, locked)
     };
+    if let Some(id) = opened {
+        let tx = this.borrow().tx.clone();
+        glib::timeout_add_local_once(launch::WAIT, move || {
+            let _ = tx.try_send(Msg::WindowDeadline(id));
+        });
+    }
     apply_link(this, effects);
 }
 
@@ -1938,9 +1937,14 @@ mod tests {
         assert!(locked[at..].contains("apply_link(this, effects)"), "the effects of the lock are carried out");
         // a panel of the overlay ends it (one panel at a time)
         assert!(body("session_closed_for_own_panel").contains("sessions.own_panel_asked()"));
-        // `panel_open` is decided with the state of the overlay: its own panels and the lock
+        // `panel_open` is admitted against the launch ticket with the state of the overlay: its own panels and the lock
         let msg = body("link_msg");
-        assert!(msg.contains("own_panel_open(&a)") && msg.contains("session_locked(&a)") && msg.contains("sessions.handle(m, own, locked)"));
+        assert!(
+            msg.contains("own_window_open(a)")
+                && msg.contains("session_locked(a)")
+                && msg.contains("sessions.admit(&mut a.ticket, m, own, locked)")
+                && msg.contains("WindowDeadline(id)")
+        );
         // read and copy run with the session of the automaton, the text output of the overlay and the way back
         let apply = body("apply_link");
         assert!(apply.contains("start_read(") && apply.contains("a.sessions.start.source") && apply.contains("a.sessions.start.question"));
