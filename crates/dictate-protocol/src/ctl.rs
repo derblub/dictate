@@ -128,23 +128,13 @@ pub fn send_as(sock: &Path, cmd: UiCmd, uid: u32) -> std::io::Result<Sent> {
 /// One command and its reply on a connected stream. A server of another user refuses at once, without reading, and
 /// closes: the refusal is then already waiting for us when our write fails with `BrokenPipe` (the server closed first)
 /// or `ConnectionReset`. Such a write error is not reported before the reply was read, so the user sees "refused" and
-/// not "Broken pipe". Without a reply the write error stays the result; any other error ends the exchange at once.
+/// not "Broken pipe" ([`crate::peer::after_write`], [`crate::peer::settle_write`]). Without a reply the write error stays
+/// the result; any other error ends the exchange at once.
 fn exchange(mut s: UnixStream, cmd: UiCmd) -> std::io::Result<Sent> {
-    use std::io::ErrorKind::{BrokenPipe, ConnectionReset};
-    let write_error = match writeln!(s, "{}", cmd.name()) {
-        Ok(()) => None,
-        Err(e) if matches!(e.kind(), BrokenPipe | ConnectionReset) => Some(e),
-        Err(e) => return Err(e),
-    };
+    let write_error = crate::peer::after_write(writeln!(s, "{}", cmd.name()))?;
     let mut line = String::new();
     let read = BufReader::new(s).read_line(&mut line);
-    match write_error {
-        None => {
-            read?;
-        }
-        Some(e) if !matches!(read, Ok(n) if n > 0) => return Err(e),
-        Some(_) => {}
-    }
+    crate::peer::settle_write(write_error, read)?;
     Ok(match line.trim() {
         "ok" => Sent::Ok,
         "" => Sent::Refused("no reply".into()),

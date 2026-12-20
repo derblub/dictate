@@ -58,7 +58,21 @@ pub fn connect_as(sock: &Path, uid: u32) -> Result<Option<UnixStream>> {
 pub struct Conn {
     w: UnixStream,
     r: BufReader<UnixStream>,
+    /// The first reply line, read by [`Conn::send`] after its write failed because the daemon had already answered and
+    /// closed (a refusal); [`Conn::reply_with`] hands it out before it reads
+    early: Option<String>,
 }
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        if let Some(e) = self.early.as_mut() {
+            wipe(e);
+        }
+    }
+}
+
+/// How long [`Conn::send`] waits for the reply of a daemon that has closed the connection: it is queued already
+const CLOSED_PEER_REPLY: Duration = Duration::from_secs(1);
 
 pub enum ReadErr {
     Timeout(Duration),
@@ -124,11 +138,26 @@ impl Conn {
     pub fn open_as(sock: &Path, uid: u32) -> Result<Option<Conn>> {
         let Some(s) = connect_as(sock, uid)? else { return Ok(None) };
         s.set_write_timeout(Some(Duration::from_secs(5)))?;
-        Ok(Some(Conn { r: BufReader::new(s.try_clone()?), w: s }))
+        Ok(Some(Conn { r: BufReader::new(s.try_clone()?), w: s, early: None }))
     }
 
+    /// Sends one request line. A daemon that refuses the client (another user, [`crate::peer::accept`]) writes its refusal
+    /// and closes without reading, so this write can fail with `BrokenPipe` or `ConnectionReset` while the refusal is
+    /// already queued: it is read here and handed out by the next [`Conn::reply`], as a normal reply. Without a reply the
+    /// write error is the result; any other write error ends the exchange at once.
     pub fn send(&mut self, line: &str) -> Result<()> {
-        self.w.write_all(line.as_bytes()).and_then(|_| self.w.write_all(b"\n")).and_then(|_| self.w.flush()).context("sending to the daemon")
+        let written = self.w.write_all(line.as_bytes()).and_then(|_| self.w.write_all(b"\n")).and_then(|_| self.w.flush());
+        let write_error = crate::peer::after_write(written).context("sending to the daemon")?;
+        let Some(e) = write_error else { return Ok(()) };
+        self.w.set_read_timeout(Some(CLOSED_PEER_REPLY)).context("setting the read timeout")?;
+        let mut raw = String::new();
+        let read = self.r.read_line(&mut raw);
+        if let Err(e) = crate::peer::settle_write(Some(e), read) {
+            wipe(&mut raw);
+            return Err(e).context("sending to the daemon");
+        }
+        self.early = Some(raw);
+        Ok(())
     }
 
     /// Liest bis zur ersten Zeile mit `"ok"` (der Antwort). Davor stehende `{"delta":"…"}`-Zeilen gehen an
@@ -159,7 +188,14 @@ impl Conn {
             }
             self.w.set_read_timeout(Some(left)).context("setting the read timeout")?;
             let mut raw = String::new();
-            match self.r.read_line(&mut raw) {
+            let read = match self.early.take() {
+                Some(early) => {
+                    raw = early;
+                    Ok(raw.len())
+                }
+                None => self.r.read_line(&mut raw),
+            };
+            match read {
                 Ok(0) => return Err(ReadErr::Closed),
                 Ok(_) => {}
                 Err(e) => {
@@ -192,7 +228,7 @@ impl Conn {
 mod tests {
     use super::*;
     use crate::test_dir::TestDir;
-    use std::io::Read;
+    use std::io::{BufRead, Read, Write};
     use std::os::unix::net::UnixListener;
 
     /// The shared client of the overlay (events, panels, `cancel_direct`) sends nothing to a process of another uid (review
@@ -228,5 +264,55 @@ mod tests {
         });
         assert!(connect(&sock).unwrap().is_some());
         l.join().unwrap();
+    }
+
+    fn conn_of(s: UnixStream) -> Conn {
+        Conn { r: BufReader::new(s.try_clone().unwrap()), w: s, early: None }
+    }
+
+    fn reply_of(c: &mut Conn) -> Result<ReplyLine, ReadErr> {
+        c.reply(Instant::now() + Duration::from_secs(5), &mut |_, _| Ok(()))
+    }
+
+    /// The daemon of another user writes its refusal and closes before the request is written (it never reads): the
+    /// write fails with `BrokenPipe`, and the client still gets the refusal as its reply. The peer is closed before the
+    /// client writes, so every run takes this path (a loaded machine reached it only by chance).
+    #[test]
+    fn a_refusal_that_arrives_before_the_request_is_still_replied() {
+        let (client, server) = UnixStream::pair().unwrap();
+        writeln!(&server, "{}", serde_json::json!({"ok": false, "error": crate::peer::REFUSED})).unwrap();
+        drop(server);
+        let mut c = conn_of(client);
+        c.send(r#"{"cmd":"status"}"#).unwrap();
+        let r = reply_of(&mut c).ok().expect("the refusal");
+        assert!(!r.ok());
+        assert_eq!(r.error(), crate::peer::REFUSED);
+    }
+
+    /// Without any reply the write error is what the caller gets: no refusal is invented.
+    #[test]
+    fn a_daemon_that_closes_without_a_reply_is_a_write_error() {
+        let (client, server) = UnixStream::pair().unwrap();
+        drop(server);
+        let mut c = conn_of(client);
+        let e = c.send(r#"{"cmd":"status"}"#).unwrap_err();
+        let io = e.downcast_ref::<std::io::Error>().expect("the write error");
+        assert_eq!(io.kind(), std::io::ErrorKind::BrokenPipe, "{e:#}");
+        assert!(format!("{e:#}").contains("sending to the daemon"), "{e:#}");
+    }
+
+    /// A daemon that closes after reading the request, without a reply, is still "closed without a reply" as before.
+    #[test]
+    fn a_daemon_that_reads_and_closes_gives_no_reply() {
+        let (client, server) = UnixStream::pair().unwrap();
+        let t = std::thread::spawn(move || {
+            let mut line = String::new();
+            BufReader::new(&server).read_line(&mut line).unwrap();
+            line
+        });
+        let mut c = conn_of(client);
+        c.send(r#"{"cmd":"status"}"#).unwrap();
+        assert_eq!(t.join().unwrap(), "{\"cmd\":\"status\"}\n");
+        assert!(matches!(reply_of(&mut c), Err(ReadErr::Closed)));
     }
 }
