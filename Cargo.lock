@@ -731,6 +731,7 @@ dependencies = [
  "dictate-engines",
  "dictate-finish",
  "dictate-guard",
+ "dictate-model-download",
  "dictate-models",
  "dictate-net",
  "dictate-protocol",
@@ -884,11 +885,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "dictate-model-download"
+version = "0.4.0"
+dependencies = [
+ "dictate-models",
+ "dictate-net",
+ "libc",
+ "sha2",
+ "url",
+]
+
+[[package]]
 name = "dictate-models"
 version = "0.4.0"
 dependencies = [
  "dirs",
+ "libc",
+ "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -925,8 +940,8 @@ dependencies = [
  "dictate-egui-kit",
  "dictate-gtk-kit",
  "dictate-guard",
+ "dictate-model-download",
  "dictate-models",
- "dictate-net",
  "dictate-protocol",
  "dirs",
  "eframe",
@@ -936,7 +951,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "url",
 ]
 
 [[package]]

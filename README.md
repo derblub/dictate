@@ -705,7 +705,7 @@ To install a model by hand, put the Whisper file (`ggml-large-v3-turbo-q5_0.bin`
 [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp)) and the Silero VAD model
 (`ggml-silero-v5.1.2.bin` from [ggml-org/whisper-vad](https://huggingface.co/ggml-org/whisper-vad)) under
 `~/.local/share/dictate/models/`, or the four files of
-[istupakov/parakeet-tdt-0.6b-v3-onnx](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx) (`nemo128.onnx`,
+[istupakov/parakeet-tdt-0.6b-v3-onnx](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/tree/96a516af41686ac16739edcdf3f3292d8cab5789) (`nemo128.onnx`,
 `encoder-model.int8.onnx`, `decoder_joint-model.int8.onnx`, `vocab.txt`, together 671 MB) into one folder, and set
 `model = "~/.local/share/dictate/models/parakeet-tdt-0.6b-v3-onnx"` in `config.toml`.
 
@@ -725,10 +725,28 @@ A build with `onnx` and without `cuda` defaults to the Parakeet int8 catalog fol
 Parakeet in the CUDA build, open **Model**, download `parakeet-tdt-0.6b-v3-int8`, select it under **Installed** with
 **Use** and apply the change.
 
+On Linux, dictate automatically selects the more accurate fp32 encoder with the int8 decoder and joiner when
+`MemTotal` in `/proc/meminfo` is **at least 16 GiB** and no detected cgroup memory limit is lower. At startup,
+dictate checks `memory.max` (v2) or `memory.limit_in_bytes` (v1) for the process and its parent groups under
+the standard mounts. If RAM is unknown or below the threshold, dictate uses int8.
+The catalog keeps the int8 base installed and adds 2.3 GiB for fp32 (about 3.15 GB total).
+
+Existing installations can dictate with int8 immediately. The daemon checks or downloads both fp32 files in
+the background if their verification record is missing or out of date. Once both files pass SHA-256 verification,
+restart the daemon to use fp32. **Settings › Model** shows progress, installed size and the active encoder.
+If another installer is working, dictate waits for it in the background. After a download or checksum failure,
+the daemon can retry on a subsequent start at least 15 minutes later.
+
+If the fp32 encoder fails to load or warm up, dictate uses int8 until restart. If the process dies during fp32
+startup, a restart within ten minutes uses int8. Settings also shows when another process is starting fp32 or the
+startup marker is inaccessible. Keep the int8 base in the catalog folder. For a manually managed
+folder, add `encoder-model.onnx` and `encoder-model.onnx.data` from the same export yourself. The daemon only
+downloads into the catalog folder.
+
 Two more differences from Whisper: a fixed `language` does not steer recognition, because Parakeet detects the language itself (it still selects the voice commands), and a
 one-word recording such as "Ja." may come back as "Yeah."; and Parakeet has no streaming mode, so the live preview
 re-decodes only the last two seconds and keeps the earlier words fixed. The final pass over a phrase always sees all of
-it. On an Intel i7-7700K with four threads a 20 s recording takes 1.3 to 1.5 s and the engine needs about 1.7 GB of RAM; a preview
+it. With int8 on an Intel i7-7700K with four threads a 20 s recording takes 1.3 to 1.5 s and the engine needs about 1.7 GB of RAM; a preview
 pass over the two-second window takes about 0.2 s (measured with ONNX Runtime 1.29, newer versions are faster).
 
 [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) is © NVIDIA and licensed under

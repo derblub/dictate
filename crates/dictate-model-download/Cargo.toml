@@ -1,0 +1,21 @@
+# Copyright (C) 2026 Daniel Kurdoghlian
+# Pushing Pixels, Vienna <https://pushingpixels.at>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "dictate-model-download"
+description = "Verified model downloads shared by dictate and its settings window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+loopback-tests = []
+
+[dependencies]
+dictate-models = { path = "../dictate-models", features = ["verification"] }
+dictate-net = { path = "../dictate-net" }
+libc = "0.2"
+sha2 = "0.11"
+url = "2"

@@ -28,7 +28,7 @@
 //! schreibt der Download, bei Dateien aus der Zeit davor (oder von Hand abgelegt) [`verify_installed_in`]: es hasht die
 //! vorhandenen Katalogdateien gegen die Prüfsumme des Katalogs und schreibt den Nachweis nur bei Übereinstimmung.
 
-use dictate_models::{self as models, CatalogEntry, CatalogFile};
+use crate::{self as models, CatalogEntry, CatalogFile};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, Metadata, OpenOptions};
@@ -37,7 +37,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct VerifiedFile {
     name: String,
     sha256: String,
@@ -61,7 +61,7 @@ impl VerifiedFile {
         }
     }
 
-    fn matches(&self, meta: &Metadata) -> bool {
+    pub fn matches(&self, meta: &Metadata) -> bool {
         meta.is_file()
             && self.size == meta.len()
             && self.mtime == meta.mtime()
@@ -89,7 +89,7 @@ fn receipt_path(target: &Path, bundle: bool) -> PathBuf {
 
 pub fn write_receipt(target: &Path, id: &str, files: Vec<VerifiedFile>) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let path = receipt_path(target, files.len() > 1);
+    let path = if id == ENCODER_ID { target.join(ENCODER_RECEIPT) } else { receipt_path(target, files.len() > 1) };
     let part = path.with_extension(format!("part-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let bytes = serde_json::to_vec(&Receipt { id: id.into(), files })?;
     let mut output = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&part)?;
@@ -116,23 +116,135 @@ pub fn verified_against(path: &Path, entry: &CatalogEntry) -> bool {
     if path.file_name().is_none_or(|name| name != expected_name) || (bundle && !path.symlink_metadata().is_ok_and(|meta| meta.is_dir())) {
         return false;
     }
-    let Ok(input) = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(receipt_path(path, bundle)) else {
-        return false;
-    };
+    records(path, receipt_path(path, bundle), entry.id, entry.files).is_some()
+}
+
+// The optional files have their own receipt. Losing it never invalidates the int8 installation.
+pub const ENCODER_ID: &str = "parakeet-fp32-encoder";
+const ENCODER_RECEIPT: &str = ".dictate-fp32-verified.json";
+
+/// A killed process leaves a nonempty marker. The OS releases its lock, so a
+/// service restart can distinguish an interrupted attempt from a normal exit.
+/// Keep the inode in place to serialize concurrent starts.
+pub struct StartGuard {
+    file: fs::File,
+    pub repaired: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StartBlock {
+    Interrupted,
+    Busy,
+    Inaccessible,
+    NotRegular,
+    MultipleLinks,
+    Malformed,
+}
+
+impl From<io::Error> for StartBlock {
+    fn from(_: io::Error) -> Self {
+        Self::Inaccessible
+    }
+}
+
+impl StartGuard {
+    pub fn begin(dir: &Path) -> Result<Self, StartBlock> {
+        Self::at(dir, std::time::SystemTime::now())
+    }
+
+    fn at(dir: &Path, now: std::time::SystemTime) -> Result<Self, StartBlock> {
+        let path = dir.join(".dictate-fp32-starting");
+        // Do not open a FIFO, device or symlink. Check the descriptor again under lock.
+        if path.symlink_metadata().is_ok_and(|meta| !meta.is_file()) {
+            return Err(StartBlock::NotRegular);
+        }
+        let file = OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+        file.try_lock().map_err(|error| match error {
+            fs::TryLockError::WouldBlock => StartBlock::Busy,
+            fs::TryLockError::Error(_) => StartBlock::Inaccessible,
+        })?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(StartBlock::NotRegular);
+        }
+        if meta.nlink() != 1 {
+            return Err(StartBlock::MultipleLinks);
+        }
+        if meta.len() == 1 && now.duration_since(meta.modified()?).is_ok_and(|age| age < std::time::Duration::from_secs(600)) {
+            return Err(StartBlock::Interrupted);
+        }
+        // Only repair a single-link regular file owned by the model directory's owner.
+        // Never unlink the locked inode or alter an alias of another file.
+        let repaired = meta.len() > 1;
+        if repaired {
+            if meta.uid() != dir.metadata()?.uid() {
+                return Err(StartBlock::Malformed);
+            }
+            file.set_len(0).map_err(|_| StartBlock::Malformed)?;
+        }
+        file.set_len(1)?;
+        Ok(Self { file, repaired })
+    }
+}
+
+impl Drop for StartGuard {
+    fn drop(&mut self) {
+        let _ = self.file.set_len(0);
+    }
+}
+
+#[test]
+fn unsafe_start_markers_are_reported_without_changing_their_target() {
+    let dir = crate::test_dir::TestDir::new("fp32-marker");
+    let marker = dir.join(".dictate-fp32-starting");
+    let other = dir.join("other");
+    fs::write(&other, b"keep").unwrap();
+    std::os::unix::fs::symlink(&other, &marker).unwrap();
+    assert!(matches!(StartGuard::begin(&dir), Err(StartBlock::NotRegular)));
+    fs::remove_file(&marker).unwrap();
+    fs::hard_link(&other, &marker).unwrap();
+    assert!(matches!(StartGuard::begin(&dir), Err(StartBlock::MultipleLinks)));
+    assert_eq!(fs::read(&other).unwrap(), b"keep");
+    assert!(matches!(StartGuard::begin(&other), Err(StartBlock::Inaccessible)));
+}
+
+#[test]
+fn interrupted_fp32_start_blocks_an_immediate_restart_but_expires() {
+    use std::time::Duration;
+    let dir = crate::test_dir::TestDir::new("fp32-restart");
+    let guard = StartGuard::begin(&dir).unwrap();
+    assert!(matches!(StartGuard::begin(&dir), Err(StartBlock::Busy)));
+    drop(guard);
+    assert!(StartGuard::begin(&dir).is_ok());
+    let path = dir.join(".dictate-fp32-starting");
+    fs::write(&path, [1]).unwrap();
+    let time = path.metadata().unwrap().modified().unwrap();
+    assert!(matches!(StartGuard::at(&dir, time + Duration::from_secs(2)), Err(StartBlock::Interrupted)));
+    assert!(StartGuard::at(&dir, time + Duration::from_secs(600)).is_ok());
+}
+
+pub fn encoder_records(path: &Path) -> Option<Vec<VerifiedFile>> {
+    records(path, path.join(ENCODER_RECEIPT), ENCODER_ID, &models::FP32_ENCODER)
+}
+
+fn records(path: &Path, receipt: PathBuf, id: &str, files: &[CatalogFile]) -> Option<Vec<VerifiedFile>> {
+    let bundle = files.len() > 1;
+    let input = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(receipt).ok()?;
     const LIMIT: u64 = 8 * 1024;
     if !input.metadata().is_ok_and(|meta| meta.is_file() && meta.len() <= LIMIT) {
-        return false;
+        return None;
     }
-    let Ok(receipt) = serde_json::from_reader::<_, Receipt>(input.take(LIMIT)) else { return false };
-    receipt.id == entry.id
-        && receipt.files.len() == entry.files.len()
-        && receipt.files.iter().zip(entry.files).all(|(stored, expected)| {
+    let receipt: Receipt = serde_json::from_reader(input.take(LIMIT)).ok()?;
+    (receipt.id == id
+        && receipt.files.len() == files.len()
+        && receipt.files.iter().zip(files).all(|(stored, expected)| {
             if stored.name != expected.name || stored.size != expected.size || !stored.sha256.eq_ignore_ascii_case(expected.sha256) {
                 return false;
             }
             let file = if bundle { path.join(expected.name) } else { path.to_owned() };
             file.symlink_metadata().is_ok_and(|meta| stored.matches(&meta))
-        })
+        }))
+    .then_some(receipt.files)
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -187,6 +299,19 @@ pub fn hash_catalog_file(path: &Path, expected: &CatalogFile, cancel: &AtomicBoo
     if !before.is_file() || before.len() != expected.size {
         return Err(HashError::NotExpected);
     }
+    let got = hash_reader(&mut input, cancel)?;
+    let after = input.metadata().map_err(|_| HashError::Inspect)?;
+    if after.len() != before.len() || after.mtime() != before.mtime() || after.mtime_nsec() != before.mtime_nsec() || after.ino() != before.ino() {
+        return Err(HashError::Changed);
+    }
+    if !got.eq_ignore_ascii_case(expected.sha256) {
+        return Err(HashError::Mismatch);
+    }
+    Ok(VerifiedFile::new(path, &got, &after))
+}
+
+/// Hash a stream in bounded chunks so a cancelled upgrade stops before the next read.
+pub fn hash_reader(mut input: impl Read, cancel: &AtomicBool) -> Result<String, HashError> {
     let mut hash = Sha256::new();
     let mut buf = [0; 64 * 1024];
     loop {
@@ -199,15 +324,7 @@ pub fn hash_catalog_file(path: &Path, expected: &CatalogFile, cancel: &AtomicBoo
         }
         hash.update(&buf[..n]);
     }
-    let after = input.metadata().map_err(|_| HashError::Inspect)?;
-    if after.len() != before.len() || after.mtime() != before.mtime() || after.mtime_nsec() != before.mtime_nsec() || after.ino() != before.ino() {
-        return Err(HashError::Changed);
-    }
-    let got = hex(&hash.finalize());
-    if !got.eq_ignore_ascii_case(expected.sha256) {
-        return Err(HashError::Mismatch);
-    }
-    Ok(VerifiedFile::new(path, &got, &after))
+    Ok(hex(&hash.finalize()))
 }
 
 /// Ergebnis der Prüfung eines Katalogeintrags durch [`verify_entry_in`].
@@ -333,6 +450,21 @@ mod tests {
             })
             .collect();
         write_receipt(&path, entry.id, records).unwrap();
+        assert!(is_verified(&path));
+        assert!(encoder_records(&path).is_none());
+        let optional = models::FP32_ENCODER
+            .iter()
+            .map(|expected| {
+                let component = path.join(expected.name);
+                let file = File::create(&component).unwrap();
+                file.set_len(expected.size).unwrap();
+                VerifiedFile::new(&component, expected.sha256, &file.metadata().unwrap())
+            })
+            .collect();
+        write_receipt(&path, ENCODER_ID, optional).unwrap();
+        assert!(encoder_records(&path).is_some());
+        fs::remove_file(path.join(models::FP32_ENCODER[1].name)).unwrap();
+        assert!(encoder_records(&path).is_none());
         assert!(is_verified(&path));
         fs::remove_file(path.join(entry.files.last().unwrap().name)).unwrap();
         assert!(!is_verified(&path));

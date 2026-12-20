@@ -126,7 +126,7 @@ fn metadata(entry: &CatalogEntry) -> [String; 3] {
         Languages::Independent => "Language-independent".into(),
     };
     [
-        format!("{engine}  ·  Disk {}  ·  RAM {}  ·  VRAM {}", human(entry.disk_bytes()), memory(entry.ram_mib), memory(entry.vram_mib)),
+        format!("{engine}  ·  Disk {}  ·  RAM {}  ·  VRAM {}", human(entry.disk_bytes()), memory(entry.expected_ram_mib()), memory(entry.vram_mib)),
         format!("Languages: {languages}"),
         format!("{}  ·  {}", entry.license, entry.attribution),
     ]
@@ -456,6 +456,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     if let Some(engine) = app.daemon_engine.clone() {
         cuda_status_banner(&engine, ui);
     }
+    if let Some(message) = &app.encoder_upgrade {
+        ui.add(egui::Label::new(small(message)).wrap());
+    }
     default_model_banner(app, ui);
     let errs: Vec<Option<String>> = ["model", "vad_model", "threads", "idle_unload_s"].iter().map(|k| app.err(k)).collect();
 
@@ -578,6 +581,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     ui.add_space(8.0);
                     ui.label(body(&c.id));
                     match app.downloads.get(&c.id).map(|d| &d.progress.state) {
+                        Some(DlState::Waiting) => {
+                            ui.label(small("Waiting for another download…"));
+                        }
+                        Some(DlState::Deferred) => {
+                            ui.label(small("int8 installed. The daemon can retry fp32 on startup after 15 minutes."));
+                        }
                         Some(DlState::Failed(m)) => {
                             ui.add(egui::Label::new(text(m.clone(), Size::Small, egui::FontFamily::Proportional, th().error)).wrap());
                         }

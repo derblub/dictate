@@ -191,7 +191,7 @@ fn catalog_row(entry: &CatalogEntry, models_dir: &Path, onnx: bool, cuda: bool) 
         available,
         path: models::entry_path_in(entry, models_dir).display().to_string(),
         disk_bytes: entry.disk_bytes(),
-        ram_mib: entry.ram_mib,
+        ram_mib: entry.expected_ram_mib(),
         vram_mib: if entry.engine == CatalogEngine::Whisper && !cuda { None } else { entry.vram_mib },
         languages: languages_label(entry.languages),
         license: entry.license.into(),
@@ -720,6 +720,10 @@ where
     let t_warm = Instant::now();
     engine::warm_up(engine.as_mut())?;
     let warmup_ms = t_warm.elapsed().as_secs_f64() * 1000.0;
+    #[cfg(feature = "onnx")]
+    if model.engine == "Parakeet (CPU)" {
+        let _ = write!(model.engine, " · {}", engine::encoder_status(Path::new(&model.path)));
+    }
     mem.sample_checkpoint();
 
     // 1. Final pass per clip (no file I/O inside the timer; never log or retain transcripts).

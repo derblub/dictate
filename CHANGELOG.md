@@ -13,6 +13,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Parakeet automatically uses the fp32 encoder with the int8 decoder when RAM and detected cgroup memory limits
+  allow at least 16 GiB. Existing catalog installations use int8 during background verification or download
+  (2.3 GiB) and switch on restart. Settings shows the active encoder, download progress and updated disk usage.
+  Failed loads or warm-up runs fall back to int8. A restart guard and a 15-minute download retry delay prevent
+  repeated attempts after failures. Model downloads require HTTPS.
 - AI rewriting of dictated text runs in a program of its own, `dictate-text`, started by its socket unit; the daemon
   sends it the final text over a private socket and types the answer. Install it with `scripts/install.sh` and copy its
   units as the README says (`systemd/dictate-text.socket` and `systemd/dictate-text.service` to
@@ -41,6 +46,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Restored Parakeet downloads after the original upstream revision became unavailable. The base file checksums are unchanged.
 - Dictated text no longer reaches a log, with or without `DICTATE_DEBUG`. Before, the debug log of the daemon, the
   speech streamer and the AI correction contained partial results, the final text, the raw speech and the AI input and
   output of window dictations. `DICTATE_DEBUG` now adds only timings, character and word counts and engine details; the
