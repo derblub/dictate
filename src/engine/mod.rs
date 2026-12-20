@@ -33,3 +33,5 @@ pub use dictate_engines::{
     is_model_file_error, load, load_with_fallback, plan_global, warm_up, Capabilities, CudaFailure, CudaFallbackEnv, CudaLoadError, DecodeOptions, DecodeOpts,
     Engine, EngineOptions, EngineStatus, GlobalPlan, LoadedEngine, ModelFileError, Segment, PARAKEET_CAPABILITIES, WHISPER_CAPABILITIES,
 };
+#[cfg(feature = "onnx")]
+pub use dictate_engines::{encoder_status, initial_encoder};

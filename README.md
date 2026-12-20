@@ -705,7 +705,7 @@ To install a model by hand, put the Whisper file (`ggml-large-v3-turbo-q5_0.bin`
 [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp)) and the Silero VAD model
 (`ggml-silero-v5.1.2.bin` from [ggml-org/whisper-vad](https://huggingface.co/ggml-org/whisper-vad)) under
 `~/.local/share/dictate/models/`, or the four files of
-[istupakov/parakeet-tdt-0.6b-v3-onnx](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx) (`nemo128.onnx`,
+[istupakov/parakeet-tdt-0.6b-v3-onnx](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/tree/96a516af41686ac16739edcdf3f3292d8cab5789) (`nemo128.onnx`,
 `encoder-model.int8.onnx`, `decoder_joint-model.int8.onnx`, `vocab.txt`, together 671 MB) into one folder, and set
 `model = "~/.local/share/dictate/models/parakeet-tdt-0.6b-v3-onnx"` in `config.toml`.
 
@@ -725,10 +725,20 @@ A build with `onnx` and without `cuda` defaults to the Parakeet int8 catalog fol
 Parakeet in the CUDA build, open **Model**, download `parakeet-tdt-0.6b-v3-int8`, select it under **Installed** with
 **Use** and apply the change.
 
+On Linux, dictate reads total RAM from `MemTotal` in `/proc/meminfo`. With **at least 16 GiB**, it automatically uses
+the more accurate fp32 encoder with the int8 decoder and joiner. The catalog download keeps the int8 model as a
+fallback and adds 2.3 GiB for fp32 (about 3.15 GB total). Below the threshold or when RAM is unknown, it uses int8.
+
+If the catalog model is already installed, you can dictate with int8 while the daemon downloads the encoder in the
+background. **Settings › Model** shows progress, the active encoder and the memory decision. After both files pass
+SHA-256 verification, the next daemon start uses fp32. Interrupted downloads are retried on startup. A load failure
+keeps int8 active until restart. For a manually managed folder, add `encoder-model.onnx` and `encoder-model.onnx.data`
+from the same export yourself. The daemon only downloads into the catalog folder.
+
 Two more differences from Whisper: a fixed `language` does not steer recognition, because Parakeet detects the language itself (it still selects the voice commands), and a
 one-word recording such as "Ja." may come back as "Yeah."; and Parakeet has no streaming mode, so the live preview
 re-decodes only the last two seconds and keeps the earlier words fixed. The final pass over a phrase always sees all of
-it. On an Intel i7-7700K with four threads a 20 s recording takes 1.3 to 1.5 s and the engine needs about 1.7 GB of RAM; a preview
+it. With int8 on an Intel i7-7700K with four threads a 20 s recording takes 1.3 to 1.5 s and the engine needs about 1.7 GB of RAM; a preview
 pass over the two-second window takes about 0.2 s (measured with ONNX Runtime 1.29, newer versions are faster).
 
 [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) is © NVIDIA and licensed under

@@ -289,6 +289,36 @@ figures are given too). The live typed text equals the text of the stage on the 
 - Per category, Parakeet's other largest numbers of errors are `fqs_de` (120 of 940), `pa` (54), `film` (47); Whisper's are `radio`
   (150 of 476, the same category), `fqs_de` (99), `jura` (58).
 
+### Parakeet fp32 encoder follow-up (20.12.2026)
+
+The same 207 public clips went through `private_set_over_pulse` with a private PipeWire server, virtual source,
+Silero VAD, local stage on, region DE, no AI or prompt. On the CPU build with ONNX, the automatic choice selected
+the fp32 encoder (64,194 MiB total RAM) and kept the int8 decoder and joiner. The typed output matched the G7
+harness applied to the raw text on all 207 clips. The int8 column below is the original Part 3 run.
+
+| Set | Number-blind CER, int8 | Number-blind CER, fp32 encoder, raw → typed | Plain CER, fp32 encoder, raw → typed |
+|---|---:|---:|---:|
+| German, 205 (B3) | 8.04 % | **4.92 % → 4.92 %** (611/12,412) | 4.99 % → 5.28 % |
+| Radio, 8 | 75.42 % (359/476) | 21.85 % → 21.85 % (104/476) | 21.71 % → 21.71 % |
+| German without radio, 197 | 5.35 % | 4.25 % → 4.25 % | 4.36 % → 4.66 % |
+| All 207 including two English clips | 8.50 % | 5.89 % → 5.89 % | 5.90 % → 6.18 % |
+
+**B3 met.** The stage adds 0.00 percentage points to the German number-blind CER. This run also meets the earlier
+5.0 % target by 0.08 points. Proposal for Daniel: restore 5.0 % for the fp32 encoder. The 6.5 % limit is unchanged.
+The radio improvement accounts for 255 of the 387 fewer errors. Part 3 and this run used separate captures and
+different revisions of the text stage. The encoder isolation experiment (int8 decoder in both cases) also reduced
+radio errors in direct file recognition, from 403 to 85.
+
+On `radio_001` (4.788 s, four CPU threads), six alternating pairs of `dictate bench` runs gave the following
+medians. The preview used the standard two-second window. The peak is sampled process RAM. The managed fp32
+files had a valid verification receipt. Rehashing both on each process start took the median load to 11.1 s in
+a separate six-pair run, so the daemon records the file identities after verification.
+
+| Encoder | Load | Preview median | Preview p95 | Final pass | Peak RAM |
+|---|---:|---:|---:|---:|---:|
+| int8 | 1,158 ms | 143 ms | 179 ms | 267 ms | 1,497 MiB |
+| fp32 | 1,528 ms | 181 ms | 222 ms | 285 ms | 2,480 MiB |
+
 ### Whisper command prompt (G7 part 2, 19.12.2026, measured only)
 
 Question (Daniel, 19.12.2026): does an `initial_prompt` with the German command words reduce the commands Whisper drops (M5)?

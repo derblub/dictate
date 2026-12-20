@@ -28,7 +28,7 @@
 
 pub mod downloads;
 pub mod dto;
-pub mod model_verification;
+pub use dictate_models::verification as model_verification;
 pub mod net;
 pub mod pages;
 pub mod store;
@@ -262,6 +262,8 @@ pub struct App {
     pub daemon_state: String,
     /// Runtime speech engine choice and reason reported by the daemon in `get_config` (E6)
     pub daemon_engine: Option<DaemonEngine>,
+    pub encoder_upgrade: Option<String>,
+    next_engine_poll: Option<Instant>,
     pub errors: HashMap<String, String>,
     pub status: Status,
     pub config_path: PathBuf,
@@ -349,6 +351,8 @@ impl App {
             applying: false,
             daemon_state: String::new(),
             daemon_engine: None,
+            encoder_upgrade: None,
+            next_engine_poll: None,
             errors: HashMap::new(),
             status: Status::None,
             config_path: store::config_path(),
@@ -442,6 +446,8 @@ impl App {
         } else {
             self.daemon_state.clear();
             self.daemon_engine = None;
+            self.encoder_upgrade = None;
+            self.next_engine_poll = None;
             if was || !self.loaded {
                 self.load_offline();
             }
@@ -544,6 +550,13 @@ impl App {
         }
     }
 
+    fn update_engine_status(&mut self, v: &Value) {
+        self.daemon_engine = v.get("engine").and_then(DaemonEngine::from_value);
+        let upgrade = &v["parakeet_upgrade"];
+        self.encoder_upgrade = upgrade["label"].as_str().map(str::to_owned);
+        self.next_engine_poll = (upgrade["running"] == true).then(|| Instant::now() + Duration::from_secs(1));
+    }
+
     fn on_reply(&mut self, tag: Tag, res: Result<Value, String>) {
         let v = match res {
             Ok(v) => v,
@@ -553,6 +566,7 @@ impl App {
                         self.applying = false;
                         self.fail(e, None);
                     }
+                    Tag::EngineStatus => self.next_engine_poll = Some(Instant::now() + Duration::from_secs(5)),
                     Tag::AiModels => self.ai_models = Err(e),
                     Tag::PalClear | Tag::PalRefresh => self.pal_notice = Some((tag.clone(), Status::Err(e))),
                     Tag::AiTest => {
@@ -566,6 +580,8 @@ impl App {
         };
         let failure = reply_error(&v);
         match tag {
+            // Polling progress must never replace unsaved changes in the form.
+            Tag::EngineStatus => self.update_engine_status(&v),
             Tag::GetConfig => match (failure, v.get("config")) {
                 (Some((m, _)), _) => self.status = Status::Err(m),
                 (None, Some(c)) => match Settings::from_value(c.clone()) {
@@ -573,7 +589,7 @@ impl App {
                         if let Some(p) = v.get("path").and_then(Value::as_str) {
                             self.config_path = PathBuf::from(p);
                         }
-                        self.daemon_engine = v.get("engine").and_then(DaemonEngine::from_value);
+                        self.update_engine_status(&v);
                         self.set_loaded(s);
                     }
                     Err(e) => self.status = Status::Err(format!("bad config from daemon: {e}")),
@@ -685,7 +701,8 @@ impl App {
 
     fn on_download(&mut self, p: Progress) {
         let finished = !matches!(p.state, DlState::Running);
-        let done = matches!(p.state, DlState::Done);
+        let done = matches!(p.state, DlState::Done)
+            || (finished && p.id == models::PARAKEET_INT8_ID && models::is_entry_installed_in(models::find(&p.id).unwrap(), &models::models_dir()));
         if let Some(e) = self.downloads.get_mut(&p.id) {
             e.progress = p;
             if finished {
@@ -786,7 +803,13 @@ fn installed_bundles_in(dir: &std::path::Path) -> Vec<Installed> {
     models::CATALOG
         .iter()
         .filter(|entry| entry.files.len() > 1 && models::is_entry_installed_in(entry, dir))
-        .map(|entry| Installed { file: entry.id.into(), size: entry.disk_bytes() })
+        .map(|entry| {
+            let optional = models::FP32_ENCODER
+                .iter()
+                .filter_map(|file| dir.join(entry.id).join(file.name).symlink_metadata().ok().filter(|m| m.is_file()).map(|m| m.len()))
+                .sum::<u64>();
+            Installed { file: entry.id.into(), size: entry.base_bytes() + optional }
+        })
         .collect()
 }
 
@@ -813,6 +836,16 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         while let Ok(m) = self.rx.try_recv() {
             self.handle(m);
+        }
+        if self.online && self.page == Page::Model {
+            if let Some(next) = self.next_engine_poll {
+                if Instant::now() >= next {
+                    self.next_engine_poll = None;
+                    self.net.request(Tag::EngineStatus, json!({"cmd":"get_config"}));
+                } else {
+                    ctx.request_repaint_after(next.saturating_duration_since(Instant::now()));
+                }
+            }
         }
         self.theme.poll(ctx);
         self.manage_meter(ctx);
@@ -997,7 +1030,7 @@ mod tests {
         assert!(bundle.has_checksum());
         assert_eq!(bundle.target_name().as_deref(), Some("parakeet-tdt-0.6b-v3-int8"));
         assert_eq!(bundle.spec.unwrap().files.len(), 4);
-        assert_eq!(bundle.size, 670_619_706);
+        assert_eq!(bundle.size, bundle.spec.unwrap().disk_bytes());
         assert!(CatalogItem::from_reply(&json!({"ok":false})).is_empty());
     }
 
@@ -1046,6 +1079,20 @@ mod tests {
         assert_eq!(Page::from_arg("palette"), Some(Page::Palette));
         assert_eq!(Page::from_arg("diagnose"), Some(Page::Diagnose));
         assert_eq!(Page::from_arg("voice"), Some(Page::Commands));
+    }
+
+    #[test]
+    fn progress_poll_preserves_unsaved_model_and_ends_on_completion() {
+        let dir = TestDir::new("dictate-progress");
+        let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::Model);
+        app.edited.model = "not-yet-applied".into();
+        for running in [true, false] {
+            let reply = json!({"config": {}, "parakeet_upgrade":{"label":"fp32","running":running}});
+            app.on_reply(Tag::EngineStatus, Ok(reply));
+            assert_eq!(app.next_engine_poll.is_some(), running);
+            assert_eq!(app.encoder_upgrade.as_deref(), Some("fp32"));
+            assert_eq!(app.edited.model, "not-yet-applied");
+        }
     }
 
     #[test]

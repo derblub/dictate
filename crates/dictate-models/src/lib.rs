@@ -24,8 +24,10 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Katalog bekannter Modelle und Liste der installierten Dateien. Heruntergeladen wird im Einstellungsfenster
-//! (Fortschritt, SHA-256-Prüfung), der Daemon liefert hier nur die Daten für `list_models`.
+//! Model catalog, local file checks and verification receipts. Transfers live in `dictate-model-download`.
+
+#[cfg(feature = "verification")]
+pub mod verification;
 
 pub const SILERO_VAD_FILE: &str = "ggml-silero-v5.1.2.bin";
 pub const SILERO_VAD_ID: &str = "silero-v5.1.2";
@@ -155,8 +157,86 @@ pub struct CatalogEntry {
 }
 
 impl CatalogEntry {
-    pub fn disk_bytes(&self) -> u64 {
+    pub fn includes_fp32(&self) -> bool {
+        self.id == PARAKEET_INT8_ID && Memory::system().prefers_fp32()
+    }
+
+    /// The base files alone determine whether recognition is available.
+    pub fn base_bytes(&self) -> u64 {
         self.files.iter().map(|file| file.size).sum()
+    }
+
+    pub fn disk_bytes(&self) -> u64 {
+        self.base_bytes() + if self.includes_fp32() { FP32_BYTES } else { 0 }
+    }
+
+    pub fn expected_ram_mib(&self) -> Option<u32> {
+        if self.includes_fp32() {
+            Some(2480)
+        } else {
+            self.ram_mib
+        }
+    }
+}
+
+// Keep the base model and optional encoder on the same immutable export.
+macro_rules! parakeet_url {
+    ($file:literal) => {
+        concat!("https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/96a516af41686ac16739edcdf3f3292d8cab5789/", $file)
+    };
+}
+
+/// The optional encoder shares the int8 bundle's decoder, joiner, preprocessor and vocabulary.
+pub const FP32_ENCODER: [CatalogFile; 2] = [
+    CatalogFile {
+        name: "encoder-model.onnx",
+        url: parakeet_url!("encoder-model.onnx"),
+        sha256: "98a74b21b4cc0017c1e7030319a4a96f4a9506e50f0708f3a516d02a77c96bb1",
+        size: 41_770_866,
+    },
+    CatalogFile {
+        name: "encoder-model.onnx.data",
+        url: parakeet_url!("encoder-model.onnx.data"),
+        sha256: "9a22d372c51455c34f13405da2520baefb7125bd16981397561423ed32d24f36",
+        size: 2_435_420_160,
+    },
+];
+pub const FP32_BYTES: u64 = FP32_ENCODER[0].size + FP32_ENCODER[1].size;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Memory(Option<u64>);
+
+impl Memory {
+    pub fn system() -> Self {
+        static MEMORY: std::sync::OnceLock<Memory> = std::sync::OnceLock::new();
+        *MEMORY.get_or_init(|| {
+            #[cfg(target_os = "linux")]
+            {
+                Self::read(std::path::Path::new("/proc/meminfo"))
+            }
+            #[cfg(not(target_os = "linux"))]
+            Self(None)
+        })
+    }
+
+    fn read(path: &std::path::Path) -> Self {
+        let info = std::fs::read_to_string(path).ok();
+        Self(info.as_deref().and_then(|text| {
+            let mut fields = text.lines().find_map(|line| line.strip_prefix("MemTotal:"))?.split_whitespace();
+            let kib = fields.next()?.parse().ok()?;
+            (fields.next()? == "kB" && fields.next().is_none()).then_some(kib)
+        }))
+    }
+
+    pub fn prefers_fp32(self) -> bool {
+        self.0.is_some_and(|kib| kib >= 16 * 1024 * 1024)
+    }
+
+    pub fn description(self) -> String {
+        match self.0 {
+            Some(kib) => format!("{} MiB RAM, 16 GiB threshold", kib / 1024),
+            None => "RAM unknown".into(),
+        }
     }
 }
 
@@ -165,25 +245,25 @@ impl CatalogEntry {
 const PARAKEET_FILES: &[CatalogFile] = &[
     CatalogFile {
         name: "nemo128.onnx",
-        url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce/nemo128.onnx",
+        url: parakeet_url!("nemo128.onnx"),
         sha256: "a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f",
         size: 139_764,
     },
     CatalogFile {
         name: "encoder-model.int8.onnx",
-        url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce/encoder-model.int8.onnx",
+        url: parakeet_url!("encoder-model.int8.onnx"),
         sha256: "6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09",
         size: 652_183_999,
     },
     CatalogFile {
         name: "decoder_joint-model.int8.onnx",
-        url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce/decoder_joint-model.int8.onnx",
+        url: parakeet_url!("decoder_joint-model.int8.onnx"),
         sha256: "eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70",
         size: 18_202_004,
     },
     CatalogFile {
         name: "vocab.txt",
-        url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce/vocab.txt",
+        url: parakeet_url!("vocab.txt"),
         sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
         size: 93_939,
     },
@@ -285,7 +365,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         vram_mib: Some(0),
         license: "CC-BY-4.0",
         attribution: "© NVIDIA; ONNX export and quantization by istupakov",
-        note: "Parakeet TDT 0.6B v3, int8 quantized, runs on the CPU with ONNX Runtime.",
+        note: "Parakeet TDT 0.6B v3 on CPU. At 16 GiB RAM or more, includes an fp32 encoder (+2.3 GiB).",
     },
 ];
 
@@ -499,7 +579,7 @@ mod tests {
             assert!(ids.insert(entry.id), "{}", entry.id);
             assert!(!entry.files.is_empty() && !entry.license.is_empty() && !entry.attribution.is_empty());
             let mut names = std::collections::HashSet::new();
-            for file in entry.files {
+            for file in entry.files.iter().chain(FP32_ENCODER.iter().filter(|_| entry.id == PARAKEET_INT8_ID)) {
                 assert!(names.insert(file.name), "{}", file.name);
                 assert!(file.url.starts_with("https://huggingface.co/"), "{}", entry.id);
                 assert_eq!(file.url.rsplit('/').next(), Some(file.name));
@@ -514,6 +594,21 @@ mod tests {
     }
 
     #[test]
+    fn encoder_memory_boundary_and_unavailable_proc() {
+        let dir = TestDir::at(std::env::temp_dir().join(format!("dictate-meminfo-{}", std::process::id())));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("meminfo");
+        assert!(!Memory::read(&path).prefers_fp32());
+        assert!(!Memory::read(&dir).prefers_fp32());
+        for (total, expected) in
+            [("16672358 kB", false), ("16777215 kB", false), ("16777216 kB", true), ("33554432 kB", true), ("16777216 MB", false), ("? kB", false)]
+        {
+            std::fs::write(&path, format!("MemFree: 99999999 kB\nMemTotal:  {total}\n")).unwrap();
+            assert_eq!(Memory::read(&path).prefers_fp32(), expected);
+        }
+    }
+
+    #[test]
     fn parakeet_int8_catalog_entry() {
         let entry = find("parakeet-tdt-0.6b-v3-int8").unwrap();
         assert_eq!(entry.engine, Engine::Parakeet);
@@ -524,7 +619,8 @@ mod tests {
         assert!(languages.contains(&"de"));
         let names: Vec<_> = entry.files.iter().map(|file| file.name).collect();
         assert_eq!(names, ["nemo128.onnx", "encoder-model.int8.onnx", "decoder_joint-model.int8.onnx", "vocab.txt"]);
-        assert_eq!(entry.disk_bytes(), 670_619_706);
+        assert_eq!(entry.base_bytes(), 670_619_706);
+        assert_eq!(entry.disk_bytes(), if Memory::system().prefers_fp32() { 3_147_810_732 } else { 670_619_706 });
         assert_eq!(entry.vram_mib, Some(0));
     }
 

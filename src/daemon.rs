@@ -66,6 +66,8 @@ use dictate_guard::SecretText;
 use dictate_socket::watch::Watch;
 use live::{EngineSlot, Feed};
 
+#[cfg(feature = "onnx")]
+mod encoder;
 mod live;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
@@ -1410,6 +1412,8 @@ enum RecModel {
 }
 
 struct Core {
+    #[cfg(feature = "onnx")]
+    encoder_upgrade: Option<encoder::Upgrade>,
     /// Laufende Konfiguration (so, wie sie Modell und Engine-Thread gerade verwenden)
     cfg: Config,
     /// Während einer Sitzung eingegangene Konfiguration; gilt ab dem Ende der Sitzung
@@ -2104,6 +2108,15 @@ impl Core {
         }
         if let Some(status) = engine_status {
             data["engine"] = json!(status);
+            #[cfg(feature = "onnx")]
+            if status.engine == "Parakeet (CPU)" {
+                let label = crate::engine::encoder_status(Path::new(&status.model));
+                data["engine"]["reason"] = json!(format!("{} {label}", status.reason));
+            }
+        }
+        #[cfg(feature = "onnx")]
+        if let Some(upgrade) = &self.encoder_upgrade {
+            data["parakeet_upgrade"] = upgrade.status();
         }
         Reply::data(data)
     }
@@ -3377,6 +3390,10 @@ pub fn run_with_tools(cfg: Config, config_path: Option<PathBuf>, sock: &Path, de
     };
 
     let mut core = Core {
+        // Only the standalone service manages catalog downloads. Embedded and test
+        // daemons with injected dependencies must never access the network.
+        #[cfg(feature = "onnx")]
+        encoder_upgrade: if handle_signals { encoder::Upgrade::start() } else { None },
         overlay: cfg.overlay.clone(),
         terminals: cfg.actions.terminal_classes.clone(),
         cfg,

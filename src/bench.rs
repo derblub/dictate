@@ -191,7 +191,7 @@ fn catalog_row(entry: &CatalogEntry, models_dir: &Path, onnx: bool, cuda: bool) 
         available,
         path: models::entry_path_in(entry, models_dir).display().to_string(),
         disk_bytes: entry.disk_bytes(),
-        ram_mib: entry.ram_mib,
+        ram_mib: entry.expected_ram_mib(),
         vram_mib: if entry.engine == CatalogEngine::Whisper && !cuda { None } else { entry.vram_mib },
         languages: languages_label(entry.languages),
         license: entry.license.into(),
@@ -927,7 +927,10 @@ pub fn run(cfg: &Config, model_spec: &str, dir: &Path, no_preview_cap: bool) -> 
     run_with_loader(
         || {
             let loaded = engine::load_with_fallback(&crate::core_options::engine(&loader_cfg), false)?;
-            Ok((loaded.engine, loaded.status.engine))
+            let label = loaded.status.engine;
+            #[cfg(feature = "onnx")]
+            let label = if label == "Parakeet (CPU)" { format!("{label} · {}", engine::encoder_status(Path::new(&loaded.status.model))) } else { label };
+            Ok((loaded.engine, label))
         },
         &bench_cfg,
         model,

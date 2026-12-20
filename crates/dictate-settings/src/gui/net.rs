@@ -40,6 +40,7 @@ use std::time::Duration;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Tag {
     GetConfig,
+    EngineStatus,
     Apply,
     Sources,
     Models,

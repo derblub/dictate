@@ -28,7 +28,7 @@
 //! schreibt der Download, bei Dateien aus der Zeit davor (oder von Hand abgelegt) [`verify_installed_in`]: es hasht die
 //! vorhandenen Katalogdateien gegen die Prüfsumme des Katalogs und schreibt den Nachweis nur bei Übereinstimmung.
 
-use dictate_models::{self as models, CatalogEntry, CatalogFile};
+use crate::{self as models, CatalogEntry, CatalogFile};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, Metadata, OpenOptions};
@@ -37,7 +37,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct VerifiedFile {
     name: String,
     sha256: String,
@@ -61,7 +61,7 @@ impl VerifiedFile {
         }
     }
 
-    fn matches(&self, meta: &Metadata) -> bool {
+    pub fn matches(&self, meta: &Metadata) -> bool {
         meta.is_file()
             && self.size == meta.len()
             && self.mtime == meta.mtime()
@@ -89,7 +89,7 @@ fn receipt_path(target: &Path, bundle: bool) -> PathBuf {
 
 pub fn write_receipt(target: &Path, id: &str, files: Vec<VerifiedFile>) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let path = receipt_path(target, files.len() > 1);
+    let path = if id == ENCODER_ID { target.join(ENCODER_RECEIPT) } else { receipt_path(target, files.len() > 1) };
     let part = path.with_extension(format!("part-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let bytes = serde_json::to_vec(&Receipt { id: id.into(), files })?;
     let mut output = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&part)?;
@@ -116,23 +116,35 @@ pub fn verified_against(path: &Path, entry: &CatalogEntry) -> bool {
     if path.file_name().is_none_or(|name| name != expected_name) || (bundle && !path.symlink_metadata().is_ok_and(|meta| meta.is_dir())) {
         return false;
     }
-    let Ok(input) = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(receipt_path(path, bundle)) else {
-        return false;
-    };
+    records(path, receipt_path(path, bundle), entry.id, entry.files).is_some()
+}
+
+// The optional files have their own receipt. Losing it never invalidates the int8 installation.
+pub const ENCODER_ID: &str = "parakeet-fp32-encoder";
+const ENCODER_RECEIPT: &str = ".dictate-fp32-verified.json";
+
+pub fn encoder_records(path: &Path) -> Option<Vec<VerifiedFile>> {
+    records(path, path.join(ENCODER_RECEIPT), ENCODER_ID, &models::FP32_ENCODER)
+}
+
+fn records(path: &Path, receipt: PathBuf, id: &str, files: &[CatalogFile]) -> Option<Vec<VerifiedFile>> {
+    let bundle = files.len() > 1;
+    let input = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(receipt).ok()?;
     const LIMIT: u64 = 8 * 1024;
     if !input.metadata().is_ok_and(|meta| meta.is_file() && meta.len() <= LIMIT) {
-        return false;
+        return None;
     }
-    let Ok(receipt) = serde_json::from_reader::<_, Receipt>(input.take(LIMIT)) else { return false };
-    receipt.id == entry.id
-        && receipt.files.len() == entry.files.len()
-        && receipt.files.iter().zip(entry.files).all(|(stored, expected)| {
+    let receipt: Receipt = serde_json::from_reader(input.take(LIMIT)).ok()?;
+    (receipt.id == id
+        && receipt.files.len() == files.len()
+        && receipt.files.iter().zip(files).all(|(stored, expected)| {
             if stored.name != expected.name || stored.size != expected.size || !stored.sha256.eq_ignore_ascii_case(expected.sha256) {
                 return false;
             }
             let file = if bundle { path.join(expected.name) } else { path.to_owned() };
             file.symlink_metadata().is_ok_and(|meta| stored.matches(&meta))
-        })
+        }))
+    .then_some(receipt.files)
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -333,6 +345,21 @@ mod tests {
             })
             .collect();
         write_receipt(&path, entry.id, records).unwrap();
+        assert!(is_verified(&path));
+        assert!(encoder_records(&path).is_none());
+        let optional = models::FP32_ENCODER
+            .iter()
+            .map(|expected| {
+                let component = path.join(expected.name);
+                let file = File::create(&component).unwrap();
+                file.set_len(expected.size).unwrap();
+                VerifiedFile::new(&component, expected.sha256, &file.metadata().unwrap())
+            })
+            .collect();
+        write_receipt(&path, ENCODER_ID, optional).unwrap();
+        assert!(encoder_records(&path).is_some());
+        fs::remove_file(path.join(models::FP32_ENCODER[1].name)).unwrap();
+        assert!(encoder_records(&path).is_none());
         assert!(is_verified(&path));
         fs::remove_file(path.join(entry.files.last().unwrap().name)).unwrap();
         assert!(!is_verified(&path));

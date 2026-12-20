@@ -35,6 +35,8 @@
 pub use dictate_models as models;
 #[cfg(feature = "onnx")]
 mod parakeet;
+#[cfg(feature = "onnx")]
+pub use parakeet::{encoder_status, initial_encoder};
 mod whisper;
 // the guard of the test directories, shared by the tests of every crate (only for tests, std only)
 #[cfg(test)]

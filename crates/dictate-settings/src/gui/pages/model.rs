@@ -126,7 +126,7 @@ fn metadata(entry: &CatalogEntry) -> [String; 3] {
         Languages::Independent => "Language-independent".into(),
     };
     [
-        format!("{engine}  ·  Disk {}  ·  RAM {}  ·  VRAM {}", human(entry.disk_bytes()), memory(entry.ram_mib), memory(entry.vram_mib)),
+        format!("{engine}  ·  Disk {}  ·  RAM {}  ·  VRAM {}", human(entry.disk_bytes()), memory(entry.expected_ram_mib()), memory(entry.vram_mib)),
         format!("Languages: {languages}"),
         format!("{}  ·  {}", entry.license, entry.attribution),
     ]
@@ -455,6 +455,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     page_header(ui, "Model", "Which recognition model runs, and how long it stays in memory.");
     if let Some(engine) = app.daemon_engine.clone() {
         cuda_status_banner(&engine, ui);
+    }
+    if let Some(message) = &app.encoder_upgrade {
+        ui.add(egui::Label::new(small(message)).wrap());
     }
     default_model_banner(app, ui);
     let errs: Vec<Option<String>> = ["model", "vad_model", "threads", "idle_unload_s"].iter().map(|k| app.err(k)).collect();

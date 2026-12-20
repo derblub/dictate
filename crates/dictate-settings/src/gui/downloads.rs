@@ -26,21 +26,18 @@
 
 //! Modell-Downloads im Hintergrund-Thread: Fortschritt, SHA-256-Prüfung, erst in `.part`, dann umbenennen.
 
-use super::model_verification::{hash_catalog_file, hex, write_receipt, HashError, VerifiedFile};
+use super::model_verification::{hash_catalog_file, write_receipt, HashError, VerifiedFile};
 use super::net::Msg;
+use dictate_model_download::{check_cancel, download_file, fail, DlError};
 use dictate_models as models;
-use dictate_net as http;
-use sha2::{Digest, Sha256};
 use std::ffi::CString;
-use std::fs::{self, OpenOptions, TryLockError};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
-use std::time::Duration;
 
 #[derive(Debug, Clone)]
 pub enum DlState {
@@ -83,34 +80,6 @@ pub fn sha256_valid(s: &str) -> bool {
     s.trim().len() == 64 && s.trim().bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Größtes zulässiges Volumen: das Größere aus erwarteter Größe und `Content-Length`, plus 1 %. Ist beides unbekannt,
-/// gilt eine feste Obergrenze.
-fn size_limit(expected: u64, content_length: u64) -> u64 {
-    const UNKNOWN: u64 = 4 * 1024 * 1024 * 1024;
-    let n = expected.max(content_length);
-    if n == 0 {
-        return UNKNOWN;
-    }
-    n.saturating_add(n / 100)
-}
-
-/// Verbindungsaufbau (Namensauflösung, TCP, TLS) höchstens so lange
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-/// So lange darf kein Byte kommen (auch vor dem Antwortkopf); eine Gesamtfrist gibt es nicht (große Modelle)
-const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// GET über den eigenen Client mit sicher verfolgten Weiterleitungen ([`http::get_following_https`]: nur zu
-/// `https://`, höchstens 5, ohne Zugangsdaten). Abbruch über `cancel` wirkt nach spätestens ~50 ms, auch während
-/// Namensauflösung, Verbindungsaufbau und Warten auf Daten. Nur Status 2xx gilt als Erfolg.
-fn get_following_https(url: &str, lim: &http::Limits) -> Result<http::Response, DlError> {
-    let resp = http::get_following_https(url, &[], lim)?;
-    if !(200..300).contains(&resp.status) {
-        let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
-        return Err(DlError::Failed(format!("HTTP {} from {host}", resp.status)));
-    }
-    Ok(resp)
-}
-
 pub fn start(id: String, url: String, sha256: String, expected: u64, dest_dir: PathBuf, tx: Sender<Msg>, ctx: egui::Context) -> Job {
     let source = match models::find(&id).filter(|entry| entry.files.len() > 1) {
         Some(entry) => DlSource::Entry(entry),
@@ -150,7 +119,7 @@ fn start_source(source: DlSource, dest_dir: PathBuf, tx: Sender<Msg>, ctx: egui:
                 DlSource::Entry(entry) => entry.disk_bytes(),
             };
             let mut last = (0u64, total);
-            let report = |done, total| {
+            let mut report = |done, total| {
                 last = (done, total);
                 if last_report.elapsed().as_millis() >= 100 {
                     last_report = std::time::Instant::now();
@@ -161,7 +130,17 @@ fn start_source(source: DlSource, dest_dir: PathBuf, tx: Sender<Msg>, ctx: egui:
                 DlSource::Single { id, url, sha256, expected } => download(&id, &url, &sha256, expected, &dest_dir, &c2, report),
                 DlSource::Entry(entry) => match entry.files {
                     [file] => download(entry.id, file.url, file.sha256, file.size, &dest_dir, &c2, report),
-                    _ => download_bundle(entry, &dest_dir, &c2, report),
+                    _ => download_bundle(entry, &dest_dir, &c2, &mut report).and_then(|()| {
+                        if !entry.includes_fp32() {
+                            return Ok(());
+                        }
+                        // Publish the usable int8 bundle first. Cancellation or an optional
+                        // transfer error must leave it available for immediate selection.
+                        dictate_model_download::upgrade(&dest_dir, &c2, |done| report(entry.base_bytes() + done, total)).map_err(|error| match error {
+                            DlError::Cancelled => error,
+                            DlError::Failed(_) => fail("int8 installed. The fp32 encoder will be retried on the next daemon start."),
+                        })
+                    }),
                 },
             };
             match res {
@@ -172,24 +151,6 @@ fn start_source(source: DlSource, dest_dir: PathBuf, tx: Sender<Msg>, ctx: egui:
         })
         .expect("thread");
     Job { cancel }
-}
-
-enum DlError {
-    Cancelled,
-    Failed(String),
-}
-
-impl From<http::Error> for DlError {
-    fn from(e: http::Error) -> DlError {
-        match e {
-            http::Error::Cancelled => DlError::Cancelled,
-            e => DlError::Failed(e.to_string()),
-        }
-    }
-}
-
-fn fail<E: std::fmt::Display>(e: E) -> DlError {
-    DlError::Failed(e.to_string())
 }
 
 fn download(id: &str, url: &str, sha256: &str, expected: u64, dir: &Path, cancel: &AtomicBool, progress: impl FnMut(u64, u64)) -> Result<(), DlError> {
@@ -205,69 +166,12 @@ fn download(id: &str, url: &str, sha256: &str, expected: u64, dir: &Path, cancel
     write_receipt(&path, id, vec![file]).map_err(fail)
 }
 
-fn download_file(
-    url: &str,
-    sha256: &str,
-    expected: u64,
-    final_path: &Path,
-    cancel: &AtomicBool,
-    mut progress: impl FnMut(u64, u64),
-) -> Result<VerifiedFile, DlError> {
-    static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
-    let mut name = final_path.as_os_str().to_os_string();
-    name.push(format!(".part-{}-{}", std::process::id(), NEXT_FILE.fetch_add(1, Ordering::Relaxed)));
-    let part = PathBuf::from(name);
-    let lim = http::Limits::transfer(CONNECT_TIMEOUT, IDLE_TIMEOUT, Some(cancel));
-    let mut resp = get_following_https(url, &lim)?;
-    let content_length = resp.content_length().unwrap_or(0);
-    let limit = size_limit(expected, content_length);
-    let total = if content_length > 0 { content_length } else { expected };
-    let mut f = OpenOptions::new().write(true).create_new(true).open(&part).map_err(fail)?;
-    let result = (|| {
-        let mut hasher = Sha256::new();
-        let mut done = 0u64;
-        while let Some(buf) = resp.next(&lim)? {
-            hasher.update(&buf);
-            f.write_all(&buf).map_err(fail)?;
-            done += buf.len() as u64;
-            if done > limit {
-                return Err(DlError::Failed(format!("download is larger than expected (more than {limit} bytes), aborted")));
-            }
-            progress(done, total);
-        }
-        f.sync_all().map_err(fail)?;
-        let got = hex(&hasher.finalize());
-        if !got.eq_ignore_ascii_case(sha256) {
-            return Err(DlError::Failed(format!("SHA-256 mismatch (expected {}…, got {}…)", &sha256[..8], &got[..8])));
-        }
-        check_cancel(cancel)?;
-        let verified = VerifiedFile::new(final_path, &got, &f.metadata().map_err(fail)?);
-        std::fs::rename(&part, final_path).map_err(fail)?;
-        Ok(verified)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&part);
-    }
-    result
-}
-
 /// Der Zielordner erscheint erst nach der Prüfung aller Komponenten.
 fn download_bundle(entry: &models::CatalogEntry, dir: &Path, cancel: &AtomicBool, mut progress: impl FnMut(u64, u64)) -> Result<(), DlError> {
     check_cancel(cancel)?;
     fs::create_dir_all(dir).map_err(fail)?;
 
-    // Die Sperrdatei bleibt liegen, damit parallele Prozesse immer denselben Inode sperren.
-    let lock = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(dir.join(format!(".{}.download.lock", entry.id)))
-        .map_err(fail)?;
-    lock.try_lock().map_err(|error| match error {
-        TryLockError::WouldBlock => DlError::Failed(format!("Another download for {} is running", entry.id)),
-        TryLockError::Error(error) => fail(error),
-    })?;
+    let _lock = dictate_model_download::lock_bundle(dir, entry)?;
 
     let prefix = format!(".{}.part-", entry.id);
     for item in fs::read_dir(dir).map_err(fail)? {
@@ -334,13 +238,6 @@ fn download_bundle(entry: &models::CatalogEntry, dir: &Path, cancel: &AtomicBool
     result
 }
 
-fn check_cancel(cancel: &AtomicBool) -> Result<(), DlError> {
-    if cancel.load(Ordering::Relaxed) {
-        return Err(DlError::Cancelled);
-    }
-    Ok(())
-}
-
 fn existing_error(dir: &Path, reason: &str) -> DlError {
     DlError::Failed(format!("Existing model folder {}: {reason}. Move or remove the folder, then download again.", dir.display()))
 }
@@ -372,7 +269,10 @@ fn rename_bundle(stage: &Path, target: &Path) -> Result<(), DlError> {
 mod tests {
     use super::*;
     use crate::test_dir::TestDir;
-    use std::io::Read;
+    use dictate_models::verification::hex;
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
+    use std::time::Duration;
 
     #[test]
     fn name_from_url() {
@@ -398,15 +298,11 @@ mod tests {
     }
 
     #[test]
-    fn sha_and_limit_rules() {
+    fn sha_rules() {
         assert!(sha256_valid(&"a".repeat(64)) && sha256_valid(&"AB12".repeat(16)));
         for bad in ["", "abc", &"a".repeat(63), &"a".repeat(65), &"g".repeat(64)] {
             assert!(!sha256_valid(bad), "{bad}");
         }
-        assert_eq!(size_limit(1000, 0), 1010);
-        assert_eq!(size_limit(1000, 2000), 2020);
-        assert_eq!(size_limit(2000, 1000), 2020);
-        assert_eq!(size_limit(0, 0), 4 * 1024 * 1024 * 1024);
     }
 
     /// Lokaler HTTP-Server mit einer Testdatei: Download, SHA-256-Prüfung, Umbenennen.

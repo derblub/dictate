@@ -153,6 +153,15 @@ dictate-engines  allow  whisper-rs
 dictate-engines  allow  whisper-rs-sys
 # Only with the feature `onnx` (so also in `all-features` and in the unified `workspace` build): the ONNX Runtime
 # binding; `pkg-config` finds the system library, nothing is downloaded at build time.
+# SHA-256 of both optional encoder files before the first ONNX load.
+dictate-engines  allow  sha2
+dictate-engines  allow  digest
+dictate-engines  allow  block-buffer
+dictate-engines  allow  crypto-common
+dictate-engines  allow  hybrid-array
+dictate-engines  allow  typenum
+dictate-engines  allow  const-oid
+dictate-engines  allow  cpufeatures
 dictate-engines  allow  ort  onnx
 dictate-engines  allow  ort  all-features
 dictate-engines  allow  ort  workspace
@@ -374,6 +383,31 @@ dictate-models  allow  dirs
 dictate-models  allow  dirs-sys
 dictate-models  allow  option-ext
 dictate-models  allow  libc
+# Model file verification and receipts, shared by settings and the ONNX loader.
+dictate-models  allow  sha2
+dictate-models  allow  digest
+dictate-models  allow  block-buffer
+dictate-models  allow  crypto-common
+dictate-models  allow  hybrid-array
+dictate-models  allow  typenum
+dictate-models  allow  const-oid
+dictate-models  allow  cpufeatures
+dictate-models  allow  cfg-if
+dictate-models  allow  serde
+dictate-models  allow  serde_derive
+dictate-models  allow  proc-macro2
+dictate-models  allow  quote
+dictate-models  allow  syn
+dictate-models  allow  unicode-ident
+
+# Verified transfers are shared by the two model installers. No UI, engine or audio dependencies.
+dictate-model-download  deny  dictate-engines
+dictate-model-download  deny  dictate-config
+dictate-model-download  deny  dictate-core
+dictate-model-download  deny  libpulse*
+dictate-model-download  deny  gtk4*
+dictate-model-download  deny  eframe
+dictate-model-download  deny  egui
 
 # --- dictate-protocol: the wire types of the dictation socket and their client (from block 7). It links the secret type of
 # `dictate-guard` and nothing else of dictate: no configuration, no engine, no core, no AI client, no network, no UI, no
