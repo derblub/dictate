@@ -136,20 +136,21 @@ The forbidden column is the end state. Rules marked with a block number become a
 | `dictate-ai` | lib | Provider client: ask, structured answer, model list, streamed deltas, cancel flag, capability caches (since block 8); re-exports `dictate-ai-config`, so a tool links one AI crate | `dictate-ai-config`, `dictate-net`, `serde_json`, `dirs` (`~/` in the key path), `unicode-segmentation` (grapheme boundaries of streamed answers) | `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-protocol` (from block 3); `dictate-config`, `dictate-models`, UI, Pulse (from block 8) |
 | `dictate-ai-config` | lib | The network-free part of the AI: `AiCfg` (the section `[ai]`), presets, `INPUT_GUARD`, `ASK_FRAME`, the default prompts of the modes, `BUILTIN_MODES` and the list of superseded prompts (PR #76). Split from `dictate-ai` in block 8 (see the decision there), so that the configuration and the front ends link the AI types without the network. Since block 9 also the reader of `[ai]` for the separate programs (`ai_from_value`) and the catalogue of the built-in text actions (`actions::BUILTIN`, `ACTION_PROMPTS`, the bounds of `[actions]`), which `dictate-config` re-exports | `serde`, `serde_json` (`expand_modes`, since block 8), `url` | every `dictate-*` crate, network, UI, Pulse; allow list (from block 8) |
 | `dictate-protocol` | lib | Wire types of the dictation socket (JSON lines), socket path, client, the control socket of the overlay (`ctl`, shared with `dictate-hotkey`); also the wire types `Source` (`act_grab`) and `OverlayCfg` (the `overlay` event), which block 7 moved here; the peer checks `peer` re-export those of `dictate-socket` (block 9) | `serde`, `serde_json`, `anyhow`, `dictate-guard`, `dictate-socket` (from block 9; brings `libc` and `tracing`, also into `dictate-hotkey` through this crate) | network (`dictate-net`, `url`, TLS crates), UI, engines, the core, the configuration, every tool crate (from block 7) |
-| `dictate-socket` | lib | The socket server and the peer checks that every program shares (from block 9, decision of 18.12.2026): the private directory of a socket or lock file, the uid of the other end (`SO_PEERCRED`), and the server of the tools (mode 0600 from the start, lock file, socket activation, uid check, connection slots, one deadline per line); since block 9c-2b also the wire types and the panel's client of the panel session on the overlay's `ui.sock` (`panel`), and the process id of the other end. `dictate-protocol` re-exports its checks; `dictate-text` serves on it, the later tools too | `dictate-guard`, `serde_json`, `libc`, `tracing` | everything else: no program, configuration, network, UI or audio server (allow list, from block 9) |
+| `dictate-socket` | lib | The socket server and the peer checks that every program shares (from block 9, decision of 18.12.2026): the private directory of a socket or lock file, the uid of the other end (`SO_PEERCRED`), and the server of the tools (mode 0600 from the start, lock file, socket activation, uid check, connection slots, one deadline per line); since block 9c-2b also the wire types and the panel's client of the panel session on the overlay's `ui.sock` (`panel`), and the process id of the other end; from block 10 also `private_file` (owner-only atomic file writes, moved from `src/private_file.rs` for `frecency.json` and the diagnosis boot hint) and the palette panel session messages (`kind = "palette"`). `dictate-protocol` re-exports its checks; `dictate-text` serves on it, the later tools too | `dictate-guard`, `serde_json`, `libc`, `tracing` | everything else: no program, configuration, network, UI or audio server (allow list, from block 9) |
 | `dictate-config` | lib | Dictation configuration: types, defaults, validation, reload kinds, file location, migration logic; it re-exports the catalogue of the built-in text actions (`actions::BUILTIN`, `ACTION_PROMPTS`), which lives in `dictate-ai-config` since block 9. Tool sections stay typed as before until their tool block, then opaque TOML (block 12 at the latest); the `[ai]` section is typed through `dictate-ai-config` until block 12 (see the decisions in blocks 7 and 8) | `serde`, `serde_json`, `toml`, `toml_edit`, `serde_path_to_error`, `dirs`, `url`, `dictate-models`, `dictate-protocol`, `dictate-finish` (profile type), `dictate-ai-config` (until block 12) | network (`dictate-net`, TLS crates), `dictate-ai` (from block 8), UI, engines, the core, Pulse, every tool crate (from block 7) |
 | `dictate-models` | lib | Model catalogue and file checks without loading anything (`CATALOG`, `Engine`, `find`, `default_vad_entry`, `Accepts`: what an engine kind takes, the one table behind the hints of the settings window and the capabilities of the engines); features `cuda` and `onnx` say how the build was made. The SHA-256 check stays in `dictate-settings` | `serde_json`, `dirs` | every other `dictate-*` crate, `whisper-rs`, `ort`, network, UI, Pulse (from block 7) |
-| `dictate-gtk-kit` | lib | Pieces of the Linux front ends that more than one program shares. Block 7 moved the colour palette, the pixel wave and the file helpers (no GTK needed, so the settings window links them without a GTK library); GTK code (layer-shell panel, keys, lock, markdown view) joins when a second GTK program needs it, in the blocks of the tools. **When GTK code moves in, the GTK parts go behind a cargo feature that `dictate-settings` and `dictate-egui-kit` do not enable, or the kit splits into a plain kit and a GTK kit** (those two deny `gtk4*`; the block that moves the code does that and relaxes no rule). **Block 9c took the split** (a feature holds in the unified workspace build, see block 9): the plain parts of the panels (`gate`, `markdown`, `panel`) are here, the GTK window is `dictate-gtk-panel` | `serde_json`, `libc`; `dictate-guard` for the tests | `dictate-core`, `dictate-engines`, `dictate-ai`, `dictate-protocol` (from block 7); `gtk4*`, `niri-ipc`, `dictate-gtk-panel` (from block 9) |
-| `dictate-gtk-panel` | lib | The GTK window of the panels of the overlay and of `dictate-actions-panel` (since block 9c, decision of 19.12.2026 in block 9): shell with header, rows and buttons, stylesheet, key routing to the program's entries, height fit over the compositor calls the program passes in (`WindowSizer`), layout log | `gtk4`, `async-channel`, `tracing`, `dictate-gtk-kit`, `dictate-guard` | every program and tool crate, `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-models`, `dictate-ai*`, `dictate-protocol`, `dictate-socket`, `dictate-net`, `dictate-config`, `dictate-egui-kit`, network, Pulse, `niri-ipc`, egui (from block 9) |
+| `dictate-gtk-kit` | lib | Pieces of the Linux front ends that more than one program shares. Block 7 moved the colour palette, the pixel wave and the file helpers (no GTK needed, so the settings window links them without a GTK library); GTK code (layer-shell panel, keys, lock, markdown view) joins when a second GTK program needs it, in the blocks of the tools. **When GTK code moves in, the GTK parts go behind a cargo feature that `dictate-settings` and `dictate-egui-kit` do not enable, or the kit splits into a plain kit and a GTK kit** (those two deny `gtk4*`; the block that moves the code does that and relaxes no rule). **Block 9c took the split** (a feature holds in the unified workspace build, see block 9): the plain parts of the panels (`gate`, `markdown`, `panel`) are here, the GTK window is `dictate-gtk-panel`. From block 10 also `panel::CallErr` (shared by the palette and diagnosis panels) and `programs` (`Exe`, `Programs`, `Launch`, `settings_launch`, pure `std` executable/directory checks shared by `dictate-ui` and `dictate-palette-panel`) | `serde_json`, `libc`; `dictate-guard` for the tests | `dictate-core`, `dictate-engines`, `dictate-ai`, `dictate-protocol` (from block 7); `gtk4*`, `niri-ipc`, `dictate-gtk-panel` (from block 9) |
+| `dictate-gtk-panel` | lib | The GTK window of the panels of the overlay, `dictate-actions-panel` (since block 9c, decision of 19.12.2026 in block 9) and `dictate-palette-panel` (from block 10): shell with header, rows and buttons, stylesheet, key routing to the program's entries, height fit over the compositor calls the program passes in (`WindowSizer`), layout log | `gtk4`, `async-channel`, `tracing`, `dictate-gtk-kit`, `dictate-guard` | every program and tool crate, `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-models`, `dictate-ai*`, `dictate-protocol`, `dictate-socket`, `dictate-net`, `dictate-config`, `dictate-egui-kit`, network, Pulse, `niri-ipc`, egui (from block 9) |
 | `dictate-egui-kit` | lib | Theme, fonts, widgets, file watcher and layout trace of the settings windows | `egui`, `skrifa`, `dirs`, `libc`, `dictate-gtk-kit` (palette and wave) | as `dictate-gtk-kit` (from block 7) |
 | `dictate` (root) | bin + lib | Linux service and CLI: Pulse capture, pre-roll ring, socket server, history, bench, file transcription, simulate, dictation config, migration command | `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-protocol`, `dictate-guard`, `dictate-socket` (the hang-up watch, block 9c), `libpulse*`, `signal-hook`, `toml*`, `dirs`, `symphonia`, `rubato`, `hound` | `gtk4*`, `egui`, `eframe`, `niri-ipc` (from block 3); every tool crate (from block 8); `dictate-ai`, `dictate-net`, `rustls`, `socket2`, `httparse`, `webpki-roots` (from block 11) |
-| `dictate-ui` | bin (with a library of its parts without GTK, for the unit tests and for the tests of the root package that need both sides of a wire format) | Overlay, hold to talk, text output into the focused field; the panel session on `ui.sock` (block 9c-2b) | `dictate-protocol`, `dictate-config`, `dictate-gtk-kit`, `dictate-gtk-panel` (from block 9), `dictate-socket` (the wire types of the panel session, block 9c-2b), `dictate-guard`, `gtk4*`, `niri-ipc`, `wayland-*` | `dictate-core`, `dictate-engines`, `dictate-net` (from block 7); `dictate-ai` (**from block 8**: the typed configuration links only `dictate-ai-config`, see block 8); every tool crate (from block 8) |
+| `dictate-ui` | bin (with a library of its parts without GTK, for the unit tests and for the tests of the root package that need both sides of a wire format) | Overlay, hold to talk, text output into the focused field; the panel session on `ui.sock` (block 9c-2b, extended for the palette in block 10c-1) | `dictate-protocol`, `dictate-config`, `dictate-gtk-kit`, `dictate-gtk-panel` (from block 9), `dictate-socket` (the wire types of the panel session, block 9c-2b), `dictate-guard`, `gtk4*`, `niri-ipc`, `wayland-*` | `dictate-core`, `dictate-engines`, `dictate-net` (from block 7); `dictate-ai` (**from block 8**: the typed configuration links only `dictate-ai-config`, see block 8); every tool crate (from block 8); `dictate-actions-panel` (from block 9c-2b); `dictate-palette-panel` (from block 10c-2) |
 | `dictate-settings` | bin | Settings window of dictation only | `dictate-protocol`, `dictate-config`, `dictate-models`, `dictate-egui-kit`, `dictate-gtk-kit`, `dictate-guard` (filter kinds on the Actions page), `dictate-net` (model downloads only, separate from recognition), `dictate-ai-config` (until block 12: the window keeps the pages of the tools, section 2.4) | `dictate-core`, `dictate-engines`, every tool crate (from block 7); `dictate-ai` (**from block 8**: the AI page needs only the types of `dictate-ai-config`, `ai_models` and `ai_test` go through the daemon to `dictate-text`); `dictate-ai-config` (from block 12, when the tool pages have left the window); `dictate-gtk-panel` (from block 9) |
 | `dictate-hotkey` | bin | Short-lived client for niri bindings | `std`, `dictate-protocol` | everything else (from block 7) |
 | `dictate-text` | bin | AI rewriting of the final text of a dictation session (D1, D2) | `dictate-ai`, `dictate-guard`, `dictate-socket` (from block 9), `dictate-gtk-kit`, `dictate-egui-kit` | `dictate`, `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-protocol`, the other tools (from block 8) |
-| `dictate-actions` | bin | Text actions on PRIMARY with preview (D1): the socket-activated service with network access and the key file; `dictate-actions open` relays the shortcut to the overlay, whose child execs `dictate-actions-panel` (block 9c-2b) | as `dictate-text`, plus `dictate-socket` | as `dictate-text` (from block 9); `gtk4*`, `niri-ipc`, `wayland-*` (from block 9); `dictate-gtk-panel`, `dictate-actions-panel` (from block 9c-2b) |
-| `dictate-actions-panel` | bin | The window of the text actions (from block 9c-2b, decision 1 of 9c-2b): automaton and view of the panel, focus read-only over niri (decision (2) of 18.12.2026), a client of `dictate-actions.sock` for every AI request and of the overlay's panel session on `ui.sock` for the selection, Replace and Copy | `gtk4`, `async-channel`, `dictate-gtk-panel`, `dictate-gtk-kit`, `dictate-guard`, `dictate-socket`, `niri-ipc`, `serde_json`, `tracing` | `dictate-ai`, `dictate-net`, `rustls*`, `socket2`, `httparse`, `url`, `webpki-roots` (no provider client, never the key file), `dictate-protocol`, `dictate-config`, `dictate-core`, `dictate-engines`, `dictate-finish`, every program crate (from block 9c-2b) |
-| `dictate-palette` | bin | Command palette with its window | as `dictate-text`, plus `dictate-socket` and `niri-ipc` (read-only query of the focused window) | as `dictate-text` (from block 10) |
+| `dictate-actions` | bin | Text actions on PRIMARY with preview (D1): the socket-activated service with network access and the key file; `dictate-actions open` relays the shortcut to the overlay, whose child execs `dictate-actions-panel` (block 9c-2b) | as `dictate-text`, plus `dictate-socket` | as `dictate-text` (from block 9); `gtk4*`, `niri-ipc`, `wayland-*` (from block 9); `dictate-gtk-panel`, `dictate-actions-panel` (from block 9c-2b); `dictate-palette-panel` (from block 10c-2) |
+| `dictate-actions-panel` | bin | The window of the text actions (from block 9c-2b, decision 1 of 9c-2b): automaton and view of the panel, focus read-only over niri (decision (2) of 18.12.2026), a client of `dictate-actions.sock` for every AI request and of the overlay's panel session on `ui.sock` for the selection, Replace and Copy | `gtk4`, `async-channel`, `dictate-gtk-panel`, `dictate-gtk-kit`, `dictate-guard`, `dictate-socket`, `niri-ipc`, `serde_json`, `tracing` | `dictate-ai*`, `dictate-net`, `rustls*`, `socket2`, `http*`, `url`, `webpki-roots` (no provider client, never the key file), `dictate-protocol`, `dictate-config`, `dictate-core`, `dictate-engines`, `dictate-finish`, every program crate (from block 9c-2b); `dictate-palette-panel` (from block 10c-2); `deny-src` on `std::net` and `std::fs` |
+| `dictate-palette` | bin | Command palette service (block 10, split as `dictate-actions` in block 9c-2b): socket-activated service with network access, the key file and `StateDirectory=dictate` (`frecency.json`); serves the five `pal_*` requests; `dictate-palette open` relays the shortcut to the overlay, whose child execs `dictate-palette-panel` | `dictate-ai`, `dictate-guard`, `dictate-socket`, `toml`, `dirs`, `url`, `serde`, `serde_json`, `tracing` (plus `dictate-gtk-kit` and `dictate-egui-kit` from block 12) | as `dictate-actions` (from block 10); `gtk4*`, `niri-ipc`, `wayland-*`, `dictate-gtk-panel`, `dictate-actions-panel`, `dictate-palette-panel` (from block 10) |
+| `dictate-palette-panel` | bin | The window and command executor of the palette (from block 10c-2, matching `dictate-actions-panel`): automaton, URL/context/execution logic, short-runner host, view, niri IPC (window/workspace queries, actions and spawns), direct client of `dictate-palette.sock` and client of the overlay's panel session on `ui.sock` (`kind = "palette"`, for lock, voice, notices and handoffs; never PRIMARY or CLIPBOARD) | `gtk4`, `async-channel`, `dictate-gtk-panel`, `dictate-gtk-kit`, `dictate-guard`, `dictate-socket`, `niri-ipc`, `serde`, `serde_json`, `tracing` | as `dictate-actions-panel` (from block 10c-2): `dictate-ai*`, `dictate-net`, every HTTP or TLS crate (`url` included), `dictate-protocol`, `dictate-config`, `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-models`, `dictate-egui-kit`, every program and tool crate (`dictate-palette` and `dictate-actions-panel` included), `whisper-rs*`, `ort`, `libpulse*`, `eframe`, `egui`, `wayland-*`; `deny-src` on `std::net` and `std::fs` |
 | `dictate-diagnose` | bin | Read-only probe catalogue, reports, AI explanation, diagnosis panel | as `dictate-text` | as `dictate-text` (from block 11) |
 
 A tool never links dictation internals and never another tool: that is the forbidden column of the four tool rows.
@@ -310,15 +311,17 @@ them only in import paths. "Rules" names the sections of `AGENTS.md` whose sourc
 | 7 | `dictate-protocol`, GTK and egui kits, no `#[path]` | Sonnet | 6 | medium |
 | 8 | Tool: AI rewriting (`dictate-text`) | Opus | 7 | high |
 | 9 | Tool: text actions (`dictate-actions`) | Opus | 8 | high |
-| 10 | Tool: palette (`pal_*`) | Sonnet | 7 | medium |
+| 10 | Tool: palette (`dictate-palette`) | Opus | 9 | high |
 | 11 | Tool: diagnosis (`diag_*`) | Opus | 7, 10 | high |
 | 12 | Configuration split and migration | Opus | 9, 11 | high |
 | 13 | Unit hardening and packaging | Sonnet | 12 | medium |
 | 14 | Phase 1 acceptance | Opus | 13 | medium |
 
-Blocks 9 and 10 touch different files and could run in parallel worktrees, but both remove request families from
-`protocol.rs` and `daemon.rs`; they are planned one after the other. Block 11 follows block 10 because the palette's
-diagnosis intent has to use the documented diagnosis request before the diagnosis leaves.
+Block 10 builds on block 9's shared crates (`dictate-socket`, `dictate-gtk-panel`), `src/tool.rs` forwarder and `ui.sock`
+panel session, and carries the same security surface (new network service with key file and state directory writes, plus
+a panel binary that executes desktop actions and shares `ui.sock`), so it was raised from `Sonnet / medium` to
+`Opus / high` during its preflight (20.12.2026). Block 11 follows block 10 because the palette's diagnosis intent has to
+use the documented diagnosis request before the diagnosis leaves.
 
 ### Block 1: Characterisation tests
 
@@ -956,20 +959,342 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
         N2 of 9c-2a: program messages live outside the shell's input enum.
       - The palette's own resolution and the handoff remain in the overlay until block 10.
 
-### Block 10: Tool: palette (`pal_*`)
+### Block 10: Tool: palette (`dictate-palette`)
 
-- **Goal:** new binary `dictate-palette` with `palette/**`, the palette logic of `src/ui/{cmdpal*,pal_*}`, the window
-  (`bin/dictate-ui/pal*`), the entry `dictate-palette open`, its own socket and units; the five `pal_*` requests are forwarded during
-  the transition; the diagnosis intent is sent as a documented `diag_plan` request; voice input into the palette uses
-  the `dictate` request of section 2.4.
-- **Files:** `crates/dictate-palette/**`, `src/palette/**`, `src/ui/{cmdpal,cmdpal_tests,pal_exec,pal_exec_tests,
-  pal_context,pal_url}.rs`, `src/bin/dictate-ui/pal*.rs`, `src/ui/ctl.rs`, `src/daemon.rs`,
-  `docs/interfaces/palette.*`, `niri/dictate-binds.kdl`, `tests/daemon_palette.rs`, `tests/palette_ai_http.rs`,
-  `tests/wayland/palette.sh`, `tests/systemd/programs.py` (short-lived programs move to the new unit).
-- **Acceptance:** P1 to P27 of `tests/wayland/palette.sh` green with `dictate-palette` in nested niri; ASK_FRAME test
-  green; the root crate has no `palette` module.
-- **Check:** `scripts/check.sh --only fmt,deps,licenses,clippy,unit,wayland`, plus the systemd tests for
-  `dictate-palette`.
+- **Goal:** two new binaries following the block 9c-2b split — `dictate-palette` (socket-activated service with network
+  access, the key file and `StateDirectory=dictate` for `frecency.json`; serves `pal_resolve`, `pal_ask`, `pal_chosen`,
+  `pal_sources_refresh` and `pal_frecency_clear`; entry `dictate-palette open` relays to the overlay and
+  `dictate-palette open --from-overlay` execs the sibling panel) and `dictate-palette-panel` (GTK panel and command
+  executor without network, key file or clipboard access; inherits `dictate-ui.service`'s sandbox and runs on the
+  overlay's `ui.sock` panel session with `kind = "palette"`). The daemon forwards the five `pal_*` requests during the
+  transition; the diagnosis handoff stays on `diag_plan` until block 11; voice input into the palette keeps using the
+  daemon's `PaletteVoice` request via the overlay.
+- **Files:** `crates/dictate-palette/**`, `crates/dictate-palette-panel/**`, `src/palette/**`, `src/private_file.rs`,
+  `src/tool.rs`, `src/palette_tool.rs`, `src/daemon.rs`, `crates/dictate-socket/src/{lib,private_file,panel}.rs`,
+  `crates/dictate-gtk-kit/src/{lib,panel,programs}.rs`, `crates/dictate-ui/src/{lib,cmdpal*,pal_*,diag_panel,panel_link}.rs`,
+  `crates/dictate-ui/src/bin/dictate-ui/{main,app,pal*,panel,panel_link,launch,niri,link,primary}.rs`,
+  `systemd/dictate-palette.{socket,service}`, `docs/interfaces/palette.{md,jsonl}`, `niri/dictate-binds.kdl`,
+  `scripts/{deps-policy.txt,check.sh,install.sh}`, `packaging/aur/{PKGBUILD,dictate-cpu/PKGBUILD}`,
+  `tests/{daemon_palette,palette_ai_http,palette_diagnose_agreement,characterisation_tools,actions_config_agreement}.rs`,
+  new `tests/{palette_config_agreement,palette_ui_mirror}.rs`, `tests/wayland/{run,palette,lock,logout,mock_daemon,diag-shots,readme-shots}.*`,
+  `tests/systemd/{unit,inside,probe,programs,under-unit}.py` (short-runners stay under `dictate-ui.service`, because
+  `dictate-palette-panel` runs as its child; `dictate-palette.service` spawns no child processes).
+- **Acceptance:** P1 to P27 of `tests/wayland/palette.sh`, `tests/wayland/lock.sh` (28c, 31b, 33) and
+  `tests/wayland/logout.sh` (P28) green in nested niri both directly and under `DICTATE_UI_UNDER_UNIT=1`; `ASK_FRAME`
+  tests green (`dictate-actions` + P14); `tests/daemon_palette.rs` green against `dictate-palette` directly and through
+  the daemon forward; `tests/palette_ai_http.rs` and `tests/characterisation_tools.rs` green; `dictate-palette` service
+  probes green (`probe.py dictate-palette`, `programs.py`, `systemd-analyze --offline`); the root crate has no `palette`
+  module and `dictate-ui` has no `pal*` or `cmdpal*` module; `deps` shows strict isolation on both new crates (no
+  `gtk4*`/`niri-ipc` in `dictate-palette`, no `dictate-ai*`/`dictate-net`/HTTP/TLS/`std::net`/`std::fs` in
+  `dictate-palette-panel`); no input, window title, target or answer in any log on either side.
+- **Check:** `DICTATE_TEST_ROOT=/home/data/stt-test scripts/check.sh --only fmt,xref,deps,licenses,clippy,unit,wayland`,
+  `DICTATE_TEST_ROOT=/home/data/stt-test DICTATE_UI_UNDER_UNIT=1 scripts/check.sh --only wayland`, plus
+  `tests/systemd/probe.py dictate`, `tests/systemd/probe.py dictate-palette`, `tests/systemd/programs.py`,
+  `tests/systemd/programs.py --panel-only` and
+  `systemd-analyze --user security --offline=yes systemd/dictate-palette.service`.
+- **Review:** security reviews with Opus are planned after `10b-2`, `10c-1` and `10c-2` (nox decision): new network
+  process with key file and `StateDirectory=dictate` writes in `10b-2`, `ui.sock` palette session, voice forwarding and
+  handoffs in `10c-1`, and the `dictate-palette-panel` binary with desktop command execution in `10c-2` (matching
+  blocks 8 and 9).
+- **Measurement (20.12.2026, at `37bf9fb` after PR #104):**
+  - **Files to move: 25 files, 17,503 lines, 305 unit tests** (~3x block 9's 5,826 lines across `dictate-actions` and
+    `dictate-actions-panel`):
+    - **Backend (`src/palette/**` -> `crates/dictate-palette/`): 16 files, 11,786 lines, 225 unit tests** —
+      `mod.rs` (54), `ai.rs` (576, 10 tests), `catalog.rs` (1,074, 9), `intent.rs` (700, 12), `resolve.rs` (1,358),
+      `resolve/context.rs` (559, 11), `resolve/fuzzy.rs` (624, 17), `resolve/keywords.rs` (569, 3),
+      `resolve/tests.rs` (1,592, 63), `service.rs` (860, 16), `sources.rs` (519, 7), `sources/desktop.rs` (1,242, 29),
+      `sources/frecency.rs` (1,236, 29), `sources/projects.rs` (364, 9), `widgets.rs` (192, 4), `ui_mirror.rs` (267, 6;
+      moves to a root integration test `tests/palette_ui_mirror.rs` so service and panel crates never link each other).
+    - **UI library (`crates/dictate-ui/src/` -> `crates/dictate-palette-panel/`): 6 files, 4,261 lines, 64 unit tests** —
+      `cmdpal.rs` (1,066), `cmdpal_tests.rs` (823, 32), `pal_exec.rs` (963), `pal_exec_tests.rs` (817, 21),
+      `pal_context.rs` (388, 7), `pal_url.rs` (204, 4; pure `std`, no `url` crate). Stays in `dictate-ui`:
+      `voice_owner.rs` (296, 9 tests — owns `Mod+E`/`Mod+Shift+E` routing between window dictation and palette voice).
+    - **UI binary (`crates/dictate-ui/src/bin/dictate-ui/` -> `crates/dictate-palette-panel/`): 3 files, 1,456 lines,
+      16 unit tests** — `pal.rs` (603, 7), `pal_host.rs` (453, 8), `pal_view.rs` (400, 1).
+  - **Cross-references between palette code and the rest:**
+    - *Backend outgoing:* `crate::private_file::{sync_dir, write_atomic, write_new}` (`frecency.rs`, shared with
+      `src/diagnose/boot_hint.rs` — 86 lines of pure `std`, moves to `dictate-socket::private_file`);
+      `crate::config::{AiCfg, PaletteCfg, expand_tilde}` and `crate::config::actions::BUILTIN` (`ai.rs`, `service.rs`,
+      `widgets.rs`, `sources/projects.rs`, `intent.rs`, `resolve.rs`, `ui_mirror.rs` — `AiCfg`, `ai_from_value` and
+      `actions::BUILTIN` come via `dictate-ai`; `PaletteCfg` and `[diagnose] enabled` get a local read-only config reader
+      pinned by `tests/palette_config_agreement.rs`); `crate::pipeline::ai::*` -> `dictate_ai::*`;
+      `crate::pipeline::history::default_path()` -> `$XDG_STATE_HOME/dictate/frecency.json` via `dirs`;
+      `crate::protocol::SessionEnv` -> wire-compatible own struct in `dictate-palette` (`dictate-protocol` keeps its copy
+      for the daemon transition forward until D5); `dictate_guard::secrets::{scan, describe}`; `url::Url`. Zero
+      `Command::new` and zero `niri-ipc` in `src/palette/`.
+    - *Root crate incoming:* `src/lib.rs` (`pub mod palette`), `src/daemon.rs` (`Core::palette`, `Deps::palette_env`,
+      `adopt_legacy` at startup, `Core::set_config` wiring, `PalResolve`/`PalAsk`/`PalChosen`/`PalSourcesRefresh`/
+      `PalFrecencyClear` handlers; `Msg::Cfg` stays until block 11 for diagnosis), `tests/actions_config_agreement.rs`
+      (`PALETTE_OFF == dictate::palette::service::DISABLED`), `tests/palette_diagnose_agreement.rs`. **Deps constraint:**
+      `dictate deny dictate-palette` is already active in `scripts/deps-policy.txt`, so the PR that removes `src/palette/`
+      from the root crate must wire the daemon forward in the same PR. **Security gap found in `src/tool.rs`:**
+      `Target::with_socket` currently wipes only `req.get_mut("text")`; `pal_resolve` and `pal_ask` carry sensitive data
+      in `"input"` and `"context"` (window titles), so `src/tool.rs` must wipe the full cloned request JSON via
+      `dictate_socket::panel::wipe_value`.
+    - *Overlay (`crates/dictate-ui`) shared edges:*
+      1. `pal_exec::settings_launch`, `Programs`, `Exe` and `Launch` (pure `std`, lines 346-473 of `pal_exec.rs`) are
+         called in four non-palette paths of `app.rs` (model-missing hints and `Effect::Settings` from actions) and by
+         `--fake-programs` (`tests/wayland/first_start.sh`). Moving them (plus `is_abs_dir`) into
+         `dictate_gtk_kit::programs` shares one audited implementation without copying and removes the only non-test
+         `std::fs` calls from `dictate-palette-panel` (allowing all ten `deny-src` rules of `dictate-actions-panel`).
+      2. `CallErr` (`diag_panel.rs`, 42 lines, `std` + `serde_json`) is shared by `cmdpal.rs`, `pal.rs`, `diag_panel.rs`
+         and `diag.rs`; moves to `dictate_gtk_kit::panel::CallErr`.
+      3. `pal_exec.rs` reads `dictate_config::actions::BUILTIN`; since `dictate-palette-panel` denies `dictate-config` and
+         `dictate-ai*`, it keeps a plain `TEXT_ACTIONS` slice pinned by `tests/palette_ui_mirror.rs` against
+         `dictate_ai_config::actions::BUILTIN` (same pattern as its existing `SETTINGS_PAGES` and `DIAG_PROFILES`).
+      4. `panel.rs` (`PanelUi`) drops `pal_box`, `pal_entry`, `pal_changed`, `pal`, `vanish_wait`, `PAL_KEYS` and
+         `set_opacity(1.0)`; `dictate-gtk-panel::Shell<M>` already provides every widget and method `pal_view` needs.
+      5. `niri.rs` moves palette-only helpers (`windows_at`, `workspaces_at`, `context_window`, `context_workspace`,
+         `run_op_at`, `action_of`) to `dictate-palette-panel/src/niri.rs`, keeping `focused`, `focus_is`, `own_window`,
+         `set_window_height`, `placement`, `move_window_by` and `spawn_at` (for `dictate-settings`) in `dictate-ui`.
+      6. `link.rs` drops `Msg::Pal`, `Msg::PalChanged`, `Msg::Vanished`, `Msg::PalAskTimeout` and the `palette.timeout_ms`
+         read; keeps `Commander::send_palette` (`Request::PaletteVoice`) and `UiCmd::Palette` (transition relay).
+      7. `primary.rs` removes `pal.rs`, `pal_host.rs`, `pal_view.rs` from `MODULES` and drops `pal_host.rs` dynamic
+         `Command::new` from `dictate-ui` (leaving zero dynamic `Command::new` in `dictate-ui`); `dictate-palette-panel`
+         gets its own `no_shell_anywhere` test.
+      8. `crates/dictate-settings/src/gui/pages/palette.rs` sends `pal_sources_refresh` and `pal_frecency_clear` to the
+         daemon socket, which the transition forward serves unchanged until block 12.
+  - **Requests, sockets and units that change:**
+    - *Requests:* the five `pal_*` requests (`pal_resolve`, `pal_ask`, `pal_chosen`, `pal_sources_refresh`,
+      `pal_frecency_clear`, with the 512 KiB `MAX_PAL_RESOLVE_LINE` limit for `pal_resolve`/`pal_ask`) move to
+      `dictate-palette` and are forwarded by `dictate` through `src/palette_tool.rs` (`src/tool.rs`) during the transition.
+      `PaletteVoice` (`start`/`toggle` with `target: "palette"`) stays on `dictate.sock`. Diagnosis handoffs continue to
+      send `diag_plan` to `dictate.sock` until block 11.
+    - *Sockets:* new `$XDG_RUNTIME_DIR/dictate-palette.sock` (`DICTATE_PALETTE_SOCKET` override, mode 0600, lock file,
+      `LISTEN_FDS`, `SO_PEERCRED` uid check, 16-connection limit, hang-up watch via `dictate-socket`). Existing `ui.sock`
+      gains `kind = "palette"` on the panel session (requests: `shown`, `leaving`, `voice_cancel`, `notice`, `handoff`,
+      `close`; server-pushed events: `voice_state`, `voice_partial`, `voice_level`, `voice_final`, `closed`; strict
+      per-kind privilege separation so `palette` never gets `read`/`replace`/`copy` and `actions` never gets palette
+      commands).
+    - *Units and launchers:* new `systemd/dictate-palette.{socket,service}` with the hardening of `dictate-actions.service`
+      (`ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp/Users/Devices/IPC`, `InaccessiblePaths=%t`,
+      `InaccessiblePaths=-/run/dbus`, `MemoryDenyWriteExecute=yes`, `LimitCORE=0`, `TasksMax=128`, `MemoryMax=256M`,
+      `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `RestrictNamespaces=yes`, `CapabilityBoundingSet=`,
+      `SystemCallFilter=@system-service ~@privileged @resources`) **plus `StateDirectory=dictate` and
+      `StateDirectoryMode=0700`** for `frecency.json`. `dictate-palette.service` spawns no child processes; short-runners
+      (`pactl`, `playerctl`, `systemctl`, `loginctl`, `noctalia msg`) remain children of `dictate-palette-panel` under
+      `dictate-ui.service`, so `tests/systemd/programs.py` keeps them under `dictate-ui` and adds
+      `dictate-palette open --from-overlay` to `--panel-only`. `niri/dictate-binds.kdl` switches `Mod+Alt+Space` to
+      `spawn "dictate-palette" "open"`; `scripts/install.sh` and `packaging/aur/{PKGBUILD,dictate-cpu/PKGBUILD}` install
+      both new binaries and units.
+  - **Test coverage map:**
+    - *`tests/wayland/palette.sh` (943 lines, P1-P27 + P12):* P1 open/focus/context/no-PRIMARY/Esc; P2 `launch_app` +
+      `pal_chosen` without `pal_ask`; P3 `focus_window` real niri ID; P4 `confirm` (`reboot`), Esc cancels confirm only,
+      second Return executes; P5 Return during slow `pal_resolve`; P6 disabled palette neutral error; P7 Ctrl+Return
+      `pal_ask`, Esc hang-up cancellation, retry + execute; P8-P10 voice input (`Mod+E` -> `start_target palette`, overlay
+      stays hidden, `final` fills entry without running/typing, Esc cancels and drops late `final`, next `Mod+E` returns
+      to window dictation); P11/P13 one panel at a time (no key stealing across panels, shortcuts close other panel);
+      P14 `ask` handoff (`dictate-actions` `act_grab` `source: question` + `act_run ask` + deferred `pal_chosen ask`);
+      P15a/P15/P16/P16b `explain_clipboard` handoff (held-key repeat, CLIPBOARD read only on intent, Esc/held Return do
+      not send, password hint blocks read, own-source fast memory read); P17 `text_action` via `pal_ask` -> `dictate-actions`
+      (PRIMARY preview, preselected action waits for Return, Replace offered); P18 `diagnose` handoff with preset ->
+      `diag_plan` + deferred `pal_chosen diagnose`; P19 `open_project`, `open_folder`, `open_url`, `web_search`,
+      `show_widget` emoji, `dictate_settings --page palette`; P20 short-runners (`loginctl`, `noctalia`, custom commands,
+      `playerctl`, `pactl` capped at 100% with overlay notice); P21 `poweroff` confirm + failing `suspend` skips
+      `pal_chosen` and shows overlay error; P22-P26 live niri window/workspace ops (`focus_window`, `view_workspace`,
+      `previous_workspace`, `column_display`, `move_window_to_workspace`, `toggle_window`, `close_window` confirm &
+      missing target); P27 `screenshot` (`full`, `window`, `area`) vanish order + pixel-diff (no panel/ring/shadow in
+      capture, opaque on reopen, nothing in `~/Pictures`); P12 cleanup + `run.sh` log-privacy assertions.
+    - *`tests/wayland/lock.sh` (28c, 31b, 33) and `tests/wayland/logout.sh` (P28, 29 lines):* lock closes palette, hangs
+      up `pal_ask` and cancels palette voice; `Mod+Alt+Space` refused while locked; lock-off notice shown; `logout`
+      records `pal_chosen logout` before niri `Quit`.
+    - *`ASK_FRAME` tests:* `crates/dictate-ai-config/src/prompts.rs`, `crates/dictate-ai/src/client.rs` (only exception
+      to `INPUT_GUARD`), `crates/dictate-actions/src/catalog.rs` (`ask` action), `tests/daemon_actions.rs:646` (asserts
+      `system == ASK_FRAME`), and end-to-end P14 in `palette.sh`; all stay green under D7 option A.
+    - *`tests/daemon_palette.rs` (913 lines, 23 tests):* local resolve, frecency ordering and 0600/0700 perms, persistence,
+      Noctalia `palette.json` safety, `adopt_legacy`, `pal_frecency_clear`, unoffered `pal_chosen` refusal, `frecency = false`,
+      disabled palette and live config toggle, `SessionEnv` validation, `pal_sources_refresh` + live config changes,
+      bad context and exact 512 KiB `MAX_PAL_RESOLVE_LINE` boundary, subscriber connection, `pal_ask` (local target
+      resolution, no context sent to model, never invents target, hang-up and half-close cancellation, server errors
+      without quoting provider text, `open_url` host guard), and TRACE log privacy.
+    - *`tests/palette_ai_http.rs` (352 lines, 10 tests):* `ask_intent` over Anthropic (strict tools + `no_match`), OpenAI
+      (strict `json_schema`) and Ollama (flat schema): `INPUT_GUARD`, no `temperature`, search-word trimming, neutral
+      invalid-answer and provider errors, timeout, cancel flag, Claude capability learning, local-server secret rule.
+    - *Contract, characterisation and systemd tests:* `tests/characterisation_tools.rs` (`pal_requests_reply_shapes`, golden
+      `tools-pal-replies.json`), `tests/palette_diagnose_agreement.rs` (3 tests: profile names, term rules, `DIAGNOSIS_OFF`),
+      `src/palette/ui_mirror.rs` (6 tests -> `tests/palette_ui_mirror.rs`), new `tests/palette_config_agreement.rs`, and
+      `tests/systemd/{unit,inside,probe,programs,under-unit}.py`.
+- **Preflight and split (20.12.2026): five pull requests, in strict order.** At 17,503 moving lines (~3x block 9) plus
+  new service, panel, `ui.sock` voice/handoff protocol, units and Wayland/systemd harness wiring, block 10 far exceeds
+  one session. Each sub-block below stays independently mergeable and green with at most ~2,400 non-rename changed lines.
+  - **Technical proposals (proposed by this plan; product decisions D7 and D8 in section 4 are decided):**
+    1. *Two-binary split (`dictate-palette` + `dictate-palette-panel`),* directly inheriting block 9c-2b decision 1:
+       the socket-activated service holds network access, the key file and `StateDirectory=dictate`, links no GTK or
+       `niri-ipc` and spawns no children; `dictate-palette open` relays to the overlay and
+       `dictate-palette open --from-overlay [--fake-programs DIR]` execs sibling `dictate-palette-panel` keeping the PID
+       for session admission. The panel inherits `dictate-ui.service`'s sandbox (niri IPC, Wayland, D-Bus, Pulse for
+       `pactl`, read-only home, `AF_UNIX` only), links no AI/HTTP/TLS crates and enforces all ten `deny-src` rules on
+       `std::net` and `std::fs`.
+    2. *Direct service socket and fixed 40 s ceiling timeout:* `dictate-palette-panel` talks directly to
+       `dictate-palette.sock` (`DICTATE_PALETTE_SOCKET`, uid-checked) for `pal_resolve`, `pal_ask` and `pal_chosen` so
+       local palette use works even when `dictate.service` is stopped. Because `dictate-palette` enforces the live
+       `palette.timeout_ms` on the server side, the panel drops `GetConfig`/`Msg::PalAskTimeout` and uses the fixed
+       ceiling (`PALETTE_MAX_TIMEOUT_MS + ASK_RESERVE` = 40 s), keeping `tools-pal-replies.json` unchanged.
+    3. *`ui.sock` panel session (`kind = "palette"`) with strict per-kind rights:* reuses ticketed launch (64-hex stdin
+       secret, PID + secret + expiry checked before any panel-state change, 10 s `WindowDeadline`). `KIND_PALETTE` may
+       send only `shown`, `leaving`, `voice_cancel`, `notice`, `handoff` and `close` (never `read`, `replace` or `copy`);
+       `KIND_ACTIONS` may never send palette commands. `shown` triggers `niri::focus_is(APP_ID, pid)` (up to 3 s) and
+       marks `seen = true`. `dictate-ui` keeps `VoiceOwner`, `Hold`, `Mpris` and `Request::PaletteVoice`, pushing
+       `voice_state`/`voice_partial`/`voice_level`/`voice_final` (wiped after write, never logged) while the session is
+       open and not `leaving`; `voice_cancel`, close, lock or hang-up cancels palette voice. `handoff` ends the palette
+       session atomically and launches `dictate-actions` (existing ticketed `Start`) or opens built-in `diag`, storing
+       `act_origin`/`diag_origin` (wiped on drop/lock/cancel) and sending deferred `pal_chosen` directly to
+       `dictate-palette.sock` (uid-checked) on `Effect::Chosen`.
+    4. *Shared leaf-crate moves before the tool moves:* `src/private_file.rs` -> `dictate_socket::private_file` (pure
+       `std`, zero new deps; root re-exports until block 11); `CallErr` -> `dictate_gtk_kit::panel::CallErr`;
+       `Exe`/`Programs`/`Launch`/`settings_launch`/`is_abs_dir` -> `dictate_gtk_kit::programs`; `src/tool.rs` wipes the
+       entire cloned request JSON (`dictate_socket::panel::wipe_value`) instead of only `"text"`.
+    5. *Unit and short-runner boundary:* `systemd/dictate-palette.service` copies `dictate-actions.service` plus
+       `StateDirectory=dictate` (`StateDirectoryMode=0700`); short-runners stay children of `dictate-palette-panel`
+       under `dictate-ui.service`.
+  - **10a — Shared prerequisites and request wiping** (~0.5 to 1 session; ~400 to 600 changed lines; low risk):
+    - *Goal:* move `private_file` into `dictate-socket`, `CallErr` and `programs` (`Exe`, `Programs`, `Launch`,
+      `settings_launch`, `is_abs_dir`) into `dictate-gtk-kit` without behaviour change, and generalize `src/tool.rs` to
+      wipe the full cloned request JSON (`wipe_value`) so `pal_resolve`/`pal_ask` `"input"` and `"context"` are never
+      left in memory.
+    - *Files:* `src/private_file.rs`, `src/lib.rs`, `src/tool.rs`, `crates/dictate-socket/src/{lib,private_file}.rs`,
+      `crates/dictate-gtk-kit/src/{lib,panel,programs}.rs`, `crates/dictate-ui/src/{diag_panel,pal_exec,pal_exec_tests}.rs`,
+      `crates/dictate-ui/src/bin/dictate-ui/{app,primary}.rs`.
+    - *Acceptance:* `dictate-socket` allow list unchanged (zero new deps); `dictate-gtk-kit` keeps `deny gtk4*` and
+      `deny niri-ipc` in every feature set including `workspace`; `dictate_gtk_kit::programs` has no `Command::new` or
+      `Action::Spawn` and `no_shell_anywhere` stays green; unit tests prove `src/tool.rs` wipes `"input"`, `"context"`
+      and nested strings in forwarded requests; `tests/wayland/first_start.sh` (`--fake-programs`) stays green.
+    - *Check:* `DICTATE_TEST_ROOT=/home/data/stt-test scripts/check.sh --only fmt,xref,deps,licenses,clippy,unit`.
+    - *Inherits from block 9:* `dictate-socket` closed allow list (9b-1); feature-free `dictate-gtk-kit` keeping `gtk4*`
+      out of `dictate-settings` and `dictate-egui-kit` in `workspace` builds (9c-2a decision of 19.12.2026); moving the
+      two `std::fs` path checks into `dictate-gtk-kit` so `dictate-palette-panel` can enforce PR #104 `N6`'s `deny-src`
+      on `std::fs`; `tests/test_dir` `Drop` guards (9c-1 PR #94); full request wiping (PR #99 `S1`, PR #104 `N5`).
+  - **10b-1 — Service crate skeleton, read-only config reader, units and probes** (~0.5 to 1 session; ~700 to 1,000
+    changed lines; medium risk):
+    - *Goal:* create `crates/dictate-palette` (in both `members` and `default-members`), add its standalone read-only
+      config reader (`[palette]`, `[diagnose] enabled`, `[ai]` via `dictate_ai::ai_from_value`), pin it against
+      `dictate-config` with `tests/palette_config_agreement.rs`, add `dictate-palette` rules to `scripts/deps-policy.txt`,
+      add `systemd/dictate-palette.{socket,service}` and extend `tests/systemd/{unit,inside,probe,under-unit}.py` so the
+      sandbox is verified before moving backend code.
+    - *Files:* `Cargo.toml`, `Cargo.lock`, `crates/dictate-palette/{Cargo.toml,src/{lib,config,main}.rs}`,
+      `scripts/deps-policy.txt`, `systemd/dictate-palette.{socket,service}`, `tests/palette_config_agreement.rs`,
+      `tests/systemd/{unit,inside,probe,under-unit}.py`, `THIRD-PARTY-LICENSES.txt` (if deps change).
+    - *Acceptance:* `tests/palette_config_agreement.rs` green (defaults, bounds, `model_for`, `timeout_ms` clamp,
+      `project_roots`, `web_search_url`, custom commands, `diagnose.enabled`); `deps` green with `dictate-palette`
+      denying dictation, other tools, `dictate-config`, `dictate-protocol`, `gtk4*`, `niri-ipc`, `wayland-*`,
+      `dictate-gtk-panel`, `dictate-actions-panel` and `dictate-palette-panel`; `probe.py dictate-palette` allows
+      `StateDirectory=dictate` atomic rename, config/key reads and AI networking while denying `$HOME`/`config.toml`
+      writes, `%t` session bus/systemd private socket, `/run/dbus`, `/dev/nvidiactl`, `AF_NETLINK` and `RWX` maps;
+      `systemd-analyze --user security --offline=yes systemd/dictate-palette.service` score recorded (target ~1.2-1.6).
+    - *Check:* `DICTATE_TEST_ROOT=/home/data/stt-test scripts/check.sh --only fmt,xref,deps,licenses,clippy,unit`,
+      `tests/systemd/probe.py dictate-palette`,
+      `systemd-analyze --user security --offline=yes systemd/dictate-palette.service`.
+    - *Inherits from block 9:* `members` + `default-members` registration and immediate `deps-policy.txt` rules checked
+      with `-e normal,build` (block 8 N8) and `workspace` set (9c-2a); shared `ai_from_value` + root dev-dep config
+      agreement test (9b-2 PR A / `tests/actions_config_agreement.rs`); `dictate-actions.service` hardening baseline
+      (`InaccessiblePaths=%t`, `InaccessiblePaths=-/run/dbus`, `TasksMax=128`, `MemoryMax=256M`, block 8 S2) widened
+      only by `StateDirectory=dictate` (`StateDirectoryMode=0700`).
+  - **10b-2 — Move palette backend to `dictate-palette`, server, daemon forward and interface** (~1 to 1.5 sessions;
+    ~1,400 to 1,800 non-rename changed lines, +11,786 renamed lines; high risk, Opus):
+    - *Goal:* `git mv` `src/palette/**` (15 files) into `crates/dictate-palette/src/` and move `ui_mirror.rs` to root
+      integration test `tests/palette_ui_mirror.rs`; implement `server.rs` on `dictate-socket` (`adopt_legacy` on
+      startup, 512 KiB `MAX_PAL_RESOLVE_LINE`, `dictate_socket::watch::Watch` hang-up cancel on `pal_ask`, uid check,
+      16-connection cap, live config reload) and `dictate-palette serve`; add `src/palette_tool.rs` and wire daemon
+      forwarding of the five `pal_*` requests in `src/daemon.rs` while deleting `Core::palette`, `Deps::palette_env`,
+      `adopt_legacy` and `pub mod palette` from the root crate in the same PR (required because `dictate deny
+      dictate-palette` is already active); write `docs/interfaces/palette.{md,jsonl}` and run all backend tests against
+      both the service directly and through the forward.
+    - *Files:* `src/palette/**` (moved), `crates/dictate-palette/src/**`, `src/{lib,daemon,palette_tool}.rs`,
+      `docs/interfaces/palette.{md,jsonl}`, `tests/{daemon_palette,palette_ai_http,palette_diagnose_agreement,
+      palette_ui_mirror,characterisation_tools,actions_config_agreement}.rs`, `scripts/{check.sh,install.sh}`,
+      `Cargo.toml` (root dev-dep `dictate-palette`).
+    - *Acceptance:* root crate has no `palette` module; all 23 tests of `tests/daemon_palette.rs` green directly against
+      `dictate-palette` and through the daemon forward (including 512 KiB boundary, hang-up/half-close cancel, frecency
+      0600/0700 perms, `adopt_legacy`, missing-service notice and TRACE log privacy); `tests/palette_ai_http.rs` (10),
+      `tests/palette_diagnose_agreement.rs` (3), `tests/palette_ui_mirror.rs` (6), `tests/characterisation_tools.rs`
+      (`tools-pal-replies.json` unchanged) and `tests/actions_config_agreement.rs` green; `docs/interfaces/palette.jsonl`
+      examples green against both service and forward; `step_unit` isolates `DICTATE_PALETTE_SOCKET`; `under-unit.py
+      dictate-palette` passes protocol tests under the unit; existing built-in overlay palette stays green via the forward.
+    - *Check:* `DICTATE_TEST_ROOT=/home/data/stt-test scripts/check.sh --only fmt,xref,deps,licenses,clippy,unit,wayland`,
+      `tests/systemd/probe.py dictate`, `tests/systemd/probe.py dictate-palette`,
+      `tests/systemd/under-unit.py dictate-palette ...`.
+    - *Inherits from block 9:* `dictate-socket` server conventions (empty path refused before lock 9b-2 PR A `V1`, busy
+      reply only after uid check `V2`, shared `dictate_socket::watch::Watch` 9c-1 PR #94); `src/tool.rs` generalized
+      forward with three distinct failure notices (9b-2 PR B); `DICTATE_PALETTE_SOCKET="$RUN/no-dictate-palette.sock"` in
+      `step_unit` so test daemons never reach the session service (block 8 nit); counting provider in interface example
+      tests (PR #92 `N1`); `TempDir` `Drop` guards (PR #94); negative deps probe (`dictate-palette -> dictate-actions`
+      and `dictate-palette -> gtk4*` refused). **Security review (Opus, nox decision)** after `10b-2` on the service,
+      state writes, request wiping and unit.
+  - **10c-1 — Panel session on `ui.sock` for `kind = "palette"`** (~1 session; ~1,100 to 1,500 changed lines; high risk,
+    Opus):
+    - *Goal:* extend `dictate_socket::panel` and `dictate-ui`'s `panel_link`/`launch`/`app` to support `kind = "palette"`
+      next to `kind = "actions"` while keeping the built-in palette in `dictate-ui` until `10c-2`. Add ticketed palette
+      launch (`--fake-programs` forwarded when set), `shown`-driven niri focus verification, strict per-kind command
+      allow-lists, server-pushed voice events (`voice_state`, `voice_partial`, `voice_level`, `voice_final`) with
+      `leaving`/`voice_cancel`, overlay `notice`, and atomic `handoff` (to `dictate-actions` or built-in `diag`, with
+      deferred `pal_chosen` directly to `dictate-palette.sock`).
+    - *Files:* `crates/dictate-socket/src/panel.rs`, `crates/dictate-ui/src/panel_link.rs`,
+      `crates/dictate-ui/src/bin/dictate-ui/{panel_link.rs,panel_link/tests.rs,launch.rs,app.rs,link.rs}`,
+      `docs/interfaces/palette.{md,jsonl}` (`"socket": "ui.sock"` examples).
+    - *Acceptance:* every palette session command is refused without a ticketed `KIND_PALETTE` session and from another
+      uid; `KIND_PALETTE` cannot call `read`/`replace`/`copy`, and `KIND_ACTIONS` cannot call `shown`/`leaving`/
+      `voice_cancel`/`notice`/`handoff`; `shown` verifies `niri::focus_is(APP_ID, pid)` within the 10 s `WindowDeadline`
+      and marks `seen`; `REPLY_WAIT` compile-time bound holds; ticket timeout and early exit emit distinct notices;
+      voice events push over `ui.sock`, wipe text after write, never log text, stop on `leaving` and cancel voice on
+      `voice_cancel`/close/lock/hang-up; `handoff` launches `dictate-actions` or opens `diag` atomically, preserves
+      `question` across a failed read and wipes on success/cancel/lock, and sends deferred `pal_chosen` directly to
+      `dictate-palette.sock` (uid-checked) on `Effect::Chosen`; `docs/interfaces/palette.jsonl` `ui.sock` examples pass
+      in `panel_link/tests.rs`; built-in palette remains green.
+    - *Check:* `DICTATE_TEST_ROOT=/home/data/stt-test scripts/check.sh --only fmt,xref,deps,licenses,clippy,unit,wayland`.
+    - *Inherits from block 9:* ticket admission on stdin checked against peer PID + secret + expiry **before** any
+      panel-state toggle, tested on the real socket path with a child process (9c-2b-1 `S5`, 9c-2b-2 `S1`/`S3`); distinct
+      ticket timeout vs early exit notices (PR #104 `N1`); `REPLY_WAIT` compile-time assertion, wipe unused replies,
+      `Link` hang-up on drop, 1024-byte bounded first line (`R1`), `pid == 0` refusal, no dead `Closed` variants (`N4`),
+      in-flight interruption test (`N2`) and S4 reliance documented (PR #99 `S1`/`S2`/`N2`/`N4`, PR #104 `N2`/`N4`);
+      preserve handoff `question` across failed read and wipe on success/lock/cancel (PR #104 `N5`); `sources_stay_apart`
+      and output-thread `Still` check right before PRIMARY/CLIPBOARD/Copy (PR #99 `N3`, PR #104 `R2`). **Security review
+      (Opus, nox decision)** after `10c-1` on the `ui.sock` palette session, ticket admission, per-kind rights, voice
+      forwarding and handoffs.
+  - **10c-2 — Panel binary `crates/dictate-palette-panel`, `dictate-palette open` and cutover** (~1.5 to 2 sessions;
+    ~1,800 to 2,400 non-rename changed lines, +5,717 renamed lines; high risk, Opus):
+    - *Goal:* create `crates/dictate-palette-panel` (in `members` + `default-members`); `git mv` `cmdpal.rs`,
+      `pal_exec.rs`, `pal_context.rs`, `pal_url.rs`, `pal.rs`, `pal_host.rs` and `pal_view.rs` into it (placing
+      `cmdpal_tests.rs` and `pal_exec_tests.rs` under `crates/dictate-palette-panel/tests/` so `deny-src` on `std::fs`
+      scans only production `src/`); wire `PanelUi` over `dictate-gtk-panel::Shell<Msg>`, direct `dictate-palette.sock`
+      and the `ui.sock` `KIND_PALETTE` session; add `dictate-palette open` (relay to `dictate-ui palette`) and
+      `dictate-palette open --from-overlay [--fake-programs DIR]` (`exec` sibling `dictate-palette-panel` preserving
+      PID); delete all built-in palette modules and plumbing from `dictate-ui`; switch `niri/dictate-binds.kdl`, update
+      `scripts/deps-policy.txt`, `scripts/check.sh`, `scripts/install.sh`, AUR PKGBUILDs, Wayland/systemd harnesses and
+      agent docs; verify in real nested niri both directly and under `DICTATE_UI_UNDER_UNIT=1`.
+    - *Files:* `Cargo.toml`, `crates/dictate-palette-panel/**`, `crates/dictate-palette/src/main.rs`,
+      `crates/dictate-ui/src/{lib,cmdpal*,pal_*}.rs`, `crates/dictate-ui/src/bin/dictate-ui/{main,app,panel,niri,link,
+      primary,launch,pal*}.rs`, `niri/dictate-binds.kdl`, `scripts/{deps-policy.txt,check.sh,install.sh}`,
+      `packaging/aur/{PKGBUILD,dictate-cpu/PKGBUILD}`, `tests/palette_ui_mirror.rs`,
+      `tests/wayland/{run,palette,lock,logout,mock_daemon,diag-shots,readme-shots}.*`, `tests/systemd/programs.py`,
+      `docs/agents/{wayland-ui,systemd,rule-map}.md`, `CHANGELOG.md`.
+    - *Acceptance:* `dictate-ui` has no `cmdpal*` or `pal*` module and zero dynamic `Command::new`; `dictate-palette-panel`
+      has its own `no_shell_anywhere` test (exactly one `Command::new(exe.path())` in `pal_host.rs` and one
+      `Action::Spawn` in `niri.rs`, zero `SpawnSh`, zero shell), wraps `Shell<Msg>` with read-only `Deref` and
+      compile-time `NoDerefMut`, and passes every `deny` rule plus all ten `deny-src` rules (`std::net`, `TcpStream`,
+      `TcpListener`, `UdpSocket`, `SocketAddr`, `ToSocketAddrs`, `std::fs`, `fs::`, `File::open`, `OpenOptions`);
+      `tests/palette_ui_mirror.rs` green (including `TEXT_ACTIONS == dictate_ai_config::actions::BUILTIN`); full
+      `tests/wayland/run.sh` (P1-P27 + P12, `lock.sh` 28c/31b/33, `logout.sh` P28, `actions.sh`, `first_start.sh`) green
+      in nested niri both directly and under `DICTATE_UI_UNDER_UNIT=1` with zero private-text leaks in logs;
+      `tests/systemd/programs.py` and `programs.py --panel-only` green.
+    - *Check:* `DICTATE_TEST_ROOT=/home/data/stt-test scripts/check.sh --only fmt,xref,deps,licenses,clippy,unit,wayland`,
+      `DICTATE_TEST_ROOT=/home/data/stt-test DICTATE_UI_UNDER_UNIT=1 scripts/check.sh --only wayland`,
+      `tests/systemd/programs.py`, `tests/systemd/programs.py --panel-only`, `tests/systemd/probe.py dictate-ui`.
+    - *Inherits from block 9:* **order rule** (9c-2b-2 `S3`/`S4`/`N1`: read stdin ticket -> capture `NiriHost::opened()`
+      prior focus and context while still unmapped -> construct hidden GTK window -> `panel_open` -> present after
+      admission -> send `shown` so `focus_is` succeeds within 10 s and own panel stays excluded from P1 context); focus
+      loss closes the panel and shuts down the session socket immediately via `Interrupt` (PR #104 `P2`/`N2`), while
+      screenshot vanish sends `leaving` + `LEAVING_TITLE` + `1/255` opacity before spawning the screenshot tool (P27,
+      decision 17); read-only `Deref` + compile-time `NoDerefMut` on `PanelUi` and program messages outside `UiEv`
+      (9c-2a `S1`/`N2`); full `deny` + ten `deny-src` rules across both crates and all siblings (PR #104 `N6`);
+      `packaging/aur/{PKGBUILD,dictate-cpu/PKGBUILD}` and `scripts/install.sh` updated for both binaries and units
+      (PR #104 `f6ea9d8`); `mock_daemon.py` serves `dictate-palette.sock` alongside `dictate-actions.sock` and Wayland
+      scripts `unset DICTATE_PALETTE_SOCKET`; `lock.sh` counts revoked sessions before locking (PR #104 `N3`); mandatory
+      real-niri run both standalone and under `DICTATE_UI_UNDER_UNIT=1` (9a, 9c-2b-2). **Security review (Opus, nox
+      decision)** after `10c-2` on `dictate-palette-panel`, command execution, deps/`deny-src` rules and cutover before
+      closing block 10.
+  - **Total block 10 size:** 5 pull requests (`10a`, `10b-1`, `10b-2`, `10c-1`, `10c-2`), **4.5 to 6.5 implementation
+    sessions** plus **1 to 2 sessions** for security review and follow-ups (**5.5 to 8.5 sessions** total, matching
+    block 9's 7 PRs).
 
 ### Block 11: Tool: diagnosis (`diag_*`)
 
@@ -1065,16 +1390,20 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
 
 ### Effort
 
-14 blocks, nominally 14 sessions. Blocks 2, 11, 12 and 13 carry their own split rule, so the block count may grow to 16
-to 18. With review rounds of the six security-relevant blocks (8, 9, 11, 12, 13 and the security part of 3), CI fixes
-and Daniel's live acceptance the estimate is **18 to 23 sessions** (one more than before D1, for the review of the
-separate actions program; confirmed by Daniel on 17.12.2026), inside the 16 to 26 of the original estimate. A bound of
-14 one-session blocks alone cannot reach the upper part of that range; the difference is review, repair and splitting.
+14 blocks, nominally 14 sessions. Blocks 2, 11, 12 and 13 carry their own split rule, and in practice block 9 split
+into 7 pull requests (6 to 8 sessions including review) and block 10 splits into 5 pull requests (`10a` through `10c-2`,
+4.5 to 6.5 implementation sessions plus 1 to 2 sessions for security review and follow-ups). With block 10 as the
+seventh security-relevant block (Opus security reviews planned after `10b-2`, `10c-1` and `10c-2`, alongside 8, 9, 11,
+12, 13 and the security part of 3), the original 18 to 23
+session estimate grows accordingly for the split tool blocks (blocks 9 and 10 together account for ~12 to 16 sessions
+before blocks 11 to 14). A bound of 14 one-session blocks alone cannot reach that range; the difference is splitting
+large moves to keep pull requests reviewable, security review and real-niri verification.
 
 ## 4. Decisions
 
-All six were decided by Daniel on 17.12.2026; the blocks above follow them. Where a decision needed a detail that Daniel
-did not state, the detail is marked as a proposal of this plan and still needs his confirmation.
+D1 to D6 were decided by Daniel on 17.12.2026 and D7 and D8 on 21.12.2026; the blocks above follow them. Where a
+decision needed a detail that Daniel did not state, the detail is marked as a proposal of this plan and still needs his
+confirmation.
 
 - **D1 One or two programs for AI rewriting and text actions: decided, two programs.** `dictate-text` rewrites the final
   text of a dictation session (block 8); `dictate-actions` runs the text actions on the selection (block 9). Each has its
@@ -1102,6 +1431,21 @@ did not state, the detail is marked as a proposal of this plan and still needs h
   lock against concurrent writes; besides that each window writes only its own file (block 12). Detail proposed by this
   plan: the page is a widget over plain values, and reading and writing `ai.toml` under the lock live next to the reader
   in `dictate-ai`, so `dictate-egui-kit` keeps its rule of not linking `dictate-ai`.
+- **D7 Where the palette answers free questions (`ask`) and explains the clipboard (`explain_clipboard`): decided, A
+  (Daniel, 21.12.2026).** Keep `ask` (`ASK_FRAME`) and `explain_clipboard` in `dictate-actions` /
+  `dictate-actions-panel`; `dictate-palette-panel` hands them off through the overlay as today. If a user installs
+  `dictate-palette` without `dictate-actions` under D3, selecting `ask`, `explain_clipboard` or a text action shows a
+  clear notice naming `dictate-actions`. Reason: `dictate-actions` already owns the streaming answer panel, fenced-code
+  copy, secret preview, `ASK_FRAME` tests and the CLIPBOARD exception (`sources_stay_apart`); moving them would
+  duplicate the answer view and grant a second panel binary `ui.sock` CLIPBOARD `read` and `copy` access. Detail
+  proposed by this plan for block 12: once `palette.toml` splits from `config.toml`, `dictate-actions` uses `ai.toml`'s
+  default model (or `actions.toml`'s model override) for `ask` and `explain_clipboard`.
+- **D8 Palette entries whose target tool (`dictate-actions`, `dictate-diagnose`) is not installed: decided, A (Daniel,
+  21.12.2026).** Keep offering `ask`, `explain_clipboard`, `text_action` and (when `diagnose.enabled` is true)
+  `diagnose` in the palette catalogue; selecting one when its target tool is missing shows a clear, neutral notice
+  naming the missing package and unit (matching D2 and section 2.4). Reason: silently hiding commands makes features
+  disappear without explanation, and probing whether another tool is installed would force `dictate-palette.service`
+  (which denies `%t` via `InaccessiblePaths=%t`) to inspect other sockets or binaries.
 
 ## 5. Out of scope for Phase 1
 
