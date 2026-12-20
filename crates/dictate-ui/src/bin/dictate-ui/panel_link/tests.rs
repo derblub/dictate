@@ -385,7 +385,7 @@ fn a_request_after_panel_open_in_the_same_write_is_served() {
     let _log = main_thread(rx, tx, std::process::id());
     let mut s = UnixStream::connect(&path).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    write!(s, "{}\n{}\n", r#"{"cmd":"panel_open","kind":"actions"}"#, r#"{"cmd":"read"}"#).unwrap();
+    s.write_all(b"{\"cmd\":\"panel_open\",\"kind\":\"actions\"}\n{\"cmd\":\"read\"}\n").unwrap();
     let mut r = BufReader::new(&s);
     let (mut first, mut second) = (String::new(), String::new());
     r.read_line(&mut first).unwrap();
