@@ -168,6 +168,12 @@ fn worker(secret: SecretText, tx: async_channel::Sender<Msg>, jobs: mpsc::Receiv
     }
 }
 
+/// Route a GTK shell event into the panel state machine.
+///
+/// Note on S4 (focus loss): after the overlay has verified the panel window once, it does not poll niri for focus
+/// loss, so ending the session promptly on focus loss relies on this handler closing the panel and shutting down the
+/// session socket immediately (which also interrupts any in-flight `read` or `copy` on the worker thread and frees
+/// dictation output). The overlay's backstops if the panel ever hangs are `IDLE`, a panel shortcut, and screen lock.
 fn handle_ui_event(
     p: &mut Panel,
     interrupt: &mut Option<std::os::unix::net::UnixStream>,
@@ -336,5 +342,57 @@ mod tests {
         assert!(effects.contains(&Effect::Clear), "focus loss must clear the selection: {effects:?}");
         assert!(interrupt.is_none(), "focus loss must consume the interrupt handle");
         assert_eq!(peer.read(&mut [0]).unwrap(), 0, "focus loss must shut down the session socket");
+    }
+
+    /// Review of PR #104, N2: focus loss interrupts an in-flight `read` on the session socket immediately so the
+    /// worker unblocks and the overlay sees the hang-up without waiting for `REPLY_WAIT`.
+    #[test]
+    fn focus_loss_interrupts_an_in_flight_panel_read() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        let dir = std::env::temp_dir().join(format!("dictate-actions-panel-n2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("ui.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+
+        let (in_flight_tx, in_flight_rx) = mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut r = BufReader::new(stream);
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            assert!(line.contains("\"panel_open\""), "{line}");
+            writeln!(r.get_ref(), r#"{{"ok":true,"session":1}}"#).unwrap();
+            line.clear();
+            r.read_line(&mut line).unwrap();
+            assert!(line.contains("\"read\""), "{line}");
+            in_flight_tx.send(()).unwrap();
+            line.clear();
+            r.read_line(&mut line).unwrap()
+        });
+
+        let mut link = Link::launched(&sock, SecretText::new("0".repeat(64)), |_| {}).unwrap();
+        let mut interrupt = Some(link.interrupt_handle().unwrap());
+        let now = Instant::now();
+        let mut panel = Panel::new();
+        panel.toggle(Target::default(), now);
+        panel.visible = true;
+
+        let started = Instant::now();
+        let worker = std::thread::spawn(move || link.read());
+        in_flight_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let effects = handle_ui_event(&mut panel, &mut interrupt, UiEv::FocusLost, now, |_| {});
+        assert!(!panel.is_open());
+        assert!(effects.contains(&Effect::Hide));
+
+        let read_res = worker.join().unwrap();
+        assert_eq!(read_res.err(), Some(LinkErr::Closed("hangup".into())));
+        assert!(started.elapsed() < Duration::from_secs(5), "in-flight read must abort promptly on focus loss");
+        assert_eq!(server.join().unwrap(), 0, "the overlay socket must see the hang-up");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -135,6 +135,12 @@ pub struct Sessions {
 }
 
 impl Sessions {
+    /// End a session whose panel window was never verified within the opening deadline.
+    ///
+    /// Note on S4 (focus loss): once `seen` is set, the overlay does not continuously poll niri for focus changes,
+    /// because closing on focus loss relies on the panel reacting to GTK `FocusLost` by shutting down its session
+    /// socket (freeing dictation output immediately without weakening W3). If a panel hangs after `seen`, the
+    /// overlay's backstops are the 15-minute `IDLE` timeout, a panel shortcut (`own_panel_asked`) and session lock.
     pub fn deadline(&mut self, id: u64) -> Vec<Effect> {
         let effects = self.link.deadline(id);
         self.route(effects)

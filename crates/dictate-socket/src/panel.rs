@@ -564,4 +564,44 @@ mod tests {
         assert_eq!(e, LinkErr::Refused(crate::OTHER_USER.to_string()));
         assert!(server.join().unwrap().is_empty(), "nothing was sent");
     }
+
+    /// Review of PR #104, N2: shutting down `interrupt_handle` aborts an in-flight `read` before `reply_wait` expires
+    /// and the server sees the hang-up at once.
+    #[test]
+    fn interrupt_handle_aborts_an_in_flight_request() {
+        let d = dir("interrupt");
+        let path = d.join("ui.sock");
+        let l = UnixListener::bind(&path).unwrap();
+        let (in_flight_tx, in_flight_rx) = mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let mut r = accepted(&l);
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            assert!(line.contains("\"read\""), "{line}");
+            in_flight_tx.send(()).unwrap();
+            // never answer the read: wait for the client to hang up via interrupt_handle
+            line.clear();
+            r.read_line(&mut line).unwrap()
+        });
+        let (closed, on_closed) = {
+            let log: Arc<Mutex<Vec<String>>> = Arc::default();
+            let rec = log.clone();
+            (log, move |reason: &str| rec.lock().unwrap().push(reason.to_string()))
+        };
+        let mut link = Link::open_waiting(&path, KIND_ACTIONS, crate::own_uid(), Duration::from_secs(10), SecretText::default(), on_closed).unwrap();
+        let interrupt = link.interrupt_handle().unwrap();
+        let started = std::time::Instant::now();
+        let reader = std::thread::spawn(move || link.read());
+        in_flight_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        interrupt.shutdown(Shutdown::Both).unwrap();
+        let res = reader.join().unwrap();
+        assert_eq!(res.err(), Some(LinkErr::Closed("hangup".into())));
+        assert!(started.elapsed() < Duration::from_secs(5), "interrupted read must unblock before reply_wait");
+        assert_eq!(server.join().unwrap(), 0, "the server saw the hang-up");
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while closed.lock().unwrap().is_empty() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(*closed.lock().unwrap(), ["hangup"]);
+    }
 }
