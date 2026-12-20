@@ -292,7 +292,10 @@ impl Link {
         // asked for is wiped
         while let Ok(m) = self.replies.try_recv() {
             match m {
-                Message::Closed(reason) => self.closed = Some(reason),
+                // the first reason stays: after a hang-up of this end (`broken`) the reader reports `hangup` as well
+                Message::Closed(reason) => {
+                    self.closed.get_or_insert(reason);
+                }
                 Message::Reply(mut v) => wipe_value(&mut v),
             }
         }
@@ -318,7 +321,7 @@ impl Link {
                 Err(LinkErr::Refused(e))
             }
             Ok(Message::Closed(reason)) => {
-                self.closed = Some(reason.clone());
+                let reason = self.closed.get_or_insert(reason).clone();
                 Err(LinkErr::Closed(reason))
             }
         }
@@ -471,17 +474,18 @@ mod tests {
         let mut link = Link::open_waiting(&path, KIND_ACTIONS, crate::own_uid(), Duration::from_millis(300), on_closed).unwrap();
         assert!(matches!(link.read().unwrap_err(), LinkErr::Broken(_)));
         late_tx.send(()).unwrap();
+        // the reader thread reports the end of the connection to the panel
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while closed.lock().unwrap().is_empty() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // the first reason stays, although the reader reported `hangup` meanwhile
         // the late reply must not become the reply of a later request: every request is refused as closed
         for _ in 0..3 {
             assert_eq!(link.read().unwrap_err(), LinkErr::Closed(BROKEN.into()));
             assert_eq!(link.copy(SecretText::new("x".into())).unwrap_err(), LinkErr::Closed(BROKEN.into()));
         }
         assert_eq!(server.join().unwrap(), (0, String::new()), "the server saw the hang-up and nothing more");
-        // the reader thread reports the end of the connection to the panel
-        let until = std::time::Instant::now() + Duration::from_secs(5);
-        while closed.lock().unwrap().is_empty() && std::time::Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(10));
-        }
         assert_eq!(*closed.lock().unwrap(), ["hangup"]);
     }
 
