@@ -21,7 +21,7 @@ config = {
     "vad_model": "~/.local/share/dictate/models/ggml-silero-v5.1.2.bin",
     "language": "de", "region": "auto", "source": "", "max_gain_db": 30, "threads": 4, "step_ms": 250, "commit_silence_ms": 700,
     "max_phrase_ms": 15000, "idle_unload_s": 600, "final_beam_size": 1, "max_listen_s": 120,
-    "initial_prompt": "", "blocklist": ["Vielen Dank.", "Thanks for watching!"], "support_url": "https://example.org/donate",
+    "initial_prompt": "", "command_prompt": False, "blocklist": ["Vielen Dank.", "Thanks for watching!"], "support_url": "https://example.org/donate",
     "features": {"voice_commands": True, "vocabulary": True, "history": True, "profiles": True, "ai": True, "actions": True},
     "overlay": {"position": "bottom", "max_width": 720, "transparency": True, "opacity": 0.8, "bottom_margin": 48},
     "typing": {"delay_ms": 12, "trailing_space": True, "output": "paste", "keyboard_only_app_ids": []},

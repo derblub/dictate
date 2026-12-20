@@ -30,7 +30,7 @@
 
 use crate::config::Config;
 use crate::engine::{DecodeOptions, EngineOptions};
-use crate::pipeline::vocabulary::prompt_base;
+use crate::pipeline::vocabulary::{prompt_base, prompt_for_language};
 use crate::stream::SessionOptions;
 
 /// Options of a dictation session (`stream::Streamer`).
@@ -66,7 +66,9 @@ pub fn service_session(cfg: &Config, language: Option<String>) -> SessionOptions
         0 => u64::MAX,
         s => crate::stream::QUEUE_MS.max(s.saturating_mul(1000).saturating_add(SERVICE_QUEUE_MARGIN_MS)),
     };
-    SessionOptions { language, max_listen_s: 0, queue_ms, ..session(cfg) }
+    // the prompt follows the language of the session, not only the global one (the German command prompt is for German)
+    let initial_prompt = prompt_for_language(cfg, language.as_deref().unwrap_or(&cfg.language));
+    SessionOptions { language, initial_prompt, max_listen_s: 0, queue_ms, ..session(cfg) }
 }
 
 /// Room in the queue beyond the length limit of the service: the pre-roll head (500 ms) and the block in flight.
@@ -113,6 +115,42 @@ mod tests {
     #[test]
     fn the_gain_limit_of_the_core_is_the_limit_of_the_configuration() {
         assert_eq!(crate::gain::MAX_GAIN_DB_LIMIT, crate::config::MAX_GAIN_DB_LIMIT);
+    }
+
+    /// Decision D12: the prompt of the German command words is off by default; on, German dictation passes it to the
+    /// Whisper decoder in front of the user's own prompt, and Parakeet, which takes no prompt, never gets it.
+    #[test]
+    fn the_command_prompt_is_off_by_default_and_reaches_only_whisper() {
+        use crate::engine::{PARAKEET_CAPABILITIES, WHISPER_CAPABILITIES};
+        use dictate_finish::vocabulary::COMMAND_PROMPT;
+        let off = Config { initial_prompt: "Hinweis".into(), ..Config::default() };
+        assert!(!off.command_prompt && !Config::from_toml("language = \"de\"\n").unwrap().command_prompt);
+        assert_eq!(session(&off).initial_prompt, "Hinweis");
+        assert_eq!(WHISPER_CAPABILITIES.prompt(&decode(&off).prompt), "Hinweis");
+
+        let on = Config { command_prompt: true, initial_prompt: "Hinweis".into(), ..Config::default() };
+        let want = format!("{COMMAND_PROMPT} Hinweis");
+        assert_eq!(session(&on).initial_prompt, want);
+        assert_eq!(service_session(&on, None).initial_prompt, want);
+        assert_eq!(WHISPER_CAPABILITIES.prompt(&decode(&on).prompt), want);
+        assert_eq!(PARAKEET_CAPABILITIES.prompt(&decode(&on).prompt), "");
+        assert_eq!(PARAKEET_CAPABILITIES.prompt(&session(&on).initial_prompt), "");
+
+        // without a prompt of the user the command prompt stands alone
+        let alone = Config { command_prompt: true, ..Config::default() };
+        assert_eq!(decode(&alone).prompt, COMMAND_PROMPT);
+    }
+
+    /// The command prompt is German: a session in another language than German (a profile, or `auto`) does not get it.
+    #[test]
+    fn the_command_prompt_follows_the_language_of_the_session() {
+        let on = Config { command_prompt: true, ..Config::default() };
+        assert_eq!(service_session(&on, Some("en".into())).initial_prompt, "");
+        assert_eq!(service_session(&on, Some("auto".into())).initial_prompt, "");
+        assert_eq!(service_session(&on, Some("de-AT".into())).initial_prompt, dictate_finish::vocabulary::COMMAND_PROMPT);
+        let english = Config { command_prompt: true, language: "en".into(), ..Config::default() };
+        assert_eq!(session(&english).initial_prompt, "");
+        assert_eq!(service_session(&english, Some("de".into())).initial_prompt, dictate_finish::vocabulary::COMMAND_PROMPT);
     }
 
     #[test]

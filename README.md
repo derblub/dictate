@@ -339,6 +339,15 @@ before a month `am 2. Mai`, and spoken phone numbers one digit string, with a sp
 a hint for words it keeps getting wrong, and `vocabulary.replacements` replace whole words after recognition, whatever
 the case. Parakeet takes no hints (`vocabulary.terms` has no effect there), but the replacements apply with every engine.
 
+**German command words as a hint for Whisper** (`command_prompt`, off by default, Settings › Recognition › Quality): puts
+a fixed example sentence with the German command words ("Liebe Frau Meier Komma neuer Absatz …") in front of the prompt
+of every German dictation, before `initial_prompt` and the vocabulary terms. In a measurement with one speaker and 18
+dictations it raised the commands and numbers written right from 90 to 96 % of the items, because Whisper then writes
+words such as "Doppelpunkt" and "Ausrufezeichen" as words instead of marks, which the voice commands can read. The price:
+read-aloud text without commands got slightly worse (error rate 0.39 to 0.58 %, the first word wrong in 3 of 54 runs), so
+you choose it. It applies only to German dictation (`language` `de`, also a profile's) and only to Whisper; Parakeet takes
+no prompt and ignores it. A file without the key keeps it off.
+
 **Profiles** (`[[profiles]]`, `features.profiles`, on by default, Settings › Profiles): rules per application. The
 first profile whose `match_class` contains the `app_id` of the focused window (exact, case does not matter) wins. A
 profile can set punctuation (`keep` or `strip`), capitalization of the first letter, the trailing space, the language,
@@ -792,7 +801,8 @@ The most important keys:
 - **Recognition:** `model` and `vad_model` (a file for Whisper, a folder for Parakeet; the default depends on the
   build), `language` (`de`), `region` (`auto`, or `DE`, `AT`, `CH`, see [Voice commands, vocabulary and profiles](#voice-commands-vocabulary-and-profiles)), `source` (Pulse source, empty = default), `max_gain_db` (default 30, 0 to 40, 0 = off),
   `commit_silence_ms` (700), `idle_unload_s` (600, 0 = never), `max_listen_s` (120, 0 = unlimited), `initial_prompt`
-  (terms as a hint for Whisper), `blocklist` (phrases that are dropped when Whisper invents them).
+  (terms as a hint for Whisper), `command_prompt` (`false`: an example sentence with the German command words in front
+  of the prompt, for Whisper and German dictation only, see [below](#german-command-words-as-a-hint-for-whisper)), `blocklist` (phrases that are dropped when Whisper invents them).
 - **Output:** `[typing]` with `output` (`paste`, see [Output](#output)), `delay_ms` (12, the pause after each typed
   keystroke), `trailing_space` (`true`) and `keyboard_only_app_ids`.
 - **Switches:** `[features]` with `voice_commands` (`true`), `format_numbers` (`true`), `vocabulary` (`true`), `profiles` (`true`), `ai` (`false`),

@@ -54,7 +54,8 @@
 //! first comma are one (`null eins, sieben, zwei` → `0172`), and so do the groups of a phone number; a pause comma beside
 //! a spoken `Komma` between two numbers does not stop the decimal comma; a currency glued to its cents after a number
 //! (`Frankenfünfzig`) is read as two words; a recognizer digit token right after another one is part of a digit
-//! sequence and no amount (`066 412 3456 Euro`). In Switzerland the recognizer's thousands groups take the apostrophe
+//! sequence and no amount (`066 412 3456 Euro`); a lone `ein` between two spoken digits is the digit 1 (`null ein sieben …`,
+//! G7 part 3), never before a noun or at the end of a string. In Switzerland the recognizer's thousands groups take the apostrophe
 //! (`25.000` → `25'000`, decision of 19.12.2026), never in a decimal, date, time, version, IP address or phone number.
 //!
 //! [`mode`] decides whether the stage runs and how much of it: in `auto` only spoken German number words change.
@@ -554,18 +555,55 @@ impl<'w, 'a> Parser<'w, 'a> {
         Some((end, Num::Int { digits: v.to_string(), spoken: true, run: false }))
     }
 
-    /// Spoken digits from `k` on (`null fünf` → `05`), as long as they go.
+    /// Spoken digits from `k` on (`null fünf` → `05`), as long as they go. A lone `ein` between two digits is the digit 1
+    /// when the run is a digit string then ([`Parser::spoken_digit`]); otherwise the run stops before it.
     fn digit_run(&self, k: usize) -> (usize, String) {
+        let (e, d, first_ein) = self.collect_digits(k, false);
+        match first_ein {
+            Some((before, short)) if !self.digit_string(k, &d) => (before, short),
+            _ => (e, d),
+        }
+    }
+
+    /// [`Parser::digit_run`] inside a digit string that is already known (the pieces after a pause comma, the groups of a
+    /// phone number): a lone `ein` before a digit is the digit 1 there without asking again.
+    fn digit_run_in_string(&self, k: usize) -> (usize, String) {
+        let (e, d, _) = self.collect_digits(k, true);
+        (e, d)
+    }
+
+    /// The digits from word `k` on, and where the run stood before its first lone `ein` (for the fallback of
+    /// [`Parser::digit_run`]).
+    fn collect_digits(&self, k: usize, in_string: bool) -> (usize, String, Option<(usize, String)>) {
         let mut d = String::new();
         let mut e = k;
+        let mut first_ein = None;
         while e < self.w.len() && (e == k || self.joinable(e)) {
-            match digit_word(&self.w[e].norm) {
-                Some(c) => d.push(c),
-                None => break,
+            let Some(c) = self.spoken_digit(e, e > k || in_string) else { break };
+            if c == '1' && self.w[e].norm == "ein" && first_ein.is_none() {
+                first_ein = Some((e, d.clone()));
             }
+            d.push(c);
             e += 1;
         }
-        (e, d)
+        (e, d, first_ein)
+    }
+
+    /// Word `e` as one spoken digit: `null`, `eins`, `zwo`, … A lone `ein` is the digit 1 (rule `DigitEin`, found in G7 part
+    /// 3: Parakeet writes `null ein sieben …` for `null eins sieben …`) only between digits: `after_digit` says a digit of
+    /// the string stands before it, and a digit word or a group of a phone number (`ein zwölf`) has to follow it, joined (`ein sieben`) or across a pause comma
+    /// (`ein, sieben`, as `DigitCommas` reads them). Before a noun or at the start of a run it is the article (`ein
+    /// Haus`, `ein zwei Tage`), and a string never ends in it, since `null sieben ein Mann` cannot be told from a count.
+    fn spoken_digit(&self, e: usize, after_digit: bool) -> Option<char> {
+        if let Some(c) = digit_word(&self.w[e].norm) {
+            return Some(c);
+        }
+        if self.w[e].norm != "ein" || !after_digit || !self.rules.on(Rule::DigitEin) {
+            return None;
+        }
+        let next = self.w.get(e + 1)?;
+        let reaches = self.joinable(e + 1) || (self.rules.on(Rule::DigitCommas) && self.after_pause_comma(e + 1));
+        (reaches && (digit_word(&next.norm).is_some() || self.card_group(e + 1))).then_some('1')
     }
 
     /// The digit string `d` ending at word `e` goes on across the recognizer's pause commas (`null eins, sieben, zwei`):
@@ -578,8 +616,8 @@ impl<'w, 'a> Parser<'w, 'a> {
         if !self.comma_piece(e) || self.comma_list(e) {
             return (e, d);
         }
-        while self.comma_piece(e) && digit_word(&self.w[e].norm).is_some() {
-            let (next, more) = self.digit_run(e);
+        while self.comma_piece(e) && self.spoken_digit(e, true).is_some() {
+            let (next, more) = self.digit_run_in_string(e);
             if more.len() == 1 && self.count_noun(next) {
                 break;
             }
@@ -831,8 +869,8 @@ impl<'w, 'a> Parser<'w, 'a> {
             let mut len = run.len();
             let mut list = None;
             while self.continues_digits(end, &mut list) {
-                let (next, g) = if digit_word(&self.w[end].norm).is_some() {
-                    self.digit_run(end)
+                let (next, g) = if self.spoken_digit(end, true).is_some() {
+                    self.digit_run_in_string(end)
                 } else if let Some(v) = self.w[end].card.filter(|v| (10..=999).contains(v)) {
                     (end + 1, v.to_string())
                 } else {
@@ -1356,6 +1394,56 @@ mod tests {
         }
         assert_eq!(run("Das kostet 3456 Euro", Region::De), "Das kostet 3.456 €");
         assert_eq!(off("066 412 3456 Euro", Rule::DigitGroups), "066 412 3.456 €");
+    }
+
+    /// G7 part 3: Parakeet writes `ein` for `eins` inside a spoken digit string (`null ein sieben …`); the stage typed
+    /// `null ein 723456789`. A lone `ein` between two digits is the digit 1, nowhere else.
+    #[test]
+    fn a_lone_ein_in_a_digit_string_is_the_digit_one() {
+        let off = |s: &str| rewrite(s, Region::De, Mode::Full, Rules { off: &[Rule::DigitEin] }).replace(KEEP, "");
+        let phone = "null ein sieben zwei drei vier fünf sechs sieben acht neun";
+        assert_eq!(run(phone, Region::De), "0172 3456789");
+        assert_eq!(run(phone, Region::At), "01723456789");
+        assert_eq!(run("null ein sieben zwei drei vier fünf sechs sieben acht neun.", Region::De), "0172 3456789.");
+        // the same number with `eins`, and without the rule: the defect of the stage
+        assert_eq!(run("null eins sieben zwei drei vier fünf sechs sieben acht neun", Region::De), "0172 3456789");
+        assert_eq!(off(phone), "null ein 723456789");
+        // more than one (each alone between digits), inside a string of five or more digits and after a cue word
+        assert_eq!(run("null sieben ein zwei ein drei", Region::De), "071213");
+        assert_eq!(run("die PIN ist vier ein sieben zwei", Region::De), "die PIN ist 4172");
+        assert_eq!(run("drei ein vier fünf sechs", Region::De), "31456");
+        // across the recognizer's pause commas, as `eins` is read there (G6)
+        assert_eq!(run("null ein, sieben, zwei, drei, vier, fünf, sechs, sieben, acht, neun", Region::De), "0172 3456789");
+        assert_eq!(run("null sieben, ein, zwei, drei, vier, fünf", Region::De), "0712345");
+        assert_eq!(run("null sieben ein, zwei, drei, vier, fünf", Region::De), "0712345");
+        // digits in pairs after the prefix
+        assert_eq!(run("null eins sieben ein zwölf vierunddreißig sechsundfünfzig achtundsiebzig", Region::De), "0171 12 34 56 78");
+
+        // the article and the count stay: no digit before it, no digit after it, or no digit string at all
+        for same in [
+            "ein Haus",
+            "ein zwei Tage",
+            "ein, zwei Tage",
+            "ein sieben Zwerge",
+            "Ich habe ein Haus",
+            "null Fehler und ein Haus",
+            "zwei ein drei",
+            "vier drei ein zwei Tage",
+            "null, ein, zwei",
+        ] {
+            assert_eq!(run(same, Region::De), same, "{same:?}");
+        }
+        // a string never ends in `ein`: `null sieben ein Mann` cannot be told from a count, and stays as before
+        assert_eq!(run("null sieben ein Mann", Region::De), off("null sieben ein Mann"));
+        assert_eq!(run("null sieben ein Mann", Region::De), "07 ein Mann");
+        assert_eq!(run("null sieben, ein Mann", Region::De), "07, ein Mann");
+        // the regression case of the review of PR #95: a list of zero-led groups is no digit string of its own
+        assert_eq!(run("Die Plätze null eins, null zwei, null drei", Region::De), "Die Plätze 01, 02, 03");
+        assert_eq!(run("Die Plätze null ein, null zwei, null drei", Region::De), "Die Plätze 01, 02, 03");
+        assert_eq!(run("null eins, zwei, drei und vier", Region::De), off("null eins, zwei, drei und vier"));
+        assert_eq!(run("null ein, zwei, drei und vier", Region::De), run("null eins, zwei, drei und vier", Region::De));
+        // five digits with a one in the middle are a digit string like any other
+        assert_eq!(run("eins ein zwei drei vier", Region::De), "11234");
     }
 
     /// G6, decision of 19.12.2026: in Switzerland the recognizer's thousands groups take the apostrophe; every other form

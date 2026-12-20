@@ -95,6 +95,15 @@ pub(crate) fn initial_prompt_hint(global_model: &str) -> &'static str {
     }
 }
 
+/// Hint for Recognition › Quality › German command words as a hint (`command_prompt`, decision D12).
+pub(crate) fn command_prompt_hint(global_model: &str) -> &'static str {
+    if models::accepts_for_path(&expand_tilde(global_model.trim())).vocabulary_prompt {
+        "Gives the recognizer an example sentence with the German command words (Komma, Punkt, neuer Absatz, Klammer auf) before every dictation. In measurements it wrote more of them as commands (90 to 96 % of the items right), but it made plain read-aloud text slightly worse and sometimes changed the first word. Off by default. German dictation only."
+    } else {
+        "Gives the recognizer an example sentence with the German command words before every dictation. Off by default. Not used by this model."
+    }
+}
+
 /// Hint for Recognition › Quality › Final pass beam size.
 pub(crate) fn beam_size_hint(global_model: &str) -> &'static str {
     if models::accepts_for_path(&expand_tilde(global_model.trim())).vocabulary_prompt {
@@ -842,6 +851,7 @@ mod tests {
         assert_eq!(vocabulary_terms_hint(&w, false, false), "Names and jargon. They go to the recognizer as a hint.");
         assert!(vocabulary_terms_hint(&w, false, true).contains("not used by profiles with Parakeet"));
         assert!(!initial_prompt_hint(&w).contains("Not used"));
+        assert!(!command_prompt_hint(&w).contains("Not used"));
         assert!(!beam_size_hint(&w).contains("Not used"));
 
         // Parakeet: surfaces "detected automatically" and "not used by this model".
@@ -857,6 +867,7 @@ mod tests {
         assert!(vocabulary_terms_hint(&p, false, false).to_ascii_lowercase().contains("not used by this model"));
         assert!(vocabulary_terms_hint(&p, true, false).contains("Whisper"));
         assert!(initial_prompt_hint(&p).to_ascii_lowercase().contains("not used by this model"));
+        assert!(command_prompt_hint(&p).to_ascii_lowercase().contains("not used by this model"));
         assert!(beam_size_hint(&p).to_ascii_lowercase().contains("not used by this model"));
     }
 

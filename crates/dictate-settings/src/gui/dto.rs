@@ -389,6 +389,8 @@ pub struct Settings {
     pub final_beam_size: u32,
     pub max_listen_s: u32,
     pub initial_prompt: String,
+    /// Whisper only: the German command words as an example sentence in front of the prompt (default off)
+    pub command_prompt: bool,
     pub blocklist: Vec<String>,
     pub support_url: String,
     pub features: Features,
@@ -427,6 +429,7 @@ impl Default for Settings {
             final_beam_size: 1,
             max_listen_s: 120,
             initial_prompt: String::new(),
+            command_prompt: false,
             blocklist: [
                 "Vielen Dank.",
                 "Vielen Dank fürs Zuschauen.",
@@ -620,6 +623,20 @@ mod tests {
         assert_eq!(from_daemon.max_gain_db, crate::config::DEFAULT_MAX_GAIN_DB);
         let cfg = crate::config::Config::from_value(Settings { max_gain_db: 0, ..Settings::default() }.to_value()).unwrap();
         assert_eq!(cfg.max_gain_db, 0);
+    }
+
+    /// Decision D12: the command prompt is off by default, also for a daemon or a file without the key, and survives
+    /// the round trip.
+    #[test]
+    fn command_prompt_default_mirrors_the_daemon_and_roundtrips() {
+        let from_daemon = Settings::from_value(crate::config::Config::default().to_json()).unwrap();
+        assert!(!from_daemon.command_prompt && !Settings::default().command_prompt);
+        assert!(!Settings::from_value(json!({"language": "de"})).unwrap().command_prompt);
+        let on = Settings::from_value(json!({"command_prompt": true})).unwrap();
+        assert!(on.command_prompt);
+        assert_eq!(on.to_value()["command_prompt"], true);
+        assert!(crate::config::Config::from_value(on.to_value()).unwrap().command_prompt);
+        assert_eq!(crate::config::Config::default().to_json()["command_prompt"], Settings::default().to_value()["command_prompt"]);
     }
 
     #[test]
