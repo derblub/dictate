@@ -272,11 +272,37 @@ impl Deps {
 /// „rückgängig“. Der Kern setzt es beim `final`-Event, der Engine-Thread liest es in der Pipeline.
 type LastTyped = Arc<Mutex<Option<Typed>>>;
 
+#[cfg(all(test, feature = "onnx"))]
+static UPGRADE_CALLS: AtomicU64 = AtomicU64::new(0);
+
+enum Startup {
+    Production,
+    Injected { handle_signals: bool },
+}
+
+impl Startup {
+    #[cfg(feature = "onnx")]
+    fn upgrade(&self) -> Option<encoder::Upgrade> {
+        if let Self::Injected { .. } = self {
+            return None;
+        }
+        // Unit tests replace the production hook before any file or network access.
+        if cfg!(test) {
+            #[cfg(test)]
+            UPGRADE_CALLS.fetch_add(1, Ordering::Relaxed);
+            None
+        } else {
+            encoder::Upgrade::start()
+        }
+    }
+}
+
 /// Echter Betrieb: Standard-Socket, SIGTERM/SIGINT beenden sauber. `config_path` ist die TOML-Datei, in die
 /// `set_config` schreibt und aus der `reload` liest.
 pub fn run(cfg: Config, config_path: Option<PathBuf>, allow_fallback: bool) -> Result<()> {
     let sock = protocol::socket_path().map_err(|e| anyhow!(e))?;
-    run_at_path(cfg, config_path, &sock, Deps::real(allow_fallback), true)
+    let tools = Tools::of(config_path.as_deref());
+    serve(cfg, config_path, &sock, Deps::real(allow_fallback), Timings::default(), tools, Startup::Production)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -3283,6 +3309,10 @@ pub fn run_at_path_with_timings(cfg: Config, config_path: Option<PathBuf>, sock:
 /// at start; tests pass sockets of their own.
 #[allow(clippy::too_many_arguments)]
 pub fn run_with_tools(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps: Deps, timings: Timings, tools: Tools, handle_signals: bool) -> Result<()> {
+    serve(cfg, config_path, sock, deps, timings, tools, Startup::Injected { handle_signals })
+}
+
+fn serve(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps: Deps, timings: Timings, tools: Tools, startup: Startup) -> Result<()> {
     ensure_dir(sock)?;
     // Eine Instanz: Sperrdatei neben dem Socket, lebt so lange wie der Prozess
     let lock_path: PathBuf = sock.with_extension("lock");
@@ -3311,6 +3341,8 @@ pub fn run_with_tools(cfg: Config, config_path: Option<PathBuf>, sock: &Path, de
     let listener = UnixListener::bind(sock).with_context(|| format!("binding {}", sock.display()))?;
     std::fs::set_permissions(sock, std::fs::Permissions::from_mode(0o600))?;
 
+    #[cfg(feature = "onnx")]
+    let encoder_upgrade = startup.upgrade();
     let (tx, rx) = mpsc::channel::<Msg>();
     let (wtx, wrx) = mpsc::channel::<Work>();
     let last_typed: LastTyped = Arc::new(Mutex::new(None));
@@ -3333,15 +3365,19 @@ pub fn run_with_tools(cfg: Config, config_path: Option<PathBuf>, sock: &Path, de
         let _ = wtx.send(Work::Load(1));
     }
 
-    if handle_signals {
+    let signals = if matches!(startup, Startup::Production | Startup::Injected { handle_signals: true }) {
         let mut sigs = signal_hook::iterator::Signals::new([signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT])?;
         let qtx = tx.clone();
-        std::thread::Builder::new().name("dictate-signals".into()).spawn(move || {
+        let handle = sigs.handle();
+        let thread = std::thread::Builder::new().name("dictate-signals".into()).spawn(move || {
             if sigs.forever().next().is_some() {
                 let _ = qtx.send(Msg::Quit);
             }
         })?;
-    }
+        Some((handle, thread))
+    } else {
+        None
+    };
 
     // Befehlspalette: Quellen und Häufigkeit entstehen erst beim ersten Zugriff; `frecency.json` liegt neben dem Verlauf.
     // Vorher holt der Start eine Häufigkeit ab, die noch unter dem alten Namen `palette.json` liegt (dem Namen der
@@ -3393,7 +3429,7 @@ pub fn run_with_tools(cfg: Config, config_path: Option<PathBuf>, sock: &Path, de
         // Only the standalone service manages catalog downloads. Embedded and test
         // daemons with injected dependencies must never access the network.
         #[cfg(feature = "onnx")]
-        encoder_upgrade: if handle_signals { encoder::Upgrade::start() } else { None },
+        encoder_upgrade,
         overlay: cfg.overlay.clone(),
         terminals: cfg.actions.terminal_classes.clone(),
         cfg,
@@ -3448,6 +3484,10 @@ pub fn run_with_tools(cfg: Config, config_path: Option<PathBuf>, sock: &Path, de
     info!("daemon ready on {}", sock.display());
     core.sweep_history();
     core.run();
+    if let Some((handle, thread)) = signals {
+        handle.close();
+        let _ = thread.join();
+    }
 
     // Aufräumen: Accept-Thread wecken, Socket entfernen
     stopping.store(true, Ordering::Relaxed);
@@ -3464,6 +3504,49 @@ pub fn run_with_tools(cfg: Config, config_path: Option<PathBuf>, sock: &Path, de
 #[cfg(test)]
 mod tests {
     use super::{session_with, Arc, Config, Engine, Mutex, Result};
+
+    #[cfg(feature = "onnx")]
+    #[test]
+    fn injected_daemon_with_signals_never_starts_an_upgrade() {
+        use super::*;
+        struct Mock;
+        impl Backend for Mock {
+            fn problem(&self, _: &Config) -> Option<String> {
+                Some("no model".into())
+            }
+            fn load(&self, _: &Config) -> Result<Box<dyn Session>> {
+                unreachable!()
+            }
+        }
+        impl AudioSource for Mock {
+            fn open(&self, _: &str, _: crate::audio::Sink) -> Box<dyn Send> {
+                unreachable!()
+            }
+        }
+        let dir = crate::test_dir::TestDir::new("mock-upgrade");
+        let sock = dir.join("control.sock");
+        let deps = Deps {
+            backend: Arc::new(Mock),
+            audio: Arc::new(Mock),
+            history: dir.join("history.jsonl"),
+            palette_env: None,
+            diagnose: DiagDeps::unavailable(),
+            client_uid: protocol::peer::own_uid(),
+        };
+        let path = sock.clone();
+        let daemon = std::thread::spawn(move || run_at(Config::default(), &path, deps, true));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut client = loop {
+            if let Ok(stream) = UnixStream::connect(&sock) {
+                break stream;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        client.write_all(b"{\"cmd\":\"shutdown\"}\n").unwrap();
+        daemon.join().unwrap().unwrap();
+        assert_eq!(UPGRADE_CALLS.load(Ordering::Relaxed), 0);
+    }
 
     /// Attrappe: zeichnet Prompts, Sprachen und Aufrufe auf, die sie über den Trait erreichen
     #[derive(Default)]

@@ -43,4 +43,5 @@ egui = { version = "0.38", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [dev-dependencies]
+dictate-model-download = { path = "../dictate-model-download", features = ["loopback-tests"] }
 sha2 = "0.11"

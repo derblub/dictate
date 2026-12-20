@@ -38,7 +38,7 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// A remote Content-Length cannot raise a known catalog limit.
 fn size_limit(expected: u64, content_length: u64) -> u64 {
@@ -54,6 +54,15 @@ fn size_limit(expected: u64, content_length: u64) -> u64 {
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Bound idle time even before response headers. Large models have no overall deadline.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn check_url(url: &str, fixture: bool) -> Result<(), DlError> {
+    let parsed = url::Url::parse(url).map_err(|_| fail("invalid model URL"))?;
+    let loopback = fixture && parsed.scheme() == "http" && matches!(parsed.host(),Some(url::Host::Ipv4(ip)) if ip.is_loopback());
+    if parsed.scheme() != "https" && !loopback {
+        return Err(fail("model downloads require HTTPS"));
+    }
+    Ok(())
+}
 
 /// Follow HTTPS redirects through the shared client, without credentials.
 fn get_following_https(url: &str, lim: &http::Limits) -> Result<http::Response, DlError> {
@@ -85,6 +94,32 @@ pub fn fail<E: std::fmt::Display>(e: E) -> DlError {
 }
 
 pub fn download_file(
+    url: &str,
+    sha256: &str,
+    expected: u64,
+    final_path: &Path,
+    cancel: &AtomicBool,
+    progress: impl FnMut(u64, u64),
+) -> Result<VerifiedFile, DlError> {
+    check_url(url, cfg!(test))?;
+    transfer(url, sha256, expected, final_path, cancel, progress)
+}
+
+/// Used only by Settings tests. Enabling this feature never weakens download_file.
+#[cfg(feature = "loopback-tests")]
+pub fn download_fixture(
+    url: &str,
+    sha256: &str,
+    expected: u64,
+    final_path: &Path,
+    cancel: &AtomicBool,
+    progress: impl FnMut(u64, u64),
+) -> Result<VerifiedFile, DlError> {
+    check_url(url, true)?;
+    transfer(url, sha256, expected, final_path, cancel, progress)
+}
+
+fn transfer(
     url: &str,
     sha256: &str,
     expected: u64,
@@ -141,31 +176,80 @@ pub fn check_cancel(cancel: &AtomicBool) -> Result<(), DlError> {
 }
 
 /// Keep the lock file in place so every installer locks the same inode.
-pub fn lock_bundle(dir: &Path, entry: &models::CatalogEntry) -> Result<fs::File, DlError> {
+pub fn lock_bundle(dir: &Path, entry: &models::CatalogEntry, cancel: &AtomicBool, waiting: impl FnOnce()) -> Result<fs::File, DlError> {
     let lock = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
+        .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(dir.join(format!(".{}.download.lock", entry.id)))
         .map_err(fail)?;
-    lock.try_lock().map_err(|error| match error {
-        TryLockError::WouldBlock => DlError::Failed(format!("Another download for {} is running", entry.id)),
-        TryLockError::Error(error) => fail(error),
-    })?;
-
-    Ok(lock)
+    let mut notify = Some(waiting);
+    loop {
+        check_cancel(cancel)?;
+        match lock.try_lock() {
+            Ok(()) => return Ok(lock),
+            Err(TryLockError::WouldBlock) => {
+                if let Some(waiting) = notify.take() {
+                    waiting()
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(TryLockError::Error(error)) => return Err(fail(error)),
+        }
+    }
 }
 
-/// Hold the same lock as the base installer. On failure int8 stays usable, including after
-/// a crash between files. Each subsequent attempt can reuse any file that passes its hash.
-pub fn upgrade(models_dir: &Path, cancel: &AtomicBool, progress: impl FnMut(u64)) -> Result<(), DlError> {
+#[derive(Debug, PartialEq, Eq)]
+pub enum UpgradeProgress {
+    Waiting,
+    Checking,
+    Downloading(u64),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Ready,
+    Deferred,
+}
+
+/// Hold the base installer's lock, then check what the previous owner published.
+pub fn upgrade(models_dir: &Path, cancel: &AtomicBool, mut progress: impl FnMut(UpgradeProgress)) -> Result<Outcome, DlError> {
     let entry = models::find(models::PARAKEET_INT8_ID).unwrap();
-    let _lock = lock_bundle(models_dir, entry)?;
+    let _lock = lock_bundle(models_dir, entry, cancel, || progress(UpgradeProgress::Waiting))?;
     if !models::is_entry_installed_in(entry, models_dir) {
         return Err(fail("Parakeet base model missing"));
     }
-    install_pair(&models_dir.join(entry.id), &models::FP32_ENCODER, cancel, progress)
+    let dir = models_dir.join(entry.id);
+    progress(UpgradeProgress::Checking);
+    if models::verification::encoder_records(&dir).is_some() {
+        return Ok(Outcome::Ready);
+    }
+    with_retry(&dir, SystemTime::now, || install_pair(&dir, &models::FP32_ENCODER, cancel, |bytes| progress(UpgradeProgress::Downloading(bytes))))
+}
+
+// The marker belongs to this bundle and is only inspected or replaced under its lock.
+// Ignore future mtimes after clock corrections so a delay cannot become permanent.
+const RETRY_DELAY: Duration = Duration::from_secs(15 * 60);
+fn with_retry(dir: &Path, now: impl Fn() -> SystemTime, install: impl FnOnce() -> Result<(), DlError>) -> Result<Outcome, DlError> {
+    let marker = dir.join(".dictate-fp32-retry");
+    if let Ok(meta) = marker.symlink_metadata() {
+        if !meta.is_file() {
+            return Err(fail("invalid retry marker"));
+        }
+        if meta.modified().ok().and_then(|time| now().duration_since(time).ok()).is_some_and(|age| age < RETRY_DELAY) {
+            return Ok(Outcome::Deferred);
+        }
+        fs::remove_file(&marker).map_err(fail)?;
+    }
+    let result = install();
+    if matches!(result, Err(DlError::Failed(_))) {
+        if let Ok(file) = OpenOptions::new().create_new(true).write(true).mode(0o600).open(marker) {
+            let _ = file.set_modified(now());
+        }
+    }
+    result.map(|()| Outcome::Ready)
 }
 
 fn install_pair(dir: &Path, files: &[models::CatalogFile; 2], cancel: &AtomicBool, mut progress: impl FnMut(u64)) -> Result<(), DlError> {
@@ -202,7 +286,6 @@ fn install_pair(dir: &Path, files: &[models::CatalogFile; 2], cancel: &AtomicBoo
         };
         records.push(record);
         done += file.size;
-        progress(done);
     }
     check_cancel(cancel)?;
     write_receipt(dir, ENCODER_ID, records).map_err(fail)
@@ -264,5 +347,72 @@ mod tests {
         assert!(receipt.is_file());
         assert_eq!(fs::read(base).unwrap(), b"working");
         assert_eq!(fs::read(dir.join(data.name)).unwrap(), b"data");
+    }
+
+    #[test]
+    fn rejects_plain_http_before_connecting_even_for_legacy_files() {
+        assert!(check_url("https://example.org/model.bin", false).is_ok());
+        for url in ["http://example.org/model.bin", "http://127.0.0.1:8000/model.bin", "file:///model.bin"] {
+            assert!(check_url(url, false).is_err());
+        }
+        assert!(check_url("http://127.0.0.1:123/model.bin", true).is_ok());
+        assert!(check_url("http://127.0.0.1.example.org/model.bin", true).is_err());
+    }
+
+    #[test]
+    fn contention_waits_and_uses_the_receipt_left_by_the_owner() {
+        let root = TestDir::new("download-contention");
+        let entry = models::find(models::PARAKEET_INT8_ID).unwrap();
+        let dir = root.join(entry.id);
+        fs::create_dir(&dir).unwrap();
+        for file in entry.files {
+            fs::File::create(dir.join(file.name)).unwrap().set_len(file.size).unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let mut owner = Some(lock_bundle(&root, entry, &cancel, || panic!()).unwrap());
+        let mut events = Vec::new();
+        let result = upgrade(&root, &cancel, |event| {
+            if event == UpgradeProgress::Waiting {
+                let records = models::FP32_ENCODER
+                    .iter()
+                    .map(|file| {
+                        let path = dir.join(file.name);
+                        let f = fs::File::create(&path).unwrap();
+                        f.set_len(file.size).unwrap();
+                        VerifiedFile::new(&path, file.sha256, &f.metadata().unwrap())
+                    })
+                    .collect();
+                write_receipt(&dir, ENCODER_ID, records).unwrap();
+                drop(owner.take());
+            }
+            // Never contact the real catalog even if the receipt recheck regresses.
+            if event == UpgradeProgress::Checking {
+                cancel.store(true, Ordering::Relaxed)
+            }
+            events.push(event);
+        });
+        assert_eq!(result.unwrap(), Outcome::Ready);
+        assert_eq!(events, [UpgradeProgress::Waiting, UpgradeProgress::Checking]);
+        cancel.store(false, Ordering::Relaxed);
+        let _owner = lock_bundle(&root, entry, &cancel, || panic!()).unwrap();
+        assert!(matches!(lock_bundle(&root, entry, &cancel, || cancel.store(true, Ordering::Relaxed)), Err(DlError::Cancelled)));
+    }
+
+    #[test]
+    fn failed_transfer_throttles_restarts_but_cancellation_does_not() {
+        let dir = TestDir::new("download-retry");
+        let clock = std::cell::Cell::new(SystemTime::UNIX_EPOCH + Duration::from_secs(10000));
+        let now = || clock.get();
+        assert!(matches!(with_retry(&dir, now, || Err(DlError::Cancelled)), Err(DlError::Cancelled)));
+        for message in ["HTTP 503", "SHA-256 mismatch"] {
+            assert!(with_retry(&dir, now, || Err(fail(message))).is_err());
+            clock.set(now() + RETRY_DELAY - Duration::from_secs(1));
+            assert_eq!(with_retry(&dir, now, || panic!()).unwrap(), Outcome::Deferred);
+            clock.set(now() + Duration::from_secs(1));
+            assert_eq!(with_retry(&dir, now, || Ok(())).unwrap(), Outcome::Ready);
+        }
+        assert!(with_retry(&dir, now, || Err(fail("HTTP 500"))).is_err());
+        clock.set(SystemTime::UNIX_EPOCH);
+        assert_eq!(with_retry(&dir, now, || Ok(())).unwrap(), Outcome::Ready);
     }
 }

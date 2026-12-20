@@ -581,6 +581,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     ui.add_space(8.0);
                     ui.label(body(&c.id));
                     match app.downloads.get(&c.id).map(|d| &d.progress.state) {
+                        Some(DlState::Waiting) => {
+                            ui.label(small("Waiting for another download…"));
+                        }
+                        Some(DlState::Deferred) => {
+                            ui.label(small("int8 installed. The daemon can retry fp32 on startup after 15 minutes."));
+                        }
                         Some(DlState::Failed(m)) => {
                             ui.add(egui::Label::new(text(m.clone(), Size::Small, egui::FontFamily::Proportional, th().error)).wrap());
                         }

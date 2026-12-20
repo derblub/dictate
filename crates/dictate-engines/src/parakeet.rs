@@ -45,7 +45,7 @@ use crate::whisper::SileroVad;
 use crate::{Capabilities, DecodeOpts, Engine, EngineOptions, Segment};
 use anyhow::{anyhow, ensure, Context, Result};
 use dictate_models::{
-    verification::{encoder_records, hash_catalog_file, VerifiedFile},
+    verification::{encoder_records, hash_catalog_file, StartGuard, VerifiedFile},
     Memory, FP32_ENCODER,
 };
 use ort::session::Session;
@@ -79,20 +79,23 @@ const PREPROCESSOR: &str = "nemo128.onnx";
 const VOCAB: &str = "vocab.txt";
 
 /// Dateien eines Modellordners: Merkmalsnetz, Encoder, Decoder/Joiner, Vokabular; int8 hat Vorrang.
-fn model_files(dir: &Path) -> Result<[PathBuf; 4]> {
+fn model_files(dir: &Path, managed: bool) -> Result<[PathBuf; 4]> {
+    let need = |f: &str| -> Result<PathBuf> {
+        let p = dir.join(f);
+        if !p.is_file() || (managed && p.is_symlink()) {
+            return Err(crate::model_file_err(format!("{f} not found in {}", dir.display())));
+        }
+        Ok(p)
+    };
     let pick = |int8: &str, fp32: &str| -> Result<PathBuf> {
+        if managed {
+            return need(int8);
+        }
         [int8, fp32]
             .iter()
             .map(|f| dir.join(f))
             .find(|p| p.is_file())
             .ok_or_else(|| crate::model_file_err(format!("{int8} (or {fp32}) not found in {}", dir.display())))
-    };
-    let need = |f: &str| -> Result<PathBuf> {
-        let p = dir.join(f);
-        if !p.is_file() {
-            return Err(crate::model_file_err(format!("{f} not found in {}", dir.display())));
-        }
-        Ok(p)
     };
     let files = [
         need(PREPROCESSOR)?,
@@ -107,11 +110,11 @@ fn model_files(dir: &Path) -> Result<[PathBuf; 4]> {
 }
 
 /// Keep the initial decision across idle unloads, profile changes and background downloads.
-/// Only the worker doing the first load (or the upgrade thread) waits for the hashes.
 #[derive(Default)]
 struct Choice {
     verified: OnceLock<Option<Vec<VerifiedFile>>>,
     failed: AtomicBool,
+    active: Mutex<Option<std::sync::Weak<str>>>,
 }
 
 fn choice(dir: &Path) -> Arc<Choice> {
@@ -121,54 +124,98 @@ fn choice(dir: &Path) -> Arc<Choice> {
     CHOICES.get_or_init(Mutex::default).lock().unwrap().entry(key).or_default().clone()
 }
 
-fn verified(dir: &Path) -> Option<Vec<VerifiedFile>> {
+/// Only custom folders without an installer need to hash a complete pair on load.
+fn custom_records(dir: &Path) -> Option<Vec<VerifiedFile>> {
     if let Some(records) = encoder_records(dir) {
         return Some(records);
     }
-    // A partial installation must not delay the int8 load.
     let complete = FP32_ENCODER.iter().all(|file| dir.join(file.name).symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == file.size));
     let cancel = AtomicBool::new(false);
-    let records = complete.then(|| FP32_ENCODER.iter().map(|file| hash_catalog_file(&dir.join(file.name), file, &cancel).ok()).collect()).flatten();
-    if records.is_none() && FP32_ENCODER.iter().any(|file| dir.join(file.name).exists()) {
-        tracing::warn!("Incomplete or invalid Parakeet fp32 encoder, using int8 until restart");
-    }
-    records
+    complete.then(|| FP32_ENCODER.iter().map(|file| hash_catalog_file(&dir.join(file.name), file, &cancel).ok()).collect()).flatten()
 }
 
-/// Call before publishing new files so they cannot become active until the next process start.
-pub fn initial_encoder(dir: &Path) -> Option<Vec<VerifiedFile>> {
-    choice(dir).verified.get_or_init(|| verified(dir)).clone()
+/// Pin managed models before launching the cancellable verifier. Never hash on the load path.
+pub fn initial_encoder(dir: &Path) -> bool {
+    choice(dir).verified.get_or_init(|| encoder_records(dir)).is_some()
 }
 
 pub fn encoder_status(dir: &Path) -> String {
-    let choice = choice(dir);
-    let memory = Memory::system();
-    let label = if !dir.join("encoder-model.int8.onnx").is_file() && dir.join("encoder-model.onnx").is_file() {
-        "fp32 (custom model)"
-    } else if !memory.prefers_fp32() {
-        "int8"
-    } else if choice.failed.load(Ordering::Relaxed) {
-        "int8 (fp32 load failed)"
-    } else {
-        match choice.verified.get() {
-            Some(Some(_)) => "fp32",
-            Some(None) => "int8 (fp32 unavailable at startup)",
-            None => "pending",
-        }
-    };
-    format!("Encoder: {label}, {}.", memory.description())
+    let active = choice(dir).active.lock().unwrap().as_ref().and_then(std::sync::Weak::upgrade);
+    let label = active.as_deref().unwrap_or("pending");
+    format!("Encoder: {label}, {}.", Memory::system().description())
 }
 
-fn encoder<T>(base: &Path, choice: &Choice, prefer: bool, load: impl Fn(&Path) -> Result<T>) -> Result<T> {
-    if prefer && !choice.failed.load(Ordering::Relaxed) {
-        if let Ok(enc) = load(&base.with_file_name(FP32_ENCODER[0].name)) {
-            return Ok(enc);
+struct Encoder<T> {
+    session: Option<T>,
+    base: PathBuf,
+    choice: Arc<Choice>,
+    label: Arc<str>,
+    warming_fp32: bool,
+    guard: Option<StartGuard>,
+}
+
+impl<T> Encoder<T> {
+    fn load(base: &Path, choice: Arc<Choice>, prefer: bool, managed: bool, load: impl Fn(&Path) -> Result<T>) -> Result<Self> {
+        let mut enc = Self { session: None, base: base.to_owned(), choice, label: Arc::from("pending"), warming_fp32: false, guard: None };
+        if prefer && !enc.choice.failed.load(Ordering::Relaxed) {
+            if managed {
+                enc.guard = StartGuard::begin(base.parent().context("missing model directory")?);
+                if enc.guard.is_none() {
+                    enc.choice.failed.store(true, Ordering::Relaxed);
+                    enc.set(load(base)?, "int8 (fp32 startup guard)");
+                    return Ok(enc);
+                }
+            }
+            if let Ok(session) = load(&base.with_file_name(FP32_ENCODER[0].name)) {
+                enc.warming_fp32 = true;
+                enc.set(session, "fp32");
+                return Ok(enc);
+            }
+            enc.fail();
         }
-        if !choice.failed.swap(true, Ordering::Relaxed) {
-            tracing::warn!("Parakeet fp32 encoder failed to load, using int8 until restart");
-        }
+        let label = if base.ends_with(FP32_ENCODER[0].name) {
+            "fp32 (custom model)"
+        } else if enc.choice.failed.load(Ordering::Relaxed) {
+            "int8 (fp32 load failed)"
+        } else if Memory::system().prefers_fp32() {
+            "int8 (fp32 unavailable at startup)"
+        } else {
+            "int8"
+        };
+        enc.set(load(base)?, label);
+        Ok(enc)
     }
-    load(base)
+
+    fn set(&mut self, session: T, label: &'static str) {
+        self.session = Some(session);
+        self.label = Arc::from(label);
+        *self.choice.active.lock().unwrap() = Some(Arc::downgrade(&self.label));
+    }
+
+    fn fail(&mut self) {
+        if !self.choice.failed.swap(true, Ordering::Relaxed) {
+            tracing::warn!("Parakeet fp32 encoder failed to initialize, using int8 until restart");
+        }
+        self.finish_start();
+    }
+
+    fn finish_start(&mut self) {
+        self.warming_fp32 = false;
+        self.guard = None;
+    }
+
+    fn run<R>(&mut self, load: impl FnOnce(&Path) -> Result<T>, mut run: impl FnMut(&mut T) -> Result<R>) -> Result<R> {
+        let result = run(self.session.as_mut().context("encoder not loaded")?);
+        if result.is_ok() || !self.warming_fp32 {
+            return result;
+        }
+        self.fail();
+        // Release ORT buffers before constructing the replacement session.
+        self.session = None;
+        self.label = Arc::from("pending");
+        self.set(load(&self.base)?, "int8 (fp32 load failed)");
+        run(self.session.as_mut().unwrap())
+    }
 }
 
 /// Whether an ONNX Runtime error code indicates a broken/missing model file rather than a runtime/EP/OOM failure.
@@ -377,10 +424,23 @@ fn environment() -> Result<ort::environment::Environment> {
     ENV.get_or_init(|| ort::init().with_name("dictate").build().map_err(|e| format!("initializing ONNX Runtime: {e}"))).clone().map_err(|e| anyhow!(e))
 }
 
+fn make_session(env: &ort::environment::Environment, threads: usize, f: &Path) -> Result<Session> {
+    let build = || -> ort::Result<Session> { Session::builder(env)?.with_intra_threads(threads)?.with_inter_threads(1)?.commit_from_file(f) };
+    build().map_err(|e| {
+        let msg = format!("loading {}: {e}", f.display());
+        if is_ort_model_file_error(e.code()) {
+            crate::model_file_err(msg)
+        } else {
+            anyhow!("{msg}")
+        }
+    })
+}
+
 pub struct ParakeetEngine {
     // Reihenfolge = Drop-Reihenfolge: erst die Sitzungen, dann die Umgebung
     pre: Session,
-    enc: Session,
+    enc: Encoder<Session>,
+    threads: usize,
     dec: Session,
     _env: ort::environment::Environment,
     vocab: Vocab,
@@ -395,28 +455,21 @@ impl ParakeetEngine {
         if !dir.is_dir() {
             return Err(crate::model_file_err(format!("Parakeet model folder not found: {}", dir.display())));
         }
-        let [pre_f, enc_f, dec_f, vocab_f] = model_files(&dir)?;
+        let managed = dictate_models::is_managed_parakeet(&dir);
+        let [pre_f, enc_f, dec_f, vocab_f] = model_files(&dir, managed)?;
         let vocab_text = std::fs::read_to_string(&vocab_f).map_err(|e| crate::model_file_err(format!("reading {}: {e}", vocab_f.display())))?;
         let vocab = Vocab::parse(&vocab_text).map_err(|e| crate::model_file_err(format!("{e:#}")))?;
         let vad = SileroVad::load(opts)?;
         let env = environment()?;
         let threads = opts.threads.max(1);
-        let session = |f: &Path| -> Result<Session> {
-            let build = || -> ort::Result<Session> { Session::builder(&env)?.with_intra_threads(threads)?.with_inter_threads(1)?.commit_from_file(f) };
-            build().map_err(|e| {
-                let msg = format!("loading {}: {e}", f.display());
-                if is_ort_model_file_error(e.code()) {
-                    crate::model_file_err(msg)
-                } else {
-                    anyhow!("{msg}")
-                }
-            })
-        };
+        let session = |f: &Path| make_session(&env, threads, f);
         let pre = session(&pre_f)?;
         let dec = session(&dec_f)?;
         let choice = choice(&dir);
-        let prefer = enc_f.ends_with("encoder-model.int8.onnx") && Memory::system().prefers_fp32() && choice.verified.get_or_init(|| verified(&dir)).is_some();
-        let enc = encoder(&enc_f, &choice, prefer, |path| {
+        let prefer = enc_f.ends_with("encoder-model.int8.onnx")
+            && Memory::system().prefers_fp32()
+            && if managed { initial_encoder(&dir) } else { choice.verified.get_or_init(|| custom_records(&dir)).is_some() };
+        let enc = Encoder::load(&enc_f, choice.clone(), prefer, managed, |path| {
             if path != enc_f {
                 let records = choice.verified.get().and_then(Option::as_ref).unwrap();
                 ensure!(
@@ -426,8 +479,7 @@ impl ParakeetEngine {
             }
             session(path)
         })?;
-        tracing::info!("Parakeet: {}", encoder_status(&dir));
-        Ok(ParakeetEngine { pre, enc, dec, _env: env, vocab, vad })
+        Ok(ParakeetEngine { pre, enc, threads, dec, _env: env, vocab, vad })
     }
 
     /// Erkennt `pcm` (16 kHz mono) und gibt die Wörter mit Zeiten zurück.
@@ -445,24 +497,33 @@ impl ParakeetEngine {
             pcm
         };
         let n = pcm.len();
-        let (frames, enc, enc_len) = (|| -> ort::Result<(usize, Vec<f32>, usize)> {
-            let out = self.pre.run(ort::inputs![
+        let out = self
+            .pre
+            .run(ort::inputs![
                 "waveforms" => Tensor::from_array(([1usize, n], pcm.to_vec()))?,
                 "waveforms_lens" => Tensor::from_array(([1usize], vec![n as i64]))?,
-            ])?;
-            let (shape, feats) = out["features"].try_extract_tensor::<f32>()?;
-            let t = shape[2] as usize;
-            let (_, flen) = out["features_lens"].try_extract_tensor::<i64>()?;
-            let eo = self.enc.run(ort::inputs![
-                "audio_signal" => Tensor::from_array(([1usize, 128, t], feats.to_vec()))?,
-                "length" => Tensor::from_array(([1usize], flen.to_vec()))?,
-            ])?;
-            let (es, e) = eo["outputs"].try_extract_tensor::<f32>()?;
-            let (_, elen) = eo["encoded_lengths"].try_extract_tensor::<i64>()?;
-            Ok((es[2] as usize, e.to_vec(), elen[0].max(0) as usize))
-        })()
-        .map_err(|e| anyhow!("Parakeet encoder: {e}"))?;
-        ensure!(enc.len() == ENC_DIM * frames, "unexpected encoder output ({} values for {frames} frames)", enc.len());
+            ])
+            .map_err(|e| anyhow!("Parakeet preprocessor: {e}"))?;
+        let (shape, feats) = out["features"].try_extract_tensor::<f32>()?;
+        let t = shape[2] as usize;
+        let (_, flen) = out["features_lens"].try_extract_tensor::<i64>()?;
+        let (frames, enc, enc_len) = self
+            .enc
+            .run(
+                |path| make_session(&self._env, self.threads, path),
+                |session| {
+                    let eo = session.run(ort::inputs![
+                        "audio_signal" => Tensor::from_array(([1usize, 128, t], feats.to_vec()))?,
+                        "length" => Tensor::from_array(([1usize], flen.to_vec()))?,
+                    ])?;
+                    let (es, e) = eo["outputs"].try_extract_tensor::<f32>()?;
+                    let (_, elen) = eo["encoded_lengths"].try_extract_tensor::<i64>()?;
+                    let frames = es[2] as usize;
+                    ensure!(e.len() == ENC_DIM * frames, "unexpected encoder output ({} values for {frames} frames)", e.len());
+                    Ok((frames, e.to_vec(), elen[0].max(0) as usize))
+                },
+            )
+            .map_err(|e| anyhow!("Parakeet encoder: {e}"))?;
         let mut joint = OnnxJoint { session: &mut self.dec, enc, frames, vocab: self.vocab.size(), frame: vec![0.0; ENC_DIM] };
         let toks = greedy(&mut joint, enc_len.min(frames), self.vocab.blank)?;
         Ok(words(&self.vocab, &toks))
@@ -495,6 +556,8 @@ impl Engine for ParakeetEngine {
         for secs in [1, PREVIEW_WINDOW.as_secs() as usize] {
             self.recognize(&vec![0.0f32; secs * SAMPLE_RATE as usize])?;
         }
+        self.enc.finish_start();
+        tracing::info!("Parakeet: {}", encoder_status(self.enc.base.parent().unwrap()));
         self.vad.ranges(&vec![0.0f32; SAMPLE_RATE as usize])?;
         Ok(())
     }
@@ -617,7 +680,7 @@ mod tests {
         let dir = TestDir::new("encoder-upgrade");
         let model = dir.join(FP32_ENCODER[0].name);
         std::fs::File::create(&model).unwrap().set_len(FP32_ENCODER[0].size).unwrap();
-        assert!(initial_encoder(&dir).is_none());
+        assert!(!initial_encoder(&dir));
         let records = FP32_ENCODER
             .iter()
             .map(|file| {
@@ -629,48 +692,121 @@ mod tests {
             .collect();
         use dictate_models::verification::{write_receipt, ENCODER_ID};
         write_receipt(&dir, ENCODER_ID, records).unwrap();
-        assert!(initial_encoder(&dir).is_none());
-        assert!(verified(&dir).is_some());
+        assert!(!initial_encoder(&dir));
+        assert!(encoder_records(&dir).is_some());
         assert!(!encoder_status(&dir).contains('/'));
     }
 
     #[test]
     fn failed_fp32_load_falls_back_once_and_stays_on_int8() {
         let base = Path::new("encoder-model.int8.onnx");
-        let choice = Choice::default();
+        let choice = Arc::new(Choice::default());
         let attempts = std::cell::Cell::new(0);
         for _ in 0..2 {
-            let loaded = encoder(base, &choice, true, |path| {
+            let loaded = Encoder::load(base, choice.clone(), true, false, |path| {
                 attempts.set(attempts.get() + 1);
                 ensure!(path == base, "out of memory");
                 Ok(path.to_owned())
             })
             .unwrap();
-            assert_eq!(loaded, base);
+            assert_eq!(loaded.session.unwrap(), base);
         }
         assert_eq!(attempts.get(), 3);
-        let loaded = encoder(base, &Choice::default(), true, |p| Ok(p.to_owned())).unwrap();
-        assert_eq!(loaded, Path::new("encoder-model.onnx"));
+        let loaded = Encoder::load(base, Arc::default(), true, false, |p| Ok(p.to_owned())).unwrap();
+        assert_eq!(loaded.session.unwrap(), Path::new("encoder-model.onnx"));
+    }
+
+    #[test]
+    fn first_run_failure_drops_fp32_before_retry_and_suppresses_reload() {
+        let dir = TestDir::new("first-run");
+        let base = dir.join("encoder-model.int8.onnx");
+        let live = Arc::new(());
+        let attempts = std::cell::Cell::new(0);
+        let load = |path: &Path| {
+            if path == base {
+                assert_eq!(Arc::strong_count(&live), 1);
+                Ok(None)
+            } else {
+                attempts.set(attempts.get() + 1);
+                Ok(Some(live.clone()))
+            }
+        };
+        for _ in 0..2 {
+            let mut enc = Encoder::load(&base, choice(&dir), true, false, load).unwrap();
+            enc.run(load, |session| {
+                ensure!(session.is_none(), "allocation failed");
+                Ok(())
+            })
+            .unwrap();
+            assert!(encoder_status(&dir).contains("int8 (fp32 load failed)"));
+        }
+        assert_eq!(attempts.get(), 1);
+    }
+
+    #[test]
+    fn interrupted_managed_start_pins_int8_even_after_marker_expires() {
+        let dir = TestDir::new("managed-start");
+        let base = dir.join("encoder-model.int8.onnx");
+        let marker = dir.join(".dictate-fp32-starting");
+        std::fs::write(&marker, [1]).unwrap();
+        let process = choice(&dir);
+        let load = |path: &Path| Ok(path.to_owned());
+        let start = |state| Encoder::load(&base, state, true, true, load).unwrap();
+        assert_eq!(start(process.clone()).session.unwrap(), base);
+        std::fs::remove_file(marker).unwrap();
+        assert_eq!(start(process).session.unwrap(), base);
+        let mut next = start(Arc::default());
+        assert_eq!(next.session.as_ref().unwrap(), &dir.join("encoder-model.onnx"));
+        next.finish_start();
+        let error = next.run::<()>(load, |_| anyhow::bail!("runtime failure")).unwrap_err();
+        assert_eq!(error.to_string(), "runtime failure");
+        assert!(!next.choice.failed.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn managed_loader_requires_int8_before_any_memory_or_receipt_decision() {
+        let dir = TestDir::new("managed-loader");
+        for name in [PREPROCESSOR, VOCAB, "encoder-model.onnx", "decoder_joint-model.int8.onnx"] {
+            std::fs::write(dir.join(name), b"graph").unwrap();
+        }
+        assert!(model_files(&dir, true).is_err());
+        std::fs::write(dir.join("encoder-model.onnx.data"), b"changed").unwrap();
+        assert!(model_files(&dir, true).is_err());
+        assert!(model_files(&dir, false).unwrap()[1].ends_with("encoder-model.onnx"));
+        std::os::unix::fs::symlink("encoder-model.onnx", dir.join("encoder-model.int8.onnx")).unwrap();
+        assert!(model_files(&dir, true).is_err());
+    }
+
+    #[test]
+    fn receipt_and_files_do_not_predict_a_loaded_encoder() {
+        let dir = TestDir::new("encoder-pending");
+        std::fs::write(dir.join("encoder-model.onnx"), b"graph").unwrap();
+        assert!(encoder_status(&dir).contains("pending"));
+        let loaded = Encoder::load(&dir.join("encoder-model.int8.onnx"), choice(&dir), true, false, |_| Ok(())).unwrap();
+        std::fs::remove_file(dir.join("encoder-model.onnx")).unwrap();
+        assert!(encoder_status(&dir).contains("Encoder: fp32,"));
+        drop(loaded);
+        assert!(encoder_status(&dir).contains("pending"));
     }
 
     #[test]
     fn model_files_prefer_int8_and_name_what_is_missing() {
         let d = TestDir::at(std::env::temp_dir().join(format!("dictate-pk-{}", std::process::id())));
         std::fs::create_dir_all(&d).unwrap();
-        assert!(model_files(&d).unwrap_err().to_string().contains(PREPROCESSOR));
+        assert!(model_files(&d, false).unwrap_err().to_string().contains(PREPROCESSOR));
         std::fs::write(d.join(VOCAB), "x").unwrap();
         std::fs::write(d.join(PREPROCESSOR), "x").unwrap();
         // Dateiauswahl: ohne Encoder eine klare Meldung, int8 vor fp32
-        let e = model_files(&d).unwrap_err().to_string();
+        let e = model_files(&d, false).unwrap_err().to_string();
         assert!(e.contains("encoder-model.int8.onnx"), "{e}");
         for f in ["encoder-model.onnx", "decoder_joint-model.onnx", "encoder-model.int8.onnx"] {
             std::fs::write(d.join(f), "x").unwrap();
         }
-        let files = model_files(&d).unwrap();
+        let files = model_files(&d, false).unwrap();
         assert!(files[1].ends_with("encoder-model.int8.onnx"));
         assert!(files[2].ends_with("decoder_joint-model.onnx"));
         std::fs::write(&files[1], []).unwrap();
-        let error = model_files(&d).unwrap_err().to_string();
+        let error = model_files(&d, false).unwrap_err().to_string();
         assert!(error.contains("empty model file") && error.contains("encoder-model.int8.onnx"), "{error}");
     }
 

@@ -204,7 +204,10 @@ pub const FP32_ENCODER: [CatalogFile; 2] = [
 pub const FP32_BYTES: u64 = FP32_ENCODER[0].size + FP32_ENCODER[1].size;
 
 #[derive(Clone, Copy, Debug)]
-pub struct Memory(Option<u64>);
+pub struct Memory {
+    total_kib: Option<u64>,
+    limit_kib: Option<u64>,
+}
 
 impl Memory {
     pub fn system() -> Self {
@@ -212,29 +215,52 @@ impl Memory {
         *MEMORY.get_or_init(|| {
             #[cfg(target_os = "linux")]
             {
-                Self::read(std::path::Path::new("/proc/meminfo"))
+                Self::read(std::path::Path::new("/proc/meminfo")).with_cgroup(std::path::Path::new("/proc/self/cgroup"), std::path::Path::new("/sys/fs/cgroup"))
             }
             #[cfg(not(target_os = "linux"))]
-            Self(None)
+            Self { total_kib: None, limit_kib: None }
         })
     }
 
     fn read(path: &std::path::Path) -> Self {
         let info = std::fs::read_to_string(path).ok();
-        Self(info.as_deref().and_then(|text| {
+        let total_kib = info.as_deref().and_then(|text| {
             let mut fields = text.lines().find_map(|line| line.strip_prefix("MemTotal:"))?.split_whitespace();
             let kib = fields.next()?.parse().ok()?;
             (fields.next()? == "kB" && fields.next().is_none()).then_some(kib)
-        }))
+        });
+        Self { total_kib, limit_kib: None }
+    }
+
+    // A unit can inherit a tighter limit even when its own memory.max says "max".
+    fn with_cgroup(mut self, membership: &std::path::Path, root: &std::path::Path) -> Self {
+        let Ok(groups) = std::fs::read_to_string(membership) else { return self };
+        let Some(path) = groups.lines().find_map(|line| line.strip_prefix("0::/")) else { return self };
+        let path = std::path::Path::new(path);
+        if path.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+            return self;
+        }
+        self.limit_kib = path
+            .ancestors()
+            .filter_map(|ancestor| {
+                let text = std::fs::read_to_string(root.join(ancestor).join("memory.max")).ok()?;
+                Some(text.trim().parse::<u64>().ok()? / 1024)
+            })
+            .min();
+        self
     }
 
     pub fn prefers_fp32(self) -> bool {
-        self.0.is_some_and(|kib| kib >= 16 * 1024 * 1024)
+        const THRESHOLD: u64 = 16 * 1024 * 1024;
+        self.total_kib.is_some_and(|kib| kib >= THRESHOLD) && self.limit_kib.is_none_or(|kib| kib >= THRESHOLD)
     }
 
     pub fn description(self) -> String {
-        match self.0 {
-            Some(kib) => format!("{} MiB RAM, 16 GiB threshold", kib / 1024),
+        match self.total_kib {
+            Some(kib) => {
+                let limit = self.limit_kib.map(|n| format!(", {} MiB cgroup limit", n / 1024)).unwrap_or_default();
+                format!("{} MiB RAM{limit}, 16 GiB threshold", kib / 1024)
+            }
             None => "RAM unknown".into(),
         }
     }
@@ -420,7 +446,19 @@ fn non_empty_file(path: &std::path::Path) -> bool {
     path.metadata().is_ok_and(|meta| meta.is_file() && meta.len() > 0)
 }
 
+pub fn is_managed_parakeet(dir: &std::path::Path) -> bool {
+    let managed = parakeet_int8_path();
+    dir == managed || matches!((dir.canonicalize(), managed.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
 pub fn parakeet_folder_present(dir: &std::path::Path) -> bool {
+    folder_present(dir, is_managed_parakeet(dir))
+}
+
+fn folder_present(dir: &std::path::Path, managed: bool) -> bool {
+    if managed {
+        return PARAKEET_FILES.iter().all(|file| dir.join(file.name).symlink_metadata().is_ok_and(|meta| meta.is_file() && meta.len() > 0));
+    }
     non_empty_file(&dir.join("nemo128.onnx"))
         && (non_empty_file(&dir.join("encoder-model.int8.onnx")) || non_empty_file(&dir.join("encoder-model.onnx")))
         && (non_empty_file(&dir.join("decoder_joint-model.int8.onnx")) || non_empty_file(&dir.join("decoder_joint-model.onnx")))
@@ -591,6 +629,45 @@ mod tests {
         }
         assert_eq!(find("small").unwrap().files[0].name, "ggml-small.bin");
         assert!(find("nope").is_none());
+    }
+
+    #[test]
+    fn managed_base_must_not_fall_through_to_an_unverified_graph() {
+        let dir = TestDir::new("managed-parakeet");
+        for name in ["nemo128.onnx", "decoder_joint-model.int8.onnx", "vocab.txt", "encoder-model.onnx"] {
+            std::fs::write(dir.join(name), b"graph").unwrap();
+        }
+        assert!(!folder_present(&dir, true));
+        std::fs::write(dir.join("encoder-model.onnx.data"), b"changed").unwrap();
+        assert!(!folder_present(&dir, true));
+        assert!(folder_present(&dir, false));
+        std::fs::write(dir.join("encoder-model.int8.onnx"), b"base").unwrap();
+        assert!(folder_present(&dir, true));
+    }
+
+    #[test]
+    fn cgroup_uses_the_lowest_ancestor_limit_and_ignores_max() {
+        let dir = TestDir::new("memory-limit");
+        let proc = dir.join("cgroup");
+        let info = dir.join("meminfo");
+        let read = || Memory::read(&info).with_cgroup(&proc, &dir);
+        std::fs::write(&info, "MemTotal: 67108864 kB").unwrap();
+        std::fs::write(&proc, "1:name=systemd:/other\n0::/slice/unit\n").unwrap();
+        let leaf = dir.join("slice/unit");
+        std::fs::create_dir_all(&leaf).unwrap();
+        let parent = dir.join("slice/memory.max");
+        std::fs::write(&parent, "2147483648\n").unwrap();
+        std::fs::write(leaf.join("memory.max"), "max\n").unwrap();
+        assert!(!read().prefers_fp32());
+        assert!(read().description().contains("2048 MiB"));
+        std::fs::write(&parent, "max").unwrap();
+        assert!(read().prefers_fp32());
+        std::fs::write(leaf.join("memory.max"), "17179869183").unwrap();
+        assert!(!read().prefers_fp32());
+        std::fs::write(leaf.join("memory.max"), "17179869184").unwrap();
+        assert!(read().prefers_fp32());
+        std::fs::write(&info, "MemTotal: 4194304 kB").unwrap();
+        assert!(!read().prefers_fp32());
     }
 
     #[test]

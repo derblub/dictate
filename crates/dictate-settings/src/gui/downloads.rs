@@ -28,7 +28,11 @@
 
 use super::model_verification::{hash_catalog_file, write_receipt, HashError, VerifiedFile};
 use super::net::Msg;
-use dictate_model_download::{check_cancel, download_file, fail, DlError};
+#[cfg(not(test))]
+use dictate_model_download::download_file;
+#[cfg(test)]
+use dictate_model_download::download_fixture as download_file;
+use dictate_model_download::{check_cancel, fail, DlError, Outcome, UpgradeProgress};
 use dictate_models as models;
 use std::ffi::CString;
 use std::fs;
@@ -42,6 +46,8 @@ use std::sync::Arc;
 #[derive(Debug, Clone)]
 pub enum DlState {
     Running,
+    Waiting,
+    Deferred,
     Done,
     Failed(String),
     Cancelled,
@@ -126,25 +132,32 @@ fn start_source(source: DlSource, dest_dir: PathBuf, tx: Sender<Msg>, ctx: egui:
                     send(done, total, DlState::Running);
                 }
             };
+            let waiting = || send(0, total, DlState::Waiting);
             let res = match source {
-                DlSource::Single { id, url, sha256, expected } => download(&id, &url, &sha256, expected, &dest_dir, &c2, report),
+                DlSource::Single { id, url, sha256, expected } => download(&id, &url, &sha256, expected, &dest_dir, &c2, report).map(|()| Outcome::Ready),
                 DlSource::Entry(entry) => match entry.files {
-                    [file] => download(entry.id, file.url, file.sha256, file.size, &dest_dir, &c2, report),
-                    _ => download_bundle(entry, &dest_dir, &c2, &mut report).and_then(|()| {
+                    [file] => download(entry.id, file.url, file.sha256, file.size, &dest_dir, &c2, report).map(|()| Outcome::Ready),
+                    _ => download_bundle(entry, &dest_dir, &c2, waiting, &mut report).and_then(|()| {
                         if !entry.includes_fp32() {
-                            return Ok(());
+                            return Ok(Outcome::Ready);
                         }
                         // Publish the usable int8 bundle first. Cancellation or an optional
                         // transfer error must leave it available for immediate selection.
-                        dictate_model_download::upgrade(&dest_dir, &c2, |done| report(entry.base_bytes() + done, total)).map_err(|error| match error {
+                        dictate_model_download::upgrade(&dest_dir, &c2, |event| match event {
+                            UpgradeProgress::Waiting => waiting(),
+                            UpgradeProgress::Checking => send(entry.base_bytes(), total, DlState::Running),
+                            UpgradeProgress::Downloading(done) => report(entry.base_bytes() + done, total),
+                        })
+                        .map_err(|error| match error {
                             DlError::Cancelled => error,
-                            DlError::Failed(_) => fail("int8 installed. The fp32 encoder will be retried on the next daemon start."),
+                            DlError::Failed(_) => fail("int8 installed. The daemon can retry fp32 on startup after 15 minutes."),
                         })
                     }),
                 },
             };
             match res {
-                Ok(()) => send(last.1.max(last.0), last.1.max(last.0), DlState::Done),
+                Ok(Outcome::Deferred) => send(last.0, last.1, DlState::Deferred),
+                Ok(Outcome::Ready) => send(last.1.max(last.0), last.1.max(last.0), DlState::Done),
                 Err(DlError::Cancelled) => send(last.0, last.1, DlState::Cancelled),
                 Err(DlError::Failed(m)) => send(last.0, last.1, DlState::Failed(m)),
             }
@@ -167,11 +180,17 @@ fn download(id: &str, url: &str, sha256: &str, expected: u64, dir: &Path, cancel
 }
 
 /// Der Zielordner erscheint erst nach der Prüfung aller Komponenten.
-fn download_bundle(entry: &models::CatalogEntry, dir: &Path, cancel: &AtomicBool, mut progress: impl FnMut(u64, u64)) -> Result<(), DlError> {
+fn download_bundle(
+    entry: &models::CatalogEntry,
+    dir: &Path,
+    cancel: &AtomicBool,
+    waiting: impl FnOnce(),
+    mut progress: impl FnMut(u64, u64),
+) -> Result<(), DlError> {
     check_cancel(cancel)?;
     fs::create_dir_all(dir).map_err(fail)?;
 
-    let _lock = dictate_model_download::lock_bundle(dir, entry)?;
+    let _lock = dictate_model_download::lock_bundle(dir, entry, cancel, waiting)?;
 
     let prefix = format!(".{}.part-", entry.id);
     for item in fs::read_dir(dir).map_err(fail)? {
@@ -435,12 +454,18 @@ mod tests {
         let target = dir.join(entry.id);
         let mut last = 0;
         let cancel = AtomicBool::new(false);
-        assert!(download_bundle(&entry, &dir, &cancel, |done, total| {
-            assert!(!target.exists());
-            assert!(done >= last && done <= total);
-            assert_eq!(total, 12);
-            last = done;
-        })
+        assert!(download_bundle(
+            &entry,
+            &dir,
+            &cancel,
+            || {},
+            |done, total| {
+                assert!(!target.exists());
+                assert!(done >= last && done <= total);
+                assert_eq!(total, 12);
+                last = done;
+            }
+        )
         .is_ok());
         assert_eq!(last, 12);
         assert_eq!(fs::read(target.join("encoder.onnx")).unwrap(), b"encoder");
@@ -448,7 +473,7 @@ mod tests {
         assert!(target.join(".dictate-verified.json").is_file());
         assert_no_stage(&dir);
         assert!(other.is_dir());
-        assert!(download_bundle(&entry, &dir, &cancel, |_, _| {}).is_ok());
+        assert!(download_bundle(&entry, &dir, &cancel, || {}, |_, _| {}).is_ok());
         assert!(hits.iter().all(|hits| hits.load(Ordering::Relaxed) == 1));
     }
 
@@ -456,7 +481,7 @@ mod tests {
     fn bundle_wrong_second_checksum_leaves_no_model_or_stage() {
         let (entry, hits) = bundle_fixture(b"wrong");
         let dir = tmpdir("bundle-bad");
-        let result = download_bundle(&entry, &dir, &AtomicBool::new(false), |_, _| {});
+        let result = download_bundle(&entry, &dir, &AtomicBool::new(false), || {}, |_, _| {});
         assert!(matches!(result, Err(DlError::Failed(m)) if m.contains("vocab.txt: SHA-256 mismatch")));
         assert!(hits.iter().all(|hits| hits.load(Ordering::Relaxed) == 1));
         assert!(!dir.join(entry.id).exists());
@@ -468,11 +493,17 @@ mod tests {
         let (entry, hits) = bundle_fixture(b"vocab");
         let dir = tmpdir("bundle-cancel");
         let cancel = AtomicBool::new(false);
-        let result = download_bundle(&entry, &dir, &cancel, |done, _| {
-            if done > entry.files[0].size {
-                cancel.store(true, Ordering::Relaxed);
-            }
-        });
+        let result = download_bundle(
+            &entry,
+            &dir,
+            &cancel,
+            || {},
+            |done, _| {
+                if done > entry.files[0].size {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            },
+        );
         assert!(matches!(result, Err(DlError::Cancelled)));
         assert!(hits.iter().all(|hits| hits.load(Ordering::Relaxed) == 1));
         assert!(!dir.join(entry.id).exists());
@@ -486,7 +517,7 @@ mod tests {
         let target = dir.join(entry.id);
         fs::create_dir_all(&target).unwrap();
         fs::write(target.join("encoder.onnx"), b"encoder").unwrap();
-        let verify = || download_bundle(&entry, &dir, &AtomicBool::new(false), |_, _| {});
+        let verify = || download_bundle(&entry, &dir, &AtomicBool::new(false), || {}, |_, _| {});
         let assert_error = |result, reason| {
             assert!(matches!(result, Err(DlError::Failed(m))
                 if m.contains(target.to_str().unwrap()) && m.contains(reason) && m.contains("Move or remove")));
@@ -506,11 +537,17 @@ mod tests {
         let (entry, _) = bundle_fixture(b"vocab");
         let dir = tmpdir("bundle-race");
         let target = dir.join(entry.id);
-        let result = download_bundle(&entry, &dir, &AtomicBool::new(false), |done, total| {
-            if done == total && !target.exists() {
-                fs::create_dir(&target).unwrap();
-            }
-        });
+        let result = download_bundle(
+            &entry,
+            &dir,
+            &AtomicBool::new(false),
+            || {},
+            |done, total| {
+                if done == total && !target.exists() {
+                    fs::create_dir(&target).unwrap();
+                }
+            },
+        );
         assert!(matches!(result, Err(DlError::Failed(m)) if m.contains("appeared during the download")));
         assert_eq!(fs::read_dir(target).unwrap().count(), 0);
         assert_no_stage(&dir);
@@ -659,7 +696,7 @@ mod tests {
                     done_ids.push(p.id);
                 }
                 DlState::Failed(msg) => panic!("unexpected failure for {}: {msg}", p.id),
-                DlState::Running | DlState::Cancelled => {}
+                DlState::Running | DlState::Waiting | DlState::Deferred | DlState::Cancelled => {}
             }
         }
         done_ids.sort();

@@ -264,6 +264,7 @@ pub struct App {
     pub daemon_engine: Option<DaemonEngine>,
     pub encoder_upgrade: Option<String>,
     next_engine_poll: Option<Instant>,
+    upgrade_running: bool,
     pub errors: HashMap<String, String>,
     pub status: Status,
     pub config_path: PathBuf,
@@ -353,6 +354,7 @@ impl App {
             daemon_engine: None,
             encoder_upgrade: None,
             next_engine_poll: None,
+            upgrade_running: false,
             errors: HashMap::new(),
             status: Status::None,
             config_path: store::config_path(),
@@ -429,8 +431,12 @@ impl App {
     }
 
     fn add_installed_bundles(&mut self) {
-        let dir = models::models_dir();
-        self.installed.extend(installed_bundles_in(&dir));
+        self.refresh_bundles(&models::models_dir());
+    }
+
+    fn refresh_bundles(&mut self, dir: &std::path::Path) {
+        self.installed.retain(|entry| models::find(&entry.file).is_none_or(|item| item.files.len() <= 1));
+        self.installed.extend(installed_bundles_in(dir));
         self.installed.sort_by(|a, b| a.file.cmp(&b.file));
     }
 
@@ -447,6 +453,7 @@ impl App {
             self.daemon_state.clear();
             self.daemon_engine = None;
             self.encoder_upgrade = None;
+            self.upgrade_running = false;
             self.next_engine_poll = None;
             if was || !self.loaded {
                 self.load_offline();
@@ -551,10 +558,19 @@ impl App {
     }
 
     fn update_engine_status(&mut self, v: &Value) {
+        self.update_engine_status_in(v, &models::models_dir());
+    }
+
+    fn update_engine_status_in(&mut self, v: &Value, dir: &std::path::Path) {
         self.daemon_engine = v.get("engine").and_then(DaemonEngine::from_value);
         let upgrade = &v["parakeet_upgrade"];
         self.encoder_upgrade = upgrade["label"].as_str().map(str::to_owned);
-        self.next_engine_poll = (upgrade["running"] == true).then(|| Instant::now() + Duration::from_secs(1));
+        let running = upgrade["running"] == true;
+        if self.upgrade_running && !running {
+            self.refresh_bundles(dir);
+        }
+        self.upgrade_running = running;
+        self.next_engine_poll = running.then(|| Instant::now() + Duration::from_secs(1));
     }
 
     fn on_reply(&mut self, tag: Tag, res: Result<Value, String>) {
@@ -700,7 +716,7 @@ impl App {
     }
 
     fn on_download(&mut self, p: Progress) {
-        let finished = !matches!(p.state, DlState::Running);
+        let finished = !matches!(p.state, DlState::Running | DlState::Waiting);
         let done = matches!(p.state, DlState::Done)
             || (finished && p.id == models::PARAKEET_INT8_ID && models::is_entry_installed_in(models::find(&p.id).unwrap(), &models::models_dir()));
         if let Some(e) = self.downloads.get_mut(&p.id) {
@@ -1086,9 +1102,28 @@ mod tests {
         let dir = TestDir::new("dictate-progress");
         let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::Model);
         app.edited.model = "not-yet-applied".into();
-        for running in [true, false] {
+        let entry = models::find(models::PARAKEET_INT8_ID).unwrap();
+        let target = dir.join(entry.id);
+        std::fs::create_dir(&target).unwrap();
+        for file in entry.files {
+            std::fs::File::create(target.join(file.name)).unwrap().set_len(file.size).unwrap();
+        }
+        app.installed = installed_bundles_in(&dir);
+        assert_eq!(app.installed[0].size, entry.base_bytes());
+        for file in models::FP32_ENCODER {
+            std::fs::File::create(target.join(file.name)).unwrap().set_len(file.size).unwrap();
+        }
+        for running in [true, false, false] {
             let reply = json!({"config": {}, "parakeet_upgrade":{"label":"fp32","running":running}});
-            app.on_reply(Tag::EngineStatus, Ok(reply));
+            if running {
+                app.on_reply(Tag::EngineStatus, Ok(reply));
+            } else {
+                app.update_engine_status_in(&reply, &dir);
+                assert_eq!(app.installed.len(), 1);
+                assert_eq!(app.installed[0].size, entry.base_bytes() + models::FP32_BYTES);
+                // Repeated terminal replies must not trigger another scan.
+                let _ = std::fs::remove_file(target.join(models::FP32_ENCODER[0].name));
+            }
             assert_eq!(app.next_engine_poll.is_some(), running);
             assert_eq!(app.encoder_upgrade.as_deref(), Some("fp32"));
             assert_eq!(app.edited.model, "not-yet-applied");

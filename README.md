@@ -725,15 +725,21 @@ A build with `onnx` and without `cuda` defaults to the Parakeet int8 catalog fol
 Parakeet in the CUDA build, open **Model**, download `parakeet-tdt-0.6b-v3-int8`, select it under **Installed** with
 **Use** and apply the change.
 
-On Linux, dictate reads total RAM from `MemTotal` in `/proc/meminfo`. With **at least 16 GiB**, it automatically uses
-the more accurate fp32 encoder with the int8 decoder and joiner. The catalog download keeps the int8 model as a
-fallback and adds 2.3 GiB for fp32 (about 3.15 GB total). Below the threshold or when RAM is unknown, it uses int8.
+On Linux, dictate automatically selects the more accurate fp32 encoder with the int8 decoder and joiner when
+`MemTotal` in `/proc/meminfo` is **at least 16 GiB** and no cgroup v2 memory limit is lower. It checks
+`memory.max` for the process and its parent groups. If RAM is unknown or below the threshold, dictate uses int8.
+The catalog keeps the int8 base installed and adds 2.3 GiB for fp32 (about 3.15 GB total).
 
-If the catalog model is already installed, you can dictate with int8 while the daemon downloads the encoder in the
-background. **Settings › Model** shows progress, the active encoder and the memory decision. After both files pass
-SHA-256 verification, the next daemon start uses fp32. Interrupted downloads are retried on startup. A load failure
-keeps int8 active until restart. For a manually managed folder, add `encoder-model.onnx` and `encoder-model.onnx.data`
-from the same export yourself. The daemon only downloads into the catalog folder.
+Existing installations can dictate with int8 immediately. The daemon checks or downloads both fp32 files in
+the background if their verification record is missing or out of date. Once both files pass SHA-256 verification,
+restart the daemon to use fp32. **Settings › Model** shows progress, installed size and the active encoder.
+If another installer is working, dictate waits for it in the background. After a download or checksum failure,
+the daemon can retry on a subsequent start at least 15 minutes later.
+
+If the fp32 encoder fails to load or warm up, dictate uses int8 until restart. If the process dies during fp32
+startup, a restart within ten minutes uses int8. Keep the int8 base in the catalog folder. For a manually managed
+folder, add `encoder-model.onnx` and `encoder-model.onnx.data` from the same export yourself. The daemon only
+downloads into the catalog folder.
 
 Two more differences from Whisper: a fixed `language` does not steer recognition, because Parakeet detects the language itself (it still selects the voice commands), and a
 one-word recording such as "Ja." may come back as "Yeah."; and Parakeet has no streaming mode, so the live preview

@@ -304,7 +304,7 @@ harness applied to the raw text on all 207 clips. The int8 column below is the o
 | All 207 including two English clips | 8.50 % | 5.89 % → 5.89 % | 5.90 % → 6.18 % |
 
 **B3 met.** The stage adds 0.00 percentage points to the German number-blind CER. This run also meets the earlier
-5.0 % target by 0.08 points. Proposal for Daniel: restore 5.0 % for the fp32 encoder. The 6.5 % limit is unchanged.
+5.0 % target by 0.08 points. We propose restoring 5.0 % for the fp32 encoder. The 6.5 % limit is unchanged.
 The radio improvement accounts for 255 of the 387 fewer errors. Part 3 and this run used separate captures and
 different revisions of the text stage. The encoder isolation experiment (int8 decoder in both cases) also reduced
 radio errors in direct file recognition, from 403 to 85.

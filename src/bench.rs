@@ -720,6 +720,10 @@ where
     let t_warm = Instant::now();
     engine::warm_up(engine.as_mut())?;
     let warmup_ms = t_warm.elapsed().as_secs_f64() * 1000.0;
+    #[cfg(feature = "onnx")]
+    if model.engine == "Parakeet (CPU)" {
+        let _ = write!(model.engine, " · {}", engine::encoder_status(Path::new(&model.path)));
+    }
     mem.sample_checkpoint();
 
     // 1. Final pass per clip (no file I/O inside the timer; never log or retain transcripts).
@@ -927,10 +931,7 @@ pub fn run(cfg: &Config, model_spec: &str, dir: &Path, no_preview_cap: bool) -> 
     run_with_loader(
         || {
             let loaded = engine::load_with_fallback(&crate::core_options::engine(&loader_cfg), false)?;
-            let label = loaded.status.engine;
-            #[cfg(feature = "onnx")]
-            let label = if label == "Parakeet (CPU)" { format!("{label} · {}", engine::encoder_status(Path::new(&loaded.status.model))) } else { label };
-            Ok((loaded.engine, label))
+            Ok((loaded.engine, loaded.status.engine))
         },
         &bench_cfg,
         model,

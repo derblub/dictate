@@ -123,6 +123,59 @@ pub fn verified_against(path: &Path, entry: &CatalogEntry) -> bool {
 pub const ENCODER_ID: &str = "parakeet-fp32-encoder";
 const ENCODER_RECEIPT: &str = ".dictate-fp32-verified.json";
 
+/// A killed process leaves a nonempty marker. The OS releases its lock, so a
+/// service restart can distinguish an interrupted attempt from a normal exit.
+/// Keep the inode in place to serialize concurrent starts.
+pub struct StartGuard(fs::File);
+
+impl StartGuard {
+    pub fn begin(dir: &Path) -> Option<Self> {
+        Self::at(dir, std::time::SystemTime::now())
+    }
+
+    fn at(dir: &Path, now: std::time::SystemTime) -> Option<Self> {
+        let marker = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(dir.join(".dictate-fp32-starting"))
+            .ok()?;
+        marker.try_lock().ok()?;
+        let meta = marker.metadata().ok()?;
+        if !meta.is_file() || meta.nlink() != 1 || meta.len() > 1 {
+            return None;
+        }
+        if meta.len() != 0 && now.duration_since(meta.modified().ok()?).is_ok_and(|age| age < std::time::Duration::from_secs(600)) {
+            return None;
+        }
+        marker.set_len(1).ok()?;
+        Some(Self(marker))
+    }
+}
+
+impl Drop for StartGuard {
+    fn drop(&mut self) {
+        let _ = self.0.set_len(0);
+    }
+}
+
+#[test]
+fn interrupted_fp32_start_blocks_an_immediate_restart_but_expires() {
+    use std::time::Duration;
+    let dir = crate::test_dir::TestDir::new("fp32-restart");
+    let guard = StartGuard::begin(&dir).unwrap();
+    assert!(StartGuard::begin(&dir).is_none());
+    drop(guard);
+    assert!(StartGuard::begin(&dir).is_some());
+    let path = dir.join(".dictate-fp32-starting");
+    fs::write(&path, [1]).unwrap();
+    let time = path.metadata().unwrap().modified().unwrap();
+    assert!(StartGuard::at(&dir, time + Duration::from_secs(2)).is_none());
+    assert!(StartGuard::at(&dir, time + Duration::from_secs(600)).is_some());
+}
+
 pub fn encoder_records(path: &Path) -> Option<Vec<VerifiedFile>> {
     records(path, path.join(ENCODER_RECEIPT), ENCODER_ID, &models::FP32_ENCODER)
 }
@@ -199,6 +252,19 @@ pub fn hash_catalog_file(path: &Path, expected: &CatalogFile, cancel: &AtomicBoo
     if !before.is_file() || before.len() != expected.size {
         return Err(HashError::NotExpected);
     }
+    let got = hash_reader(&mut input, cancel)?;
+    let after = input.metadata().map_err(|_| HashError::Inspect)?;
+    if after.len() != before.len() || after.mtime() != before.mtime() || after.mtime_nsec() != before.mtime_nsec() || after.ino() != before.ino() {
+        return Err(HashError::Changed);
+    }
+    if !got.eq_ignore_ascii_case(expected.sha256) {
+        return Err(HashError::Mismatch);
+    }
+    Ok(VerifiedFile::new(path, &got, &after))
+}
+
+/// Hash a stream in bounded chunks so a cancelled upgrade stops before the next read.
+pub fn hash_reader(mut input: impl Read, cancel: &AtomicBool) -> Result<String, HashError> {
     let mut hash = Sha256::new();
     let mut buf = [0; 64 * 1024];
     loop {
@@ -211,15 +277,7 @@ pub fn hash_catalog_file(path: &Path, expected: &CatalogFile, cancel: &AtomicBoo
         }
         hash.update(&buf[..n]);
     }
-    let after = input.metadata().map_err(|_| HashError::Inspect)?;
-    if after.len() != before.len() || after.mtime() != before.mtime() || after.mtime_nsec() != before.mtime_nsec() || after.ino() != before.ino() {
-        return Err(HashError::Changed);
-    }
-    let got = hex(&hash.finalize());
-    if !got.eq_ignore_ascii_case(expected.sha256) {
-        return Err(HashError::Mismatch);
-    }
-    Ok(VerifiedFile::new(path, &got, &after))
+    Ok(hex(&hash.finalize()))
 }
 
 /// Ergebnis der Prüfung eines Katalogeintrags durch [`verify_entry_in`].
