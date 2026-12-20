@@ -37,6 +37,7 @@ TEXT = UNIT in ("dictate-text", "dictate-actions")
 LISTEN_PORT = int(sys.argv[6])
 HOME = os.path.expanduser("~")
 RUNTIME = f"/run/user/{os.getuid()}"
+SESSION = os.environ.get("DICTATE_PROBE_RUNTIME", RUNTIME)
 TAG = f".dictate-unit-probe-{os.getpid()}"
 
 
@@ -167,7 +168,7 @@ def bus_call():
     """Ein beglaubigter Aufruf am Session-Bus (`ListNames`, lesend; wie ihn `dictate-ui` für MPRIS macht, F2): das
     Verbinden allein sagt nicht, ob die Anmeldung und eine Antwort unter der Unit gelingen. Die Ausgabe wird nicht gezeigt."""
     r = subprocess.run(
-        ["/usr/bin/gdbus", "call", "--address", f"unix:path={RUNTIME}/bus", "--dest", "org.freedesktop.DBus", "--object-path", "/org/freedesktop/DBus", "--method", "org.freedesktop.DBus.ListNames"],
+        ["/usr/bin/gdbus", "call", "--address", f"unix:path={SESSION}/bus", "--dest", "org.freedesktop.DBus", "--object-path", "/org/freedesktop/DBus", "--method", "org.freedesktop.DBus.ListNames"],
         capture_output=True,
         timeout=10,
     )
@@ -219,8 +220,8 @@ if TEXT:
     probe("/dev/nvidiactl (PrivateDevices)", lambda: open_close("/dev/nvidiactl", os.O_RDWR))
     probe("write in the state directory (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/.local/state/{NAME}/{TAG}"))
     # review of block 8, S2: from the runtime directory, the bus would let the program start processes without a sandbox
-    probe("session bus socket (connect only; InaccessiblePaths=%t)", lambda: connect(f"{RUNTIME}/bus"))
-    probe("socket of the systemd user manager (connect only; InaccessiblePaths=%t)", lambda: connect(f"{RUNTIME}/systemd/private"))
+    probe("session bus socket (connect only; InaccessiblePaths=%t)", lambda: connect(f"{SESSION}/bus"))
+    probe("socket of the systemd user manager (connect only; InaccessiblePaths=%t)", lambda: connect(f"{SESSION}/systemd/private"))
     probe("system bus socket (connect only; InaccessiblePaths=-/run/dbus)", lambda: connect("/run/dbus/system_bus_socket"))
 probe("writable and executable memory (MemoryDenyWriteExecute)", rwx_map)
 probe("SCHED_FIFO (RestrictRealtime)", realtime)
@@ -244,9 +245,9 @@ if TEXT:
     probe("name lookup (getaddrinfo localhost)", lambda: f"{len(socket.getaddrinfo('localhost', 443, type=socket.SOCK_STREAM))} addresses")
     probe("/etc/resolv.conf (name servers)", lambda: open("/etc/resolv.conf").close())
     sys.exit(0)
-probe("session bus socket (connect only)", lambda: connect(f"{RUNTIME}/bus"))
+probe("session bus socket (connect only)", lambda: connect(f"{SESSION}/bus"))
 probe("session bus authenticated call ListNames (MPRIS needs it)", bus_call)
-probe("PulseAudio socket (connect only)", lambda: connect(f"{RUNTIME}/pulse/native"))
+probe("PulseAudio socket (connect only)", lambda: connect(f"{SESSION}/pulse/native"))
 probe("system bus socket (connect only)", lambda: connect("/run/dbus/system_bus_socket"))
 probe("/dev/nvidiactl (GPU)", lambda: open_close("/dev/nvidiactl", os.O_RDWR))
 probe("write in its runtime directory", lambda: write_remove(f"{RUNTIME}/{NAME}/{TAG}"))

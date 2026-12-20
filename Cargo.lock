@@ -725,6 +725,7 @@ dependencies = [
  "anyhow",
  "clap",
  "dictate-actions",
+ "dictate-actions-panel",
  "dictate-ai",
  "dictate-config",
  "dictate-core",
@@ -765,6 +766,22 @@ dependencies = [
  "serde",
  "serde_json",
  "toml",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "dictate-actions-panel"
+version = "0.4.0"
+dependencies = [
+ "async-channel",
+ "dictate-gtk-kit",
+ "dictate-gtk-panel",
+ "dictate-guard",
+ "dictate-socket",
+ "gtk4",
+ "niri-ipc",
+ "serde_json",
  "tracing",
  "tracing-subscriber",
 ]

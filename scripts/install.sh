@@ -2,8 +2,8 @@
 # Copyright (C) 2026 Daniel Kurdoghlian
 # Pushing Pixels, Vienna <https://pushingpixels.at>
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Installs the six programs of dictate from this checkout with one feature set: dictate, dictate-ui, dictate-hotkey,
-# dictate-settings, dictate-text and dictate-actions, into ~/.cargo/bin (or the folder of CARGO_INSTALL_ROOT or --root).
+# Installs the seven programs of dictate from this checkout with one feature set: dictate, dictate-ui, dictate-hotkey,
+# dictate-settings, dictate-text, dictate-actions and dictate-actions-panel, into ~/.cargo/bin (or the folder of CARGO_INSTALL_ROOT or --root).
 #
 #   scripts/install.sh [--cuda [--onnx] | --cpu] [--dry-run] [-- <more arguments for cargo install>]
 #
@@ -82,3 +82,4 @@ run crates/dictate-hotkey no
 run crates/dictate-settings yes
 run crates/dictate-text no
 run crates/dictate-actions no
+run crates/dictate-actions-panel no

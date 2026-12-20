@@ -135,6 +135,7 @@ key e
 sleep 0.6
 logind_test Lock _32
 check "lock (work): panel closes" nested_wait 5 panel_down
+check "lock (work): overlay revoked the session" nested_wait 5 grep -q 'panel session .*: closed (locked)' "$UI_LOG"
 check "lock (work): running action cancelled" nested_wait 5 more_acts act_cancel "$k0"
 check "lock (work): act_clear and diag_clear" cleared_after "$c0" "$d0"
 rm -f "$D/slow_run"

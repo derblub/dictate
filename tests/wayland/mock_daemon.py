@@ -219,6 +219,9 @@ def handle(conn):
             conn.sendall(b'{"ok":false,"error":"bad request"}\n')
             continue
         cmd = req.get("cmd")
+        if cmd in ("act_grab", "act_run", "act_cancel", "act_result") and conn.getsockname() == sock_path:
+            conn.sendall(b'{"ok":false,"error":"expected the actions socket"}\n')
+            return
         log(cmd)
         window_capture = cmd in ("window_start", "window_toggle")
         if window_capture:
@@ -294,7 +297,8 @@ def handle(conn):
         elif cmd == "act_result":
             reply = {"ok": True, "text": act["result"]} if act["result"] is not None and req.get("id") == act["id"] else {"ok": False, "error": "No result yet"}
         elif cmd == "act_clear":
-            act.update(id=act["id"], text="", result=None)
+            if "id" not in req or req["id"] == act["id"]:
+                act.update(id=act["id"], text="", result=None)
             reply = {"ok": True}
         elif cmd == "diag_clear":
             diag.update(id=None, deselected=set(), symptom="", rounds=1)
@@ -745,16 +749,22 @@ def diag_cmd(conn, cmd, req):
     return {"ok": False, "error": f"unknown command: {cmd}"}
 
 
-def main():
+def listen(path):
     os.makedirs(os.path.dirname(sock_path), mode=0o700, exist_ok=True)
-    if os.path.exists(sock_path):
-        os.unlink(sock_path)
+    if os.path.exists(path):
+        os.unlink(path)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    srv.bind(sock_path)
+    srv.bind(path)
     srv.listen(16)
     while True:
         conn, _ = srv.accept()
         threading.Thread(target=handle, args=(conn,), daemon=True).start()
+
+
+def main():
+    actions = os.path.join(os.path.dirname(os.path.dirname(sock_path)), "dictate-actions.sock")
+    threading.Thread(target=listen, args=(actions,), daemon=True).start()
+    listen(sock_path)
 
 
 main()

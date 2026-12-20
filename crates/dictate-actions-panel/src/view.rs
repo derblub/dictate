@@ -24,16 +24,11 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! View of the text actions in the panel (PLAN-wayland.md 3.3 and 6d point 2), content per state of the automaton
-//! `ui::panel`; the shell of the window is `dictate-gtk-panel` (phase 1, block 9c of `PLAN-phase-1-core-split.md` split
-//! it from this view, which was part of `panel.rs` before). Like `diag_view.rs` and `pal_view.rs`.
-//!
-//! Text der Markierung und der Antwort nie loggen.
-
-use crate::link::Msg;
-use crate::panel::{chip, clear, clickable, hbox, label, markup, vbox, PanelUi, Source, UiEv, NO_HYPHENS};
-use crate::ui::markdown::{self, Block};
-use crate::ui::panel::{noun, plural, ItemKind, Panel, Phase, Source as TextSource};
+//! The text action view. The window and keyboard routing live in dictate-gtk-panel.
+use crate::{Msg, PanelUi};
+use dictate_actions_panel::{noun, plural, ItemKind, Panel, Phase, Source as TextSource};
+use dictate_gtk_kit::markdown::{self, Block};
+use dictate_gtk_panel::{chip, clear, clickable, hbox, label, markup, vbox, Source, UiEv, NO_HYPHENS};
 use gtk::prelude::*;
 use gtk::{glib, pango};
 use std::collections::HashMap;
@@ -43,9 +38,11 @@ use tracing::debug;
 impl PanelUi {
     /// Inhalt der Textaktionen ganz neu aufbauen
     pub fn render(&mut self, p: &Panel) {
-        let phase_changed = self.begin(Source::Actions, format!("{:?}", p.phase));
+        self.doc = None;
+        self.hint = None;
+        let phase_changed = self.shell.begin(Source::Actions, format!("{:?}", p.phase));
         if p.phase != Phase::Working {
-            self.stop_secs();
+            self.shell.stop_secs();
         }
         let title = match (p.phase, &p.action) {
             (Phase::Working | Phase::Result, Some(a)) => a.label.clone(),
@@ -57,7 +54,7 @@ impl PanelUi {
             }
             .to_string(),
         };
-        self.set_title(&title);
+        self.shell.set_title(&title);
         match p.phase {
             Phase::Closed => {}
             Phase::Grabbing => {
@@ -88,7 +85,7 @@ impl PanelUi {
         }
         // Beim Zustandswechsel passt sich die Höhe an; beim Start der Arbeit schrumpft sie nicht (die Antwort wächst
         // gleich wieder hinein)
-        self.finish(p.active.as_deref(), phase_changed, phase_changed && p.phase != Phase::Working);
+        self.shell.finish(p.active.as_deref(), phase_changed, phase_changed && p.phase != Phase::Working);
     }
 
     fn render_select(&mut self, p: &Panel) {
@@ -199,7 +196,7 @@ impl PanelUi {
                 if it.enabled {
                     clickable(&row, &id, &self.tx);
                 }
-                self.insert_item(id, row.clone().upcast());
+                self.shell.insert_item(id, row.clone().upcast());
                 self.body.append(&row);
             }
         }
@@ -246,9 +243,9 @@ impl PanelUi {
         let secs = label("", &["dp-meta"]);
         row.append(&secs);
         self.body.append(&row);
-        self.set_secs(secs);
+        self.shell.set_secs(secs);
         self.update_secs(p);
-        self.start_secs();
+        self.shell.start_secs();
         let doc = vbox(0);
         doc.set_margin_top(16);
         self.body.append(&doc);
@@ -318,7 +315,7 @@ impl PanelUi {
         let right = hbox(8);
         left.set_hexpand(true);
         for it in p.items().into_iter().filter(|i| i.kind != ItemKind::Row) {
-            let b = self.button(&it);
+            let b = self.shell.button(&it);
             if it.left {
                 left.append(&b);
             } else {
@@ -338,7 +335,7 @@ impl PanelUi {
         if let Some(h) = &self.hint {
             h.set_text(&select_hint(p));
         }
-        self.highlight_active(p.active.as_deref());
+        self.shell.highlight_active(p.active.as_deref());
     }
 
     /// Antwort neu füllen (Streaming oder Ergebnis); wer am Ende stand, bleibt am Ende
@@ -377,7 +374,7 @@ impl PanelUi {
                         let c = label(if done { "Copied" } else { "Copy" }, &["dp-copy"]);
                         c.set_valign(gtk::Align::Start);
                         clickable(&c, &id, &self.tx);
-                        self.insert_item(id, c.clone().upcast());
+                        self.shell.insert_item(id, c.clone().upcast());
                         row.append(&c);
                     }
                     row.upcast()
@@ -413,7 +410,7 @@ impl PanelUi {
             return self.render(p);
         }
         self.fill_doc(p, true);
-        self.fit(false);
+        self.shell.fit(false);
         if follow {
             let a = adj.clone();
             glib::idle_add_local_once(move || a.set_value(a.upper() - a.page_size()));
@@ -461,7 +458,7 @@ fn secret_name(kind: &str) -> String {
     }
 }
 
-fn group_model(list: &[&crate::ui::panel::ActionInfo]) -> String {
+fn group_model(list: &[&dictate_actions_panel::ActionInfo]) -> String {
     let mut count: HashMap<&str, usize> = HashMap::new();
     let mut best = ("", 0);
     for a in list {

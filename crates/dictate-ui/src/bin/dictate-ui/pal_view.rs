@@ -38,7 +38,7 @@
 //! nennt nur Ansicht und Zahlen.
 
 use crate::link::Msg;
-use crate::panel::{chip, clickable, hbox, label, markup, vbox, PanelUi, Source, UiEv};
+use crate::panel::{chip, clickable, hbox, label, markup, vbox, PanelUi, Source};
 use crate::ui::cmdpal::{one_space, CmdPal, Problem, VoicePhase};
 use crate::ui::markdown;
 use crate::ui::pal_exec::{Candidate, Class, Intent};
@@ -150,7 +150,7 @@ impl PanelUi {
                 c.disconnect(id);
             }
             info!("panel: transparent after {} ms", started.elapsed().as_millis());
-            let _ = tx.send_blocking(Msg::Panel(UiEv::Vanished(gen)));
+            let _ = tx.send_blocking(Msg::Vanished(gen));
         });
         clock.request_phase(gdk::FrameClockPhase::AFTER_PAINT);
         *self.vanish_wait.borrow_mut() = Some((clock, id));

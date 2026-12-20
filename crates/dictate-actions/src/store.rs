@@ -354,6 +354,15 @@ impl Store {
         self.with(|s, _| s.clear())
     }
 
+    /// An old panel may finish closing after a new one grabbed a selection.
+    pub fn clear_if_current(&self, id: u64) {
+        self.with(|s, _| {
+            if s.sel.as_ref().is_some_and(|sel| sel.id == id) {
+                s.clear();
+            }
+        })
+    }
+
     pub fn source(&self, id: u64) -> Option<Source> {
         self.with(|s, now| s.source(id, now))
     }

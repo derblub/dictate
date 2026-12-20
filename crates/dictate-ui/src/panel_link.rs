@@ -65,24 +65,48 @@ pub enum Reply {
 #[derive(Debug)]
 pub enum Effect {
     /// Write `reply` on connection `id`
-    Reply { id: u64, reply: Reply },
+    Reply {
+        id: u64,
+        reply: Reply,
+    },
     /// Write the error `error` on connection `id` and hang up
-    Refuse { id: u64, error: String },
+    Refuse {
+        id: u64,
+        error: String,
+    },
     /// Send the event `closed` with `reason` on connection `id` and hang up
-    Close { id: u64, reason: Closed },
+    Close {
+        id: u64,
+        reason: Closed,
+    },
     /// Hang up connection `id` after its replies (the panel closed the session)
-    End { id: u64 },
+    End {
+        id: u64,
+    },
     /// Block (`true`) or free the text output: nothing is typed into the panel while a session is open
-    Output { blocked: bool },
+    Output {
+        blocked: bool,
+    },
     /// Close the panel that the overlay shows itself, or cancel its opening (one panel at a time)
     CloseOwn,
+    Chosen,
+    Settings,
     /// Check that the focused window is the panel window of process `pid`, then read the selection; the result goes to
     /// [`PanelLink::read_done`]
-    StartRead { id: u64, pid: u32 },
+    StartRead {
+        id: u64,
+        pid: u32,
+    },
     /// Put `text` into the clipboard; the result goes to [`PanelLink::copy_done`]
-    StartCopy { id: u64, text: SecretText },
+    StartCopy {
+        id: u64,
+        text: SecretText,
+    },
     /// Type `text` into `window` (an output job, as the Replace of the built-in panel)
-    Replace { text: SecretText, window: u64 },
+    Replace {
+        text: SecretText,
+        window: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +123,7 @@ struct Session {
     read: Read,
     copying: bool,
     replaced: bool,
+    seen: bool,
 }
 
 /// The session of the overlay (at most one)
@@ -141,7 +166,7 @@ impl PanelLink {
         if own_open {
             return vec![Effect::CloseOwn, Effect::Refuse { id, error: "a panel was open; it was closed".into() }];
         }
-        self.cur = Some(Session { id, pid, read: Read::No, copying: false, replaced: false });
+        self.cur = Some(Session { id, pid, read: Read::No, copying: false, replaced: false, seen: false });
         vec![Effect::Output { blocked: true }, Effect::Reply { id, reply: Reply::Opened(id) }]
     }
 
@@ -154,6 +179,9 @@ impl PanelLink {
         let error = |e: &str| vec![Effect::Reply { id, reply: Reply::Error(e.into()) }];
         match req {
             Request::Open { .. } => error("the session is open already"),
+            Request::Chosen if s.read != Read::Done => error("nothing was read in this session"),
+            Request::Chosen => vec![Effect::Chosen, Effect::Reply { id, reply: Reply::Ok }],
+            Request::Settings => vec![Effect::Settings, Effect::Reply { id, reply: Reply::Ok }],
             Request::Read if s.read != Read::No => error("the text was read already"),
             Request::Read => {
                 s.read = Read::Reading;
@@ -180,6 +208,18 @@ impl PanelLink {
                 vec![Effect::Output { blocked: false }, Effect::Reply { id, reply: Reply::Ok }, Effect::End { id }]
             }
         }
+    }
+
+    pub fn seen(&mut self, id: u64) {
+        if let Some(s) = self.cur.as_mut().filter(|s| s.id == id) {
+            s.seen = true;
+        }
+    }
+    pub fn deadline(&mut self, id: u64) -> Vec<Effect> {
+        if self.cur.as_ref().is_some_and(|s| s.id == id && !s.seen) {
+            return self.end(Closed::NoWindow);
+        }
+        vec![]
     }
 
     /// The selection was read for connection `id` (or the check or the read failed); a late result is dropped
@@ -267,6 +307,8 @@ mod tests {
                 Effect::CloseOwn => "close own".into(),
                 Effect::StartRead { id, pid } => format!("start read {id} {pid}"),
                 Effect::StartCopy { id, text } => format!("start copy {id} {}", text.as_str()),
+                Effect::Chosen => "chosen".into(),
+                Effect::Settings => "settings".into(),
                 Effect::Replace { text, window } => format!("replace {window} {}", text.as_str()),
             })
             .collect()
@@ -363,4 +405,17 @@ mod tests {
         assert_eq!(names(&l.gone(1, true)), ["output blocked false", "close 1 idle"]);
         assert_eq!(names(&PanelLink::new().open(1, 1, "palette", false, false)), ["refuse 1 unknown panel kind"]);
     }
+}
+
+#[test]
+fn only_a_verified_window_survives_the_deadline() {
+    let mut l = PanelLink::new();
+    l.open(1, 2, KIND_ACTIONS, false, false);
+    l.request(1, Request::Read);
+    l.seen(7);
+    assert!(matches!(l.deadline(1).as_slice(), [Effect::Close { reason: Closed::NoWindow, .. }, Effect::Output { blocked: false }]));
+    l.open(2, 2, KIND_ACTIONS, false, false);
+    l.seen(2);
+    assert!(l.deadline(2).is_empty());
+    assert_eq!(l.current(), Some(2));
 }

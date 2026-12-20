@@ -34,10 +34,12 @@
 //!
 //! Only names of requests, session numbers, sizes and durations are logged, never a text.
 
+use crate::launch::Start;
 use crate::link::Msg;
 use crate::output::{OutTx, Still};
 use crate::ui::panel_link::{Effect, PanelLink, Reply};
 use dictate_guard::{wipe, wipe_bytes, SecretText};
+use dictate_protocol::Source;
 use dictate_socket::panel::{self as wire, Closed, Request};
 use dictate_socket::server::{err, write_line, Lines, Next};
 use serde_json::Value;
@@ -62,15 +64,35 @@ const WRITE: Duration = Duration::from_secs(5);
 /// Messages of the session threads to the main thread
 pub enum LinkMsg {
     /// `panel_open` on connection `id` of process `pid`; `out` writes on it
-    Open { id: u64, pid: u32, kind: String, out: Writer },
+    Open {
+        id: u64,
+        pid: u32,
+        kind: String,
+        secret: SecretText,
+        out: Writer,
+    },
     /// A further request of connection `id`
-    Req { id: u64, req: Request },
+    Seen(u64),
+    Req {
+        id: u64,
+        req: Request,
+    },
     /// Connection `id` is closed (`idle`: no request for `IDLE`)
-    Gone { id: u64, idle: bool },
+    Gone {
+        id: u64,
+        idle: bool,
+    },
     /// Result of the window check and the read of the selection
-    ReadDone { id: u64, res: Result<SecretText, String> },
+    ReadDone {
+        id: u64,
+        res: Result<SecretText, String>,
+    },
     /// Result of a copy
-    CopyDone { id: u64, res: Result<(), String> },
+    CopyDone {
+        chars: u64,
+        id: u64,
+        res: Result<(), String>,
+    },
 }
 
 enum Out {
@@ -105,6 +127,7 @@ impl Writer {
 #[derive(Default)]
 pub struct Sessions {
     link: PanelLink,
+    pub start: Start,
     writers: HashMap<u64, Writer>,
     /// The connection of the open session (0: none), for the helper threads: they check it right before they read the
     /// selection or fill the clipboard, so nothing happens for a session that ended meanwhile (lock, close)
@@ -112,6 +135,11 @@ pub struct Sessions {
 }
 
 impl Sessions {
+    pub fn deadline(&mut self, id: u64) -> Vec<Effect> {
+        let effects = self.link.deadline(id);
+        self.route(effects)
+    }
+
     /// The number of the open session as the helper threads see it
     pub fn current(&self) -> Arc<AtomicU64> {
         self.current.clone()
@@ -126,7 +154,11 @@ impl Sessions {
     /// locked
     pub fn handle(&mut self, m: LinkMsg, own_open: bool, locked: bool) -> Vec<Effect> {
         let effects = match m {
-            LinkMsg::Open { id, pid, kind, out } => {
+            LinkMsg::Seen(id) => {
+                self.link.seen(id);
+                vec![]
+            }
+            LinkMsg::Open { id, pid, kind, out, .. } => {
                 info!("panel session {id}: open asked");
                 self.writers.insert(id, out);
                 self.link.open(id, pid, &kind, own_open, locked)
@@ -143,7 +175,7 @@ impl Sessions {
                 effects
             }
             LinkMsg::ReadDone { id, res } => self.link.read_done(id, res),
-            LinkMsg::CopyDone { id, res } => self.link.copy_done(id, res),
+            LinkMsg::CopyDone { id, res, .. } => self.link.copy_done(id, res),
         };
         self.route(effects)
     }
@@ -169,10 +201,16 @@ impl Sessions {
                         w.reply(match reply {
                             Reply::Opened(n) => {
                                 info!("panel session {n}: open");
-                                wire::opened(n)
+                                let mut v = wire::opened(n);
+                                if let Some(fields) = self.start.meta.as_object() {
+                                    v.as_object_mut().unwrap().extend(fields.clone());
+                                }
+                                v
                             }
                             Reply::Ok => wire::ok(),
-                            Reply::Read { source, text } => wire::read_reply(source, text),
+                            Reply::Read { source, text } => {
+                                wire::read_reply(if self.start.source == Source::Selection { source } else { self.start.source.as_str() }, text)
+                            }
                             Reply::Error(e) => err(e),
                         });
                     }
@@ -202,6 +240,9 @@ impl Sessions {
         // a connection that is not the session any more (it hung up) keeps no writer
         let cur = self.link.current();
         self.writers.retain(|id, _| Some(*id) == cur);
+        if cur.is_none() {
+            self.start = Start::default();
+        }
         self.current.store(cur.unwrap_or(0), Ordering::SeqCst);
         rest
     }
@@ -214,8 +255,8 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 pub fn accept(stream: UnixStream, line: &mut String, tx: &async_channel::Sender<Msg>) {
     let req = Request::parse(line.as_bytes());
     wipe(line);
-    let kind = match req {
-        Ok(Request::Open { kind }) => kind,
+    let (kind, secret) = match req {
+        Ok(Request::Open { kind, secret }) => (kind, secret),
         Ok(r) => {
             info!("panel session: {} refused, the connection has no session", r.name());
             let _ = write_line(&stream, &err(wire::NO_SESSION));
@@ -244,7 +285,7 @@ pub fn accept(stream: UnixStream, line: &mut String, tx: &async_channel::Sender<
         return;
     }
     // first the opening, then the reader: its requests come after it in the same channel
-    if tx.send_blocking(Msg::Link(LinkMsg::Open { id, pid, kind, out: out.clone() })).is_err() {
+    if tx.send_blocking(Msg::Link(LinkMsg::Open { id, pid, kind, secret, out: out.clone() })).is_err() {
         out.end();
         return;
     }
@@ -398,15 +439,22 @@ pub fn copy_task(id: u64, current: &Arc<AtomicU64>, text: SecretText, copy: &dyn
 }
 
 /// [`Effect::StartRead`]: window check, then PRIMARY, in a helper thread
-pub fn start_read(id: u64, pid: u32, current: Arc<AtomicU64>, out: Option<OutTx>, tx: async_channel::Sender<Msg>) {
+pub fn start_read(id: u64, pid: u32, source: Source, question: SecretText, current: Arc<AtomicU64>, out: Option<OutTx>, tx: async_channel::Sender<Msg>) {
     let spawned = std::thread::Builder::new().name("panel-read".into()).spawn(move || {
         let t = Instant::now();
         let res = match out {
             None => Err("The text output is not running".to_string()),
-            Some(out) => read_task(id, pid, &current, &crate::niri::focus_is, &|still| out.read_primary(OUTPUT_WAIT, still)),
+            Some(out) => read_task(id, pid, &current, &crate::niri::focus_is, &|still| {
+                let _ = tx.send_blocking(Msg::Link(LinkMsg::Seen(id)));
+                match source {
+                    Source::Selection => out.read_primary(OUTPUT_WAIT, still),
+                    Source::Clipboard => out.read_clipboard(OUTPUT_WAIT, still),
+                    Source::Question => Ok(question.clone()),
+                }
+            }),
         };
         match &res {
-            Ok(text) => info!("panel session {id}: selection read, {} chars in {} ms", text.as_str().chars().count(), t.elapsed().as_millis()),
+            Ok(text) => info!("panel session {id}: {} read, {} chars in {} ms", source.as_str(), text.as_str().chars().count(), t.elapsed().as_millis()),
             Err(e) => info!("panel session {id}: no selection: {e}"),
         }
         let _ = tx.send_blocking(Msg::Link(LinkMsg::ReadDone { id, res }));
@@ -427,7 +475,7 @@ pub fn start_copy(id: u64, text: SecretText, current: Arc<AtomicU64>, out: Optio
         if res.is_ok() {
             info!("panel session {id}: copied {chars} chars");
         }
-        let _ = tx.send_blocking(Msg::Link(LinkMsg::CopyDone { id, res }));
+        let _ = tx.send_blocking(Msg::Link(LinkMsg::CopyDone { id, res, chars: chars as u64 }));
     });
     if let Err(e) = spawned {
         warn!("panel session: cannot start a thread: {e}");

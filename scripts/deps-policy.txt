@@ -495,7 +495,7 @@ dictate-gtk-kit  deny  gtk4*
 dictate-gtk-kit  deny  niri-ipc
 dictate-gtk-kit  deny  dictate-gtk-panel
 
-# dictate-gtk-panel: the GTK window of the panels (block 9c), linked by `dictate-ui` only. Everything the plain kit denies,
+# dictate-gtk-panel: the GTK window of the panels (block 9c), linked by `dictate-ui` and `dictate-actions-panel`. Everything the plain kit denies,
 # and no compositor client (the program passes the niri calls in), no egui, no program, no tool and no audio server.
 dictate-gtk-panel  deny  dictate
 dictate-gtk-panel  deny  dictate-core
@@ -659,3 +659,45 @@ dictate-actions  deny  niri-ipc
 dictate-actions  deny  wayland-*
 dictate-actions  deny  eframe
 dictate-actions  deny  egui
+
+
+# Only the presentation process links GTK and niri. Neither process links the other.
+dictate-actions  deny  dictate-gtk-panel
+dictate-actions  deny  dictate-actions-panel
+dictate-ui  deny  dictate-actions-panel
+dictate-gtk-panel  deny  dictate-actions-panel
+dictate-actions-panel  deny  dictate
+dictate-actions-panel  deny  dictate-core
+dictate-actions-panel  deny  dictate-engines
+dictate-actions-panel  deny  dictate-finish
+dictate-actions-panel  deny  dictate-models
+dictate-actions-panel  deny  dictate-ai*
+dictate-actions-panel  deny  dictate-protocol
+dictate-actions-panel  deny  dictate-net
+dictate-actions-panel  deny  dictate-config
+dictate-actions-panel  deny  dictate-egui-kit
+dictate-actions-panel  deny  dictate-ui
+dictate-actions-panel  deny  dictate-settings
+dictate-actions-panel  deny  dictate-hotkey
+dictate-actions-panel  deny  dictate-text
+dictate-actions-panel  deny  dictate-actions
+dictate-actions-panel  deny  dictate-palette
+dictate-actions-panel  deny  dictate-diagnose
+dictate-actions-panel  deny  rustls*
+dictate-actions-panel  deny  socket2
+dictate-actions-panel  deny  http*
+dictate-actions-panel  deny  url
+dictate-actions-panel  deny  webpki-roots
+dictate-actions-panel  deny  reqwest
+dictate-actions-panel  deny  ureq*
+dictate-actions-panel  deny  hyper*
+dictate-actions-panel  deny  openssl*
+dictate-actions-panel  deny  native-tls
+dictate-actions-panel  deny  tokio*
+dictate-actions-panel  deny  ring
+dictate-actions-panel  deny  whisper-rs*
+dictate-actions-panel  deny  ort
+dictate-actions-panel  deny  libpulse*
+dictate-actions-panel  deny  eframe
+dictate-actions-panel  deny  egui
+dictate-actions-panel  deny  wayland-*

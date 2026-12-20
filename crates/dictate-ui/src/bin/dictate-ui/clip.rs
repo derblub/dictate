@@ -49,9 +49,9 @@
 use crate::config::ACTIONS_MAX_CHARS;
 use crate::primary::{decode, TEXT_TYPES as PRIMARY_TYPES};
 use crate::selection::{MAX_BYTES, TIMEOUT};
-use crate::ui::panel::CLIPBOARD_PASSWORD;
 use crate::wl::{set_nonblocking, Items, Secret, Vkbd, Wl, HINT};
 use dictate_guard::SecretText;
+use dictate_socket::panel::CLIPBOARD_PASSWORD;
 use std::io::ErrorKind;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::sync::Arc;
@@ -158,7 +158,7 @@ fn grow_wiping(buf: &mut Vec<u8>, extra: usize) {
 }
 
 /// CLIPBOARD als Text lesen, **nur** für die Absicht `explain_clipboard` der Befehlspalette (Lesart L8): einziger
-/// Aufrufer ist `Cmd::ReadClipboard` im Ausgabe-Thread, den nur `act.rs` für die Quelle `clipboard` schickt (Test
+/// Aufrufer ist `Cmd::ReadClipboard` im Ausgabe-Thread, den nur `panel_link.rs` für die Quelle `clipboard` schickt (Test
 /// `sources_stay_apart`). Grenzen wie bei PRIMARY (`actions::selection`: [`MAX_BYTES`], Frist [`TIMEOUT`]), Kodierung
 /// wie dort. Trägt die Zwischenablage den Hinweis `x-kde-passwordManagerHint: secret`, wird nur er gelesen und
 /// abgelehnt (Entscheidung 10). Gehört sie noch einer eigenen Quelle (zurückgelegt oder Copy), kommt der Text aus dem

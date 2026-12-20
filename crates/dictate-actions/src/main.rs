@@ -40,11 +40,28 @@ use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-const USAGE: &str = "usage: dictate-actions [serve] [--socket PATH] [--config PATH]\n\
+const USAGE: &str = "usage: dictate-actions open | [serve] [--socket PATH] [--config PATH]\n\
 Text actions on the selection for dictate. Started by dictate-actions.socket; dictation and the overlay talk to it over its socket.";
 
 fn main() -> ExitCode {
     dictate_guard::panic_report::install();
+    // The shortcut goes through the overlay so it can toggle or refuse before a window appears.
+    // The overlay launches us with a private stdin pipe. Keep the PID across exec.
+    let argv: Vec<_> = std::env::args_os().skip(1).collect();
+    if argv == ["open"] || argv == ["open", "--from-overlay"] {
+        use std::os::unix::process::CommandExt;
+        let Ok(exe) = std::env::current_exe() else { return ExitCode::FAILURE };
+        let mut cmd = if argv.len() == 1 {
+            let mut cmd = std::process::Command::new(exe.with_file_name("dictate-ui"));
+            cmd.arg("actions");
+            cmd
+        } else {
+            std::process::Command::new(exe.with_file_name("dictate-actions-panel"))
+        };
+        let _ = cmd.exec();
+        eprintln!("dictate-actions: install dictate-ui and dictate-actions-panel next to dictate-actions");
+        return ExitCode::FAILURE;
+    }
     let mut socket: Option<PathBuf> = None;
     let mut config = dictate_actions::default_config_path();
     let mut args = std::env::args_os().skip(1);

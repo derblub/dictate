@@ -30,7 +30,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 UI="$ROOT/target/release/dictate-ui"
-[[ -x $UI && -x $ROOT/target/release/dictate-hotkey ]] || { echo "FAILED: dictate-ui or dictate-hotkey is not built"; exit 1; }
+[[ -x $ROOT/target/release/dictate-actions-panel && -x $ROOT/target/release/dictate-actions && -x $UI && -x $ROOT/target/release/dictate-hotkey ]] || { echo "FAILED: dictate-ui or dictate-hotkey is not built"; exit 1; }
 [[ -x $HERE/nested/target/debug/nested-inject && -x $HERE/nested/target/debug/nested-clip ]] || { echo "FAILED: injector/clip not built (tests/wayland/nested)"; exit 1; }
 
 # shellcheck source=nested/harness.sh
@@ -69,7 +69,7 @@ trap 'echo interrupted; exit 130' INT TERM
 
 # niri startet die Programme der Kürzel mit seiner Umgebung: dictate-ui aus dem Build zuerst im PATH
 export PATH="$ROOT/target/release:$PATH"
-unset DICTATE_SOCKET DICTATE_UI_SOCKET DICTATE_PALETTE
+unset DICTATE_ACTIONS_SOCKET DICTATE_SOCKET DICTATE_UI_SOCKET DICTATE_PALETTE
 export NESTED_MODE=2600x1462 # 1600x900 logisch bei 1,625
 # xwayland-satellite für xterm (W2); Mod+Q legt eine Marke an (Positivkontrolle: löst eine virtuelle Taste kein Kürzel aus?)
 export NESTED_XWAYLAND=1
@@ -102,6 +102,7 @@ chmod 700 "$NESTED_RT/dictate"
 # Standardpfade im eigenen Laufzeitordner: $XDG_RUNTIME_DIR/dictate/control.sock (Daemon) und …/ui.sock
 python3 "$HERE/mock_daemon.py" "$NESTED_RT/dictate/control.sock" "$MOCK_LOG" 120 >"$D/mock-out.log" 2>&1 &
 MOCK_PID=$!
+nested_wait 5 test -S "$NESTED_RT/dictate-actions.sock" || { echo "FAILED: mock actions service"; exit 1; }
 nested_wait 5 test -S "$NESTED_RT/dictate/control.sock" || { echo "FAILED: mock daemon"; exit 1; }
 # Falsches logind auf dem privaten System-Bus (tests/wayland/fake-logind belegt den Namen auf „seinem“ Session-Bus):
 # eigene Sitzung _32 (Nummer 2, "auto"), fremde _33; GetSession-Aufrufe in logind.calls
@@ -205,7 +206,7 @@ if [[ -n ${DICTATE_UI_UNDER_UNIT:-} ]]; then
 fi
 start_ui() {
     # NIRI_SOCKET wie live (der User-Manager hat ihn): nur der verschachtelte Socket im eigenen Laufzeitordner
-    nested_spawn ui env DICTATE_LOG=dictate_ui=debug,dictate_gtk_panel=debug,info NIRI_SOCKET="$NESTED_NIRI_SOCKET" XDG_SESSION_ID="${UI_SESSION_ID:-2}" DBUS_SYSTEM_BUS_ADDRESS="${UI_SYSBUS:-$DBUS_SYSTEM_BUS_ADDRESS}" DBUS_SESSION_BUS_ADDRESS="${UI_SESSBUS:-disabled:}" "${UI_UNDER[@]}" "$UI" run --fake-keys "$KEYS" --fake-programs "$FAKES" ${UI_BOOT_MS:+--boot-hint-ms "$UI_BOOT_MS"}
+    nested_spawn ui env DICTATE_LOG=dictate_ui=debug,dictate_actions_panel=debug,dictate_gtk_panel=debug,info NIRI_SOCKET="$NESTED_NIRI_SOCKET" XDG_SESSION_ID="${UI_SESSION_ID:-2}" DBUS_SYSTEM_BUS_ADDRESS="${UI_SYSBUS:-$DBUS_SYSTEM_BUS_ADDRESS}" DBUS_SESSION_BUS_ADDRESS="${UI_SESSBUS:-disabled:}" "${UI_UNDER[@]}" "$UI" run --fake-keys "$KEYS" --fake-programs "$FAKES" ${UI_BOOT_MS:+--boot-hint-ms "$UI_BOOT_MS"}
     UI_PID=$NESTED_LAST_PID
     nested_wait 10 test -S "$NESTED_RT/dictate/ui.sock" || return 1
     # nur mit den Fakes weiter (die Zeile kommt vor dem Steuer-Socket)

@@ -766,8 +766,8 @@ fn clipboard_is_only_sent_after_confirmation_with_limit_and_switch() {
 
 #[test]
 fn panel_reads_the_real_replies() {
+    use dictate_actions_panel::{GrabInfo, RunEv};
     use dictate_ui::markdown::DiffPiece;
-    use dictate_ui::panel::{GrabInfo, RunEv};
     let m = Mock::start(|r: &Req| {
         let user = r.json()["messages"][1]["content"].as_str().unwrap_or("").to_string();
         match user.as_str() {

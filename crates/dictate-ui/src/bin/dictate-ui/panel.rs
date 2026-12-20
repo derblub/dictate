@@ -24,15 +24,8 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! The panel of the overlay: the shared window of `dictate-gtk-panel` ([`Shell`], phase 1, block 9c of
-//! `PLAN-phase-1-core-split.md`) plus the parts that only one of the three sources has. [`PanelUi`] derefs to the shell,
-//! so the views reach its fields and methods directly; what a source draws is in its view: text actions in
-//! `act_view.rs`, the diagnosis in `diag_view.rs`, the command palette in `pal_view.rs`.
-//!
-//! The parts kept here: the diagnosis field "What is wrong?" (`field`, reading in the head of `diag_view.rs`) and its
-//! drawn report, the palette's input line (`pal_entry`, W5) with the parts redrawn without a rebuild and the wait for
-//! its vanishing frame, and the answer, hint and "Copied" marks of the text actions. They are reset on the same paths as
-//! before the move: [`PanelUi::show`], [`PanelUi::hide`], [`PanelUi::begin_keeping`] and [`PanelUi::update_palette`].
+//! Shared window of the palette and diagnosis panel. Only program-specific widgets and events live here.
+//! The action window uses its own instance of the shell in dictate-actions-panel.
 //! The niri calls of the height fit go through [`NiriSizer`] (`niri.rs`).
 //!
 //! Text der Markierung, des Felds, der Eingabezeile und der Antwort nie loggen.
@@ -46,7 +39,6 @@ use dictate_guard::SecretText;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::ops::Deref;
 use std::rc::Rc;
 
@@ -112,12 +104,6 @@ pub struct PanelUi {
     pub(crate) pal: crate::pal_view::PalParts,
     /// Abgang der Palette: Frame-Uhr und Handler, der auf den durchsichtigen Frame wartet (`pal_view.rs`)
     pub(crate) vanish_wait: Rc<RefCell<Option<(gdk::FrameClock, glib::SignalHandlerId)>>>,
-    /// Textaktionen, Antwort (Arbeit, Ergebnis): wird beim Streaming allein neu aufgebaut (`act_view.rs`)
-    pub(crate) doc: Option<gtk::Box>,
-    /// Hinweis unter den Aktionen (hängt von der Hervorhebung ab)
-    pub(crate) hint: Option<gtk::Label>,
-    /// Codeblöcke, deren Copy gerade gelang („Copied“ für 1,5 s)
-    pub(crate) copied: Rc<RefCell<HashMap<usize, glib::SourceId>>>,
 }
 
 /// Read access for the views: the widgets they draw into and the getters of the shell (`lock_off`, `look`, `shown`,
@@ -161,13 +147,13 @@ impl PanelUi {
         let field_changed = field.connect_changed(move |e| {
             // nur echte Eingabe (Fokus im Feld); programmatisches `set_text` blockiert den Handler zusätzlich
             if fw.upgrade().is_some_and(|f| field_has_focus(&f)) {
-                let _ = t6.send_blocking(Msg::Panel(UiEv::FieldText(SecretText::new(e.text().to_string()))));
+                let _ = t6.send_blocking(Msg::FieldText(SecretText::new(e.text().to_string())));
             }
         });
         let focus = gtk::EventControllerFocus::new();
         let t7 = tx.clone();
         focus.connect_enter(move |_| {
-            let _ = t7.send_blocking(Msg::Panel(UiEv::FieldFocus));
+            let _ = t7.send_blocking(Msg::FieldFocus);
         });
         field.add_controller(focus);
         // Eingabezeile der Palette (siehe `pal_box`): wie das Feld der Diagnose ohne Undo, privat für Eingabemethoden,
@@ -185,7 +171,7 @@ impl PanelUi {
         let t8 = tx.clone();
         let pal_changed = pal_entry.connect_changed(move |_| {
             // programmatisches Setzen blockiert den Handler (`set_pal_text`)
-            let _ = t8.send_blocking(Msg::Panel(UiEv::PalChanged));
+            let _ = t8.send_blocking(Msg::PalChanged);
         });
         // Reihenfolge im Fenster: Kopf, Eingabezeile der Palette, Feld der Diagnose, Scrollbereich. Das Loslassen von
         // Tasten, die das Feld der Diagnose behält, geht nicht an den Automaten; bei der Palette schon (Totzeit)
@@ -202,9 +188,6 @@ impl PanelUi {
             pal_changed,
             pal: Default::default(),
             vanish_wait: Rc::new(RefCell::new(None)),
-            doc: None,
-            hint: None,
-            copied: Rc::new(RefCell::new(HashMap::new())),
         }
     }
 
@@ -233,12 +216,7 @@ impl PanelUi {
         self.pal_entry.set_editable(true);
         self.pal_box.set_visible(false);
         self.pal = Default::default();
-        self.doc = None;
-        self.hint = None;
         self.report = None;
-        for (_, id) in self.copied.borrow_mut().drain() {
-            id.remove();
-        }
     }
 
     /// Text des Eingabefelds setzen, ohne dass `changed` ihn als Eingabe meldet
@@ -289,8 +267,6 @@ impl PanelUi {
         if keep.is_none() {
             self.report = None;
         }
-        self.doc = None;
-        self.hint = None;
         changed
     }
 
@@ -298,10 +274,6 @@ impl PanelUi {
 
     pub(crate) fn finish(&mut self, active: Option<&str>, changed: bool, shrink: bool) {
         self.shell.finish(active, changed, shrink);
-    }
-
-    pub(crate) fn fit(&mut self, shrink: bool) {
-        self.shell.fit(shrink);
     }
 
     pub fn fit_pending(&mut self) {

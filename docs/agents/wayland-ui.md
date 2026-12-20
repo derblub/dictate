@@ -22,15 +22,16 @@ Aus der früheren `CLAUDE.md` (Abschnitt „Arbeitsweise mit Agenten“ und Fall
   `GetSession`; `exit-on-close` aus (sonst endete `dictate-ui` mit 0, ohne Neustart), Neuverbindung mit Backoff.
   Beobachtet werden die Sitzungen aus `XDG_SESSION_ID` **und** `auto` (gelöscht wird bei jeder), das Öffnen sperrt
   nur der `LockedHint` der Sitzung hinter `auto` (auf dem Rechner des Autors war die Wayland-Sitzung am 20.11. Nummer 2, im Spike 4).
-  Sperre: Panel zu, `act_clear`/`diag_clear` auf eigenen Verbindungen (`Act::clear_all_now`), Ausgabe abgebrochen
+  Sperre: Panel zu, `act_clear`/`diag_clear` auf eigenen Verbindungen (`app::locked`), Ausgabe abgebrochen
   wie Mod+Ctrl+E, Mod+I verweigert (Hinweis im Overlay).
 - **dictate-ui, Panel-Sitzung auf `ui.sock`** (Phase 1, Block 9c-2b, `docs/interfaces/actions.md`): `read`, `replace`
   und `copy` nur auf der Verbindung, deren erste Zeile `panel_open` war, nie über eine ID oder ein Token; ein Panel zur
   Zeit auch mit den eigenen Panels; Sperre beendet die Sitzung (`closed` `locked`). PRIMARY nur nach der Fensterprüfung
-  über niri (fokussiertes Fenster mit `app_id` des Panels **und** PID der Gegenstelle) und nur angefordert in `act.rs`
-  und `panel_link.rs`; der Ausgabe-Thread prüft auf seinem eigenen Thread direkt vor dem Lesen von PRIMARY und vor dem
-  Füllen der Zwischenablage, ob die Sitzung noch offen ist (`output::Still`, ebenso im eingebauten Panel `act.rs`).
-  Texte der Sitzung nie loggen.
+  über niri (fokussiertes Fenster mit `app_id` des Panels **und** PID der Gegenstelle) in `panel_link.rs`; der Ausgabe-Thread prüft auf seinem eigenen Thread direkt vor dem Lesen von PRIMARY und vor dem
+  Füllen der Zwischenablage, ob die Sitzung noch offen ist (`output::Still`).
+  The overlay admits only the PID it started with the one-time launch secret on stdin. The GTK window exists at
+  admission and becomes visible afterwards. The panel closes on focus loss and the overlay ends sessions without
+  a verified window after ten seconds. Never log the ticket or session text.
 - **dictate-ui, Regeln aus der Durchsicht W3:** Befehle an den Ausgabe-Thread mit Frist nur über den Anspruchs-Slot
   (`output::Claim`: aufgegeben = nie mehr ausgeführt; ein „gescheitertes“ Copy setzte sonst später doch CLIPBOARD).
   `panel_visible` (Hauptthread setzt es bei `Show`/`Hide`) sperrt jede Ausgabe ins Panel, auch je Zeichen, unabhängig

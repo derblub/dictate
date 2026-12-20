@@ -211,9 +211,8 @@ mod tests {
     }
 
     /// Alle Module des Binaries (`sources_stay_apart` prüft die Liste gegen den Ordner; ein neues muss dazu)
-    const MODULES: [(&str, &str); 21] = [
-        ("act.rs", include_str!("act.rs")),
-        ("act_view.rs", include_str!("act_view.rs")),
+    const MODULES: [(&str, &str); 20] = [
+        ("launch.rs", include_str!("launch.rs")),
         ("app.rs", include_str!("app.rs")),
         ("clip.rs", include_str!("clip.rs")),
         ("diag.rs", include_str!("diag.rs")),
@@ -257,6 +256,12 @@ mod tests {
             for (i, _) in c.match_indices("Command::new(") {
                 let arg = c[i + "Command::new(".len()..].trim_start();
                 if !arg.starts_with('"') {
+                    if name == "launch.rs" && arg.starts_with("exe)") {
+                        assert!(c.contains("let exe = std::env::current_exe()?.with_file_name(\"dictate-actions\");"));
+                        assert!(arg.starts_with("exe).args([\"open\", \"--from-overlay\"])"));
+                        assert_eq!(c.matches("Command::new(").count(), 1);
+                        continue;
+                    }
                     assert!(arg.starts_with("exe.path())"), "{name}: Command::new only with a fixed program name or a resolved Exe");
                     dynamic.push(name);
                     continue;
@@ -289,7 +294,7 @@ mod tests {
         // `dictate-protocol`) und das Fenster der Panels in `dictate-gtk-panel` (bis block 9c `panel.rs` hier) starten
         // nichts
         let mut seen = 0;
-        for dir in ["src", "../dictate-gtk-kit/src", "../dictate-gtk-panel/src", "../dictate-protocol/src"] {
+        for dir in ["src", "../dictate-actions-panel/src", "../dictate-gtk-kit/src", "../dictate-gtk-panel/src", "../dictate-protocol/src"] {
             for e in std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir)).unwrap() {
                 let path = e.unwrap().path();
                 // `dictate-protocol` hat nur `ctl.rs` mit dem Kürzel-Client zu diesem Zweck; sein Draht-Client spricht den Daemon
@@ -341,7 +346,7 @@ mod tests {
         let p = code(include_str!("primary.rs"));
         assert!(!p.contains("selection.clone") && !p.contains("st.selection"));
         // CLIPBOARD als Text nur für `explain_clipboard` (Lesart L8): gelesen in `clip.rs`, aufgerufen genau einmal im
-        // Ausgabe-Thread, angefordert genau einmal in `act.rs` und dort nur für die Quelle `clipboard`
+        // Ausgabe-Thread, angefordert genau einmal in `panel_link.rs` und dort nur für die Quelle `clipboard`
         let count = |name: &str, pat: &str| files.iter().filter(|(n, _)| *n == name).map(|(_, src)| code(src).matches(pat).count()).sum::<usize>();
         for &(name, src) in files.iter().chain(&SHARED) {
             let c = code(src);
@@ -349,20 +354,20 @@ mod tests {
                 assert!(["clip.rs", "output.rs"].contains(&name), "{name} reads the clipboard as text");
             }
             if c.contains(".read_clipboard(") {
-                assert_eq!(name, "act.rs", "{name} asks for the clipboard");
+                assert_eq!(name, "panel_link.rs", "{name} asks for the clipboard");
             }
             if c.contains("Cmd::ReadClipboard") {
                 assert_eq!(name, "output.rs", "{name} sends a clipboard read");
             }
             // the selection is asked for by the built-in panel and by the panel session (block 9c-2b), nowhere else
             if c.contains(".read_primary(") {
-                assert!(["act.rs", "panel_link.rs"].contains(&name), "{name} asks for the selection");
+                assert!(name == "panel_link.rs", "{name} asks for the selection");
             }
         }
         assert_eq!(count("clip.rs", "fn read_clipboard_text("), 1);
         assert_eq!(count("output.rs", "read_clipboard_text("), 1, "one caller in the output thread");
-        assert_eq!(count("act.rs", ".read_clipboard("), 1, "one request in act.rs");
+        assert_eq!(count("panel_link.rs", ".read_clipboard("), 1, "one request in panel_link.rs");
         assert_eq!(count("panel_link.rs", ".read_primary("), 1, "one request of the panel session, after its window check");
-        assert!(code(include_str!("act.rs")).contains("Source::Clipboard => out.read_clipboard(READ_WAIT, still)"), "only for the source clipboard");
+        assert!(code(include_str!("panel_link.rs")).contains("Source::Clipboard => out.read_clipboard(OUTPUT_WAIT, still)"), "only for the source clipboard");
     }
 }

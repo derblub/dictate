@@ -60,6 +60,8 @@ pub const KIND_ACTIONS: &str = "actions";
 /// A panel that gets no reply in time ends the session ([`Link`] hangs up): a late reply must never be taken for the
 /// reply of the next request, and the overlay frees "one panel at a time" and the text output at once.
 pub const REPLY_WAIT: Duration = Duration::from_secs(25);
+/// Shared refusal for a password-manager offer.
+pub const CLIPBOARD_PASSWORD: &str = "The clipboard holds a password";
 /// The overlay ends a session without a request for this long ([`Closed::Idle`])
 pub const IDLE: Duration = Duration::from_secs(15 * 60);
 
@@ -67,13 +69,23 @@ pub const IDLE: Duration = Duration::from_secs(15 * 60);
 #[derive(Debug)]
 pub enum Request {
     /// Open a session for a panel of `kind`
-    Open { kind: String },
+    Open {
+        kind: String,
+        secret: SecretText,
+    },
+    Chosen,
+    Settings,
     /// The text the panel works on: the selection (PRIMARY), read by the overlay; once per session
     Read,
     /// Type `text` into the window `window` (niri id), which must have the focus again; the panel is hidden
-    Replace { window: u64, text: SecretText },
+    Replace {
+        window: u64,
+        text: SecretText,
+    },
     /// Put `text` into the clipboard (decision 12: CLIPBOARD, without the password hint)
-    Copy { text: SecretText },
+    Copy {
+        text: SecretText,
+    },
     /// End the session
     Close,
 }
@@ -83,6 +95,8 @@ impl Request {
     pub fn name(&self) -> &'static str {
         match self {
             Request::Open { .. } => OPEN,
+            Request::Chosen => "chosen",
+            Request::Settings => "settings",
             Request::Read => "read",
             Request::Replace { .. } => "replace",
             Request::Copy { .. } => "copy",
@@ -93,8 +107,8 @@ impl Request {
     /// The request as one line with its newline; the caller wipes it after sending
     pub fn to_line(&self) -> String {
         let mut v = match self {
-            Request::Open { kind } => json!({"cmd": OPEN, "kind": kind}),
-            Request::Read | Request::Close => json!({"cmd": self.name()}),
+            Request::Open { kind, secret } => json!({"cmd": OPEN, "kind": kind, "secret":secret.as_str()}),
+            Request::Chosen | Request::Settings | Request::Read | Request::Close => json!({"cmd": self.name()}),
             Request::Replace { window, text } => json!({"cmd": "replace", "window": window, "text": text.as_str()}),
             Request::Copy { text } => json!({"cmd": "copy", "text": text.as_str()}),
         };
@@ -117,7 +131,12 @@ impl Request {
             None => None,
         };
         let r = match (v["cmd"].as_str(), text) {
-            (Some(OPEN), _) => Ok(Request::Open { kind: v["kind"].as_str().unwrap_or_default().to_string() }),
+            (Some(OPEN), _) => Ok(Request::Open {
+                kind: v["kind"].as_str().unwrap_or_default().to_string(),
+                secret: SecretText::new(v["secret"].as_str().unwrap_or_default().into()),
+            }),
+            (Some("chosen"), _) => Ok(Request::Chosen),
+            (Some("settings"), _) => Ok(Request::Settings),
             (Some("read"), _) => Ok(Request::Read),
             (Some("close"), _) => Ok(Request::Close),
             (Some("replace"), Some(text)) => match v["window"].as_u64() {
@@ -144,6 +163,7 @@ pub enum Closed {
     AnotherPanel,
     /// No request for [`IDLE`]
     Idle,
+    NoWindow,
 }
 
 impl Closed {
@@ -153,6 +173,7 @@ impl Closed {
             Closed::Toggled => "toggled",
             Closed::AnotherPanel => "another_panel",
             Closed::Idle => "idle",
+            Closed::NoWindow => "no_window",
         }
     }
 
@@ -212,6 +233,7 @@ pub struct Link {
     stream: UnixStream,
     replies: mpsc::Receiver<Message>,
     session: u64,
+    pub metadata: Value,
     /// The session is over: the overlay ended it (the reason), or this end did after a request without a reply
     /// (`broken`)
     closed: Option<String>,
@@ -232,11 +254,22 @@ impl Link {
 
     /// [`Link::open`] to an overlay that runs as `uid` only (tests pass another uid)
     pub fn open_as(path: &Path, kind: &str, uid: u32, on_closed: impl Fn(&str) + Send + 'static) -> Result<Link, LinkErr> {
-        Link::open_waiting(path, kind, uid, REPLY_WAIT, on_closed)
+        Self::open_waiting(path, kind, uid, REPLY_WAIT, SecretText::default(), on_closed)
+    }
+
+    pub fn launched(path: &Path, secret: SecretText, on_closed: impl Fn(&str) + Send + 'static) -> Result<Link, LinkErr> {
+        Self::open_waiting(path, KIND_ACTIONS, crate::own_uid(), REPLY_WAIT, secret, on_closed)
     }
 
     /// [`Link::open_as`] with the wait for a reply as a parameter (the tests use a short one)
-    fn open_waiting(path: &Path, kind: &str, uid: u32, reply_wait: Duration, on_closed: impl Fn(&str) + Send + 'static) -> Result<Link, LinkErr> {
+    fn open_waiting(
+        path: &Path,
+        kind: &str,
+        uid: u32,
+        reply_wait: Duration,
+        secret: SecretText,
+        on_closed: impl Fn(&str) + Send + 'static,
+    ) -> Result<Link, LinkErr> {
         let stream = match UnixStream::connect(path) {
             Ok(s) => s,
             Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused) => return Err(LinkErr::NotRunning),
@@ -273,10 +306,16 @@ impl Link {
                 let _ = tx.send(Message::Closed("hangup".into()));
             })
             .map_err(|e| LinkErr::Broken(e.to_string()))?;
-        let mut link = Link { stream, replies, session: 0, closed: None, reply_wait };
-        let v = link.request(&Request::Open { kind: kind.to_string() })?;
+        let mut link = Link { stream, replies, session: 0, metadata: Value::Null, closed: None, reply_wait };
+        let v = link.request(&Request::Open { kind: kind.to_string(), secret })?;
         link.session = v["session"].as_u64().unwrap_or_default();
+        link.metadata = v;
         Ok(link)
+    }
+
+    /// Interrupt even an in-flight read or copy when the window loses focus.
+    pub fn interrupt_handle(&self) -> std::io::Result<UnixStream> {
+        self.stream.try_clone()
     }
 
     /// The number the overlay gave the session (for logs)
@@ -367,6 +406,7 @@ impl Drop for Link {
     /// that is still queued is wiped
     fn drop(&mut self) {
         let _ = self.stream.shutdown(Shutdown::Both);
+        wipe_value(&mut self.metadata);
         while let Ok(m) = self.replies.try_recv() {
             if let Message::Reply(mut v) = m {
                 wipe_value(&mut v);
@@ -382,7 +422,7 @@ mod tests {
     #[test]
     fn requests_roundtrip_and_errors_name_no_content() {
         let reqs = [
-            Request::Open { kind: KIND_ACTIONS.into() },
+            Request::Open { kind: KIND_ACTIONS.into(), secret: SecretText::new("geheim".into()) },
             Request::Read,
             Request::Replace { window: 42, text: SecretText::new("geheim".into()) },
             Request::Copy { text: SecretText::new("geheim".into()) },
@@ -471,7 +511,7 @@ mod tests {
             let rec = log.clone();
             (log, move |reason: &str| rec.lock().unwrap().push(reason.to_string()))
         };
-        let mut link = Link::open_waiting(&path, KIND_ACTIONS, crate::own_uid(), Duration::from_millis(300), on_closed).unwrap();
+        let mut link = Link::open_waiting(&path, KIND_ACTIONS, crate::own_uid(), Duration::from_millis(300), SecretText::default(), on_closed).unwrap();
         assert!(matches!(link.read().unwrap_err(), LinkErr::Broken(_)));
         late_tx.send(()).unwrap();
         // the reader thread reports the end of the connection to the panel

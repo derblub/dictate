@@ -50,7 +50,7 @@ trap cleanup EXIT
 trap 'echo interrupted; exit 130' INT TERM
 
 export PATH="$ROOT/target/release:$PATH"
-unset DICTATE_SOCKET DICTATE_UI_SOCKET DICTATE_PALETTE
+unset DICTATE_ACTIONS_SOCKET DICTATE_SOCKET DICTATE_UI_SOCKET DICTATE_PALETTE
 export NESTED_MODE=2600x1950 NESTED_LAYOUT=us NESTED_VARIANT=""
 # DIAG_EXTRA_KDL: weitere Regeln für Versuche (z. B. Breite je Titel); DIAG_ONLY_OPEN=1: nur öffnen und Größe melden
 export NESTED_EXTRA_KDL="include \"$ROOT/niri/dictate-binds.kdl\"
@@ -70,7 +70,7 @@ nested_spawn logind env DBUS_SESSION_BUS_ADDRESS="$DBUS_SYSTEM_BUS_ADDRESS" FAKE
 nested_wait 5 grep -q ready "$D/logind.log" || { echo "FAILED: fake logind"; exit 1; }
 # Programme der Palette nur aus einem leeren Ordner (L22): hier wird nichts gestartet, nie der echte Suchpfad
 mkdir -p "$D/fakes"
-nested_spawn ui env DICTATE_LOG=dictate_ui=debug,dictate_gtk_panel=debug,info NIRI_SOCKET="$NESTED_NIRI_SOCKET" XDG_SESSION_ID=2 "$UI" run --fake-keys "$D/keys" --fake-programs "$D/fakes"
+nested_spawn ui env DICTATE_LOG=dictate_ui=debug,dictate_actions_panel=debug,dictate_gtk_panel=debug,info NIRI_SOCKET="$NESTED_NIRI_SOCKET" XDG_SESSION_ID=2 "$UI" run --fake-keys "$D/keys" --fake-programs "$D/fakes"
 nested_wait 10 test -S "$NESTED_RT/dictate/ui.sock" || { echo "FAILED: dictate-ui"; exit 1; }
 nested_wait 5 grep -q 'connected to the daemon' "$UI_LOG"
 
@@ -246,6 +246,9 @@ check "Esc closes" nested_wait 5 panel_down
 check "closing clears the diagnosis" nested_wait 5 more_acts diag_clear "$cl0"
 
 # --- Ein Panel zur Zeit: diagnose schließt die Textaktionen nur, actions schließt die Diagnose nur ------------------
+# Close a real selection session. With empty PRIMARY the service has no ID to clear.
+nested_spawn switchsel python3 "$HERE/target.py" text dictate-test-switch "Selection for panel switch"
+nested_wait 5 grep -q '^selected' "$NESTED_DIR/switchsel.log" || bad "switch: selected text"
 g0=$(acts act_grab)
 "$UI" actions
 check "switch: actions opens" nested_wait 5 panel_up

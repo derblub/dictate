@@ -36,12 +36,12 @@
 //! der blockierte Leser kehrt zurück, der Daemon sieht das Auflegen und bricht ab (`dictate_socket::watch` im Daemon, Test
 //! `shutdown_on_a_clone_hangs_up_a_blocked_call`). Ein Aufruf, der noch nicht begonnen hat, wird gemerkt und übersprungen.
 //!
-//! Copy holt den Bericht mit `diag_copy` und legt ihn über den Ausgabe-Thread in CLIPBOARD (wie `act.rs`); an den
+//! Copy holt den Bericht mit `diag_copy` und legt ihn über den Ausgabe-Thread in CLIPBOARD (wie `panel_link.rs`); an den
 //! Hauptthread geht nur die Zahl der Zeichen. Bericht, Fortschritt mit Parametern, Antworten, Klartext der Platzhalter
 //! und Symptom gehen nie ins Log und nie in argv: gesendete Zeilen werden überschrieben, gelesene Werte reisen in
 //! [`Wiped`] (beim Freigeben überschrieben). Ins Log nur Name des Aufrufs, Dauer und Art des Fehlers.
 
-use crate::output::OutTx;
+use crate::output::{OutTx, Still};
 use crate::sock_client::{wipe_value, Conn, ReadErr};
 use crate::ui::boot_hint::Answer;
 use crate::ui::diag_panel::{Call, CallErr};
@@ -95,14 +95,12 @@ pub enum DiagMsg {
 
 /// Zwischenablage für Copy (im Binary der Ausgabe-Thread, in Tests ein Fake)
 pub trait Clip: Send + 'static {
-    fn copy(&self, text: SecretText) -> Result<(), String>;
+    fn copy(&self, text: SecretText, still: Still) -> Result<(), String>;
 }
 
 impl Clip for OutTx {
-    fn copy(&self, text: SecretText) -> Result<(), String> {
-        // no check on the output thread here: the diagnosis checks its `gen` itself right before (`copy`); the check of the
-        // output thread (review of block 9c-2b-1, N3) is for the text actions and the panel session
-        OutTx::copy(self, text, COPY_WAIT, std::sync::Arc::new(|| true))
+    fn copy(&self, text: SecretText, still: Still) -> Result<(), String> {
+        OutTx::copy(self, text, COPY_WAIT, still)
     }
 }
 
@@ -200,7 +198,7 @@ impl Diag {
 }
 
 /// Ein Auftrag; `false`: der Hauptthread ist weg
-fn worker(job: Job, sock: &std::path::Path, clip: &dyn Clip, gen: &AtomicU64, line: &Mutex<Line>, back: &dyn Fn(DiagMsg) -> bool) -> bool {
+fn worker(job: Job, sock: &std::path::Path, clip: &dyn Clip, gen: &Arc<AtomicU64>, line: &Mutex<Line>, back: &dyn Fn(DiagMsg) -> bool) -> bool {
     let Job { gen: g, seq, call } = job;
     let name = call.name();
     // `diag_cancel` und `diag_clear` immer (sie kommen beim Schließen mit dem alten `gen`)
@@ -215,8 +213,9 @@ fn worker(job: Job, sock: &std::path::Path, clip: &dyn Clip, gen: &AtomicU64, li
     let t = Instant::now();
     let mut progress = 0usize;
     let mut alive = true;
-    let current = || gen.load(Ordering::SeqCst) == g;
-    let res = exec(seq, &call, sock, clip, line, &current, &mut |v| {
+    let gen = gen.clone();
+    let current: Still = Arc::new(move || gen.load(Ordering::SeqCst) == g);
+    let res = exec(seq, &call, sock, clip, line, current, &mut |v| {
         progress += 1;
         if alive {
             alive = back(DiagMsg::Progress { gen: g, seq, line: v });
@@ -238,7 +237,7 @@ fn exec(
     sock: &std::path::Path,
     clip: &dyn Clip,
     line: &Mutex<Line>,
-    current: &dyn Fn() -> bool,
+    current: Still,
     on_progress: &mut dyn FnMut(Wiped),
 ) -> Result<Wiped, CallErr> {
     let _registered = {
@@ -299,7 +298,7 @@ fn exec(
 }
 
 /// Bericht aus der Antwort von `diag_copy` in CLIPBOARD; zurück nur die Zahl der Zeichen
-fn copy(v: &mut Value, clip: &dyn Clip, current: &dyn Fn() -> bool) -> Result<Wiped, CallErr> {
+fn copy(v: &mut Value, clip: &dyn Clip, current: Still) -> Result<Wiped, CallErr> {
     let text = match v["text"].take() {
         Value::String(s) => s,
         _ => return Err(CallErr::Failed("Unexpected answer from dictate".into())),
@@ -309,7 +308,7 @@ fn copy(v: &mut Value, clip: &dyn Clip, current: &dyn Fn() -> bool) -> Result<Wi
     if !current() {
         return Err(CallErr::Failed("The panel was closed".into()));
     }
-    clip.copy(text).map_err(|e| CallErr::Failed(format!("Cannot copy: {e}")))?;
+    clip.copy(text, current).map_err(|e| CallErr::Failed(format!("Cannot copy: {e}")))?;
     info!("diag copy: {chars} chars");
     Ok(Wiped(json!({"ok": true, "chars": chars})))
 }
@@ -435,7 +434,8 @@ mod tests {
     struct FakeClip(Arc<Mutex<Vec<String>>>);
 
     impl Clip for FakeClip {
-        fn copy(&self, text: SecretText) -> Result<(), String> {
+        fn copy(&self, text: SecretText, still: Still) -> Result<(), String> {
+            assert!(still());
             self.0.lock().unwrap().push(text.as_str().to_string());
             Ok(())
         }

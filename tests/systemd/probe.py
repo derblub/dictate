@@ -48,6 +48,12 @@ def system_dir():
 
 def run(unit, props, marker, tag, port):
     env = {"PATH": "/usr/bin", "HOME": str(pathlib.Path.home()), "XDG_RUNTIME_DIR": u.runtime_dir()}
+    if "DICTATE_PROBE_RUNTIME" in os.environ:
+        # A private bus and test listeners below %t keep the real session out of the probe.
+        runtime = pathlib.Path(os.environ["DICTATE_PROBE_RUNTIME"]).resolve(strict=True)
+        if runtime.parent != pathlib.Path(u.runtime_dir()) or not runtime.name.startswith("dictate-probe-"):
+            sys.exit("expected a private dictate-probe-* directory under the user runtime directory")
+        env["DICTATE_PROBE_RUNTIME"] = str(runtime)
     argv = ["/usr/bin/python3", "-I", "-", str(os.getpid()), marker, system_dir(), NAME, unit, str(port)]
     child = u.transient(f"{NAME}-{tag}-{os.getpid()}", props, argv, env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     out, _ = child.communicate((u.ROOT / "tests/systemd/inside.py").read_text(), timeout=120)

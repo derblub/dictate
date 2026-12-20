@@ -207,7 +207,12 @@ check "close while collecting: diag_clear" nested_wait 5 more_acts diag_clear "$
 rm -f "$D/slow_diag"
 
 # --- D6. Ein Panel zur Zeit über die Kürzel: Mod+Shift+I schließt die Textaktionen nur, Mod+I die Diagnose nur ------------
-check "switch: Mod+I opens the text actions" open_panel dictate-test-target
+# Close a real selection session. With empty PRIMARY the service has no ID to clear.
+nested_spawn switchsel python3 "$HERE/target.py" text dictate-test-switch "Selection for panel switch"
+nested_wait 10 has_win dictate-test-switch || bad "switch: selection window"
+nested_wait 5 grep -q '^selected' "$NESTED_DIR/switchsel.log" || bad "switch: selected text"
+check "switch: Mod+I opens the text actions" open_panel dictate-test-switch
+check "switch: grab created a selection" grep -qx 'Selection for panel switch' "$D/grab.txt"
 settle
 check "switch: text actions 720 wide" test "$(panel_width)" = 720
 ac0=$(acts act_clear) dp0=$(acts diag_plan)

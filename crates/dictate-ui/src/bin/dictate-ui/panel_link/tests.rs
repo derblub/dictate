@@ -54,7 +54,12 @@ fn main_thread(rx: async_channel::Receiver<Msg>, tx: async_channel::Sender<Msg>,
         let current = s.current();
         while let Ok(m) = rx.recv_blocking() {
             let effects = match m {
-                Msg::Link(m) => s.handle(m, false, false),
+                Msg::Link(m) => {
+                    if matches!(m, LinkMsg::Open { .. }) {
+                        s.start.meta = serde_json::json!({"source":"selection","lock_off":false});
+                    }
+                    s.handle(m, false, false)
+                }
                 Msg::Quit => s.lock(),
                 Msg::OverlayClick => s.own_panel_asked().1,
                 _ => vec![],
@@ -76,7 +81,7 @@ fn main_thread(rx: async_channel::Receiver<Msg>, tx: async_channel::Sender<Msg>,
                         if let Some(c) = copied.take() {
                             rec.push(format!("copy {c}"));
                         }
-                        let _ = tx.send_blocking(Msg::Link(LinkMsg::CopyDone { id, res }));
+                        let _ = tx.send_blocking(Msg::Link(LinkMsg::CopyDone { id, res, chars: 0 }));
                     }
                     Effect::Replace { text, window } => rec.push(format!("replace {window} {}", text.as_str())),
                     Effect::CloseOwn => rec.push("close own".into()),
@@ -99,8 +104,20 @@ fn raw(path: &Path, line: &str) -> String {
     reply.trim().to_string()
 }
 
+fn is_open_reply(line: &str) -> bool {
+    let reply: Value = serde_json::from_str(line).unwrap();
+    reply["ok"] == true && reply["session"].as_u64().is_some_and(|id| id > 0)
+}
+
 /// The requests of a session, each as a first line
-const REQUESTS: [&str; 4] = [r#"{"cmd":"read"}"#, r#"{"cmd":"replace","window":7,"text":"neu"}"#, r#"{"cmd":"copy","text":"neu"}"#, r#"{"cmd":"close"}"#];
+const REQUESTS: [&str; 6] = [
+    r#"{"cmd":"read"}"#,
+    r#"{"cmd":"replace","window":7,"text":"neu"}"#,
+    r#"{"cmd":"copy","text":"neu"}"#,
+    r#"{"cmd":"close"}"#,
+    r#"{"cmd":"chosen"}"#,
+    r#"{"cmd":"settings"}"#,
+];
 
 fn server(tag: &str, uid: u32) -> (TestDir, PathBuf, CtlServer, async_channel::Sender<Msg>, async_channel::Receiver<Msg>) {
     let d = dir(tag);
@@ -130,7 +147,7 @@ fn each_request_is_refused_without_a_session() {
     let (_d, path, _server, _tx, rx) = server("nosession", dictate_socket::own_uid());
     let long = format!(r#"{{"cmd":"replace","window":7,"text":"{}"}}"#, "x".repeat(1000));
     for line in REQUESTS.iter().copied().chain([long.as_str(), r#"{"cmd":"bogus"}"#]) {
-        assert_eq!(raw(&path, line), r#"{"error":"no panel session","ok":false}"#, "{}", &line[..20]);
+        assert_eq!(raw(&path, line), r#"{"error":"no panel session","ok":false}"#, "{}", line);
     }
     assert!(rx.try_recv().is_err(), "a request without a session must not reach the main thread");
 }
@@ -372,7 +389,7 @@ fn the_first_line_is_limited_to_its_documented_length() {
         assert_eq!(line.len() + 1, total);
         let reply = raw(&path, &line);
         match want {
-            "opened" => assert!(reply.starts_with(r#"{"ok":true,"session":"#), "{tag}: {reply}"),
+            "opened" => assert!(is_open_reply(&reply), "{tag}: {reply}"),
             _ => assert_eq!(reply, r#"{"error":"no panel session","ok":false}"#, "{tag}"),
         }
     }
@@ -390,6 +407,6 @@ fn a_request_after_panel_open_in_the_same_write_is_served() {
     let (mut first, mut second) = (String::new(), String::new());
     r.read_line(&mut first).unwrap();
     r.read_line(&mut second).unwrap();
-    assert!(first.starts_with(r#"{"ok":true,"session":"#), "{first}");
+    assert!(is_open_reply(&first), "{first}");
     assert_eq!(second.trim(), r#"{"ok":true,"source":"selection","text":"hallo welt"}"#);
 }

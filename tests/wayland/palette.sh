@@ -488,12 +488,14 @@ check "palette (own clipboard): CLIPBOARD holds the copied answer" clip_is_resul
 g0=$(acts grab_clipboard) f0=$(ui_has 'text actions: grab failed')
 pal_open || bad "palette (own clipboard): open"
 pal_type clip || bad "palette (own clipboard): type"
-t0=$(now_ns)
+# The old timer included GTK startup. Measure from the request on ui.sock,
+# including the niri check, and verify that no offer had to be fetched.
+own_before=$(ui_has 'from our own source')
 key return
 check "palette (own clipboard): act_grab with the source clipboard" nested_wait 5 more_acts grab_clipboard "$g0"
-dt=$((($(since "$t0" | grep -m 1 ' grab_clipboard ' | cut -d' ' -f1) - t0) / 1000000))
-# die Frist des Lesens ist 2 s (actions::selection::TIMEOUT); aus dem Speicher deutlich darunter
-if ((dt < 1000)); then ok "palette (own clipboard): grabbed fast ($dt ms)"; else bad "palette (own clipboard): grabbed fast ($dt ms, want < 1000)"; fi
+check "palette (own clipboard): read from memory" more_ui 'from our own source' "$own_before"
+dt=$(sed -nE 's/.*panel session [0-9]+: clipboard read, [0-9]+ chars in ([0-9]+) ms.*/\1/p' "$UI_LOG" | tail -n 1)
+if [[ $dt =~ ^[0-9]+$ ]] && ((dt < 1000)); then ok "palette (own clipboard): grabbed fast ($dt ms)"; else bad "palette (own clipboard): grabbed fast ($dt ms, want < 1000)"; fi
 check "palette (own clipboard): the daemon got the copied answer exactly" cmp -s "$D/grab.txt" "$D/result.txt"
 check "palette (own clipboard): no grab error" test "$(ui_has 'text actions: grab failed')" -eq "$f0"
 settle
