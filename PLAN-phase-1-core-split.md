@@ -1386,16 +1386,19 @@ use the documented diagnosis request before the diagnosis leaves.
 
 ### Effort
 
-14 blocks, nominally 14 sessions. Blocks 2, 11, 12 and 13 carry their own split rule, so the block count may grow to 16
-to 18. With review rounds of the six security-relevant blocks (8, 9, 11, 12, 13 and the security part of 3), CI fixes
-and Daniel's live acceptance the estimate is **18 to 23 sessions** (one more than before D1, for the review of the
-separate actions program; confirmed by Daniel on 17.12.2026), inside the 16 to 26 of the original estimate. A bound of
-14 one-session blocks alone cannot reach the upper part of that range; the difference is review, repair and splitting.
+14 blocks, nominally 14 sessions. Blocks 2, 11, 12 and 13 carry their own split rule, and in practice block 9 split
+into 7 pull requests (6 to 8 sessions including review) and block 10 splits into 5 pull requests (`10a` through `10c-2`,
+4.5 to 6.5 implementation sessions plus 1 to 2 sessions for security review and follow-ups). With block 10 proposed as
+the seventh security-relevant block (alongside 8, 9, 11, 12, 13 and the security part of 3), the original 18 to 23
+session estimate grows accordingly for the split tool blocks (blocks 9 and 10 together account for ~12 to 16 sessions
+before blocks 11 to 14). A bound of 14 one-session blocks alone cannot reach that range; the difference is splitting
+large moves to keep pull requests reviewable, security review and real-niri verification.
 
 ## 4. Decisions
 
-All six were decided by Daniel on 17.12.2026; the blocks above follow them. Where a decision needed a detail that Daniel
-did not state, the detail is marked as a proposal of this plan and still needs his confirmation.
+D1 to D6 were decided by Daniel on 17.12.2026; the blocks above follow them. Where a decision needed a detail that Daniel
+did not state, the detail is marked as a proposal of this plan and still needs his confirmation. D7 and D8 are open
+product questions for block 10, each with a recommendation.
 
 - **D1 One or two programs for AI rewriting and text actions: decided, two programs.** `dictate-text` rewrites the final
   text of a dictation session (block 8); `dictate-actions` runs the text actions on the selection (block 9). Each has its
@@ -1423,6 +1426,28 @@ did not state, the detail is marked as a proposal of this plan and still needs h
   lock against concurrent writes; besides that each window writes only its own file (block 12). Detail proposed by this
   plan: the page is a widget over plain values, and reading and writing `ai.toml` under the lock live next to the reader
   in `dictate-ai`, so `dictate-egui-kit` keeps its rule of not linking `dictate-ai`.
+- **D7 Where the palette answers free questions (`ask`) and explains the clipboard (`explain_clipboard`): open,
+  recommendation A.** (Deferred from block 9b proposal 4.)
+  - **A (recommended):** keep `ask` (`ASK_FRAME`) and `explain_clipboard` in `dictate-actions` / `dictate-actions-panel`;
+    `dictate-palette-panel` hands them off through the overlay as today. If a user installs `dictate-palette` without
+    `dictate-actions` under D3, selecting `ask`, `explain_clipboard` or a text action shows a clear notice naming
+    `dictate-actions`.
+  - **B:** move `ask` (and optionally `explain_clipboard`) into `dictate-palette` / `dictate-palette-panel` so
+    standalone `dictate-palette` answers questions without installing `dictate-actions`.
+  - **Reason for A:** `dictate-actions` already owns the streaming answer panel, fenced-code copy, secret preview,
+    `ASK_FRAME` tests and the CLIPBOARD exception (`sources_stay_apart`). Moving `ask` or `explain_clipboard` would
+    duplicate the answer view and grant a second panel binary `ui.sock` CLIPBOARD `read` and `copy` access. Proposal
+    for block 12 under A: once `palette.toml` splits from `config.toml`, `dictate-actions` uses `ai.toml`'s default
+    model (or `actions.toml`'s model override) for `ask` and `explain_clipboard`.
+- **D8 Palette entries whose target tool (`dictate-actions`, `dictate-diagnose`) is not installed: open, recommendation
+  A.** (Product behaviour under D3 split packages.)
+  - **A (recommended):** keep offering `ask`, `explain_clipboard`, `text_action` and (when `diagnose.enabled` is true)
+    `diagnose` in the palette catalogue; selecting one when its target tool is missing shows a clear, neutral notice
+    naming the missing package and unit (matching D2 and section 2.4).
+  - **B:** hide palette entries whose target tool is not installed on the machine.
+  - **Reason for A:** silently hiding commands makes features disappear without explanation, and probing whether another
+    tool is installed would force `dictate-palette.service` (which denies `%t` via `InaccessiblePaths=%t`) to inspect
+    other sockets or binaries. Showing an install notice matches D2 (`dictate-text`) without widening the sandbox.
 
 ## 5. Out of scope for Phase 1
 
