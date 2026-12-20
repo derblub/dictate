@@ -192,7 +192,7 @@ sentences as in DE.
 | B1 | 100 % of rows exact | 367 of 367 rows exact, 943 runs in DE, AT and CH (`unit`, the CI gate) | met |
 | B2 | ≤ 2.5 %, ≤ 3.0 %, ≥ 16 of 18 | AT: 1.3 %, 1.7 %, 17 of 18. DE: 2.1 %, 2.4 %, 16 of 18 (2 word errors in the number class: an Austrian mobile number stays one digit string in DE, 4.3; the other 3 are the stage direction of the script) | met |
 | B3 speech set | ≤ 4 % total, no sentence over its threshold | Whisper: 0.97 % total, 18 of 18 sentences pass (3 runs each, majority). Parakeet (own file, limit 5 %): 2.58 %, 18 of 18 | met |
-| B3 PolySchnack | the stage adds ≤ 0.1 points to the raw CER; ≤ 6.5 % (Parakeet int8, decided 19.12.), ≤ 9.0 % (Whisper) | Stored transcripts of stage 2, 205 German samples, other runtime: Whisper 6.37 % → 6.37 % (+0.00), Parakeet 4.33 % → 4.88 % (**+0.55**). Through dictate, every third clip (68): Whisper 6.78 % → 6.78 % (+0.00); Parakeet 5.86 % → 7.34 % (+1.49, both clips that got worse are serial numbers, normalisation artefact, M2) | Whisper met (limit 9.0 % confirmed). Parakeet: **miss** as measured (+0.55 stored, +1.49 live), every worse sample is an artefact of the normalisation, 0.03 points are real; the limit for Parakeet int8 is **≤ 6.5 %** (decided by Daniel 19.12.2026, M2); the live 7.34 % is above it, 5.86 % without the two artefact clips; follow-up G6, G7 (G7: number-blind CER, below) |
+| B3 PolySchnack | the stage adds ≤ 0.1 points to the raw CER; ≤ 5.0 % (Parakeet fp32 encoder, decided 20.12.), ≤ 6.5 % (Parakeet int8 encoder, decided 19.12.), ≤ 9.0 % (Whisper) | Stored transcripts of stage 2, 205 German samples, other runtime: Whisper 6.37 % → 6.37 % (+0.00), Parakeet 4.33 % → 4.88 % (**+0.55**). Through dictate, every third clip (68): Whisper 6.78 % → 6.78 % (+0.00); Parakeet 5.86 % → 7.34 % (+1.49, both clips that got worse are serial numbers, normalisation artefact, M2) | Whisper met (limit 9.0 % confirmed). Parakeet: **miss** as measured (+0.55 stored, +1.49 live), every worse sample is an artefact of the normalisation, 0.03 points are real; the limit for Parakeet int8 is **≤ 6.5 %** (decided by Daniel 19.12.2026, M2; it stays in force for int8, while the fp32 encoder has ≤ 5.0 % since 20.12.2026, see "Parakeet fp32 encoder follow-up"); the live 7.34 % is above it, 5.86 % without the two artefact clips; follow-up G6, G7 (G7: number-blind CER, below) |
 | B3 December dictations | ≤ 5 % total CER; ≥ 95 % of items exact | Whisper turbo (the installed `ggml-large-v3-turbo.bin`): CER 5.53 % (raw 10.99 %), items 49 of 52 = 94.2 %. Whisper q5_0: 5.53 %, 48 of 52 = 92.3 %. Parakeet: 4.78 % (raw 14.25 %), 44 of 52 = 84.6 % | CER: Whisper 5.53 % **miss** (1.11 % without one phone number, see M5), Parakeet met. Items: **miss** for all three |
 | B4 | 0 failures in text and speech | Text: 0 of 367 rows lose a first word (`german.rs`). Speech set, `start` on all 18 sentences: Whisper 0 of 54 live runs (and 0 of 193 runs in the logs of past runs) lose or change the first word; Parakeet 12 of 54 runs differ in 4 sentences, every time a misheard word, never a lost one. Synthetic audio, `start`: 59 of 61 rows for each engine, the 2 misses are recognition errors | met for lost starts; the misheard first words are listed (M3, `german-known-misses.tsv`) |
 | B5 | p99 ≤ 1 ms | 300 words, 1,000 runs, release build, 8 measurements (G3 text, G4 text in DE, AT, CH, two runs each): p50 188 to 235 µs, p99 252 to 775 µs | met |
@@ -248,7 +248,7 @@ of the half-converted digit words (`01, sieben, zwei, …`) are invisible to the
 | # | Target | Number-blind measurement | Verdict |
 |---|---|---|---|
 | B3 speech set | ≤ 4 % total, no sentence over its threshold | Whisper 0.43 % (plain 0.39 %), 18 of 18 sentences pass (3 runs each); Parakeet from the G5 run: 2.56 % / 2.07 % (DE / AT) | met |
-| B3 PolySchnack | stage adds ≤ 0.1 points; ≤ 6.5 % Parakeet int8, ≤ 9.0 % Whisper | 68 clips through dictate: Whisper 4.94 %, Parakeet 6.26 %, the stage adds 0.00 points to both; 205 stored transcripts: 5.03 % and 4.21 %, +0.00; Parakeet is 0.24 points under its limit, and 6.59 % (over) with exact spelling of number words, see above | met on the 68 clips and the stored set with the tolerance for misspelled number words; the full run is in Part 3 below: Whisper met, **Parakeet int8 8.04 % miss** |
+| B3 PolySchnack | stage adds ≤ 0.1 points; ≤ 6.5 % Parakeet int8 (decided 19.12.; the fp32 encoder has ≤ 5.0 % since 20.12.), ≤ 9.0 % Whisper | 68 clips through dictate: Whisper 4.94 %, Parakeet 6.26 %, the stage adds 0.00 points to both; 205 stored transcripts: 5.03 % and 4.21 %, +0.00; Parakeet is 0.24 points under its limit, and 6.59 % (over) with exact spelling of number words, see above | met on the 68 clips and the stored set with the tolerance for misspelled number words; the full run is in Part 3 below: Whisper met, **Parakeet int8 8.04 % miss** |
 | B3 December dictations | ≤ 5 % total CER; ≥ 95 % of items exact | CER Whisper 1.28 to 1.55 %, Parakeet 2.19 %: **met**. Items (13 numbers and 39 commands) are unchanged by G7: Whisper 47 to 49 of 52 = 90.4 to 94.2 % (the prompts of D12 reach 96.2 to 100 %), Parakeet 84.6 % | CER met; items **miss** for both engines: the cause for Whisper is a command word it writes as a mark (`Doppelpunkt`, `Ausrufezeichen`, a second `Komma`, nothing the stage can read) and, in q5_0, two number items where Whisper writes digits (`halb 3`, `3 Wochen`) and the item wants the word (recognizer digits stay, 4.3); for Parakeet number words it misspells (G6, and the engine choice outside this plan) |
 | B4 | 0 failures | not touched by G7 (the `start` check uses `words`, not the mask) | as in the table above |
 
@@ -263,7 +263,7 @@ figures are given too). The live typed text equals the text of the stage on the 
 | Engine | Plain CER, raw → after the stage | Number-blind CER, raw → after the stage | Limit | Verdict |
 |---|---|---|---|---|
 | Whisper q5_0, 205 clips | 6.68 % → 6.68 % (+0.00) | 5.45 % → 5.45 % (+0.00) | ≤ 9.0 % | **met**, the stage adds 0.00 |
-| Parakeet int8, 205 clips | 7.79 % → 8.45 % (+0.66, 4 clips worse, none better) | 8.04 % → 8.04 % (+0.00) | ≤ 6.5 % | **miss**; the stage adds 0.00 to the number-blind CER |
+| Parakeet int8, 205 clips | 7.79 % → 8.45 % (+0.66, 4 clips worse, none better) | 8.04 % → 8.04 % (+0.00) | ≤ 6.5 % (int8, decided 19.12.; the fp32 encoder has ≤ 5.0 % since 20.12.) | **miss** (known open gap); the stage adds 0.00 to the number-blind CER |
 | Whisper, all 207 | 9.05 % → 9.05 % | 7.99 % → 7.99 % | | (the two English clips add 2.4 points for Whisper, 0.4 for Parakeet) |
 | Parakeet, all 207 | 8.23 % → 8.87 % | 8.50 % → 8.50 % | | |
 
@@ -273,7 +273,7 @@ figures are given too). The live typed text equals the text of the stage on the 
   another runtime (4.21 %) get the same clips right (0 to 41 errors per clip), so the cause is the int8 model or the chain around it
   (Pulse, resampling, VAD, streaming), not the clips; it is **not diagnosed** here. The 68 clips of the G5 run (every third clip)
   held fewer of them, which is why they gave 6.26 %. Follow-up: a diagnosis of Parakeet on bandwidth-limited audio, which also bears on
-  the fp32 CUDA design note (PR #89); the limit of 6.5 % stays as decided and is not met by int8 on the full set.
+  the fp32 CUDA design note (PR #89); the limit of 6.5 % for int8 stays as decided and is not met by int8 on the full set.
 - **The stage adds to the plain CER of Parakeet** (+0.66 points, 4 clips: `zahlen_001`, `zahlen_002`, `zahlen_003`, `medizin_005`),
   but nothing to the number-blind one. Three are the number normalisation (a digit series spoken digit by digit and an amount typed as
   `243,50 €`, the stage output is right) and one is a number inside a sentence. One is a stage defect that the number-blind CER does
@@ -304,7 +304,10 @@ harness applied to the raw text on all 207 clips. The int8 column below is the o
 | All 207 including two English clips | 8.50 % | 5.89 % → 5.89 % | 5.90 % → 6.18 % |
 
 **B3 met.** The stage adds 0.00 percentage points to the German number-blind CER. This run also meets the earlier
-5.0 % target by 0.08 points. We propose restoring 5.0 % for the fp32 encoder. The 6.5 % limit is unchanged.
+5.0 % target by 0.08 points. **Decided by Daniel on 20.12.2026:** the B3 PolySchnack limit for Parakeet with the fp32 encoder
+is **≤ 5.0 %** again (measured 4.92 %, met). The limit for the int8 encoder
+(machines below 16 GiB of RAM) is unchanged at **≤ 6.5 %** (decided 19.12.2026); it measured 8.04 % on the same set, a **miss**,
+recorded as a known open gap.
 The radio improvement accounts for 255 of the 387 fewer errors. Part 3 and this run used separate captures and
 different revisions of the text stage. The encoder isolation experiment (int8 decoder in both cases) also reduced
 radio errors in direct file recognition, from 403 to 85.
@@ -1018,8 +1021,8 @@ header; no block logs text (the existing privacy tests stay green).
     both CERs are reported by `speech_testset` and `speech_german`, the thresholds stay on the plain CER. Private scoring scripts and
     the harness for the December dictations and PolySchnack are outside the repository (`textverbesserung-2026-12/g7/` of nox's archive).
   - `DICTATE_SPEECH_PROMPT` for the measurement of part 2 (tests only); the numbers are in "Whisper command prompt" at the end of
-    section 3, the decision is D12. The Parakeet limit for B3 PolySchnack is **≤ 6.5 %** (Daniel, 19.12.2026).
-  - Part 3 (the full 207 PolySchnack clips through dictate, both engines, on the state with G6): numbers in "Part 3: PolySchnack through dictate" (end of section 3). Whisper meets its limit, Parakeet int8 misses 6.5 % (8.04 %), cause in the radio category.
+    section 3, the decision is D12. The Parakeet limit for B3 PolySchnack is **≤ 5.0 %** for the fp32 encoder (Daniel, 20.12.2026; it was ≤ 6.5 % for int8 from 19.12.2026). The limit for int8 stays **≤ 6.5 %** (decided 19.12.2026; measured 8.04 %, a miss, known open gap).
+  - Part 3 (the full 207 PolySchnack clips through dictate, both engines, on the state with G6): numbers in "Part 3: PolySchnack through dictate" (end of section 3). Whisper meets its limit, Parakeet int8 measured 8.04 % (a miss against its limit of 6.5 %, a known open gap), cause in the radio category; the fp32 encoder meets 5.0 % (4.92 %).
 
 **Effort:** 6 blocks, 5 to 7 sessions including the two code reviews and one repair round.
 
@@ -1130,7 +1133,7 @@ Results so far:
   normalisation counts it as an error; without them the CER stays 5.86 %), so the stage did no real damage in these 68 clips.
   **Limits:** Whisper's provisional 9.0 % is confirmed (6.37 % and 6.78 %). Parakeet's provisional 5.0 % came from another
   runtime (fp32 on CUDA, 4.33 %); through dictate with int8 the raw CER is 5.86 %, so **≤ 6.5 %** (measured value plus margin)
-  is the limit for Parakeet int8, decided by Daniel on 19.12.2026. The live figure after the stage (7.34 %) is above it, and
+  was the limit for Parakeet int8, decided by Daniel on 19.12.2026 (it stays in force for int8; the fp32 encoder has 5.0 % since 20.12.2026). The live figure after the stage (7.34 %) is above it, and
   5.86 % without the two artefact clips; the verdict was a miss until the normalisation is number-blind. G7 did that: the stage then adds
   0.00 points for both engines (stored and live), see "Re-measured with the number-blind CER" (end of section 3). The limit "the stage adds
   ≤ 0.1 points" holds for Whisper; for Parakeet it holds with the number-blind CER, the half-converted digit words stay a stage defect for
@@ -1170,7 +1173,7 @@ State of 18.12.2026: D1 to D9 and D11 decided by Daniel; D10 decided by nox (fol
 
 Decided by Daniel on 19.12.2026 (after M2):
 
-- **Limits of B3 PolySchnack:** Parakeet v3 int8 **≤ 6.5 %** (through dictate, raw 5.86 %), Whisper large-v3-turbo **≤ 9.0 %** (unchanged).
+- **Limits of B3 PolySchnack:** Parakeet v3 int8 **≤ 6.5 %** (through dictate, raw 5.86 %), Whisper large-v3-turbo **≤ 9.0 %** (unchanged). **Added on 20.12.2026:** Parakeet with the fp32 encoder **≤ 5.0 %** (measured 4.92 %, met); the int8 limit is unchanged (measured 8.04 %, a miss, known open gap).
 - **Whisper command prompt (G7 part 2):** measure only, do not switch on; the numbers go to the plan for Daniel to decide (D12). **D12, decided later the same day:** off by default, offered as a setting the user can switch on, with the neutral prompt P3 (section 3, "Whisper command prompt").
 
 Set by the G7 spec (nox, 19.12.2026): the CER of the bar is the number-blind one (`words_blind`), the plain CER stays as a second column.
