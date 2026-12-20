@@ -147,7 +147,7 @@ The forbidden column is the end state. Rules marked with a block number become a
 | `dictate-settings` | bin | Settings window of dictation only | `dictate-protocol`, `dictate-config`, `dictate-models`, `dictate-egui-kit`, `dictate-gtk-kit`, `dictate-guard` (filter kinds on the Actions page), `dictate-net` (model downloads only, separate from recognition), `dictate-ai-config` (until block 12: the window keeps the pages of the tools, section 2.4) | `dictate-core`, `dictate-engines`, every tool crate (from block 7); `dictate-ai` (**from block 8**: the AI page needs only the types of `dictate-ai-config`, `ai_models` and `ai_test` go through the daemon to `dictate-text`); `dictate-ai-config` (from block 12, when the tool pages have left the window); `dictate-gtk-panel` (from block 9) |
 | `dictate-hotkey` | bin | Short-lived client for niri bindings | `std`, `dictate-protocol` | everything else (from block 7) |
 | `dictate-text` | bin | AI rewriting of the final text of a dictation session (D1, D2) | `dictate-ai`, `dictate-guard`, `dictate-socket` (from block 9), `dictate-gtk-kit`, `dictate-egui-kit` | `dictate`, `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-protocol`, the other tools (from block 8) |
-| `dictate-actions` | bin | Text actions on PRIMARY with preview (D1): the socket-activated service with network access and the key file; `dictate-actions open` replaces itself with `dictate-actions-panel` (block 9c-2b) | as `dictate-text`, plus `dictate-socket` | as `dictate-text` (from block 9); `gtk4*`, `niri-ipc`, `wayland-*` (from block 9); `dictate-gtk-panel`, `dictate-actions-panel` (from block 9c-2b) |
+| `dictate-actions` | bin | Text actions on PRIMARY with preview (D1): the socket-activated service with network access and the key file; `dictate-actions open` relays the shortcut to the overlay, whose child execs `dictate-actions-panel` (block 9c-2b) | as `dictate-text`, plus `dictate-socket` | as `dictate-text` (from block 9); `gtk4*`, `niri-ipc`, `wayland-*` (from block 9); `dictate-gtk-panel`, `dictate-actions-panel` (from block 9c-2b) |
 | `dictate-actions-panel` | bin | The window of the text actions (from block 9c-2b, decision 1 of 9c-2b): automaton and view of the panel, focus read-only over niri (decision (2) of 18.12.2026), a client of `dictate-actions.sock` for every AI request and of the overlay's panel session on `ui.sock` for the selection, Replace and Copy | `gtk4`, `async-channel`, `dictate-gtk-panel`, `dictate-gtk-kit`, `dictate-guard`, `dictate-socket`, `niri-ipc`, `serde_json`, `tracing` | `dictate-ai`, `dictate-net`, `rustls*`, `socket2`, `httparse`, `url`, `webpki-roots` (no provider client, never the key file), `dictate-protocol`, `dictate-config`, `dictate-core`, `dictate-engines`, `dictate-finish`, every program crate (from block 9c-2b) |
 | `dictate-palette` | bin | Command palette with its window | as `dictate-text`, plus `dictate-socket` and `niri-ipc` (read-only query of the focused window) | as `dictate-text` (from block 10) |
 | `dictate-diagnose` | bin | Read-only probe catalogue, reports, AI explanation, diagnosis panel | as `dictate-text` | as `dictate-text` (from block 11) |
@@ -877,8 +877,9 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
       `Shell` and carry the program events (diagnosis field, palette line, vanishing frame) in the program type `M`.
     - **Decisions for 9c-2b (19.12.2026, nox):**
       1. **The panel is a package and binary of its own**, `crates/dictate-actions-panel` (`dictate-actions-panel`).
-         `dictate-actions open` replaces itself with it (`exec` of the binary next to its own executable, so the process
-         id stays the one the panel session checks). Reason: the socket-activated service has network access and reads
+         `dictate-actions open` relays the shortcut to the overlay. Its child `dictate-actions open --from-overlay`
+         replaces itself with the sibling panel executable, preserving the process id for the session check.
+         Reason: the socket-activated service has network access and reads
          the key file; it links no `gtk4*`, `dictate-gtk-panel` or `niri-ipc`. Its rules `deny gtk4*` and
          `deny niri-ipc` stay as they are, `deny dictate-gtk-panel` and `deny dictate-actions-panel` join, in every
          feature set. The panel package denies `dictate-ai`, `dictate-net` and every HTTP or TLS crate (it has no
@@ -900,9 +901,8 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
          selection through data control and type through a virtual keyboard anyway; the session gives such a process no
          path it does not have. The niri check binds the session to the process that connected; it does not authenticate the
          process that reads the reply (review of block 9c-2b-1, N1), so it gives no gain against processes of the same
-         uid. Such a process can open a session without a window: it reads and types nothing, but it holds "one panel at a
-         time" and blocks the text output until the shortcut, the lock, a hang-up or 15 idle minutes end it (each line
-         it sends, valid or not, restarts the idle time).
+         uid. Admission also requires the launch secret and matching child PID, before any toggle. A failed
+         window check cannot keep the output blocked past ten seconds.
       3. **The palette's handoff** (decision (6), answer of nox): the handoff and its sources stay in `dictate-ui`. The
          overlay starts `dictate-actions open` itself with a one-time secret in an inherited descriptor or the
          environment, never in argv or a log; `panel_open` carries it, the open reply names the source, the preselected
@@ -942,19 +942,19 @@ diagnosis intent has to use the documented diagnosis request before the diagnosi
       wording: the niri check binds the session to the connecting process and does not authenticate the reader), N2 (first
       line at most 1024 bytes, read byte by byte, a following request is served, one-time secret up to 256 bytes), N3
       (the output thread asks `Still` directly before PRIMARY, CLIPBOARD and the copy, for the session and `act.rs`),
-      N4 (process id 0 refused), N5 (an empty `replace` queues nothing). **Moved to 9c-2b-2, to be done before the real
-      panel ships:**
-      - **S3, a session without a window:** a deadline from `panel_open` to the first passed window check (about 10 s,
-        then `closed` with the reason `no_window`); the block of the text output from `panel_open` stays (rule W3). The
-        one-time secret of decision 3 for every `panel_open`, not only for the handoff, so that no third process opens a
-        session or closes the real one.
-      - **S4, focus loss:** the panel sends `close` when it loses the focus (written into `actions.md` and tested), or the
-        overlay ends the session when niri reports another focused window; releasing the output only while the session
-        stays open would break rule W3.
-      - **N1, order:** the panel sends `panel_open` before it shows its window (that `panel_open` ends an old session, so
-        a reused process id cannot match); for a real binding to the process the secret or `SO_PEERPIDFD`.
-      - **The run against a real niri and under the unit** (`PrivateUsers=yes`, the process id of niri against
-        `SO_PEERCRED`) in `tests/wayland/actions.sh`.
+      N4 (process id 0 refused), N5 (an empty `replace` queues nothing).
+    - **Status of 9c-2b-2 (20.12.2026).** The second half of the split above moves the automaton and view to
+      `dictate-actions-panel`. This keeps GTK and niri away from the service and the provider client out of the
+      window. The panel connects directly to the actions socket. The overlay keeps the palette sources and owns
+      the launch, lock, output and clipboard. The child deliberately inherits its network and filesystem restrictions.
+      No unit change. The new package denies the service, protocol, configuration and network dependencies.
+      The service denies both panel crates. The shortcut and old relay share the same admission path.
+      - Review S3/S4/N1: one ticket per process on stdin, consumed at open, ten seconds to verify focus, close on
+        focus loss. Construct the GTK window before admission and present after it. niri checks the connecting PID
+        and app ID at check time, independently of the ticket. See `docs/interfaces/actions.md`.
+      - R1/R2: fixed capacity for the first line and a generation check at the output thread for diagnosis Copy.
+        N2 of 9c-2a: program messages live outside the shell's input enum.
+      - The palette's own resolution and the handoff remain in the overlay until block 10.
 
 ### Block 10: Tool: palette (`pal_*`)
 

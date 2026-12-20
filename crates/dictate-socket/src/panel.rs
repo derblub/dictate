@@ -60,6 +60,8 @@ pub const KIND_ACTIONS: &str = "actions";
 /// A panel that gets no reply in time ends the session ([`Link`] hangs up): a late reply must never be taken for the
 /// reply of the next request, and the overlay frees "one panel at a time" and the text output at once.
 pub const REPLY_WAIT: Duration = Duration::from_secs(25);
+/// Shared refusal for a password-manager offer.
+pub const CLIPBOARD_PASSWORD: &str = "The clipboard holds a password";
 /// The overlay ends a session without a request for this long ([`Closed::Idle`])
 pub const IDLE: Duration = Duration::from_secs(15 * 60);
 
@@ -67,13 +69,23 @@ pub const IDLE: Duration = Duration::from_secs(15 * 60);
 #[derive(Debug)]
 pub enum Request {
     /// Open a session for a panel of `kind`
-    Open { kind: String },
+    Open {
+        kind: String,
+        secret: SecretText,
+    },
+    Chosen,
+    Settings,
     /// The text the panel works on: the selection (PRIMARY), read by the overlay; once per session
     Read,
     /// Type `text` into the window `window` (niri id), which must have the focus again; the panel is hidden
-    Replace { window: u64, text: SecretText },
+    Replace {
+        window: u64,
+        text: SecretText,
+    },
     /// Put `text` into the clipboard (decision 12: CLIPBOARD, without the password hint)
-    Copy { text: SecretText },
+    Copy {
+        text: SecretText,
+    },
     /// End the session
     Close,
 }
@@ -83,6 +95,8 @@ impl Request {
     pub fn name(&self) -> &'static str {
         match self {
             Request::Open { .. } => OPEN,
+            Request::Chosen => "chosen",
+            Request::Settings => "settings",
             Request::Read => "read",
             Request::Replace { .. } => "replace",
             Request::Copy { .. } => "copy",
@@ -93,8 +107,8 @@ impl Request {
     /// The request as one line with its newline; the caller wipes it after sending
     pub fn to_line(&self) -> String {
         let mut v = match self {
-            Request::Open { kind } => json!({"cmd": OPEN, "kind": kind}),
-            Request::Read | Request::Close => json!({"cmd": self.name()}),
+            Request::Open { kind, secret } => json!({"cmd": OPEN, "kind": kind, "secret":secret.as_str()}),
+            Request::Chosen | Request::Settings | Request::Read | Request::Close => json!({"cmd": self.name()}),
             Request::Replace { window, text } => json!({"cmd": "replace", "window": window, "text": text.as_str()}),
             Request::Copy { text } => json!({"cmd": "copy", "text": text.as_str()}),
         };
@@ -117,7 +131,12 @@ impl Request {
             None => None,
         };
         let r = match (v["cmd"].as_str(), text) {
-            (Some(OPEN), _) => Ok(Request::Open { kind: v["kind"].as_str().unwrap_or_default().to_string() }),
+            (Some(OPEN), _) => Ok(Request::Open {
+                kind: v["kind"].as_str().unwrap_or_default().to_string(),
+                secret: SecretText::new(v["secret"].as_str().unwrap_or_default().into()),
+            }),
+            (Some("chosen"), _) => Ok(Request::Chosen),
+            (Some("settings"), _) => Ok(Request::Settings),
             (Some("read"), _) => Ok(Request::Read),
             (Some("close"), _) => Ok(Request::Close),
             (Some("replace"), Some(text)) => match v["window"].as_u64() {
@@ -138,21 +157,20 @@ impl Request {
 pub enum Closed {
     /// The session of the desktop was locked (or the machine went to sleep)
     Locked,
-    /// The panel shortcut came again while the panel was open (a new `panel_open`): the open panel closes
-    Toggled,
     /// Another panel of the overlay was asked for (one panel at a time)
     AnotherPanel,
     /// No request for [`IDLE`]
     Idle,
+    NoWindow,
 }
 
 impl Closed {
     pub fn as_str(self) -> &'static str {
         match self {
             Closed::Locked => "locked",
-            Closed::Toggled => "toggled",
             Closed::AnotherPanel => "another_panel",
             Closed::Idle => "idle",
+            Closed::NoWindow => "no_window",
         }
     }
 
@@ -206,12 +224,27 @@ enum Message {
     Closed(String),
 }
 
+/// Handle to shut down a [`Link`]'s Unix socket from another thread (e.g. on focus loss),
+/// aborting any in-flight `read` or `copy` without requiring callers to import `std::net`.
+pub struct Interrupt(UnixStream);
+
+impl Interrupt {
+    pub fn from_stream(stream: UnixStream) -> Self {
+        Self(stream)
+    }
+
+    pub fn shutdown(self) -> std::io::Result<()> {
+        self.0.shutdown(Shutdown::Both)
+    }
+}
+
 /// The panel's end of a session: one connection, a reader thread for replies and the event `closed`. Dropping it
 /// hangs up at once: the overlay ends the session ([`Link::close`] says so politely first)
 pub struct Link {
     stream: UnixStream,
     replies: mpsc::Receiver<Message>,
     session: u64,
+    pub metadata: Value,
     /// The session is over: the overlay ended it (the reason), or this end did after a request without a reply
     /// (`broken`)
     closed: Option<String>,
@@ -232,11 +265,22 @@ impl Link {
 
     /// [`Link::open`] to an overlay that runs as `uid` only (tests pass another uid)
     pub fn open_as(path: &Path, kind: &str, uid: u32, on_closed: impl Fn(&str) + Send + 'static) -> Result<Link, LinkErr> {
-        Link::open_waiting(path, kind, uid, REPLY_WAIT, on_closed)
+        Self::open_waiting(path, kind, uid, REPLY_WAIT, SecretText::default(), on_closed)
+    }
+
+    pub fn launched(path: &Path, secret: SecretText, on_closed: impl Fn(&str) + Send + 'static) -> Result<Link, LinkErr> {
+        Self::open_waiting(path, KIND_ACTIONS, crate::own_uid(), REPLY_WAIT, secret, on_closed)
     }
 
     /// [`Link::open_as`] with the wait for a reply as a parameter (the tests use a short one)
-    fn open_waiting(path: &Path, kind: &str, uid: u32, reply_wait: Duration, on_closed: impl Fn(&str) + Send + 'static) -> Result<Link, LinkErr> {
+    fn open_waiting(
+        path: &Path,
+        kind: &str,
+        uid: u32,
+        reply_wait: Duration,
+        secret: SecretText,
+        on_closed: impl Fn(&str) + Send + 'static,
+    ) -> Result<Link, LinkErr> {
         let stream = match UnixStream::connect(path) {
             Ok(s) => s,
             Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused) => return Err(LinkErr::NotRunning),
@@ -273,10 +317,16 @@ impl Link {
                 let _ = tx.send(Message::Closed("hangup".into()));
             })
             .map_err(|e| LinkErr::Broken(e.to_string()))?;
-        let mut link = Link { stream, replies, session: 0, closed: None, reply_wait };
-        let v = link.request(&Request::Open { kind: kind.to_string() })?;
+        let mut link = Link { stream, replies, session: 0, metadata: Value::Null, closed: None, reply_wait };
+        let v = link.request(&Request::Open { kind: kind.to_string(), secret })?;
         link.session = v["session"].as_u64().unwrap_or_default();
+        link.metadata = v;
         Ok(link)
+    }
+
+    /// Interrupt even an in-flight read or copy when the window loses focus.
+    pub fn interrupt_handle(&self) -> std::io::Result<Interrupt> {
+        self.stream.try_clone().map(Interrupt)
     }
 
     /// The number the overlay gave the session (for logs)
@@ -367,6 +417,7 @@ impl Drop for Link {
     /// that is still queued is wiped
     fn drop(&mut self) {
         let _ = self.stream.shutdown(Shutdown::Both);
+        wipe_value(&mut self.metadata);
         while let Ok(m) = self.replies.try_recv() {
             if let Message::Reply(mut v) = m {
                 wipe_value(&mut v);
@@ -382,7 +433,7 @@ mod tests {
     #[test]
     fn requests_roundtrip_and_errors_name_no_content() {
         let reqs = [
-            Request::Open { kind: KIND_ACTIONS.into() },
+            Request::Open { kind: KIND_ACTIONS.into(), secret: SecretText::new("geheim".into()) },
             Request::Read,
             Request::Replace { window: 42, text: SecretText::new("geheim".into()) },
             Request::Copy { text: SecretText::new("geheim".into()) },
@@ -471,7 +522,7 @@ mod tests {
             let rec = log.clone();
             (log, move |reason: &str| rec.lock().unwrap().push(reason.to_string()))
         };
-        let mut link = Link::open_waiting(&path, KIND_ACTIONS, crate::own_uid(), Duration::from_millis(300), on_closed).unwrap();
+        let mut link = Link::open_waiting(&path, KIND_ACTIONS, crate::own_uid(), Duration::from_millis(300), SecretText::default(), on_closed).unwrap();
         assert!(matches!(link.read().unwrap_err(), LinkErr::Broken(_)));
         late_tx.send(()).unwrap();
         // the reader thread reports the end of the connection to the panel
@@ -523,5 +574,45 @@ mod tests {
         let e = Link::open_as(&path, KIND_ACTIONS, crate::own_uid().wrapping_add(1), |_| {}).err().expect("refused");
         assert_eq!(e, LinkErr::Refused(crate::OTHER_USER.to_string()));
         assert!(server.join().unwrap().is_empty(), "nothing was sent");
+    }
+
+    /// Review of PR #104, N2: shutting down `interrupt_handle` aborts an in-flight `read` before `reply_wait` expires
+    /// and the server sees the hang-up at once.
+    #[test]
+    fn interrupt_handle_aborts_an_in_flight_request() {
+        let d = dir("interrupt");
+        let path = d.join("ui.sock");
+        let l = UnixListener::bind(&path).unwrap();
+        let (in_flight_tx, in_flight_rx) = mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let mut r = accepted(&l);
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            assert!(line.contains("\"read\""), "{line}");
+            in_flight_tx.send(()).unwrap();
+            // never answer the read: wait for the client to hang up via interrupt_handle
+            line.clear();
+            r.read_line(&mut line).unwrap()
+        });
+        let (closed, on_closed) = {
+            let log: Arc<Mutex<Vec<String>>> = Arc::default();
+            let rec = log.clone();
+            (log, move |reason: &str| rec.lock().unwrap().push(reason.to_string()))
+        };
+        let mut link = Link::open_waiting(&path, KIND_ACTIONS, crate::own_uid(), Duration::from_secs(10), SecretText::default(), on_closed).unwrap();
+        let interrupt = link.interrupt_handle().unwrap();
+        let started = std::time::Instant::now();
+        let reader = std::thread::spawn(move || link.read());
+        in_flight_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        interrupt.shutdown().unwrap();
+        let res = reader.join().unwrap();
+        assert_eq!(res.err(), Some(LinkErr::Closed("hangup".into())));
+        assert!(started.elapsed() < Duration::from_secs(5), "interrupted read must unblock before reply_wait");
+        assert_eq!(server.join().unwrap(), 0, "the server saw the hang-up");
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while closed.lock().unwrap().is_empty() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(*closed.lock().unwrap(), ["hangup"]);
     }
 }

@@ -24,15 +24,8 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Sitzungsautomat des Panels der Textaktionen (Port der Logik des früheren Awesome-Panels `actions.lua`, PLAN-wayland.md 6d
-//! Punkt 2): rein, ohne GTK und ohne Uhr. Jede Eingabe trägt `now`, jede Folge ist ein [`Effect`], den der Hauptthread
-//! von `dictate-ui` ausführt (Fenster zeigen, `act_*` an den Daemon, Copy, Replace). So prüfen die Unit-Tests auch
-//! späte Antworten, Totzeit und Reihenfolge.
-//!
-//! Zustände `closed → grabbing → select → working → result | error` wie in Lua. `gen` steigt bei jedem Öffnen und
-//! Schließen, `run_gen` bei jedem Start und Abbruch einer Aktion: eine Antwort mit älterer Nummer wird verworfen
-//! (Befund 10). Die `act`-Aufrufe außer `run` laufen im Binary seriell (ein `clear` trifft nie eine neuere Markierung).
-//!
+//! Window-independent state machine of the action panel. All time and input come from the GTK thread.
+//! The worker handles the service and overlay sockets. Late replies carry generation numbers.
 //! Totzeit (Befund 9, gemeinsam mit der Diagnose in [`dictate_gtk_kit::gate`]): nach jedem Zustandswechsel lösen für
 //! [`dictate_gtk_kit::gate::DEADTIME`] weder Tasten noch Klicks aus, und Tasten, die beim Wechsel gedrückt waren, erst nach
 //! ihrem Loslassen (kein doppeltes `r`). Ein Drücken binnen [`dictate_gtk_kit::gate::REPEAT_GAP`] nach dem Loslassen derselben
@@ -50,7 +43,7 @@
 //! ([`Source::Selection`], [`Panel::toggle`]); die Befehlspalette öffnet dasselbe Panel über [`Panel::open_with`] mit
 //! - [`Source::Question`] (Absicht `ask`): die Frage kommt aus der Palette (Feld [`Panel::question`], nie geloggt), die
 //!   eine Aktion startet sofort nach `act_grab`; ohne Auswahl, zu der es zurückginge (Back und Esc schließen);
-//! - [`Source::Clipboard`] (`explain_clipboard`): das Binary liest CLIPBOARD (nur auf diese Absicht), das Panel zeigt
+//! - [`Source::Clipboard`] (`explain_clipboard`): the overlay reads CLIPBOARD (nur auf diese Absicht), das Panel zeigt
 //!   die Vorschau und sendet erst auf Return, Taste oder Klick auf die eine Aktion; Esc sendet nichts;
 //! - [`Source::Selection`] mit `preselect` (`text_action`): Mod+I-Ablauf auf PRIMARY mit Vorschau, die vorgewählte
 //!   Aktion ist hervorgehoben und startet erst auf Return, Taste oder Klick (Entscheidung 18: PRIMARY kann eine alte
@@ -63,7 +56,21 @@ use dictate_gtk_kit::gate::{Gate, IDLE};
 use dictate_gtk_kit::markdown::DiffPiece;
 pub use dictate_gtk_kit::panel::{plural, Item, ItemKind, Mods, Scroll, DAEMON_DOWN, SHOW_DELAY};
 use dictate_guard::wipe;
-pub use dictate_protocol::Source;
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Source {
+    Selection,
+    Question,
+    Clipboard,
+}
+impl Source {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Selection => "selection",
+            Self::Question => "question",
+            Self::Clipboard => "clipboard",
+        }
+    }
+}
 use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -966,7 +973,7 @@ fn scroll_key(key: &str) -> Option<Scroll> {
 }
 
 /// Meldung des Ausgabe-Threads, wenn CLIPBOARD den Hinweis eines Passwortmanagers trägt (Lesart L8)
-pub const CLIPBOARD_PASSWORD: &str = "The clipboard holds a password";
+pub use dictate_socket::panel::CLIPBOARD_PASSWORD;
 
 /// Was der Text ist, in Meldungen
 pub fn noun(source: Source) -> &'static str {

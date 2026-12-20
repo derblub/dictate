@@ -173,7 +173,7 @@ impl OutTx {
         self.claimed((still, ()), Cmd::ReadPrimary, max, Err("Cannot read the selection: the text output is busy. Try again.".into()))
     }
 
-    /// CLIPBOARD lesen, nur für `explain_clipboard` (Aufrufer allein `act.rs`, Test `sources_stay_apart`); wartet
+    /// CLIPBOARD lesen, nur für `explain_clipboard` (Aufrufer allein `panel_link.rs`, Test `sources_stay_apart`); wartet
     /// höchstens `max` wie [`OutTx::read_primary`]
     pub fn read_clipboard(&self, max: Duration, still: Still) -> Result<SecretText, String> {
         self.claimed((still, ()), Cmd::ReadClipboard, max, Err("Cannot read the clipboard: the text output is busy. Try again.".into()))

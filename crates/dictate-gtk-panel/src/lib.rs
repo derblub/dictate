@@ -62,7 +62,7 @@ use dictate_gtk_kit::markdown::Look;
 use dictate_gtk_kit::palette::{Palette, RADIUS, RADIUS_CHIP, RADIUS_CONTROL};
 pub use dictate_gtk_kit::panel::Placement;
 use dictate_gtk_kit::panel::{shift_into_view, Item, ItemKind, Mods, Scroll};
-use dictate_guard::SecretText;
+
 use gtk::prelude::*;
 use gtk::{gdk, glib, pango};
 use std::cell::RefCell;
@@ -133,16 +133,6 @@ pub enum UiEv {
     CloseRequest,
     /// Sekundentakt während der Arbeit
     Tick,
-    /// Diagnose: Inhalt des Eingabefelds geändert (nur echte Eingabe mit Fokus; `Debug` zeigt nur die Länge); kommt
-    /// vom Feld der Diagnose in `dictate-ui`
-    FieldText(SecretText),
-    /// Diagnose: das Eingabefeld hat den Fokus bekommen (Klick hinein)
-    FieldFocus,
-    /// Palette: die Eingabezeile hat sich geändert (ohne Text: der Hauptthread liest ihn beim Verarbeiten, sonst überholte
-    /// ein Tippereignis im Kanal ein programmatisches Setzen aus Verlauf oder Stimme)
-    PalChanged,
-    /// Palette, Abgang: niri hat den durchsichtigen Frame der Öffnung `gen` (`PanelUi::vanish` in `dictate-ui`, Entscheidung 17)
-    Vanished(u64),
 }
 
 /// An entry of the program in the panel (the diagnosis field, the palette's input line): while the user types in it,

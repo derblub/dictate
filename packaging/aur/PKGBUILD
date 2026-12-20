@@ -102,6 +102,10 @@ package() {
   if [[ -f src/bin/dictate-hotkey.rs ]]; then
     install -Dm755 target/release/dictate-hotkey "$pkgdir/usr/bin/dictate-hotkey"
   fi
+  # The currently pinned release predates the split text-actions programs.
+  if [[ -d crates/dictate-actions && -d crates/dictate-actions-panel ]]; then
+    install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-actions target/release/dictate-actions-panel
+  fi
 
   # The unit files in the repository start the binaries from ~/.cargo/bin (cargo install)
   local unit

@@ -78,8 +78,13 @@ pub enum Msg {
     },
     /// SIGTERM, SIGINT oder SIGHUP: geordnet beenden
     Quit,
-    /// Textaktionen: Antworten des Daemons und gemerkter Fokus (`act.rs`)
-    Act(crate::act::ActMsg),
+    FieldText(dictate_guard::SecretText),
+    FieldFocus,
+    PalChanged,
+    Vanished(u64),
+    ChildExited(u32),
+    TicketExpired(u32),
+    WindowDeadline(u64),
     /// Diagnose: Zwischenzeilen und Antworten des Daemons (`diag.rs`)
     Diag(crate::diag::DiagMsg),
     /// Medien pausieren: Zeitgeber und Ergebnisse der Bus-Aufrufe (`mpris.rs`)
@@ -108,7 +113,7 @@ pub enum Msg {
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Eine Anfrage, eine Antwortzeile; `Ok(None)`: kein Daemon
-fn request(sock: &Path, req: &Request) -> anyhow::Result<Option<Reply>> {
+pub fn request(sock: &Path, req: &Request) -> anyhow::Result<Option<Reply>> {
     let Some(mut s) = connect(sock)? else { return Ok(None) };
     request_on(&mut s, req).map(Some)
 }
@@ -452,7 +457,7 @@ pub const FIRST_LINE_MAX: usize = 1024;
 /// reader) and no buffer outlives the line; the bytes are wiped here when they are no line, the caller wipes the string.
 fn first_line(s: &UnixStream, max: usize, within: Duration) -> Option<(String, bool)> {
     let deadline = Instant::now() + within;
-    let mut bytes = Vec::with_capacity(64);
+    let mut bytes = Vec::with_capacity(max);
     let mut byte = [0u8; 1];
     let complete = loop {
         if bytes.len() >= max {

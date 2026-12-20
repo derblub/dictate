@@ -231,7 +231,13 @@ pub fn handle(line: &[u8], a: &Actions, peer: &dyn Fn() -> Option<UnixStream>) -
             Err(e) => e,
         },
         "act_clear" => {
-            a.store.clear();
+            if let Some(id) = req.get("id") {
+                if let Some(id) = id.as_str().and_then(parse_id) {
+                    a.store.clear_if_current(id);
+                }
+            } else {
+                a.store.clear();
+            }
             data(json!({}))
         }
         "" => err("missing field cmd"),

@@ -2,6 +2,13 @@
 
 Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben. Details: [systemd-hardening.md](../systemd-hardening.md).
 
+## Action window (block 9c-2b)
+
+The action panel is the deliberate exception to the child-window rule below. It needs no network and no writable
+home. The overlay supplies a launch secret through stdin to the adjacent `dictate-actions open --from-overlay`
+which replaces itself with `dictate-actions-panel`. Settings still opens through niri. Exercise this exception with
+`DICTATE_UI_UNDER_UNIT=1 tests/wayland/run.sh` in the isolated harness.
+
 ## Fallen
 
 - **Härtung der Units** (`docs/systemd-hardening.md`): Kindprozesse erben die Sandbox ihrer Unit. (1) Ein Fenster nie

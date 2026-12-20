@@ -36,10 +36,8 @@
 //! Zwischenablage (`clip.rs`) oder eigene virtuelle Tastatur, über eine eigene Wayland-Verbindung (`wl.rs`); das
 //! fokussierte Fenster kommt über niri-IPC (`niri.rs`).
 //!
-//! Textaktionen (Block W3): Mod+I (`dictate-ui actions`) öffnet das Panel `dictate-panel` (`panel.rs`, schwebendes
-//! GTK-Fenster; Automat `ui::panel`), die Markierung liest der Ausgabe-Thread (`primary.rs`, nur PRIMARY), die
-//! `act_*`-Aufrufe laufen in `act.rs`, Replace über die Warteschlange der Ausgabe. Sperrt die Sitzung (logind auf dem
-//! System-Bus, `lock.rs`), schließt das Panel und die Sitzungen im Daemon werden gelöscht (`act_clear`, `diag_clear`).
+//! Mod+I starts a separate action panel through the overlay. The output thread reads PRIMARY and handles Copy
+//! and Replace after admission on the control socket. Session lock cancels the pending launch or active session.
 //!
 //! Befehlspalette (Block W5): Mod+Alt+Space (`dictate-ui palette`) öffnet die Quelle „palette“ im selben Fenster
 //! (`pal_view.rs`, Automat `ui::cmdpal`); `pal_resolve`/`pal_ask` laufen in `pal.rs`, ausgeführt wird über
@@ -54,12 +52,11 @@ use dictate_protocol::client as sock_client;
 use dictate_ui as ui;
 use dictate_ui::selection;
 
-mod act;
-mod act_view;
 mod app;
 mod clip;
 mod diag;
 mod diag_view;
+mod launch;
 mod link;
 mod lock;
 mod mpris;

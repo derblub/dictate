@@ -146,8 +146,26 @@ click_item() { # ID: Maus dorthin, klicken
 nested_spawn sel python3 "$HERE/target.py" text dictate-test-sel "$SEL"
 nested_wait 10 has_win dictate-test-sel || bad "actions: selection window"
 nested_wait 5 grep -q '^selected' "$NESTED_DIR/sel.log"
+# The overlay must refuse a connection by another process of our uid,
+# even when there is a real panel it might otherwise displace.
+no_ticket() {
+    python3 -c 'import json, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(3)
+s.connect(sys.argv[1])
+s.sendall(json.dumps({"cmd": "panel_open", "kind": "actions"}).encode() + b"\n")
+assert json.loads(s.makefile("rb").readline()) == {"ok": False, "error": "no panel session"}
+' "$NESTED_RT/dictate/ui.sock"
+}
+check "actions: no launch, no session" no_ticket
+before_preview=$(acts act_run)
 check "actions: Mod+I opens the panel, focused" open_panel dictate-test-sel
+check "actions: an unsolicited open is refused" no_ticket
+check "actions: the preview keeps focus after refusal" panel_focused
 check "actions: panel floats" panel_floats
+check "actions: preview did not send" test "$(acts act_run)" -eq "$before_preview"
+check "actions: the focused window belongs to a separate process" test "$(panel_field 'w["pid"]')" -ne "$UI_PID"
+check "actions: the overlay verified the process before reading" nested_wait 5 grep -q 'panel session .*: selection read' "$UI_LOG"
 check "actions: grab sends the selection with the app_id" grep -q " act_grab ${#SEL} dictate-test-sel\$" "$MOCK_LOG"
 check "actions: daemon got PRIMARY exactly" grab_exact
 nmsg -j windows >"$D/windows-w3.json"
@@ -262,9 +280,11 @@ check "actions: second Mod+I closes" nested_wait 5 panel_down
 check "actions: second Mod+I clears" nested_wait 5 more_acts act_clear "$c0"
 c0=$(acts act_clear)
 open_panel dictate-test-term
+focus_session=$(sed -nE 's/.*panel session ([0-9]+): open$/\1/p' "$UI_LOG" | tail -n 1)
 focus dictate-test-rep
 check "actions: focus loss closes" nested_wait 5 panel_down
 check "actions: focus loss clears" nested_wait 5 more_acts act_clear "$c0"
+check "actions: focus loss ends the socket session" nested_wait 5 grep -Eq "panel session ${focus_session}: (the panel hung up|closed by the panel)" "$UI_LOG"
 touch "$D/slow_run"
 open_panel dictate-test-term
 settle

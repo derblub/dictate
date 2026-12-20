@@ -172,7 +172,7 @@ the architecture before building, for example `CMAKE_CUDA_ARCHITECTURES=86` for 
 ### From source
 
 ```bash
-scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey, dictate-settings, dictate-text and dictate-actions to ~/.cargo/bin
+scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey, dictate-settings, dictate-text, dictate-actions and dictate-actions-panel to ~/.cargo/bin
 
 cp systemd/dictate.service systemd/dictate-ui.service ~/.config/systemd/user/
 systemctl --user enable --now dictate.service dictate-ui.service
@@ -494,9 +494,8 @@ dictate-actions.socket`; from source, copy `systemd/dictate-actions.socket` and 
 provider, sees the home directory read-only and cannot write anywhere; without it the panel says that `dictate-actions`
 is not installed, not enabled or not running, and names the command that fixes it. A daemon started with
 `--config FILE` reaches it only through an instance of its own, as for [AI post-processing](#ai-post-processing):
-`dictate-actions serve --config FILE --socket PATH` and `DICTATE_ACTIONS_SOCKET=PATH` for the daemon. Select text,
-then press `Mod+I`. The
-panel (`dictate-panel`, a floating window that takes the focus) shows length and source, the target ("Sends to
+`dictate-actions serve --config FILE --socket PATH` and `DICTATE_ACTIONS_SOCKET=PATH` for the daemon and overlay. Select text,
+then press `Mod+I` or run `dictate-actions open`. The separate `dictate-actions-panel` window (`dictate-panel`, a floating window that takes the focus) shows length and source, the target ("Sends to
 <host> when you pick an action" for a cloud server, otherwise "Runs on <host>"), the first lines and the actions in
 two groups: **Answer in this panel** (`e` Explain, `a` Analyze error, `c` Explain code) and **Replace the selection**
 (`t` Translate DE ↔ EN, `r` Rephrase, `p` Refine prompt, plus the AI modes on `1` to `9` with `include_ai_modes`).
@@ -903,7 +902,7 @@ background with `opacity`, default 0.8; `false`: opaque).
 | `dictate bench MODEL` | benchmarks a model on your own recordings (`--list` shows catalog models), see [below](#benchmarking-models) |
 | `dictate-ui run` | the overlay and the panels (the user service `dictate-ui.service`, Wayland session only) |
 | `dictate-ui hold`, `toggle`, `cancel` | what `Mod+E`, `Mod+Shift+E` and `Mod+Ctrl+E` do; `cancel` also works without a running `dictate-ui` and goes straight to the daemon |
-| `dictate-ui actions`, `diagnose`, `palette` | open or close the text actions panel, the diagnosis and the command palette |
+| `dictate-actions open` (also `dictate-ui actions`), `dictate-ui diagnose`, `dictate-ui palette` | open or close the text actions panel, the diagnosis and the command palette |
 | `dictate-ui paste-last` | pastes the last dictation again (`Mod+Alt+E`, see [Output](#output)) |
 | `dictate-hotkey hold`, `toggle` | the lightweight client (no GTK) that the recording shortcuts in `dictate-binds.kdl` start |
 | `dictate-settings [--page NAME]` | the settings window, optionally on one page: `general`, `audio`, `model`, `recognition`, `overlay`, `voice`, `vocabulary`, `profiles`, `ai`, `actions`, `palette`, `diagnose`, `history` or `about` |
@@ -918,7 +917,7 @@ Environment variables:
 | `DICTATE_SOCKET` | path of the daemon's control socket instead of `$XDG_RUNTIME_DIR/dictate/control.sock` |
 | `DICTATE_UI_SOCKET` | path of the overlay's control socket (the hotkey commands and the panel session of the text actions) instead of `$XDG_RUNTIME_DIR/dictate/ui.sock` |
 | `DICTATE_TEXT_SOCKET` | for the daemon: the socket of an own `dictate-text` instead of `$XDG_RUNTIME_DIR/dictate-text.sock` (see [AI post-processing](#ai-post-processing)) |
-| `DICTATE_ACTIONS_SOCKET` | for the daemon: the socket of an own `dictate-actions` instead of `$XDG_RUNTIME_DIR/dictate-actions.sock` (see [Text actions](#text-actions-on-the-selection)) |
+| `DICTATE_ACTIONS_SOCKET` | for the daemon and overlay: the socket of an own `dictate-actions` instead of `$XDG_RUNTIME_DIR/dictate-actions.sock` (see [Text actions](#text-actions-on-the-selection)) |
 | `DICTATE_SETTINGS_LOCK` | path of the settings window's lock file (one window at a time) instead of `$XDG_RUNTIME_DIR/dictate/settings.lock` |
 
 The sockets lie only in `$XDG_RUNTIME_DIR` (or where these variables say); without it the daemon, the overlay and the
@@ -1088,7 +1087,8 @@ leaving about 120 MB of CUDA context and about 0.2 % CPU from the CUDA driver th
   next release it can keep up to two engines loaded for [profiles with their own model](#model-per-profile).
 - `dictate-ui` (user service, Wayland session only; GTK 4 and gtk4-layer-shell, links neither Whisper nor CUDA) draws
   the overlay as a layer surface without focus that lets clicks through, detects holding the key from the keyboards'
-  key state, writes the text and hosts the panels for text actions, diagnosis and the command palette.
+  key state, writes the text and hosts diagnosis and the command palette.
+- `dictate-actions-panel` shows previews and results. The overlay reads the selection and handles Copy and Replace.
 - `dictate-hotkey` is the small client (no GTK) that the recording shortcuts start; `dictate-ui hold`, `toggle` and the
   other subcommands talk to the running `dictate-ui` the same way.
 - `dictate-settings` is the settings window (egui); it also talks to the daemon only through the socket.

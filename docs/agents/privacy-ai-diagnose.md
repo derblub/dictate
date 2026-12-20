@@ -34,7 +34,7 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
   nie an Daemon oder KI (trägt sie `x-kde-passwordManagerHint: secret`, wird nur der Hinweis gelesen und getippt).
   (2) Absicht `explain_clipboard` der Befehlspalette: CLIPBOARD wird nur auf diese ausdrückliche Absicht gelesen, mit
   gleicher Frist und Grenze wie PRIMARY (`actions::selection`); bis W7 tat das `dictate act grab --source clipboard`,
-  unter niri seit W5 nur `clip::read_clipboard_text` ← `Cmd::ReadClipboard` ← `OutTx::read_clipboard` ← `act::grab`
+  unter niri seit W5 nur `clip::read_clipboard_text` ← `Cmd::ReadClipboard` ← `OutTx::read_clipboard` ← `panel_link::start_read`
   (einziger Weg, Hinweis `secret` = leer). Der Daemon prüft Geheimnisse (Treffer + Cloud = gesperrt mit `describe`),
   speichert die Sitzung und gibt nur die Vorschau zurück; gesendet wird erst mit `act_run` nach Bestätigung im Panel.
   Inhalt nie loggen, nie in `history.rs`, nie ohne Vorschau senden. Keine Shell: ausgeführt wird nur per argv, nie über

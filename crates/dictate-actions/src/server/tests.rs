@@ -268,3 +268,20 @@ fn long_note_only_above_the_refine_target() {
     let n = long_note(200, 840).unwrap();
     assert!(n.contains("4.2 times") && n.contains("at most 3 times"), "{n}");
 }
+
+#[test]
+fn closing_an_old_panel_cannot_clear_a_newer_selection() {
+    let dir = Dir::new();
+    let config = dir.0.join("config.toml");
+    std::fs::write(&config, "[features]\nactions=true\n[ai]\nendpoint='http://127.0.0.1:1'\nmodel='test'\n").unwrap();
+    let a = Actions::new(Options::new(config)).unwrap();
+    let grab = || handle(br#"{"cmd":"act_grab","text":"example"}"#, &a, &|| None)["id"].as_str().unwrap().to_string();
+    let old = grab();
+    let new = grab();
+    let clear = |id: &str| handle(json!({"cmd":"act_clear","id":id}).to_string().as_bytes(), &a, &|| None);
+    clear(&old);
+    clear("invalid");
+    assert!(a.store.source(parse_id(&new).unwrap()).is_some());
+    clear(&new);
+    assert!(a.store.source(parse_id(&new).unwrap()).is_none());
+}

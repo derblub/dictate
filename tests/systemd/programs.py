@@ -89,6 +89,8 @@ COUNTER = itertools.count()
 
 def run(props, argv):
     env = {"PATH": "/usr/bin", "HOME": str(pathlib.Path.home()), "XDG_RUNTIME_DIR": u.runtime_dir(), "DBUS_SESSION_BUS_ADDRESS": f"unix:path={u.runtime_dir()}/bus", "LC_ALL": "C.UTF-8"}
+    if argv[0].endswith("/dictate-actions"):
+        env = {"PATH": "/usr/bin", "LC_ALL": "C.UTF-8"}
     if argv[0].endswith("/noctalia") and session_display():
         env["WAYLAND_DISPLAY"] = session_display()
     name = f"dictate-programs-{os.getpid()}-{next(COUNTER)}"
@@ -107,13 +109,24 @@ def main():
     ap.add_argument("--drop", action="append", default=[], help="leave this [Service] option out")
     ap.add_argument("--add", action="append", default=[], metavar="KEY=VALUE", help="one more option, after the unit's own")
     ap.add_argument("--diff", type=int, default=0, help="show up to N differing lines per command")
+    ap.add_argument("--panel-only", action="store_true", help="check the local panel executable without contacting desktop services")
     a = ap.parse_args()
     different = unstable = 0
-    for unit_name, commands in (("dictate", DAEMON), ("dictate-ui", UI)):
+    groups = (("dictate", DAEMON), ("dictate-ui", UI))
+    if a.panel_only:
+        # Exercise exec under the overlay restrictions. Empty stdin means no
+        # launch secret, so the child exits before GTK or any socket access.
+        folder = u.ROOT / "target/release"
+        for binary in ("dictate-actions", "dictate-actions-panel"):
+            if not os.access(folder / binary, os.X_OK):
+                sys.exit(f"Build {binary} in release mode first")
+        groups = (("dictate-ui", [[str(folder / "dictate-actions"), "open", "--from-overlay"]]),)
+
+    for unit_name, commands in groups:
         props = u.service_options(unit_name, drop=a.drop) + a.add
         print(f"# {unit_name}.service")
         for argv in commands:
-            path = f"/usr/bin/{argv[0]}"
+            path = argv[0] if a.panel_only else f"/usr/bin/{argv[0]}"
             label = " ".join(argv)[:70]
             if not os.access(path, os.X_OK):
                 print(f"skipped   {label} (not installed)")
@@ -121,7 +134,10 @@ def main():
             rc0, out0, err0 = run([], [path, *argv[1:]])
             rc1, out1, err1 = run(props, [path, *argv[1:]])
             l0, l1 = out0.splitlines(), out1.splitlines()
-            if (rc0, out0, err0) == (rc1, out1, err1):
+            if a.panel_only and (rc0 or rc1):
+                verdict = "DIFFERENT"
+                different += 1
+            elif (rc0, out0, err0) == (rc1, out1, err1):
                 verdict = "same"
             elif (rc0, shape(err0), shape(out0)) == (rc1, shape(err1), shape(out1)):
                 verdict = "varies"
