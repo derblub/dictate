@@ -38,6 +38,7 @@ pub mod decode;
 pub mod diagnose;
 pub mod engine;
 pub mod filter;
+pub mod frecency_migration;
 pub mod gain;
 /// The HTTP client lives in the leaf crate `dictate-net` (phase 1, block 3); the old path stays.
 pub use dictate_net as http;
