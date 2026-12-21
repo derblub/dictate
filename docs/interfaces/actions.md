@@ -165,7 +165,7 @@ server by its tests (`panel_link/tests.rs`); the tests of the program and of dic
 
 | Request | Fields | Reply |
 |---|---|---|
-| `panel_open` | `kind` (`actions`), `secret` | `session`, `source`, `lock_off`. For palette launches also `handoff`, `window`, `app`, `preselect` |
+| `panel_open` | `kind` (`actions`; the command palette's window uses `palette`, see [palette.md](palette.md#the-panel-session-on-uisock)), `secret` | `session`, `source`, `lock_off`. For palette launches also `handoff`, `window`, `app`, `preselect` |
 | `read` | none | `source` (`selection`, `clipboard` or `question`), `text` |
 | `chosen` | none | nothing. Record the first successful palette action after reading |
 | `settings` | none | nothing. Open the Actions page via the overlay |

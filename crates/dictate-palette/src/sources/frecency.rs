@@ -43,7 +43,8 @@
 //! `palette.json`, dem Namen der Farbdatei von Noctalia). Die Palette sieht diesen Ordner nicht
 //! (`InaccessiblePaths=-%S/dictate`) und fasst ihn nie an; der Daemon zieht eine alte Häufigkeit beim Start einmal herüber
 //! und leert die alte Datei (`frecency_migration` im Hauptpaket, Bedingungen und Tests dort). Beginnt die Palette vor dem
-//! Daemon, beginnt sie mit leerer Häufigkeit.
+//! Daemon, beginnt sie mit leerer Häufigkeit; hat der Daemon die Datei inzwischen angelegt, lädt der nächste Schreibvorgang
+//! sie zuerst (siehe „Reload before writing“ unten).
 //!
 //! **Bewertung** ([`Frecency::score`]): `Zähler × Gewicht(Alter der letzten Nutzung)`. Gewicht: jünger als 4 Stunden ×4,
 //! jünger als 1 Tag ×2, jünger als 1 Woche ×1, älter ×0,5 (wie `zoxide`, nur milder im Alter). Der Zähler wächst mit
