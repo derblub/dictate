@@ -178,25 +178,39 @@ impl Target {
         self.with_socket_then(req, f, |_| {})
     }
 
-    /// [`Target::with_socket`], and `then` sees the copy of the request that went to the program of the session once the
-    /// call is over and the copy is wiped (the tests look at it there; nothing else does).
+    /// [`Target::with_socket`], and `then` sees the copy of the request that went to the program of the session when the
+    /// copy has been wiped, on the way out of the call by any path (the tests look at it there; nothing else does).
     ///
     /// The copy is wiped as a whole ([`dictate_socket::panel::wipe_value`]), every string in it at any depth: a program
     /// takes whatever fields its requests have, and not only `text` (block 10a: `pal_resolve` and `pal_ask` carry the
     /// typed `input` and the `context` with window titles). A field that a later request adds is covered without a change
-    /// here. The request of a caller that named its own socket ([`Target::Socket`]) is the caller's; it wipes it.
+    /// here. A drop guard ([`Wiped`]) does it, so it holds for every way out: a reply, any [`Failure`], an early return
+    /// with `?` that a later change adds, and a panic in `f`. The request of a caller that named its own socket
+    /// ([`Target::Socket`]) is the caller's; it wipes it.
     fn with_socket_then(&self, req: &Value, f: impl FnOnce(&Path, &Value) -> Result<Value, Failure>, then: impl FnOnce(&Value)) -> Result<Value, Failure> {
         match self {
             Target::Socket(p) => f(p, req),
             Target::Session { sock, config } => {
-                let mut req = req.clone();
-                name_config(&mut req, config);
-                let r = f(sock, &req);
-                dictate_socket::panel::wipe_value(&mut req);
-                then(&req);
-                r
+                let mut copy = Wiped { value: req.clone(), then: Some(then) };
+                name_config(&mut copy.value, config);
+                f(sock, &copy.value)
             }
             Target::Off(f) => Err(f.clone()),
+        }
+    }
+}
+
+/// A copy of a request that is wiped when it drops, whatever way the call ends; `then` sees it after the wipe.
+struct Wiped<F: FnOnce(&Value)> {
+    value: Value,
+    then: Option<F>,
+}
+
+impl<F: FnOnce(&Value)> Drop for Wiped<F> {
+    fn drop(&mut self) {
+        dictate_socket::panel::wipe_value(&mut self.value);
+        if let Some(then) = self.then.take() {
+            then(&self.value);
         }
     }
 }
@@ -497,6 +511,62 @@ mod tests {
         );
         // the caller's own request is not touched: the copy was wiped, not the original
         assert_eq!(req["input"], "open my tax return");
+    }
+
+    /// A request that goes to the program of the session, with strings at several depths
+    fn secret_request() -> Value {
+        json!({"cmd": "pal_ask", "input": "open my tax return", "context": {"windows": [{"id": 4, "title": "Tax return 2026"}]}, "text": "selected words"})
+    }
+
+    /// The copy as `then` saw it after the wipe: every string empty, the rest as it was
+    fn assert_wiped(after: &Value) {
+        assert_eq!(
+            after,
+            &json!({"cmd": "", "input": "", "context": {"windows": [{"id": 4, "title": ""}]}, "text": "", "config": ""}),
+            "the copy must hold no string after the call"
+        );
+    }
+
+    /// The wipe does not depend on how the call ends (review of 10a, S2): a missing socket, an `ok: false` answer and a
+    /// panic in the call each leave a wiped copy.
+    #[test]
+    fn the_copy_is_wiped_when_the_call_fails() {
+        let config = PathBuf::from("/tmp/dictate-config.toml");
+        // no program behind the socket: `Failure::Missing`
+        let dir = PrivateDir(std::env::temp_dir().join(format!("dictate-tool-test-{}-missing", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::DirBuilder::new().mode(0o700).create(&dir.0).unwrap();
+        let target = Target::Session { sock: dir.0.join("none.sock"), config: config.clone() };
+        let mut after = None;
+        let r = target.with_socket_then(&secret_request(), |sock, sent| request(sock, sent, Duration::from_secs(5), None), |c| after = Some(c.clone()));
+        assert_eq!(r, Err(Failure::Missing));
+        assert_wiped(&after.expect("then ran"));
+
+        // the program answers `ok: false`: `Failure::Answer`
+        let (sock, _dir, t) = program("wipe-refused", vec![r#"{"ok":false,"error":"nope"}"#.into()]);
+        let target = Target::Session { sock, config: config.clone() };
+        let mut after = None;
+        let r = target.with_socket_then(&secret_request(), |sock, sent| request(sock, sent, Duration::from_secs(5), None), |c| after = Some(c.clone()));
+        t.join().unwrap();
+        assert_eq!(r, Err(Failure::Answer("nope".into())));
+        assert_wiped(&after.expect("then ran"));
+
+        // a panic in the call (for example in a relay closure) unwinds past the caller: the guard still wipes
+        let target = Target::Session { sock: dir.0.join("none.sock"), config };
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let seen_by_then = seen.clone();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = target.with_socket_then(
+                &secret_request(),
+                |_, sent| {
+                    assert_eq!(sent["input"], "open my tax return");
+                    panic!("the relay of a caller panicked")
+                },
+                move |c| *seen_by_then.lock().unwrap() = Some(c.clone()),
+            );
+        }));
+        assert!(unwound.is_err());
+        assert_wiped(seen.lock().unwrap().as_ref().expect("then ran during the unwind"));
     }
 
     /// A refused target sends nothing, so there is no copy and nothing to wipe.
