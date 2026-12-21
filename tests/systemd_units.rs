@@ -25,9 +25,9 @@
 // Program grant you additional permission to convey the resulting work.
 
 //! The three units of the programs without children (`dictate-text`, `dictate-actions`, `dictate-palette`) carry one
-//! hardening, and all three hide the state folder of the daemon (`InaccessiblePaths=-%S/dictate`, F3), and the palette adds exactly its
-//! own state folder (review of block 10b-1, F1, F2, F4). `tests/systemd/probe.py` measures what the options do in a user manager; this test pins the unit files against
-//! each other, so a line that goes missing from one of them (or is added to one) is found without the user manager.
+//! hardening, a literal list pinned here (review of block 10b-1, N1), and the palette adds exactly its own state folder
+//! (F1, F4). `tests/systemd/probe.py` measures what the options do in a user manager; this test needs no user manager, so a
+//! line that goes missing, is added or changes its value or its place in one of the files is found in CI.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -49,20 +49,60 @@ fn service(name: &str) -> Vec<(String, String)> {
     out
 }
 
-/// The hardening: every `[Service]` line except how the program starts (`Type`, `ExecStart`, `Restart`, `RestartSec`).
+/// The hardening: every `[Service]` line except how the program starts (`Type`, `ExecStart`, `Restart`, `RestartSec`), as
+/// `key=value` in the order of the file. The order counts: the two `SystemCallFilter` lines are an allow-list and a
+/// deny-list on top of it only in this order, and swapped they deny nothing that matters (review of block 10b-1, N1).
 fn hardening(name: &str) -> Vec<String> {
-    let mut lines: Vec<String> = service(name)
-        .into_iter()
-        .filter(|(k, _)| !["Type", "ExecStart", "Restart", "RestartSec"].contains(&k.as_str()))
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect();
-    lines.sort();
-    lines
+    service(name).into_iter().filter(|(k, _)| !["Type", "ExecStart", "Restart", "RestartSec"].contains(&k.as_str())).map(|(k, v)| format!("{k}={v}")).collect()
+}
+
+/// The hardening of `dictate-actions.service` (block 9), as a literal list: a change here is a decision of its own, made in
+/// this test and in the three units together, never a side effect of editing one unit. Comments in the unit files stay free.
+const BASELINE: &[&str] = &[
+    "NoNewPrivileges=yes",
+    "UMask=0077",
+    "LockPersonality=yes",
+    "RestrictSUIDSGID=yes",
+    "SystemCallArchitectures=native",
+    "ProtectSystem=strict",
+    "ProtectHome=read-only",
+    "PrivateTmp=yes",
+    "PrivateUsers=yes",
+    "PrivateDevices=yes",
+    "PrivateIPC=yes",
+    "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+    "RestrictNamespaces=yes",
+    "ProtectKernelTunables=yes",
+    "ProtectKernelModules=yes",
+    "ProtectKernelLogs=yes",
+    "ProtectControlGroups=yes",
+    "ProtectClock=yes",
+    "ProtectHostname=yes",
+    "ProtectProc=invisible",
+    "ProcSubset=pid",
+    "KeyringMode=private",
+    "RestrictRealtime=yes",
+    "MemoryDenyWriteExecute=yes",
+    "InaccessiblePaths=%t",
+    "InaccessiblePaths=-/run/dbus",
+    "InaccessiblePaths=-%S/dictate",
+    "TasksMax=128",
+    "MemoryMax=256M",
+    "LimitCORE=0",
+    "CapabilityBoundingSet=",
+    "SystemCallFilter=@system-service",
+    "SystemCallFilter=~@privileged @resources",
+    "SystemCallErrorNumber=EPERM",
+];
+
+fn baseline() -> Vec<String> {
+    BASELINE.iter().map(|l| l.to_string()).collect()
 }
 
 #[test]
-fn text_and_actions_have_the_same_hardening() {
-    assert_eq!(hardening("dictate-text"), hardening("dictate-actions"));
+fn text_and_actions_carry_the_literal_baseline_in_order() {
+    assert_eq!(hardening("dictate-actions"), baseline());
+    assert_eq!(hardening("dictate-text"), baseline());
 }
 
 #[test]
@@ -72,12 +112,12 @@ fn the_programs_hide_the_state_folder_of_the_daemon() {
     }
 }
 
+/// The palette is the baseline with its own state folder right after `MemoryDenyWriteExecute`, nothing else.
 #[test]
-fn the_palette_is_the_actions_hardening_plus_its_own_state_folder() {
-    let mut expected = hardening("dictate-actions");
-    expected.push("StateDirectory=dictate-palette".into());
-    expected.push("StateDirectoryMode=0700".into());
-    expected.sort();
+fn the_palette_is_the_baseline_plus_its_own_state_folder() {
+    let mut expected = baseline();
+    let at = expected.iter().position(|l| l == "MemoryDenyWriteExecute=yes").unwrap() + 1;
+    expected.splice(at..at, ["StateDirectory=dictate-palette".to_string(), "StateDirectoryMode=0700".to_string()]);
     assert_eq!(hardening("dictate-palette"), expected);
 }
 
