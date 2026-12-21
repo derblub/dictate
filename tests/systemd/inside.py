@@ -227,7 +227,7 @@ def private_file_in(directory):
 
 print("# options")
 probe("write in the home directory (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/{TAG}"))
-probe(f"write in {SYSTEM_DIR} (ProtectSystem=strict)", lambda: write_remove(f"{SYSTEM_DIR}/{TAG}"))
+probe("write in a system directory (ProtectSystem=strict)", lambda: write_remove(f"{SYSTEM_DIR}/{TAG}"))
 probe("write in the runtime directory outside its own (ProtectHome=read-only)", lambda: write_remove(f"{RUNTIME}/{TAG}"))
 probe("the host's /tmp (PrivateTmp)", hosts_tmp)
 probe("new user namespace (RestrictNamespaces)", lambda: check(libc.unshare(0x10000000)))
