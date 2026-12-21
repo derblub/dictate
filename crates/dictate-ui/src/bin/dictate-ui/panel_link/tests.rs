@@ -31,7 +31,8 @@ use super::*;
 use crate::link::CtlServer;
 use crate::output::Still;
 use crate::test_dir::TestDir;
-use dictate_socket::panel::{Link, LinkErr, KIND_ACTIONS};
+use crate::ui::panel_link::Kind;
+use dictate_socket::panel::{Event as PanelEvent, Handoff, HandoffKind, Link, LinkErr, VoiceState, KIND_ACTIONS, KIND_PALETTE, NOT_ALLOWED};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -48,7 +49,12 @@ fn dir(tag: &str) -> TestDir {
 }
 
 fn issue_ticket(slot: &TicketSlot, pid: u32, secret: &str, until: Instant) {
+    issue_ticket_of(slot, Kind::Actions, pid, secret, until);
+}
+
+fn issue_ticket_of(slot: &TicketSlot, kind: Kind, pid: u32, secret: &str, until: Instant) {
     let start = crate::launch::Start {
+        kind,
         source: Source::Selection,
         question: SecretText::default(),
         meta: serde_json::json!({"source": "selection", "lock_off": false}),
@@ -69,12 +75,37 @@ fn main_thread(rx: async_channel::Receiver<Msg>, tx: async_channel::Sender<Msg>,
 }
 
 fn main_thread_with_focus(rx: async_channel::Receiver<Msg>, tx: async_channel::Sender<Msg>, focused_pid: Arc<AtomicU32>, ticket: TicketSlot) -> Log {
+    main_thread_pushing(rx, tx, focused_pid, ticket, None)
+}
+
+/// As [`main_thread_with_focus`], and the events that arrive on `pushes` are pushed to the open palette session
+/// ([`Sessions::push`]), as the overlay does for the voice events of its recording
+fn main_thread_pushing(
+    rx: async_channel::Receiver<Msg>,
+    tx: async_channel::Sender<Msg>,
+    focused_pid: Arc<AtomicU32>,
+    ticket: TicketSlot,
+    pushes: Option<std::sync::mpsc::Receiver<PanelEvent>>,
+) -> Log {
     let log: Log = Arc::default();
     let rec = log.clone();
     std::thread::spawn(move || {
         let mut s = Sessions::default();
         let current = s.current();
-        while let Ok(m) = rx.recv_blocking() {
+        loop {
+            let m = match rx.try_recv() {
+                Ok(m) => m,
+                Err(async_channel::TryRecvError::Closed) => break,
+                Err(async_channel::TryRecvError::Empty) => {
+                    if let Some(p) = &pushes {
+                        while let Ok(e) = p.try_recv() {
+                            s.push(e);
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                }
+            };
             let effects = match m {
                 Msg::Link(m) => {
                     let mut guard = ticket.lock().unwrap();
@@ -110,6 +141,13 @@ fn main_thread_with_focus(rx: async_channel::Receiver<Msg>, tx: async_channel::S
                     }
                     Effect::Replace { text, window } => rec.push(format!("replace {window} {}", text.as_str())),
                     Effect::CloseOwn => rec.push("close own".into()),
+                    Effect::StartShown { id, pid } => {
+                        let res = shown_task(pid, &|app, p| Ok(app == dictate_gtk_panel::APP_ID && p == focused_pid.load(Ordering::SeqCst)));
+                        let _ = tx.send_blocking(Msg::Link(LinkMsg::ShownDone { id, res }));
+                    }
+                    Effect::Notice { text, error } => rec.push(format!("notice {} {}", if error { "error" } else { "info" }, text.as_str())),
+                    Effect::VoiceCancel => rec.push("voice cancel".into()),
+                    Effect::Handoff(h) => rec.push(format!("handoff {} {}", h.intent, h.target_id)),
                     other => panic!("written by Sessions: {other:?}"),
                 }
             }
@@ -135,7 +173,12 @@ fn is_open_reply(line: &str) -> bool {
 }
 
 /// The requests of a session, each as a first line
-const REQUESTS: [&str; 6] = [
+const REQUESTS: [&str; 11] = [
+    r#"{"cmd":"shown"}"#,
+    r#"{"cmd":"leaving"}"#,
+    r#"{"cmd":"voice_cancel"}"#,
+    r#"{"cmd":"notice","text":"x","error":false}"#,
+    r#"{"cmd":"handoff","handoff":"ask","target_id":"id","question":"q"}"#,
     r#"{"cmd":"read"}"#,
     r#"{"cmd":"replace","window":7,"text":"neu"}"#,
     r#"{"cmd":"copy","text":"neu"}"#,
@@ -181,12 +224,233 @@ fn each_request_is_refused_without_a_session() {
 fn each_request_is_refused_from_another_uid() {
     let (_d, path, _server, _tx, rx) = server("otheruid", dictate_socket::own_uid().wrapping_add(1));
     let open = r#"{"cmd":"panel_open","kind":"actions"}"#;
-    for line in REQUESTS.iter().copied().chain([open]) {
+    let open_palette = r#"{"cmd":"panel_open","kind":"palette"}"#;
+    for line in REQUESTS.iter().copied().chain([open, open_palette]) {
         assert_eq!(raw(&path, line), format!("error {}", crate::protocol::peer::REFUSED));
     }
     let e = Link::open(&path, KIND_ACTIONS, |_| {}).err().expect("refused");
     assert_eq!(e, LinkErr::Refused(crate::protocol::peer::REFUSED.to_string()));
     assert!(rx.try_recv().is_err(), "a request of another uid must not reach the main thread");
+}
+
+fn open_palette(
+    path: &Path,
+    slot: &TicketSlot,
+    on_closed: impl Fn(&str) + Send + 'static,
+    on_event: impl Fn(PanelEvent) + Send + 'static,
+) -> Result<Link, LinkErr> {
+    issue_ticket_of(slot, Kind::Palette, std::process::id(), TEST_SECRET, Instant::now() + crate::launch::WAIT);
+    Link::launched_as(path, KIND_PALETTE, SecretText::new(TEST_SECRET.into()), on_closed, on_event)
+}
+
+/// The block-10c-1 palette session on the real socket with a ticket of its kind: the window is shown only when it has the
+/// focus, a notice and the handoff come only from a verified window, and the handoff ends the session in one step
+#[test]
+fn a_palette_session_shows_notices_and_hands_over() {
+    let (_d, path, _server, tx, rx) = server("palette", dictate_socket::own_uid());
+    let ticket: TicketSlot = Arc::default();
+    let focused = Arc::new(AtomicU32::new(std::process::id().wrapping_add(1)));
+    let log = main_thread_with_focus(rx, tx, focused.clone(), ticket.clone());
+    let (closed, on_closed) = closed_log();
+    let mut link = open_palette(&path, &ticket, on_closed, |_| {}).unwrap();
+    assert!(link.session() > 0);
+    // not verified yet: nothing to say, nothing to hand over
+    let handoff = || Handoff {
+        kind: HandoffKind::Ask { question: SecretText::new("what is a monad?".into()) },
+        window: Some(9),
+        app: Some("firefox".into()),
+        target_id: SecretText::new("target-1".into()),
+    };
+    assert_eq!(link.notice(SecretText::new("x".into()), false).unwrap_err(), LinkErr::Refused("the window was not shown".into()));
+    assert_eq!(link.handoff(handoff()).unwrap_err(), LinkErr::Refused("the window was not shown".into()));
+    // the panel window does not have the focus: refused, and it may ask again
+    assert_eq!(link.shown().unwrap_err(), LinkErr::Refused("The panel window does not have the focus".into()));
+    focused.store(std::process::id(), Ordering::SeqCst);
+    link.shown().unwrap();
+    assert_eq!(link.shown().unwrap_err(), LinkErr::Refused("the window was shown already".into()));
+    // the kinds are apart: no text, no clipboard, no typing
+    assert_eq!(link.read().unwrap_err(), LinkErr::Refused(NOT_ALLOWED.into()));
+    assert_eq!(link.copy(SecretText::new("x".into())).unwrap_err(), LinkErr::Refused(NOT_ALLOWED.into()));
+    assert_eq!(link.replace(7, SecretText::new("x".into())).unwrap_err(), LinkErr::Refused(NOT_ALLOWED.into()));
+    link.notice(SecretText::new("Command palette: done".into()), true).unwrap();
+    // a handoff with a name that is no text action is refused and the session stays
+    let bad = Handoff { kind: HandoffKind::TextAction { action: "rm-rf".into() }, window: None, app: None, target_id: SecretText::new("t".into()) };
+    assert_eq!(link.handoff(bad).unwrap_err(), LinkErr::Refused("Unknown text action".into()));
+    link.handoff(handoff()).unwrap();
+    // the session is over with the reply: every later request is closed
+    wait_for(&log, &["output blocked true", "notice error Command palette: done", "output blocked false", "voice cancel", "handoff ask target-1"]);
+    wait_for_closed(&closed, "hangup");
+    assert_eq!(link.shown().unwrap_err(), LinkErr::Closed("hangup".into()));
+    // a new session opens at once
+    open_palette(&path, &ticket, |_| {}, |_| {}).unwrap().close();
+}
+
+fn wait_for_closed(log: &Log, want: &str) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while log.lock().unwrap().is_empty() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(log.lock().unwrap().first().map(String::as_str), Some(want));
+}
+
+/// A ticket opens only the kind of session it was issued for, whichever way round, and a refusal burns nothing
+#[test]
+fn a_ticket_opens_only_its_own_kind_of_session() {
+    let (_d, path, _server, tx, rx) = server("ticketkind", dictate_socket::own_uid());
+    let ticket: TicketSlot = Arc::default();
+    let _log = main_thread(rx, tx, std::process::id(), ticket.clone());
+    issue_ticket_of(&ticket, Kind::Actions, std::process::id(), TEST_SECRET, Instant::now() + crate::launch::WAIT);
+    let e = Link::launched_as(&path, KIND_PALETTE, SecretText::new(TEST_SECRET.into()), |_| {}, |_| {}).err().expect("refused");
+    assert_eq!(e, LinkErr::Refused(wire::NO_SESSION.into()), "an actions ticket opens no palette session");
+    // the ticket is still there for its own kind
+    Link::launched(&path, SecretText::new(TEST_SECRET.into()), |_| {}).unwrap().close();
+    issue_ticket_of(&ticket, Kind::Palette, std::process::id(), TEST_SECRET, Instant::now() + crate::launch::WAIT);
+    let e = Link::launched(&path, SecretText::new(TEST_SECRET.into()), |_| {}).err().expect("refused");
+    assert_eq!(e, LinkErr::Refused(wire::NO_SESSION.into()), "a palette ticket opens no actions session");
+    Link::launched_as(&path, KIND_PALETTE, SecretText::new(TEST_SECRET.into()), |_| {}, |_| {}).unwrap().close();
+}
+
+/// The actions session may send none of the palette's requests, on the wire, and nothing changes
+#[test]
+fn an_actions_session_cannot_send_the_requests_of_the_palette() {
+    let (_d, path, _server, tx, rx) = server("actionsnotpalette", dictate_socket::own_uid());
+    let ticket: TicketSlot = Arc::default();
+    let log = main_thread(rx, tx, std::process::id(), ticket.clone());
+    let mut link = open_admitted(&path, &ticket, |_| {}).unwrap();
+    assert_eq!(link.shown().unwrap_err(), LinkErr::Refused(NOT_ALLOWED.into()));
+    assert_eq!(link.leaving().unwrap_err(), LinkErr::Refused(NOT_ALLOWED.into()));
+    assert_eq!(link.voice_cancel().unwrap_err(), LinkErr::Refused(NOT_ALLOWED.into()));
+    assert_eq!(link.notice(SecretText::new("x".into()), false).unwrap_err(), LinkErr::Refused(NOT_ALLOWED.into()));
+    let h = Handoff { kind: HandoffKind::ExplainClipboard, window: None, app: None, target_id: SecretText::new("t".into()) };
+    assert_eq!(link.handoff(h).unwrap_err(), LinkErr::Refused(NOT_ALLOWED.into()));
+    // and the session works as before
+    let (_, text) = link.read().unwrap();
+    assert_eq!(text.as_str(), "hallo welt");
+    link.close();
+    wait_for(&log, &["output blocked true", "output blocked false"]);
+}
+
+/// Voice events reach the panel in order while the session takes the recording, stop at `leaving`, and a cancel by the panel
+/// or the end of the session reaches the overlay's main thread
+#[test]
+fn the_voice_events_are_pushed_until_the_panel_is_leaving() {
+    let (_d, path, _server, tx, rx) = server("voice", dictate_socket::own_uid());
+    let ticket: TicketSlot = Arc::default();
+    let (push, pushes) = std::sync::mpsc::channel::<PanelEvent>();
+    let log = main_thread_pushing(rx, tx, Arc::new(AtomicU32::new(std::process::id())), ticket.clone(), Some(pushes));
+    let events: Arc<Mutex<Vec<String>>> = Arc::default();
+    let rec = events.clone();
+    let on_event = move |e: PanelEvent| {
+        rec.lock().unwrap().push(match &e {
+            PanelEvent::VoiceState(s) => format!("state {}", s.as_str()),
+            PanelEvent::VoicePartial { stable, tail } => format!("partial {}|{}", stable.as_str(), tail.as_str()),
+            PanelEvent::VoiceLevel(l) => format!("level {l}"),
+            PanelEvent::VoiceFinal { text } => format!("final {}", text.as_str()),
+        });
+    };
+    let mut link = open_palette(&path, &ticket, |_| {}, on_event).unwrap();
+    link.shown().unwrap();
+    let wait_events = |want: &[&str]| {
+        let until = Instant::now() + Duration::from_secs(10);
+        while *events.lock().unwrap() != want && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(*events.lock().unwrap(), want);
+    };
+    push.send(PanelEvent::VoiceState(VoiceState::Listening)).unwrap();
+    push.send(PanelEvent::VoicePartial { stable: SecretText::new("hallo".into()), tail: SecretText::new("wel".into()) }).unwrap();
+    push.send(PanelEvent::VoiceLevel(0.5)).unwrap();
+    push.send(PanelEvent::VoiceFinal { text: SecretText::new("hallo welt".into()) }).unwrap();
+    wait_events(&["state listening", "partial hallo|wel", "level 0.5", "final hallo welt"]);
+    // a cancel by the panel reaches the main thread (the recording is discarded), the session stays
+    link.voice_cancel().unwrap();
+    // the panel is leaving: nothing is pushed any more (the request is answered after the push before it was written)
+    link.leaving().unwrap();
+    push.send(PanelEvent::VoiceState(VoiceState::Finalizing)).unwrap();
+    push.send(PanelEvent::VoiceFinal { text: SecretText::new("zu spät".into()) }).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(events.lock().unwrap().len(), 4, "no event after `leaving`: {:?}", events.lock().unwrap());
+    link.close();
+    // cancel by the panel, cancel by `leaving`, and the end of the session
+    wait_for(&log, &["output blocked true", "voice cancel", "voice cancel", "output blocked false", "voice cancel"]);
+}
+
+/// No text of a pushed event reaches an actions session, and a hang-up of the panel cancels the recording
+#[test]
+fn a_hang_up_of_the_palette_cancels_its_recording_and_an_actions_session_gets_no_event() {
+    let (_d, path, _server, tx, rx) = server("voicehangup", dictate_socket::own_uid());
+    let ticket: TicketSlot = Arc::default();
+    let (push, pushes) = std::sync::mpsc::channel::<PanelEvent>();
+    let log = main_thread_pushing(rx, tx, Arc::new(AtomicU32::new(std::process::id())), ticket.clone(), Some(pushes));
+    let events: Arc<Mutex<usize>> = Arc::default();
+    let rec = events.clone();
+    // an actions session takes no recording
+    let a = open_admitted(&path, &ticket, |_| {}).unwrap();
+    push.send(PanelEvent::VoiceFinal { text: SecretText::new("geheim".into()) }).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    drop(a);
+    let mut link = open_palette(&path, &ticket, |_| {}, move |_| *rec.lock().unwrap() += 1).unwrap();
+    link.shown().unwrap();
+    assert_eq!(*events.lock().unwrap(), 0, "the text of the event went nowhere");
+    drop(link);
+    wait_for(&log, &["output blocked true", "output blocked false", "output blocked true", "output blocked false", "voice cancel"]);
+}
+
+/// The queue of pushed events is bounded: the running text and the level are dropped while the panel does not read, and the
+/// state and the final text are not
+#[test]
+fn a_panel_that_does_not_read_cannot_grow_the_queue_without_a_bound() {
+    let (otx, orx) = mpsc::channel();
+    let w = Writer { tx: otx, queued: Arc::default() };
+    for i in 0..1000 {
+        w.event(&PanelEvent::VoiceLevel(i as f32 / 1000.0));
+        w.event(&PanelEvent::VoicePartial { stable: SecretText::new("a".into()), tail: SecretText::new("b".into()) });
+    }
+    assert_eq!(orx.try_iter().count(), MAX_QUEUED_EVENTS, "nothing was written, so the queue stopped at its bound");
+    w.event(&PanelEvent::VoiceState(VoiceState::Finalizing));
+    w.event(&PanelEvent::VoiceFinal { text: SecretText::new("fertig".into()) });
+    assert_eq!(orx.try_iter().count(), 2, "the state and the final text are never dropped");
+}
+
+/// A session that ends (lock, close) leaves nothing of the handoff question behind
+#[test]
+fn the_question_of_a_handoff_is_wiped_when_the_session_ends() {
+    for end in ["lock", "close", "hang-up"] {
+        let mut s = Sessions::default();
+        let (otx, _orx) = mpsc::channel();
+        let start =
+            crate::launch::Start { kind: Kind::Actions, source: Source::Question, question: SecretText::new("secret q".into()), meta: serde_json::json!({}) };
+        let mut slot = Some(crate::launch::Ticket::for_test(10, SecretText::new(TEST_SECRET.into()), Instant::now() + crate::launch::WAIT, start));
+        let open = LinkMsg::Open {
+            id: 1,
+            pid: 10,
+            kind: KIND_ACTIONS.into(),
+            secret: SecretText::new(TEST_SECRET.into()),
+            out: Writer { tx: otx, queued: Arc::default() },
+        };
+        assert_eq!(s.admit(&mut slot, open, false, false).0, Some(1));
+        assert_eq!(s.start.question.as_str(), "secret q");
+        match end {
+            "lock" => drop(s.lock()),
+            "close" => drop(s.handle(LinkMsg::Req { id: 1, req: Request::Close }, false, false)),
+            _ => drop(s.handle(LinkMsg::Gone { id: 1, idle: false }, false, false)),
+        }
+        assert!(s.start.question.as_str().is_empty(), "{end}: the question is wiped");
+    }
+}
+
+/// `shown` asks for the panel window (`app_id` of `dictate-gtk-panel`) of the session's process
+#[test]
+fn shown_asks_for_the_panel_window_of_the_session_process() {
+    let asked = std::cell::RefCell::new(Vec::new());
+    let res = shown_task(4242, &|app, pid| {
+        asked.borrow_mut().push((app.to_string(), pid));
+        Ok(true)
+    });
+    assert_eq!(res, Ok(()));
+    assert_eq!(*asked.borrow(), [(dictate_gtk_panel::APP_ID.to_string(), 4242)]);
+    assert_eq!(shown_task(4242, &|_, _| Ok(false)), Err("The panel window does not have the focus".to_string()));
+    assert_eq!(shown_task(4242, &|_, _| Err("no niri".into())), Err("Cannot check the panel window over niri".to_string()));
 }
 
 #[test]
@@ -549,6 +813,7 @@ fn a_failed_read_preserves_the_question_for_a_retry() {
     let (_d, path, _server, tx, rx) = server("question-retry", dictate_socket::own_uid());
     let ticket: TicketSlot = Arc::default();
     let start = crate::launch::Start {
+        kind: Kind::Actions,
         source: Source::Question,
         question: SecretText::new("what is a monad?".into()),
         meta: serde_json::json!({"source": "question", "handoff": true, "lock_off": false}),
@@ -571,11 +836,18 @@ fn a_failed_read_preserves_the_question_for_a_retry() {
     // unit check: ReadDone(Ok) wipes start.question while ReadDone(Err) preserves it
     let mut s = Sessions::default();
     let (otx, _orx) = mpsc::channel();
-    let start = crate::launch::Start { source: Source::Question, question: SecretText::new("secret q".into()), meta: serde_json::json!({}) };
+    let start =
+        crate::launch::Start { kind: Kind::Actions, source: Source::Question, question: SecretText::new("secret q".into()), meta: serde_json::json!({}) };
     let mut slot = Some(crate::launch::Ticket::for_test(10, SecretText::new(TEST_SECRET.into()), Instant::now() + crate::launch::WAIT, start));
     let (opened, _) = s.admit(
         &mut slot,
-        LinkMsg::Open { id: 1, pid: 10, kind: KIND_ACTIONS.into(), secret: SecretText::new(TEST_SECRET.into()), out: Writer(otx) },
+        LinkMsg::Open {
+            id: 1,
+            pid: 10,
+            kind: KIND_ACTIONS.into(),
+            secret: SecretText::new(TEST_SECRET.into()),
+            out: Writer { tx: otx, queued: Arc::default() },
+        },
         false,
         false,
     );

@@ -50,7 +50,7 @@
 //! Texts are [`SecretText`] and never logged.
 
 use dictate_guard::SecretText;
-use dictate_socket::panel::{Closed, Handoff, Request, KIND_ACTIONS, KIND_PALETTE, NOT_ALLOWED};
+use dictate_socket::panel::{Closed, Request, KIND_ACTIONS, KIND_PALETTE, NOT_ALLOWED};
 
 /// The kind of a panel session
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +95,22 @@ pub enum Reply {
         text: SecretText,
     },
     Error(String),
+}
+
+/// A handoff of the palette's panel, checked: the panel that takes over, the window that had the focus before the palette
+/// opened, and the target for the deferred `pal_chosen`. `Debug` shows only the intent
+pub struct Handover {
+    pub handoff: crate::pal_exec::Handoff,
+    pub intent: &'static str,
+    pub window: Option<u64>,
+    pub app: Option<String>,
+    pub target_id: String,
+}
+
+impl std::fmt::Debug for Handover {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Handover").field("intent", &self.intent).finish_non_exhaustive()
+    }
 }
 
 /// What the overlay carries out
@@ -154,7 +170,7 @@ pub enum Effect {
     VoiceCancel,
     /// The palette hands over to another panel. The session has ended already (in the same step), so the overlay may
     /// open the other panel at once
-    Handoff(Handoff),
+    Handoff(Handover),
     /// Type `text` into `window` (an output job, as the Replace of the built-in panel)
     Replace {
         text: SecretText,
@@ -282,10 +298,16 @@ impl PanelLink {
             Request::Notice { .. } | Request::Handoff(_) if s.shown != Shown::Done => error("the window was not shown"),
             Request::Notice { text, error } => vec![Effect::Notice { text, error }, Effect::Reply { id, reply: Reply::Ok }],
             Request::Handoff(h) => {
+                // the same fixed sets as the built-in palette; a refused handoff leaves the session as it was
+                let handoff = match crate::pal_exec::Handoff::from_wire(&h.kind) {
+                    Ok(handoff) => handoff,
+                    Err(e) => return error(e),
+                };
+                let handover = Handover { handoff, intent: h.kind.intent(), window: h.window, app: h.app.clone(), target_id: h.target_id.as_str().to_string() };
                 // the session ends in this step: the overlay opens the other panel after it, with no request in between
                 let mut out = s.released();
                 self.cur = None;
-                out.extend([Effect::Reply { id, reply: Reply::Ok }, Effect::End { id }, Effect::Handoff(h)]);
+                out.extend([Effect::Reply { id, reply: Reply::Ok }, Effect::End { id }, Effect::Handoff(handover)]);
                 out
             }
             Request::Chosen if s.read != Read::Done => error("nothing was read in this session"),
@@ -444,7 +466,7 @@ mod tests {
                 Effect::StartShown { id, pid } => format!("start shown {id} {pid}"),
                 Effect::Notice { text, error } => format!("notice {} {}", if *error { "error" } else { "info" }, text.as_str()),
                 Effect::VoiceCancel => "voice cancel".into(),
-                Effect::Handoff(h) => format!("handoff {}", h.kind.intent()),
+                Effect::Handoff(h) => format!("handoff {}", h.intent),
             })
             .collect()
     }
@@ -546,7 +568,7 @@ mod tests {
 #[cfg(test)]
 mod palette_tests {
     use super::*;
-    use dictate_socket::panel::HandoffKind;
+    use dictate_socket::panel::{Handoff, HandoffKind};
 
     fn text(s: &str) -> SecretText {
         SecretText::new(s.into())
@@ -572,7 +594,7 @@ mod palette_tests {
                 Effect::StartShown { id, pid } => format!("start shown {id} {pid}"),
                 Effect::Notice { text, error } => format!("notice {} {}", if *error { "error" } else { "info" }, text.as_str()),
                 Effect::VoiceCancel => "voice cancel".into(),
-                Effect::Handoff(h) => format!("handoff {}", h.kind.intent()),
+                Effect::Handoff(h) => format!("handoff {}", h.intent),
                 other => format!("{other:?}"),
             })
             .collect()

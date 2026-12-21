@@ -463,6 +463,31 @@ pub enum Handoff {
     Diagnose { profile: Option<&'static str>, unit: Option<String>, container: Option<String> },
 }
 
+impl Handoff {
+    /// The handoff that a palette panel asks for over `ui.sock` (block 10c-1), checked against the same fixed sets as
+    /// the built-in palette: the text action must be a built-in one, the profile one of the diagnosis. The error names
+    /// no content
+    pub fn from_wire(kind: &dictate_socket::panel::HandoffKind) -> Result<Handoff, &'static str> {
+        use dictate_socket::panel::HandoffKind as K;
+        Ok(match kind {
+            K::Ask { question } if question.as_str().trim().is_empty() => return Err("Nothing to ask"),
+            K::Ask { question } => Handoff::Ask { question: question.as_str().to_string() },
+            K::TextAction { action } => {
+                Handoff::TextAction { action: dictate_config::actions::BUILTIN.iter().find(|b| b.name == action).ok_or("Unknown text action")?.name }
+            }
+            K::ExplainClipboard => Handoff::ExplainClipboard,
+            K::Diagnose { profile, unit, container } => Handoff::Diagnose {
+                profile: match profile {
+                    None => None,
+                    Some(p) => Some(*DIAG_PROFILES.iter().find(|x| **x == p.as_str()).ok_or("Unknown diagnosis profile")?),
+                },
+                unit: unit.as_ref().map(|t| t.as_str().to_string()),
+                container: container.as_ref().map(|t| t.as_str().to_string()),
+            },
+        })
+    }
+}
+
 /// Ergebnis einer Ausführung
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {

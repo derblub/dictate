@@ -28,6 +28,7 @@
 //! (no network, read-only home) and receives only a random ticket on stdin.
 //! No selection, question or other user data crosses the process boundary here.
 use crate::link::Msg;
+use crate::ui::panel_link::Kind;
 use dictate_guard::{wipe_bytes, SecretText};
 use dictate_protocol::Source;
 use std::io::{Read, Write};
@@ -35,13 +36,15 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub struct Start {
+    /// Which panel to launch, and which kind of session its ticket opens (block 10c-1)
+    pub kind: Kind,
     pub source: Source,
     pub question: SecretText,
     pub meta: serde_json::Value,
 }
 impl Default for Start {
     fn default() -> Self {
-        Self { source: Source::Selection, question: SecretText::default(), meta: serde_json::json!({}) }
+        Self { kind: Kind::Actions, source: Source::Selection, question: SecretText::default(), meta: serde_json::json!({}) }
     }
 }
 
@@ -59,9 +62,12 @@ impl Ticket {
     }
 }
 
-pub fn redeem(slot: &mut Option<Ticket>, pid: u32, secret: &SecretText) -> Option<Start> {
+/// Redeem the ticket for a `panel_open` of `kind` (the wire name) from process `pid` with `secret`. The ticket belongs to
+/// one kind of session: a ticket of the text actions never opens a palette session, nor the other way round. A refusal
+/// keeps the ticket, so the program that was launched may still ask for the right kind
+pub fn redeem(slot: &mut Option<Ticket>, pid: u32, secret: &SecretText, kind: &str) -> Option<Start> {
     let t = slot.as_ref()?;
-    if pid != t.pid || Instant::now() >= t.until || t.secret.as_str() != secret.as_str() {
+    if pid != t.pid || Instant::now() >= t.until || t.secret.as_str() != secret.as_str() || t.start.kind.wire() != kind {
         return None;
     }
     slot.take().map(|t| t.start)
@@ -69,7 +75,17 @@ pub fn redeem(slot: &mut Option<Ticket>, pid: u32, secret: &SecretText) -> Optio
 
 pub const WAIT: Duration = Duration::from_secs(10);
 
-pub fn launch(start: Start, tx: async_channel::Sender<Msg>) -> std::io::Result<Ticket> {
+/// The program of a kind of panel: a fixed name next to the overlay, never anything from a request
+fn program(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Actions => "dictate-actions",
+        Kind::Palette => "dictate-palette",
+    }
+}
+
+/// Launch the panel of `start.kind`. `fake_programs` (the overlay's `--fake-programs`) goes to the palette's program
+/// only, which resolves the programs of its commands there; the text actions run no program of the user's
+pub fn launch(start: Start, fake_programs: Option<&std::path::Path>, tx: async_channel::Sender<Msg>) -> std::io::Result<Ticket> {
     let mut random = vec![0u8; 32];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
     let mut code = String::with_capacity(64);
@@ -79,8 +95,13 @@ pub fn launch(start: Start, tx: async_channel::Sender<Msg>) -> std::io::Result<T
     }
     wipe_bytes(&mut random);
     let secret = SecretText::new(code);
-    let exe = std::env::current_exe()?.with_file_name("dictate-actions");
-    let mut child = Command::new(exe).args(["open", "--from-overlay"]).stdin(Stdio::piped()).spawn()?;
+    let exe = std::env::current_exe()?.with_file_name(program(start.kind));
+    let mut command = Command::new(exe);
+    command.args(["open", "--from-overlay"]);
+    if let (Kind::Palette, Some(dir)) = (start.kind, fake_programs) {
+        command.arg("--fake-programs").arg(dir);
+    }
+    let mut child = command.stdin(Stdio::piped()).spawn()?;
     let pid = child.id();
     let mut input = child.stdin.take().unwrap();
     std::thread::spawn(move || {
@@ -95,10 +116,27 @@ pub fn launch(start: Start, tx: async_channel::Sender<Msg>) -> std::io::Result<T
 fn ticket_is_private_expires_and_cannot_be_replayed() {
     let key = SecretText::new("example".into());
     let mut slot = Some(Ticket { pid: 42, secret: SecretText::new(key.as_str().into()), until: Instant::now() + WAIT, start: Start::default() });
-    assert!(redeem(&mut slot, 41, &key).is_none());
-    assert!(redeem(&mut slot, 42, &SecretText::default()).is_none());
-    assert!(redeem(&mut slot, 42, &key).is_some());
-    assert!(redeem(&mut slot, 42, &key).is_none());
+    assert!(redeem(&mut slot, 41, &key, "actions").is_none());
+    assert!(redeem(&mut slot, 42, &SecretText::default(), "actions").is_none());
+    assert!(redeem(&mut slot, 42, &key, "actions").is_some());
+    assert!(redeem(&mut slot, 42, &key, "actions").is_none());
     let mut expired = Some(Ticket { pid: 42, secret: SecretText::new(key.as_str().into()), until: Instant::now(), start: Start::default() });
-    assert!(redeem(&mut expired, 42, &key).is_none());
+    assert!(redeem(&mut expired, 42, &key, "actions").is_none());
+}
+
+/// Block 10c-1: a ticket opens only the kind of session it was issued for; a refusal keeps the ticket for the right kind
+#[test]
+fn a_ticket_belongs_to_one_kind_of_session() {
+    let key = SecretText::new("example".into());
+    let ticket =
+        |kind| Some(Ticket { pid: 42, secret: SecretText::new(key.as_str().into()), until: Instant::now() + WAIT, start: Start { kind, ..Start::default() } });
+    let mut actions = ticket(Kind::Actions);
+    assert!(redeem(&mut actions, 42, &key, "palette").is_none(), "an actions ticket opens no palette session");
+    assert!(redeem(&mut actions, 42, &key, "other").is_none());
+    assert!(redeem(&mut actions, 42, &key, "actions").is_some(), "the refusals kept the ticket");
+    let mut palette = ticket(Kind::Palette);
+    assert!(redeem(&mut palette, 42, &key, "actions").is_none(), "a palette ticket opens no actions session");
+    assert_eq!(redeem(&mut palette, 42, &key, "palette").map(|s| s.kind), Some(Kind::Palette));
+    assert_eq!(program(Kind::Actions), "dictate-actions");
+    assert_eq!(program(Kind::Palette), "dictate-palette");
 }

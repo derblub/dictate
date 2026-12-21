@@ -56,11 +56,13 @@ use crate::ui::last_text::LastText;
 use crate::ui::output::{OutCfg, Queue};
 use crate::ui::pal_exec::{ExecCtx, Handoff, Outcome};
 use crate::ui::palette::{self, Palette, Source};
+use crate::ui::panel_link::Kind;
 use crate::ui::view::{self, NoticeKind};
 use crate::ui::voice_owner::{Route, VoiceOwner};
 use dictate_gtk_kit::programs::{settings_launch, Programs};
 use dictate_guard::{wipe, SecretText};
 use dictate_protocol::Source as TextSource;
+use dictate_socket::panel::{Event as PanelEvent, VoiceState};
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use std::cell::RefCell;
@@ -196,19 +198,30 @@ struct App {
     pal_app: Option<String>,
     /// Übergabe aus der Palette an die Textaktionen bzw. die Diagnose: Absicht und Ziel-ID für `pal_chosen`, sobald das
     /// Panel Erfolg meldet (`Effect::Chosen`, Lesart L34); vergessen, sobald das Panel zu ist. Nie loggen
-    act_origin: Option<(&'static str, String)>,
-    diag_origin: Option<(&'static str, String)>,
+    act_origin: Option<Deferred>,
+    diag_origin: Option<Deferred>,
     /// Wem die laufende bzw. nächste Aufnahme gehört (Fenster oder Palette)
     voice: VoiceOwner,
     /// The daemon's control socket, resolved once at start
     sock: PathBuf,
     /// The panel session of a panel program on `ui.sock` (`panel_link.rs`, block 9c-2b)
     sessions: Sessions,
+    /// `--fake-programs`: the folder with the fake programs of a test run, passed on to the palette's program when it is
+    /// launched (block 10c-1)
+    fake_programs: Option<PathBuf>,
 }
 
 type Shared = Rc<RefCell<App>>;
 
-pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs) -> Result<(), String> {
+/// The `pal_chosen` that waits for the panel that took over from the palette: intent and target id (never logged) and the
+/// way to record it ([`Origin::direct`])
+struct Deferred {
+    intent: &'static str,
+    target_id: String,
+    direct: bool,
+}
+
+pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs, fake_programs: Option<PathBuf>) -> Result<(), String> {
     let start = Instant::now();
     if std::env::var_os("WAYLAND_DISPLAY").is_none() {
         return Err("WAYLAND_DISPLAY is not set: dictate-ui runs only in a Wayland session".into());
@@ -272,6 +285,7 @@ pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs) 
         out_cfg: OutCfg::default(),
         panel_ui: None,
         ticket: None,
+        fake_programs,
         sessions: Sessions::default(),
         opening: None,
         open_cancelled: false,
@@ -460,21 +474,23 @@ fn handle_msg(this: &Shared, msg: Msg) {
         Msg::ChildExited(pid) => {
             let mut a = this.borrow_mut();
             if a.ticket.as_ref().is_some_and(|t| t.pid == pid) {
+                let name = panel_name(a.ticket.as_ref().map(|t| t.start.kind));
                 a.ticket = None;
                 a.act_origin = None;
                 drop(a);
-                info!("text actions: panel process exited before connecting");
-                notice(this, "Text actions exited before opening".into(), NoticeKind::Info);
+                info!("{name}: panel process exited before connecting");
+                notice(this, format!("{} exited before opening", capital(name)), NoticeKind::Info);
             }
         }
         Msg::TicketExpired(pid) => {
             let mut a = this.borrow_mut();
             if a.ticket.as_ref().is_some_and(|t| t.pid == pid) {
+                let name = panel_name(a.ticket.as_ref().map(|t| t.start.kind));
                 a.ticket = None;
                 a.act_origin = None;
                 drop(a);
-                info!("text actions: launch ticket expired before panel connected");
-                notice(this, "Text actions did not start in time".into(), NoticeKind::Info);
+                info!("{name}: launch ticket expired before panel connected");
+                notice(this, format!("{} did not start in time", capital(name)), NoticeKind::Info);
             }
         }
         Msg::WindowDeadline(id) => {
@@ -724,6 +740,12 @@ fn event(this: &Shared, ev: Event) {
                             State::Finalizing => Some(VoicePhase::Finalizing),
                             State::Idle | State::Error => None,
                         });
+                        a.sessions.push(PanelEvent::VoiceState(match state {
+                            State::Loading => VoiceState::Loading,
+                            State::Listening => VoiceState::Listening,
+                            State::Finalizing => VoiceState::Finalizing,
+                            State::Idle | State::Error => VoiceState::Idle,
+                        }));
                     }
                     Route::Discard => {}
                 }
@@ -760,7 +782,11 @@ fn event(this: &Shared, ev: Event) {
                 }
                 Route::Palette => {
                     let (mut stable, mut tail) = (stable, tail);
-                    let effects = this.borrow_mut().cmdpal.voice_partial(&stable, &tail);
+                    let effects = {
+                        let mut a = this.borrow_mut();
+                        a.sessions.push(PanelEvent::VoicePartial { stable: SecretText::new(stable.clone()), tail: SecretText::new(tail.clone()) });
+                        a.cmdpal.voice_partial(&stable, &tail)
+                    };
                     wipe(&mut stable);
                     wipe(&mut tail);
                     apply_pal(this, effects);
@@ -783,7 +809,12 @@ fn event(this: &Shared, ev: Event) {
                     }
                 }
                 Route::Palette => {
-                    let effects = this.borrow_mut().cmdpal.voice_level(view::level_from_db(db) as f32);
+                    let level = view::level_from_db(db) as f32;
+                    let effects = {
+                        let mut a = this.borrow_mut();
+                        a.sessions.push(PanelEvent::VoiceLevel(level));
+                        a.cmdpal.voice_level(level)
+                    };
                     apply_pal(this, effects);
                 }
                 Route::Discard => {}
@@ -814,6 +845,8 @@ fn event(this: &Shared, ev: Event) {
                     // Tasten im `final` („undo that“) gehören nie zur Eingabezeile; ausgeführt wird nie (B5)
                     Route::Palette => {
                         info!("final: {chars} chars for the command palette{}", if cancelled { " (cancelled)" } else { "" });
+                        // the panel on `ui.sock` gets the same: an empty text if cancelled; the input line is replaced, never run
+                        a.sessions.push(PanelEvent::VoiceFinal { text: SecretText::new(if cancelled { String::new() } else { text.clone() }) });
                         a.cmdpal.voice_final(if cancelled { "" } else { &text }, now)
                     }
                     Route::Discard => {
@@ -1209,11 +1242,25 @@ fn actions_key(this: &Shared) {
     }
 }
 
+/// What the user calls the panel of a kind, for the log and the notices
+fn panel_name(kind: Option<Kind>) -> &'static str {
+    match kind {
+        Some(Kind::Palette) => "command palette",
+        _ => "text actions",
+    }
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
 fn start_panel(this: &Shared, mut start: Start) {
     let mut a = this.borrow_mut();
+    let kind = start.kind;
     start.meta["source"] = start.source.as_str().into();
     start.meta["lock_off"] = a.logind.as_ref().is_some_and(Logind::off).into();
-    match launch::launch(start, a.tx.clone()) {
+    match launch::launch(start, a.fake_programs.as_deref(), a.tx.clone()) {
         Ok(ticket) => {
             let tx = a.tx.clone();
             let pid = ticket.pid;
@@ -1225,7 +1272,15 @@ fn start_panel(this: &Shared, mut start: Start) {
         Err(_) => {
             a.act_origin = None;
             drop(a);
-            notice(this, "Cannot start text actions. Install dictate-actions and dictate-actions-panel.".into(), NoticeKind::Info);
+            notice(
+                this,
+                match kind {
+                    Kind::Actions => "Cannot start text actions. Install dictate-actions and dictate-actions-panel.",
+                    Kind::Palette => "Cannot start the command palette. Install dictate-palette and dictate-palette-panel.",
+                }
+                .into(),
+                NoticeKind::Info,
+            );
         }
     }
 }
@@ -1347,6 +1402,8 @@ fn apply_link(this: &Shared, effects: Vec<crate::ui::panel_link::Effect>) {
     use crate::ui::panel_link::Effect as E;
     let mut close_own = false;
     let mut notices = vec![];
+    let mut cancel_voice = false;
+    let mut handover = None;
     {
         let mut a = this.borrow_mut();
         let a = &mut *a;
@@ -1359,9 +1416,9 @@ fn apply_link(this: &Shared, effects: Vec<crate::ui::panel_link::Effect>) {
                     }
                 }
                 E::Chosen => {
-                    if let Some((intent, target_id)) = a.act_origin.take() {
+                    if let Some(Deferred { intent, target_id, direct }) = a.act_origin.take() {
                         info!("palette: {intent} succeeded in the text actions panel");
-                        a.pal_io.chosen_later(intent, target_id);
+                        a.pal_io.chosen_later(intent, target_id, direct);
                     }
                 }
                 E::Settings => {
@@ -1379,6 +1436,11 @@ fn apply_link(this: &Shared, effects: Vec<crate::ui::panel_link::Effect>) {
                 ),
                 E::StartCopy { id, text } => crate::panel_link::start_copy(id, text, a.sessions.current(), a.out.as_ref().map(Output::handle), a.tx.clone()),
                 E::Replace { text, window } => notices.push(queue_replace(a, text.as_str().to_string(), window)),
+                // the palette's panel on `ui.sock` (block 10c-1)
+                E::StartShown { id, pid } => crate::panel_link::start_shown(id, pid, a.tx.clone()),
+                E::Notice { text, error } => notices.push((text.as_str().to_string(), if error { NoticeKind::Error } else { NoticeKind::Info })),
+                E::VoiceCancel => cancel_voice = true,
+                E::Handoff(h) => handover = Some(h),
                 // written by `Sessions` itself
                 E::Reply { .. } | E::Refuse { .. } | E::Close { .. } | E::End { .. } => {}
             }
@@ -1387,11 +1449,19 @@ fn apply_link(this: &Shared, effects: Vec<crate::ui::panel_link::Effect>) {
     if !this.borrow().sessions.is_open() && this.borrow().ticket.is_none() {
         this.borrow_mut().act_origin = None;
     }
+    if cancel_voice {
+        cancel_palette_voice(this);
+    }
     if close_own {
         close_own_panels(this);
     }
     for (t, k) in notices {
         notice(this, t, k);
+    }
+    // after the end of the palette session (the automaton ended it in the step that made this effect)
+    if let Some(h) = handover {
+        let origin = Origin { window: h.window, app_id: h.app, target_id: h.target_id, direct: true };
+        pal_handoff(this, h.intent, h.handoff, origin);
     }
 }
 
@@ -1504,9 +1574,9 @@ fn apply_diag(this: &Shared, effects: Vec<diag_panel::Effect>) {
                     }
                 }
                 E::Chosen => {
-                    if let Some((intent, target_id)) = a.diag_origin.take() {
+                    if let Some(Deferred { intent, target_id, direct }) = a.diag_origin.take() {
                         info!("palette: {intent} succeeded in the diagnosis panel");
-                        a.pal_io.chosen_later(intent, target_id);
+                        a.pal_io.chosen_later(intent, target_id, direct);
                     }
                 }
             }
@@ -1729,7 +1799,7 @@ fn pal_handoff(this: &Shared, intent: &'static str, h: Handoff, origin: Origin) 
             info!("palette: {intent} not handed over (lock, shortcut or another panel came first)");
             return;
         }
-        let Origin { window, app_id, target_id } = origin;
+        let Origin { window, app_id, target_id, direct } = origin;
 
         let (source, preselect, question) = match h {
             Handoff::Ask { question } => (TextSource::Question, None, Some(question)),
@@ -1740,7 +1810,7 @@ fn pal_handoff(this: &Shared, intent: &'static str, h: Handoff, origin: Origin) 
                 if a.boot.end() {
                     info!("boot hint: ended (diagnosis opened)");
                 }
-                a.diag_origin = Some((intent, target_id));
+                a.diag_origin = Some(Deferred { intent, target_id, direct });
                 let preset = diag_panel::preset_of(profile, unit.as_deref(), container.as_deref());
                 let de = a.diag.open_from_palette(preset, now);
                 drop(a);
@@ -1749,8 +1819,9 @@ fn pal_handoff(this: &Shared, intent: &'static str, h: Handoff, origin: Origin) 
             }
         };
         info!("palette: {intent} handed over to the text actions panel ({})", source.as_str());
-        a.act_origin = Some((intent, target_id));
+        a.act_origin = Some(Deferred { intent, target_id, direct });
         Start {
+            kind: Kind::Actions,
             source,
             question: SecretText::new(question.unwrap_or_default()),
             meta: serde_json::json!({"handoff":true,"window":window,"app":app_id,"preselect":preselect}),
@@ -1759,9 +1830,27 @@ fn pal_handoff(this: &Shared, intent: &'static str, h: Handoff, origin: Origin) 
     start_panel(this, pe);
 }
 
-/// Nimmt die Palette eine Aufnahme an? Offen und nicht im Abgang (Entscheidung 17: das unsichtbare Panel nimmt keine)
+/// Nimmt die Palette eine Aufnahme an? Offen und nicht im Abgang (Entscheidung 17: das unsichtbare Panel nimmt keine).
+/// Die Palette ist das eingebaute Panel oder, seit Block 10c-1, ein Palette-Panel mit Sitzung auf `ui.sock` (es ist immer nur
+/// eines von beiden offen)
 fn pal_takes_voice(a: &App) -> bool {
-    a.cmdpal.is_open() && !a.cmdpal.leaving()
+    (a.cmdpal.is_open() && !a.cmdpal.leaving()) || a.sessions.takes_voice()
+}
+
+/// Gab es eine Aufnahme der Palette (des eingebauten Panels oder eines Palette-Panels auf `ui.sock`), `cancel` (nach dem
+/// `start` der Reihe nach) und das Halten beenden; ihr `final` wird verworfen
+fn cancel_palette_voice(this: &Shared) {
+    let outs = {
+        let mut a = this.borrow_mut();
+        if a.voice.cancel() {
+            info!("palette: recording cancelled");
+            a.hold.cancel()
+        } else {
+            vec![]
+        }
+    };
+    apply(this, outs);
+    render(this);
 }
 
 /// Folgen des Automaten der Palette ausführen, dann den Zeitgeber neu stellen
@@ -1853,20 +1942,9 @@ fn apply_pal(this: &Shared, effects: Vec<cmdpal::Effect>) {
             a.pal_app = None;
         }
     }
-    // erst nach dem Block (`apply` leiht selbst): gab es eine Aufnahme der Palette, `cancel` (nach dem `start` der
-    // Reihe nach) und das Halten beenden; ihr `final` wird verworfen
+    // erst nach dem Block (`apply` leiht selbst)
     if cancel_voice {
-        let outs = {
-            let mut a = this.borrow_mut();
-            if a.voice.cancel() {
-                info!("palette: recording cancelled");
-                a.hold.cancel()
-            } else {
-                vec![]
-            }
-        };
-        apply(this, outs);
-        render(this);
+        cancel_palette_voice(this);
     }
     schedule_pal(this);
 }
@@ -1926,7 +2004,7 @@ fn schedule_pal(this: &Shared) {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_error_notice, format_model_missing_notice};
+    use super::{format_error_notice, format_model_missing_notice, Kind};
     use crate::protocol::{BACKGROUND_LOAD_ERROR_PREFIX, GLOBAL_LOAD_PROFILE_ACTIVE_PREFIX, OPENING_MODEL_SETTINGS};
 
     /// The body of `fn name` of this file (up to the next function at the left margin)
@@ -1971,9 +2049,29 @@ mod tests {
         let start = body("start_panel");
         assert!(start.contains("Msg::TicketExpired(pid)") && !start.contains("Msg::ChildExited(pid)"));
         let dispatch = body("handle_msg");
-        assert!(dispatch.contains("Msg::TicketExpired(pid)") && dispatch.contains("Text actions did not start in time"));
-        assert!(dispatch.contains("Text actions exited before opening"));
+        // block 10c-1: the notices name the panel of the ticket (text actions or command palette), each with its own text
+        assert!(dispatch.contains("Msg::TicketExpired(pid)") && dispatch.contains("did not start in time"));
+        assert!(dispatch.contains("exited before opening"));
+        assert!(dispatch.contains("panel_name(a.ticket.as_ref().map(|t| t.start.kind))"));
+        assert_eq!(
+            (super::panel_name(Some(Kind::Actions)), super::panel_name(Some(Kind::Palette)), super::panel_name(None)),
+            ("text actions", "command palette", "text actions")
+        );
+        assert_eq!(super::capital("command palette"), "Command palette");
         assert!(!dispatch.contains("Install dictate-actions"));
+        // block 10c-1: the effects of the palette's session, and a handoff from it records `pal_chosen` straight at `dictate-palette`
+        for effect in [
+            "E::StartShown { id, pid } => crate::panel_link::start_shown(id, pid, a.tx.clone())",
+            "E::VoiceCancel => cancel_voice = true",
+            "E::Handoff(h) => handover = Some(h)",
+        ] {
+            assert!(apply.contains(effect), "{effect}");
+        }
+        assert!(apply.contains("Origin { window: h.window, app_id: h.app, target_id: h.target_id, direct: true }"));
+        assert!(apply.contains("cancel_palette_voice(this)"));
+        let pal = include_str!("pal.rs");
+        assert!(pal.contains("target_id: cand.target_id.clone(), direct: false"), "the built-in palette still records through the daemon");
+        assert!(body("pal_takes_voice").contains("a.sessions.takes_voice()"));
     }
 
     #[test]
