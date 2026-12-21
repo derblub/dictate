@@ -1164,6 +1164,21 @@ use the documented diagnosis request before the diagnosis leaves.
       out of `dictate-settings` and `dictate-egui-kit` in `workspace` builds (9c-2a decision of 19.12.2026); moving the
       two `std::fs` path checks into `dictate-gtk-kit` so `dictate-palette-panel` can enforce PR #104 `N6`'s `deny-src`
       on `std::fs`; `tests/test_dir` `Drop` guards (9c-1 PR #94); full request wiping (PR #99 `S1`, PR #104 `N5`).
+    - **Status of 10a (21.12.2026): PR #106.** Code complete, no behaviour change.
+      - `src/private_file.rs` is now `dictate_socket::private_file` (two unit tests added; the root file re-exports it
+        until the palette and the diagnosis have left the crate). The `dictate-socket` allow list is unchanged.
+      - `CallErr` is `dictate_gtk_kit::panel::CallErr` (with `UNKNOWN_SESSION_MARK`); `Exe`, `Programs`, `Launch`,
+        `settings_launch`, `is_abs_dir` and `ENV` are `dictate_gtk_kit::programs`. The tests of the search path moved with
+        them, plus a test that the module contains no process start; `no_shell_anywhere` scans the file as part of the kit.
+        `Launch::new` and `Exe::arg` became `pub` (an `Exe` still comes only from `Programs`). `Programs::session()` is
+        empty only in the unit tests of the kit itself; no other unit test calls it. The root crate got `dictate-gtk-kit`
+        as a dev dependency for `palette::ui_mirror` (no new package in `Cargo.lock`).
+      - `src/tool.rs` wipes the whole copy of a forwarded request with `dictate_socket::panel::wipe_value`. A request of a
+        caller that named its own socket (`Target::Socket`) is not copied, so that caller still wipes its own request.
+        The test `the_copy_of_a_forwarded_request_is_wiped_in_every_field` fails with the wipe skipped and with the old
+        `text`-only wipe (both probes run, then reverted).
+      - Separate commit: the flaky recorder test `test_an_upload_past_its_deadline_gets_408_not_an_error` (the receiver
+        answers 408 and closes while the client still sends) is deterministic; five `check.sh --only recorder` runs green.
   - **10b-1 — Service crate skeleton, read-only config reader, units and probes** (~0.5 to 1 session; ~700 to 1,000
     changed lines; medium risk):
     - *Goal:* create `crates/dictate-palette` (in both `members` and `default-members`), add its standalone read-only
