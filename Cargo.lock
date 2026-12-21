@@ -736,6 +736,7 @@ dependencies = [
  "dictate-model-download",
  "dictate-models",
  "dictate-net",
+ "dictate-palette",
  "dictate-protocol",
  "dictate-socket",
  "dictate-text",
@@ -935,6 +936,22 @@ dependencies = [
  "socket2",
  "url",
  "webpki-roots",
+]
+
+[[package]]
+name = "dictate-palette"
+version = "0.4.0"
+dependencies = [
+ "dictate-ai",
+ "dictate-guard",
+ "dictate-socket",
+ "dirs",
+ "serde",
+ "serde_json",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "url",
 ]
 
 [[package]]
