@@ -172,7 +172,7 @@ the architecture before building, for example `CMAKE_CUDA_ARCHITECTURES=86` for 
 ### From source
 
 ```bash
-scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey, dictate-settings, dictate-text, dictate-actions and dictate-actions-panel to ~/.cargo/bin
+scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey, dictate-settings, dictate-text, dictate-actions, dictate-actions-panel and dictate-palette to ~/.cargo/bin
 
 cp systemd/dictate.service systemd/dictate-ui.service ~/.config/systemd/user/
 systemctl --user enable --now dictate.service dictate-ui.service
@@ -182,13 +182,16 @@ systemctl --user enable --now dictate-text.socket
 # only for text actions and the palette's ?question (see there):
 cp systemd/dictate-actions.socket systemd/dictate-actions.service ~/.config/systemd/user/
 systemctl --user enable --now dictate-actions.socket
+# for the command palette (see there):
+cp systemd/dictate-palette.socket systemd/dictate-palette.service ~/.config/systemd/user/
+systemctl --user enable --now dictate-palette.socket
 
 cp niri/dictate-binds.kdl ~/.config/niri/
 # then add to ~/.config/niri/config.kdl:  include "dictate-binds.kdl"
 ```
 
 This build has Whisper on CUDA only. Use `scripts/install.sh --onnx` to build Parakeet in as well, like the AUR package `dictate`;
-that needs the system library ONNX Runtime (see [Models and engines](#parakeet-on-the-cpu)). The script installs all six
+that needs the system library ONNX Runtime (see [Models and engines](#parakeet-on-the-cpu)). The script installs all
 programs with one feature set. `dictate` and `dictate-settings` must be built with the same features, or the settings
 window and the service disagree about the default model and about Parakeet. The shortcuts start `dictate-hotkey` and
 `dictate-ui` by name, so `~/.cargo/bin` must be in the `PATH` of your niri session.
@@ -532,6 +535,17 @@ found instead of the actions.
 
 ## Command palette
 
+The palette runs in a separate program, `dictate-palette`, which starts on first use through its socket unit
+(`systemctl --user enable --now dictate-palette.socket`; from source, copy `systemd/dictate-palette.socket` and
+`systemd/dictate-palette.service` to `~/.config/systemd/user/` first). It sees the home directory read-only, writes only
+its own state folder `~/.local/state/dictate-palette` and starts no program; the overlay runs what you pick. The key for the AI path is read by this program alone. Without it the palette says that `dictate-palette` is not
+installed, not enabled or not running, and names the command that fixes it. A daemon started with `--config FILE`
+reaches it only through an instance of its own, as for [text actions](#text-actions-on-the-selection):
+`dictate-palette serve --config FILE --socket PATH` and `DICTATE_PALETTE_SOCKET=PATH` for the daemon. The counts for
+frequent picks that an older version kept in `~/.local/state/dictate/frecency.json` move to the new folder once, when
+the daemon starts: the file is only read when it has the shape of the counts, and the old copy is emptied afterwards.
+If the new folder has counts already, they win and nothing is merged.
+
 One input field for everything, on by default (Settings › Palette, `palette.enabled`). `Mod+Alt+Space` opens the panel
 (the same floating window as text actions and diagnosis); the window that had the focus before is remembered. Type or
 speak, and the list shows what matches right away: focus windows (niri follows to their workspace), switch workspaces
@@ -585,7 +599,7 @@ Privacy:
 - The clipboard is read only for "Explain clipboard", with the same limits, filter and preview as the selection; if it
   carries a password manager's hint, only the hint is read.
 - Input (typed or spoken), context, candidates, targets, answers and search terms never appear in a log.
-- Frequency is stored in `~/.local/state/dictate/frecency.json` (0600): only the identifier of the target (program,
+- Frequency is stored in `~/.local/state/dictate-palette/frecency.json` (0600): only the identifier of the target (program,
   project path, intent) with a counter and time, never input text. It can be turned off and cleared in the settings.
 - While the screen is locked, `Mod+Alt+Space` is refused with a hint in the overlay.
 
@@ -919,6 +933,7 @@ Environment variables:
 | `DICTATE_UI_SOCKET` | path of the overlay's control socket (the hotkey commands and the panel session of the text actions) instead of `$XDG_RUNTIME_DIR/dictate/ui.sock` |
 | `DICTATE_TEXT_SOCKET` | for the daemon: the socket of an own `dictate-text` instead of `$XDG_RUNTIME_DIR/dictate-text.sock` (see [AI post-processing](#ai-post-processing)) |
 | `DICTATE_ACTIONS_SOCKET` | for the daemon and overlay: the socket of an own `dictate-actions` instead of `$XDG_RUNTIME_DIR/dictate-actions.sock` (see [Text actions](#text-actions-on-the-selection)) |
+| `DICTATE_PALETTE_SOCKET` | for the daemon: the socket of an own `dictate-palette` instead of `$XDG_RUNTIME_DIR/dictate-palette.sock` (see [Command palette](#command-palette)) |
 | `DICTATE_SETTINGS_LOCK` | path of the settings window's lock file (one window at a time) instead of `$XDG_RUNTIME_DIR/dictate/settings.lock` |
 
 The sockets lie only in `$XDG_RUNTIME_DIR` (or where these variables say); without it the daemon, the overlay and the
@@ -986,8 +1001,8 @@ exits with code 2 and prints short instructions for preparing a folder — recor
 
 ## Troubleshooting
 
-Start with the logs: `journalctl --user -u dictate -u dictate-ui` (and `-u dictate-text -u dictate-actions` for AI
-post-processing and text actions). They never contain dictated text, at any log level.
+Start with the logs: `journalctl --user -u dictate -u dictate-ui` (and `-u dictate-text -u dictate-actions -u dictate-palette` for AI
+post-processing, text actions and the command palette). They never contain dictated text, at any log level.
 For more detail set `DICTATE_DEBUG=1` for the daemon (for example with `systemctl --user edit dictate.service`): its log
 then adds timings, character and word counts and engine details, still without the text itself. `DICTATE_LOG` (for
 example `DICTATE_LOG=dictate_ui=debug,dictate_gtk_panel=debug` for the overlay; the panel window logs under
@@ -1093,11 +1108,12 @@ leaving about 120 MB of CUDA context and about 0.2 % CPU from the CUDA driver th
 - `dictate-hotkey` is the small client (no GTK) that the recording shortcuts start; `dictate-ui hold`, `toggle` and the
   other subcommands talk to the running `dictate-ui` the same way.
 - `dictate-settings` is the settings window (egui); it also talks to the daemon only through the socket.
-- `dictate-text` (AI post-processing) and `dictate-actions` (text actions and the palette's `?question`) are small
-  programs that start on demand through their socket units. For AI post-processing and text actions they alone read
-  the API key file and reach the AI provider, in a sandbox without write access; the daemon forwards requests to them
-  over their sockets and never sends text as an argument, environment variable or file. Until the command palette and
-  the diagnosis move into programs of their own, the daemon still reads the key and calls the provider for them (see
+- `dictate-text` (AI post-processing), `dictate-actions` (text actions and the palette's `?question`) and
+  `dictate-palette` (the command palette) are small programs that start on demand through their socket units. For
+  AI post-processing, text actions and the palette they alone read the API key file and reach the AI provider, in a
+  sandbox that can write only its own state folder (the palette) or nothing (the others); the daemon forwards requests to
+  them over their sockets and never sends text as an argument, environment variable or file. Until the diagnosis moves
+  into a program of its own, the daemon still reads the key and calls the provider for it (see
   [docs/systemd-hardening.md](docs/systemd-hardening.md)).
 
 ## Development

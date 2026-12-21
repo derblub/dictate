@@ -117,7 +117,6 @@ impl Daemon {
             backend: Arc::new(MockBackend(Arc::new(Ctl::default()))),
             audio: Arc::new(PulseSource { reverify }),
             history: dir.join("state/history.jsonl"),
-            palette_env: None,
             diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
             client_uid: dictate::protocol::peer::own_uid(),
         };

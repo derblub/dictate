@@ -42,7 +42,7 @@ use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-/// Vorgabe für die Wurzel: das Home-Verzeichnis (wie `palette.project_roots`, [`crate::config::PALETTE_DEFAULT_ROOT`]).
+/// Vorgabe für die Wurzel: das Home-Verzeichnis (wie `palette.project_roots`, [`crate::config::DEFAULT_ROOT`]).
 pub const DEFAULT_ROOT: &str = "~";
 /// Vorgabe für die Tiefe.
 pub const DEFAULT_MAX_DEPTH: usize = 2;

@@ -68,7 +68,7 @@ pub const MAX_CONTEXT_BYTES: usize = 2 * 1024 * 1024;
 pub struct WorkspaceInfo {
     /// Feste ID (`niri_ipc::Workspace::id`); das Ziel jeder Absicht auf einer Arbeitsfläche, nie `idx` oder Name.
     pub id: u64,
-    /// Position auf dem Monitor ab 1 ([`crate::palette::catalog::MAX_WORKSPACE_INDEX`] ist die größte).
+    /// Position auf dem Monitor ab 1 ([`crate::catalog::MAX_WORKSPACE_INDEX`] ist die größte).
     pub idx: u8,
     /// Name aus der niri-Config, falls benannt.
     #[serde(default)]

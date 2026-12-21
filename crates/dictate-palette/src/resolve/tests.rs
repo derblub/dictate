@@ -27,9 +27,9 @@
 //! Tabellentests des Resolvers mit festen Fixtures (Programme, Projekte, Kontext) und die Laufzeitprüfung.
 
 use super::*;
-use crate::palette::intent::{ColumnDisplay, MediaKey, ScreenshotMode, Widget, WindowToggle};
-use crate::palette::sources::testutil::TempDir;
-use crate::palette::sources::{Frecency, FrecencySettings};
+use crate::intent::{ColumnDisplay, MediaKey, ScreenshotMode, Widget, WindowToggle};
+use crate::sources::testutil::TempDir;
+use crate::sources::{Frecency, FrecencySettings};
 use std::path::PathBuf;
 use std::time::Instant;
 

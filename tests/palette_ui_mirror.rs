@@ -24,16 +24,18 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Spiegeltests zwischen Daemon und `dictate-ui` (PLAN-wayland.md 6g, Block B): `dictate-ui` bindet nur `ui` ein und
+//! Spiegeltests zwischen Palette und `dictate-ui` (PLAN-wayland.md 6g, Block B; seit Block 10b-2 ein Test des Hauptpakets): `dictate-ui` bindet nur `ui` ein und
 //! kennt `palette` nicht, darum stehen Drahtformat und Grenzen dort ein zweites Mal (`ui::pal_exec`,
-//! `ui::pal_context`). Diese Tests laufen nur in der Bibliothek (sie brauchen beide Seiten) und halten die Spiegel
+//! `ui::pal_context`). Diese Tests liegen im Hauptpaket (sie brauchen beide Seiten) und halten die Spiegel
 //! gleich: jede Absicht und jedes Ziel, das der Daemon schreibt, liest der Ausführer mit demselben Namen; Pflicht zur
 //! Bestätigung wie im Katalog; gleiche Grenzen; jeder gebaute Kontext besteht `Context::from_json`, auch im
 //! schlimmsten Fall, und passt mit Eingabe und Umgebung in eine Zeile von `pal_resolve`.
 
-use super::catalog::{Class, CATALOG};
-use super::intent::{self, ColumnDisplay, DiagProfile, MediaKey, ScreenshotMode, SettingsPage, Widget, WindowToggle};
-use super::resolve::{self, Candidate, Context, Target};
+mod test_dir;
+
+use dictate_palette::catalog::{Class, CATALOG};
+use dictate_palette::intent::{self, ColumnDisplay, DiagProfile, MediaKey, ScreenshotMode, SettingsPage, Widget, WindowToggle};
+use dictate_palette::resolve::{self, Candidate, Context, Target};
 use dictate_ui::pal_context::{self as ui_ctx, NiriWindow, NiriWorkspace, Own};
 use dictate_ui::pal_exec as ui;
 use serde_json::{json, Value};
@@ -79,7 +81,7 @@ fn examples() -> Vec<String> {
     out.extend(ScreenshotMode::NAMES.iter().map(|n| format!(r#"{{"intent":"screenshot","mode":"{n}"}}"#)));
     out.extend(SettingsPage::NAMES.iter().map(|n| format!(r#"{{"intent":"dictate_settings","page":"{n}"}}"#)));
     out.extend(DiagProfile::NAMES.iter().map(|n| format!(r#"{{"intent":"diagnose","profile":"{n}"}}"#)));
-    out.extend(crate::config::actions::BUILTIN.iter().map(|b| format!(r#"{{"intent":"text_action","action":"{}"}}"#, b.name)));
+    out.extend(dictate::config::actions::BUILTIN.iter().map(|b| format!(r#"{{"intent":"text_action","action":"{}"}}"#, b.name)));
     out
 }
 
@@ -197,40 +199,45 @@ fn every_built_context_passes_the_daemon() {
 /// (je Zeichen so teuer maskiert wie möglich) bleibt unter der Grenze des Daemons
 #[test]
 fn the_worst_line_fits_the_daemon() {
-    use crate::protocol::{Request, SessionEnv};
     use dictate_guard::SecretText;
+    use dictate_protocol::{Request, SessionEnv};
     let input = "\u{1}".repeat(resolve::MAX_INPUT_CHARS);
     // Werte der Umgebung dürfen keine Steuerzeichen tragen: `"` ist das teuerste Zeichen (2 Bytes)
-    let env_value = "\"".repeat(super::service::MAX_ENV_BYTES);
+    let env_value = "\"".repeat(dictate_palette::service::MAX_ENV_BYTES);
     let env = SessionEnv { path: Some(env_value.clone()), desktop: Some(env_value.clone()), data_dirs: Some(env_value.clone()), data_home: Some(env_value) };
     for ask in [false, true] {
         let (input, context) = (SecretText::new(input.clone()), Some(SecretText::new(worst())));
         let req = if ask { Request::PalAsk { input, context, env: env.clone() } } else { Request::PalResolve { input, context, env: env.clone() } };
         let line = req.to_line();
-        assert!(line.len() <= crate::protocol::MAX_PAL_RESOLVE_LINE, "{} > {}", line.len(), crate::protocol::MAX_PAL_RESOLVE_LINE);
+        assert!(line.len() <= dictate_protocol::MAX_PAL_RESOLVE_LINE, "{} > {}", line.len(), dictate_protocol::MAX_PAL_RESOLVE_LINE);
         let back: Value = serde_json::from_str(line.trim()).unwrap();
         assert!(back["context"].is_object());
     }
 }
 
-/// Der Daemon bietet Zwischenablage und Emoji nur an, wenn er ihr Programm findet (`super::widgets`); `dictate-ui`
+/// Der Daemon bietet Zwischenablage und Emoji nur an, wenn er ihr Programm findet (`dictate_palette::widgets`); `dictate-ui`
 /// startet es mit `Programs::find`. Beide müssen dasselbe finden, sonst wäre eine angebotene Anzeige „Program not found“.
 #[test]
 fn the_daemon_finds_programs_like_the_ui() {
-    use super::sources::desktop::find_program;
-    use super::sources::testutil::TempDir;
+    use dictate_palette::sources::desktop::find_program;
     use std::os::unix::fs::{symlink, PermissionsExt};
-    let t = TempDir::new("mirror-find");
+    let t = test_dir::TestDir::new("mirror-find");
+    let write = |rel: &str, body: &str| {
+        let p = t.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, body).unwrap();
+        p
+    };
     let exe = |rel: &str| {
-        let p = t.write(rel, "#!/bin/sh\n");
+        let p = write(rel, "#!/bin/sh\n");
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
     };
     let tool = exe("bin/tool");
     exe("other/tool");
     exe("other/second");
-    t.write("bin/plain", "");
-    t.mkdir("bin/dir");
+    write("bin/plain", "");
+    std::fs::create_dir_all(t.join("bin/dir")).unwrap();
     symlink(&tool, t.join("bin/link")).unwrap();
     symlink(t.join("bin/nothing"), t.join("bin/dangling")).unwrap();
     symlink(t.join("bin/dir"), t.join("bin/dirlink")).unwrap();

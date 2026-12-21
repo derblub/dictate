@@ -27,7 +27,7 @@
 //! Dienst der Befehlspalette im Daemon (Aufgabe 5 in `PLAN-palette.md`): hält Quellen und Häufigkeit und beantwortet
 //! `pal_resolve`, `pal_chosen`, `pal_sources_refresh` und `pal_frecency_clear`; für `pal_ask` (Aufgabe 4) die Schritte
 //! vor und nach dem Modell ([`Palette::prepare`], [`Palette::resolve_intent`]), den Aufruf selbst macht
-//! [`super::ai`] auf dem Verbindungs-Thread.
+//! [`crate::ai`] auf dem Verbindungs-Thread.
 //!
 //! - **Lazy:** [`Sources`] und [`Frecency`] entstehen erst beim ersten Zugriff (der erste `pal_resolve` liest auch die
 //!   Programme und Projekte von der Platte). Ist `[palette] enabled = false`, antwortet jede Anfrage mit
@@ -46,13 +46,12 @@
 //! - **Nie loggen:** Eingabe und Kontext (Fenstertitel) kommen in keine Logzeile, auch nicht mit `DICTATE_DEBUG`; Fehler
 //!   nennen nur Namen und Zahlen.
 
-use super::catalog;
-use super::intent::{Intent, Widget};
-use super::resolve::{resolve_intent_with, resolve_with, Candidate, Context, ContextError, Features, NoTarget, Resolution};
-use super::sources::{unix_now, DesktopEnv, Frecency, FrecencySettings, ProjectScanConfig, Sources, SourcesConfig, DEFAULT_MIN_CHECK_INTERVAL};
-use super::widgets;
+use crate::catalog;
 use crate::config::PaletteCfg;
-use crate::protocol::SessionEnv;
+use crate::intent::{Intent, Widget};
+use crate::resolve::{resolve_intent_with, resolve_with, Candidate, Context, ContextError, Features, NoTarget, Resolution};
+use crate::sources::{unix_now, DesktopEnv, Frecency, FrecencySettings, ProjectScanConfig, Sources, SourcesConfig, DEFAULT_MIN_CHECK_INTERVAL};
+use crate::widgets;
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -70,6 +69,36 @@ pub const MAX_ENV_BYTES: usize = 16 * 1024;
 
 /// Meldung bei `enabled = false`.
 pub const DISABLED: &str = "The command palette is off (Settings › Palette)";
+
+/// Umgebung der Sitzung des Aufrufers (des Panels), soweit sie die Programmliste der Befehlspalette bestimmt. Der Dienst
+/// läuft unter systemd mit kürzerer Umgebung (kein `XDG_DATA_DIRS`, kein Desktop, anderer `PATH`); `None` heißt: die
+/// Variable fehlt in der Sitzung, es gilt der Wert des Dienst-Prozesses (und dort die Vorgabe der Desktop-Entry-Spec). Auf dem
+/// Draht sind es die Felder `path`, `desktop`, `data_dirs` und `data_home` von `pal_resolve` und `pal_ask`. Ein eigener
+/// Typ, drahtgleich mit `SessionEnv` von `dictate-protocol` (`tests/daemon_palette.rs` prüft beide an den Beispielen von
+/// `docs/interfaces/palette.jsonl`): keine Seite verlinkt die Typen der anderen.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionEnv {
+    /// `PATH` (durch `:` getrennt) für `TryExec`
+    pub path: Option<String>,
+    /// `XDG_CURRENT_DESKTOP` für `OnlyShowIn`/`NotShowIn`
+    pub desktop: Option<String>,
+    /// `XDG_DATA_DIRS` (durch `:` getrennt): die Verzeichnisse mit `applications/*.desktop`
+    pub data_dirs: Option<String>,
+    /// `XDG_DATA_HOME`: das Verzeichnis des Users mit `applications/*.desktop`
+    pub data_home: Option<String>,
+}
+
+impl SessionEnv {
+    /// Name des Drahtfeldes, Name der Umgebungsvariable und Wert, in der Reihenfolge des Drahtformats
+    pub fn fields(&self) -> [(&'static str, &'static str, &Option<String>); 4] {
+        [
+            ("path", "PATH", &self.path),
+            ("desktop", "XDG_CURRENT_DESKTOP", &self.desktop),
+            ("data_dirs", "XDG_DATA_DIRS", &self.data_dirs),
+            ("data_home", "XDG_DATA_HOME", &self.data_home),
+        ]
+    }
+}
 
 /// Prüft die Werte der Sitzungsumgebung: nicht länger als [`MAX_ENV_BYTES`], keine Steuerzeichen.
 fn check_env(env: &SessionEnv) -> Result<(), PaletteError> {
@@ -236,7 +265,7 @@ impl WidgetsSeen {
 struct Shared {
     /// Programmumgebung des Daemon-Prozesses (Verzeichnisse, Locale, Vorgaben für `PATH` und Desktop)
     base: DesktopEnv,
-    /// `ROFI_PLUGIN_PATH` des Daemon-Prozesses für die Suche nach rofi-emoji ([`super::widgets`]); nur, wenn `base` die
+    /// `ROFI_PLUGIN_PATH` des Daemon-Prozesses für die Suche nach rofi-emoji ([`crate::widgets`]); nur, wenn `base` die
     /// Umgebung des Prozesses ist (Tests geben eine eigene und suchen nur unter dem Präfix von rofi)
     rofi_plugin_path: Option<OsString>,
     frecency_path: PathBuf,
@@ -480,8 +509,8 @@ impl Palette {
 
 #[cfg(test)]
 mod tests {
-    use super::super::sources::testutil::TempDir;
     use super::*;
+    use crate::sources::testutil::TempDir;
 
     fn entry(name: &str, extra: &str) -> String {
         format!("[Desktop Entry]\nType=Application\nName={name}\nExec={}\n{extra}", name.to_lowercase().replace(' ', "-"))

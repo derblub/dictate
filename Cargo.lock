@@ -942,10 +942,12 @@ dependencies = [
 name = "dictate-palette"
 version = "0.4.0"
 dependencies = [
+ "anyhow",
  "dictate-ai",
  "dictate-guard",
  "dictate-socket",
  "dirs",
+ "libc",
  "serde",
  "serde_json",
  "toml",

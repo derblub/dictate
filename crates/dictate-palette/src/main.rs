@@ -28,12 +28,18 @@
 //!
 //!     dictate-palette [serve] [--socket PATH] [--config PATH]
 //!
-//! Block 10b-1 ships the skeleton only: the arguments, the socket path and the read-only configuration reader. `serve`
-//! checks both and then says that the server is not part of this build yet (block 10b-2 moves the palette backend and
-//! its server in). `--config` is the configuration file of dictation (default `~/.config/dictate/config.toml`).
+//! With socket activation it serves the socket systemd passes; otherwise it binds `--socket` (default
+//! `$XDG_RUNTIME_DIR/dictate-palette.sock`, or `DICTATE_PALETTE_SOCKET`; without either it exits with an error).
+//! `--config` is the configuration file of dictation (default `~/.config/dictate/config.toml`), read-only. The state
+//! folder is `$STATE_DIRECTORY` under the unit (`StateDirectory=dictate-palette`), else `$XDG_STATE_HOME/dictate-palette`;
+//! the counts of the frecency live there and nowhere else. A daemon started with `dictate daemon --config FILE` runs the
+//! palette only through an instance of its own: `dictate-palette serve --config FILE --socket PATH`, and
+//! `DICTATE_PALETTE_SOCKET=PATH` for the daemon (`docs/interfaces/palette.md`).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 const USAGE: &str = "usage: dictate-palette [serve] [--socket PATH] [--config PATH]\n\
 Command palette for dictate. Started by dictate-palette.socket; the overlay and dictation talk to it over its socket.";
@@ -74,14 +80,42 @@ fn main() -> ExitCode {
     let filter = tracing_subscriber::EnvFilter::try_from_env("DICTATE_LOG").unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
 
-    if let Err(e) = socket.map(Ok).unwrap_or_else(dictate_palette::socket_path) {
-        eprintln!("dictate-palette: {e}");
+    let Some(state_dir) = dictate_palette::state_dir() else {
+        eprintln!("dictate-palette: no state folder (neither STATE_DIRECTORY, XDG_STATE_HOME nor a home folder is set)");
         return ExitCode::FAILURE;
-    }
-    if let Err(e) = dictate_palette::config::Config::load(&config) {
-        eprintln!("dictate-palette: {e}");
-        return ExitCode::FAILURE;
-    }
-    eprintln!("dictate-palette: the server is not part of this build yet (block 10b-2 of the plan moves the palette backend here)");
-    ExitCode::FAILURE
+    };
+    let opts = dictate_palette::server::Options::new(config, state_dir);
+    let stop = Arc::new(AtomicBool::new(false));
+    // the lock file of a bound socket is held as long as the program serves
+    let (listener, _lock) = match dictate_palette::server::activated() {
+        Ok(Some(listener)) => {
+            tracing::info!("serving the socket of dictate-palette.socket");
+            (listener, None)
+        }
+        Ok(None) => {
+            let socket = match socket.map(Ok).unwrap_or_else(dictate_palette::socket_path) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("dictate-palette: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            match dictate_palette::server::bind(&socket) {
+                Ok((listener, lock)) => {
+                    tracing::info!("serving {}", socket.display());
+                    (listener, Some(lock))
+                }
+                Err(e) => {
+                    eprintln!("dictate-palette: {}: {e}", socket.display());
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!("dictate-palette: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    dictate_palette::server::serve(listener, opts, stop);
+    ExitCode::SUCCESS
 }

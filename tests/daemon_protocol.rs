@@ -442,7 +442,6 @@ fn mock_deps(dir: &std::path::Path, client_uid: u32) -> dictate::daemon::Deps {
         backend: std::sync::Arc::new(MockBackend(ctl.clone())),
         audio: std::sync::Arc::new(MockAudio(ctl)),
         history: dir.join("history.jsonl"),
-        palette_env: None,
         diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
         client_uid,
     }

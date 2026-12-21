@@ -99,9 +99,9 @@ step_licenses() {
   cargo deny --offline --color never --workspace check licenses && python3 scripts/third-party-licenses.py --check
 }
 step_clippy() { cargo clippy --release --all-targets -- -D warnings; }
-# Socket paths of dictate-text and dictate-actions that do not exist: no test daemon reaches the programs of the session, whose units may be
+# Socket paths of dictate-text, dictate-actions and dictate-palette that do not exist: no test daemon reaches the programs of the session, whose units may be
 # installed on this machine (review of block 8, N7); tests that need the program start their own on a socket of their own
-step_unit() { DICTATE_TEXT_SOCKET="$RUN/no-dictate-text.sock" DICTATE_ACTIONS_SOCKET="$RUN/no-dictate-actions.sock" cargo test --release; }
+step_unit() { DICTATE_TEXT_SOCKET="$RUN/no-dictate-text.sock" DICTATE_ACTIONS_SOCKET="$RUN/no-dictate-actions.sock" DICTATE_PALETTE_SOCKET="$RUN/no-dictate-palette.sock" cargo test --release; }
 step_wayland() {
   need_nested || return 1
   python3 -c 'import gi; gi.require_version("Gtk", "4.0"); from gi.repository import Gtk' ||

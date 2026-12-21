@@ -24,7 +24,7 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Tests des Automaten der Befehlspalette mit Antworten in der Form des Daemons (`src/palette/service.rs`); Fälle aus
+//! Tests des Automaten der Befehlspalette mit Antworten in der Form des Daemons (`crates/dictate-palette/src/service.rs`); Fälle aus
 //! der Lua-Vorlage (`c552237:docs/w5-vorlagen/cmdpal-spec.md`, Zeilen `pal:`).
 
 use super::*;

@@ -66,7 +66,7 @@ use std::time::{Duration, Instant};
 
 /// Höchstens so viele Kandidaten zeigt das Panel (`MAX_CANDIDATES` in Lua)
 pub const MAX_CANDIDATES: usize = 12;
-/// Höchstlänge der Eingabe in Zeichen (`palette::MAX_INPUT_CHARS` im Daemon)
+/// Höchstlänge der Eingabe in Zeichen (`dictate_palette::resolve::MAX_INPUT_CHARS`)
 pub const MAX_INPUT: usize = 1000;
 /// Höchstzahl der gemerkten Eingaben
 pub const HISTORY_MAX: usize = 50;

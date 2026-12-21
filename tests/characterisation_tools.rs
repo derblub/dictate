@@ -48,7 +48,7 @@ use dictate::config::Config;
 use dictate::diagnose::probes::{Clock, PingTargetCfg, ProbeContext, ProbePaths};
 use dictate::diagnose::service::DiagDeps;
 use dictate::diagnose::{CollectLock, Identity, ProbeEnv};
-use dictate::palette::sources::DesktopEnv;
+use dictate_palette::sources::DesktopEnv;
 use mock_http::{ollama_ndjson, split, Mock, Resp};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -270,7 +270,7 @@ impl PalFx {
     fn start(&self, cfg: Config) -> Harness {
         let ctl = Arc::new(Ctl::default());
         *ctl.palette_env.lock().unwrap() = Some(DesktopEnv { data_home: None, data_dirs: vec![self.root.join("share")], ..DesktopEnv::default() });
-        let h = Harness::start_with(cfg, ctl);
+        let h = Harness::start_palette(cfg, ctl);
         assert_eq!(h.req(r#"{"cmd":"status"}"#)["ok"], true);
         h
     }
@@ -293,7 +293,7 @@ fn pal_requests_reply_shapes() {
     let m = Mock::start(|_| {
         let mut v = serde_json::Map::new();
         let intent = json!({"intent": "focus_window", "query": "browser"});
-        for k in dictate::palette::ai::flat_schema()["properties"].as_object().unwrap().keys() {
+        for k in dictate_palette::ai::flat_schema()["properties"].as_object().unwrap().keys() {
             v.insert(k.clone(), intent.get(k).cloned().unwrap_or(Value::Null));
         }
         Resp::ok(json!({"message": {"role": "assistant", "content": Value::Object(v).to_string()}, "done_reason": "stop"}))

@@ -32,11 +32,12 @@
 mod daemon_common;
 mod mock_http;
 
-use dictate::config::{AiCfg, PaletteCfg, INPUT_GUARD};
-use dictate::palette::ai::{ask_intent, flat_schema, tools, AskError, NO_MATCH, SCHEMA_NAME};
-use dictate::palette::catalog;
-use dictate::palette::intent::{Intent, WorkspaceRef};
+use dictate::config::{AiCfg, INPUT_GUARD};
 use dictate::pipeline::ai::{AiError, CancelFlag};
+use dictate_palette::ai::{ask_intent, flat_schema, tools, AskError, NO_MATCH, SCHEMA_NAME};
+use dictate_palette::catalog;
+use dictate_palette::config::PaletteCfg;
+use dictate_palette::intent::{Intent, WorkspaceRef};
 use mock_http::*;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};

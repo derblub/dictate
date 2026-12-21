@@ -219,7 +219,7 @@ done
 check_src_rules() {
   local crate=$1 crate_dir=$2 patterns=$3
   python3 - "$crate" "$crate_dir" "$PWD" "$patterns" <<'PY'
-import os, pathlib, sys
+import os, pathlib, re, sys
 
 crate, crate_dir, repo_root, raw_patterns = sys.argv[1:5]
 patterns = [p for p in raw_patterns.splitlines() if p]
@@ -280,6 +280,10 @@ def cut_test_module(src: str) -> str:
         while rest.startswith("#["):
             nl = rest.find("\n")
             rest = "" if nl == -1 else rest[nl + 1:].lstrip()
+        if rest.startswith("mod tests") and rest[len("mod tests"):].lstrip().startswith(";"):
+            # a module in a file of its own (`#[cfg(test)] mod tests;`): nothing to cut here, the file is skipped below
+            idx = rest_at
+            continue
         if rest.startswith("mod tests"):
             brace = src.find("{", len(src) - len(rest))
             end = module_end(src, brace) if brace != -1 else -1
@@ -347,7 +351,22 @@ def strip_comments_keep_lines(src: str) -> str:
         i += 1
     return "".join(out)
 
-rs_files = sorted(src_dir.rglob("*.rs"))
+def declares_test_file(path: pathlib.Path) -> bool:
+    """True for `tests.rs` whose parent module declares it as `#[cfg(test)] mod tests;` (a test module in a file of its own,
+    like the braced one cut above): `src/a/tests.rs` is declared in `src/a.rs` or `src/a/mod.rs`, `src/tests.rs` in
+    `src/lib.rs` or `src/main.rs`."""
+    if path.name != "tests.rs":
+        return False
+    parent = path.parent
+    candidates = [parent.with_suffix(".rs"), parent / "mod.rs"] if parent != src_dir else [src_dir / "lib.rs", src_dir / "main.rs"]
+    for c in candidates:
+        if c.is_file():
+            text = strip_comments_keep_lines(c.read_text(encoding="utf-8"))
+            if re.search(r"#\[cfg\(test\)\]\s*(?:#\[[^\n]*\]\s*)*mod\s+tests\s*;", text):
+                return True
+    return False
+
+rs_files = sorted(f for f in src_dir.rglob("*.rs") if not declares_test_file(f))
 if not rs_files:
     print(f"FAILED: {crate} has no .rs files under {src_dir}", file=sys.stderr)
     sys.exit(1)

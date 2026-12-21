@@ -622,7 +622,7 @@ fn try_exec_found(try_exec: &str, path: &[PathBuf]) -> bool {
 
 /// Programm wie `dictate-ui` es startet (`dictate_gtk_kit::programs::Programs::find`): ein Name ohne `/` im Suchpfad `path`, sonst
 /// nur ein absoluter Pfad; jeweils eine ausführbare Datei. Für die Anzeigen der Palette (`super::super::widgets`).
-pub(crate) fn find_program(name: &str, path: &[PathBuf]) -> Option<PathBuf> {
+pub fn find_program(name: &str, path: &[PathBuf]) -> Option<PathBuf> {
     if name.is_empty() || name.contains('\0') {
         return None;
     }

@@ -2,20 +2,20 @@
 # Copyright (C) 2026 Daniel Kurdoghlian
 # Pushing Pixels, Vienna <https://pushingpixels.at>
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Installs the seven programs of dictate from this checkout with one feature set: dictate, dictate-ui, dictate-hotkey,
-# dictate-settings, dictate-text, dictate-actions and dictate-actions-panel, into ~/.cargo/bin (or the folder of CARGO_INSTALL_ROOT or --root).
+# Installs the eight programs of dictate from this checkout with one feature set: dictate, dictate-ui, dictate-hotkey,
+# dictate-settings, dictate-text, dictate-actions, dictate-actions-panel and dictate-palette, into ~/.cargo/bin (or the folder of CARGO_INSTALL_ROOT or --root).
 #
 #   scripts/install.sh [--cuda [--onnx] | --cpu] [--dry-run] [-- <more arguments for cargo install>]
 #
 #   --cuda     default: Whisper on the GPU (the default features of the packages)
 #   --onnx     with --cuda: Parakeet as well (`--features onnx`, needs the system library ONNX Runtime)
 #   --cpu      no CUDA, with the ONNX engine (Parakeet): `--no-default-features --features onnx`
-#   --dry-run  print the six commands and run nothing
+#   --dry-run  print the eight commands and run nothing
 #
 # `dictate` and `dictate-settings` read the model catalogue of `dictate-models`, which the features `cuda` and `onnx`
 # shape (the default model, the engines that count as available). They must get the same features, or the settings window
 # and the daemon disagree about the default model and the availability of Parakeet. This script is the one place that
-# says so; `dictate-ui`, `dictate-hotkey`, `dictate-text` and `dictate-actions` have no such features and always install
+# says so; `dictate-ui`, `dictate-hotkey`, `dictate-text`, `dictate-actions` and `dictate-palette` have no such features and always install
 # as they are.
 # Every package is installed with --locked. One `cargo install --path .` installs only `dictate`.
 
@@ -83,3 +83,4 @@ run crates/dictate-settings yes
 run crates/dictate-text no
 run crates/dictate-actions no
 run crates/dictate-actions-panel no
+run crates/dictate-palette no

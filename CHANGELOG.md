@@ -36,6 +36,22 @@ All notable changes to this project are documented here. The format follows
   daemon started with `--config FILE` reaches it only through an instance of its own:
   `dictate-actions serve --config FILE --socket PATH`, and `DICTATE_ACTIONS_SOCKET=PATH` for the daemon.
 
+- The command palette's backend (what you type resolved against windows, programs and projects, the AI question, and the
+  counts of frequent picks) runs in a program of its own, `dictate-palette`, started by its socket unit; the daemon
+  forwards the overlay's requests to it over a private socket and passes its answers on unchanged. After an update, until
+  the program is installed the palette answers with a notice that it moved. Install it with `scripts/install.sh` and
+  copy its units as the README says (`systemd/dictate-palette.socket` and `systemd/dictate-palette.service` to
+  `~/.config/systemd/user/`), then run `systemctl --user daemon-reload` and
+  `systemctl --user enable --now dictate-palette.socket`; restart `dictate.service` once after the update, so that the
+  daemon moves the counts. The AUR packages install the program `dictate-palette` but not yet its units (the packages ship
+  none of the programs' units until block 13 of the split plan), so copy the two files from the repository
+  (or the source archive) as above. The counts of frequent picks move from `~/.local/state/dictate/frecency.json` to
+  `~/.local/state/dictate-palette/frecency.json`: the daemon moves them once when it starts and empties the old file. If
+  the new file exists already (the palette wrote counts before the daemon moved the old ones), the new file wins and
+  the old counts are dropped, nothing is merged. `dictate-palette` reads the same `[palette]` and `[ai]` sections and key
+  file as before. A daemon started with `--config FILE` reaches it only through an instance of its own:
+  `dictate-palette serve --config FILE --socket PATH`, and `DICTATE_PALETTE_SOCKET=PATH` for the daemon.
+
 - Building from source: `dictate-ui`, `dictate-hotkey` and `dictate-settings` are packages of their own in the workspace
   (under `crates/`), and the Cargo features `gui` and `ui` are gone. `cargo build --release` still builds all four
   programs, and the binary names and the units are the same. `scripts/install.sh` installs all four with one feature set (`--cuda`

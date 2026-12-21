@@ -169,8 +169,26 @@ impl Target {
     }
 
     /// [`exchange`] with the socket, or the failure without sending anything.
-    pub fn exchange(&self, req: &Value, wait: Duration, cancel: Option<&CancelFlag>, relay: &mut dyn FnMut(&str) -> bool) -> Result<Value, Failure> {
-        self.with_socket(req, |sock, req| exchange_as(sock, req, wait, cancel, crate::protocol::peer::own_uid(), Some(relay)))
+    pub fn exchange(&self, req: &Value, wait: Duration, cancel: Option<&CancelFlag>, relay: Option<&mut dyn FnMut(&str) -> bool>) -> Result<Value, Failure> {
+        self.with_socket(req, |sock, req| exchange_as(sock, req, wait, cancel, crate::protocol::peer::own_uid(), relay))
+    }
+
+    /// [`Target::exchange`] of a request that the caller hands over: `value` is wiped as a whole ([`Wiped`], every string at
+    /// any depth) when the call ends, whatever way it ends (a reply, any [`Failure`], an early return, a panic in `relay`),
+    /// on **every** path: the request of a caller that named its own socket ([`Target::Socket`]) is sent as it is and is
+    /// wiped here; the request for the program of the session is sent from a copy that is wiped as well (review of block
+    /// 10a, N1: the callers wiped only the text, and not on every path). `then` sees `value` after the wipe (the tests look
+    /// at it there; nothing else does).
+    pub fn exchange_owned(
+        &self,
+        value: Value,
+        wait: Duration,
+        cancel: Option<&CancelFlag>,
+        relay: Option<&mut dyn FnMut(&str) -> bool>,
+        then: impl FnOnce(&Value),
+    ) -> Result<Value, Failure> {
+        let owned = Wiped::new(value, then);
+        self.exchange(&owned.value, wait, cancel, relay)
     }
 
     /// Runs `f` with the socket and the request, which names the daemon's file for the program of the session.
@@ -191,7 +209,7 @@ impl Target {
         match self {
             Target::Socket(p) => f(p, req),
             Target::Session { sock, config } => {
-                let mut copy = Wiped { value: req.clone(), then: Some(then) };
+                let mut copy = Wiped::new(req.clone(), then);
                 name_config(&mut copy.value, config);
                 f(sock, &copy.value)
             }
@@ -200,10 +218,16 @@ impl Target {
     }
 }
 
-/// A copy of a request that is wiped when it drops, whatever way the call ends; `then` sees it after the wipe.
-struct Wiped<F: FnOnce(&Value)> {
-    value: Value,
+/// A request that is wiped when it drops, whatever way the call ends; `then` sees it after the wipe.
+pub struct Wiped<F: FnOnce(&Value)> {
+    pub value: Value,
     then: Option<F>,
+}
+
+impl<F: FnOnce(&Value)> Wiped<F> {
+    pub fn new(value: Value, then: F) -> Wiped<F> {
+        Wiped { value, then: Some(then) }
+    }
 }
 
 impl<F: FnOnce(&Value)> Drop for Wiped<F> {
@@ -673,5 +697,161 @@ mod tests {
         let r = target.with_socket_then(&json!({"input": "x"}), |_, _| Ok(json!({})), |_| called = true);
         assert_eq!(r, Err(Failure::Missing));
         assert!(!called);
+    }
+
+    /// The caller's own request after `exchange_owned`, as its `then` saw it: every string empty (no `config`: only the
+    /// copy for the program of the session carries it)
+    fn assert_owned_wiped(after: &Value) {
+        assert_eq!(
+            after,
+            &json!({"cmd": "", "input": "", "context": {"windows": [{"id": 4, "title": ""}]}, "text": ""}),
+            "the caller's request must hold no string after the call"
+        );
+    }
+
+    /// Review of 10a, N1: a caller that hands its request to `exchange_owned` has it wiped on every path. On the path of a
+    /// caller's own socket (`Target::Socket`) the program receives the caller's value itself, and nothing else wiped it
+    /// before; read after the call, it holds no string.
+    #[test]
+    fn the_callers_request_is_wiped_on_the_path_of_its_own_socket() {
+        let (sock, _dir, t) = program("owned-socket", vec![r#"{"ok":true,"text":"fine"}"#.into()]);
+        let mut after = None;
+        let r = Target::Socket(sock).exchange_owned(secret_request(), Duration::from_secs(5), None, Some(&mut |_| true), |v| after = Some(v.clone()));
+        let received = t.join().unwrap();
+        assert_eq!(r.unwrap()["text"], "fine");
+        // the program got the request itself, unchanged and without `config`
+        assert_eq!(received, serde_json::to_string(&secret_request()).unwrap() + "\n");
+        assert_owned_wiped(&after.expect("then ran"));
+    }
+
+    /// The same on the path of the program of the session: the copy that goes out carries `config` and is wiped, and the
+    /// caller's value is wiped as well (the copy was all that was wiped before).
+    #[test]
+    fn the_callers_request_is_wiped_on_the_path_of_the_session() {
+        let (sock, _dir, t) = program("owned-session", vec![r#"{"ok":true,"text":"fine"}"#.into()]);
+        let target = Target::Session { sock, config: PathBuf::from("/tmp/dictate-config.toml") };
+        let mut after = None;
+        let r = target.exchange_owned(secret_request(), Duration::from_secs(5), None, Some(&mut |_| true), |v| after = Some(v.clone()));
+        let received: Value = serde_json::from_str(t.join().unwrap().trim()).unwrap();
+        assert!(r.is_ok());
+        assert_eq!(received["config"], "/tmp/dictate-config.toml");
+        assert_eq!(received["input"], "open my tax return");
+        assert_owned_wiped(&after.expect("then ran"));
+    }
+
+    /// And on the ways out that are not a success: a missing program, an `ok: false` answer, a target that sends nothing, and
+    /// a panic in the relay of a caller (a streamed line arrives, the relay panics, the guard still wipes).
+    #[test]
+    fn the_callers_request_is_wiped_when_the_call_does_not_succeed() {
+        let config = PathBuf::from("/tmp/dictate-config.toml");
+        let dir = PrivateDir(std::env::temp_dir().join(format!("dictate-tool-test-{}-owned", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::DirBuilder::new().mode(0o700).create(&dir.0).unwrap();
+        for target in [Target::Socket(dir.0.join("none.sock")), Target::Session { sock: dir.0.join("none.sock"), config: config.clone() }] {
+            let mut after = None;
+            let r = target.exchange_owned(secret_request(), Duration::from_secs(5), None, Some(&mut |_| true), |v| after = Some(v.clone()));
+            assert_eq!(r, Err(Failure::Missing));
+            assert_owned_wiped(&after.expect("then ran"));
+        }
+        for session in [false, true] {
+            let (sock, _dir, t) = program("owned-refused", vec![r#"{"ok":false,"error":"nope"}"#.into()]);
+            let target = if session { Target::Session { sock, config: config.clone() } } else { Target::Socket(sock) };
+            let mut after = None;
+            let r = target.exchange_owned(secret_request(), Duration::from_secs(5), None, Some(&mut |_| true), |v| after = Some(v.clone()));
+            t.join().unwrap();
+            // `exchange` hands an answer of the program over as it is; the caller reads `ok`
+            assert_eq!(r, Ok(json!({"ok": false, "error": "nope"})));
+            assert_owned_wiped(&after.expect("then ran"));
+        }
+        // a target without a program: nothing is sent, the value is still wiped
+        let mut after = None;
+        let r = Target::Off(Failure::Missing).exchange_owned(secret_request(), Duration::from_secs(5), None, Some(&mut |_| true), |v| after = Some(v.clone()));
+        assert_eq!(r, Err(Failure::Missing));
+        assert_owned_wiped(&after.expect("then ran"));
+        // a panic in the relay
+        for session in [false, true] {
+            let (sock, _dir, t) = program("owned-panic", vec![r#"{"delta":"a piece"}"#.into(), r#"{"ok":true}"#.into()]);
+            let target = if session { Target::Session { sock, config: config.clone() } } else { Target::Socket(sock) };
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let seen_by_then = seen.clone();
+            let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ =
+                    target.exchange_owned(secret_request(), Duration::from_secs(5), None, Some(&mut |_| panic!("the relay of a caller panicked")), move |v| {
+                        *seen_by_then.lock().unwrap() = Some(v.clone())
+                    });
+            }));
+            let _ = t.join();
+            assert!(unwound.is_err());
+            assert_owned_wiped(seen.lock().unwrap().as_ref().expect("then ran during the unwind"));
+        }
+    }
+
+    /// A program that answers its first connection with `chunks` of bytes, in the order given, and keeps the connection open
+    /// until the daemon's side hangs up (at most `hold`). Writes that fail (the daemon hung up) end it quietly.
+    fn raw_program(tag: &str, chunks: Vec<Vec<u8>>, hold: Duration) -> (PathBuf, PrivateDir, std::thread::JoinHandle<()>) {
+        let dir = std::env::temp_dir().join(format!("dictate-tool-test-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let guard = PrivateDir(dir.clone());
+        let sock = dir.join("p.sock");
+        let l = UnixListener::bind(&sock).unwrap();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut req = String::new();
+            BufReader::new(s.try_clone().unwrap()).read_line(&mut req).unwrap();
+            for c in chunks {
+                if s.write_all(&c).is_err() {
+                    return;
+                }
+            }
+            // keep the connection open: only the hang-up of the other side (or `hold`) ends it
+            let _ = s.set_read_timeout(Some(hold));
+            let mut sink = [0u8; 16];
+            let _ = std::io::Read::read(&mut s, &mut sink);
+        });
+        (sock, guard, t)
+    }
+
+    /// Review of 10b-2, S2: a reply that grows without a newline is cut at `MAX_REPLY`, long before the deadline, and not
+    /// buffered until a newline or the deadline arrives (a program that is compromised or broken must not make the daemon
+    /// hold gigabytes). The check is per line: one line over the limit fails, however it ends, and many short `delta` lines
+    /// that together exceed it do not.
+    #[test]
+    fn a_reply_over_the_limit_is_cut_and_never_buffered_without_a_bound() {
+        // the bytes go out in blocks, so the reader is at the limit long before the writer is done
+        let block = vec![b'a'; 64 * 1024];
+        let mut chunks: Vec<Vec<u8>> = vec![block; MAX_REPLY / (64 * 1024) + 1];
+        chunks.push(vec![b'a'; 1]);
+        let (sock, _dir, t) = raw_program("reply-no-newline", chunks, Duration::from_secs(20));
+        let started = Instant::now();
+        // a deadline of 20 s: the answer must come from the limit
+        let r = exchange_as(&sock, &json!({"cmd": "pal_resolve"}), Duration::from_secs(20), None, own_uid(), None);
+        assert_eq!(r, Err(Failure::Other("the answer is too long".into())));
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        t.join().unwrap();
+
+        // one line over the limit that ends with a newline fails as well (the newline arrives after the limit)
+        let mut long = vec![b'a'; MAX_REPLY + 64 * 1024];
+        long.push(b'\n');
+        let (sock, _dir, t) = raw_program("reply-long-line", vec![long], Duration::from_secs(20));
+        let r = exchange_as(&sock, &json!({"cmd": "pal_resolve"}), Duration::from_secs(20), None, own_uid(), None);
+        assert_eq!(r, Err(Failure::Other("the answer is too long".into())));
+        t.join().unwrap();
+
+        // short `delta` lines over the limit together are fine: the limit is per line
+        let line = format!("{{\"delta\":\"{}\"}}\n", "d".repeat(1000));
+        let n = MAX_REPLY / line.len() + 8;
+        let mut lines = vec![line.as_bytes().repeat(n)];
+        lines.push(b"{\"ok\":true}\n".to_vec());
+        let (sock, _dir, t) = raw_program("reply-many-deltas", lines, Duration::from_millis(200));
+        let mut relayed = 0usize;
+        let mut relay = |_: &str| {
+            relayed += 1;
+            true
+        };
+        let r = exchange_as(&sock, &json!({"cmd": "act_run"}), Duration::from_secs(20), None, own_uid(), Some(&mut relay));
+        assert_eq!(r, Ok(json!({"ok": true})));
+        assert_eq!(relayed, n);
+        t.join().unwrap();
     }
 }

@@ -28,6 +28,10 @@ dictate-guard = { path = "../dictate-guard" }
 # the shared socket server of the tools (used from block 10b-2): private directory, uid check, limits, socket activation
 dictate-socket = { path = "../dictate-socket" }
 serde = { version = "1", features = ["derive"] }
+# the error type of the frecency file and its write path
+anyhow = "1"
+# `access(2)` for the search of a program (`sources::desktop`); the tests ask for the effective user id
+libc = "0.2"
 serde_json = "1"
 # reads [palette], [diagnose] enabled and [ai] of the configuration file of dictation (read-only, plan section 2.4)
 toml = "1.2"

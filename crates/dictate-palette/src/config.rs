@@ -222,7 +222,7 @@ impl PaletteCfg {
 }
 
 /// `~` and `~/…` resolved against the home directory (as `expand_tilde` of `dictate-models`).
-fn expand_tilde(p: &str) -> PathBuf {
+pub fn expand_tilde(p: &str) -> PathBuf {
     if p == "~" {
         return dirs::home_dir().unwrap_or_else(|| PathBuf::from(p));
     }

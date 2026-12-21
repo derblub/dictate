@@ -214,5 +214,5 @@ fn the_constants_and_texts_are_those_of_dictation() {
     assert_eq!(p::TIMEOUT_RANGE, d::PALETTE_TIMEOUT_RANGE);
     assert_eq!(p::MAX_ARGV, d::PALETTE_MAX_ARGV);
     assert_eq!(p::MAX_ARG_BYTES, d::PALETTE_MAX_ARG_BYTES);
-    assert_eq!(dictate_palette::DISABLED, dictate::palette::service::DISABLED);
+    assert_eq!(dictate_palette::DISABLED, dictate_actions::server::PALETTE_OFF);
 }

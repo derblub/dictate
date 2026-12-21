@@ -25,18 +25,40 @@
 // Program grant you additional permission to convey the resulting work.
 
 //! `dictate-palette`: the command palette as a program of its own (phase 1, block 10 of `PLAN-phase-1-core-split.md`,
-//! decision D1 and the split of block 9c-2b). This is the skeleton of block 10b-1: the crate, the socket path, the
-//! read-only reader of the configuration ([`config`]) and the units `systemd/dictate-palette.{socket,service}` with their
-//! sandbox probes. The backend (the five `pal_*` requests, the sources, the frecency file) and the server move in from the
-//! root package in block 10b-2, so the sandbox of the unit is measured before any code moves under it.
+//! decision D1 and the split of block 9c-2b). A client (today the overlay's panel through the daemon of dictation, which
+//! forwards the requests) types a text and gets the candidates that fit it, asks the AI for one intent, reports what the
+//! user chose and clears the remembered counts, over the socket `$XDG_RUNTIME_DIR/dictate-palette.sock`. The interface
+//! (JSON lines) is `docs/interfaces/palette.md` with the example lines `docs/interfaces/palette.jsonl`, which both sides
+//! test against; neither side links the other's types.
+//!
+//! - [`server`]: the socket (mode 0600, only connections of the owner's uid) and the five `pal_*` requests.
+//! - [`config`]: the sections of the configuration file of dictation that the palette reads, read-only and again for
+//!   every request (plan section 2.4, until block 12).
+//! - [`service`]: the state behind the requests (sources, frecency, the offered candidates); [`catalog`], [`intent`],
+//!   [`resolve`], [`sources`], [`widgets`] and [`ai`] are the intents, their validation, the local resolver, the programs,
+//!   projects and counts, the detection of the built-in widgets and the AI path.
 //!
 //! The program is socket-activated (`dictate-palette.socket`), runs with network access (the AI path of the palette), reads
 //! the configuration file of dictation and the API key file it names, and, unlike `dictate-actions`, writes one place: its
-//! state directory (`StateDirectory=dictate-palette`, `frecency.json`, counts only, never input text). It starts no other program.
+//! state directory (`StateDirectory=dictate-palette`, `frecency.json`: counts of chosen targets, never input text). It
+//! starts no other program: the window and the commands the user chooses run in `dictate-palette-panel`, a child of the
+//! overlay. It never touches the state directory of dictation; the daemon moves an old `frecency.json` over
+//! ([`STATE_DIR_NAME`], `frecency_migration` in the root package).
+//!
+//! The model never returns text that is run: only an [`intent::Intent`], which Rust validates ([`intent::parse_validated`])
+//! against the catalogue; that check is the only barrier, whatever the provider.
 //!
 //! No text reaches a log, also not with `DICTATE_DEBUG` or `DICTATE_LOG=debug`: only sizes, kinds and fixed messages.
 
+pub mod ai;
+pub mod catalog;
 pub mod config;
+pub mod intent;
+pub mod resolve;
+pub mod server;
+pub mod service;
+pub mod sources;
+pub mod widgets;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -44,9 +66,30 @@ use std::path::PathBuf;
 /// Name of the program in messages and in the units (`dictate-palette.socket`).
 pub const NAME: &str = "dictate-palette";
 
-/// Fixed answer of the palette when `palette.enabled` is off. The same text as `DISABLED` of the palette in the root
-/// package until block 10b-2 moves it here (`tests/palette_config_agreement.rs` pins both).
-pub const DISABLED: &str = "The command palette is off (Settings › Palette)";
+/// Name of the state folder of the program (`StateDirectory=dictate-palette`): `$XDG_STATE_HOME/dictate-palette`. The
+/// daemon's migration of an old `frecency.json` names the same folder (`tests/daemon_palette.rs` pins both).
+pub const STATE_DIR_NAME: &str = "dictate-palette";
+
+/// Fixed answer of the palette when `palette.enabled` is off (`tests/palette_config_agreement.rs` and
+/// `tests/actions_config_agreement.rs` pin it against the text that `dictate-actions` gives for the same switch).
+pub const DISABLED: &str = service::DISABLED;
+
+pub use catalog::{Class, Group, IntentSpec};
+pub use intent::{parse_validated, Intent, IntentError};
+pub use resolve::{resolve, resolve_intent, resolve_intent_with, resolve_with, Candidate, Context, ContextError, Features, NoTarget, Resolution, Target};
+pub use service::{Palette, PaletteError, SessionEnv};
+
+/// The state folder of the program: the first entry of `$STATE_DIRECTORY` (set by systemd for `StateDirectory=`, an
+/// absolute path), else `$XDG_STATE_HOME/dictate-palette`, else `~/.local/state/dictate-palette`.
+pub fn state_dir() -> Option<PathBuf> {
+    state_dir_from(std::env::var_os("STATE_DIRECTORY"), dirs::state_dir())
+}
+
+/// [`state_dir`] from the value of `STATE_DIRECTORY` and the state folder of the user.
+pub fn state_dir_from(unit: Option<OsString>, user_state: Option<PathBuf>) -> Option<PathBuf> {
+    let first = unit.and_then(|v| std::env::split_paths(&v).next()).filter(|p| p.is_absolute());
+    first.or_else(|| user_state.map(|s| s.join(STATE_DIR_NAME)))
+}
 
 /// Socket of the program: `DICTATE_PALETTE_SOCKET` if set, else `$XDG_RUNTIME_DIR/dictate-palette.sock` (the socket unit
 /// `dictate-palette.socket` listens there). Without either there is no private place for the socket: an error, never a

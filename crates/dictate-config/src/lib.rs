@@ -254,8 +254,8 @@ impl ActionsCfg {
 }
 
 /// Vorgaben für `palette.project_roots` und `palette.project_depth`. `config.rs` steht auch im Einstellungsfenster, das
-/// `crate::palette` nicht einbindet: die Quellen der Palette (`palette::sources::projects`) haben dieselben Werte, ein
-/// Test dort (`palette::service`) prüft, dass sie übereinstimmen.
+/// `dictate_palette` nicht einbindet: die Quellen der Palette (`dictate_palette::sources::projects`) haben dieselben Werte, ein
+/// Test dort (`dictate_palette::service`) prüft, dass sie übereinstimmen.
 pub const PALETTE_DEFAULT_ROOT: &str = "~";
 pub const PALETTE_DEFAULT_DEPTH: usize = 2;
 /// Vorgabe für `palette.web_search_url`: DuckDuckGo
@@ -277,7 +277,7 @@ pub const PALETTE_MAX_ARGV: usize = 32;
 /// Höchstlänge eines Eintrags der argv-Felder von `[palette]` in Bytes
 pub const PALETTE_MAX_ARG_BYTES: usize = 1024;
 
-/// Befehlspalette (`crate::palette`, `PLAN-palette.md`).
+/// Befehlspalette (`dictate-palette`, `PLAN-palette.md`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PaletteCfg {
@@ -307,7 +307,7 @@ pub struct PaletteCfg {
     pub project_command: Vec<String>,
     /// Verlauf der Zwischenablage (`show_widget clipboard_history`, argv, gestartet über niri wie ein Programm, etwa
     /// `["copyq", "toggle"]`); leer = automatisch Noctalia (`noctalia msg panel-toggle clipboard`). Wird das Programm
-    /// nicht gefunden, bietet die Palette die Anzeige nicht an (`palette::widgets`, `PLAN-lizenz.md` O6)
+    /// nicht gefunden, bietet die Palette die Anzeige nicht an (`dictate_palette::widgets`, `PLAN-lizenz.md` O6)
     pub clipboard_command: Vec<String>,
     /// Emoji-Wähler (`show_widget emoji`, argv wie [`PaletteCfg::clipboard_command`], etwa `["bemoji"]`); leer =
     /// automatisch rofi mit dem Plugin rofi-emoji (`rofi -modi emoji -show emoji`)

@@ -1,0 +1,127 @@
+# Interface: dictation and `dictate-palette`
+
+`dictate-palette` is the separate program behind the command palette (phase 1, block 10b of
+`PLAN-phase-1-core-split.md`): it resolves what the user typed against the windows, workspaces, applications, projects
+and settings of the session, asks a model when the local resolving finds nothing, and counts what the user chose
+(frecency). In this release only the daemon of dictation talks to its socket: the overlay and the settings window still
+send the five requests to the dictation socket, which forwards them; the overlay's panel session and with it direct use of the
+program's socket come with block 10c. The example lines are in [palette.jsonl](palette.jsonl),
+and both sides test against them: `crates/dictate-palette/src/server/tests.rs` runs every example against the program
+(and a mock provider for the AI path), `tests/daemon_palette.rs` runs the same examples through dictation's forward.
+
+## Socket
+
+- Path: `$XDG_RUNTIME_DIR/dictate-palette.sock`; `DICTATE_PALETTE_SOCKET` overrides it on both sides (tests, a second
+  instance). The socket unit `dictate-palette.socket` listens there and starts `dictate-palette.service` on the first
+  connection; without socket activation the program binds the path itself (`dictate-palette serve --socket PATH`).
+  Without `DICTATE_PALETTE_SOCKET` and without an absolute `XDG_RUNTIME_DIR` there is no socket: the program exits with
+  an error, and dictation answers the palette requests with a fixed notice (below). A shared directory such as `/tmp` is
+  never used (a directory the program creates itself is private, mode 0700).
+- Mode 0600 from the moment the socket exists. The program reads the peer credentials of every connection
+  (`SO_PEERCRED`) and answers a connection of another uid with the fixed error
+  `refused: dictate-palette serves only the user who runs it`, then closes it. Dictation reads the credentials of the
+  program before it sends anything and sends nothing to a process of another uid.
+- JSON lines: one request object per line (UTF-8), one reply object per request, in order. A connection may carry several
+  requests. Each request line must be complete within two minutes, otherwise the connection is closed. At most 16
+  connections are served at a time; one more gets `busy: dictate-palette serves too many connections`.
+- Line limits, the newline not counted: 512 KiB for `pal_resolve` and `pal_ask` (the input, the context with the window
+  titles and the session's environment), 64 KiB for the other requests. A longer line gets `request too large`. A
+  request that comes through dictation carries the field `config` (below); that field is not counted, so the line
+  dictation accepted is accepted by the program too. The constants are pinned against each other by
+  `tests/daemon_palette.rs`.
+- Input, context, window titles, project names, clipboard, answers of the model and the choices never reach a log (only
+  names of intents, counts, models and durations), also not with `DICTATE_LOG=debug`. The program wipes every string of
+  a request when the request is done. Log lines of the socket server come under the target `dictate_socket`, the
+  requests under `dictate_palette`.
+- State: the counts of the frecency are `frecency.json` in `$STATE_DIRECTORY` (the unit's `StateDirectory=dictate-palette`,
+  `~/.local/state/dictate-palette`), mode 0600 in a folder of mode 0700. The program writes nothing else and nothing
+  elsewhere. Until the first start of this release the counts lay in dictation's folder; see "Moving the counts".
+
+## Requests
+
+Every reply has `ok`. With `"ok": false` it has `error`, a text for the user, and sometimes more fields (below). In
+`palette.jsonl` an example is a sequence of steps on one connection; `$URL` stands for the address of the mock provider.
+An example may name `ignore`, keys that are left out on both sides before the comparison (the scores).
+
+| Request | Fields | Reply |
+|---|---|---|
+| `pal_resolve` | `input` (may be empty); optional `context` (an object: the niri `workspaces`, `windows` and `focus`), `path`, `desktop`, `data_dirs`, `data_home` (the session's environment, to find applications and programs), `config` | `candidates` (each `class`, `display`, `detail`, `intent`, `target`, `target_id`, `score`), `confident`, `web_search_url`, `terminal`, `project_command`, `clipboard_command`, `emoji_command` |
+| `pal_ask` | as `pal_resolve` | `intent` (the validated intent the model chose) and `candidates` as above, plus the preferences. Only the input goes to the model, never the context |
+| `pal_chosen` | `intent`, `target_id` (never trimmed: it must equal what was offered), optional `config` | `recorded` |
+| `pal_sources_refresh` | optional `config` | nothing |
+| `pal_frecency_clear` | optional `config` | nothing |
+
+- The checks run before anything else: the line, the fields (`pal_resolve needs "input" (a string, may be empty)`,
+  `pal_resolve "context" must be an object`, `pal_chosen needs "intent"`, `pal_chosen needs "target_id"`), a switched-off
+  palette (`The command palette is off (Settings › Palette)` for every request), the configuration. Any other `cmd` gets
+  `unknown request`; a line that is no JSON object gets a fixed error that names the position, never the content.
+- `pal_ask` checks the context and the environment first (no model call for an invalid request), blocks an input with a
+  secret when the model is in the cloud (`Blocked: ...` with the field `secret`, the kinds found), and cancels the call
+  when the client hangs up (`{"ok": false, "error": "Cancelled", "cancelled": true}`). Errors of the provider never quote
+  it (`AI error: HTTP 404 (model or address not found)`). The waiting time is `palette.timeout_ms` (1 to 60 seconds).
+- `pal_chosen` counts only what the program offered itself before (the candidates of the last `pal_resolve` or `pal_ask`):
+  an unknown intent (`Unknown intent "<name>"`), a target that was not offered, and a free text are refused.
+
+## Configuration
+
+The program reads, read-only and again for every request, these keys of the configuration file of dictation
+(`~/.config/dictate/config.toml`, or `dictate-palette serve --config PATH`): the section `[palette]`, the section `[ai]`
+(read with `dictate_ai::ai_from_value`, as `dictate-text` and `dictate-actions` read it) and `diagnose.enabled`. The
+defaults, bounds and messages are those of dictation (`tests/palette_config_agreement.rs`). The settings window writes
+the file through the daemon as before, so every section has one writer. A file the program cannot read gives the error
+`configuration: <file>: <field>: <message>`; the messages never quote a key, an endpoint or a value of the wrong type. The
+key is read from `api_key_file` for each call, by this program only, and goes only to the provider.
+
+Dictation and the program must read the same file:
+
+- Without `DICTATE_PALETTE_SOCKET`, dictation forwards only when its own configuration file is the default one (the program
+  of the session reads that), and every forwarded request carries `config`, the absolute path of the daemon's file. The
+  program compares it with the file it reads (the same file under another name counts as the same); if they differ it
+  answers `{"ok": false, "error": "refused: dictate-palette reads another configuration file than the request names",
+  "other_config": true}` without reading or sending anything, and dictation answers with the notice of the other
+  configuration file.
+- With `DICTATE_PALETTE_SOCKET`, the caller names an instance of its own: `dictate-palette serve --config FILE --socket
+  PATH` together with `DICTATE_PALETTE_SOCKET=PATH dictate daemon --config FILE`.
+
+## Dictation's side
+
+- The dictation socket forwards `pal_resolve`, `pal_ask`, `pal_chosen`, `pal_sources_refresh` and `pal_frecency_clear`
+  (transition release): it checks the request as before (line limits, fields), sends it to the program and answers with the
+  program's reply unchanged, also on a subscriber connection. If the client hangs up during `pal_ask`, dictation closes
+  the connection to the program, and the program cancels its call. It waits for the reply of `pal_ask` up to the upper
+  bound of `palette.timeout_ms` plus two seconds, for the others ten seconds.
+- Dictation wipes the request it holds on every way out of the forward (both target paths, an error, a panic of the
+  relay); the line that goes to the program is written from a buffer of exactly its size.
+- When no reply comes, the reply is `{"ok": false, "error": <the text of the case>}`:
+  - socket path missing: `the command palette moved to the separate program dictate-palette; install it to use it
+    (install its units as the README says, then: systemctl --user enable --now dictate-palette.socket)`
+  - connection refused: `dictate-palette is installed but not running (systemctl --user restart dictate-palette.socket)`
+  - no answer in time: `dictate-palette is installed but did not answer in time (unit dictate-palette.service)`
+  - the socket belongs to another uid: `the socket of dictate-palette belongs to another user, nothing was sent (check
+    DICTATE_PALETTE_SOCKET)`
+  - neither `DICTATE_PALETTE_SOCKET` nor `XDG_RUNTIME_DIR`: `dictate-palette cannot be reached: XDG_RUNTIME_DIR is not
+    set (start dictate in the user session, or set DICTATE_PALETTE_SOCKET)`
+  - another configuration file without `DICTATE_PALETTE_SOCKET`: `dictate runs with another configuration file than
+    dictate-palette reads (start dictate-palette serve --config FILE --socket PATH and set DICTATE_PALETTE_SOCKET=PATH
+    for dictate)`
+
+## Moving the counts
+
+Before this release the frecency lay in dictation's state folder (`~/.local/state/dictate/frecency.json`, older still in
+`palette.json`, the name of the colour file, which the program recognises by its content). The daemon of dictation moves
+it once at its start (`src/frecency_migration.rs`); the palette program never reads dictation's folder (its unit cannot
+see it: `InaccessiblePaths=-%S/dictate`).
+
+- Only a file recognised by its content is touched: a JSON object with exactly the keys `version` (a number) and
+  `entries` (an object). It is opened without following a link (`O_NOFOLLOW`), must be a regular file, and the emptying
+  acts on the same inode that was read.
+- The daemon only creates files in the palette's folder (`create_new`, mode 0600), and makes the folder itself with mode
+  0700 if it is missing. It never reads, parses, changes the mode of or follows anything there, and removes only the
+  temporary name it created itself (after the hard link). "The target exists" means that the hard link to the target failed
+  with `AlreadyExists` (a taken temporary name is no target: the next name is tried, and if all are taken the migration fails
+  and the old copy stays), never a check of the path beforehand.
+- Order: create the target, fsync the folder (a failure ends the migration with the old copy whole), then empty the old copy; a crash between the two leaves both, and the next
+  start finds the target and only empties the old copy. The target wins and nothing is merged: counts the palette wrote
+  before the move are kept, the old ones are dropped. A recognised old copy is emptied anyway; the old `frecency.json`
+  is removed, the colour file `palette.json` is only emptied, never removed.
+- A failure is a warning in the log and never stops the daemon.

@@ -32,6 +32,8 @@
 //! cancels its call. When the program is missing or fails, the reply names the failure in fixed words.
 
 use crate::tool::Tool;
+use dictate_protocol::{Request, Source};
+use serde_json::{json, Value};
 use std::time::Duration;
 
 /// Socket missing: the program is not installed, or its socket unit is not enabled (plan section 2.4).
@@ -76,3 +78,51 @@ pub const RUN_WAIT: Duration = Duration::from_millis(crate::config::ACTIONS_MAX_
 
 /// How long dictation waits for the reply to the other `act_*` requests, which call no provider.
 pub const WAIT: Duration = Duration::from_secs(10);
+
+/// The request as the program reads it (`docs/interfaces/actions.md`), or `None` for a request that is no `act_*`. The
+/// text is a copy of exactly its size (block 10b-2: no growing buffer that frees a prefix of the selection unwiped); the
+/// caller wipes the value as a whole ([`crate::tool::Target::exchange_owned`]).
+pub fn request_value(req: &Request) -> Option<Value> {
+    Some(match req {
+        Request::ActGrab { text, app, source } => {
+            let mut v = json!({"cmd": "act_grab", "text": text.as_str()});
+            if let Some(a) = app {
+                v["app"] = json!(a);
+            }
+            if *source != Source::Selection {
+                v["source"] = json!(source.as_str());
+            }
+            v
+        }
+        Request::ActRun { id, action } => json!({"cmd": "act_run", "id": id, "action": action}),
+        Request::ActCancel { id } => json!({"cmd": "act_cancel", "id": id}),
+        Request::ActResult { id } => json!({"cmd": "act_result", "id": id}),
+        Request::ActClear => json!({"cmd": "act_clear"}),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dictate_guard::SecretText;
+
+    /// The value is what `Request::to_line` would have sent
+    #[test]
+    fn the_request_value_is_the_line_of_the_request() {
+        for req in [
+            Request::ActGrab { text: SecretText::new("a \"selected\" ß text".into()), app: None, source: Source::Selection },
+            Request::ActGrab { text: SecretText::new("x".into()), app: Some("kitty".into()), source: Source::Clipboard },
+            Request::ActGrab { text: SecretText::new("q".into()), app: None, source: Source::Question },
+            Request::ActRun { id: "7".into(), action: "fix".into() },
+            Request::ActCancel { id: "7".into() },
+            Request::ActResult { id: "7".into() },
+            Request::ActClear,
+        ] {
+            let from_line: Value = serde_json::from_str(&req.to_line()).unwrap();
+            assert_eq!(request_value(&req).unwrap(), from_line);
+        }
+        assert!(request_value(&Request::Reload).is_none());
+        assert!(request_value(&Request::PalSourcesRefresh).is_none());
+    }
+}

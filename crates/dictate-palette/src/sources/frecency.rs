@@ -32,20 +32,18 @@
 //! (App-ID, Projektpfad, `app_id` eines Fensters, Name oder Nummer einer Arbeitsfläche aus dem Kontext), nicht aus der
 //! Eingabe. Die Absicht muss aus dem Katalog stammen.
 //!
-//! **Datei:** `$XDG_STATE_HOME/dictate/frecency.json` (Vorgabe `~/.local/state/dictate/frecency.json`, [`FILE_NAME`]
-//! neben `history.jsonl`), Ordner 0700, Datei 0600, JSON `{"version":1,"entries":{"<Schlüssel>":{"count":N,"last":T}}}`.
-//! Geschrieben wird atomar: Temp-Datei im selben Ordner (0600), `fsync`, `rename`; ein Absturz hinterlässt die alte oder
-//! die neue Datei, nie eine halbe. Eine kaputte oder unlesbare Datei ergibt eine leere Liste und eine Warnung (ohne
-//! Inhalt) im Log; der nächste Schreibvorgang ersetzt sie. [`Frecency::clear`] löscht die Datei und alle Einträge.
+//! **Datei:** `frecency.json` im Zustandsordner der Palette (`StateDirectory=dictate-palette`, sonst
+//! `$XDG_STATE_HOME/dictate-palette`, Vorgabe `~/.local/state/dictate-palette`, [`default_path`]), Ordner 0700, Datei 0600,
+//! JSON `{"version":1,"entries":{"<Schlüssel>":{"count":N,"last":T}}}`. Geschrieben wird atomar: Temp-Datei im selben Ordner
+//! (0600), `fsync`, `rename`; ein Absturz hinterlässt die alte oder die neue Datei, nie eine halbe. Eine kaputte oder
+//! unlesbare Datei ergibt eine leere Liste und eine Warnung (ohne Inhalt) im Log; der nächste Schreibvorgang ersetzt sie.
+//! [`Frecency::clear`] löscht die Datei und alle Einträge.
 //!
-//! **Bis W6 hieß die Datei `palette.json`** ([`LEGACY_FILE_NAME`]); unter diesem Namen schreibt Noctalia die Farben für
-//! `dictate-ui` (`dictate_ui::palette`, Vorlage `noctalia/dictate.json.tmpl`), und beide ersetzten einander per
-//! `rename` (`PLAN-wayland.md` 6h, Vorlage V1). [`adopt_legacy`] holt beim Start des Daemons eine alte Häufigkeit unter
-//! dem neuen Namen ab, nur nach Inhalt erkannt; eine Farbdatei wird dabei nie verschoben oder gelöscht. Liegen beide
-//! vor (dann zieht nichts um), leert [`Frecency::clear`] die alte mit, nach derselben Erkennung (Entscheidung 21 in
-//! `PLAN-wayland.md` Abschnitt 7): sonst holte der nächste Start die gelöschte Häufigkeit zurück. Die alte Datei wird
-//! in beiden Fällen nie per Namen entfernt, sondern über ihren Deskriptor geleert (Lesart L54 in 6h: ein `unlink` könnte
-//! eine Farbdatei treffen, die Noctalia gerade per `rename` hinlegt); `palette.json` bleibt dann als leere Datei.
+//! **Alte Dateien:** Bis zum Block 10b-2 lag die Datei neben `history.jsonl` im Ordner des Daemons (und bis W6 unter dem Namen
+//! `palette.json`, dem Namen der Farbdatei von Noctalia). Die Palette sieht diesen Ordner nicht
+//! (`InaccessiblePaths=-%S/dictate`) und fasst ihn nie an; der Daemon zieht eine alte Häufigkeit beim Start einmal herüber
+//! und leert die alte Datei (`frecency_migration` im Hauptpaket, Bedingungen und Tests dort). Beginnt die Palette vor dem
+//! Daemon, beginnt sie mit leerer Häufigkeit.
 //!
 //! **Bewertung** ([`Frecency::score`]): `Zähler × Gewicht(Alter der letzten Nutzung)`. Gewicht: jünger als 4 Stunden ×4,
 //! jünger als 1 Tag ×2, jünger als 1 Woche ×1, älter ×0,5 (wie `zoxide`, nur milder im Alter). Der Zähler wächst mit
@@ -64,12 +62,11 @@
 //! ist 0. Vorhandene Daten bleiben dabei unberührt (löschen nur über [`Frecency::clear`]).
 
 use super::unix_now;
-use crate::palette::catalog;
-use crate::private_file::{sync_dir, write_atomic, write_new};
+use crate::catalog;
 use anyhow::{bail, Context, Result};
+use dictate_socket::private_file::write_atomic;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -116,14 +113,14 @@ struct Doc {
     entries: BTreeMap<String, Entry>,
 }
 
-/// Name der Datei im Zustandsordner (neben `history.jsonl`).
+/// Name der Datei im Zustandsordner der Palette (`dictate-palette`).
 pub const FILE_NAME: &str = "frecency.json";
-/// Name bis W6; seit jeher auch der Name der Farbdatei von Noctalia (`dictate_ui::palette::path`).
-pub const LEGACY_FILE_NAME: &str = "palette.json";
 
-/// Standardpfad nach XDG: `$XDG_STATE_HOME/dictate/frecency.json`, sonst `~/.local/state/dictate/frecency.json`.
+/// Standardpfad: `frecency.json` im Zustandsordner der Palette ([`crate::state_dir`]: `$STATE_DIRECTORY` unter der Unit, sonst
+/// `$XDG_STATE_HOME/dictate-palette`, sonst `~/.local/state/dictate-palette`). Ohne Zustandsordner (kein Home) bleibt nur
+/// der Speicher: ein Pfad, den niemand schreiben kann.
 pub fn default_path() -> PathBuf {
-    crate::pipeline::history::default_path().with_file_name(FILE_NAME)
+    crate::state_dir().unwrap_or_else(|| PathBuf::from("/nonexistent-dictate-palette")).join(FILE_NAME)
 }
 
 /// Der Schlüssel in der Datei: `<Absicht>:<Ziel-ID>`.
@@ -228,20 +225,16 @@ impl Frecency {
         save(&self.path, &snapshot)
     }
 
-    /// Löscht alle Einträge im Speicher und die Datei; liegt daneben eine alte Häufigkeit unter `palette.json`, wird sie
-    /// geleert ([`remove_legacy`]), damit der nächste Start sie nicht zurückholt.
+    /// Löscht alle Einträge im Speicher und die Datei. Eine alte Häufigkeit im Ordner des Daemons (`dictate`) fasst die
+    /// Palette nicht an: sie sieht den Ordner nicht (`InaccessiblePaths=-%S/dictate`); der Daemon räumt sie beim Start ab
+    /// (`frecency_migration` im Hauptpaket).
     pub fn clear(&self) -> Result<()> {
         let _io = self.io.lock().unwrap_or_else(|e| e.into_inner());
         self.lock().clear();
         match std::fs::remove_file(&self.path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e).with_context(|| format!("removing {}", self.path.display())),
-        }
-        // nur neben der Datei unter ihrem eigenen Namen: die alte Häufigkeit lag immer im selben Ordner
-        match self.path.parent().filter(|_| self.path.file_name() == Some(std::ffi::OsStr::new(FILE_NAME))) {
-            Some(dir) if !dir.as_os_str().is_empty() => remove_legacy(dir).map(|_| ()),
-            _ => Ok(()),
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e).with_context(|| format!("removing {}", self.path.display())),
         }
     }
 }
@@ -349,204 +342,6 @@ fn save(path: &Path, entries: &HashMap<String, Entry>) -> Result<()> {
     let mut json = serde_json::to_string_pretty(&doc)?;
     json.push('\n');
     write_atomic(path, json.as_bytes()).with_context(|| format!("writing {}", path.display()))
-}
-
-/// Was [`adopt_legacy`] mit `palette.json` getan hat.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Adoption {
-    /// Keine `palette.json` im Ordner.
-    Absent,
-    /// `palette.json` ist keine Häufigkeit (die Farbdatei von Noctalia, etwas anderes, unlesbar, kein JSON, ein
-    /// symbolischer Link, ein Ordner, zu groß): unberührt.
-    NotFrecency,
-    /// `palette.json` ist eine Häufigkeit, aber `frecency.json` gibt es schon: beide unberührt.
-    BothPresent,
-    /// Die Häufigkeit steht jetzt in `frecency.json`; `palette.json` ist geleert und bleibt als leere Datei stehen
-    /// (Lesart L54: nie per Namen entfernen).
-    Moved,
-    /// Die Häufigkeit steht jetzt in `frecency.json`; `palette.json` wurde während der Übernahme ersetzt (Noctalia) und
-    /// bleibt darum stehen.
-    MovedButReplaced,
-    /// Die Häufigkeit steht jetzt in `frecency.json`, aber die alte Datei ließ sich nicht leeren (zweiter Name, nicht
-    /// schreibbar); sie bleibt, wie sie ist, und jeder weitere Start meldet `BothPresent`.
-    MovedNotEmptied,
-}
-
-/// Übernahme beim Start des Daemons (Vorlage V1 in `PLAN-wayland.md` 6h): liegt in `dir` eine Häufigkeit unter dem alten
-/// Namen `palette.json` und noch keine `frecency.json`, zieht sie um. Erkannt wird nur am Inhalt: ein JSON-Objekt mit
-/// genau den Schlüsseln `version` (Ganzzahl) und `entries` (Objekt), so wie [`save`] schreibt; damit ist jede Datei mit
-/// einer Farbrolle (oder sonst einem Schlüssel) ausgeschlossen.
-///
-/// Gegen ein gleichzeitiges `rename` von Noctalia: `palette.json` wird einmal geöffnet (ohne symbolischen Link zu folgen,
-/// ohne zu blockieren, nur eine gewöhnliche Datei bis [`MAX_FILE_BYTES`]), und genau die gelesenen Bytes werden geprüft
-/// und ohne Ersetzen nach `frecency.json` geschrieben (Temp-Datei 0600, `fsync`, `hard_link`, das bei einer vorhandenen
-/// Datei scheitert), danach der Ordner `fsync`t. Dann wird die alte Datei nicht per Namen entfernt, sondern über ihren
-/// eigenen Deskriptor geleert ([`Legacy::empty`], Lesart L54), und nur, wenn der Pfad noch auf sie zeigt (Gerät und
-/// Inode) und sie seit dem Lesen nicht an Ort und Stelle geändert wurde (Länge und `mtime` am Deskriptor). Linux kennt
-/// kein „Entfernen nur bei dieser Inode“: ein `unlink` nach der Prüfung hätte eine Farbdatei getroffen, die Noctalia genau
-/// dazwischen per `rename` hinlegt. Das Leeren trifft dann nur die alte, schon verdrängte Inode. `palette.json` bleibt
-/// als leere Datei stehen; für `dictate-ui` und das Einstellungsfenster gilt dann wie bei einer fehlenden Datei Tokyo
-/// Night, bis Noctalia neu schreibt. Grenze: das gilt, solange andere Schreiber per `rename` ersetzen; wer genau zwischen
-/// Prüfung und Leeren an Ort und Stelle in dieselbe Inode schreibt, würde mit geleert. Eine Farbdatei wird so nie
-/// verschoben oder entfernt, und der Inhalt der Häufigkeit geht nie verloren.
-///
-/// Läuft unabhängig davon, ob Palette oder Häufigkeit an sind (Lesart L48 in 6h): sie rettet nur Daten des Daemons vor
-/// dem nächsten Schreiben von Noctalia, gelesen wird nichts in den Speicher der Häufigkeit. Ins Log kommen nur Pfad und
-/// Ergebnis, nie der Inhalt.
-pub fn adopt_legacy(dir: &Path) -> Result<Adoption> {
-    adopt_legacy_with(dir, || {}, || {})
-}
-
-/// [`adopt_legacy`] mit einem Haken direkt vor der Prüfung, ob `palette.json` noch dieselbe Datei ist (Tests ersetzen
-/// sie dort wie Noctalia).
-fn adopt_legacy_with(dir: &Path, before_check: impl FnOnce(), before_empty: impl FnOnce()) -> Result<Adoption> {
-    let old = dir.join(LEGACY_FILE_NAME);
-    let new = dir.join(FILE_NAME);
-    let legacy = match read_legacy(&old)? {
-        LegacyRead::Absent => return Ok(Adoption::Absent),
-        LegacyRead::NotFrecency => return Ok(Adoption::NotFrecency),
-        LegacyRead::Frecency(l) => l,
-    };
-    match std::fs::symlink_metadata(&new) {
-        Ok(_) => {
-            tracing::warn!("palette: {} looks like an old frecency file, but {} exists; both left as they are", old.display(), new.display());
-            return Ok(Adoption::BothPresent);
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e).with_context(|| format!("checking {}", new.display())),
-    }
-    match write_new(&new, &legacy.bytes) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(Adoption::BothPresent),
-        Err(e) => return Err(e).with_context(|| format!("writing {}", new.display())),
-    }
-    // erst den neuen Eintrag dauerhaft machen, dann die alte Datei leeren: ein Absturz dazwischen verliert nichts
-    sync_dir(dir);
-    before_check();
-    if !legacy.unchanged_at(&old) {
-        tracing::warn!("palette: moved the old frecency file to {}; {} was replaced meanwhile and stays", new.display(), old.display());
-        return Ok(Adoption::MovedButReplaced);
-    }
-    before_empty();
-    if let Err(e) = legacy.empty() {
-        tracing::warn!("palette: moved the frecency file to {}, but could not empty {} ({e}); it stays", new.display(), old.display());
-        return Ok(Adoption::MovedNotEmptied);
-    }
-    tracing::info!("palette: moved the frecency file from {} to {} (old file emptied)", old.display(), new.display());
-    Ok(Adoption::Moved)
-}
-
-/// Eine alte Häufigkeit unter `palette.json`, einmal geöffnet und gelesen; der Deskriptor bleibt offen, bis die Datei
-/// geleert ist (über ihn wird geleert, und solange er offen ist, wird die Inode-Nummer nicht neu vergeben)
-struct Legacy {
-    file: std::fs::File,
-    meta: std::fs::Metadata,
-    bytes: Vec<u8>,
-}
-
-enum LegacyRead {
-    Absent,
-    NotFrecency,
-    /// geboxt: `Metadata` ist groß, die anderen Fälle leer
-    Frecency(Box<Legacy>),
-}
-
-/// `palette.json` öffnen (ohne symbolischem Link zu folgen, ohne zu blockieren, nur eine gewöhnliche Datei bis
-/// [`MAX_FILE_BYTES`]) und am gelesenen Inhalt erkennen ([`is_frecency_doc`])
-fn read_legacy(old: &Path) -> Result<LegacyRead> {
-    use std::io::Read;
-    let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC).open(old) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(LegacyRead::Absent),
-        // ELOOP: ein symbolischer Link; nie folgen, nie anfassen
-        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Ok(LegacyRead::NotFrecency),
-        Err(e) => return Err(e).with_context(|| format!("opening {}", old.display())),
-    };
-    let meta = file.metadata().with_context(|| format!("reading {}", old.display()))?;
-    if !meta.file_type().is_file() || meta.len() > MAX_FILE_BYTES {
-        return Ok(LegacyRead::NotFrecency);
-    }
-    let mut bytes = Vec::new();
-    (&file).take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).with_context(|| format!("reading {}", old.display()))?;
-    if bytes.len() as u64 > MAX_FILE_BYTES || !is_frecency_doc(&bytes) {
-        return Ok(LegacyRead::NotFrecency);
-    }
-    Ok(LegacyRead::Frecency(Box::new(Legacy { file, meta, bytes })))
-}
-
-impl Legacy {
-    /// Zeigt der Pfad noch auf dieselbe Datei (Gerät und Inode wie der offene Deskriptor), und ist sie seit dem Lesen
-    /// nicht an Ort und Stelle geändert (Länge und `mtime` am Deskriptor)? Restfenster: ersetzt Noctalia die Datei genau
-    /// zwischen dieser Prüfung und dem `unlink`, fehlt die Farbdatei bis zum nächsten Schreiben von Noctalia.
-    fn unchanged_at(&self, old: &Path) -> bool {
-        use std::os::unix::fs::MetadataExt;
-        let m = &self.meta;
-        std::fs::symlink_metadata(old).is_ok_and(|n| n.dev() == m.dev() && n.ino() == m.ino())
-            && self.file.metadata().is_ok_and(|n| n.len() == m.len() && n.mtime() == m.mtime() && n.mtime_nsec() == m.mtime_nsec())
-    }
-}
-
-impl Legacy {
-    /// Genau die gelesene Datei leeren (Lesart L54): schreibend wiedergeöffnet über den eigenen Deskriptor
-    /// (`/proc/self/fd`, nie über den Namen, erst nach der Erkennung, damit eine Farbdatei nie zum Schreiben geöffnet
-    /// wird), geprüft auf dieselbe Inode und genau einen Namen (eine zweite Verknüpfung würde mit geleert), dann
-    /// Länge 0 und `fsync`. Scheitert das, bleibt die Datei unberührt und der Fehler geht an den Aufrufer.
-    fn empty(&self) -> std::io::Result<()> {
-        use std::os::fd::AsRawFd;
-        use std::os::unix::fs::MetadataExt;
-        let me = format!("/proc/self/fd/{}", self.file.as_raw_fd());
-        let w = std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC).open(me)?;
-        let m = w.metadata()?;
-        if m.dev() != self.meta.dev() || m.ino() != self.meta.ino() {
-            return Err(std::io::Error::other("reopened a different file"));
-        }
-        if m.nlink() > 1 {
-            return Err(std::io::Error::other("the file has more than one name"));
-        }
-        w.set_len(0)?;
-        w.sync_all()
-    }
-}
-
-/// Was [`remove_legacy`] mit `palette.json` getan hat.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LegacyRemoval {
-    /// Keine alte Häufigkeit (keine Datei, die Farbdatei von Noctalia, ein Link, etwas anderes): unberührt.
-    Nothing,
-    /// Die alte Häufigkeit ist geleert (`palette.json` bleibt als leere Datei, Lesart L54).
-    Emptied,
-    /// Sie wurde während des Löschens ersetzt oder geändert (Noctalia) und bleibt.
-    Replaced,
-}
-
-/// Beim Löschen der Häufigkeit ([`Frecency::clear`]): eine alte Häufigkeit unter `palette.json` in `dir` mit
-/// leeren (über den Deskriptor wie bei [`adopt_legacy`], Lesart L54), erkannt wie bei [`adopt_legacy`] (genau `version` und `entries`, nie eine Farbdatei, nie ein Link), mit
-/// derselben Vorsicht gegen ein gleichzeitiges `rename` von Noctalia. Ins Log nur Pfad und Ergebnis.
-pub fn remove_legacy(dir: &Path) -> Result<LegacyRemoval> {
-    remove_legacy_with(dir, || {}, || {})
-}
-
-/// [`remove_legacy`] mit einem Haken direkt vor der Prüfung, ob `palette.json` noch dieselbe Datei ist.
-fn remove_legacy_with(dir: &Path, before_check: impl FnOnce(), before_empty: impl FnOnce()) -> Result<LegacyRemoval> {
-    let old = dir.join(LEGACY_FILE_NAME);
-    let LegacyRead::Frecency(legacy) = read_legacy(&old)? else { return Ok(LegacyRemoval::Nothing) };
-    before_check();
-    if !legacy.unchanged_at(&old) {
-        tracing::warn!("palette: {} was replaced while clearing the frecency and stays", old.display());
-        return Ok(LegacyRemoval::Replaced);
-    }
-    before_empty();
-    // bewusst ein Fehler (nicht nur eine Warnung): bliebe die alte Häufigkeit stehen, holte der nächste Start sie nach
-    // dem Löschen von `frecency.json` zurück; „Clear“ soll das melden
-    legacy.empty().with_context(|| format!("emptying the old frecency file {}", old.display()))?;
-    tracing::info!("palette: emptied the old frecency file {} with the frecency", old.display());
-    Ok(LegacyRemoval::Emptied)
-}
-
-/// Genau die Form, die [`save`] schreibt: ein Objekt mit nur `version` (Ganzzahl) und `entries` (Objekt).
-fn is_frecency_doc(bytes: &[u8]) -> bool {
-    let Ok(serde_json::Value::Object(doc)) = serde_json::from_slice::<serde_json::Value>(bytes) else { return false };
-    doc.len() == 2 && doc.get("version").is_some_and(serde_json::Value::is_u64) && doc.get("entries").is_some_and(serde_json::Value::is_object)
 }
 
 #[cfg(test)]
@@ -954,283 +749,22 @@ mod tests {
     }
 
     #[test]
-    fn default_path_follows_xdg_state_home() {
-        // nur die Form prüfen: die Umgebung des Tests wird nicht verändert
+    fn the_path_is_the_palette_folder_and_never_the_daemons() {
+        let unit = Some(std::ffi::OsString::from("/var/lib/x/dictate-palette"));
+        let user = Some(PathBuf::from("/home/u/.local/state"));
+        assert_eq!(crate::state_dir_from(unit, user.clone()), Some(PathBuf::from("/var/lib/x/dictate-palette")));
+        assert_eq!(crate::state_dir_from(None, user.clone()), Some(PathBuf::from("/home/u/.local/state/dictate-palette")));
+        // a relative or empty value of the unit is not used
+        assert_eq!(crate::state_dir_from(Some("rel".into()), user), Some(PathBuf::from("/home/u/.local/state/dictate-palette")));
+        assert_eq!(crate::state_dir_from(None, None), None);
         let p = default_path();
-        assert!(p.ends_with("dictate/frecency.json"), "{p:?}");
-        assert_eq!(p.parent(), crate::pipeline::history::default_path().parent());
-    }
-
-    /// Farbdatei der Noctalia-Vorlage mit allen Rollen (dieselbe Fixture wie in `tests/wayland`).
-    const COLORS: &str = include_str!("../../../tests/wayland/palette-tokyo.json");
-    const OLD: &str =
-        "{\n  \"version\": 1,\n  \"entries\": {\n    \"launch_app:firefox.desktop\": {\n      \"count\": 7,\n      \"last\": 1800000000\n    }\n  }\n}\n";
-
-    fn names(dir: &Path) -> Vec<String> {
-        let mut n: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-        n.sort();
-        n
-    }
-
-    #[test]
-    fn adopt_legacy_moves_an_old_frecency_file_byte_for_byte() {
-        let t = TempDir::new("frec-adopt");
-        let old = t.write("state/dictate/palette.json", OLD);
-        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let dir = old.parent().unwrap();
-        assert_eq!(adopt_legacy(dir).unwrap(), Adoption::Moved);
-        assert_eq!(names(dir), ["frecency.json", "palette.json"], "keine Temp-Reste");
-        assert_eq!(std::fs::metadata(&old).unwrap().len(), 0, "die alte Datei ist geleert, nicht entfernt (L54)");
-        let new = dir.join(FILE_NAME);
-        assert_eq!(std::fs::read_to_string(&new).unwrap(), OLD);
-        assert_eq!(mode(&new), 0o600);
-        let f = Frecency::open(new, FrecencySettings::default());
-        assert_eq!(f.score("launch_app", "firefox.desktop", NOW), 28.0, "7 × 4: die Häufigkeit gilt weiter");
-        // ein zweiter Start findet keine Häufigkeit mehr (die leere Datei ist keine)
-        assert_eq!(adopt_legacy(dir).unwrap(), Adoption::NotFrecency);
-        assert!(dictate_ui::palette::Palette::parse("").is_err(), "eine leere palette.json ist für die Farben ein Rückfall");
-    }
-
-    #[test]
-    fn adopt_legacy_never_touches_the_color_file() {
-        let t = TempDir::new("frec-adopt-colors");
-        let colors = t.write("state/dictate/palette.json", COLORS);
-        let dir = colors.parent().unwrap();
-        let ino = std::fs::metadata(&colors).unwrap().ino();
-        assert_eq!(adopt_legacy(dir).unwrap(), Adoption::NotFrecency);
-        assert_eq!(names(dir), ["palette.json"]);
-        assert_eq!(std::fs::read_to_string(&colors).unwrap(), COLORS);
-        assert_eq!(std::fs::metadata(&colors).unwrap().ino(), ino, "nicht neu geschrieben");
-        assert!(dictate_ui::palette::Palette::parse(COLORS).is_ok());
-        // auch neben einer Häufigkeit unter dem neuen Namen
-        t.write("state/dictate/frecency.json", OLD);
-        assert_eq!(adopt_legacy(dir).unwrap(), Adoption::NotFrecency);
-        assert_eq!(std::fs::read_to_string(&colors).unwrap(), COLORS);
-        assert_eq!(std::fs::read_to_string(dir.join(FILE_NAME)).unwrap(), OLD);
-    }
-
-    #[test]
-    fn adopt_legacy_leaves_both_files_when_the_new_one_exists() {
-        let t = TempDir::new("frec-adopt-both");
-        let old = t.write("state/dictate/palette.json", OLD);
-        let newer = r#"{"version":1,"entries":{"launch_app:a.desktop":{"count":1,"last":1}}}"#;
-        let new = t.write("state/dictate/frecency.json", newer);
-        assert_eq!(adopt_legacy(old.parent().unwrap()).unwrap(), Adoption::BothPresent);
-        assert_eq!(std::fs::read_to_string(&old).unwrap(), OLD);
-        assert_eq!(std::fs::read_to_string(&new).unwrap(), newer);
-        assert_eq!(names(old.parent().unwrap()), ["frecency.json", "palette.json"]);
-        // ein Ordner oder ein Link unter dem neuen Namen zählt ebenso als vorhanden
-        std::fs::remove_file(&new).unwrap();
-        std::os::unix::fs::symlink("/nonexistent", &new).unwrap();
-        assert_eq!(adopt_legacy(old.parent().unwrap()).unwrap(), Adoption::BothPresent);
-        assert_eq!(std::fs::read_to_string(&old).unwrap(), OLD);
-    }
-
-    #[test]
-    fn adopt_legacy_recognizes_only_the_exact_frecency_shape() {
-        let t = TempDir::new("frec-adopt-shape");
-        let dir = t.mkdir("state/dictate");
-        for content in [
-            // gemischt: Häufigkeit mit einer Farbrolle oder dem Modus
-            r##"{"version":1,"entries":{},"primary":"#7aa2f7"}"##,
-            r#"{"version":1,"entries":{},"mode":"dark"}"#,
-            // ein weiterer Schlüssel, falsche Typen, fehlende Teile
-            r#"{"version":1,"entries":{},"note":"x"}"#,
-            r#"{"version":"1","entries":{}}"#,
-            r#"{"version":-1,"entries":{}}"#,
-            r#"{"version":1.5,"entries":{}}"#,
-            r#"{"version":1,"entries":[]}"#,
-            r#"{"version":1}"#,
-            r#"{"entries":{}}"#,
-            r#"[{"version":1,"entries":{}}]"#,
-            "not json",
-            "",
-            "\u{fffd}\u{0}",
-        ] {
-            let p = t.write("state/dictate/palette.json", content);
-            assert_eq!(adopt_legacy(&dir).unwrap(), Adoption::NotFrecency, "{content:?}");
-            assert_eq!(std::fs::read_to_string(&p).unwrap(), content);
-            assert_eq!(names(&dir), ["palette.json"], "{content:?}");
-        }
-        // die leere Häufigkeit (nach dem ersten Schreiben ohne Einträge) ist eine
-        t.write("state/dictate/palette.json", r#"{"version":1,"entries":{}}"#);
-        assert_eq!(adopt_legacy(&dir).unwrap(), Adoption::Moved);
-    }
-
-    #[test]
-    fn adopt_legacy_keeps_a_color_file_that_replaces_the_old_one_meanwhile() {
-        let t = TempDir::new("frec-adopt-race");
-        let old = t.write("state/dictate/palette.json", OLD);
-        let dir = old.parent().unwrap().to_path_buf();
-        // Noctalia schreibt genau während der Übernahme: Temp-Datei und `rename` über `palette.json`
-        let replace = || {
-            let tmp = t.write("state/dictate/.palette.json.noctalia", COLORS);
-            std::fs::rename(tmp, dir.join(LEGACY_FILE_NAME)).unwrap();
-        };
-        assert_eq!(adopt_legacy_with(&dir, replace, || {}).unwrap(), Adoption::MovedButReplaced);
-        assert_eq!(std::fs::read_to_string(dir.join(LEGACY_FILE_NAME)).unwrap(), COLORS, "die Farbdatei bleibt");
-        assert_eq!(std::fs::read_to_string(dir.join(FILE_NAME)).unwrap(), OLD, "die Häufigkeit ist gerettet");
-        assert_eq!(names(&dir), ["frecency.json", "palette.json"], "keine Temp-Reste");
-
-        // an Ort und Stelle überschrieben (gleiche Inode, andere Länge): ebenfalls stehen lassen
-        let t = TempDir::new("frec-adopt-inplace");
-        let old = t.write("state/dictate/palette.json", OLD);
-        let dir = old.parent().unwrap().to_path_buf();
-        let overwrite = || std::fs::write(dir.join(LEGACY_FILE_NAME), COLORS).unwrap();
-        assert_eq!(adopt_legacy_with(&dir, overwrite, || {}).unwrap(), Adoption::MovedButReplaced);
-        assert_eq!(std::fs::read_to_string(dir.join(LEGACY_FILE_NAME)).unwrap(), COLORS);
-        assert_eq!(std::fs::read_to_string(dir.join(FILE_NAME)).unwrap(), OLD);
-    }
-
-    #[test]
-    fn adopt_legacy_ignores_links_directories_fifos_and_large_files() {
-        let t = TempDir::new("frec-adopt-kinds");
-        let dir = t.mkdir("state/dictate");
-        let old = dir.join(LEGACY_FILE_NAME);
-        assert_eq!(adopt_legacy(&dir).unwrap(), Adoption::Absent);
-        // ein Link auf eine Häufigkeit: nie folgen, nichts verschieben
-        let target = t.write("elsewhere.json", OLD);
-        std::os::unix::fs::symlink(&target, &old).unwrap();
-        assert_eq!(adopt_legacy(&dir).unwrap(), Adoption::NotFrecency);
-        assert!(std::fs::symlink_metadata(&old).unwrap().file_type().is_symlink());
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), OLD);
-        assert_eq!(names(&dir), ["palette.json"]);
-        std::fs::remove_file(&old).unwrap();
-        // ein Ordner
-        std::fs::create_dir(&old).unwrap();
-        assert_eq!(adopt_legacy(&dir).unwrap(), Adoption::NotFrecency);
-        assert!(old.is_dir());
-        std::fs::remove_dir(&old).unwrap();
-        // eine FIFO ohne Schreiber: kein Blockieren
-        let c = std::ffi::CString::new(old.as_os_str().as_encoded_bytes()).unwrap();
-        // SAFETY: gültiger, nullterminierter Pfad
-        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-        assert_eq!(adopt_legacy(&dir).unwrap(), Adoption::NotFrecency);
-        std::fs::remove_file(&old).unwrap();
-        // zu groß, obwohl der Anfang passt
-        let big = format!("{{\"version\":1,\"entries\":{{}}}}{}", " ".repeat(MAX_FILE_BYTES as usize));
-        t.write("state/dictate/palette.json", &big);
-        assert_eq!(adopt_legacy(&dir).unwrap(), Adoption::NotFrecency);
-        assert_eq!(names(&dir), ["palette.json"]);
+        assert!(p.ends_with("frecency.json"), "{p:?}");
+        assert!(!p.to_string_lossy().contains("/dictate/"), "never in the state folder of the daemon: {p:?}");
     }
 
     #[test]
     fn key_joins_intent_and_target() {
         assert_eq!(key("launch_app", "firefox.desktop"), "launch_app:firefox.desktop");
         assert_eq!(key("open_project", "/home/git/blub/dictate"), "open_project:/home/git/blub/dictate");
-    }
-
-    /// Entscheidung 21: liegen eine alte Häufigkeit unter `palette.json` und `frecency.json` vor (dann zieht nichts
-    /// um), löscht `clear` beide; der nächste Start holt nichts zurück. Eine Farbdatei bleibt unberührt.
-    #[test]
-    fn clear_also_removes_an_old_frecency_under_the_legacy_name() {
-        let t = TempDir::new("frec-clear-legacy");
-        let old = t.write("state/dictate/palette.json", OLD);
-        let dir = old.parent().unwrap().to_path_buf();
-        let f = open(&t);
-        f.record("launch_app", "a.desktop", NOW).unwrap();
-        assert_eq!(adopt_legacy(&dir).unwrap(), Adoption::BothPresent);
-        f.clear().unwrap();
-        assert_eq!(names(&dir), ["palette.json"], "{:?}", names(&dir));
-        assert_eq!(std::fs::metadata(&old).unwrap().len(), 0, "geleert, nicht entfernt (L54)");
-        assert_eq!(adopt_legacy(&dir).unwrap(), Adoption::NotFrecency, "der nächste Start findet nichts");
-        assert!(open(&t).is_empty());
-        // auch ohne frecency.json
-        t.write("state/dictate/palette.json", OLD);
-        open(&t).clear().unwrap();
-        assert_eq!(names(&dir), ["palette.json"]);
-        assert_eq!(std::fs::metadata(&old).unwrap().len(), 0);
-
-        // die Farbdatei bleibt, wie sie ist (gleiche Inode, gleicher Inhalt)
-        let colors = t.write("state/dictate/palette.json", COLORS);
-        let ino = std::fs::metadata(&colors).unwrap().ino();
-        let f = open(&t);
-        f.record("launch_app", "a.desktop", NOW).unwrap();
-        f.clear().unwrap();
-        assert_eq!(names(&dir), ["palette.json"]);
-        assert_eq!(std::fs::read_to_string(&colors).unwrap(), COLORS);
-        assert_eq!(std::fs::metadata(&colors).unwrap().ino(), ino);
-        assert_eq!(remove_legacy(&dir).unwrap(), LegacyRemoval::Nothing);
-
-        // ein Link auf eine Häufigkeit: nie folgen, nichts entfernen
-        std::fs::remove_file(&colors).unwrap();
-        let target = t.write("elsewhere.json", OLD);
-        std::os::unix::fs::symlink(&target, &colors).unwrap();
-        open(&t).clear().unwrap();
-        assert!(std::fs::symlink_metadata(&colors).unwrap().file_type().is_symlink());
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), OLD);
-
-        // eine Häufigkeit unter anderem Namen (Tests, eigene Pfade) räumt keine palette.json daneben ab
-        std::fs::remove_file(&colors).unwrap();
-        t.write("state/dictate/palette.json", OLD);
-        let other = Frecency::open(t.join("state/dictate/other.json"), FrecencySettings::default());
-        other.clear().unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join(LEGACY_FILE_NAME)).unwrap(), OLD);
-    }
-
-    #[test]
-    fn clear_keeps_a_color_file_that_replaces_the_old_frecency_meanwhile() {
-        let t = TempDir::new("frec-clear-race");
-        let old = t.write("state/dictate/palette.json", OLD);
-        let dir = old.parent().unwrap().to_path_buf();
-        let replace = || {
-            let tmp = t.write("state/dictate/.palette.json.noctalia", COLORS);
-            std::fs::rename(tmp, dir.join(LEGACY_FILE_NAME)).unwrap();
-        };
-        assert_eq!(remove_legacy_with(&dir, replace, || {}).unwrap(), LegacyRemoval::Replaced);
-        assert_eq!(std::fs::read_to_string(dir.join(LEGACY_FILE_NAME)).unwrap(), COLORS);
-        // an Ort und Stelle überschrieben
-        t.write("state/dictate/palette.json", OLD);
-        let overwrite = || std::fs::write(dir.join(LEGACY_FILE_NAME), COLORS).unwrap();
-        assert_eq!(remove_legacy_with(&dir, overwrite, || {}).unwrap(), LegacyRemoval::Replaced);
-        assert_eq!(std::fs::read_to_string(dir.join(LEGACY_FILE_NAME)).unwrap(), COLORS);
-        assert_eq!(names(&dir), ["palette.json"]);
-    }
-
-    /// Gegenlesen in Block E: hat die alte Datei einen zweiten Namen, würde das Leeren ihn mit treffen; dann bleibt sie,
-    /// die Übernahme meldet das ehrlich, „Clear“ scheitert laut (sonst holte der nächste Start sie zurück)
-    #[test]
-    fn a_second_name_keeps_the_old_file_untouched() {
-        let t = TempDir::new("frec-second-name");
-        let old = t.write("state/dictate/palette.json", OLD);
-        let dir = old.parent().unwrap().to_path_buf();
-        let other = t.join("other-name.json");
-        std::fs::hard_link(&old, &other).unwrap();
-        assert_eq!(adopt_legacy(&dir).unwrap(), Adoption::MovedNotEmptied);
-        assert_eq!(std::fs::read_to_string(&old).unwrap(), OLD);
-        assert_eq!(std::fs::read_to_string(&other).unwrap(), OLD);
-        assert_eq!(std::fs::read_to_string(dir.join(FILE_NAME)).unwrap(), OLD, "die Häufigkeit ist trotzdem gerettet");
-        assert_eq!(adopt_legacy(&dir).unwrap(), Adoption::BothPresent);
-        assert!(remove_legacy(&dir).is_err());
-        assert_eq!(std::fs::read_to_string(&other).unwrap(), OLD, "der zweite Name bleibt unberührt");
-    }
-
-    /// Befund der Durchsicht in Block E (Lesart L54): ersetzt Noctalia `palette.json` genau zwischen der Prüfung und dem
-    /// zerstörenden Schritt, bleibt die Farbdatei trotzdem byte-gleich (nie per Namen entfernen); die Häufigkeit ist
-    /// gerettet bzw. gelöscht
-    #[test]
-    fn a_color_file_renamed_in_after_the_check_survives() {
-        let t = TempDir::new("frec-race-after-check");
-        let old = t.write("state/dictate/palette.json", OLD);
-        let dir = old.parent().unwrap().to_path_buf();
-        let replace = || {
-            let tmp = t.write("state/dictate/.palette.json.noctalia", COLORS);
-            std::fs::rename(tmp, dir.join(LEGACY_FILE_NAME)).unwrap();
-        };
-        assert!(matches!(adopt_legacy_with(&dir, || {}, replace).unwrap(), Adoption::Moved | Adoption::MovedButReplaced));
-        assert_eq!(std::fs::read_to_string(dir.join(LEGACY_FILE_NAME)).unwrap(), COLORS, "die Farbdatei bleibt");
-        assert_eq!(std::fs::read_to_string(dir.join(FILE_NAME)).unwrap(), OLD, "die Häufigkeit ist gerettet");
-        assert_eq!(names(&dir), ["frecency.json", "palette.json"]);
-
-        let t = TempDir::new("frec-race-after-check-clear");
-        let old = t.write("state/dictate/palette.json", OLD);
-        let dir = old.parent().unwrap().to_path_buf();
-        let replace = || {
-            let tmp = t.write("state/dictate/.palette.json.noctalia", COLORS);
-            std::fs::rename(tmp, dir.join(LEGACY_FILE_NAME)).unwrap();
-        };
-        assert!(matches!(remove_legacy_with(&dir, || {}, replace).unwrap(), LegacyRemoval::Emptied | LegacyRemoval::Replaced));
-        assert_eq!(std::fs::read_to_string(dir.join(LEGACY_FILE_NAME)).unwrap(), COLORS, "die Farbdatei bleibt");
-        assert_eq!(names(&dir), ["palette.json"]);
     }
 }

@@ -29,7 +29,7 @@
 //! sonst die automatische Wahl: Noctalia (`noctalia msg panel-toggle clipboard`) bzw. rofi mit dem Plugin rofi-emoji
 //! (`rofi -modi emoji -show emoji`). Die Palette bietet eine Anzeige nur an, wenn ihr Programm gefunden wird
 //! ([`available`]): weder ihre Schlüsselwörter noch die Liste bei leerer Eingabe, und eine Absicht des Modells dazu
-//! endet mit [`super::NoTarget::WidgetMissing`]. Gesucht wird im `PATH` der Sitzung, den das Panel bei jeder Anfrage
+//! endet mit [`crate::NoTarget::WidgetMissing`]. Gesucht wird im `PATH` der Sitzung, den das Panel bei jeder Anfrage
 //! mitschickt; es ist derselbe Suchpfad, mit dem `dictate-ui` die Programme startet (`dictate_gtk_kit::programs::Programs`).
 //! Ausgeführt wird nur in `dictate-ui` (`ui::pal_exec`), per argv, nie über eine Shell.
 //!
@@ -38,9 +38,9 @@
 //! gefundenen rofi (`<präfix>/lib/rofi` usw., Präfix = Ordner über `bin/` nach dem Auflösen von Links). Wer rofi
 //! anders eingerichtet hat, trägt den Befehl selbst ein.
 
-use super::intent::Widget;
-use super::sources::desktop::find_program;
 use crate::config::PaletteCfg;
+use crate::intent::Widget;
+use crate::sources::desktop::find_program;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -95,8 +95,8 @@ fn is_plugin(p: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::sources::testutil::TempDir;
     use super::*;
+    use crate::sources::testutil::TempDir;
     use std::os::unix::fs::PermissionsExt;
 
     fn exe(t: &TempDir, rel: &str) -> PathBuf {

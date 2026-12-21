@@ -154,6 +154,41 @@ pub fn leak() {
 }
 RS
 case_ "deny-src: planted std::fs after the test module fails" 1 "r source r/src/lib.rs:13 uses std::fs (rule: r deny-src std::fs)" 'r deny-src std::fs'
+# a test module in a file of its own (`#[cfg(test)] mod tests;`, as `dictate-palette` has): the file is not scanned, the code
+# after the declaration is, and a `tests.rs` that nothing declares as a test module is scanned like any other file
+cat >"$fx/r/src/lib.rs" <<'RS'
+pub fn ok() {}
+
+#[cfg(test)]
+mod tests;
+
+pub fn fine() {}
+RS
+cat >"$fx/r/src/tests.rs" <<'RS'
+#[test]
+fn uses_fs_in_tests_only() {
+    let _ = std::fs::read("ignored");
+}
+RS
+case_ "deny-src: a test module in a file of its own passes" 0 "deps: ok" 'r deny-src std::fs'
+cat >"$fx/r/src/lib.rs" <<'RS'
+pub fn ok() {}
+
+#[cfg(test)]
+mod tests;
+
+pub fn leak() {
+    let _ = std::fs::read("/etc/passwd");
+}
+RS
+case_ "deny-src: code after mod tests; is scanned" 1 "r source r/src/lib.rs:7 uses std::fs (rule: r deny-src std::fs)" 'r deny-src std::fs'
+cat >"$fx/r/src/lib.rs" <<'RS'
+pub fn ok() {}
+
+mod tests;
+RS
+case_ "deny-src: a tests.rs that is no test module is scanned" 1 "r source r/src/tests.rs:3 uses std::fs (rule: r deny-src std::fs)" 'r deny-src std::fs'
+rm -f "$fx/r/src/tests.rs"
 : >"$fx/r/src/lib.rs"
 
 [[ $failed -eq 0 ]] || { echo "FAILED: tests/deps/run.sh" >&2; exit 1; }

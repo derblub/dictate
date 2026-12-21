@@ -27,16 +27,16 @@
 //! Absichten (Intents) der Befehlspalette und ihre Validierung.
 //!
 //! Eine [`Intent`] ist das Ergebnis des Resolvers oder des Modells: eine Absicht aus dem festen Katalog
-//! ([`super::catalog`]) mit engen Parametern. Parameter sind Suchbegriffe, keine Ziele; sie werden später lokal gegen
+//! ([`crate::catalog`]) mit engen Parametern. Parameter sind Suchbegriffe, keine Ziele; sie werden später lokal gegen
 //! echte Daten aufgelöst. Strings sind getrimmt, nicht leer, begrenzt und ohne Steuerzeichen.
 //!
-//! **Eine Quelle für die Regeln:** Typen und Grenzen stehen in [`super::catalog`] (je Parameter eine
-//! [`super::catalog::ParamKind`]). Daraus entstehen das JSON-Schema für das Modell *und* die Prüfung hier
+//! **Eine Quelle für die Regeln:** Typen und Grenzen stehen in [`crate::catalog`] (je Parameter eine
+//! [`crate::catalog::ParamKind`]). Daraus entstehen das JSON-Schema für das Modell *und* die Prüfung hier
 //! ([`parse_validated`], [`Intent::validate`]); beide können deshalb nicht auseinanderlaufen. Die Typen in diesem Modul
 //! tragen nur die Daten; ein Test vergleicht ihre Felder mit dem Katalog.
 
-use super::catalog::{self, Class, Group, IntentSpec};
-use crate::config::actions::BUILTIN;
+use crate::catalog::{self, Class, Group, IntentSpec};
+use dictate_ai::actions::BUILTIN;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
@@ -99,7 +99,7 @@ name_enum! {
 
 name_enum! {
     /// Fest eingebaute Fenster und Anzeigen (`show_widget`): Verlauf der Zwischenablage und Emoji-Wähler, eingestellt
-    /// oder automatisch Noctalia bzw. rofi-emoji, angeboten nur, wenn gefunden (`super::widgets`, `PLAN-lizenz.md` O6;
+    /// oder automatisch Noctalia bzw. rofi-emoji, angeboten nur, wenn gefunden (`crate::widgets`, `PLAN-lizenz.md` O6;
     /// vorher fest nach den Vorlagen E8, E9 in `PLAN-wayland.md` 6g; `claude_usage` gestrichen, E7; die Türkamera E6
     /// entfiel mit O3, E3: sie rief ein eigenes Programm des Autors, ein Desktop-Eintrag leistet dasselbe über
     /// `launch_app`).
@@ -685,7 +685,7 @@ mod tests {
     /// klein). Kommt eine Seite hinzu, schlägt er an und `SettingsPage` muss mitwachsen.
     #[test]
     fn settings_pages_match_the_settings_window() {
-        let src = include_str!("../../crates/dictate-settings/src/gui/mod.rs");
+        let src = include_str!("../../dictate-settings/src/gui/mod.rs");
         let body = src.split("pub fn label(self)").nth(1).expect("Page::label in crates/dictate-settings/src/gui/mod.rs");
         let body = &body[..body.find("\n    }\n").expect("end of Page::label")];
         let mut args: Vec<String> = Vec::new();
