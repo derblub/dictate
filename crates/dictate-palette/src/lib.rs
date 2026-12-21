@@ -32,7 +32,7 @@
 //!
 //! The program is socket-activated (`dictate-palette.socket`), runs with network access (the AI path of the palette), reads
 //! the configuration file of dictation and the API key file it names, and, unlike `dictate-actions`, writes one place: its
-//! state directory (`StateDirectory=dictate`, `frecency.json`, counts only, never input text). It starts no other program.
+//! state directory (`StateDirectory=dictate-palette`, `frecency.json`, counts only, never input text). It starts no other program.
 //!
 //! No text reaches a log, also not with `DICTATE_DEBUG` or `DICTATE_LOG=debug`: only sizes, kinds and fixed messages.
 

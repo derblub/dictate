@@ -33,7 +33,7 @@ DAEMON = UNIT == "dictate"
 # dictate-text, dictate-actions and dictate-palette (blocks 9 and 10b-1, the same hardening): read the configuration and
 # the key file, their socket, connections to the AI provider
 TEXT = UNIT in ("dictate-text", "dictate-actions", "dictate-palette")
-# dictate-palette is the only one of these programs that writes a file: its state directory (`StateDirectory=dictate`,
+# dictate-palette is the only one of these programs that writes a file: its state directory (`StateDirectory=dictate-palette`,
 # `frecency.json`, replaced atomically)
 STATE = UNIT == "dictate-palette"
 # Port auf 127.0.0.1, auf dem der Aufrufer lauscht

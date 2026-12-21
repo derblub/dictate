@@ -9,7 +9,7 @@
 UNIT ist `dictate`, `dictate-ui`, `dictate-text`, `dictate-actions` oder `dictate-palette`. Der Befehl läuft mit genau der Umgebung des Aufrufers (nicht der des
 User-Managers) und mit dessen stdin/stdout/stderr. Die Verzeichnis-Direktiven der Unit gelten hier nicht (sie würden
 die Ordner des laufenden Dienstes anfassen, tests/systemd/unit.py); was der Befehl schreiben muss, nennt `--rw`
-(`ReadWritePaths=`, der Pfad muss bestehen); for `dictate-palette` this stands in for its `StateDirectory=dictate`
+(`ReadWritePaths=`, der Pfad muss bestehen); for `dictate-palette` this stands in for its `StateDirectory=dictate-palette`
 (a throwaway folder, never `~/.local/state/dictate`). SIGTERM und SIGINT gehen an den Hauptprozess der Unit weiter; der Rückgabewert ist der des
 Befehls. `--show` lässt systemd-run am Ende Laufzeit, CPU-Zeit und Speicherspitze der Unit auf stderr nennen;
 `--plain` startet ohne jede Härtung (Vergleichslauf).
