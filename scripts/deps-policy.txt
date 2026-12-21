@@ -754,3 +754,7 @@ dictate-palette  deny  egui
 dictate-palette  deny  dictate-gtk-panel
 dictate-palette  deny  dictate-actions-panel
 dictate-palette  deny  dictate-palette-panel
+# The service starts no program (the window and the commands it chooses run in `dictate-palette-panel`, a child of the overlay;
+# review of block 10b-1, F7). `cargo tree` cannot see a process start, so the source rule does.
+dictate-palette  deny-src  Command::new
+dictate-palette  deny-src  process::Command
