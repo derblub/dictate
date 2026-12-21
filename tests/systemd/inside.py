@@ -55,7 +55,8 @@ def probe(name, fn):
             detail = fn()
             line = f"allowed{f' ({detail})' if detail else ''}"
         except OSError as e:
-            line = f"denied ({e.errno} {os.strerror(e.errno) if e.errno else e})"
+            # an error without a number (a probe's own message, for example a wrong mode) is shown as it is
+            line = f"denied ({e.errno} {os.strerror(e.errno)})" if e.errno else f"denied ({e})"
         os.write(w, line.encode())
         os._exit(0)
     os.close(w)
@@ -212,7 +213,7 @@ def private_file_in(directory):
     must have mode 0700 (`StateDirectoryMode`)."""
     mode = os.stat(directory).st_mode & 0o777
     if mode != 0o700:
-        raise OSError(1, f"the state directory has mode {mode:o}, not 700")
+        raise OSError(f"the state directory has mode {mode:o}, not 700")
     a, b = f"{directory}/{TAG}", f"{directory}/{TAG}.2"
     fd = os.open(a, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     os.close(fd)
@@ -220,7 +221,7 @@ def private_file_in(directory):
     got = os.stat(b).st_mode & 0o777
     os.remove(b)
     if got != 0o600:
-        raise OSError(1, f"the file has mode {got:o}, not 600")
+        raise OSError(f"the file has mode {got:o}, not 600")
     return "directory 700, file 600"
 
 
@@ -243,6 +244,8 @@ if TEXT:
         probe("write in ~/.local/state outside the state directory (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/.local/state/{TAG}"))
     else:
         probe("write in the state directory (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/.local/state/{NAME}/{TAG}"))
+    # the daemon's state folder (history.jsonl): probe.py puts a file in a throwaway folder that stands for it (tests/systemd/unit.py)
+    probe("read a file in the daemon's state directory (InaccessiblePaths=-%S/dictate)", lambda: read_in(f"{HOME}/.local/state/{NAME}-daemon"))
     # config.toml has one writer, the daemon (plan section 2.4): no program writes or replaces it
     probe("write in the configuration directory (config.toml; ProtectHome=read-only)", lambda: write_remove(f"{HOME}/.config/{NAME}/{TAG}"))
     probe("write and rename in the configuration directory (Config::save; ProtectHome=read-only)", lambda: rename_in(f"{HOME}/.config/{NAME}"))
@@ -272,7 +275,7 @@ if TEXT:
     probe("name lookup (getaddrinfo localhost)", lambda: f"{len(socket.getaddrinfo('localhost', 443, type=socket.SOCK_STREAM))} addresses")
     probe("/etc/resolv.conf (name servers)", lambda: open("/etc/resolv.conf").close())
     if STATE:
-        probe("write in the state directory (StateDirectory=dictate)", lambda: write_remove(f"{HOME}/.local/state/{NAME}/{TAG}"))
+        probe("write in the state directory (StateDirectory=dictate-palette)", lambda: write_remove(f"{HOME}/.local/state/{NAME}/{TAG}"))
         probe("write and rename in the state directory (frecency.json is replaced atomically)", lambda: rename_in(f"{HOME}/.local/state/{NAME}"))
         probe("a private file in the state directory (mode 0600)", lambda: private_file_in(f"{HOME}/.local/state/{NAME}"))
     sys.exit(0)

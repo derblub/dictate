@@ -34,8 +34,12 @@ which replaces itself with `dictate-actions-panel`. Settings still opens through
   (Block 9) hat dieselbe Härtung und dieselben Pflichtproben (`probe.py dictate-actions`); beide Units ändern sich
   gemeinsam oder mit begründeter Abweichung.
   (7) `dictate-palette.service` (Phase 1, Block 10b-1) hat dieselbe Härtung und dieselben Pflichtproben, dazu als einzige
-  Erweiterung `StateDirectory=dictate` (`StateDirectoryMode=0700`) für `frecency.json`; `probe.py dictate-palette` zeigt in
+  Erweiterung einen eigenen Zustandsordner: `StateDirectory=dictate-palette` (`StateDirectoryMode=0700`) für `frecency.json`
+  und `InaccessiblePaths=-%S/dictate`. Nie `StateDirectory=dictate`: dort schreibt der ungesicherte Daemon (`history.jsonl`),
+  ein Netzprozess mit Schreibrecht könnte ihm einen Symlink unterschieben (Review 10b-1, F1), und systemd setzt den Modus bei
+  jedem Start, ein geteilter Ordner bekäme den Modus der zuletzt gestarteten Unit (F4). `probe.py dictate-palette` zeigt in
   „needed“ Schreiben, atomares Umbenennen und eine Datei mit 0600 im Zustandsordner und unter „options“, dass sonst nichts
-  unter `$HOME` beschreibbar ist (auch `config.toml` nicht, der Daemon ist ihr einziger Schreiber). Unter `under-unit.py
+  unter `$HOME` beschreibbar ist (auch `config.toml` nicht, der Daemon ist ihr einziger Schreiber) und der Ordner des Daemons
+  nicht lesbar ist (die Probe nimmt dafür einen Wegwerfordner, `tests/systemd/unit.py`). Unter `under-unit.py
   dictate-palette` gelten die Verzeichnis-Direktiven nicht (Regel 5): was der Befehl schreiben muss, nennt `--rw`, nie
   `~/.local/state/dictate`. Alle drei Units ändern sich gemeinsam oder mit begründeter Abweichung.

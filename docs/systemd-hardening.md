@@ -80,17 +80,24 @@ below `TasksMax=128`. Measured on 2026-12-19 with `tests/systemd/probe.py dictat
 allowed and the same probes as for `dictate-text` are denied; `systemd-analyze --user security --offline=yes` gives 1.2.
 
 **`dictate-palette.service`** (with `dictate-palette.socket`, phase 1, block 10b-1) is the command palette. It has the
-hardening of `dictate-actions.service` and one widening: `StateDirectory=dictate` with `StateDirectoryMode=0700`, because
-the palette remembers how often targets were chosen (`frecency.json`, replaced atomically through a file next to it).
+hardening of `dictate-actions.service` and one widening: its own state folder, `StateDirectory=dictate-palette` with
+`StateDirectoryMode=0700`, because the palette remembers how often targets were chosen (`frecency.json`, replaced atomically
+through a file next to it). The folder is deliberately not `~/.local/state/dictate`, which belongs to the daemon
+(`history.jsonl`, `diagnose.json`) and the overlay: the daemon writes there without a sandbox, so a network process that could
+plant a symlink there would turn the daemon into a writer outside the sandbox (review of 10b-1, F1); and systemd applies
+`StateDirectoryMode` at every start, so a folder shared by two units gets the mode of the one that started last (F4). The unit
+also hides `~/.local/state/dictate` (`InaccessiblePaths=-%S/dictate`): the program has no business with the dictation history.
 Measured on 2026-12-21 with `tests/systemd/probe.py dictate-palette`: every needed probe stays allowed, among them writing,
-renaming and creating a mode 0600 file in the state directory; writing anywhere else below the home directory (`~/.local/state`
-outside its own folder, `~/.config/dictate`, also by rename: `config.toml` has one writer, the daemon), the session bus, the
-socket of the systemd user manager, the system bus, `/dev/nvidiactl`, `AF_NETLINK` and writable and executable memory are denied.
-Without `StateDirectory` the three state probes fail (`probe.py dictate-palette --drop StateDirectory --drop
-StateDirectoryMode` ends with 1). `systemd-analyze --user security --offline=yes` gives 1.2. The unit starts no program: the
-window and the commands the palette chooses run in the child of `dictate-ui.service` (`dictate-palette-panel`, block 10c).
-The same two remaining limits as for `dictate-text` apply (key file outside `%t` and `/tmp`, abstract sockets reachable). The
-unit file is in the repository; nothing installs it in this block.
+renaming and creating a mode 0600 file in the state folder; writing anywhere else below the home directory (`~/.local/state`
+outside its own folder, `~/.config/dictate`, also by rename: `config.toml` has one writer, the daemon), reading a file in the
+daemon's state folder, the session bus, the socket of the systemd user manager, the system bus, `/dev/nvidiactl`, `AF_NETLINK`
+and writable and executable memory are denied. The probe uses a throwaway folder for the daemon's (`tests/systemd/unit.py`), so
+it never reads the real history. Without `StateDirectory` the three state probes fail (`probe.py dictate-palette --drop
+StateDirectory --drop StateDirectoryMode` ends with 1), without `InaccessiblePaths` the read probe is "allowed either way".
+`systemd-analyze --user security --offline=yes` gives 1.2. The unit starts no program: the window and the commands the palette
+chooses run in the child of `dictate-ui.service` (`dictate-palette-panel`, block 10c). The same two remaining limits as for
+`dictate-text` apply (key file outside `%t` and `/tmp`, abstract sockets reachable). The unit file is in the repository;
+nothing installs it in this block.
 
 Dictation (`dictate.service`) keeps its network for now: the palette and the diagnosis still call the provider from
 the daemon until their own blocks (10 and 11).
