@@ -10,6 +10,7 @@ works under them. This page says which options are in, which are out and why, an
 | `dictate-ui.service` | 9.2 UNSAFE | 1.4 OK |
 | `dictate-text.service` (new in phase 1, block 8, 2026-12-18) | – | 1.2 OK |
 | `dictate-actions.service` (new in phase 1, block 9, 2026-12-19) | – | 1.2 OK |
+| `dictate-palette.service` (new in phase 1, block 10b-1, 2026-12-21) | – | 1.2 OK |
 
 The installed units before the change scored 9.4 when asked from the running user manager; the offline figure is the
 one that can be repeated on the unit files alone.
@@ -61,8 +62,9 @@ stays allowed, and `/dev/nvidiactl`, `AF_NETLINK`, writing the state directory, 
 systemd user manager and the system bus are denied (`EACCES`). The tests of the program pass under the unit
 (`tests/systemd/under-unit.py dictate-text -- <test binary>`), and the host name of a provider (`api.anthropic.com`)
 resolves there.
-Two limits remain. The API key file must lie outside `$XDG_RUNTIME_DIR` (closed by `InaccessiblePaths=%t`) and outside
-`/tmp` (`PrivateTmp`): a key that a secret manager places there (as some Home Manager modules do, also behind a symlink
+Two limits remain. The API key file must lie outside `$XDG_RUNTIME_DIR` (closed by `InaccessiblePaths=%t`), outside
+`/tmp` (`PrivateTmp`) and outside `~/.local/state/dictate` (hidden by `InaccessiblePaths=-%S/dictate` since the review of block
+10b-1, F3): a key that a secret manager places there (as some Home Manager modules do, also behind a symlink
 from `~/.config`) is unreadable for the program, which then reports `AI error: cannot read API key file …: Permission
 denied`. And abstract Unix sockets stay reachable: they belong to the network namespace, not to a path, so
 `InaccessiblePaths` does not cover them, and `PrivateNetwork` would take the provider away. Measured under the unit:
@@ -77,6 +79,39 @@ socket, the provider), so it has the same options, limits and the same two remai
 its thread count adds a writer of the streamed lines per call and the thread that clears an expired selection, well
 below `TasksMax=128`. Measured on 2026-12-19 with `tests/systemd/probe.py dictate-actions`: every needed probe stays
 allowed and the same probes as for `dictate-text` are denied; `systemd-analyze --user security --offline=yes` gives 1.2.
+
+**The daemon's state folder (review of block 10b-1, F3).** `ProtectHome=read-only` of the three programs without children keeps
+them from writing in the home directory, not from reading it, and the palette needs wide read access (its project roots default
+to `~`). None of them needs `~/.local/state/dictate`, where the daemon keeps the dictation history (`history.jsonl`) and the
+boot hint, so all three carry `InaccessiblePaths=-%S/dictate`; `probe.py` has a probe that reading a file there is denied (in
+a throwaway folder of its own, never the real one). Limit: with the leading `-` the folder is hidden only if it exists when
+the service starts. The units are socket-activated and start on demand, in practice long after the daemon created the
+folder, but a program that is already running when `history.jsonl` first appears (a fresh install, or `features.history`
+turned on for the first time) can read it until its next start. Without the `-` a missing folder would keep the service from
+starting at all.
+A related change in the daemon: `history.jsonl` is opened with `O_NOFOLLOW` and its temporary file is created new, so a symlinked
+`history.jsonl` (some dotfile managers make one) now stops the history with an error (`Too many levels of symbolic links`, logged
+with the path only) instead of being followed; the history reads (`scan`, `entries`, `prune`) still follow it.
+
+**`dictate-palette.service`** (with `dictate-palette.socket`, phase 1, block 10b-1) is the command palette. It has the
+hardening of `dictate-actions.service` and one widening: its own state folder, `StateDirectory=dictate-palette` with
+`StateDirectoryMode=0700`, because the palette remembers how often targets were chosen (`frecency.json`, replaced atomically
+through a file next to it). The folder is deliberately not `~/.local/state/dictate`, which belongs to the daemon
+(`history.jsonl`, `diagnose.json`) and the overlay: the daemon writes there without a sandbox, so a network process that could
+plant a symlink there would turn the daemon into a writer outside the sandbox (review of 10b-1, F1); and systemd applies
+`StateDirectoryMode` at every start, so a folder shared by two units gets the mode of the one that started last (F4). The unit
+also hides `~/.local/state/dictate` (`InaccessiblePaths=-%S/dictate`): the program has no business with the dictation history.
+Measured on 2026-12-21 with `tests/systemd/probe.py dictate-palette`: every needed probe stays allowed, among them writing,
+renaming and creating a mode 0600 file in the state folder; writing anywhere else below the home directory (`~/.local/state`
+outside its own folder, `~/.config/dictate`, also by rename: `config.toml` has one writer, the daemon), reading a file in the
+daemon's state folder, the session bus, the socket of the systemd user manager, the system bus, `/dev/nvidiactl`, `AF_NETLINK`
+and writable and executable memory are denied. The probe uses a throwaway folder for the daemon's (`tests/systemd/unit.py`), so
+it never reads the real history. Without `StateDirectory` the three state probes fail (`probe.py dictate-palette --drop
+StateDirectory --drop StateDirectoryMode` ends with 1), without `InaccessiblePaths` the read probe is "allowed either way".
+`systemd-analyze --user security --offline=yes` gives 1.2. The unit starts no program: the window and the commands the palette
+chooses run in the child of `dictate-ui.service` (`dictate-palette-panel`, block 10c). The same two remaining limits as for
+`dictate-text` apply (key file outside `%t` and `/tmp`, abstract sockets reachable). The unit file is in the repository;
+nothing installs it in this block.
 
 Dictation (`dictate.service`) keeps its network for now: the palette and the diagnosis still call the provider from
 the daemon until their own blocks (10 and 11).

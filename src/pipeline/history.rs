@@ -197,9 +197,16 @@ impl History {
             Some(k) => k,
             None => self.scan(),
         };
-        let mut f =
-            std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(&self.path).with_context(|| format!("opening {}", self.path.display()))?;
-        // eine schon vorhandene Datei mit weiteren Rechten wird enger gestellt
+        // `O_NOFOLLOW`: a symlink in place of the file is an error, never a write to its target (review of block 10b-1, F1: the
+        // folder is shared with other units and this daemon is not sandboxed)
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&self.path)
+            .with_context(|| format!("opening {}", self.path.display()))?;
+        // eine schon vorhandene Datei mit weiteren Rechten wird enger gestellt (am geöffneten Handle, nie am Pfad)
         f.set_permissions(std::fs::Permissions::from_mode(0o600)).with_context(|| format!("setting permissions of {}", self.path.display()))?;
         writeln!(f, "{line}")?;
         drop(f);
@@ -274,9 +281,13 @@ impl History {
         }
         let tmp = self.tmp_path();
         let result = (|| -> Result<()> {
-            let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(&tmp)?;
-            // eine alte temporäre Datei mit weiteren Rechten wird enger gestellt
-            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            // A leftover of a crash goes first (`remove_file` does not follow a symlink), then the file is created new, so a
+            // planted file or symlink is never written through (review of block 10b-1, F1); the mode is 0600 from the start.
+            match std::fs::remove_file(&tmp) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+            let mut f = std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&tmp)?;
             for l in lines {
                 writeln!(f, "{l}")?;
             }
@@ -444,6 +455,44 @@ mod tests {
         std::fs::write(h.path(), "").unwrap();
         std::fs::set_permissions(h.path(), std::fs::Permissions::from_mode(0o644)).unwrap();
         h.append(None, "r", "t", pol(5, 7), at(T0)).unwrap();
+        assert_eq!(std::fs::metadata(h.path()).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    /// A symlink in place of the history file is refused and its target stays as it was (content and mode): the folder is
+    /// shared with other units, and this daemon writes there without a sandbox (review of block 10b-1, F1).
+    #[test]
+    fn a_symlink_in_place_of_the_history_file_is_not_followed() {
+        let d = temp();
+        let h = History::new(d.join("h/history.jsonl"));
+        std::fs::create_dir_all(h.path().parent().unwrap()).unwrap();
+        let victim = d.join("victim.txt");
+        std::fs::write(&victim, "precious\n").unwrap();
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::os::unix::fs::symlink(&victim, h.path()).unwrap();
+        let e = h.append(None, "raw", "dictated text", pol(5, 7), at(T0)).unwrap_err();
+        assert!(format!("{e:#}").contains("opening"), "{e:#}");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious\n");
+        assert_eq!(std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777, 0o644);
+        assert!(std::fs::symlink_metadata(h.path()).unwrap().file_type().is_symlink());
+    }
+
+    /// A symlink in place of the temporary file of a rewrite is removed, not written through; the victim stays as it was.
+    #[test]
+    fn a_symlink_in_place_of_the_temp_file_is_not_followed() {
+        let d = temp();
+        let h = History::new(d.join("h/history.jsonl"));
+        seeded(&h, &[30, 0]);
+        let victim = d.join("victim.txt");
+        std::fs::write(&victim, "precious\n").unwrap();
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let tmp = h.path().with_extension("jsonl.tmp");
+        std::os::unix::fs::symlink(&victim, &tmp).unwrap();
+        // the rewrite itself (as `delete` and a prune with expired entries do it), not only the removal in `prune`
+        let line = r#"{"ts":"2026-12-21T06:00:00Z","app":"","raw":"a","text":"b"}"#;
+        h.replace(&[line], false).unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious\n");
+        assert_eq!(std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777, 0o644);
+        assert!(!tmp.exists());
         assert_eq!(std::fs::metadata(h.path()).unwrap().permissions().mode() & 0o777, 0o600);
     }
 

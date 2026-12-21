@@ -1,0 +1,15 @@
+# Socket of dictate-palette, the command palette (a separate program of dictate). systemd listens here and starts
+# dictate-palette.service on the first connection, so the program does not run until the palette needs it. Without this
+# unit, dictation and the overlay answer the palette with a notice that dictate-palette is not installed or not enabled.
+# Interface: docs/interfaces/palette.md in the repository (from block 10b-2).
+
+[Unit]
+Description=dictate - socket of the command palette (dictate-palette)
+
+[Socket]
+ListenStream=%t/dictate-palette.sock
+SocketMode=0600
+Accept=no
+
+[Install]
+WantedBy=sockets.target

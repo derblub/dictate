@@ -136,6 +136,24 @@ pub fn leak() {
 }
 RS
 case_ "deny-src: planted std::fs fails with named rule" 1 "r source r/src/lib.rs:2 uses std::fs (rule: r deny-src std::fs)" 'r deny-src std::fs'
+# code after the test module is scanned (review of block 10b-1, N2); braces in strings and chars of the module do not end it
+cat >"$fx/r/src/lib.rs" <<'RS'
+pub fn ok() {}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn braces_in_literals() {
+        let _ = ("}", '}', r#"}"#, "{ \" }");
+        let _ = std::fs::read("ignored");
+    }
+}
+
+pub fn leak() {
+    let _ = std::fs::read("/etc/passwd");
+}
+RS
+case_ "deny-src: planted std::fs after the test module fails" 1 "r source r/src/lib.rs:13 uses std::fs (rule: r deny-src std::fs)" 'r deny-src std::fs'
 : >"$fx/r/src/lib.rs"
 
 [[ $failed -eq 0 ]] || { echo "FAILED: tests/deps/run.sh" >&2; exit 1; }

@@ -20,7 +20,7 @@ import re
 import subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-UNITS = ("dictate", "dictate-ui", "dictate-text", "dictate-actions")
+UNITS = ("dictate", "dictate-ui", "dictate-text", "dictate-actions", "dictate-palette")
 # [Service]-Zeilen, die keine Härtung sind (Start, Neustart, Umgebung des echten Dienstes)
 NOT_HARDENING = {"Type", "ExecStart", "Restart", "RestartSec", "Environment"}
 DIRECTORY = re.compile(r"^(Runtime|State|Cache|Configuration|Logs)Directory$")
@@ -86,11 +86,14 @@ def service_options(unit, drop=(), dirs=None):
         if DIRECTORY.match(key):
             if dirs is None:
                 continue
-            assert value == "dictate", f"{key}={value}"
+            assert value in ("dictate", "dictate-palette"), f"{key}={value}"
             value = dirs
         elif key.endswith(("DirectoryMode", "DirectoryPreserve")):
             if dirs is None:
                 continue
+        if dirs is not None and key == "InaccessiblePaths" and value.lstrip("-") == "%S/dictate":
+            # the daemon's real folder holds the user's history: a probe hides and reads a throwaway folder of its own instead
+            value = f"-%S/{dirs}-daemon"
         out.append(f"{key}={expand(value)}")
     return out
 

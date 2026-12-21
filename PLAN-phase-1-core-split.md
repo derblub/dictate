@@ -149,7 +149,7 @@ The forbidden column is the end state. Rules marked with a block number become a
 | `dictate-text` | bin | AI rewriting of the final text of a dictation session (D1, D2) | `dictate-ai`, `dictate-guard`, `dictate-socket` (from block 9), `dictate-gtk-kit`, `dictate-egui-kit` | `dictate`, `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-protocol`, the other tools (from block 8) |
 | `dictate-actions` | bin | Text actions on PRIMARY with preview (D1): the socket-activated service with network access and the key file; `dictate-actions open` relays the shortcut to the overlay, whose child execs `dictate-actions-panel` (block 9c-2b) | as `dictate-text`, plus `dictate-socket` | as `dictate-text` (from block 9); `gtk4*`, `niri-ipc`, `wayland-*` (from block 9); `dictate-gtk-panel`, `dictate-actions-panel` (from block 9c-2b); `dictate-palette-panel` (from block 10c-2) |
 | `dictate-actions-panel` | bin | The window of the text actions (from block 9c-2b, decision 1 of 9c-2b): automaton and view of the panel, focus read-only over niri (decision (2) of 18.12.2026), a client of `dictate-actions.sock` for every AI request and of the overlay's panel session on `ui.sock` for the selection, Replace and Copy | `gtk4`, `async-channel`, `dictate-gtk-panel`, `dictate-gtk-kit`, `dictate-guard`, `dictate-socket`, `niri-ipc`, `serde_json`, `tracing` | `dictate-ai*`, `dictate-net`, `rustls*`, `socket2`, `http*`, `url`, `webpki-roots` (no provider client, never the key file), `dictate-protocol`, `dictate-config`, `dictate-core`, `dictate-engines`, `dictate-finish`, every program crate (from block 9c-2b); `dictate-palette-panel` (from block 10c-2); `deny-src` on `std::net` and `std::fs` |
-| `dictate-palette` | bin | Command palette service (block 10, split as `dictate-actions` in block 9c-2b): socket-activated service with network access, the key file and `StateDirectory=dictate` (`frecency.json`); serves the five `pal_*` requests; `dictate-palette open` relays the shortcut to the overlay, whose child execs `dictate-palette-panel` | `dictate-ai`, `dictate-guard`, `dictate-socket`, `toml`, `dirs`, `url`, `serde`, `serde_json`, `tracing` (plus `dictate-gtk-kit` and `dictate-egui-kit` from block 12) | as `dictate-actions` (from block 10); `gtk4*`, `niri-ipc`, `wayland-*`, `dictate-gtk-panel`, `dictate-actions-panel`, `dictate-palette-panel` (from block 10) |
+| `dictate-palette` | bin | Command palette service (block 10, split as `dictate-actions` in block 9c-2b): socket-activated service with network access, the key file and `StateDirectory=dictate-palette` (`frecency.json`); serves the five `pal_*` requests; `dictate-palette open` relays the shortcut to the overlay, whose child execs `dictate-palette-panel` | `dictate-ai`, `dictate-guard`, `dictate-socket`, `toml`, `dirs`, `url`, `serde`, `serde_json`, `tracing` (plus `dictate-gtk-kit` and `dictate-egui-kit` from block 12) | as `dictate-actions` (from block 10); `gtk4*`, `niri-ipc`, `wayland-*`, `dictate-gtk-panel`, `dictate-actions-panel`, `dictate-palette-panel` (from block 10) |
 | `dictate-palette-panel` | bin | The window and command executor of the palette (from block 10c-2, matching `dictate-actions-panel`): automaton, URL/context/execution logic, short-runner host, view, niri IPC (window/workspace queries, actions and spawns), direct client of `dictate-palette.sock` and client of the overlay's panel session on `ui.sock` (`kind = "palette"`, for lock, voice, notices and handoffs; never PRIMARY or CLIPBOARD) | `gtk4`, `async-channel`, `dictate-gtk-panel`, `dictate-gtk-kit`, `dictate-guard`, `dictate-socket`, `niri-ipc`, `serde`, `serde_json`, `tracing` | as `dictate-actions-panel` (from block 10c-2): `dictate-ai*`, `dictate-net`, every HTTP or TLS crate (`url` included), `dictate-protocol`, `dictate-config`, `dictate-core`, `dictate-engines`, `dictate-finish`, `dictate-models`, `dictate-egui-kit`, every program and tool crate (`dictate-palette` and `dictate-actions-panel` included), `whisper-rs*`, `ort`, `libpulse*`, `eframe`, `egui`, `wayland-*`; `deny-src` on `std::net` and `std::fs` |
 | `dictate-diagnose` | bin | Read-only probe catalogue, reports, AI explanation, diagnosis panel | as `dictate-text` | as `dictate-text` (from block 11) |
 
@@ -962,7 +962,7 @@ use the documented diagnosis request before the diagnosis leaves.
 ### Block 10: Tool: palette (`dictate-palette`)
 
 - **Goal:** two new binaries following the block 9c-2b split — `dictate-palette` (socket-activated service with network
-  access, the key file and `StateDirectory=dictate` for `frecency.json`; serves `pal_resolve`, `pal_ask`, `pal_chosen`,
+  access, the key file and `StateDirectory=dictate-palette` for `frecency.json`; serves `pal_resolve`, `pal_ask`, `pal_chosen`,
   `pal_sources_refresh` and `pal_frecency_clear`; entry `dictate-palette open` relays to the overlay and
   `dictate-palette open --from-overlay` execs the sibling panel) and `dictate-palette-panel` (GTK panel and command
   executor without network, key file or clipboard access; inherits `dictate-ui.service`'s sandbox and runs on the
@@ -993,7 +993,7 @@ use the documented diagnosis request before the diagnosis leaves.
   `tests/systemd/programs.py --panel-only` and
   `systemd-analyze --user security --offline=yes systemd/dictate-palette.service`.
 - **Review:** security reviews with Opus are planned after `10b-2`, `10c-1` and `10c-2` (nox decision): new network
-  process with key file and `StateDirectory=dictate` writes in `10b-2`, `ui.sock` palette session, voice forwarding and
+  process with key file and `StateDirectory=dictate-palette` writes in `10b-2`, `ui.sock` palette session, voice forwarding and
   handoffs in `10c-1`, and the `dictate-palette-panel` binary with desktop command execution in `10c-2` (matching
   blocks 8 and 9).
 - **Measurement (20.12.2026, at `37bf9fb` after PR #104):**
@@ -1023,7 +1023,7 @@ use the documented diagnosis request before the diagnosis leaves.
       for the daemon transition forward until D5); `dictate_guard::secrets::{scan, describe}`; `url::Url`. Zero
       `Command::new` and zero `niri-ipc` in `src/palette/`.
     - *Root crate incoming:* `src/lib.rs` (`pub mod palette`), `src/daemon.rs` (`Core::palette`, `Deps::palette_env`,
-      `adopt_legacy` at startup, `Core::set_config` wiring, `PalResolve`/`PalAsk`/`PalChosen`/`PalSourcesRefresh`/
+      `adopt_legacy` at startup (replaced by the daemon's own migration, see 10b-2), `Core::set_config` wiring, `PalResolve`/`PalAsk`/`PalChosen`/`PalSourcesRefresh`/
       `PalFrecencyClear` handlers; `Msg::Cfg` stays until block 11 for diagnosis), `tests/actions_config_agreement.rs`
       (`PALETTE_OFF == dictate::palette::service::DISABLED`), `tests/palette_diagnose_agreement.rs`. **Deps constraint:**
       `dictate deny dictate-palette` is already active in `scripts/deps-policy.txt`, so the PR that removes `src/palette/`
@@ -1070,8 +1070,9 @@ use the documented diagnosis request before the diagnosis leaves.
       (`ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp/Users/Devices/IPC`, `InaccessiblePaths=%t`,
       `InaccessiblePaths=-/run/dbus`, `MemoryDenyWriteExecute=yes`, `LimitCORE=0`, `TasksMax=128`, `MemoryMax=256M`,
       `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `RestrictNamespaces=yes`, `CapabilityBoundingSet=`,
-      `SystemCallFilter=@system-service ~@privileged @resources`) **plus `StateDirectory=dictate` and
-      `StateDirectoryMode=0700`** for `frecency.json`. `dictate-palette.service` spawns no child processes; short-runners
+      `SystemCallFilter=@system-service ~@privileged @resources`) **plus `StateDirectory=dictate-palette`,
+      `StateDirectoryMode=0700` and `InaccessiblePaths=-%S/dictate`** (its own state folder for `frecency.json`, and the
+      daemon's folder hidden; review of 10b-1, F1). `dictate-palette.service` spawns no child processes; short-runners
       (`pactl`, `playerctl`, `systemctl`, `loginctl`, `noctalia msg`) remain children of `dictate-palette-panel` under
       `dictate-ui.service`, so `tests/systemd/programs.py` keeps them under `dictate-ui` and adds
       `dictate-palette open --from-overlay` to `--panel-only`. `niri/dictate-binds.kdl` switches `Mod+Alt+Space` to
@@ -1102,7 +1103,7 @@ use the documented diagnosis request before the diagnosis leaves.
       to `INPUT_GUARD`), `crates/dictate-actions/src/catalog.rs` (`ask` action), `tests/daemon_actions.rs:646` (asserts
       `system == ASK_FRAME`), and end-to-end P14 in `palette.sh`; all stay green under D7 option A.
     - *`tests/daemon_palette.rs` (913 lines, 23 tests):* local resolve, frecency ordering and 0600/0700 perms, persistence,
-      Noctalia `palette.json` safety, `adopt_legacy`, `pal_frecency_clear`, unoffered `pal_chosen` refusal, `frecency = false`,
+      Noctalia `palette.json` safety, `adopt_legacy` (becomes the daemon's migration tests, 10b-2), `pal_frecency_clear`, unoffered `pal_chosen` refusal, `frecency = false`,
       disabled palette and live config toggle, `SessionEnv` validation, `pal_sources_refresh` + live config changes,
       bad context and exact 512 KiB `MAX_PAL_RESOLVE_LINE` boundary, subscriber connection, `pal_ask` (local target
       resolution, no context sent to model, never invents target, hang-up and half-close cancellation, server errors
@@ -1119,7 +1120,7 @@ use the documented diagnosis request before the diagnosis leaves.
   one session. Each sub-block below stays independently mergeable and green with at most ~2,400 non-rename changed lines.
   - **Technical proposals (proposed by this plan; product decisions D7 and D8 in section 4 are decided):**
     1. *Two-binary split (`dictate-palette` + `dictate-palette-panel`),* directly inheriting block 9c-2b decision 1:
-       the socket-activated service holds network access, the key file and `StateDirectory=dictate`, links no GTK or
+       the socket-activated service holds network access, the key file and `StateDirectory=dictate-palette`, links no GTK or
        `niri-ipc` and spawns no children; `dictate-palette open` relays to the overlay and
        `dictate-palette open --from-overlay [--fake-programs DIR]` execs sibling `dictate-palette-panel` keeping the PID
        for session admission. The panel inherits `dictate-ui.service`'s sandbox (niri IPC, Wayland, D-Bus, Pulse for
@@ -1145,7 +1146,7 @@ use the documented diagnosis request before the diagnosis leaves.
        `Exe`/`Programs`/`Launch`/`settings_launch`/`is_abs_dir` -> `dictate_gtk_kit::programs`; `src/tool.rs` wipes the
        entire cloned request JSON (`dictate_socket::panel::wipe_value`) instead of only `"text"`.
     5. *Unit and short-runner boundary:* `systemd/dictate-palette.service` copies `dictate-actions.service` plus
-       `StateDirectory=dictate` (`StateDirectoryMode=0700`); short-runners stay children of `dictate-palette-panel`
+       `StateDirectory=dictate-palette` (`StateDirectoryMode=0700`); short-runners stay children of `dictate-palette-panel`
        under `dictate-ui.service`.
   - **10a — Shared prerequisites and request wiping** (~0.5 to 1 session; ~400 to 600 changed lines; low risk):
     - *Goal:* move `private_file` into `dictate-socket`, `CallErr` and `programs` (`Exe`, `Programs`, `Launch`,
@@ -1199,7 +1200,7 @@ use the documented diagnosis request before the diagnosis leaves.
       `project_roots`, `web_search_url`, custom commands, `diagnose.enabled`); `deps` green with `dictate-palette`
       denying dictation, other tools, `dictate-config`, `dictate-protocol`, `gtk4*`, `niri-ipc`, `wayland-*`,
       `dictate-gtk-panel`, `dictate-actions-panel` and `dictate-palette-panel`; `probe.py dictate-palette` allows
-      `StateDirectory=dictate` atomic rename, config/key reads and AI networking while denying `$HOME`/`config.toml`
+      `StateDirectory=dictate-palette` atomic rename, config/key reads and AI networking while denying `$HOME`/`config.toml`
       writes, `%t` session bus/systemd private socket, `/run/dbus`, `/dev/nvidiactl`, `AF_NETLINK` and `RWX` maps;
       `systemd-analyze --user security --offline=yes systemd/dictate-palette.service` score recorded (target ~1.2-1.6).
     - *Check:* `DICTATE_TEST_ROOT=/home/data/stt-test scripts/check.sh --only fmt,xref,deps,licenses,clippy,unit`,
@@ -1209,24 +1210,90 @@ use the documented diagnosis request before the diagnosis leaves.
       with `-e normal,build` (block 8 N8) and `workspace` set (9c-2a); shared `ai_from_value` + root dev-dep config
       agreement test (9b-2 PR A / `tests/actions_config_agreement.rs`); `dictate-actions.service` hardening baseline
       (`InaccessiblePaths=%t`, `InaccessiblePaths=-/run/dbus`, `TasksMax=128`, `MemoryMax=256M`, block 8 S2) widened
-      only by `StateDirectory=dictate` (`StateDirectoryMode=0700`).
+      only by `StateDirectory=dictate-palette` (`StateDirectoryMode=0700`) and `InaccessiblePaths=-%S/dictate` (review of
+      10b-1, F1: the first version used `StateDirectory=dictate` and was changed before merge).
+    - **Status of 10b-1 (21.12.2026): PR #107.** Code complete; the backend has not moved.
+      - `crates/dictate-palette` is in `members` and `default-members` (a root dev dependency for the agreement test only).
+        Its reader (`config::Config`, own types, `ai_from_value` for `[ai]`, `[diagnose]` read for `enabled` only) is pinned by
+        `tests/palette_config_agreement.rs` (6 tests: defaults, the full file and the settings window's form, the bounds of every
+        key, the search address, the four argv fields, the constants and `DISABLED`); the bounds of `timeout_ms` and the trim
+        check of `argv[0]` are mutation-checked. `main.rs` parses `serve`, `--socket`, `--config`, loads the configuration and
+        then says that the server comes in 10b-2.
+      - `deps` has the `dictate-palette` rules (the same as `dictate-actions`, plus `dictate-gtk-panel`, `dictate-actions-panel`
+        and `dictate-palette-panel`) and `dictate-ui deny dictate-palette`. Planted violations that fail: a normal
+        dependency on `dictate-config` and a build dependency on `dictate-gtk-panel` (reported as `gtk4` in the first feature set).
+      - `systemd/dictate-palette.{socket,service}` are `dictate-actions` widened by `StateDirectory=dictate-palette`,
+        `StateDirectoryMode=0700` and `InaccessiblePaths=-%S/dictate` (the daemon's folder with `history.jsonl` is hidden;
+        only if it exists when the service starts). `probe.py dictate-palette`: every needed probe kept (config read, AI
+        networking, name lookup, write, rename and a 0600 file in the state directory); denied: writes anywhere else below
+        `$HOME` (`~/.local/state` outside its folder, `~/.config/dictate`, by rename too), reading a file in the daemon's folder,
+        `%t` bus and manager socket, `/run/dbus`, `/dev/nvidiactl`, `AF_NETLINK`, RWX maps; with `StateDirectory` dropped the three
+        state probes end the script with 1, with `InaccessiblePaths` dropped the read probe is "allowed either way".
+        **`systemd-analyze --user security --offline=yes systemd/dictate-palette.service`: 1.2 OK** (the same as
+        `dictate-actions`; the state directory does not change the exposure level).
+      - Review of 10b-1 (Opus, 21.12.2026), fixed in the same PR: F1 (the palette must not write in the folder of the daemon,
+        which follows symlinks: own state folder, the daemon's folder hidden, and `history.rs` opens with `O_NOFOLLOW` and
+        creates its temporary file with `create_new`), F2 (`probe.py` ends with 1 on any deviation from the expected
+        denials, and a test pins the unit against `dictate-actions.service`), F3 (the daemon's folder is hidden from
+        `dictate-text` and `dictate-actions` too), F4 (gone with F1: no folder is shared), F5 to F7 and F9 (tests); F8 and the
+        frecency migration are in the 10b-2 entry.
+        Re-check (same day): N1 (`tests/systemd_units.rs` compares in file order against a literal baseline), N2 (`deny-src`
+        scans code after the test module), N3 (docs), and the conditions of the frecency migration (10b-2 entry).
+      - The re-check of 10a is in the same PR: R1 (`exchange_as_sends_the_request_through_the_sized_line`; with `exchange_as`
+        back to `req.to_string()` the test fails, probe reverted), R2 (`step_recorder` runs `python3 -I -X
+        pycache_prefix=$RUN/pycache`), R3 (10c-2 acceptance).
   - **10b-2 — Move palette backend to `dictate-palette`, server, daemon forward and interface** (~1 to 1.5 sessions;
     ~1,400 to 1,800 non-rename changed lines, +11,786 renamed lines; high risk, Opus):
     - *Goal:* `git mv` `src/palette/**` (15 files) into `crates/dictate-palette/src/` and move `ui_mirror.rs` to root
-      integration test `tests/palette_ui_mirror.rs`; implement `server.rs` on `dictate-socket` (`adopt_legacy` on
-      startup, 512 KiB `MAX_PAL_RESOLVE_LINE`, `dictate_socket::watch::Watch` hang-up cancel on `pal_ask`, uid check,
+      integration test `tests/palette_ui_mirror.rs`; implement `server.rs` on `dictate-socket` (512 KiB
+      `MAX_PAL_RESOLVE_LINE`, `dictate_socket::watch::Watch` hang-up cancel on `pal_ask`, uid check,
       16-connection cap, live config reload) and `dictate-palette serve`; add `src/palette_tool.rs` and wire daemon
-      forwarding of the five `pal_*` requests in `src/daemon.rs` while deleting `Core::palette`, `Deps::palette_env`,
-      `adopt_legacy` and `pub mod palette` from the root crate in the same PR (required because `dictate deny
-      dictate-palette` is already active); write `docs/interfaces/palette.{md,jsonl}` and run all backend tests against
+      forwarding of the five `pal_*` requests in `src/daemon.rs` while deleting `Core::palette`, `Deps::palette_env` and
+      `pub mod palette` from the root crate in the same PR (required because `dictate deny dictate-palette` is already
+      active); **the frecency migration leaves the palette** (decision of nox, 21.12.2026, review of 10b-1 F1): the palette
+      lives in its own state folder `$XDG_STATE_HOME/dictate-palette` and cannot see `%S/dictate` (`InaccessiblePaths`), so
+      it never runs `adopt_legacy`. The owner is the daemon: a small file-only function (a module of the root crate, for
+      example `src/frecency_migration.rs`; no palette code, no `dictate-palette` link), run once at daemon start, that moves
+      an existing `~/.local/state/dictate/frecency.json`, or a legacy `palette.json` recognised as frecency by its content
+      (the recognition, the safe read and the emptying through the descriptor move over from `adopt_legacy` with their tests,
+      Noctalia's colour file stays untouched), to `$XDG_STATE_HOME/dictate-palette/frecency.json` with
+      `dictate_socket::private_file::write_new` and then empties the old copy. **The target wins** (nox decision and
+      conditions of the re-check of 10b-1, 21.12.2026): when the target already exists, nothing is moved and nothing is merged
+      (merging would make the unsandboxed daemon parse a file the network process can write), but a recognised old copy is
+      emptied all the same, because after the split nothing else can reach it (the palette cannot see `%S/dictate`,
+      `Frecency::clear` no longer touches it) and the user believes it cleared. Cost: if the palette ran before the daemon ever
+      did, its older counts are lost instead of merged (rare, low-value). Conditions, each with a test:
+      - only a file recognised by its content is read or emptied, never another file; it is opened with `O_NOFOLLOW`, must be
+        regular, and the emptying acts on the same inode that was read (the path still names it, as `adopt_legacy` checks);
+      - the daemon only creates in the palette folder: `write_new` (`create_new` temp file plus `hard_link`), never read,
+        parse, `chmod`, remove or follow anything there; the folder itself is created by the daemon with mode 0700 when it is
+        missing (`DirBuilder`, not recursive beyond `$XDG_STATE_HOME`), because `write_new` does not create it;
+      - "target exists" means `AlreadyExists` from `write_new` (or `symlink_metadata`), never `Path::exists`, which says
+        "absent" for a dangling symlink that a compromised palette planted;
+      - order: `write_new`, then `sync_dir` of the palette folder, only then the old copy is emptied (a crash in between
+        leaves both files, and the next start empties the old one); a crash inside `write_new` can leave a
+        `.frecency.json.tmp-*` with counts in the palette folder (litter; the palette may remove such files older than a
+        minute);
+      - the old `~/.local/state/dictate/frecency.json` is not the colour file, so it may simply be removed (`unlink` does not
+        follow); the descriptor-emptying stays for a legacy `palette.json` only, which Noctalia may replace at any time.
+      After this the palette never touches `%S/dictate`. If the palette starts before the daemon ever ran, it starts with an
+      empty frecency. **10b-2 must not install the
+      units before the server exists** (`dictate-palette serve` exits with failure today, `Restart=on-failure`, review F8):
+      `scripts/install.sh` and the AUR packages add the palette binary and units only in the commit that makes `serve`
+      work, and no earlier commit of the PR installs them; write `docs/interfaces/palette.{md,jsonl}` and run all backend tests against
       both the service directly and through the forward.
     - *Files:* `src/palette/**` (moved), `crates/dictate-palette/src/**`, `src/{lib,daemon,palette_tool}.rs`,
       `docs/interfaces/palette.{md,jsonl}`, `tests/{daemon_palette,palette_ai_http,palette_diagnose_agreement,
       palette_ui_mirror,characterisation_tools,actions_config_agreement}.rs`, `scripts/{check.sh,install.sh}`,
-      `Cargo.toml` (root dev-dep `dictate-palette`).
+      `Cargo.toml` (root dev-dep `dictate-palette`), the new migration module and its tests, and the places that name the
+      old frecency path: `README.md` (line 587, `~/.local/state/dictate/frecency.json` becomes
+      `~/.local/state/dictate-palette/frecency.json`; line 231 keeps `palette.json`, the colour file), the help text of the
+      frecency toggle in `crates/dictate-settings/src/gui/pages/palette.rs` (line 324, same path), the path
+      `state/dictate/frecency.json` in `tests/daemon_palette.rs` (line 160, and the legacy-file tests at lines 245 to 346,
+      which move to the migration module's tests) and `docs/interfaces/palette.md`.
     - *Acceptance:* root crate has no `palette` module; all 23 tests of `tests/daemon_palette.rs` green directly against
       `dictate-palette` and through the daemon forward (including 512 KiB boundary, hang-up/half-close cancel, frecency
-      0600/0700 perms, `adopt_legacy`, missing-service notice and TRACE log privacy); `tests/palette_ai_http.rs` (10),
+      0600/0700 perms in `dictate-palette/`, the daemon's migration (its tests replace the `adopt_legacy` cases), missing-service notice and TRACE log privacy); `tests/palette_ai_http.rs` (10),
       `tests/palette_diagnose_agreement.rs` (3), `tests/palette_ui_mirror.rs` (6), `tests/characterisation_tools.rs`
       (`tools-pal-replies.json` unchanged) and `tests/actions_config_agreement.rs` green; `docs/interfaces/palette.jsonl`
       examples green against both service and forward; `step_unit` isolates `DICTATE_PALETTE_SOCKET`; `under-unit.py
@@ -1298,7 +1365,10 @@ use the documented diagnosis request before the diagnosis leaves.
       `docs/agents/{wayland-ui,systemd,rule-map}.md`, `CHANGELOG.md`.
     - *Acceptance:* `dictate-ui` has no `cmdpal*` or `pal*` module and zero dynamic `Command::new`; `dictate-palette-panel`
       has its own `no_shell_anywhere` test (exactly one `Command::new(exe.path())` in `pal_host.rs` and one
-      `Action::Spawn` in `niri.rs`, zero `SpawnSh`, zero shell), wraps `Shell<Msg>` with read-only `Deref` and
+      `Action::Spawn` in `niri.rs`, zero `SpawnSh`, zero shell; `crates/dictate-palette-panel/src` also joins the folders
+      that `dictate-ui`'s `no_shell_anywhere` scans (re-check of 10a, R3: the crate calls `Launch::new`, so the scan must
+      keep `Launch::new(` to `pal_exec.rs` and `Programs::session(` to `main.rs` there too, and refuse `-c`, shells,
+      glib/gio starts and `SpawnSh` in it; the exceptions of the crate itself, one `Command::new(exe.path())` in `pal_host.rs` and one `Action::Spawn` in `niri.rs`, are named in the scan, not allowed by its folder)), wraps `Shell<Msg>` with read-only `Deref` and
       compile-time `NoDerefMut`, and passes every `deny` rule plus all ten `deny-src` rules (`std::net`, `TcpStream`,
       `TcpListener`, `UdpSocket`, `SocketAddr`, `ToSocketAddrs`, `std::fs`, `fs::`, `File::open`, `OpenOptions`);
       `tests/palette_ui_mirror.rs` green (including `TEXT_ACTIONS == dictate_ai_config::actions::BUILTIN`); full

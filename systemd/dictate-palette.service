@@ -1,0 +1,77 @@
+# dictate-palette as a systemd user unit: the command palette (started by dictate-palette.socket). It has network access: it
+# reads the sections [palette], [diagnose] (enabled) and [ai] of ~/.config/dictate/config.toml and the API key file named
+# there, and talks to the AI provider over TCP for free-language input. It is the one tool that writes a file: its state
+# directory (frecency.json, counts of chosen targets, never input text). Which options were measured and why each one is in
+# or out: docs/systemd-hardening.md in the repository,
+# https://github.com/derblub/dictate/blob/main/docs/systemd-hardening.md
+
+[Unit]
+Description=dictate - command palette (dictate-palette)
+Requires=dictate-palette.socket
+After=dictate-palette.socket
+
+[Service]
+Type=simple
+ExecStart=%h/.cargo/bin/dictate-palette serve
+Restart=on-failure
+RestartSec=2
+
+# Hardening. The program starts no other program (the window and the commands it chooses run in dictate-ui.service's child,
+# dictate-palette-panel) and writes one place: the state directory below. It reads its configuration and the key file (the
+# home directory is read-only), answers on the socket that systemd passes and connects to the provider (AF_INET, AF_INET6;
+# AF_UNIX for the socket and for name lookups through systemd-resolved). Everything else is closed, and as it has no
+# children, every option that needs a namespace of its own can be on. This is the hardening of dictate-actions.service,
+# widened only by StateDirectory.
+NoNewPrivileges=yes
+UMask=0077
+LockPersonality=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateUsers=yes
+PrivateDevices=yes
+PrivateIPC=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+KeyringMode=private
+RestrictRealtime=yes
+MemoryDenyWriteExecute=yes
+# The one place the program writes: its own state folder ~/.local/state/dictate-palette (frecency.json, replaced atomically
+# through a file of its own next to it). Mode 0700; the program creates the file with 0600 itself. Nothing else below $HOME is
+# writable. It is deliberately not ~/.local/state/dictate: that folder belongs to the daemon (history.jsonl, diagnose.json) and
+# the overlay, and a network process that could write there could plant a symlink for an unsandboxed writer (review of block
+# 10b-1, F1). Every start applies StateDirectoryMode to the folder, so a folder shared with another unit would get the mode of
+# whichever unit started last (F4).
+StateDirectory=dictate-palette
+StateDirectoryMode=0700
+# The runtime directory holds the session bus, the socket of the systemd manager, agents (ssh, gpg) and the sockets of
+# the desktop. The program needs none of them, its own socket comes as descriptor 3, so it cannot reach them; neither the
+# system bus. Name lookups through systemd-resolved (/run/systemd/resolve) stay reachable. Abstract sockets (for example
+# @/tmp/.X11-unix/X0) are not paths and stay reachable; see docs/systemd-hardening.md. The API key file must therefore
+# also lie outside %t.
+InaccessiblePaths=%t
+InaccessiblePaths=-/run/dbus
+# The daemon's folder is hidden from the program altogether: the dictation history is not its business (review F3). The
+# leading "-" ignores a folder that does not exist; one that is created after the service started stays visible until it
+# restarts (docs/systemd-hardening.md).
+InaccessiblePaths=-%S/dictate
+# Limits: at most 16 connections at a time, each with its thread, a watch thread during an AI call and a thread for the name
+# lookup; a request line is at most 512 KiB (the context of a window list), a reply at most a few MiB
+TasksMax=128
+MemoryMax=256M
+# A crash must not leave a core dump with the input, a window title, an answer or the key
+LimitCORE=0
+CapabilityBoundingSet=
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM

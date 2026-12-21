@@ -1,0 +1,38 @@
+# Copyright (C) 2026 Daniel Kurdoghlian
+# Pushing Pixels, Vienna <https://pushingpixels.at>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "dictate-palette"
+description = "Command palette service of dictate: a separate program with its own socket (block 10b-1: the skeleton and the read-only configuration reader)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# The library holds the configuration reader (and, from block 10b-2, the server), so the tests of the root package can read
+# the same sample files with it and with the configuration of dictation; the binary is the program of the units.
+[lib]
+name = "dictate_palette"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dictate-palette"
+path = "src/main.rs"
+
+[dependencies]
+# the provider client and, through it, the reader of [ai] (dictate-ai-config)
+dictate-ai = { path = "../dictate-ai" }
+# the secret filter, SecretText and wipe, the panic hook without content
+dictate-guard = { path = "../dictate-guard" }
+# the shared socket server of the tools (used from block 10b-2): private directory, uid check, limits, socket activation
+dictate-socket = { path = "../dictate-socket" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# reads [palette], [diagnose] enabled and [ai] of the configuration file of dictation (read-only, plan section 2.4)
+toml = "1.2"
+dirs = "7"
+# the check of palette.web_search_url (the placeholder must not decide where the request goes)
+url = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

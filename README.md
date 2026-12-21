@@ -426,7 +426,8 @@ second goes in front of the recording without a gap, and the dictation continues
 **Off by default.** While `features.history` is off, dictate stores nothing and creates no history file. Turn it on in
 Settings › History (or `features.history = true`) to keep what you dictated: one line per dictation (time, program,
 raw speech, final text) in `~/.local/state/dictate/history.jsonl`, in a directory only you can enter (0700) and a file
-only you can read (0600). It never leaves your computer: no network, never sent to the AI. The command palette's voice
+only you can read (0600). If `history.jsonl` is a symbolic link (some dotfile managers make one), dictate does not follow it:
+the history stops with an error in the log (the path only) until you replace the link by a regular file. It never leaves your computer: no network, never sent to the AI. The command palette's voice
 input is never stored.
 
 - **Retention:** `history.retention_days` (default **7**, 0 to 3650, 0 = no time limit) and `history.max_entries`
@@ -830,8 +831,8 @@ The most important keys:
   `language`, `ai_mode` and, since the next release, `model`; see
   [Voice commands, vocabulary and profiles](#voice-commands-vocabulary-and-profiles).
 - **AI post-processing:** `[ai]` with `preset`, `endpoint`, `model`, `api_key_file` (a file with your key, mode 0600;
-  the key never goes into `config.toml`; it must lie outside `$XDG_RUNTIME_DIR` and `/tmp`, for example under
-  `~/.config`, because the sandbox of `dictate-text` cannot read either; a secret manager that places keys under
+  the key never goes into `config.toml`; it must lie outside `$XDG_RUNTIME_DIR`, `/tmp` and `~/.local/state/dictate`, for example under
+  `~/.config`, because the sandboxes of the AI programs (`dictate-text`, `dictate-actions`, `dictate-palette`) cannot read any of them; a secret manager that places keys under
   `$XDG_RUNTIME_DIR` needs a copy or a path elsewhere), `timeout_ms` (4000), `default_mode`, `formality` and `[ai.mode_models]`; see
   [AI post-processing](#ai-post-processing).
 - **History:** `history.retention_days` (7) and `history.max_entries` (200).

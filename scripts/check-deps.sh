@@ -228,20 +228,66 @@ if not src_dir.is_dir():
     print(f"FAILED: {crate} has no src/ directory at {src_dir}", file=sys.stderr)
     sys.exit(1)
 
+def module_end(src: str, open_at: int) -> int:
+    """Index just after the `}` that closes the `{` at `open_at` (comments are already gone). Braces inside string, raw
+    string and char literals do not count. -1 if the braces never balance."""
+    n = len(src)
+    depth = 0
+    i = open_at
+    while i < n:
+        ch = src[i]
+        if ch == "'" and (
+            (i + 2 < n and src[i + 2] == "'" and src[i + 1] != "\\")
+            or (i + 3 < n and src[i + 1] == "\\" and src[i + 3] == "'")
+        ):
+            i += 4 if src[i + 1] == "\\" else 3
+            continue
+        if ch == "r" and i + 1 < n and src[i + 1] in ('"', "#") and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
+            j = i + 1
+            while j < n and src[j] == "#":
+                j += 1
+            if j < n and src[j] == '"':
+                end_tok = '"' + "#" * (j - i - 1)
+                end_pos = src.find(end_tok, j + 1)
+                i = n if end_pos == -1 else end_pos + len(end_tok)
+                continue
+        if ch == '"':
+            i += 1
+            while i < n and src[i] != '"':
+                i += 2 if src[i] == "\\" else 1
+            i += 1
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return -1
+
 def cut_test_module(src: str) -> str:
-    idx = 0
+    """Drops `#[cfg(test)] mod tests { ... }` (the module only, with its braces matched, so code after it is still scanned;
+    review of block 10b-1, N2). The line count stays. `src` has no comments."""
     needle = "#[cfg(test)]"
+    idx = 0
     while True:
         pos = src.find(needle, idx)
         if pos == -1:
             return src
-        rest = src[pos + len(needle):].lstrip()
+        rest_at = pos + len(needle)
+        rest = src[rest_at:].lstrip()
         while rest.startswith("#["):
             nl = rest.find("\n")
             rest = "" if nl == -1 else rest[nl + 1:].lstrip()
         if rest.startswith("mod tests"):
-            return src[:pos]
-        idx = pos + len(needle)
+            brace = src.find("{", len(src) - len(rest))
+            end = module_end(src, brace) if brace != -1 else -1
+            if end == -1:
+                print("FAILED: the braces of a test module do not balance; the source rules cannot tell where it ends", file=sys.stderr)
+                sys.exit(1)
+            return src[:pos] + "\n" * src.count("\n", pos, end) + cut_test_module(src[end:])
+        idx = rest_at
 
 def strip_comments_keep_lines(src: str) -> str:
     out = []
@@ -308,7 +354,7 @@ if not rs_files:
 
 for path in rs_files:
     raw = path.read_text(encoding="utf-8")
-    code = strip_comments_keep_lines(cut_test_module(raw))
+    code = cut_test_module(strip_comments_keep_lines(raw))
     for pat in patterns:
         pos = code.find(pat)
         if pos != -1:
