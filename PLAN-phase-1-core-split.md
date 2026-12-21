@@ -1210,6 +1210,26 @@ use the documented diagnosis request before the diagnosis leaves.
       agreement test (9b-2 PR A / `tests/actions_config_agreement.rs`); `dictate-actions.service` hardening baseline
       (`InaccessiblePaths=%t`, `InaccessiblePaths=-/run/dbus`, `TasksMax=128`, `MemoryMax=256M`, block 8 S2) widened
       only by `StateDirectory=dictate` (`StateDirectoryMode=0700`).
+    - **Status of 10b-1 (21.12.2026): PR #107.** Code complete; the backend has not moved.
+      - `crates/dictate-palette` is in `members` and `default-members` (a root dev dependency for the agreement test only).
+        Its reader (`config::Config`, own types, `ai_from_value` for `[ai]`, `[diagnose]` read for `enabled` only) is pinned by
+        `tests/palette_config_agreement.rs` (6 tests: defaults, the full file and the settings window's form, the bounds of every
+        key, the search address, the four argv fields, the constants and `DISABLED`); the bounds of `timeout_ms` and the trim
+        check of `argv[0]` are mutation-checked. `main.rs` parses `serve`, `--socket`, `--config`, loads the configuration and
+        then says that the server comes in 10b-2.
+      - `deps` has the `dictate-palette` rules (the same as `dictate-actions`, plus `dictate-gtk-panel`, `dictate-actions-panel`
+        and `dictate-palette-panel`) and `dictate-ui deny dictate-palette`. Planted violations that fail: a normal
+        dependency on `dictate-config` and a build dependency on `dictate-gtk-panel` (reported as `gtk4` in the first feature set).
+      - `systemd/dictate-palette.{socket,service}` are `dictate-actions` widened by `StateDirectory=dictate` and
+        `StateDirectoryMode=0700`. `probe.py dictate-palette`: every needed probe kept (config read, AI networking, name lookup,
+        write, rename and a 0600 file in the state directory); denied: writes anywhere else below `$HOME` (`~/.local/state` outside
+        its folder, `~/.config/dictate`, by rename too), `%t` bus and manager socket, `/run/dbus`, `/dev/nvidiactl`, `AF_NETLINK`,
+        RWX maps; with `StateDirectory` dropped the three state probes end the script with 1.
+        **`systemd-analyze --user security --offline=yes systemd/dictate-palette.service`: 1.2 OK** (the same as
+        `dictate-actions`; the state directory does not change the exposure level).
+      - The re-check of 10a is in the same PR: R1 (`exchange_as_sends_the_request_through_the_sized_line`; with `exchange_as`
+        back to `req.to_string()` the test fails, probe reverted), R2 (`step_recorder` runs `python3 -I -X
+        pycache_prefix=$RUN/pycache`), R3 (10c-2 acceptance).
   - **10b-2 — Move palette backend to `dictate-palette`, server, daemon forward and interface** (~1 to 1.5 sessions;
     ~1,400 to 1,800 non-rename changed lines, +11,786 renamed lines; high risk, Opus):
     - *Goal:* `git mv` `src/palette/**` (15 files) into `crates/dictate-palette/src/` and move `ui_mirror.rs` to root
