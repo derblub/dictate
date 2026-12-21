@@ -67,9 +67,9 @@ rubato = "5"
 
 [dev-dependencies]
 # The tests that need both sides of a wire format or a front-end type read them from the overlay's library (its parts
-# without GTK: `palette::ui_mirror`, `tests/daemon_actions.rs`, `tests/daemon_palette.rs`)
+# without GTK: `tests/palette_ui_mirror.rs`, `tests/daemon_actions.rs`, `tests/daemon_palette.rs`)
 dictate-ui = { path = "crates/dictate-ui" }
-# `palette::ui_mirror` checks that the daemon and the overlay resolve a program through the same search path (`programs`)
+# `tests/palette_ui_mirror.rs` checks that the palette and the overlay resolve a program through the same search path (`programs`)
 dictate-gtk-kit = { path = "crates/dictate-gtk-kit" }
 # The daemon tests run the AI rewriting program in-process (`dictate_text::server::Running`) and talk to it only over its
 # socket, as dictation does; no type of it is used (plan, block 8: neither side links the other's types)

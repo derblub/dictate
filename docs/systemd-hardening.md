@@ -115,8 +115,9 @@ and nothing else), `pal_frecency_clear` and the refusal of another configuration
 of the server (`server::`, the examples of `docs/interfaces/palette.jsonl` among them) pass in the unit. The unit starts no program: the window and the commands the palette
 chooses run in the child of `dictate-ui.service` (`dictate-palette-panel`, block 10c). The same two remaining limits as for
 `dictate-text` apply (key file outside `%t` and `/tmp`, abstract sockets reachable). The unit files are in the repository; since block 10b-2 `scripts/install.sh` and the
-AUR packages install the program `dictate-palette`, and the user copies the two units as the README says (nothing installs
-or enables a unit by itself).
+AUR packages install the program `dictate-palette` and no unit, as for `dictate-text` and `dictate-actions` (the packages ship
+only `dictate.service` and `dictate-ui.service` so far); the user copies the two units from the repository as the README says
+(nothing installs or enables a unit by itself).
 
 Dictation (`dictate.service`) keeps its network for now: the diagnosis still calls the provider from the daemon until its
 own block (11); the palette's questions have been asked by `dictate-palette` since block 10b-2.

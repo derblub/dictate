@@ -1316,6 +1316,40 @@ use the documented diagnosis request before the diagnosis leaves.
       on every way out (a drop guard), with a test for each path that reads the value after the call. The same goes for
       the line that `forward_actions` builds with `req.to_line()` (a growing `String`, as `RequestLine` in `tool.rs`
       avoids): it moves to the sized buffer there or in `10b-2`.
+    - **Status of 10b-2 (21.12.2026): PR #108.** Code complete.
+      - `src/palette/**` lives in `crates/dictate-palette` (15 files moved with `git mv`; `ui_mirror.rs` is the root test
+        `tests/palette_ui_mirror.rs`); the root crate has no `palette` module, no `Core::palette`, no `Deps::palette_env`.
+        `dictate-palette serve` runs `server.rs` on `dictate-socket` (uid check, 16 connections, 512 KiB `pal_resolve`/`pal_ask` and
+        64 KiB other lines, counted without the newline and without the daemon's `config` field, hang-up cancel through `Watch`,
+        the configuration read for every request); the state folder is `$STATE_DIRECTORY`, else `$XDG_STATE_HOME/dictate-palette`.
+        The daemon forwards the five `pal_*` requests through `src/palette_tool.rs` (`Tools.palette`).
+      - Frecency migration: `src/frecency_migration.rs`, run once at daemon start with the target as the sibling `dictate-palette` of
+        the history folder; 19 unit tests (recognition by content, `O_NOFOLLOW`, the same inode, target wins, two old copies,
+        dangling link as target, folder as link, race on the colour file, crash between move and emptying, order by hook).
+        Mutation probe (reverted): `AlreadyExists` replaced by `Path::exists` plus `fs::write` fails 2 of 19 tests.
+        `tests/daemon_palette.rs` adds three migration tests through the daemon and one that joins the palette's own file shape with
+        the migration.
+      - N1 of 10a: every forwarding caller (`forward_palette`, `forward_actions`) hands its `Value` to `Target::exchange_owned`,
+        which wipes it on both target paths and on every way out. Tests read the value after the call: `tool::tests` (socket, session,
+        missing program, refused answer, no target, a panic in the relay) and `daemon::tests::forwards` (all five `pal_*` requests and
+        `act_grab`, both paths, every way out). `forward_actions` no longer builds `req.to_line()`.
+      - `docs/interfaces/palette.{md,jsonl}`: 9 examples run in `crates/dictate-palette/src/server/tests.rs` against the server and a
+        mock provider, and in `tests/daemon_palette.rs` directly and through the forward (`ignore` leaves the scores out). 22 backend
+        tests run both ways (`<name>::directly`, `<name>::through_the_daemon`): 512 KiB boundary on both target paths, hang-up and
+        half-close cancel, 0600/0700 permissions, TRACE log privacy; plus the missing-program notice and the agreement of the constants.
+      - The last commit installs: `scripts/install.sh` (eight programs), both PKGBUILDs (the binary only; they ship no unit of the
+        tools so far), `step_unit` isolation (`DICTATE_PALETTE_SOCKET`), README, hardening notes. `deny-src` now reads the real palette
+        source; `scripts/check-deps.sh` had to learn `#[cfg(test)] mod tests;` (a test module in a file of its own), with three cases in
+        `tests/deps/run.sh`.
+      - `systemd-analyze --user security --offline=yes systemd/dictate-palette.service`: 1.2 OK. `probe.py dictate-palette` and
+        `probe.py dictate`: exit 0. The real program under `under-unit.py dictate-palette` answers `pal_resolve`, `pal_chosen`
+        (`frecency.json` 0600 in a 0700 folder, nothing else), `pal_frecency_clear` and the other-configuration refusal as without the
+        unit, and the 9 server tests pass in the unit. Not run: the `wayland` step (the check list of this block has none; the overlay
+        speaks to the mock daemon there, so the built-in palette through the real forward is untested).
+      - Open for the review: a palette that opened its (empty) store before the daemon migrated overwrites the migrated file with its
+        next `pal_chosen` (`Frecency::record` writes its in-memory snapshot without re-reading); the forward re-serialises the request,
+        so the 512 KiB limit holds for the compact form of `serde_json` (exponent floats in a context can make the line longer than the
+        one the daemon accepted); the `.frecency.json.tmp-*` litter after a crash inside `write_new` is not removed by the palette.
   - **10c-1 — Panel session on `ui.sock` for `kind = "palette"`** (~1 session; ~1,100 to 1,500 changed lines; high risk,
     Opus):
     - *Goal:* extend `dictate_socket::panel` and `dictate-ui`'s `panel_link`/`launch`/`app` to support `kind = "palette"`
