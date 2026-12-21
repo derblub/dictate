@@ -113,13 +113,7 @@ class ReceiverCase(unittest.TestCase):
     def request(self, method, path, body=None, headers=None):
         conn = UnixConnection(self.socket_path)
         try:
-            try:
-                conn.request(method, path, body=body, headers=headers or {})
-            except (BrokenPipeError, ConnectionResetError):
-                # The receiver answered and closed while the body was still going out (a refusal, a deadline that has
-                # passed). Its answer is already in our end of the socket, so it is read below; without one,
-                # getresponse() raises and the test fails.
-                pass
+            conn.request(method, path, body=body, headers=headers or {})
             response = conn.getresponse()
             return response.status, response.read()
         finally:
@@ -458,7 +452,17 @@ class ReceiverTest(ReceiverCase):
         self.server.upload_seconds = -1  # the deadline has passed before the first read
         # The body is far larger than the buffer of the socket, so the receiver has always answered 408 and closed
         # while we are still sending: the cut-off send is what this test sees every time, not one run in many.
-        self.assertEqual(self.put("01", bytes(4 << 20))[0], 408)
+        conn = UnixConnection(self.socket_path)
+        try:
+            try:
+                conn.request("PUT", "/api/recording/01", body=bytes(4 << 20), headers={**USER, "Content-Type": "audio/wav"})
+            except (BrokenPipeError, ConnectionResetError):
+                # Only here: the receiver answered 408 and closed while the body was still going out. Its answer is
+                # already in our end of the socket and is read below; without one, getresponse() raises.
+                pass
+            self.assertEqual(conn.getresponse().status, 408)
+        finally:
+            conn.close()
         self.assertNotIn("error", self.log.getvalue())
         self.assertEqual(self.files(), ["aufnahmen", "saetze.tsv"])
 
