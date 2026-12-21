@@ -20,6 +20,9 @@
 // it with NVIDIA CUDA (the libraries of the NVIDIA CUDA Toolkit, such as
 // libcudart, libcublas and libcublasLt, and the CUDA driver library libcuda
 // of the NVIDIA driver) (or a modified version of that library), containing
+// parts covered by the terms of the NVIDIA CUDA Toolkit End User License
+// Agreement or the NVIDIA Driver License Agreement, the licensors of this
+// Program grant you additional permission to convey the resulting work.
 
 //! Dictation's side of the interface to `dictate-palette`, the separate program of the command palette (phase 1, block 10
 //! of `PLAN-phase-1-core-split.md`, decision D1; interface `docs/interfaces/palette.md`, example lines

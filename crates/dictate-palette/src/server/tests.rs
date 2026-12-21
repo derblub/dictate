@@ -20,6 +20,9 @@
 // it with NVIDIA CUDA (the libraries of the NVIDIA CUDA Toolkit, such as
 // libcudart, libcublas and libcublasLt, and the CUDA driver library libcuda
 // of the NVIDIA driver) (or a modified version of that library), containing
+// parts covered by the terms of the NVIDIA CUDA Toolkit End User License
+// Agreement or the NVIDIA Driver License Agreement, the licensors of this
+// Program grant you additional permission to convey the resulting work.
 
 //! The program side of `docs/interfaces/palette.jsonl`: every example, step by step, against the server (and a mock
 //! provider for the AI path) gives the example replies; plus the limits of the lines, the cancel on hang-up, that no
