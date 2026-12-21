@@ -43,3 +43,10 @@ which replaces itself with `dictate-actions-panel`. Settings still opens through
   nicht lesbar ist (die Probe nimmt dafür einen Wegwerfordner, `tests/systemd/unit.py`). Unter `under-unit.py
   dictate-palette` gelten die Verzeichnis-Direktiven nicht (Regel 5): was der Befehl schreiben muss, nennt `--rw`, nie
   `~/.local/state/dictate`. Alle drei Units ändern sich gemeinsam oder mit begründeter Abweichung.
+  (8) `probe.py` für `dictate-text`, `dictate-actions` und `dictate-palette` endet mit 1, sobald eine Probe unter „options“
+  unter der Unit erlaubt ist (Review 10b-1, F2; Ausnahme nur `ProtectProc`), nicht nur bei kaputten Pflichtproben;
+  `tests/systemd_units.rs` hält die drei Unit-Dateien ohne User-Manager gegeneinander fest. Der Lauf ohne Härtung (Vergleich)
+  verbindet sich ohne Nachricht (`connect`, keine Anmeldung, kein Aufruf) mit den echten Sockets `%t/bus`, `%t/systemd/private`
+  und `/run/dbus/system_bus_socket`: nur so zeigt die Probe, dass `InaccessiblePaths` wirkt (mit `DICTATE_PROBE_RUNTIME` wäre
+  `systemd/private` in beiden Läufen „nicht da“); das ist die eine bewusste Ausnahme von „System- und Session-Bus privat“.
+
