@@ -277,11 +277,9 @@ pub fn exchange_as(
         Err(e) => return Err(Failure::Other(format!("no peer credentials: {e}"))),
     }
     stream.set_write_timeout(Some(WRITE)).map_err(|e| Failure::Other(e.to_string()))?;
-    let mut line = req.to_string();
-    line.push('\n');
-    let sent = stream.write_all(line.as_bytes());
-    dictate_guard::wipe(&mut line);
-    sent.map_err(|e| Failure::Other(e.to_string()))?;
+    // the one copy of the request line, sized exactly, wiped when it drops (every way out of this function)
+    let line = RequestLine::new(req);
+    stream.write_all(line.bytes()).map_err(|e| Failure::Other(e.to_string()))?;
     let mut reader = Lines { stream, buf: Vec::new(), deadline: Instant::now() + wait };
     loop {
         let mut raw = reader.next(cancel)?;
@@ -319,6 +317,54 @@ pub fn exchange_as(
             }
         }
     }
+}
+
+/// The request line (the request as JSON and a newline) in one buffer that never grows while it is written, and is wiped
+/// when it drops (review of 10a, S3). `Value::to_string` starts with an empty `String` and doubles it while serde writes,
+/// so each growth freed the old block with a prefix of the request (`input`, window titles) unwiped, and `push('\n')`
+/// could reallocate once more. Here the size is counted first, so exactly one block ever holds the request.
+struct RequestLine(Vec<u8>);
+
+impl RequestLine {
+    fn new(req: &Value) -> RequestLine {
+        let mut buf = Vec::with_capacity(request_line_len(req));
+        RequestLine::write_into(&mut buf, req);
+        RequestLine(buf)
+    }
+
+    /// Writes the line into `buf`, which holds `request_line_len(req)` bytes of capacity already: no reallocation
+    fn write_into(buf: &mut Vec<u8>, req: &Value) {
+        // a `Value` always serialises: its keys are strings
+        let _ = serde_json::to_writer(&mut *buf, req);
+        buf.push(b'\n');
+    }
+
+    fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Drop for RequestLine {
+    fn drop(&mut self) {
+        dictate_guard::wipe_bytes(&mut self.0);
+    }
+}
+
+/// Bytes of the request line: the JSON of `req` counted without storing it, plus the newline.
+fn request_line_len(req: &Value) -> usize {
+    struct Count(usize);
+    impl Write for Count {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0 += b.len();
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut n = Count(0);
+    let _ = serde_json::to_writer(&mut n, req);
+    n.0 + 1
 }
 
 /// The text of a `delta` line: an object whose only key is `delta`, with a string. Anything else gives `None` (and is
@@ -511,6 +557,29 @@ mod tests {
         );
         // the caller's own request is not touched: the copy was wiped, not the original
         assert_eq!(req["input"], "open my tax return");
+    }
+
+    /// The request line is written into one buffer of exactly the needed size: capacity and address are the same before
+    /// and after the write, so no earlier block with a prefix of the request was freed unwiped (review of 10a, S3).
+    #[test]
+    fn the_request_line_is_written_without_reallocation() {
+        let req = json!({"cmd": "pal_resolve", "input": "x".repeat(12000), "context": {"windows": (0..200).map(|i| json!({"id": i, "title": format!("window title number {i}")})).collect::<Vec<_>>()}});
+        let expected = {
+            let mut s = req.to_string();
+            s.push('\n');
+            s
+        };
+        let n = request_line_len(&req);
+        assert_eq!(n, expected.len());
+        assert!(n > 16 << 10, "big enough that a growing String would have reallocated several times");
+        let mut buf = Vec::with_capacity(n);
+        let (cap, ptr) = (buf.capacity(), buf.as_ptr());
+        RequestLine::write_into(&mut buf, &req);
+        assert_eq!(buf, expected.as_bytes());
+        assert_eq!((buf.capacity(), buf.as_ptr()), (cap, ptr), "the write reallocated");
+        // the type itself: the buffer has exactly the size of the line
+        let line = RequestLine::new(&req);
+        assert_eq!((line.bytes().len(), line.0.capacity()), (n, n));
     }
 
     /// A request that goes to the program of the session, with strings at several depths
