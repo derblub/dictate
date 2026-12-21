@@ -2069,7 +2069,8 @@ mod tests {
         }
         assert!(apply.contains("Origin { window: h.window, app_id: h.app, target_id: h.target_id, direct: true }"));
         assert!(apply.contains("cancel_palette_voice(this)"));
-        let pal = include_str!("pal.rs");
+        // (rustfmt may break the line: compare without the white space)
+        let pal = include_str!("pal.rs").split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(pal.contains("target_id: cand.target_id.clone(), direct: false"), "the built-in palette still records through the daemon");
         assert!(body("pal_takes_voice").contains("a.sessions.takes_voice()"));
     }
