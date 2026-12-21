@@ -137,5 +137,5 @@ fn bounds_and_checks_read_the_same() {
 /// The fixed texts the program shares with dictation.
 #[test]
 fn the_switch_texts_are_those_of_dictation() {
-    assert_eq!(dictate_actions::server::PALETTE_OFF, dictate::palette::service::DISABLED);
+    assert_eq!(dictate_actions::server::PALETTE_OFF, dictate_palette::DISABLED);
 }

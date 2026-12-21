@@ -42,8 +42,9 @@
 //!   an die eigenen Programme (`ai_test` und `ai_models` an `dictate-text`, die Textaktionen `act_*` an
 //!   `dictate-actions`, phase 1, blocks 8 and 9) laufen auf dem Verbindungs-Thread, der Kern liefert nur kurz die
 //!   Einstellungen.
-//! - Befehlspalette (`pal_*`, `palette::Palette`): wie die KI-Aufrufe auf dem Verbindungs-Thread; der Kern gibt nur die
-//!   Einstellungen weiter (`Palette::configure`) und wartet nie auf Quellen oder Häufigkeit.
+//! - Befehlspalette (`pal_*`): seit Block 10b-2 ein eigenes Programm, `dictate-palette` (phase 1); der Daemon leitet die
+//!   Anfragen wie die der Textaktionen auf dem Verbindungs-Thread weiter und zieht beim Start einmal eine alte
+//!   `frecency.json` in den Ordner der Palette (`frecency_migration`).
 //! - Diagnose (`diag_*`, `diagnose::service::Diagnose`): Sammeln und Prüfen auf dem Verbindungs-Thread (bis zu 15 s,
 //!   Fortschritt als Zwischenzeilen, Abbruch beim Auflegen); der Kern liefert nur die Einstellungen. Ein eigener
 //!   Ablauf-Thread löscht die Sitzung nach höchstens 30 min.
@@ -53,8 +54,6 @@ use crate::audio::{AudioSource, Capture, Level, LevelMeter, PulseSource};
 use crate::config::{reload_kind, Config, OverlayCfg, ReloadKind, SCHEMA};
 use crate::diagnose::service::{CollectRequest, DiagDeps, Diagnose};
 use crate::engine::Engine;
-use crate::palette::sources::frecency;
-use crate::palette::{Palette, PaletteError};
 use crate::pipeline::ai::CancelFlag;
 use crate::pipeline::history::{History, Policy};
 use crate::pipeline::Typed;
@@ -221,20 +220,22 @@ impl Session for RealSession {
     }
 }
 
-/// Where the daemon reaches its separate programs (phase 1, blocks 8 and 9): `dictate-text` for the AI rewriting and the
-/// forwarded `ai_models` and `ai_test`, `dictate-actions` for the forwarded `act_*` requests. The real entry points take
+/// Where the daemon reaches its separate programs (phase 1, blocks 8 to 10): `dictate-text` for the AI rewriting and the
+/// forwarded `ai_models` and `ai_test`, `dictate-actions` for the forwarded `act_*` requests, `dictate-palette` for the
+/// forwarded `pal_*` requests. The real entry points take
 /// [`Tools::of`] the configuration file, read once at start; tests pass sockets of their own, as `DICTATE_TEXT_SOCKET` and
 /// `DICTATE_ACTIONS_SOCKET` do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tools {
     pub text: crate::tool::Target,
     pub actions: crate::tool::Target,
+    pub palette: crate::tool::Target,
 }
 
 impl Tools {
     /// The targets of a daemon that read its configuration from `config`, from the environment of this process.
     pub fn of(config: Option<&Path>) -> Tools {
-        Tools { text: crate::text_tool::target(config), actions: crate::actions_tool::TOOL.target(config) }
+        Tools { text: crate::text_tool::target(config), actions: crate::actions_tool::TOOL.target(config), palette: crate::palette_tool::TOOL.target(config) }
     }
 }
 
@@ -244,9 +245,6 @@ pub struct Deps {
     pub audio: Arc<dyn AudioSource>,
     /// Verlaufsdatei (`history.jsonl`)
     pub history: PathBuf,
-    /// Programmumgebung der Befehlspalette (XDG-Verzeichnisse, Locale); `None` = die des Prozesses, Tests setzen eigene
-    /// Verzeichnisse. Die Datei der Häufigkeit (`frecency.json`) liegt neben der Verlaufsdatei.
-    pub palette_env: Option<crate::palette::sources::DesktopEnv>,
     /// Diagnose: Kontext der Proben, Identität, Sperre der Sammlungen, Lebensdauer der Sitzung (Tests: Fixtures)
     pub diagnose: DiagDeps,
     /// The uid a client must run as (re-check of block 8), fixed at start: the uid of this process; a connection of
@@ -261,7 +259,6 @@ impl Deps {
             backend: Arc::new(RealBackend { allow_fallback }),
             audio: Arc::new(PulseSource::default()),
             history: crate::pipeline::history::default_path(),
-            palette_env: None,
             diagnose: DiagDeps::system(),
             client_uid: protocol::peer::own_uid(),
         }
@@ -464,9 +461,9 @@ enum Msg {
     EngineFailed(String),
     /// KI-Einstellungen für `ai_models`/`ai_test` (die Verbindung ruft selbst, damit der Kern nicht wartet)
     AiCfg(Sender<crate::config::AiCfg>),
-    /// Ganze Konfiguration für den KI-Pfad der Befehlspalette (`pal_ask`) und die Diagnose (bis zu ihren Blöcken 10 und
-    /// 11); wie bei `AiCfg` ruft die Verbindung selbst. Until block 9 the text actions read it too; they read the file now
-    /// (`dictate-actions`)
+    /// Ganze Konfiguration für die Diagnose (bis zu ihrem Block 11); wie bei `AiCfg` ruft die Verbindung selbst. Until
+    /// block 9 the text actions read it too, and until block 10b-2 the palette's AI path; both read the file now
+    /// (`dictate-actions`, `dictate-palette`)
     Cfg(Sender<Box<Config>>),
     Quit,
 }
@@ -1516,8 +1513,6 @@ struct Core {
     next_history_sweep: Instant,
     last_typed: LastTyped,
     ai_cancel: CancelFlag,
-    /// Befehlspalette: der Kern gibt nur die Einstellungen weiter
-    palette: Palette,
 }
 
 struct ModelMissing {
@@ -2199,9 +2194,6 @@ impl Core {
         let kind = reload_kind(&self.cfg, &new);
         self.publish_overlay(&new.overlay);
         self.publish_terminals(&new.actions.terminal_classes);
-        // wie das Overlay sofort: die Palette hat nichts mit einer laufenden Aufnahme zu tun
-        self.palette.configure(&new.palette);
-        self.palette.set_diagnose_enabled(new.diagnose.enabled);
         let deferred = self.busy();
         if deferred {
             self.pending = Some(new);
@@ -2776,8 +2768,9 @@ fn write_line(s: &mut UnixStream, line: &str) -> std::io::Result<()> {
     s.flush()
 }
 
-/// Längste Anfragezeile (außer `set_config`)
-const MAX_LINE: usize = 64 * 1024;
+/// Längste Anfragezeile (außer `set_config`); die Palette hält ihre kleinen Anfragen an dieselbe Grenze
+/// (`dictate_palette::server::MAX_SMALL_LINE`, `tests/daemon_palette.rs` prüft beide)
+pub const MAX_LINE: usize = 64 * 1024;
 /// Längste `set_config`-Zeile (Vokabular und Modi können groß werden)
 const MAX_SET_CONFIG_LINE: usize = 1024 * 1024;
 /// Längste `act_grab`-Zeile: `actions.max_chars` (höchstens 30000 Zeichen) mit bis zu 4 Byte je Zeichen und
@@ -2838,7 +2831,6 @@ fn execute(
     owner: Option<u64>,
     core: &Sender<Msg>,
     audio: &dyn AudioSource,
-    palette: &Palette,
     diag: &Diagnose,
     tools: &Tools,
     lines: &dyn Fn() -> Option<LineOut>,
@@ -2874,10 +2866,13 @@ fn execute(
         // Forwarded to dictate-actions (phase 1, block 9; transition release, plan section 2.4), line by line with the
         // `delta` lines of a streamed answer
         req @ (Request::ActGrab { .. } | Request::ActRun { .. } | Request::ActCancel { .. } | Request::ActResult { .. } | Request::ActClear) => {
-            forward_actions(&tools.actions, &req, lines, peer)
+            forward_actions(&tools.actions, &req, lines, peer, |_| {})
         }
-        Request::PalAsk { input, context, env } => pal_ask(input, context, env, core, palette, peer),
-        Request::PalResolve { .. } | Request::PalChosen { .. } | Request::PalSourcesRefresh | Request::PalFrecencyClear => pal_request(req, palette),
+        // Forwarded to dictate-palette (phase 1, block 10b-2; transition release, plan section 2.4): the call runs on this
+        // connection, nothing of the request reaches a log
+        req @ (Request::PalResolve { .. } | Request::PalAsk { .. } | Request::PalChosen { .. } | Request::PalSourcesRefresh | Request::PalFrecencyClear) => {
+            forward_palette(&tools.palette, &req, lines, peer, |_| {})
+        }
         Request::DiagPlan { .. }
         | Request::DiagUnits
         | Request::DiagCollect { .. }
@@ -2899,104 +2894,6 @@ fn execute(
                 return Reply::err("daemon is shutting down");
             }
             rrx.recv().unwrap_or_else(|_| Reply::err("daemon is shutting down"))
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// Befehlspalette (`pal_*`): laufen auf dem Verbindungs-Thread; Eingabe und Kontext nie ins Log, auch nicht mit
-// `DICTATE_DEBUG` (kein `debug!` und kein `{:?}` mit diesen Werten)
-
-fn pal_error(e: PaletteError) -> Reply {
-    Reply::err(e.to_string())
-}
-
-fn pal_request(req: Request, palette: &Palette) -> Reply {
-    match req {
-        Request::PalResolve { input, context, env } => match palette.resolve(input.as_str(), context.as_ref().map(|c| c.as_str()), &env) {
-            Ok(r) => {
-                let mut v = serde_json::to_value(&r.resolution).unwrap_or_else(|_| json!({}));
-                r.prefs.add_to(&mut v);
-                Reply::data(v)
-            }
-            Err(e) => pal_error(e),
-        },
-        Request::PalChosen { intent, target_id } => match palette.chosen(&intent, &target_id) {
-            Ok(recorded) => Reply::data(json!({"recorded": recorded})),
-            Err(e) => pal_error(e),
-        },
-        Request::PalSourcesRefresh => palette.refresh().map_or_else(pal_error, |()| Reply::data(json!({}))),
-        Request::PalFrecencyClear => palette.clear_history().map_or_else(pal_error, |()| Reply::data(json!({}))),
-        _ => Reply::err("internal: wrong handler"),
-    }
-}
-
-/// `pal_ask`: KI-Pfad der Palette. Erst Kontext und Umgebung prüfen (kein Modellaufruf für eine ungültige Anfrage),
-/// dann die Eingabe (allein, ohne Kontext) über `palette::ai` an das Modell, die geprüfte Absicht lokal auflösen und die
-/// Kandidaten anmelden (für `pal_chosen`). Läuft auf dem Verbindungs-Thread; der Kern liefert nur die Einstellungen.
-/// Legt der Client auf (Panel geschlossen, CLI beendet), bricht [`Watch`] den Aufruf ab. Im Log stehen nur
-/// Modell, Name der Absicht, Zahlen und Dauer.
-fn pal_ask(
-    input: SecretText,
-    context: Option<SecretText>,
-    env: protocol::SessionEnv,
-    core: &Sender<Msg>,
-    palette: &Palette,
-    peer: &dyn Fn() -> Option<UnixStream>,
-) -> Reply {
-    let prepared = match palette.prepare(context.as_ref().map(|c| c.as_str()), &env) {
-        Ok(p) => p,
-        Err(e) => return pal_error(e),
-    };
-    drop(context);
-    let cfg = match full_cfg(core) {
-        Ok(c) => c,
-        Err(r) => return r,
-    };
-    let cancel: CancelFlag = Arc::new(AtomicBool::new(false));
-    let _watch = peer().and_then(|s| Watch::start(Some(s), cancel.clone(), None));
-    let model = cfg.palette.model_for(&cfg.ai).to_string();
-    let started = Instant::now();
-    let asked = crate::palette::ai::ask_intent(&cfg.ai, &cfg.palette, input.as_str(), &cancel);
-    let ms = started.elapsed().as_millis();
-    use crate::palette::ai::AskError;
-    // die Eingabe bleibt bis nach dem Auflösen: eine Adresse des Modells braucht ihren Host
-    let resolved = asked.map(|intent| {
-        let r = palette.resolve_intent(&prepared, &intent, input.as_str());
-        (intent, r)
-    });
-    drop(input);
-    match resolved {
-        Ok((intent, resolved)) => match resolved {
-            Ok(candidates) => {
-                info!("pal ask with {model}: {} -> {} candidates in {ms} ms", intent.name(), candidates.len());
-                let mut v = json!({"intent": intent, "candidates": candidates});
-                prepared.prefs.add_to(&mut v);
-                Reply::data(v)
-            }
-            Err(e) => {
-                info!("pal ask with {model}: {} without target in {ms} ms", intent.name());
-                Reply::err(e.to_string())
-            }
-        },
-        Err(AskError::Ai(crate::pipeline::ai::AiError::Cancelled)) => {
-            info!("pal ask: cancelled after {ms} ms");
-            cancelled()
-        }
-        Err(AskError::Blocked(kinds)) => {
-            info!("pal ask: blocked, secrets {kinds:?}");
-            Reply::err(AskError::Blocked(kinds.clone()).to_string()).with("secret", json!(kinds))
-        }
-        Err(e) => {
-            let kind = match &e {
-                AskError::Ai(_) => "AI error",
-                AskError::Invalid(_) => "invalid intent",
-                AskError::NoMatch => "no match",
-                AskError::Empty | AskError::TooLong(_) => "bad input",
-                AskError::Blocked(_) => "blocked",
-            };
-            info!("pal ask with {model}: {kind} after {ms} ms");
-            Reply::err(e.to_string())
         }
     }
 }
@@ -3052,7 +2949,7 @@ fn diag_request(req: Request, core: &Sender<Msg>, diag: &Diagnose, lines: &dyn F
     }
 }
 
-/// Ganze Konfiguration vom Kern (`pal_ask`, Diagnose).
+/// Ganze Konfiguration vom Kern (Diagnose).
 fn full_cfg(core: &Sender<Msg>) -> Result<Box<Config>, Reply> {
     let (tx, rx) = mpsc::channel();
     if core.send(Msg::Cfg(tx)).is_err() {
@@ -3063,10 +2960,6 @@ fn full_cfg(core: &Sender<Msg>) -> Result<Box<Config>, Reply> {
 
 /// Schreibt eine Zeile (ohne `\n`) auf die Verbindung einer Anfrage, vor deren Antwort
 type LineOut = Box<dyn FnMut(&str) -> std::io::Result<()> + Send>;
-
-fn cancelled() -> Reply {
-    Reply::err("Cancelled").with("cancelled", json!(true))
-}
 
 fn ai_cfg(core: &Sender<Msg>) -> Result<crate::config::AiCfg, Reply> {
     let (tx, rx) = mpsc::channel();
@@ -3091,25 +2984,54 @@ fn forward_text(target: &crate::text_tool::Target, req: &Value, wait: Duration, 
 /// Sends a forwarded `act_*` request to `dictate-actions` and answers with its reply unchanged; the `delta` lines before the
 /// reply of `act_run` go to the client as they come, through `lines` (on a subscriber connection between the events). A
 /// missing, refused or silent program gives the fixed text of [`crate::actions_tool`]. If the client hangs up meanwhile,
-/// the connection to the program is closed and the program cancels its call. The request line and the relayed lines may
-/// hold the selection or the answer: they are wiped after use.
-fn forward_actions(target: &crate::tool::Target, req: &Request, lines: &dyn Fn() -> Option<LineOut>, peer: &dyn Fn() -> Option<UnixStream>) -> Reply {
+/// the connection to the program is closed and the program cancels its call. The request and the relayed lines may hold
+/// the selection or the answer: they are wiped after use.
+fn forward_actions(
+    target: &crate::tool::Target,
+    req: &Request,
+    lines: &dyn Fn() -> Option<LineOut>,
+    peer: &dyn Fn() -> Option<UnixStream>,
+    then: impl FnOnce(&Value),
+) -> Reply {
     let wait = if matches!(req, Request::ActRun { .. }) { crate::actions_tool::RUN_WAIT } else { crate::actions_tool::WAIT };
-    let mut line = req.to_line();
-    let parsed = serde_json::from_str::<Value>(&line);
-    dictate_guard::wipe(&mut line);
-    let Ok(mut v) = parsed else { return Reply::err("internal: the request has no JSON form") };
+    let Some(value) = crate::actions_tool::request_value(req) else { return Reply::err("internal: the request has no JSON form") };
+    forward_value(&crate::actions_tool::TOOL, target, value, wait, lines, peer, then)
+}
+
+/// Sends a forwarded `pal_*` request to `dictate-palette` and answers with its reply unchanged. A missing, refused or
+/// silent program gives the fixed text of [`crate::palette_tool`]. If the client hangs up meanwhile (a panel closed during
+/// `pal_ask`), the connection to the program is closed and the program cancels its call. Input and context are wiped after
+/// use, and nothing of them is logged.
+fn forward_palette(
+    target: &crate::tool::Target,
+    req: &Request,
+    lines: &dyn Fn() -> Option<LineOut>,
+    peer: &dyn Fn() -> Option<UnixStream>,
+    then: impl FnOnce(&Value),
+) -> Reply {
+    let Some(value) = crate::palette_tool::request_value(req) else { return Reply::err("internal: the request has no JSON form") };
+    forward_value(&crate::palette_tool::TOOL, target, value, crate::palette_tool::wait_for(req), lines, peer, then)
+}
+
+/// The one forward of the programs: `value` is handed over and wiped when the call ends on every path
+/// ([`crate::tool::Target::exchange_owned`]). `then` sees the wiped value afterwards (the tests look at it; the callers in
+/// `execute` pass nothing).
+fn forward_value(
+    tool: &crate::tool::Tool,
+    target: &crate::tool::Target,
+    value: Value,
+    wait: Duration,
+    lines: &dyn Fn() -> Option<LineOut>,
+    peer: &dyn Fn() -> Option<UnixStream>,
+    then: impl FnOnce(&Value),
+) -> Reply {
     let cancel: CancelFlag = Arc::new(AtomicBool::new(false));
     let _watch = peer().and_then(|s| Watch::start(Some(s), cancel.clone(), None));
     let mut out = lines();
     let mut relay = |l: &str| out.as_mut().is_none_or(|o| o(l).is_ok());
-    let r = target.exchange(&v, wait, Some(&cancel), &mut relay);
-    if let Some(Value::String(t)) = v.get_mut("text") {
-        dictate_guard::wipe(t);
-    }
-    match r {
+    match target.exchange_owned(value, wait, Some(&cancel), &mut relay, then) {
         Ok(reply) => tool_reply(reply),
-        Err(e) => Reply::err(crate::actions_tool::TOOL.message(&e)),
+        Err(e) => Reply::err(tool.message(&e)),
     }
 }
 
@@ -3149,7 +3071,7 @@ fn window_capture(toggle: bool, reader: &mut BufReader<UnixStream>, out: &mut Un
 }
 
 #[allow(clippy::too_many_arguments)]
-fn handle_conn(stream: UnixStream, core: Sender<Msg>, ids: Arc<AtomicU64>, audio: Arc<dyn AudioSource>, palette: Palette, diag: Diagnose, tools: Arc<Tools>) {
+fn handle_conn(stream: UnixStream, core: Sender<Msg>, ids: Arc<AtomicU64>, audio: Arc<dyn AudioSource>, diag: Diagnose, tools: Arc<Tools>) {
     let Ok(mut out) = stream.try_clone() else { return };
     let _ = out.set_write_timeout(Some(Duration::from_secs(2)));
     let mut reader = BufReader::new(stream);
@@ -3180,7 +3102,7 @@ fn handle_conn(stream: UnixStream, core: Sender<Msg>, ids: Arc<AtomicU64>, audio
                 return;
             }
             Ok(Request::Subscribe) => {
-                subscribe(reader, out, core, ids.fetch_add(1, Ordering::Relaxed), audio, palette, diag, tools);
+                subscribe(reader, out, core, ids.fetch_add(1, Ordering::Relaxed), audio, diag, tools);
                 return;
             }
             Ok(req) => {
@@ -3189,7 +3111,7 @@ fn handle_conn(stream: UnixStream, core: Sender<Msg>, ids: Arc<AtomicU64>, audio
                     Some(Box::new(move |l: &str| write_line(&mut s, l)))
                 };
                 let peer = || out.try_clone().ok();
-                execute(req, None, &core, audio.as_ref(), &palette, &diag, &tools, &lines, &peer)
+                execute(req, None, &core, audio.as_ref(), &diag, &tools, &lines, &peer)
             }
         };
         let mut text = reply.to_line();
@@ -3205,16 +3127,7 @@ fn handle_conn(stream: UnixStream, core: Sender<Msg>, ids: Arc<AtomicU64>, audio
 /// weiter beantwortet (die Antwortzeile steht zwischen den Events). `meter` gehört dieser Verbindung: schließt
 /// sie, endet die Pegelmessung.
 #[allow(clippy::too_many_arguments)]
-fn subscribe(
-    mut reader: BufReader<UnixStream>,
-    out: UnixStream,
-    core: Sender<Msg>,
-    id: u64,
-    audio: Arc<dyn AudioSource>,
-    palette: Palette,
-    diag: Diagnose,
-    tools: Arc<Tools>,
-) {
+fn subscribe(mut reader: BufReader<UnixStream>, out: UnixStream, core: Sender<Msg>, id: u64, audio: Arc<dyn AudioSource>, diag: Diagnose, tools: Arc<Tools>) {
     let (stx, srx) = mpsc::sync_channel::<Arc<str>>(256);
     if core.send(Msg::Subscribe(id, stx)).is_err() {
         return;
@@ -3272,7 +3185,7 @@ fn subscribe(
                     }))
                 };
                 let peer = || out.lock().ok()?.try_clone().ok();
-                execute(req, Some(id), &core, audio.as_ref(), &palette, &diag, &tools, &lines, &peer)
+                execute(req, Some(id), &core, audio.as_ref(), &diag, &tools, &lines, &peer)
             }
         };
         let Ok(mut o) = out.lock() else { break };
@@ -3379,16 +3292,18 @@ fn serve(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps: Deps, tim
         None
     };
 
-    // Befehlspalette: Quellen und Häufigkeit entstehen erst beim ersten Zugriff; `frecency.json` liegt neben dem Verlauf.
-    // Vorher holt der Start eine Häufigkeit ab, die noch unter dem alten Namen `palette.json` liegt (dem Namen der
-    // Farbdatei von Noctalia, `PLAN-wayland.md` 6h, V1), bevor Noctalia sie überschreibt.
-    if let Some(dir) = deps.history.parent().filter(|d| !d.as_os_str().is_empty()) {
-        if let Err(e) = frecency::adopt_legacy(dir) {
+    // Befehlspalette (Block 10b-2): `dictate-palette` hat einen eigenen Zustandsordner (`dictate-palette`, neben dem des
+    // Daemons) und sieht den des Daemons nicht. Der Daemon zieht eine alte `frecency.json` (oder eine alte Häufigkeit unter
+    // dem Namen `palette.json`, dem der Farbdatei von Noctalia) einmal dorthin und leert die alte Datei; er legt im Ordner
+    // der Palette nur an und liest dort nichts (`frecency_migration`). Der Socket ist schon gebunden; ein Fehler hält den
+    // Start nicht auf.
+    if let Some((old, new)) =
+        deps.history.parent().filter(|d| !d.as_os_str().is_empty()).and_then(|d| Some((d, crate::frecency_migration::palette_dir_for(d)?)))
+    {
+        if let Err(e) = crate::frecency_migration::migrate(old, &new) {
             tracing::warn!("palette: old frecency file not moved: {e:#}");
         }
     }
-    let palette = Palette::new(cfg.palette.clone(), deps.history.with_file_name(frecency::FILE_NAME), deps.palette_env.clone());
-    palette.set_diagnose_enabled(cfg.diagnose.enabled);
     // Diagnose: Sitzung im Speicher, der Ablauf-Thread endet mit `diag_sweeper`
     // Der Hinweis nach einem unsauberen Boot-Ende merkt sich den Boot in `diagnose.json` neben dem Verlauf (State-Ordner)
     let mut diag_deps = deps.diagnose.clone();
@@ -3402,7 +3317,6 @@ fn serve(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps: Deps, tim
         let ids = Arc::new(AtomicU64::new(1));
         let audio = deps.audio.clone();
         let client_uid = deps.client_uid;
-        let palette = palette.clone();
         let tools = Arc::new(tools);
         std::thread::Builder::new().name("dictate-accept".into()).spawn(move || {
             for conn in listener.incoming() {
@@ -3419,8 +3333,8 @@ fn serve(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps: Deps, tim
                     warn!("refused a connection of another user");
                     continue;
                 }
-                let (core_tx, ids, audio, palette, diag, tools) = (core_tx.clone(), ids.clone(), audio.clone(), palette.clone(), diag.clone(), tools.clone());
-                let _ = std::thread::Builder::new().name("dictate-conn".into()).spawn(move || handle_conn(conn, core_tx, ids, audio, palette, diag, tools));
+                let (core_tx, ids, audio, diag, tools) = (core_tx.clone(), ids.clone(), audio.clone(), diag.clone(), tools.clone());
+                let _ = std::thread::Builder::new().name("dictate-conn".into()).spawn(move || handle_conn(conn, core_tx, ids, audio, diag, tools));
             }
         })?
     };
@@ -3479,7 +3393,6 @@ fn serve(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps: Deps, tim
         next_history_sweep: Instant::now() + History::SWEEP_EVERY,
         last_typed,
         ai_cancel,
-        palette,
     };
     info!("daemon ready on {}", sock.display());
     core.sweep_history();
@@ -3504,6 +3417,150 @@ fn serve(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps: Deps, tim
 #[cfg(test)]
 mod tests {
     use super::{session_with, Arc, Config, Engine, Mutex, Result};
+
+    /// Review of 10a, N1 (block 10b-2): every caller that forwards a request wipes its own `Value` on both target paths and
+    /// on every way out, and a test reads the value after the call.
+    mod forwards {
+        use super::super::{forward_actions, forward_palette, LineOut};
+        use crate::protocol::{Request, SessionEnv, Source};
+        use crate::tool::{Failure, Target};
+        use dictate_guard::SecretText;
+        use serde_json::{json, Value};
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::fs::DirBuilderExt;
+        use std::os::unix::net::UnixListener;
+        use std::path::PathBuf;
+        use std::sync::{Arc, Mutex};
+
+        struct Dir(PathBuf);
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        /// A program that answers its first connection with `reply`, and the line it received.
+        fn program(tag: &str, reply: &'static str) -> (PathBuf, Dir, std::thread::JoinHandle<String>) {
+            let dir = std::env::temp_dir().join(format!("dictate-forward-test-{}-{tag}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+            let guard = Dir(dir.clone());
+            let sock = dir.join("p.sock");
+            let l = UnixListener::bind(&sock).unwrap();
+            let t = std::thread::spawn(move || {
+                let (s, _) = l.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(s.try_clone().unwrap()).read_line(&mut line).unwrap();
+                let _ = writeln!(&s, "{reply}");
+                line
+            });
+            (sock, guard, t)
+        }
+
+        fn no_lines() -> Option<LineOut> {
+            None
+        }
+
+        fn no_peer() -> Option<std::os::unix::net::UnixStream> {
+            None
+        }
+
+        /// The five palette requests with a string in every field the request has
+        fn palette_requests() -> Vec<(Request, Value)> {
+            let env = SessionEnv {
+                path: Some("/geheim/bin".into()),
+                desktop: Some("geheim".into()),
+                data_dirs: Some("/geheim/share".into()),
+                data_home: Some("/geheim/home".into()),
+            };
+            let ctx = r#"{"windows":[{"id":4,"title":"geheim titel"}],"focus":4}"#;
+            vec![
+                (
+                    Request::PalResolve { input: SecretText::new("geheim eingabe".into()), context: Some(SecretText::new(ctx.into())), env: env.clone() },
+                    json!({"cmd": "", "input": "", "context": {"windows": [{"id": 4, "title": ""}], "focus": 4}, "path": "", "desktop": "", "data_dirs": "", "data_home": ""}),
+                ),
+                (
+                    Request::PalAsk { input: SecretText::new("geheim eingabe".into()), context: Some(SecretText::new(ctx.into())), env },
+                    json!({"cmd": "", "input": "", "context": {"windows": [{"id": 4, "title": ""}], "focus": 4}, "path": "", "desktop": "", "data_dirs": "", "data_home": ""}),
+                ),
+                (Request::PalChosen { intent: "launch_app".into(), target_id: "geheim.desktop".into() }, json!({"cmd": "", "intent": "", "target_id": ""})),
+                (Request::PalSourcesRefresh, json!({"cmd": ""})),
+                (Request::PalFrecencyClear, json!({"cmd": ""})),
+            ]
+        }
+
+        fn run_palette(target: &Target, req: &Request) -> (crate::protocol::Reply, Option<Value>) {
+            let after = Arc::new(Mutex::new(None));
+            let seen = after.clone();
+            let r = forward_palette(target, req, &no_lines, &no_peer, move |v| *seen.lock().unwrap() = Some(v.clone()));
+            let after = after.lock().unwrap().clone();
+            (r, after)
+        }
+
+        /// Both paths, a reply: the program of the session gets the request with `config`, the caller's own socket gets it
+        /// as it is, and in both cases the caller's value holds no string after the call.
+        #[test]
+        fn the_palette_forward_wipes_its_request_on_both_target_paths() {
+            for (i, (req, wiped)) in palette_requests().into_iter().enumerate() {
+                for session in [false, true] {
+                    let (sock, _dir, t) = program(&format!("pal-{i}-{session}"), r#"{"ok":true}"#);
+                    let target = if session { Target::Session { sock, config: PathBuf::from("/tmp/dictate-config.toml") } } else { Target::Socket(sock) };
+                    let (r, after) = run_palette(&target, &req);
+                    let received: Value = serde_json::from_str(t.join().unwrap().trim()).unwrap();
+                    assert!(r.ok, "{req:?}");
+                    assert_eq!(received.get("config").is_some(), session, "{i} {session}");
+                    assert_eq!(after.expect("then ran"), wiped, "request {i}, session path {session}");
+                }
+            }
+        }
+
+        /// And on the ways out that are no reply: no program, an `ok: false` answer, a target that sends nothing.
+        #[test]
+        fn the_palette_forward_wipes_its_request_when_the_call_fails() {
+            for (i, (req, wiped)) in palette_requests().into_iter().enumerate() {
+                for session in [false, true] {
+                    let dir = std::env::temp_dir().join(format!("dictate-forward-test-{}-none-{i}-{session}", std::process::id()));
+                    let _ = std::fs::remove_dir_all(&dir);
+                    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+                    let _guard = Dir(dir.clone());
+                    let sock = dir.join("none.sock");
+                    let target = if session { Target::Session { sock, config: PathBuf::from("/tmp/dictate-config.toml") } } else { Target::Socket(sock) };
+                    let (r, after) = run_palette(&target, &req);
+                    assert!(!r.ok);
+                    assert_eq!(r.error.as_deref(), Some(crate::palette_tool::MISSING));
+                    assert_eq!(after.expect("then ran"), wiped, "missing program, request {i}, session path {session}");
+
+                    let (sock, _d, t) = program(&format!("pal-no-{i}-{session}"), r#"{"ok":false,"error":"nope"}"#);
+                    let target = if session { Target::Session { sock, config: PathBuf::from("/tmp/dictate-config.toml") } } else { Target::Socket(sock) };
+                    let (r, after) = run_palette(&target, &req);
+                    t.join().unwrap();
+                    assert!(!r.ok);
+                    assert_eq!(after.expect("then ran"), wiped, "refused, request {i}, session path {session}");
+                }
+                let (r, after) = run_palette(&Target::Off(Failure::Missing), &req);
+                assert!(!r.ok);
+                assert_eq!(after.expect("then ran"), wiped, "no target, request {i}");
+            }
+        }
+
+        /// The caller that forwards the text actions wipes its value as well (the line of `req.to_line()` is gone: the
+        /// program receives the request as `serde_json` writes the value).
+        #[test]
+        fn the_actions_forward_wipes_its_request_on_both_target_paths() {
+            let req = Request::ActGrab { text: SecretText::new("geheim text".into()), app: Some("geheim-app".into()), source: Source::Clipboard };
+            for session in [false, true] {
+                let (sock, _dir, t) = program(&format!("act-{session}"), r#"{"ok":true}"#);
+                let target = if session { Target::Session { sock, config: PathBuf::from("/tmp/dictate-config.toml") } } else { Target::Socket(sock) };
+                let after = Arc::new(Mutex::new(None));
+                let seen = after.clone();
+                let r = forward_actions(&target, &req, &no_lines, &no_peer, move |v| *seen.lock().unwrap() = Some(v.clone()));
+                let received: Value = serde_json::from_str(t.join().unwrap().trim()).unwrap();
+                assert!(r.ok);
+                assert_eq!(received["text"], "geheim text");
+                assert_eq!(after.lock().unwrap().clone().expect("then ran"), json!({"cmd": "", "text": "", "app": "", "source": ""}), "session path {session}");
+            }
+        }
+    }
 
     #[cfg(feature = "onnx")]
     #[test]
@@ -3530,7 +3587,6 @@ mod tests {
             backend: Arc::new(Mock),
             audio: Arc::new(Mock),
             history: dir.join("history.jsonl"),
-            palette_env: None,
             diagnose: DiagDeps::unavailable(),
             client_uid: protocol::peer::own_uid(),
         };

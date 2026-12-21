@@ -25,8 +25,8 @@
 // Program grant you additional permission to convey the resulting work.
 
 //! KI-Pfad der Befehlspalette (Aufgabe 4 in `PLAN-palette.md`, Stufe 2): freie Sprache → genau eine validierte Absicht
-//! aus dem Katalog. Die lokale Auflösung der Suchbegriffe danach macht der Dienst ([`super::service`] mit
-//! [`super::resolve::resolve_intent`]).
+//! aus dem Katalog. Die lokale Auflösung der Suchbegriffe danach macht der Dienst ([`crate::service`] mit
+//! [`crate::resolve::resolve_intent`]).
 //!
 //! ```text
 //! ask_intent(ai, palette, eingabe, abbruch) -> Intent | AskError
@@ -34,27 +34,27 @@
 //!
 //! - **An das Modell gehen nur die Eingabe und der Katalog**, nie der Kontext (Fenstertitel, Namen der Arbeitsflächen, Programme,
 //!   Projekte): diese Funktion bekommt ihn gar nicht. System-Prompt, Werkzeuge und Schema entstehen aus dem Katalog
-//!   ([`super::catalog`]: [`catalog_text`], [`IntentSpec::tool_input_schema`], die Parameter je Absicht), eine Quelle
-//!   für alles. Der Schutzrahmen [`crate::config::INPUT_GUARD`] steht vorn (eingefügt von
-//!   [`crate::pipeline::ai::ask_structured`] über `with_guard`, hier nicht wiederholt).
-//! - **Strukturierte Antwort je Anbieter** ([`crate::pipeline::ai::Structured`]): Claude über Tool-Use, je Absicht ein
+//!   ([`crate::catalog`]: [`catalog_text`], [`IntentSpec::tool_input_schema`], die Parameter je Absicht), eine Quelle
+//!   für alles. Der Schutzrahmen [`dictate_ai::INPUT_GUARD`] steht vorn (eingefügt von
+//!   [`dictate_ai::ask_structured`] über `with_guard`, hier nicht wiederholt).
+//! - **Strukturierte Antwort je Anbieter** ([`dictate_ai::Structured`]): Claude über Tool-Use, je Absicht ein
 //!   Werkzeug (Name = Absicht, `input_schema` = [`IntentSpec::tool_input_schema`] ohne die Schlüsselwörter, die strict
 //!   nicht kennt) plus [`NO_MATCH`], damit das Modell nie raten muss; OpenAI-kompatibel über `response_format`
 //!   `json_schema` strict und Ollama über `format`, beide mit dem flachen Schema [`flat_schema`] (`intent` als Aufzählung,
 //!   jeder Parameter aller Absichten als Pflichtfeld mit `null`). Frist `palette.timeout_ms`, Abbruch über das Flag.
-//! - **Die Antwort ist nur Eingabe für die Prüfung** ([`super::intent::parse_validated`]): unbekannte Absicht, unbekannte
+//! - **Die Antwort ist nur Eingabe für die Prüfung** ([`crate::intent::parse_validated`]): unbekannte Absicht, unbekannte
 //!   Felder (auch ein gesetzter Parameter einer anderen Absicht im flachen Schema), fehlende Pflichtfelder, Bereiche =
 //!   Fehler mit englischer Meldung ohne Eingabetext und ohne Text des Modells.
 //! - **Geheimnisse:** Vor jedem Cloud-Aufruf läuft der Geheimnisfilter ([`dictate_guard::secrets::scan`]); ein Treffer
 //!   sperrt die Cloud, ein lokaler Server bleibt erlaubt (wie `actions.secrets = "local_only"`; „lokal“ nach
-//!   [`crate::config::AiCfg::is_cloud`], dieselbe Regel wie bei den Textaktionen).
+//!   [`dictate_ai::AiCfg::is_cloud`], dieselbe Regel wie bei den Textaktionen).
 //! - **Nie loggen:** Eingabe und Antwort kommen in keine Logzeile, auch nicht mit `DICTATE_DEBUG`.
 
-use super::catalog::{self, catalog_text, IntentSpec, ParamKind};
-use super::intent::{parse_validated, Intent, IntentError};
-use super::resolve::MAX_INPUT_CHARS;
-use crate::config::{AiCfg, PaletteCfg};
-use crate::pipeline::ai::{self as ai, AiError, AskOpts, CancelFlag, Choice, Provider, Structured, Tool};
+use crate::catalog::{self, catalog_text, IntentSpec, ParamKind};
+use crate::config::PaletteCfg;
+use crate::intent::{parse_validated, Intent, IntentError};
+use crate::resolve::MAX_INPUT_CHARS;
+use dictate_ai::{self as ai, AiCfg, AiError, AskOpts, CancelFlag, Choice, Provider, Structured, Tool};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -360,7 +360,7 @@ pub fn ask_intent(ai_cfg: &AiCfg, palette: &PaletteCfg, input: &str, cancel: &Ca
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::palette::intent::WorkspaceRef;
+    use crate::intent::WorkspaceRef;
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 
@@ -453,7 +453,7 @@ mod tests {
             assert!(p.contains(&catalog_text()), "{form:?}");
             assert!(p.contains(NO_MATCH));
             // der Schutzrahmen kommt erst in `ask_structured` davor, genau einmal
-            assert!(!p.contains(crate::config::INPUT_GUARD));
+            assert!(!p.contains(dictate_ai::INPUT_GUARD));
             assert!(!p.contains(['–', '—']), "keine Gedankenstriche");
         }
         assert!(system_prompt(AnswerForm::Tool).contains("calling exactly one tool"));
@@ -504,7 +504,7 @@ mod tests {
 
     #[test]
     fn the_diagnosis_comes_from_the_model_only_with_valid_profile_and_search_terms() {
-        use crate::palette::intent::DiagProfile;
+        use crate::intent::DiagProfile;
         let d = |profile: Option<DiagProfile>, unit: Option<&str>, container: Option<&str>| {
             Some(Intent::Diagnose { profile, unit: unit.map(Into::into), container: container.map(Into::into) })
         };
@@ -538,7 +538,7 @@ mod tests {
     fn the_flat_schema_and_the_tools_know_the_diagnosis() {
         let props = flat_schema()["properties"].as_object().unwrap();
         let profiles = props["profile"]["enum"].as_array().unwrap();
-        assert_eq!(profiles.len(), crate::palette::intent::DiagProfile::NAMES.len() + 1, "{profiles:?}");
+        assert_eq!(profiles.len(), crate::intent::DiagProfile::NAMES.len() + 1, "{profiles:?}");
         assert!(profiles.contains(&Value::Null) && profiles.contains(&json!("last_crash")));
         assert!(props.contains_key("unit") && props.contains_key("container"));
         assert!(flat_schema()["properties"]["intent"]["enum"].as_array().unwrap().contains(&json!("diagnose")));

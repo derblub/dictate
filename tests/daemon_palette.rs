@@ -24,7 +24,11 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Befehlspalette im Daemon (`pal_resolve`, `pal_chosen`, `pal_sources_refresh`, `pal_frecency_clear`) mit Fixture-
+//! Befehlspalette als eigenes Programm (`dictate-palette`, phase 1, block 10b-2): die Anfragen `pal_resolve`, `pal_chosen`,
+//! `pal_sources_refresh` und `pal_frecency_clear` gehen **auf beiden Wegen** an dasselbe Programm: direkt an seinen Socket
+//! ([`Via::Direct`]) und über die Weiterleitung des Daemons ([`Via::Forward`]); jeder Test läuft zweimal
+//! (`both_ways!` am Ende, `<name>::directly` und `<name>::through_the_daemon`). Der Daemon selbst hat von der Palette nur
+//! noch die Weiterleitung und die Übernahme einer alten Häufigkeit beim Start (`frecency_migration`). Mit Fixture-
 //! Ordnern in einem Temp-Verzeichnis (`.desktop`-Einträge, Git-Projekte, ein Werkzeug für `TryExec`) und einem
 //! Fixture-Kontext: Auflösung, Häufigkeit wirkt auf die Reihenfolge, ungültige Ziele werden abgelehnt, `enabled = false`,
 //! `PATH` und Desktop aus der Anfrage, Konfigurationsänderungen, Grenzen und dass Eingabe und Kontext nie im Log stehen.
@@ -35,7 +39,7 @@ mod mock_http;
 
 use daemon_common::*;
 use dictate::config::Config;
-use dictate::palette::sources::DesktopEnv;
+use dictate_palette::sources::DesktopEnv;
 use mock_http::{Mock, Resp};
 use serde_json::{json, Value};
 use std::io::Write;
@@ -43,15 +47,79 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
+/// Wohin die `pal_*`-Anfragen eines Tests gehen: direkt an den Socket von `dictate-palette` oder an den des Daemons, der sie
+/// weiterleitet. Alles andere (`set_config`, `status`, Diktat) geht immer an den Daemon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Via {
+    Direct,
+    Forward,
+}
+
+/// Der Daemon samt Programm und der Weg, auf dem dieser Test die Palette fragt.
+struct P {
+    h: Harness,
+    via: Via,
+}
+
+impl std::ops::Deref for P {
+    type Target = Harness;
+    fn deref(&self) -> &Harness {
+        &self.h
+    }
+}
+
+impl P {
+    /// Socket, an den dieser Test die `pal_*`-Anfragen schickt
+    fn pal_sock(&self) -> &std::path::Path {
+        match self.via {
+            Via::Direct => &self.h.palette_sock,
+            Via::Forward => &self.h.sock,
+        }
+    }
+
+    /// Eine Anfrage als JSON-Zeile; `pal_*` auf dem Weg des Tests, alles andere an den Daemon.
+    fn req(&self, line: &str) -> Value {
+        let is_pal = serde_json::from_str::<Value>(line).ok().and_then(|v| v["cmd"].as_str().map(|c| c.starts_with("pal_"))).unwrap_or(false);
+        if !is_pal {
+            return self.h.req(line);
+        }
+        let mut s = std::os::unix::net::UnixStream::connect(self.pal_sock()).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+        writeln!(s, "{line}").unwrap();
+        let mut out = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(s), &mut out).unwrap();
+        serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("bad reply {out:?}: {e}"))
+    }
+}
+
+/// Jeder Test läuft zweimal: `<name>::directly` und `<name>::through_the_daemon`.
+macro_rules! both_ways {
+    ($($name:ident),* $(,)?) => {
+        $(
+            mod $name {
+                #[test]
+                fn directly() {
+                    super::$name(super::Via::Direct)
+                }
+                #[test]
+                fn through_the_daemon() {
+                    super::$name(super::Via::Forward)
+                }
+            }
+        )*
+    };
+}
+
 /// Fixture: Programme unter `share/applications`, Projekte unter `git`, Werkzeuge unter `bin`.
 struct Fx {
     /// the directory goes with its guard when the fixture drops
     root: daemon_common::TempDir,
+    via: Via,
 }
 
 impl Fx {
-    fn new() -> Fx {
-        Fx { root: temp_dir() }
+    fn new(via: Via) -> Fx {
+        Fx { root: temp_dir(), via }
     }
 
     fn write(&self, rel: &str, content: &str) -> PathBuf {
@@ -89,21 +157,23 @@ impl Fx {
         c
     }
 
-    fn start(&self, cfg: Config) -> Harness {
-        self.start_seeded(cfg, &[])
+    fn start(&self, cfg: Config) -> P {
+        self.start_seeded(cfg, &[], &[])
     }
 
-    /// Wie `start`, mit Dateien im Zustandsordner, die schon vor dem Start des Daemons dort liegen.
-    fn start_seeded(&self, cfg: Config, files: &[(&str, &str)]) -> Harness {
+    /// Wie `start`, mit Dateien im Zustandsordner des Daemons (`state/dictate/`) und in dem der Palette
+    /// (`state/dictate-palette/`), die schon vor dem Start des Daemons dort liegen.
+    fn start_seeded(&self, cfg: Config, daemon_files: &[(&str, &str)], palette_files: &[(&str, &str)]) -> P {
         let ctl = Arc::new(Ctl::default());
         *ctl.palette_env.lock().unwrap() = Some(self.env());
-        *ctl.state_files.lock().unwrap() = files.iter().map(|(n, c)| (n.to_string(), c.to_string())).collect();
-        let h = Harness::start_with(cfg, ctl);
-        // Der Socket ist gebunden, bevor der Start die alte Häufigkeit abholt (`daemon.rs`, `adopt_legacy`); angenommen
+        *ctl.state_files.lock().unwrap() = daemon_files.iter().map(|(n, c)| (n.to_string(), c.to_string())).collect();
+        *ctl.palette_state_files.lock().unwrap() = palette_files.iter().map(|(n, c)| (n.to_string(), c.to_string())).collect();
+        let h = Harness::start_palette(cfg, ctl);
+        // Der Socket ist gebunden, bevor der Start die alte Häufigkeit abholt (`daemon.rs`, `frecency_migration`); angenommen
         // wird erst danach. Eine Antwort heißt also: der Start ist fertig, die Dateien sind in ihrem Endzustand. Ohne
         // diese Rundreise prüfte der Test zu früh (im CI-Container jedes Mal, lokal nie gesehen; U5c, strace).
         assert_eq!(h.req(r#"{"cmd":"status"}"#)["ok"], true);
-        h
+        P { h, via: self.via }
     }
 }
 
@@ -123,7 +193,7 @@ fn context() -> Value {
     })
 }
 
-fn resolve(h: &Harness, input: &str, ctx: Option<&Value>, path: Option<&str>, desktop: Option<&str>) -> Value {
+fn resolve(h: &P, input: &str, ctx: Option<&Value>, path: Option<&str>, desktop: Option<&str>) -> Value {
     let mut v = json!({"cmd": "pal_resolve", "input": input});
     if let Some(c) = ctx {
         v["context"] = c.clone();
@@ -137,7 +207,7 @@ fn resolve(h: &Harness, input: &str, ctx: Option<&Value>, path: Option<&str>, de
     h.req(&v.to_string())
 }
 
-fn chosen(h: &Harness, intent: &str, target_id: &str) -> Value {
+fn chosen(h: &P, intent: &str, target_id: &str) -> Value {
     h.req(&json!({"cmd": "pal_chosen", "intent": intent, "target_id": target_id}).to_string())
 }
 
@@ -156,13 +226,18 @@ fn error_of(r: &Value) -> &str {
     r["error"].as_str().unwrap_or_default()
 }
 
-fn state_file(h: &Harness) -> PathBuf {
-    h.dir.join("state/dictate/frecency.json")
+/// `frecency.json` im Zustandsordner der Palette
+fn state_file(h: &P) -> PathBuf {
+    h.dir.join("state/dictate-palette/frecency.json")
 }
 
-#[test]
-fn resolves_windows_workspaces_apps_and_projects_from_a_fixture_context() {
-    let fx = Fx::new();
+/// Eine Datei im Zustandsordner des Daemons (`history.jsonl`, die alte Häufigkeit, die Farbdatei)
+fn old_file(h: &P, name: &str) -> PathBuf {
+    h.dir.join("state/dictate").join(name)
+}
+
+fn resolves_windows_workspaces_apps_and_projects_from_a_fixture_context(via: Via) {
+    let fx = Fx::new(via);
     fx.app("firefox.desktop", "Firefox", "");
     fx.app("calc.desktop", "Calculator", "");
     let dataroom = fx.project("dataroom");
@@ -212,9 +287,8 @@ fn resolves_windows_workspaces_apps_and_projects_from_a_fixture_context() {
     }
 }
 
-#[test]
-fn chosen_changes_the_order_of_equal_matches_and_the_file_is_private() {
-    let fx = Fx::new();
+fn chosen_changes_the_order_of_equal_matches_and_the_file_is_private(via: Via) {
+    let fx = Fx::new(via);
     fx.app("terminal-aaa.desktop", "Terminal Aaa", "");
     fx.app("terminal-bbb.desktop", "Terminal Bbb", "");
     let h = fx.start(fx.cfg());
@@ -241,9 +315,8 @@ fn chosen_changes_the_order_of_equal_matches_and_the_file_is_private() {
     assert_eq!(doc["entries"][&second]["count"], 1);
 }
 
-#[test]
-fn the_frecency_file_next_to_the_history_is_read_at_the_first_use() {
-    let fx = Fx::new();
+fn the_frecency_file_next_to_the_history_is_read_at_the_first_use(via: Via) {
+    let fx = Fx::new(via);
     fx.app("terminal-aaa.desktop", "Terminal Aaa", "");
     fx.app("terminal-bbb.desktop", "Terminal Bbb", "");
     let h = fx.start(fx.cfg());
@@ -262,13 +335,12 @@ fn the_frecency_file_next_to_the_history_is_read_at_the_first_use() {
 /// Farbdatei der Noctalia-Vorlage (`noctalia/dictate.json.tmpl`, alle Rollen), wie sie `dictate-ui` liest.
 const NOCTALIA_PALETTE: &str = include_str!("wayland/palette-tokyo.json");
 
-#[test]
-fn a_chosen_target_leaves_the_noctalia_color_file_alone() {
-    let fx = Fx::new();
+fn a_chosen_target_leaves_the_noctalia_color_file_alone(via: Via) {
+    let fx = Fx::new(via);
     fx.app("alpha.desktop", "Alpha", "");
     let h = fx.start(fx.cfg());
     // Noctalia schreibt die Farben nach `palette.json` im selben Ordner wie die Häufigkeit (`PLAN-wayland.md` 6h, V1)
-    let colors = h.dir.join("state/dictate/palette.json");
+    let colors = old_file(&h, "palette.json");
     std::fs::create_dir_all(colors.parent().unwrap()).unwrap();
     std::fs::write(&colors, NOCTALIA_PALETTE).unwrap();
     resolve(&h, "alpha", None, None, None);
@@ -279,74 +351,91 @@ fn a_chosen_target_leaves_the_noctalia_color_file_alone() {
     let doc: Value = serde_json::from_str(&std::fs::read_to_string(state_file(&h)).unwrap()).unwrap();
     assert_eq!(doc["entries"]["launch_app:alpha.desktop"]["count"], 1, "{doc}");
 }
-
-#[test]
-fn the_start_moves_an_old_frecency_file_and_keeps_a_color_file() {
-    let fx = Fx::new();
+fn the_start_moves_an_old_frecency_file_and_keeps_a_color_file(via: Via) {
+    let fx = Fx::new(via);
     fx.app("terminal-aaa.desktop", "Terminal Aaa", "");
     fx.app("terminal-bbb.desktop", "Terminal Bbb", "");
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let old = json!({"version": 1, "entries": {"launch_app:terminal-bbb.desktop": {"count": 5, "last": now}}}).to_string();
-    // bis W6 lag die Häufigkeit unter dem Namen der Farbdatei; der Start holt sie ab, noch vor jedem Palettenbefehl
-    let h = fx.start_seeded(fx.cfg(), &[("palette.json", &old)]);
-    let colors = h.dir.join("state/dictate/palette.json");
-    assert_eq!(std::fs::metadata(&colors).unwrap().len(), 0, "die alte Häufigkeit ist umgezogen, die Datei geleert (L54)");
+    // bis W6 lag die Häufigkeit unter dem Namen der Farbdatei, bis Block 10b-2 neben dem Verlauf; der Start des Daemons zieht
+    // sie in den Ordner der Palette, noch vor jedem Palettenbefehl (die Palette selbst sieht den alten Ordner nie)
+    let h = fx.start_seeded(fx.cfg(), &[("palette.json", &old)], &[]);
+    let legacy = old_file(&h, "palette.json");
+    assert_eq!(std::fs::metadata(&legacy).unwrap().len(), 0, "die alte Häufigkeit ist umgezogen, die Datei geleert (L54)");
     assert_eq!(std::fs::read_to_string(state_file(&h)).unwrap(), old, "byte-gleich");
     assert_eq!(std::fs::metadata(state_file(&h)).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(std::fs::metadata(state_file(&h).parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
     assert_eq!(ids(&resolve(&h, "terminal", None, None, None))[0], "launch_app:terminal-bbb.desktop", "und gilt weiter");
+    drop(h);
+
+    // dieselbe Häufigkeit unter dem Namen `frecency.json` im Ordner des Daemons: der Name selbst geht
+    let h = fx.start_seeded(fx.cfg(), &[("frecency.json", &old)], &[]);
+    assert!(!old_file(&h, "frecency.json").exists(), "der alte Name ist keine Farbdatei und wird entfernt");
+    assert_eq!(std::fs::read_to_string(state_file(&h)).unwrap(), old);
     drop(h);
 
     // auch mit ausgeschalteter Häufigkeit (Lesart L48): sonst überschriebe Noctalia sie
     let mut off = fx.cfg();
     off.palette.frecency = false;
-    let h = fx.start_seeded(off, &[("palette.json", &old)]);
+    let h = fx.start_seeded(off, &[("palette.json", &old)], &[]);
     assert_eq!(std::fs::read_to_string(state_file(&h)).unwrap(), old);
     drop(h);
 
-    // eine Farbdatei bleibt, wie sie ist; es entsteht keine Häufigkeit
-    let h = fx.start_seeded(fx.cfg(), &[("palette.json", NOCTALIA_PALETTE)]);
-    assert_eq!(std::fs::read_to_string(h.dir.join("state/dictate/palette.json")).unwrap(), NOCTALIA_PALETTE);
+    // eine Farbdatei bleibt, wie sie ist; es entsteht keine Häufigkeit und kein Ordner der Palette
+    let h = fx.start_seeded(fx.cfg(), &[("palette.json", NOCTALIA_PALETTE)], &[]);
+    assert_eq!(std::fs::read_to_string(old_file(&h, "palette.json")).unwrap(), NOCTALIA_PALETTE);
     assert!(!state_file(&h).exists());
-    drop(h);
-
-    // beide vorhanden: nichts verschieben
-    let newer = json!({"version": 1, "entries": {"launch_app:terminal-aaa.desktop": {"count": 2, "last": now}}}).to_string();
-    let h = fx.start_seeded(fx.cfg(), &[("palette.json", &old), ("frecency.json", &newer)]);
-    assert_eq!(std::fs::read_to_string(h.dir.join("state/dictate/palette.json")).unwrap(), old);
-    assert_eq!(std::fs::read_to_string(state_file(&h)).unwrap(), newer);
-    assert_eq!(ids(&resolve(&h, "terminal", None, None, None))[0], "launch_app:terminal-aaa.desktop", "es gilt die neue Datei");
+    assert!(!state_file(&h).parent().unwrap().exists(), "der Daemon legt den Ordner der Palette nur an, wenn er etwas hineinlegt");
 }
 
-/// Entscheidung 21: liegen beim Start eine alte Häufigkeit unter `palette.json` und `frecency.json` (dann zieht nichts
-/// um), löscht `pal_frecency_clear` beide; ein Neustart holt nichts zurück. Eine Farbdatei bleibt unberührt.
-#[test]
-fn clear_also_removes_an_old_frecency_and_keeps_a_color_file() {
-    let fx = Fx::new();
+/// Beide Dateien da (die Palette lief vor dem Daemon): das Ziel gewinnt, nichts wird gemischt, die erkannte alte Datei wird
+/// trotzdem geleert, weil die Palette sie nie erreicht (Entscheidung von nox, 21.12.2026)
+fn when_the_palette_has_its_file_already_it_wins_and_the_old_copy_is_emptied(via: Via) {
+    let fx = Fx::new(via);
     fx.app("terminal-aaa.desktop", "Terminal Aaa", "");
+    fx.app("terminal-bbb.desktop", "Terminal Bbb", "");
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-    let old = json!({"version": 1, "entries": {"launch_app:terminal-aaa.desktop": {"count": 5, "last": now}}}).to_string();
+    let old = json!({"version": 1, "entries": {"launch_app:terminal-bbb.desktop": {"count": 5, "last": now}}}).to_string();
     let newer = json!({"version": 1, "entries": {"launch_app:terminal-aaa.desktop": {"count": 2, "last": now}}}).to_string();
-    let h = fx.start_seeded(fx.cfg(), &[("palette.json", &old), ("frecency.json", &newer)]);
-    let legacy = h.dir.join("state/dictate/palette.json");
-    assert!(legacy.exists(), "beide vorhanden: der Start zieht nichts um");
-    let r = h.req(r#"{"cmd":"pal_frecency_clear"}"#);
-    assert_eq!(r["ok"], true, "{r}");
-    assert!(!state_file(&h).exists());
-    // mit geleerter `palette.json` findet ein Neustart nichts zum Übernehmen (`adopt_legacy` → NotFrecency, Unit-Test in
-    // frecency.rs)
-    assert_eq!(std::fs::metadata(&legacy).unwrap().len(), 0, "die alte Häufigkeit ist mit gelöscht (geleert, L54)");
-    drop(h);
-
-    // die Farbdatei von Noctalia bleibt beim Löschen, wie sie ist
-    let h = fx.start_seeded(fx.cfg(), &[("palette.json", NOCTALIA_PALETTE), ("frecency.json", &newer)]);
+    let h = fx.start_seeded(fx.cfg(), &[("palette.json", &old), ("frecency.json", &old)], &[("frecency.json", &newer)]);
+    assert_eq!(std::fs::read_to_string(state_file(&h)).unwrap(), newer, "das Ziel gewinnt");
+    assert_eq!(std::fs::metadata(old_file(&h, "palette.json")).unwrap().len(), 0, "die alte Häufigkeit ist geleert");
+    assert!(!old_file(&h, "frecency.json").exists());
+    assert_eq!(ids(&resolve(&h, "terminal", None, None, None))[0], "launch_app:terminal-aaa.desktop", "es gilt die Datei der Palette");
+    // die Palette fasst den Ordner des Daemons nie an: ein Löschen betrifft nur ihre Datei, und nichts kommt zurück
     assert_eq!(h.req(r#"{"cmd":"pal_frecency_clear"}"#)["ok"], true);
     assert!(!state_file(&h).exists());
-    assert_eq!(std::fs::read_to_string(h.dir.join("state/dictate/palette.json")).unwrap(), NOCTALIA_PALETTE);
+    drop(h);
+
+    // der Fall des Absturzes mitten in der Übernahme: beide Dateien gleichen Inhalts; der nächste Start leert die alte
+    let h = fx.start_seeded(fx.cfg(), &[("palette.json", &old)], &[("frecency.json", &old)]);
+    assert_eq!(std::fs::metadata(old_file(&h, "palette.json")).unwrap().len(), 0);
+    assert_eq!(std::fs::read_to_string(state_file(&h)).unwrap(), old);
 }
 
-#[test]
-fn chosen_refuses_free_text_unknown_intents_and_unoffered_targets() {
-    let fx = Fx::new();
+/// Ein Link im Ordner der Palette (ein kompromittiertes Programm legt ihn): der Daemon folgt ihm nie und schreibt nichts
+/// dahinter; „das Ziel existiert“ heißt `AlreadyExists`, auch für einen hängenden Link
+fn a_link_planted_in_the_palette_folder_is_never_followed(via: Via) {
+    let fx = Fx::new(via);
+    fx.app("alpha.desktop", "Alpha", "");
+    let old = r#"{"version":1,"entries":{"launch_app:alpha.desktop":{"count":4,"last":1}}}"#;
+    let ctl = Arc::new(Ctl::default());
+    *ctl.palette_env.lock().unwrap() = Some(fx.env());
+    *ctl.state_files.lock().unwrap() = vec![("frecency.json".into(), old.into())];
+    // hängend: `Path::exists` sagte hier „fehlt“, ein Schreiben legte die Datei hinter dem Link an
+    let victim = fx.root.join("planted-victim.json");
+    *ctl.palette_state_links.lock().unwrap() = vec![("frecency.json".into(), victim.clone())];
+    let h = P { h: Harness::start_palette(fx.cfg(), ctl), via };
+    assert_eq!(h.req(r#"{"cmd":"status"}"#)["ok"], true);
+    assert!(!victim.exists(), "nichts wurde hinter dem Link angelegt");
+    assert!(std::fs::symlink_metadata(state_file(&h)).unwrap().file_type().is_symlink(), "der Link bleibt, wie er ist");
+    assert!(!old_file(&h, "frecency.json").exists(), "die erkannte alte Datei ist trotzdem geleert und ihr Name entfernt");
+    // die Palette selbst liest die Wahl nicht durch den Link und lebt weiter
+    assert_eq!(resolve(&h, "alpha", None, None, None)["ok"], true);
+}
+
+fn chosen_refuses_free_text_unknown_intents_and_unoffered_targets(via: Via) {
+    let fx = Fx::new(via);
     fx.app("alpha.desktop", "Alpha", "");
     let h = fx.start(fx.cfg());
     // noch nichts angeboten
@@ -369,9 +458,8 @@ fn chosen_refuses_free_text_unknown_intents_and_unoffered_targets() {
     assert!(file.contains("launch_app:alpha.desktop") && !file.contains("private") && !file.contains("evil") && !file.contains("passwd"), "{file}");
 }
 
-#[test]
-fn frecency_off_records_nothing_and_clear_deletes_the_file() {
-    let fx = Fx::new();
+fn frecency_off_records_nothing_and_clear_deletes_the_file(via: Via) {
+    let fx = Fx::new(via);
     fx.app("alpha.desktop", "Alpha", "");
     let mut cfg = fx.cfg();
     cfg.palette.frecency = false;
@@ -396,9 +484,8 @@ fn frecency_off_records_nothing_and_clear_deletes_the_file() {
     assert_eq!(h.req(r#"{"cmd":"pal_frecency_clear"}"#)["ok"], true);
 }
 
-#[test]
-fn disabled_palette_answers_every_command_with_a_clear_error() {
-    let fx = Fx::new();
+fn disabled_palette_answers_every_command_with_a_clear_error(via: Via) {
+    let fx = Fx::new(via);
     fx.app("alpha.desktop", "Alpha", "");
     let mut cfg = fx.cfg();
     cfg.palette.enabled = false;
@@ -433,9 +520,8 @@ fn disabled_palette_answers_every_command_with_a_clear_error() {
     h.cmd("cancel");
 }
 
-#[test]
-fn path_and_desktop_of_the_request_decide_try_exec_and_only_show_in() {
-    let fx = Fx::new();
+fn path_and_desktop_of_the_request_decide_try_exec_and_only_show_in(via: Via) {
+    let fx = Fx::new(via);
     fx.app("needs-tool.desktop", "Needs Tool", "TryExec=fixture-tool\n");
     fx.app("awesome-only.desktop", "Awesome Only", "OnlyShowIn=awesome;\n");
     fx.app("plain.desktop", "Plain", "");
@@ -463,9 +549,8 @@ fn path_and_desktop_of_the_request_decide_try_exec_and_only_show_in() {
     assert!(error_of(&resolve(&h, "x", None, Some(&"/".repeat(20_000)), None)).contains("PATH"));
 }
 
-#[test]
-fn sources_refresh_and_config_changes_apply_without_a_restart() {
-    let fx = Fx::new();
+fn sources_refresh_and_config_changes_apply_without_a_restart(via: Via) {
+    let fx = Fx::new(via);
     fx.app("alpha.desktop", "Alpha", "");
     fx.project("one");
     let other = fx.root.join("other");
@@ -549,9 +634,8 @@ fn sources_refresh_and_config_changes_apply_without_a_restart() {
     assert_eq!(resolve(&h, "g rust", None, None, None)["web_search_url"], "https://example.org/find?s={query}");
 }
 
-#[test]
-fn bad_context_and_oversized_requests_are_refused() {
-    let fx = Fx::new();
+fn bad_context_and_oversized_requests_are_refused(via: Via) {
+    let fx = Fx::new(via);
     let h = fx.start(fx.cfg());
     for (ctx, needle) in [
         (json!({"workspaces": [{"id": 1, "idx": 0}]}), "at least 1"),
@@ -578,7 +662,7 @@ fn bad_context_and_oversized_requests_are_refused() {
     assert_eq!(ids(&r)[0], "focus_window:app199");
     // Zeilen über der Grenze für pal_resolve (512 KiB) beendet der Daemon mit einer Meldung
     let huge = json!({"cmd": "pal_resolve", "input": "x".repeat(600 * 1024)});
-    let mut s = std::os::unix::net::UnixStream::connect(&h.sock).unwrap();
+    let mut s = std::os::unix::net::UnixStream::connect(&h.pal_sock()).unwrap();
     s.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
     writeln!(s, "{huge}").unwrap();
     let mut line = String::new();
@@ -591,9 +675,8 @@ fn bad_context_and_oversized_requests_are_refused() {
 /// Zeilengrenze von `pal_resolve` und `pal_ask` (512 KiB, `MAX_PAL_RESOLVE_LINE` im Daemon) genau an der Kante: eine
 /// Zeile von genau 512 KiB wird gelesen und inhaltlich beantwortet, ein Byte mehr beendet die Verbindung mit „request
 /// too large“. (Bis W7 deckte das CLI nur 256 KiB Eingabe ab.)
-#[test]
-fn pal_resolve_and_pal_ask_lines_up_to_the_limit_are_read() {
-    let fx = Fx::new();
+fn pal_resolve_and_pal_ask_lines_up_to_the_limit_are_read(via: Via) {
+    let fx = Fx::new(via);
     let h = fx.start(fx.cfg());
     const LIMIT: usize = 512 * 1024;
     let line_of = |cmd: &str, len: usize| {
@@ -601,7 +684,7 @@ fn pal_resolve_and_pal_ask_lines_up_to_the_limit_are_read() {
         json!({"cmd": cmd, "input": "x".repeat(len - base.len())}).to_string()
     };
     let send = |line: &str| {
-        let mut s = std::os::unix::net::UnixStream::connect(&h.sock).unwrap();
+        let mut s = std::os::unix::net::UnixStream::connect(&h.pal_sock()).unwrap();
         s.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
         writeln!(s, "{line}").unwrap();
         let mut reply = String::new();
@@ -622,7 +705,8 @@ fn pal_resolve_and_pal_ask_lines_up_to_the_limit_are_read() {
 
 #[test]
 fn palette_commands_work_on_a_subscriber_connection() {
-    let fx = Fx::new();
+    // nur über den Daemon: ein Programm ohne Weiterleitung hat keine Abonnenten
+    let fx = Fx::new(Via::Forward);
     fx.app("alpha.desktop", "Alpha", "");
     let h = fx.start(fx.cfg());
     let mut sub = h.subscribe();
@@ -645,7 +729,7 @@ fn ollama_intent(intent: Value) -> Mock {
 fn ollama_intent_after(intent: Value, delay_ms: u64) -> Mock {
     Mock::start(move |_| {
         let mut v = serde_json::Map::new();
-        for k in dictate::palette::ai::flat_schema()["properties"].as_object().unwrap().keys() {
+        for k in dictate_palette::ai::flat_schema()["properties"].as_object().unwrap().keys() {
             v.insert(k.clone(), intent.get(k).cloned().unwrap_or(Value::Null));
         }
         Resp::ok(json!({"message": {"role": "assistant", "content": Value::Object(v).to_string()}, "done_reason": "stop"})).delayed(delay_ms)
@@ -663,7 +747,7 @@ fn ai_cfg(fx: &Fx, m: &Mock) -> Config {
     c
 }
 
-fn ask(h: &Harness, input: &str, ctx: Option<&Value>) -> Value {
+fn ask(h: &P, input: &str, ctx: Option<&Value>) -> Value {
     let mut v = json!({"cmd": "pal_ask", "input": input});
     if let Some(c) = ctx {
         v["context"] = c.clone();
@@ -671,9 +755,8 @@ fn ask(h: &Harness, input: &str, ctx: Option<&Value>) -> Value {
     h.req(&v.to_string())
 }
 
-#[test]
-fn pal_ask_resolves_the_intent_locally_and_offers_the_candidates() {
-    let fx = Fx::new();
+fn pal_ask_resolves_the_intent_locally_and_offers_the_candidates(via: Via) {
+    let fx = Fx::new(via);
     fx.app("firefox.desktop", "Firefox", "");
     let m = ollama_intent(json!({"intent": "focus_window", "query": "firefox"}));
     let h = fx.start(ai_cfg(&fx, &m));
@@ -706,9 +789,8 @@ fn pal_ask_resolves_the_intent_locally_and_offers_the_candidates() {
     assert_eq!(chosen(&h, "focus_window", "firefox")["recorded"], true);
 }
 
-#[test]
-fn pal_ask_never_invents_a_target_and_reports_errors_as_json() {
-    let fx = Fx::new();
+fn pal_ask_never_invents_a_target_and_reports_errors_as_json(via: Via) {
+    let fx = Fx::new(via);
     fx.app("firefox.desktop", "Firefox", "");
     let m = ollama_intent(json!({"intent": "launch_app", "query": "blender"}));
     let h = fx.start(ai_cfg(&fx, &m));
@@ -736,16 +818,15 @@ fn pal_ask_never_invents_a_target_and_reports_errors_as_json() {
     assert!(error_of(&ask(&h3, "x", None)).contains("not in the catalog"));
 }
 
-#[test]
-fn closing_the_connection_cancels_pal_ask() {
+fn closing_the_connection_cancels_pal_ask(via: Via) {
     use std::io::Write as _;
-    let fx = Fx::new();
+    let fx = Fx::new(via);
     // die Antwort käme erst nach 5 s; der Mock merkt, wann der Daemon die HTTP-Verbindung schließt
     let m = Mock::start(|_| Resp::stream("application/json", vec![(0, br#"{"message":{"content":"{}"}}"#.to_vec())]).delayed(5000));
     let mut cfg = ai_cfg(&fx, &m);
     cfg.palette.timeout_ms = 20_000;
     let h = fx.start(cfg);
-    let mut s = std::os::unix::net::UnixStream::connect(&h.sock).unwrap();
+    let mut s = std::os::unix::net::UnixStream::connect(&h.pal_sock()).unwrap();
     writeln!(s, "{}", json!({"cmd": "pal_ask", "input": "lock"})).unwrap();
     h.wait_until("Anfrage am Mock", || !m.requests().is_empty());
     let closed_at = std::time::Instant::now();
@@ -757,8 +838,7 @@ fn closing_the_connection_cancels_pal_ask() {
     assert_eq!(h.req(r#"{"cmd":"status"}"#)["ok"], true);
 }
 
-#[test]
-fn pal_ask_hangup_is_noticed_after_more_data_or_a_half_close() {
+fn pal_ask_hangup_is_noticed_after_more_data_or_a_half_close(via: Via) {
     use std::os::unix::net::UnixStream;
     use std::time::{Duration, Instant};
     // der Client schickt nach der Anfrage noch ein Byte (die nächste Anfrage), beendet nur das Schreiben (und liest noch)
@@ -773,13 +853,13 @@ fn pal_ask_hangup_is_noticed_after_more_data_or_a_half_close() {
         }),
     ];
     for (what, step) in steps {
-        let fx = Fx::new();
+        let fx = Fx::new(via);
         // die Antwort käme erst nach 5 s; der Mock merkt, wann der Daemon die HTTP-Verbindung schließt
         let m = Mock::start(|_| Resp::stream("application/json", vec![(0, br#"{"message":{"content":"{}"}}"#.to_vec())]).delayed(5000));
         let mut cfg = ai_cfg(&fx, &m);
         cfg.palette.timeout_ms = 20_000;
         let h = fx.start(cfg);
-        let mut s = UnixStream::connect(&h.sock).unwrap();
+        let mut s = UnixStream::connect(&h.pal_sock()).unwrap();
         writeln!(s, "{}", json!({"cmd": "pal_ask", "input": "lock"})).unwrap();
         h.wait_until("Anfrage am Mock", || !m.requests().is_empty());
         step(&mut s);
@@ -795,13 +875,12 @@ fn pal_ask_hangup_is_noticed_after_more_data_or_a_half_close() {
     }
 }
 
-#[test]
-fn a_half_closed_client_still_gets_the_answer() {
+fn a_half_closed_client_still_gets_the_answer(via: Via) {
     use std::io::BufRead as _;
-    let fx = Fx::new();
+    let fx = Fx::new(via);
     let m = ollama_intent_after(json!({"intent": "lock"}), 600);
     let h = fx.start(ai_cfg(&fx, &m));
-    let mut s = std::os::unix::net::UnixStream::connect(&h.sock).unwrap();
+    let mut s = std::os::unix::net::UnixStream::connect(&h.pal_sock()).unwrap();
     s.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
     writeln!(s, "{}", json!({"cmd": "pal_ask", "input": "lock the screen"})).unwrap();
     s.shutdown(std::net::Shutdown::Write).unwrap();
@@ -812,9 +891,8 @@ fn a_half_closed_client_still_gets_the_answer() {
     assert_eq!(r["intent"], json!({"intent": "lock"}));
 }
 
-#[test]
-fn pal_ask_reports_server_errors_without_server_text() {
-    let fx = Fx::new();
+fn pal_ask_reports_server_errors_without_server_text(via: Via) {
+    let fx = Fx::new(via);
     let m = Mock::start(|_| Resp::status(400, json!({"error": "cannot handle: hunter2 words"})));
     let h = fx.start(ai_cfg(&fx, &m));
     let r = ask(&h, "hunter2 words", None);
@@ -822,9 +900,8 @@ fn pal_ask_reports_server_errors_without_server_text() {
     assert!(!r.to_string().contains("hunter2") && !r.to_string().contains("cannot handle"), "{r}");
 }
 
-#[test]
-fn pal_ask_takes_an_address_only_with_its_host_from_the_input() {
-    let fx = Fx::new();
+fn pal_ask_takes_an_address_only_with_its_host_from_the_input(via: Via) {
+    let fx = Fx::new(via);
     let m = ollama_intent(json!({"intent": "open_url", "url": "https://example.org/docs"}));
     let h = fx.start(ai_cfg(&fx, &m));
     let r = ask(&h, "Open EXAMPLE.org docs", None);
@@ -865,10 +942,9 @@ fn capture_logs() {
     });
 }
 
-#[test]
-fn input_and_context_never_reach_the_log() {
+fn input_and_context_never_reach_the_log(via: Via) {
     capture_logs();
-    let fx = Fx::new();
+    let fx = Fx::new(via);
     fx.app("alpha.desktop", "Alpha", "");
     let h = fx.start(fx.cfg());
     let ctx = json!({
@@ -909,5 +985,146 @@ fn input_and_context_never_reach_the_log() {
 #[test]
 fn the_fixture_context_is_valid() {
     // sonst prüften die Tests oben nur die Fehlerwege
-    assert!(dictate::palette::Context::from_json(&context().to_string()).is_ok());
+    assert!(dictate_palette::Context::from_json(&context().to_string()).is_ok());
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// The agreement of the two sides, the examples of the interface and the missing program (phase 1, block 10b-2)
+
+/// What both sides state on their own is the same: the line limits, the name of the state folder and of the file, the
+/// socket and the names of the session's environment on the wire (the examples below run them through both).
+#[test]
+fn the_two_sides_agree_on_limits_names_and_paths() {
+    use dictate::palette_tool::TOOL;
+    assert_eq!(dictate_palette::server::MAX_PAL_RESOLVE_LINE, dictate_protocol::MAX_PAL_RESOLVE_LINE);
+    assert_eq!(dictate_palette::server::MAX_SMALL_LINE, dictate::daemon::MAX_LINE);
+    assert_eq!(dictate::frecency_migration::PALETTE_DIR_NAME, dictate_palette::STATE_DIR_NAME);
+    assert_eq!(dictate::frecency_migration::FILE_NAME, dictate_palette::sources::frecency::FILE_NAME);
+    // the socket: the daemon looks where the unit listens
+    let runtime = std::ffi::OsString::from("/run/user/1000");
+    assert_eq!(dictate_palette::socket_path_from(None, Some(runtime)).unwrap(), PathBuf::from("/run/user/1000").join(TOOL.socket_name));
+    assert_eq!(TOOL.socket_env, "DICTATE_PALETTE_SOCKET");
+    // the longest wait of the daemon for a `pal_ask` covers the longest time the program waits for the model
+    assert!(dictate::palette_tool::ASK_WAIT > std::time::Duration::from_millis(dictate_palette::config::TIMEOUT_RANGE.1));
+    // the names of the environment on the wire: the daemon writes the fields that the program reads
+    let env = dictate_protocol::SessionEnv { path: Some("p".into()), desktop: Some("d".into()), data_dirs: Some("dd".into()), data_home: Some("dh".into()) };
+    let req = dictate_protocol::Request::PalResolve { input: dictate_guard::SecretText::new("x".into()), context: None, env };
+    let v = dictate::palette_tool::request_value(&req).unwrap();
+    for (name, _, _) in dictate_palette::SessionEnv::default().fields() {
+        assert!(v[name].is_string(), "the field {name} is not on the wire: {v}");
+    }
+}
+
+/// A file that the palette wrote is recognised by the daemon's migration and moves byte for byte: the shape the migration
+/// accepts and the shape the palette writes are the same (both are pinned by their own tests; this one joins them).
+#[test]
+fn a_file_written_by_the_palette_is_moved_by_the_migration() {
+    let t = temp_dir();
+    let old = t.join("state/dictate");
+    let new = t.join("state/dictate-palette");
+    std::fs::create_dir_all(&old).unwrap();
+    let written = {
+        let f = dictate_palette::sources::frecency::Frecency::open(old.join("frecency.json"), dictate_palette::sources::frecency::FrecencySettings::default());
+        f.record("launch_app", "firefox.desktop", 1_700_000_000).unwrap();
+        f.record("open_project", "/home/u/git/a", 1_700_000_100).unwrap();
+        std::fs::read(old.join("frecency.json")).unwrap()
+    };
+    let r = dictate::frecency_migration::migrate(&old, &new).unwrap();
+    assert!(r.found && r.moved, "{r:?}");
+    assert_eq!(std::fs::read(new.join("frecency.json")).unwrap(), written);
+    assert!(!old.join("frecency.json").exists());
+    // and the palette reads what it finds there
+    let again = dictate_palette::sources::frecency::Frecency::open(new.join("frecency.json"), dictate_palette::sources::frecency::FrecencySettings::default());
+    assert_eq!(again.len(), 2);
+}
+
+/// Every example of `docs/interfaces/palette.jsonl` gives the same replies from `dictate-palette` directly as through the
+/// daemon: the daemon forwards the request and its reply unchanged. The examples marked `direct` concern the program's own
+/// socket (another uid, the field `config`) and are checked by the program's tests only, the first of them (the field
+/// `config`) also here, directly. `ignore` names keys that are left out of the comparison on both sides (the scores).
+fn the_examples_of_the_interface_give_their_replies(via: Via) {
+    let mut n = 0;
+    for line in include_str!("../docs/interfaces/palette.jsonl").lines().filter(|l| !l.trim().is_empty()) {
+        let ex: Value = serde_json::from_str(line).unwrap();
+        if ex.get("peer").is_some() || (ex.get("direct").is_some() && via == Via::Forward) {
+            continue;
+        }
+        let case = ex["case"].as_str().unwrap();
+        // a case without a provider must not call one: its provider counts every call and fails it
+        let (status, body) = match ex.get("provider") {
+            Some(p) => (p["status"].as_u64().unwrap() as u16, p["body"].clone()),
+            None => (500, json!({"error": "no call expected"})),
+        };
+        let mock = Mock::start(move |_| Resp::status(status, body.clone()));
+        let cfg = Config::from_toml(&ex["config"].as_str().unwrap().replace("$URL", &mock.url)).unwrap();
+        let fx = Fx::new(via);
+        let h = fx.start(cfg);
+        for step in ex["steps"].as_array().unwrap() {
+            let reply = h.req(&step["request"].to_string());
+            let ignore: Vec<&str> = step["ignore"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+            assert_eq!(without(&reply, &ignore), without(&step["reply"], &ignore), "{case}: {}", step["request"]);
+        }
+        if ex.get("provider").is_none() {
+            assert!(mock.requests().is_empty(), "{case}: the provider was called");
+        }
+        n += 1;
+    }
+    assert!(n >= 7, "{n} examples");
+}
+
+/// The value without the keys `ignore` at any depth.
+fn without(v: &Value, ignore: &[&str]) -> Value {
+    match v {
+        Value::Object(m) => Value::Object(m.iter().filter(|(k, _)| !ignore.contains(&k.as_str())).map(|(k, x)| (k.clone(), without(x, ignore))).collect()),
+        Value::Array(a) => Value::Array(a.iter().map(|x| without(x, ignore)).collect()),
+        other => other.clone(),
+    }
+}
+
+/// Without the program the daemon answers every `pal_*` request with the fixed notice that names the fix, and a socket that
+/// nobody serves any more says the program is not running; nothing of the request is quoted.
+#[test]
+fn a_missing_program_gives_the_notice() {
+    let h = Harness::start(quick_cfg());
+    for req in [
+        json!({"cmd": "pal_resolve", "input": "geheim_inhalt", "context": {"windows": []}}),
+        json!({"cmd": "pal_ask", "input": "geheim_inhalt"}),
+        json!({"cmd": "pal_chosen", "intent": "launch_app", "target_id": "geheim_inhalt"}),
+        json!({"cmd": "pal_sources_refresh"}),
+        json!({"cmd": "pal_frecency_clear"}),
+    ] {
+        assert_eq!(h.req(&req.to_string()), json!({"ok": false, "error": dictate::palette_tool::MISSING}), "{req}");
+    }
+    // a socket file without a listener: the program stopped
+    let l = std::os::unix::net::UnixListener::bind(&h.palette_sock).unwrap();
+    drop(l);
+    let r = h.req(&json!({"cmd": "pal_resolve", "input": "geheim_inhalt"}).to_string());
+    assert_eq!(r, json!({"ok": false, "error": dictate::palette_tool::NOT_RUNNING}), "{r}");
+    assert!(!r.to_string().contains("geheim_inhalt"));
+}
+
+both_ways!(
+    resolves_windows_workspaces_apps_and_projects_from_a_fixture_context,
+    chosen_changes_the_order_of_equal_matches_and_the_file_is_private,
+    the_frecency_file_next_to_the_history_is_read_at_the_first_use,
+    a_chosen_target_leaves_the_noctalia_color_file_alone,
+    the_start_moves_an_old_frecency_file_and_keeps_a_color_file,
+    chosen_refuses_free_text_unknown_intents_and_unoffered_targets,
+    frecency_off_records_nothing_and_clear_deletes_the_file,
+    disabled_palette_answers_every_command_with_a_clear_error,
+    path_and_desktop_of_the_request_decide_try_exec_and_only_show_in,
+    sources_refresh_and_config_changes_apply_without_a_restart,
+    bad_context_and_oversized_requests_are_refused,
+    pal_resolve_and_pal_ask_lines_up_to_the_limit_are_read,
+    pal_ask_resolves_the_intent_locally_and_offers_the_candidates,
+    pal_ask_never_invents_a_target_and_reports_errors_as_json,
+    closing_the_connection_cancels_pal_ask,
+    pal_ask_hangup_is_noticed_after_more_data_or_a_half_close,
+    a_half_closed_client_still_gets_the_answer,
+    pal_ask_reports_server_errors_without_server_text,
+    pal_ask_takes_an_address_only_with_its_host_from_the_input,
+    input_and_context_never_reach_the_log,
+    when_the_palette_has_its_file_already_it_wins_and_the_old_copy_is_emptied,
+    a_link_planted_in_the_palette_folder_is_never_followed,
+    the_examples_of_the_interface_give_their_replies,
+);

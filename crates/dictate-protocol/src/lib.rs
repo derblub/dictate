@@ -303,11 +303,11 @@ pub enum Request {
     /// niri festlegt; `None` = leer) lokal
     /// auflösen. `env` ist die Umgebung der Sitzung des Aufrufers (der Dienst hat oft eine kürzere): `PATH` und
     /// `XDG_CURRENT_DESKTOP` entscheiden über `TryExec` und `OnlyShowIn` (`PATH` auch darüber, ob Zwischenablage und
-    /// Emoji angeboten werden, `palette::widgets`), `XDG_DATA_DIRS` und `XDG_DATA_HOME` über die Verzeichnisse mit den
+    /// Emoji angeboten werden, `dictate_palette::widgets`), `XDG_DATA_DIRS` und `XDG_DATA_HOME` über die Verzeichnisse mit den
     /// `.desktop`-Dateien. Eingabe und Kontext gehen nie ins Log (`SecretText` zeigt in `Debug` nur die Länge). Antwort:
     /// `{"ok":true,"candidates":[…],"confident":false,"web_search_url":"https://…{query}","terminal":[…],
     /// "project_command":[…],"clipboard_command":[…],"emoji_command":[…]}` (die letzten fünf aus `[palette]`,
-    /// `palette::service::ExecPrefs`)
+    /// `dictate_palette::service::ExecPrefs`)
     PalResolve {
         input: SecretText,
         context: Option<SecretText>,
@@ -397,8 +397,8 @@ pub const DIAG_COLLECT_REPLY_TIMEOUT: std::time::Duration = std::time::Duration:
 
 /// Längste `pal_resolve`- und `pal_ask`-Zeile: Eingabe und Kontext bis 256 KiB (so viel nahm der frühere Client der
 /// Palette an; W5 übernimmt die Grenze), dazu die Umgebung der Sitzung (vier Werte, je höchstens
-/// `palette::service::MAX_ENV_BYTES`) und die JSON-Maskierung
-/// (`ui::pal_context::CONTEXT_BUDGET` hält das ein; Test `the_worst_line_fits_the_daemon` in `palette::ui_mirror`).
+/// `dictate_palette::service::MAX_ENV_BYTES`) und die JSON-Maskierung
+/// (`ui::pal_context::CONTEXT_BUDGET` hält das ein; Test `the_worst_line_fits_the_daemon` in `tests/palette_ui_mirror.rs`).
 /// Lives in the protocol, not in the daemon, so the palette checks it without linking the daemon.
 pub const MAX_PAL_RESOLVE_LINE: usize = 512 * 1024;
 

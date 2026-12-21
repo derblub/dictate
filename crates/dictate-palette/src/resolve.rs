@@ -97,9 +97,9 @@ pub use context::{
     Context, ContextError, WindowInfo, WorkspaceInfo, MAX_APP_ID_CHARS, MAX_CONTEXT_BYTES, MAX_NAME_CHARS, MAX_TITLE_CHARS, MAX_WINDOWS, MAX_WORKSPACES,
 };
 
-use super::catalog::{self, Class, MAX_WORKSPACE_INDEX};
-use super::intent::{DiagProfile, Intent, SettingsPage, Widget, WorkspaceRef};
-use super::sources::{App, Frecency, Project};
+use crate::catalog::{self, Class, MAX_WORKSPACE_INDEX};
+use crate::intent::{DiagProfile, Intent, SettingsPage, Widget, WorkspaceRef};
+use crate::sources::{App, Frecency, Project};
 use fuzzy::{fold_string, Matcher, Needle, Q_EXACT};
 use keywords::{Action, KEYWORDS, PREFIXES};
 use serde::Serialize;
@@ -208,8 +208,8 @@ pub struct Resolution {
 }
 
 /// Schalter, die bestimmen, welche Absichten der Resolver überhaupt anbietet. Die Vorgabe bietet alles an (Tests,
-/// Werkzeuge); der Dienst stellt sie nach der Config ([`super::service::Palette::set_diagnose_enabled`]) und je Anfrage
-/// nach den gefundenen Programmen ein ([`super::widgets::available`]).
+/// Werkzeuge); der Dienst stellt sie nach der Config ([`crate::service::Palette::set_diagnose_enabled`]) und je Anfrage
+/// nach den gefundenen Programmen ein ([`crate::widgets::available`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Features {
     /// `[diagnose] enabled`: Aus = die Absicht `diagnose` wird nicht angeboten (weder ihre Schlüsselwörter noch
@@ -276,7 +276,7 @@ pub enum NoTarget {
     FocusedWindow,
     /// Die Diagnose ist ausgeschaltet (`[diagnose] enabled = false`).
     DiagnosisOff,
-    /// Für diese Anzeige wurde kein Programm gefunden ([`super::widgets::available`]).
+    /// Für diese Anzeige wurde kein Programm gefunden ([`crate::widgets::available`]).
     WidgetMissing(Widget),
 }
 
@@ -1102,7 +1102,7 @@ impl<'a> Resolver<'a> {
             Intent::Volume { step: Some(n), .. } if *n > 0 => (format!("Volume up by {n} points"), "up".to_string()),
             Intent::Volume { step: Some(n), .. } => (format!("Volume down by {} points", n.unsigned_abs()), "down".to_string()),
             Intent::TextAction { action } => {
-                let label = crate::config::actions::BUILTIN.iter().find(|b| b.name == action).map_or(action.as_str(), |b| b.label);
+                let label = dictate_ai::actions::BUILTIN.iter().find(|b| b.name == action).map_or(action.as_str(), |b| b.label);
                 (format!("{label} · Text action"), action.clone())
             }
             Intent::Diagnose { unit, container, .. } => {

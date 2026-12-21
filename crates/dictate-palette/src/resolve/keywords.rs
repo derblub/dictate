@@ -35,7 +35,7 @@
 //! Eine neue Wendung ist eine neue Zeile in der Tabelle, keine neue Verzweigung im Code. Die Anzeigetexte sind englisch
 //! (sichtbare Texte des Tools), die Wendungen deutsch und englisch.
 
-use crate::palette::intent::{ColumnDisplay, DiagProfile, Intent, MediaKey, ScreenshotMode, Widget, WindowToggle};
+use crate::intent::{ColumnDisplay, DiagProfile, Intent, MediaKey, ScreenshotMode, Widget, WindowToggle};
 
 /// Schrittweite von „lauter“/„leiser“ in Prozentpunkten, wie die Lautstärketasten in `rc.lua` (`adjust_perc(±5)`).
 pub const VOLUME_STEP: i8 = 5;

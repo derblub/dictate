@@ -43,7 +43,7 @@ pub mod gain;
 /// The HTTP client lives in the leaf crate `dictate-net` (phase 1, block 3); the old path stays.
 pub use dictate_net as http;
 pub mod models;
-pub mod palette;
+pub mod palette_tool;
 /// The panic report without content lives in `dictate-guard` (phase 1, block 7), shared with the front ends; the old path stays.
 pub use dictate_guard::panic_report;
 pub mod pipeline;

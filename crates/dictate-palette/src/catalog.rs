@@ -30,8 +30,8 @@
 //! - das JSON-Schema je Absicht ([`IntentSpec::schema`], [`IntentSpec::tool_input_schema`], [`combined_schema`]) für
 //!   Anthropic Tool-Use (`input_schema`), OpenAI `response_format` und Ollama `format`,
 //! - der kompakte Katalogtext für den System-Prompt ([`catalog_text`]) und
-//! - die Prüfung der Parameter ([`IntentSpec::check`]), die [`super::intent::parse_validated`] und
-//!   [`super::intent::Intent::validate`] benutzen.
+//! - die Prüfung der Parameter ([`IntentSpec::check`]), die [`crate::intent::parse_validated`] und
+//!   [`crate::intent::Intent::validate`] benutzen.
 //!
 //! Das Schema ist ein Hinweis an das Modell und eine Teilmenge von JSON-Schema (`type`, `enum`, `minimum`, `maximum`,
 //! `minLength`, `maxLength`, `properties`, `required`, `additionalProperties`, `anyOf`, `oneOf`, `description`), damit
@@ -39,7 +39,7 @@
 //! Schranke bleibt die Prüfung in Rust: sie ist an manchen Stellen strenger (getrimmt, keine Steuerzeichen,
 //! URL-Schema, `step` ≠ 0), was ein Schema in dieser Teilmenge nicht ausdrückt; die Parameterbeschreibungen nennen es nur teilweise.
 
-use super::intent::{json_type, ColumnDisplay, DiagProfile, IntentError, MediaKey, ScreenshotMode, SettingsPage, Widget, WindowToggle, TEXT_ACTION_NAMES};
+use crate::intent::{json_type, ColumnDisplay, DiagProfile, IntentError, MediaKey, ScreenshotMode, SettingsPage, Widget, WindowToggle, TEXT_ACTION_NAMES};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use url::Url;
@@ -629,7 +629,7 @@ pub fn catalog_text() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::palette::intent::{parse_validated, DiagProfile, Intent, WorkspaceRef};
+    use crate::intent::{parse_validated, DiagProfile, Intent, WorkspaceRef};
     use std::collections::BTreeSet;
 
     // ---- Ein kleiner Prüfer für genau die Teilmenge von JSON-Schema, die der Katalog erzeugt. Jedes andere

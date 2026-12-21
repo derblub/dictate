@@ -321,7 +321,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         field(
             ui,
             "Remember what you pick",
-            Some("Entries you pick often move up. Only the target is counted (an app, a project, a command), never what you typed. Kept in ~/.local/state/dictate/frecency.json, readable only by you."),
+            Some("Entries you pick often move up. Only the target is counted (an app, a project, a command), never what you typed. Kept in ~/.local/state/dictate-palette/frecency.json, readable only by you."),
             err_frecency.as_deref(),
             |ui, _| {
                 toggle(ui, &mut p.frecency, "Remember", "Do not remember");
