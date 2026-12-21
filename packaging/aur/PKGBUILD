@@ -106,6 +106,10 @@ package() {
   if [[ -d crates/dictate-actions && -d crates/dictate-actions-panel ]]; then
     install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-actions target/release/dictate-actions-panel
   fi
+  # The command palette is a program of its own since block 10b-2 of the core split.
+  if [[ -f crates/dictate-palette/src/server.rs ]]; then
+    install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-palette
+  fi
 
   # The unit files in the repository start the binaries from ~/.cargo/bin (cargo install)
   local unit

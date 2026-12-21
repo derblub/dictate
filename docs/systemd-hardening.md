@@ -108,13 +108,18 @@ daemon's state folder, the session bus, the socket of the systemd user manager, 
 and writable and executable memory are denied. The probe uses a throwaway folder for the daemon's (`tests/systemd/unit.py`), so
 it never reads the real history. Without `StateDirectory` the three state probes fail (`probe.py dictate-palette --drop
 StateDirectory --drop StateDirectoryMode` ends with 1), without `InaccessiblePaths` the read probe is "allowed either way".
-`systemd-analyze --user security --offline=yes` gives 1.2. The unit starts no program: the window and the commands the palette
+`systemd-analyze --user security --offline=yes` gives 1.2. Since block 10b-2 the real program runs under the unit's options
+(`tests/systemd/under-unit.py dictate-palette --rw DIR -- dictate-palette serve --socket DIR/p.sock --config DIR/config.toml`, with
+`STATE_DIRECTORY=DIR/state`): `pal_resolve`, `pal_chosen` (the file `frecency.json` appears with mode 0600 in the folder of mode 0700,
+and nothing else), `pal_frecency_clear` and the refusal of another configuration file answer as without the unit, and the 9 tests
+of the server (`server::`, the examples of `docs/interfaces/palette.jsonl` among them) pass in the unit. The unit starts no program: the window and the commands the palette
 chooses run in the child of `dictate-ui.service` (`dictate-palette-panel`, block 10c). The same two remaining limits as for
-`dictate-text` apply (key file outside `%t` and `/tmp`, abstract sockets reachable). The unit file is in the repository;
-nothing installs it in this block.
+`dictate-text` apply (key file outside `%t` and `/tmp`, abstract sockets reachable). The unit files are in the repository; since block 10b-2 `scripts/install.sh` and the
+AUR packages install the program `dictate-palette`, and the user copies the two units as the README says (nothing installs
+or enables a unit by itself).
 
-Dictation (`dictate.service`) keeps its network for now: the palette and the diagnosis still call the provider from
-the daemon until their own blocks (10 and 11).
+Dictation (`dictate.service`) keeps its network for now: the diagnosis still calls the provider from the daemon until its
+own block (11); the palette's questions have been asked by `dictate-palette` since block 10b-2.
 
 ## Left out, and why
 
