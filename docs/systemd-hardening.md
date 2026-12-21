@@ -90,7 +90,7 @@ Without `StateDirectory` the three state probes fail (`probe.py dictate-palette 
 StateDirectoryMode` ends with 1). `systemd-analyze --user security --offline=yes` gives 1.2. The unit starts no program: the
 window and the commands the palette chooses run in the child of `dictate-ui.service` (`dictate-palette-panel`, block 10c).
 The same two remaining limits as for `dictate-text` apply (key file outside `%t` and `/tmp`, abstract sockets reachable). The
-unit file is in the repository; it is not installed by anything before block 10c-2.
+unit file is in the repository; nothing installs it in this block.
 
 Dictation (`dictate.service`) keeps its network for now: the palette and the diagnosis still call the provider from
 the daemon until their own blocks (10 and 11).

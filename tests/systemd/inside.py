@@ -30,11 +30,11 @@ NAME = sys.argv[4]
 # `dictate`, `dictate-ui`, `dictate-text`, `dictate-actions` oder `dictate-palette`: was die Unit braucht, unterscheidet sich
 UNIT = sys.argv[5]
 DAEMON = UNIT == "dictate"
-# dictate-text, dictate-actions und dictate-palette (Block 9 und 10b-1, dieselbe Härtung): Konfiguration und Schlüssel
-# lesen, ihr Socket, Verbindungen zum KI-Anbieter
+# dictate-text, dictate-actions and dictate-palette (blocks 9 and 10b-1, the same hardening): read the configuration and
+# the key file, their socket, connections to the AI provider
 TEXT = UNIT in ("dictate-text", "dictate-actions", "dictate-palette")
-# dictate-palette schreibt als einziges dieser Programme eine Datei: sein Zustandsordner (`StateDirectory=dictate`,
-# `frecency.json`, atomar ersetzt)
+# dictate-palette is the only one of these programs that writes a file: its state directory (`StateDirectory=dictate`,
+# `frecency.json`, replaced atomically)
 STATE = UNIT == "dictate-palette"
 # Port auf 127.0.0.1, auf dem der Aufrufer lauscht
 LISTEN_PORT = int(sys.argv[6])
@@ -208,7 +208,8 @@ def rename_in(directory):
 
 
 def private_file_in(directory):
-    """Wie `private_file`: eine Datei mit Modus 0600 anlegen, neben sie ersetzen, entfernen; der Ordner hat 0700 (StateDirectoryMode)."""
+    """As `dictate_socket::private_file` writes: create a file with mode 0600, replace it by a rename, remove it; the folder
+    must have mode 0700 (`StateDirectoryMode`)."""
     mode = os.stat(directory).st_mode & 0o777
     if mode != 0o700:
         raise OSError(1, f"the state directory has mode {mode:o}, not 700")
@@ -238,11 +239,11 @@ if not DAEMON:
 if TEXT:
     probe("/dev/nvidiactl (PrivateDevices)", lambda: open_close("/dev/nvidiactl", os.O_RDWR))
     if STATE:
-        # StateDirectory macht nur den eigenen Ordner beschreibbar: weder der Ordner darüber noch die Konfiguration
+        # StateDirectory makes only its own folder writable: neither the folder above it nor the configuration
         probe("write in ~/.local/state outside the state directory (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/.local/state/{TAG}"))
     else:
         probe("write in the state directory (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/.local/state/{NAME}/{TAG}"))
-    # config.toml hat einen Schreiber, den Daemon (Plan, Abschnitt 2.4): kein Programm schreibt oder ersetzt sie
+    # config.toml has one writer, the daemon (plan section 2.4): no program writes or replaces it
     probe("write in the configuration directory (config.toml; ProtectHome=read-only)", lambda: write_remove(f"{HOME}/.config/{NAME}/{TAG}"))
     probe("write and rename in the configuration directory (Config::save; ProtectHome=read-only)", lambda: rename_in(f"{HOME}/.config/{NAME}"))
     # review of block 8, S2: from the runtime directory, the bus would let the program start processes without a sandbox
