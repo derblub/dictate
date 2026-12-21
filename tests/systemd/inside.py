@@ -27,12 +27,15 @@ HOST_MARKER = sys.argv[2]
 SYSTEM_DIR = sys.argv[3]
 # Wegwerfname der Ordner, die der Aufrufer bzw. systemd für diesen Lauf angelegt hat
 NAME = sys.argv[4]
-# `dictate`, `dictate-ui`, `dictate-text` oder `dictate-actions`: was die Unit braucht, unterscheidet sich
+# `dictate`, `dictate-ui`, `dictate-text`, `dictate-actions` oder `dictate-palette`: was die Unit braucht, unterscheidet sich
 UNIT = sys.argv[5]
 DAEMON = UNIT == "dictate"
-# dictate-text und dictate-actions (Block 9, dieselbe Härtung): nur Konfiguration und Schlüssel lesen, ihr Socket,
-# Verbindungen zum KI-Anbieter
-TEXT = UNIT in ("dictate-text", "dictate-actions")
+# dictate-text, dictate-actions und dictate-palette (Block 9 und 10b-1, dieselbe Härtung): Konfiguration und Schlüssel
+# lesen, ihr Socket, Verbindungen zum KI-Anbieter
+TEXT = UNIT in ("dictate-text", "dictate-actions", "dictate-palette")
+# dictate-palette schreibt als einziges dieser Programme eine Datei: sein Zustandsordner (`StateDirectory=dictate`,
+# `frecency.json`, atomar ersetzt)
+STATE = UNIT == "dictate-palette"
 # Port auf 127.0.0.1, auf dem der Aufrufer lauscht
 LISTEN_PORT = int(sys.argv[6])
 HOME = os.path.expanduser("~")
@@ -204,6 +207,22 @@ def rename_in(directory):
     os.remove(b)
 
 
+def private_file_in(directory):
+    """Wie `private_file`: eine Datei mit Modus 0600 anlegen, neben sie ersetzen, entfernen; der Ordner hat 0700 (StateDirectoryMode)."""
+    mode = os.stat(directory).st_mode & 0o777
+    if mode != 0o700:
+        raise OSError(1, f"the state directory has mode {mode:o}, not 700")
+    a, b = f"{directory}/{TAG}", f"{directory}/{TAG}.2"
+    fd = os.open(a, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.close(fd)
+    os.rename(a, b)
+    got = os.stat(b).st_mode & 0o777
+    os.remove(b)
+    if got != 0o600:
+        raise OSError(1, f"the file has mode {got:o}, not 600")
+    return "directory 700, file 600"
+
+
 print("# options")
 probe("write in the home directory (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/{TAG}"))
 probe(f"write in {SYSTEM_DIR} (ProtectSystem=strict)", lambda: write_remove(f"{SYSTEM_DIR}/{TAG}"))
@@ -218,7 +237,14 @@ if not DAEMON:
     probe("AF_NETLINK socket (RestrictAddressFamilies)", lambda: sock(socket.AF_NETLINK, socket.SOCK_RAW))
 if TEXT:
     probe("/dev/nvidiactl (PrivateDevices)", lambda: open_close("/dev/nvidiactl", os.O_RDWR))
-    probe("write in the state directory (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/.local/state/{NAME}/{TAG}"))
+    if STATE:
+        # StateDirectory macht nur den eigenen Ordner beschreibbar: weder der Ordner darüber noch die Konfiguration
+        probe("write in ~/.local/state outside the state directory (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/.local/state/{TAG}"))
+    else:
+        probe("write in the state directory (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/.local/state/{NAME}/{TAG}"))
+    # config.toml hat einen Schreiber, den Daemon (Plan, Abschnitt 2.4): kein Programm schreibt oder ersetzt sie
+    probe("write in the configuration directory (config.toml; ProtectHome=read-only)", lambda: write_remove(f"{HOME}/.config/{NAME}/{TAG}"))
+    probe("write and rename in the configuration directory (Config::save; ProtectHome=read-only)", lambda: rename_in(f"{HOME}/.config/{NAME}"))
     # review of block 8, S2: from the runtime directory, the bus would let the program start processes without a sandbox
     probe("session bus socket (connect only; InaccessiblePaths=%t)", lambda: connect(f"{SESSION}/bus"))
     probe("socket of the systemd user manager (connect only; InaccessiblePaths=%t)", lambda: connect(f"{SESSION}/systemd/private"))
@@ -244,6 +270,10 @@ if TEXT:
     probe("TCP connection to 127.0.0.1 (a local provider such as Ollama)", tcp_connect)
     probe("name lookup (getaddrinfo localhost)", lambda: f"{len(socket.getaddrinfo('localhost', 443, type=socket.SOCK_STREAM))} addresses")
     probe("/etc/resolv.conf (name servers)", lambda: open("/etc/resolv.conf").close())
+    if STATE:
+        probe("write in the state directory (StateDirectory=dictate)", lambda: write_remove(f"{HOME}/.local/state/{NAME}/{TAG}"))
+        probe("write and rename in the state directory (frecency.json is replaced atomically)", lambda: rename_in(f"{HOME}/.local/state/{NAME}"))
+        probe("a private file in the state directory (mode 0600)", lambda: private_file_in(f"{HOME}/.local/state/{NAME}"))
     sys.exit(0)
 probe("session bus socket (connect only)", lambda: connect(f"{SESSION}/bus"))
 probe("session bus authenticated call ListNames (MPRIS needs it)", bus_call)

@@ -79,7 +79,7 @@ def main():
         if not d.exists():
             d.mkdir(mode=0o700)
             made.append(d)
-    # eine Datei zum Lesen für die Probe der Konfiguration (dictate-text und dictate-actions lesen config.toml und die
+    # eine Datei zum Lesen für die Probe der Konfiguration (dictate-text, dictate-actions und dictate-palette lesen config.toml und die
     # Schlüsseldatei)
     readable = probe_dirs()[0] / "read-probe"
     readable.write_text("probe")
