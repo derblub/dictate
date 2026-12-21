@@ -1237,6 +1237,8 @@ use the documented diagnosis request before the diagnosis leaves.
         denials, and a test pins the unit against `dictate-actions.service`), F3 (the daemon's folder is hidden from
         `dictate-text` and `dictate-actions` too), F4 (gone with F1: no folder is shared), F5 to F7 and F9 (tests); F8 and the
         frecency migration are in the 10b-2 entry.
+        Re-check (same day): N1 (`tests/systemd_units.rs` compares in file order against a literal baseline), N2 (`deny-src`
+        scans code after the test module), N3 (docs), and the conditions of the frecency migration (10b-2 entry).
       - The re-check of 10a is in the same PR: R1 (`exchange_as_sends_the_request_through_the_sized_line`; with `exchange_as`
         back to `req.to_string()` the test fails, probe reverted), R2 (`step_recorder` runs `python3 -I -X
         pycache_prefix=$RUN/pycache`), R3 (10c-2 acceptance).
@@ -1253,14 +1255,29 @@ use the documented diagnosis request before the diagnosis leaves.
       it never runs `adopt_legacy`. The owner is the daemon: a small file-only function (a module of the root crate, for
       example `src/frecency_migration.rs`; no palette code, no `dictate-palette` link), run once at daemon start, that moves
       an existing `~/.local/state/dictate/frecency.json`, or a legacy `palette.json` recognised as frecency by its content
-      (the recognition, the safe read without following a symlink and the emptying through the descriptor move over from
-      `adopt_legacy` with their tests, Noctalia's colour file stays untouched), to `$XDG_STATE_HOME/dictate-palette/
-      frecency.json` with `dictate_socket::private_file` (`create_new`, mode 0600, no symlink followed, the new folder 0700)
-      and empties the old copy; it skips when the target exists. Open for confirmation: when the target exists and the old
-      copy is a recognised frecency file, the daemon should still empty it (nothing else can clear it afterwards, and
-      `Frecency::clear` no longer touches the legacy file); the plan text says only "skips" for the move. After this the
-      palette never touches `%S/dictate`. If the palette starts before the daemon ever ran, it starts with an empty
-      frecency and the migration skips because the target exists (low-value data, accepted). **10b-2 must not install the
+      (the recognition, the safe read and the emptying through the descriptor move over from `adopt_legacy` with their tests,
+      Noctalia's colour file stays untouched), to `$XDG_STATE_HOME/dictate-palette/frecency.json` with
+      `dictate_socket::private_file::write_new` and then empties the old copy. **The target wins** (nox decision and
+      conditions of the re-check of 10b-1, 21.12.2026): when the target already exists, nothing is moved and nothing is merged
+      (merging would make the unsandboxed daemon parse a file the network process can write), but a recognised old copy is
+      emptied all the same, because after the split nothing else can reach it (the palette cannot see `%S/dictate`,
+      `Frecency::clear` no longer touches it) and the user believes it cleared. Cost: if the palette ran before the daemon ever
+      did, its older counts are lost instead of merged (rare, low-value). Conditions, each with a test:
+      - only a file recognised by its content is read or emptied, never another file; it is opened with `O_NOFOLLOW`, must be
+        regular, and the emptying acts on the same inode that was read (the path still names it, as `adopt_legacy` checks);
+      - the daemon only creates in the palette folder: `write_new` (`create_new` temp file plus `hard_link`), never read,
+        parse, `chmod`, remove or follow anything there; the folder itself is created by the daemon with mode 0700 when it is
+        missing (`DirBuilder`, not recursive beyond `$XDG_STATE_HOME`), because `write_new` does not create it;
+      - "target exists" means `AlreadyExists` from `write_new` (or `symlink_metadata`), never `Path::exists`, which says
+        "absent" for a dangling symlink that a compromised palette planted;
+      - order: `write_new`, then `sync_dir` of the palette folder, only then the old copy is emptied (a crash in between
+        leaves both files, and the next start empties the old one); a crash inside `write_new` can leave a
+        `.frecency.json.tmp-*` with counts in the palette folder (litter; the palette may remove such files older than a
+        minute);
+      - the old `~/.local/state/dictate/frecency.json` is not the colour file, so it may simply be removed (`unlink` does not
+        follow); the descriptor-emptying stays for a legacy `palette.json` only, which Noctalia may replace at any time.
+      After this the palette never touches `%S/dictate`. If the palette starts before the daemon ever ran, it starts with an
+      empty frecency. **10b-2 must not install the
       units before the server exists** (`dictate-palette serve` exits with failure today, `Restart=on-failure`, review F8):
       `scripts/install.sh` and the AUR packages add the palette binary and units only in the commit that makes `serve`
       work, and no earlier commit of the PR installs them; write `docs/interfaces/palette.{md,jsonl}` and run all backend tests against
