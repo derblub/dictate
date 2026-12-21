@@ -40,7 +40,12 @@ fn same(toml: &str) {
             assert_eq!((x.model.as_str(), x.web_search_url.as_str()), (y.model.as_str(), y.web_search_url.as_str()), "{toml}");
             assert_eq!(x.project_roots, y.project_roots, "{toml}");
             assert_eq!(x.root_paths(), y.root_paths(), "{toml}");
-            for (a, b) in [(&x.terminal, &y.terminal), (&x.project_command, &y.project_command), (&x.clipboard_command, &y.clipboard_command), (&x.emoji_command, &y.emoji_command)] {
+            for (a, b) in [
+                (&x.terminal, &y.terminal),
+                (&x.project_command, &y.project_command),
+                (&x.clipboard_command, &y.clipboard_command),
+                (&x.emoji_command, &y.emoji_command),
+            ] {
                 assert_eq!(a, b, "{toml}");
             }
             assert_eq!(p.diagnose.enabled, d.diagnose.enabled, "{toml}");

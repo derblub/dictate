@@ -356,7 +356,13 @@ mod tests {
 
     #[test]
     fn the_search_address_cannot_be_steered_by_the_search_term() {
-        for bad in ["https://{query}.example/", "https://user:{query}@example/", "https://example.org:{query}/", "https://example.org/{query}/{query}", "https:///?q={query}"] {
+        for bad in [
+            "https://{query}.example/",
+            "https://user:{query}@example/",
+            "https://example.org:{query}/",
+            "https://example.org/{query}/{query}",
+            "https:///?q={query}",
+        ] {
             assert!(PaletteCfg::check_search_url(bad).is_err(), "{bad}");
         }
         for good in [DEFAULT_SEARCH_URL, "https://example.org/search/{query}", "https://example.org/#{query}"] {
