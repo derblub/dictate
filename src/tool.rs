@@ -169,8 +169,8 @@ impl Target {
     }
 
     /// [`exchange`] with the socket, or the failure without sending anything.
-    pub fn exchange(&self, req: &Value, wait: Duration, cancel: Option<&CancelFlag>, relay: &mut dyn FnMut(&str) -> bool) -> Result<Value, Failure> {
-        self.with_socket(req, |sock, req| exchange_as(sock, req, wait, cancel, crate::protocol::peer::own_uid(), Some(relay)))
+    pub fn exchange(&self, req: &Value, wait: Duration, cancel: Option<&CancelFlag>, relay: Option<&mut dyn FnMut(&str) -> bool>) -> Result<Value, Failure> {
+        self.with_socket(req, |sock, req| exchange_as(sock, req, wait, cancel, crate::protocol::peer::own_uid(), relay))
     }
 
     /// [`Target::exchange`] of a request that the caller hands over: `value` is wiped as a whole ([`Wiped`], every string at
@@ -184,7 +184,7 @@ impl Target {
         value: Value,
         wait: Duration,
         cancel: Option<&CancelFlag>,
-        relay: &mut dyn FnMut(&str) -> bool,
+        relay: Option<&mut dyn FnMut(&str) -> bool>,
         then: impl FnOnce(&Value),
     ) -> Result<Value, Failure> {
         let owned = Wiped::new(value, then);
@@ -716,7 +716,7 @@ mod tests {
     fn the_callers_request_is_wiped_on_the_path_of_its_own_socket() {
         let (sock, _dir, t) = program("owned-socket", vec![r#"{"ok":true,"text":"fine"}"#.into()]);
         let mut after = None;
-        let r = Target::Socket(sock).exchange_owned(secret_request(), Duration::from_secs(5), None, &mut |_| true, |v| after = Some(v.clone()));
+        let r = Target::Socket(sock).exchange_owned(secret_request(), Duration::from_secs(5), None, Some(&mut |_| true), |v| after = Some(v.clone()));
         let received = t.join().unwrap();
         assert_eq!(r.unwrap()["text"], "fine");
         // the program got the request itself, unchanged and without `config`
@@ -731,7 +731,7 @@ mod tests {
         let (sock, _dir, t) = program("owned-session", vec![r#"{"ok":true,"text":"fine"}"#.into()]);
         let target = Target::Session { sock, config: PathBuf::from("/tmp/dictate-config.toml") };
         let mut after = None;
-        let r = target.exchange_owned(secret_request(), Duration::from_secs(5), None, &mut |_| true, |v| after = Some(v.clone()));
+        let r = target.exchange_owned(secret_request(), Duration::from_secs(5), None, Some(&mut |_| true), |v| after = Some(v.clone()));
         let received: Value = serde_json::from_str(t.join().unwrap().trim()).unwrap();
         assert!(r.is_ok());
         assert_eq!(received["config"], "/tmp/dictate-config.toml");
@@ -749,7 +749,7 @@ mod tests {
         std::fs::DirBuilder::new().mode(0o700).create(&dir.0).unwrap();
         for target in [Target::Socket(dir.0.join("none.sock")), Target::Session { sock: dir.0.join("none.sock"), config: config.clone() }] {
             let mut after = None;
-            let r = target.exchange_owned(secret_request(), Duration::from_secs(5), None, &mut |_| true, |v| after = Some(v.clone()));
+            let r = target.exchange_owned(secret_request(), Duration::from_secs(5), None, Some(&mut |_| true), |v| after = Some(v.clone()));
             assert_eq!(r, Err(Failure::Missing));
             assert_owned_wiped(&after.expect("then ran"));
         }
@@ -757,7 +757,7 @@ mod tests {
             let (sock, _dir, t) = program("owned-refused", vec![r#"{"ok":false,"error":"nope"}"#.into()]);
             let target = if session { Target::Session { sock, config: config.clone() } } else { Target::Socket(sock) };
             let mut after = None;
-            let r = target.exchange_owned(secret_request(), Duration::from_secs(5), None, &mut |_| true, |v| after = Some(v.clone()));
+            let r = target.exchange_owned(secret_request(), Duration::from_secs(5), None, Some(&mut |_| true), |v| after = Some(v.clone()));
             t.join().unwrap();
             // `exchange` hands an answer of the program over as it is; the caller reads `ok`
             assert_eq!(r, Ok(json!({"ok": false, "error": "nope"})));
@@ -765,7 +765,7 @@ mod tests {
         }
         // a target without a program: nothing is sent, the value is still wiped
         let mut after = None;
-        let r = Target::Off(Failure::Missing).exchange_owned(secret_request(), Duration::from_secs(5), None, &mut |_| true, |v| after = Some(v.clone()));
+        let r = Target::Off(Failure::Missing).exchange_owned(secret_request(), Duration::from_secs(5), None, Some(&mut |_| true), |v| after = Some(v.clone()));
         assert_eq!(r, Err(Failure::Missing));
         assert_owned_wiped(&after.expect("then ran"));
         // a panic in the relay
@@ -775,13 +775,83 @@ mod tests {
             let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
             let seen_by_then = seen.clone();
             let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = target.exchange_owned(secret_request(), Duration::from_secs(5), None, &mut |_| panic!("the relay of a caller panicked"), move |v| {
-                    *seen_by_then.lock().unwrap() = Some(v.clone())
-                });
+                let _ =
+                    target.exchange_owned(secret_request(), Duration::from_secs(5), None, Some(&mut |_| panic!("the relay of a caller panicked")), move |v| {
+                        *seen_by_then.lock().unwrap() = Some(v.clone())
+                    });
             }));
             let _ = t.join();
             assert!(unwound.is_err());
             assert_owned_wiped(seen.lock().unwrap().as_ref().expect("then ran during the unwind"));
         }
+    }
+
+    /// A program that answers its first connection with `chunks` of bytes, in the order given, and keeps the connection open
+    /// until the daemon's side hangs up (at most `hold`). Writes that fail (the daemon hung up) end it quietly.
+    fn raw_program(tag: &str, chunks: Vec<Vec<u8>>, hold: Duration) -> (PathBuf, PrivateDir, std::thread::JoinHandle<()>) {
+        let dir = std::env::temp_dir().join(format!("dictate-tool-test-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let guard = PrivateDir(dir.clone());
+        let sock = dir.join("p.sock");
+        let l = UnixListener::bind(&sock).unwrap();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut req = String::new();
+            BufReader::new(s.try_clone().unwrap()).read_line(&mut req).unwrap();
+            for c in chunks {
+                if s.write_all(&c).is_err() {
+                    return;
+                }
+            }
+            // keep the connection open: only the hang-up of the other side (or `hold`) ends it
+            let _ = s.set_read_timeout(Some(hold));
+            let mut sink = [0u8; 16];
+            let _ = std::io::Read::read(&mut s, &mut sink);
+        });
+        (sock, guard, t)
+    }
+
+    /// Review of 10b-2, S2: a reply that grows without a newline is cut at `MAX_REPLY`, long before the deadline, and not
+    /// buffered until a newline or the deadline arrives (a program that is compromised or broken must not make the daemon
+    /// hold gigabytes). The check is per line: one line over the limit fails, however it ends, and many short `delta` lines
+    /// that together exceed it do not.
+    #[test]
+    fn a_reply_over_the_limit_is_cut_and_never_buffered_without_a_bound() {
+        // the bytes go out in blocks, so the reader is at the limit long before the writer is done
+        let block = vec![b'a'; 64 * 1024];
+        let mut chunks: Vec<Vec<u8>> = vec![block; MAX_REPLY / (64 * 1024) + 1];
+        chunks.push(vec![b'a'; 1]);
+        let (sock, _dir, t) = raw_program("reply-no-newline", chunks, Duration::from_secs(20));
+        let started = Instant::now();
+        // a deadline of 20 s: the answer must come from the limit
+        let r = exchange_as(&sock, &json!({"cmd": "pal_resolve"}), Duration::from_secs(20), None, own_uid(), None);
+        assert_eq!(r, Err(Failure::Other("the answer is too long".into())));
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        t.join().unwrap();
+
+        // one line over the limit that ends with a newline fails as well (the newline arrives after the limit)
+        let mut long = vec![b'a'; MAX_REPLY + 64 * 1024];
+        long.push(b'\n');
+        let (sock, _dir, t) = raw_program("reply-long-line", vec![long], Duration::from_secs(20));
+        let r = exchange_as(&sock, &json!({"cmd": "pal_resolve"}), Duration::from_secs(20), None, own_uid(), None);
+        assert_eq!(r, Err(Failure::Other("the answer is too long".into())));
+        t.join().unwrap();
+
+        // short `delta` lines over the limit together are fine: the limit is per line
+        let line = format!("{{\"delta\":\"{}\"}}\n", "d".repeat(1000));
+        let n = MAX_REPLY / line.len() + 8;
+        let mut lines = vec![line.as_bytes().repeat(n)];
+        lines.push(b"{\"ok\":true}\n".to_vec());
+        let (sock, _dir, t) = raw_program("reply-many-deltas", lines, Duration::from_millis(200));
+        let mut relayed = 0usize;
+        let mut relay = |_: &str| {
+            relayed += 1;
+            true
+        };
+        let r = exchange_as(&sock, &json!({"cmd": "act_run"}), Duration::from_secs(20), None, own_uid(), Some(&mut relay));
+        assert_eq!(r, Ok(json!({"ok": true})));
+        assert_eq!(relayed, n);
+        t.join().unwrap();
     }
 }

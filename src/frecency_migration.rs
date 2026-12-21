@@ -37,15 +37,17 @@
 //! writes anywhere in the home directory, treats everything in it as hostile:
 //!
 //! - It only **creates** there: `write_new` (an exclusive temporary file and a hard link, which never replaces or follows
-//!   a name). It never reads, parses, `chmod`s, removes or follows anything in the palette's folder. "The target exists"
-//!   is the `AlreadyExists` of that link, which also holds for a dangling symbolic link that the palette planted;
+//!   a name). It never reads, parses, `chmod`s, follows or removes anything in the palette's folder that it did not create
+//!   itself (its own temporary name, after the link). A temporary name that is taken is no target: `write_new` takes the
+//!   next name, and if all are taken the migration fails and the old copy stays. "The target exists"
+//!   is the `AlreadyExists` of that link (checked once more with `lstat`), which also holds for a dangling symbolic link that the palette planted;
 //!   `Path::exists` would say "absent" for it. The folder itself is made by the daemon, mode 0700, when it is missing
 //!   (not recursively: the state folder above it must exist), and is refused when the name is a link or no folder.
 //! - Only a file **recognised by its content** is read or emptied in the old folder (a JSON object with exactly the keys
 //!   `version` and `entries`, as the palette writes it; Noctalia's colour file never matches). It is opened once with
 //!   `O_NOFOLLOW`, must be a regular file, and the emptying acts on that very inode through the open descriptor, and only
 //!   while the path still names it.
-//! - The order is: `write_new`, `sync_dir` of the palette's folder, only then the old copy is emptied. A crash in between
+//! - The order is: `write_new`, `fsync` of the palette's folder (an error ends the migration with the old copy whole), only then the old copy is emptied. A crash in between
 //!   leaves both files; the next start finds the target and empties the old copy. A crash inside `write_new` can leave a
 //!   `.frecency.json.tmp-*` in the palette's folder (litter that the palette may remove).
 //! - **The target wins.** If the target exists, nothing is moved and nothing is merged (merging would make the unsandboxed
@@ -58,7 +60,7 @@
 //! No content reaches a log: only paths, counts and the outcome.
 
 use anyhow::{Context, Result};
-use dictate_socket::private_file::{sync_dir, write_new};
+use dictate_socket::private_file::{try_sync_dir, write_new};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -105,6 +107,8 @@ pub fn migrate(old_dir: &Path, new_dir: &Path) -> Result<Outcome> {
 pub(crate) struct Hooks<'a> {
     /// After `write_new` and `sync_dir`, before anything old is emptied; an `Err` ends [`migrate`] there (a crash).
     pub(crate) before_empty: Option<Box<dyn FnOnce() -> Result<()> + 'a>>,
+    /// Instead of the `fsync` of the palette's folder (a test makes it fail; `None` = the real one).
+    pub(crate) sync_dir: Option<Box<dyn FnOnce(&Path) -> std::io::Result<()> + 'a>>,
     /// Directly before each check that the old path still names the file that was read.
     pub(crate) before_check: Option<Box<dyn FnMut() + 'a>>,
     /// Directly after that check, before the emptying.
@@ -125,12 +129,22 @@ pub(crate) fn migrate_with(old_dir: &Path, new_dir: &Path, mut hooks: Hooks) -> 
     make_folder(new_dir)?;
     match write_new(&target, &first.bytes) {
         Ok(()) => out.moved = true,
-        // a name that exists: a file, a folder or a link, also a dangling one; whoever wrote it, it wins
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => out.target_won = true,
+        // The target name exists: a file, a folder or a link, also a dangling one; whoever wrote it, it wins. `write_new` says
+        // `AlreadyExists` only for the target (a taken temporary name is another error), and `lstat` follows nothing: if
+        // the name is gone again by now, nothing is known to have won and the old copy stays (review of 10b-2, S1)
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            std::fs::symlink_metadata(&target).with_context(|| format!("{} was reported as existing, but is not there", target.display()))?;
+            out.target_won = true;
+        }
         Err(e) => return Err(e).with_context(|| format!("writing {}", target.display())),
     }
-    // the new entry durable first, the old copy emptied after: a crash in between loses nothing
-    sync_dir(new_dir);
+    // the new entry durable first, the old copy emptied after: a crash in between loses nothing. A folder that cannot be
+    // synced leaves the old copy whole (review of 10b-2, N7)
+    let synced = match hooks.sync_dir.take() {
+        Some(f) => f(new_dir),
+        None => try_sync_dir(new_dir),
+    };
+    synced.with_context(|| format!("syncing {}", new_dir.display()))?;
     if let Some(before_empty) = hooks.before_empty.take() {
         before_empty()?;
     }
@@ -563,6 +577,43 @@ mod tests {
         std::fs::set_permissions(&fx.new, std::fs::Permissions::from_mode(0o750)).unwrap();
         assert!(fx.run().moved);
         assert_eq!(mode(&fx.new), 0o750);
+    }
+
+    /// Review of 10b-2, S1: a temporary name that is taken (a leftover of a crash, a planted name) is no target. The old copy
+    /// is not emptied, the migration fails, and no planted name is touched.
+    #[test]
+    fn taken_temporary_names_are_no_target_and_the_old_copy_stays() {
+        let fx = Fx::new("fm-taken-temp");
+        fx.new_folder();
+        let old = fx.old_file(FILE_NAME, OLD);
+        let pid = std::process::id();
+        // every name that `write_new` tries: 4096 are more than any counter of a test process reaches
+        for n in 0..4096 {
+            std::fs::write(fx.new.join(format!(".{FILE_NAME}.tmp-{pid}-{n}")), "planted").unwrap();
+        }
+        let before = names(&fx.new);
+        let err = migrate(&fx.old, &fx.new).unwrap_err();
+        assert!(format!("{err:#}").contains("temporary name"), "{err:#}");
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), OLD, "the old copy is whole");
+        assert!(!fx.new.join(FILE_NAME).exists(), "no target was written");
+        assert_eq!(names(&fx.new), before, "no name of the palette's folder was removed or added");
+        assert_eq!(std::fs::read_to_string(fx.new.join(format!(".{FILE_NAME}.tmp-{pid}-0"))).unwrap(), "planted");
+    }
+
+    /// Review of 10b-2, N7: a folder that cannot be synced ends the migration before anything old is emptied
+    #[test]
+    fn a_failed_fsync_of_the_folder_keeps_the_old_copy() {
+        let fx = Fx::new("fm-sync-fails");
+        let old = fx.old_file(FILE_NAME, OLD);
+        let legacy = fx.old_file(LEGACY_FILE_NAME, OLD);
+        let hooks = Hooks { sync_dir: Some(Box::new(|_| Err(std::io::Error::other("injected fsync failure")))), ..Hooks::default() };
+        let err = migrate_with(&fx.old, &fx.new, hooks).unwrap_err();
+        assert!(format!("{err:#}").contains("injected fsync failure"), "{err:#}");
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), OLD);
+        assert_eq!(std::fs::read_to_string(&legacy).unwrap(), OLD);
+        // the next start: the target stands, the old copies are emptied
+        let out = fx.run();
+        assert!(out.target_won && out.emptied == 2, "{out:?}");
     }
 
     /// A crash after `write_new` and before the emptying: both files exist, the next start finishes the job

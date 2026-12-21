@@ -3,8 +3,9 @@
 `dictate-palette` is the separate program behind the command palette (phase 1, block 10b of
 `PLAN-phase-1-core-split.md`): it resolves what the user typed against the windows, workspaces, applications, projects
 and settings of the session, asks a model when the local resolving finds nothing, and counts what the user chose
-(frecency). The overlay and the other clients use its socket directly. During the transition release the dictation
-socket still forwards the five requests for existing clients. The example lines are in [palette.jsonl](palette.jsonl),
+(frecency). In this release only the daemon of dictation talks to its socket: the overlay and the settings window still
+send the five requests to the dictation socket, which forwards them; the overlay's panel session and with it direct use of the
+program's socket come with block 10c. The example lines are in [palette.jsonl](palette.jsonl),
 and both sides test against them: `crates/dictate-palette/src/server/tests.rs` runs every example against the program
 (and a mock provider for the AI path), `tests/daemon_palette.rs` runs the same examples through dictation's forward.
 
@@ -115,9 +116,11 @@ see it: `InaccessiblePaths=-%S/dictate`).
   `entries` (an object). It is opened without following a link (`O_NOFOLLOW`), must be a regular file, and the emptying
   acts on the same inode that was read.
 - The daemon only creates files in the palette's folder (`create_new`, mode 0600), and makes the folder itself with mode
-  0700 if it is missing. It never reads, parses, changes the mode of, removes or follows anything there. "The target
-  exists" means that creating it failed with `AlreadyExists`, never a check of the path beforehand.
-- Order: create the target, fsync the folder, then empty the old copy; a crash between the two leaves both, and the next
+  0700 if it is missing. It never reads, parses, changes the mode of or follows anything there, and removes only the
+  temporary name it created itself (after the hard link). "The target exists" means that the hard link to the target failed
+  with `AlreadyExists` (a taken temporary name is no target: the next name is tried, and if all are taken the migration fails
+  and the old copy stays), never a check of the path beforehand.
+- Order: create the target, fsync the folder (a failure ends the migration with the old copy whole), then empty the old copy; a crash between the two leaves both, and the next
   start finds the target and only empties the old copy. The target wins and nothing is merged: counts the palette wrote
   before the move are kept, the old ones are dropped. A recognised old copy is emptied anyway; the old `frecency.json`
   is removed, the colour file `palette.json` is only emptied, never removed.

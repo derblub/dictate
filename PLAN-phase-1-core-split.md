@@ -1350,6 +1350,12 @@ use the documented diagnosis request before the diagnosis leaves.
         next `pal_chosen` (`Frecency::record` writes its in-memory snapshot without re-reading); the forward re-serialises the request,
         so the 512 KiB limit holds for the compact form of `serde_json` (exponent floats in a context can make the line longer than the
         one the daemon accepted); the `.frecency.json.tmp-*` litter after a crash inside `write_new` is not removed by the palette.
+      - Review of 10b-2 (Opus, 21.12.2026, 0 blocker, 3 should fix, 7 nits), fixed in the same PR: S1 (`write_new` took a taken
+        temporary name for "target exists": now only the hard link gives `AlreadyExists`, the next name is tried, 16 taken names
+        are an error, only a name created by the call is removed, the migration checks the target with `lstat`, and the old copy
+        stays on any other error), N7 (the folder `fsync` of the migration reports its error and keeps the old copy), S2 (a test
+        for the 4 MiB limit of a reply), S3 (`CHANGELOG.md`), N3 (no relay for `pal_*`), N4 (two sentences of the interface
+        document). N2, N6 and open points 1 to 3 are recorded in 10c-1, 10c-2, block 13 and block 14; N1 and N5 are accepted.
   - **10c-1 — Panel session on `ui.sock` for `kind = "palette"`** (~1 session; ~1,100 to 1,500 changed lines; high risk,
     Opus):
     - *Goal:* extend `dictate_socket::panel` and `dictate-ui`'s `panel_link`/`launch`/`app` to support `kind = "palette"`
@@ -1358,6 +1364,15 @@ use the documented diagnosis request before the diagnosis leaves.
       allow-lists, server-pushed voice events (`voice_state`, `voice_partial`, `voice_level`, `voice_final`) with
       `leaving`/`voice_cancel`, overlay `notice`, and atomic `handoff` (to `dictate-actions` or built-in `diag`, with
       deferred `pal_chosen` directly to `dictate-palette.sock`).
+    - *Carried from the review of 10b-2 (21.12.2026), the palette side, with tests:* (a) the palette-side reload in
+      `Frecency::record` (open point 3 of the review): keep `(dev, ino, len, mtime)` of what the store last loaded or wrote;
+      in `record`, under the `io` lock, `lstat` the file; if it changed, reload and apply the increment to the reloaded map,
+      then write. It matters from this block on, because the panel connects to the palette directly, so after an update the
+      palette can start before the daemon restarts and migrates (the daemon must never read there). Test: open the store, let
+      the migration write the target, then `record`; both counts are kept. (b) N2: the palette (never the daemon) unlinks
+      regular `.frecency.json.tmp-*` in its own folder on Clear and at open, for names older than a minute; test: a leftover
+      is gone after Clear and after open, a fresh one stays. (c) The update notice says: restart `dictate.service` before the
+      first use of the new palette.
     - *Files:* `crates/dictate-socket/src/panel.rs`, `crates/dictate-ui/src/panel_link.rs`,
       `crates/dictate-ui/src/bin/dictate-ui/{panel_link.rs,panel_link/tests.rs,launch.rs,app.rs,link.rs}`,
       `docs/interfaces/palette.{md,jsonl}` (`"socket": "ui.sock"` examples).
@@ -1391,6 +1406,12 @@ use the documented diagnosis request before the diagnosis leaves.
       PID); delete all built-in palette modules and plumbing from `dictate-ui`; switch `niri/dictate-binds.kdl`, update
       `scripts/deps-policy.txt`, `scripts/check.sh`, `scripts/install.sh`, AUR PKGBUILDs, Wayland/systemd harnesses and
       agent docs; verify in real nested niri both directly and under `DICTATE_UI_UNDER_UNIT=1`.
+    - *Review point from 10b-2 (N6, trust boundary of argv):* the palette's reply carries `Target::App.argv`, `terminal`,
+      `project_command` and `clipboard_command`, and the executing side runs them. Before 10b-2 they came from the
+      unsandboxed daemon; now they come from the sandboxed network process, whose sandbox ends at its reply, so a
+      compromised palette can label a candidate "Firefox" with any argv. The security review of this block decides: either the
+      panel re-derives argv (the desktop-file id read by the panel, the preferences from the configuration), or the documents
+      (`docs/interfaces/palette.md`, `docs/systemd-hardening.md`) state that the palette is trusted for argv.
     - *Files:* `Cargo.toml`, `crates/dictate-palette-panel/**`, `crates/dictate-palette/src/main.rs`,
       `crates/dictate-ui/src/{lib,cmdpal*,pal_*}.rs`, `crates/dictate-ui/src/bin/dictate-ui/{main,app,panel,niri,link,
       primary,launch,pal*}.rs`, `niri/dictate-binds.kdl`, `scripts/{deps-policy.txt,check.sh,install.sh}`,
@@ -1495,6 +1516,10 @@ use the documented diagnosis request before the diagnosis leaves.
   (D6) belongs to no package, each tool package reads it; CI builds CPU dictation, CUDA dictation
   (build only) and the tools; the release workflow attaches one source tarball and per program a checksum list, so
   each AUR recipe can pin its own source.
+- **From the review of 10b-2:** the PKGBUILDs install the binary of `dictate-palette` but no units (nor do they for
+  `dictate-text` and `dictate-actions`: they ship only `dictate.service` and `dictate-ui.service`). This block puts the
+  units of all three tools into the packages (`sed` of `ExecStart` to `/usr/bin` with the check of the existing loop), and
+  removes the "copy the units from the repository" step from the `CHANGELOG.md` entries and the README.
 - **Files:** `systemd/*.service`, `docs/systemd-hardening.md`, `packaging/aur/**`, `.github/workflows/ci.yml`,
   `docs/agents/release.md`, `README.md` (install section), `CHANGELOG.md`.
 - **Acceptance:** `systemd-analyze` score of `dictate.service` lower than before (both numbers in the PR); each PKGBUILD
@@ -1517,6 +1542,9 @@ use the documented diagnosis request before the diagnosis leaves.
   synthetic v0.4.0 config; a checklist of every safety rule with the test that guards it (PRIMARY only, preview before
   send, secret filter, INPUT_GUARD, ASK_FRAME, no dictated text in any log with or without `DICTATE_DEBUG`, no shell,
   catalogue as the only limit, network only through `dictate-net`).
+- **From the review of 10b-2:** the `wayland` step runs once in the full suite (it was not run in 10b-2: its mock daemon
+  answers `pal_*` itself, so it proves the overlay only); the real chain overlay, daemon and palette is part of Daniel's
+  live test.
 - **Files:** `docs/agents/status.md`, `docs/agents/rule-map.md`, this plan (status), `README.md` if needed.
 - **Acceptance:** full `scripts/check.sh` green; checklist complete; live test by Daniel on the real desktop.
 - **Check:** `DICTATE_TEST_ROOT=/home/data/stt-test scripts/check.sh` (about 25 minutes).

@@ -2871,7 +2871,7 @@ fn execute(
         // Forwarded to dictate-palette (phase 1, block 10b-2; transition release, plan section 2.4): the call runs on this
         // connection, nothing of the request reaches a log
         req @ (Request::PalResolve { .. } | Request::PalAsk { .. } | Request::PalChosen { .. } | Request::PalSourcesRefresh | Request::PalFrecencyClear) => {
-            forward_palette(&tools.palette, &req, lines, peer, |_| {})
+            forward_palette(&tools.palette, &req, peer, |_| {})
         }
         Request::DiagPlan { .. }
         | Request::DiagUnits
@@ -2995,25 +2995,20 @@ fn forward_actions(
 ) -> Reply {
     let wait = if matches!(req, Request::ActRun { .. }) { crate::actions_tool::RUN_WAIT } else { crate::actions_tool::WAIT };
     let Some(value) = crate::actions_tool::request_value(req) else { return Reply::err("internal: the request has no JSON form") };
-    forward_value(&crate::actions_tool::TOOL, target, value, wait, lines, peer, then)
+    forward_value(&crate::actions_tool::TOOL, target, value, wait, Some(lines), peer, then)
 }
 
 /// Sends a forwarded `pal_*` request to `dictate-palette` and answers with its reply unchanged. A missing, refused or
 /// silent program gives the fixed text of [`crate::palette_tool`]. If the client hangs up meanwhile (a panel closed during
 /// `pal_ask`), the connection to the program is closed and the program cancels its call. Input and context are wiped after
 /// use, and nothing of them is logged.
-fn forward_palette(
-    target: &crate::tool::Target,
-    req: &Request,
-    lines: &dyn Fn() -> Option<LineOut>,
-    peer: &dyn Fn() -> Option<UnixStream>,
-    then: impl FnOnce(&Value),
-) -> Reply {
+fn forward_palette(target: &crate::tool::Target, req: &Request, peer: &dyn Fn() -> Option<UnixStream>, then: impl FnOnce(&Value)) -> Reply {
     let Some(value) = crate::palette_tool::request_value(req) else { return Reply::err("internal: the request has no JSON form") };
-    forward_value(&crate::palette_tool::TOOL, target, value, crate::palette_tool::wait_for(req), lines, peer, then)
+    forward_value(&crate::palette_tool::TOOL, target, value, crate::palette_tool::wait_for(req), None, peer, then)
 }
 
-/// The one forward of the programs: `value` is handed over and wiped when the call ends on every path
+/// The one forward of the programs (`lines`: the writer of the intermediate `delta` lines, for the programs that stream; the
+/// palette never does, so it has none, review of 10b-2, N3): `value` is handed over and wiped when the call ends on every path
 /// ([`crate::tool::Target::exchange_owned`]). `then` sees the wiped value afterwards (the tests look at it; the callers in
 /// `execute` pass nothing).
 fn forward_value(
@@ -3021,15 +3016,17 @@ fn forward_value(
     target: &crate::tool::Target,
     value: Value,
     wait: Duration,
-    lines: &dyn Fn() -> Option<LineOut>,
+    lines: Option<&dyn Fn() -> Option<LineOut>>,
     peer: &dyn Fn() -> Option<UnixStream>,
     then: impl FnOnce(&Value),
 ) -> Reply {
     let cancel: CancelFlag = Arc::new(AtomicBool::new(false));
     let _watch = peer().and_then(|s| Watch::start(Some(s), cancel.clone(), None));
-    let mut out = lines();
+    let mut out = lines.and_then(|l| l());
     let mut relay = |l: &str| out.as_mut().is_none_or(|o| o(l).is_ok());
-    match target.exchange_owned(value, wait, Some(&cancel), &mut relay, then) {
+    // Without `lines` there is no relay: an intermediate line is the reply (and no reply: `ok` is missing, so `ok: false`)
+    let relay: Option<&mut dyn FnMut(&str) -> bool> = if lines.is_some() { Some(&mut relay) } else { None };
+    match target.exchange_owned(value, wait, Some(&cancel), relay, then) {
         Ok(reply) => tool_reply(reply),
         Err(e) => Reply::err(tool.message(&e)),
     }
@@ -3492,7 +3489,7 @@ mod tests {
         fn run_palette(target: &Target, req: &Request) -> (crate::protocol::Reply, Option<Value>) {
             let after = Arc::new(Mutex::new(None));
             let seen = after.clone();
-            let r = forward_palette(target, req, &no_lines, &no_peer, move |v| *seen.lock().unwrap() = Some(v.clone()));
+            let r = forward_palette(target, req, &no_peer, move |v| *seen.lock().unwrap() = Some(v.clone()));
             let after = after.lock().unwrap().clone();
             (r, after)
         }
@@ -3540,6 +3537,23 @@ mod tests {
                 let (r, after) = run_palette(&Target::Off(Failure::Missing), &req);
                 assert!(!r.ok);
                 assert_eq!(after.expect("then ran"), wiped, "no target, request {i}");
+            }
+        }
+
+        /// Review of 10b-2, N3: the palette never streams, so the forward passes no relay. A `delta` line of a misbehaving
+        /// program is the reply (without `ok`, so `ok: false`) and never reaches the client as a line of its own; the
+        /// request is wiped as always.
+        #[test]
+        fn an_intermediate_line_of_the_palette_is_its_reply_and_ends_as_a_failure() {
+            for session in [false, true] {
+                let (sock, _dir, t) = program(&format!("pal-delta-{session}"), r#"{"delta":"a piece"}"#);
+                let target = if session { Target::Session { sock, config: PathBuf::from("/tmp/dictate-config.toml") } } else { Target::Socket(sock) };
+                let req = Request::PalSourcesRefresh;
+                let (r, after) = run_palette(&target, &req);
+                t.join().unwrap();
+                assert!(!r.ok, "session path {session}");
+                assert_eq!(r.error.as_deref(), Some("the program answered without an error text"));
+                assert_eq!(after.expect("then ran"), json!({"cmd": ""}));
             }
         }
 
