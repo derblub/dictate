@@ -516,44 +516,65 @@ fn one_panel_at_a_time_and_the_lock_end_a_session() {
     open_admitted(&path, &ticket, |_| {}).unwrap().close();
 }
 
-/// The examples of `docs/interfaces/actions.jsonl` for this socket (`"socket": "ui.sock"`), step by step on one
-/// connection; `focus` says whether the focused window is the panel window of the session's process
-#[test]
-fn the_examples_of_the_interface_on_ui_sock() {
+/// The examples of a document for this socket (`"socket": "ui.sock"`), step by step on one connection, with a ticket of
+/// `kind`; `focus` says whether the focused window is the panel window of the session's process. A step `{"push": EVENT}`
+/// makes the overlay push `EVENT` (a voice event of the palette) and expects exactly that line. Returns how many ran
+fn run_ui_sock_examples(jsonl: &str, kind: Kind) -> usize {
     let mut n = 0;
-    for line in include_str!("../../../../../../docs/interfaces/actions.jsonl").lines().filter(|l| !l.trim().is_empty()) {
+    for line in jsonl.lines().filter(|l| !l.trim().is_empty()) {
         let ex: Value = serde_json::from_str(line).unwrap();
         if ex["socket"] != "ui.sock" {
             continue;
         }
         let case = ex["case"].as_str().unwrap();
-        let (_d, path, _server, tx, rx) = server(&format!("example{n}"), dictate_socket::own_uid());
+        let (_d, path, _server, tx, rx) = server(&format!("example{n}{}", kind.wire()), dictate_socket::own_uid());
         let focused = if ex["focus"] == "panel" { std::process::id() } else { std::process::id().wrapping_add(1) };
         let ticket: TicketSlot = Arc::default();
-        issue_ticket(&ticket, std::process::id(), TEST_SECRET, Instant::now() + crate::launch::WAIT);
-        let _log = main_thread(rx, tx, focused, ticket);
+        issue_ticket_of(&ticket, kind, std::process::id(), TEST_SECRET, Instant::now() + crate::launch::WAIT);
+        let (push, pushes) = std::sync::mpsc::channel::<PanelEvent>();
+        let _log = main_thread_pushing(rx, tx, Arc::new(AtomicU32::new(focused)), ticket, Some(pushes));
         let s = UnixStream::connect(&path).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         let mut replies = BufReader::new(s.try_clone().unwrap());
         for step in ex["steps"].as_array().unwrap() {
-            let mut req = step["request"].clone();
-            if req["secret"] == "$SECRET" {
-                req["secret"] = TEST_SECRET.into();
-            }
-            writeln!(&s, "{req}").unwrap();
             let mut got = String::new();
+            let (want, what) = match step.get("push") {
+                Some(event) => {
+                    push.send(PanelEvent::parse(&mut event.clone()).unwrap_or_else(|| panic!("{case}: not an event: {event}"))).unwrap();
+                    (event.clone(), event.to_string())
+                }
+                None => {
+                    let mut req = step["request"].clone();
+                    if req["secret"] == "$SECRET" {
+                        req["secret"] = TEST_SECRET.into();
+                    }
+                    writeln!(&s, "{req}").unwrap();
+                    (step["reply"].clone(), step["request"].to_string())
+                }
+            };
             replies.read_line(&mut got).unwrap();
             let got: Value = serde_json::from_str(&got).unwrap_or_else(|e| panic!("{case}: {e}: {got:?}"));
-            let mut want = step["reply"].clone();
+            let mut want = want;
             if want["session"] == "$SESSION" {
                 assert!(got["session"].as_u64().is_some_and(|n| n > 0), "{case}: {got}");
                 want["session"] = got["session"].clone();
             }
-            assert_eq!(got, want, "{case}: {}", step["request"]);
+            assert_eq!(got, want, "{case}: {what}");
         }
         n += 1;
     }
-    assert_eq!(n, 4, "examples on ui.sock");
+    n
+}
+
+#[test]
+fn the_examples_of_the_interface_on_ui_sock() {
+    assert_eq!(run_ui_sock_examples(include_str!("../../../../../../docs/interfaces/actions.jsonl"), Kind::Actions), 4, "examples on ui.sock");
+}
+
+/// Block 10c-1: the examples of `docs/interfaces/palette.jsonl` for the palette's session on `ui.sock`
+#[test]
+fn the_examples_of_the_palette_session_on_ui_sock() {
+    assert_eq!(run_ui_sock_examples(include_str!("../../../../../../docs/interfaces/palette.jsonl"), Kind::Palette), 4, "examples on ui.sock");
 }
 
 /// As the built-in panel did before it grabbed or copied (`act.rs`): a read or copy whose session ended while it waited

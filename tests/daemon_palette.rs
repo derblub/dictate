@@ -1046,7 +1046,8 @@ fn the_examples_of_the_interface_give_their_replies(via: Via) {
     let mut n = 0;
     for line in include_str!("../docs/interfaces/palette.jsonl").lines().filter(|l| !l.trim().is_empty()) {
         let ex: Value = serde_json::from_str(line).unwrap();
-        if ex.get("peer").is_some() || (ex.get("direct").is_some() && via == Via::Forward) {
+        // the examples of the overlay's `ui.sock` (block 10c-1) are run by `dictate-ui`, not here
+        if ex["socket"] == "ui.sock" || ex.get("peer").is_some() || (ex.get("direct").is_some() && via == Via::Forward) {
             continue;
         }
         let case = ex["case"].as_str().unwrap();

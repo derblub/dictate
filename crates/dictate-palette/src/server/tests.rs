@@ -154,6 +154,10 @@ fn every_example_gives_its_replies() {
     let mut n = 0;
     for line in EXAMPLES.lines().filter(|l| !l.trim().is_empty()) {
         let ex: Value = serde_json::from_str(line).unwrap();
+        // the examples of the overlay's `ui.sock` (block 10c-1) are run by `dictate-ui`; this socket is not theirs
+        if ex["socket"] == "ui.sock" {
+            continue;
+        }
         let case = ex["case"].as_str().unwrap();
         let dir = Dir::new();
         let (url, calls) = match ex.get("provider") {
