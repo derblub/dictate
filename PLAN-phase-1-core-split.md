@@ -1395,6 +1395,34 @@ use the documented diagnosis request before the diagnosis leaves.
       and output-thread `Still` check right before PRIMARY/CLIPBOARD/Copy (PR #99 `N3`, PR #104 `R2`). **Security review
       (Opus, nox decision)** after `10c-1` on the `ui.sock` palette session, ticket admission, per-kind rights, voice
       forwarding and handoffs.
+    - **Status of 10c-1 (21.12.2026): PR #109.** Code complete; the built-in palette is unchanged (nothing launches the palette
+      panel yet, the cutover is 10c-2).
+      - Carried points: `Frecency::record` reloads when the `lstat` identity (`dev`, `ino`, `len`, `mtime`) of the file differs from
+        what the store last loaded or wrote (tests: a file that appears after open, one that is replaced, changed in place or
+        removed, and an unchanged one is not read again); `.frecency.json.tmp-<digits>-<digits>` regular files older than a
+        minute are unlinked at open and on clear (a link, a folder, other names and fresh files stay; a disabled store touches
+        nothing at open). The update notice is in `CHANGELOG.md` and in the closing note of `scripts/install.sh`.
+      - Wire and automaton: `KIND_PALETTE`, `shown`, `leaving`, `voice_cancel`, `notice`, `handoff`, `Request::allowed_for` (one gate
+        at the top of `PanelLink::request`), pushed `voice_*` events that `Link` never takes for a reply. A ticket carries its kind
+        (`redeem` checks it before any state change). `shown` runs the focus check on a helper thread and marks the window seen.
+        Every exit of a palette session (`close`, hang-up, idle, lock, another panel, the deadline, a handoff) and `leaving` emit
+        `VoiceCancel` from the automaton. The handoff ends the session in the same step and is checked against the built-in
+        actions and the diagnosis profiles. Pushed events have a bounded queue (the level and the running text are dropped
+        first) and every queued message is wiped when it is dropped.
+      - Overlay: the deferred `pal_chosen` of a handoff from a palette panel goes straight to `dictate-palette.sock`
+        (`DICTATE_PALETTE_SOCKET`, else the runtime folder, uid-checked by `Conn`); the built-in palette still records through the
+        daemon, so `mock_daemon.py` serves no `dictate-palette.sock` yet (10c-2). `launch` starts `dictate-palette open
+        --from-overlay [--fake-programs DIR]` for kind `palette`; only tests issue such a ticket in this PR.
+      - Docs: `docs/interfaces/palette.md` (section on the session) and four `ui.sock` examples in `palette.jsonl` with a push step,
+        run by `panel_link/tests.rs`; the server tests and `tests/daemon_palette.rs` skip them. The example "another kind of panel
+        is refused" of `actions.jsonl` is now "a ticket of the text actions opens no other kind of panel" (`no panel session`).
+      - Check: `fmt,xref,deps,licenses,clippy,unit,recorder` and `wayland` (640 s) green, unit 1,913 tests. Mutations run and
+        reverted: reload dropped, the `lstat` of the cleanup replaced by a following `metadata`, the per-kind gate off, the ticket
+        kind off; each is caught by the new tests.
+      - Open for the review: the window between the `lstat` and the `rename` of `write_atomic` (a migration `hard_link` in that
+        window is overwritten; the plan prescribes the `lstat` mechanism); the scores of a long-running store follow the file
+        only at the next `record`; `N1` of the 10b-2 review is accepted and not part of 10c-1; the real chain overlay, daemon and
+        palette program with a panel binary is untested before 10c-2 (no program answers `dictate-palette open` yet).
   - **10c-2 — Panel binary `crates/dictate-palette-panel`, `dictate-palette open` and cutover** (~1.5 to 2 sessions;
     ~1,800 to 2,400 non-rename changed lines, +5,717 renamed lines; high risk, Opus):
     - *Goal:* create `crates/dictate-palette-panel` (in `members` + `default-members`); `git mv` `cmdpal.rs`,
