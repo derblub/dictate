@@ -150,7 +150,7 @@ impl Running {
     }
 
     pub fn path(&self) -> &Path {
-        &self.0.path()
+        self.0.path()
     }
 }
 

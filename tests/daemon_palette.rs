@@ -662,7 +662,7 @@ fn bad_context_and_oversized_requests_are_refused(via: Via) {
     assert_eq!(ids(&r)[0], "focus_window:app199");
     // Zeilen über der Grenze für pal_resolve (512 KiB) beendet der Daemon mit einer Meldung
     let huge = json!({"cmd": "pal_resolve", "input": "x".repeat(600 * 1024)});
-    let mut s = std::os::unix::net::UnixStream::connect(&h.pal_sock()).unwrap();
+    let mut s = std::os::unix::net::UnixStream::connect(h.pal_sock()).unwrap();
     s.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
     writeln!(s, "{huge}").unwrap();
     let mut line = String::new();
@@ -684,7 +684,7 @@ fn pal_resolve_and_pal_ask_lines_up_to_the_limit_are_read(via: Via) {
         json!({"cmd": cmd, "input": "x".repeat(len - base.len())}).to_string()
     };
     let send = |line: &str| {
-        let mut s = std::os::unix::net::UnixStream::connect(&h.pal_sock()).unwrap();
+        let mut s = std::os::unix::net::UnixStream::connect(h.pal_sock()).unwrap();
         s.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
         writeln!(s, "{line}").unwrap();
         let mut reply = String::new();
@@ -826,7 +826,7 @@ fn closing_the_connection_cancels_pal_ask(via: Via) {
     let mut cfg = ai_cfg(&fx, &m);
     cfg.palette.timeout_ms = 20_000;
     let h = fx.start(cfg);
-    let mut s = std::os::unix::net::UnixStream::connect(&h.pal_sock()).unwrap();
+    let mut s = std::os::unix::net::UnixStream::connect(h.pal_sock()).unwrap();
     writeln!(s, "{}", json!({"cmd": "pal_ask", "input": "lock"})).unwrap();
     h.wait_until("Anfrage am Mock", || !m.requests().is_empty());
     let closed_at = std::time::Instant::now();
@@ -859,7 +859,7 @@ fn pal_ask_hangup_is_noticed_after_more_data_or_a_half_close(via: Via) {
         let mut cfg = ai_cfg(&fx, &m);
         cfg.palette.timeout_ms = 20_000;
         let h = fx.start(cfg);
-        let mut s = UnixStream::connect(&h.pal_sock()).unwrap();
+        let mut s = UnixStream::connect(h.pal_sock()).unwrap();
         writeln!(s, "{}", json!({"cmd": "pal_ask", "input": "lock"})).unwrap();
         h.wait_until("Anfrage am Mock", || !m.requests().is_empty());
         step(&mut s);
@@ -880,7 +880,7 @@ fn a_half_closed_client_still_gets_the_answer(via: Via) {
     let fx = Fx::new(via);
     let m = ollama_intent_after(json!({"intent": "lock"}), 600);
     let h = fx.start(ai_cfg(&fx, &m));
-    let mut s = std::os::unix::net::UnixStream::connect(&h.pal_sock()).unwrap();
+    let mut s = std::os::unix::net::UnixStream::connect(h.pal_sock()).unwrap();
     s.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
     writeln!(s, "{}", json!({"cmd": "pal_ask", "input": "lock the screen"})).unwrap();
     s.shutdown(std::net::Shutdown::Write).unwrap();
