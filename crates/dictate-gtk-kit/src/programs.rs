@@ -69,7 +69,8 @@ fn is_executable(p: &Path) -> bool {
 
 impl Programs {
     /// `PATH` und `SHELL` dieser Sitzung (nur absolute Ordner bzw. ein absoluter Pfad; systemd setzt `SHELL` auch für
-    /// Dienste des Users). In den Unit-Tests leer: dort findet nichts ein echtes Programm
+    /// Dienste des Users). Nur im Testbau dieses Crates leer (kein echtes Programm); die Tests anderer Crates sehen den
+    /// echten Suchpfad, darum ruft sie keiner auf: sie legen mit [`Programs::with_dirs`] einen Ordner mit Fake-Programmen
     pub fn session() -> Programs {
         #[cfg(not(test))]
         let (path, shell) = (std::env::var_os("PATH").unwrap_or_default(), std::env::var_os("SHELL").map(PathBuf::from));
@@ -234,7 +235,16 @@ mod tests {
     fn this_module_starts_no_process() {
         let src = include_str!("programs.rs");
         // the code above the tests, without the comments
-        let code: String = src.split("#[cfg(test)]").next().unwrap().lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+        let code: String = src
+            .rsplit_once("\n#[cfg(test)]\nmod tests")
+            .expect("test module")
+            .0
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        // the scan reaches the last function of the module, not only the first lines
+        assert!(code.contains("pub fn settings_launch"));
         for bad in ["Command", "Spawn", "spawn", "exec(", "libc::", "std::process"] {
             assert!(!code.contains(bad), "programs.rs contains {bad}");
         }

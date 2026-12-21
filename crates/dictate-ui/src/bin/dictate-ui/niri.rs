@@ -284,7 +284,7 @@ pub fn run_op_at(path: &Path, op: NiriOp) -> Result<(), String> {
 }
 
 /// Der einzige Start über niri (`Spawn`, Vorlage E10; nie `SpawnSh`): `argv[0]` ist ein absoluter Pfad aus
-/// `ui::pal_exec::Programs`. niri meldet einen Startfehler nicht (`Handled` auch ohne Programm, Spike E10)
+/// `dictate_gtk_kit::programs::Programs`. niri meldet einen Startfehler nicht (`Handled` auch ohne Programm, Spike E10)
 pub fn spawn_at(path: &Path, launch: Launch) -> Result<(), String> {
     handled(path, Action::Spawn { command: launch.into_argv() })
 }

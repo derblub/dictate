@@ -31,7 +31,7 @@
 //! - **Fenster ohne eigenes Panel:** `windows` nennt kein Fenster mit `app_id` `dictate-panel` **und** der PID dieses
 //!   Prozesses (Sicherheitsregel 2); der Ausführer kann es darum nie treffen.
 //! - **Kurzläufer** (`pactl`, `playerctl`, `systemctl`, `noctalia msg`): [`run_child`] ist die **einzige** Stelle in
-//!   `dictate-ui`, die ein Programm mit nicht festem Namen startet, und nimmt nur `ui::pal_exec::Exe` (absoluter Pfad
+//!   `dictate-ui`, die ein Programm mit nicht festem Namen startet, und nimmt nur `dictate_gtk_kit::programs::Exe` (absoluter Pfad
 //!   aus dem Suchpfad, nie Text aus Eingabe oder Modell; Test `no_shell_anywhere` in `primary.rs`). Kein stdin, Frist
 //!   [`RUN_TIMEOUT`], danach `kill`; Ausgaben begrenzt; ein Enkel, der die Rohre offen hält, hält den Aufrufer nicht
 //!   auf. Die Fehlerausgabe erscheint nur als erste Zeile im Overlay, nie im Log.

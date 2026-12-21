@@ -620,7 +620,7 @@ fn try_exec_found(try_exec: &str, path: &[PathBuf]) -> bool {
     path.iter().any(|dir| is_executable(&dir.join(p)))
 }
 
-/// Programm wie `dictate-ui` es startet (`ui::pal_exec::Programs::find`): ein Name ohne `/` im Suchpfad `path`, sonst
+/// Programm wie `dictate-ui` es startet (`dictate_gtk_kit::programs::Programs::find`): ein Name ohne `/` im Suchpfad `path`, sonst
 /// nur ein absoluter Pfad; jeweils eine ausführbare Datei. Für die Anzeigen der Palette (`super::super::widgets`).
 pub(crate) fn find_program(name: &str, path: &[PathBuf]) -> Option<PathBuf> {
     if name.is_empty() || name.contains('\0') {
