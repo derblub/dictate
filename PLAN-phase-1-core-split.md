@@ -1298,7 +1298,10 @@ use the documented diagnosis request before the diagnosis leaves.
       `docs/agents/{wayland-ui,systemd,rule-map}.md`, `CHANGELOG.md`.
     - *Acceptance:* `dictate-ui` has no `cmdpal*` or `pal*` module and zero dynamic `Command::new`; `dictate-palette-panel`
       has its own `no_shell_anywhere` test (exactly one `Command::new(exe.path())` in `pal_host.rs` and one
-      `Action::Spawn` in `niri.rs`, zero `SpawnSh`, zero shell), wraps `Shell<Msg>` with read-only `Deref` and
+      `Action::Spawn` in `niri.rs`, zero `SpawnSh`, zero shell; `crates/dictate-palette-panel/src` also joins the folders
+      that `dictate-ui`'s `no_shell_anywhere` scans (re-check of 10a, R3: the crate calls `Launch::new`, so the scan must
+      keep `Launch::new(` to `pal_exec.rs` and `Programs::session(` to `main.rs` there too, and refuse `-c`, shells,
+      glib/gio starts and `SpawnSh` in it)), wraps `Shell<Msg>` with read-only `Deref` and
       compile-time `NoDerefMut`, and passes every `deny` rule plus all ten `deny-src` rules (`std::net`, `TcpStream`,
       `TcpListener`, `UdpSocket`, `SocketAddr`, `ToSocketAddrs`, `std::fs`, `fs::`, `File::open`, `OpenOptions`);
       `tests/palette_ui_mirror.rs` green (including `TEXT_ACTIONS == dictate_ai_config::actions::BUILTIN`); full
