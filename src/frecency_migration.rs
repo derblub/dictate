@@ -102,13 +102,16 @@ pub fn migrate(old_dir: &Path, new_dir: &Path) -> Result<Outcome> {
     migrate_with(old_dir, new_dir, Hooks::default())
 }
 
+/// A replacement of the folder `fsync` of the migration (tests only).
+pub(crate) type SyncDir<'a> = Box<dyn FnOnce(&Path) -> std::io::Result<()> + 'a>;
+
 /// Points inside [`migrate`] where the tests act (a crash, a write by another program).
 #[derive(Default)]
 pub(crate) struct Hooks<'a> {
     /// After `write_new` and `sync_dir`, before anything old is emptied; an `Err` ends [`migrate`] there (a crash).
     pub(crate) before_empty: Option<Box<dyn FnOnce() -> Result<()> + 'a>>,
     /// Instead of the `fsync` of the palette's folder (a test makes it fail; `None` = the real one).
-    pub(crate) sync_dir: Option<Box<dyn FnOnce(&Path) -> std::io::Result<()> + 'a>>,
+    pub(crate) sync_dir: Option<SyncDir<'a>>,
     /// Directly before each check that the old path still names the file that was read.
     pub(crate) before_check: Option<Box<dyn FnMut() + 'a>>,
     /// Directly after that check, before the emptying.
