@@ -556,6 +556,7 @@ dictate-ui  deny  dictate-net
 dictate-ui  deny  dictate-ai
 dictate-ui  deny  dictate-text
 dictate-ui  deny  dictate-actions
+dictate-ui  deny  dictate-palette
 dictate-ui  deny  dictate-egui-kit
 dictate-ui  deny  dictate-settings
 dictate-ui  deny  rustls*
@@ -722,3 +723,34 @@ dictate-actions-panel  deny-src  std::fs
 dictate-actions-panel  deny-src  fs::
 dictate-actions-panel  deny-src  File::open
 dictate-actions-panel  deny-src  OpenOptions
+
+# --- dictate-palette: the command palette as a program of its own (from block 10b-1). The same limits as `dictate-actions`: the
+# shared leaf crates (`dictate-ai`, `dictate-guard`, `dictate-socket`) and never dictation, its internals, the configuration
+# or the wire types of dictation, another tool, a UI or compositor library or either of the two window programs (section
+# 2.1); it reads the configuration file itself, without `dictate-config`. Checked with `-e normal,build` and in the
+# `workspace` set like every crate without an allow list.
+dictate-palette  deny  dictate
+dictate-palette  deny  dictate-core
+dictate-palette  deny  dictate-engines
+dictate-palette  deny  dictate-finish
+dictate-palette  deny  dictate-protocol
+dictate-palette  deny  dictate-config
+dictate-palette  deny  dictate-models
+dictate-palette  deny  dictate-ui
+dictate-palette  deny  dictate-settings
+dictate-palette  deny  dictate-hotkey
+dictate-palette  deny  dictate-text
+dictate-palette  deny  dictate-actions
+dictate-palette  deny  dictate-diagnose
+dictate-palette  deny  whisper-rs*
+dictate-palette  deny  ort
+dictate-palette  deny  libpulse*
+dictate-palette  deny  gtk4*
+dictate-palette  deny  niri-ipc
+dictate-palette  deny  wayland-*
+dictate-palette  deny  eframe
+dictate-palette  deny  egui
+# Only the presentation processes link GTK and niri. Neither the service nor a panel links the other.
+dictate-palette  deny  dictate-gtk-panel
+dictate-palette  deny  dictate-actions-panel
+dictate-palette  deny  dictate-palette-panel
