@@ -450,19 +450,10 @@ class ReceiverTest(ReceiverCase):
 
     def test_an_upload_past_its_deadline_gets_408_not_an_error(self):
         self.server.upload_seconds = -1  # the deadline has passed before the first read
-        # The body is far larger than the buffer of the socket, so the receiver has always answered 408 and closed
-        # while we are still sending: the cut-off send is what this test sees every time, not one run in many.
-        conn = UnixConnection(self.socket_path)
-        try:
-            try:
-                conn.request("PUT", "/api/recording/01", body=bytes(4 << 20), headers={**USER, "Content-Type": "audio/wav"})
-            except (BrokenPipeError, ConnectionResetError):
-                # Only here: the receiver answered 408 and closed while the body was still going out. Its answer is
-                # already in our end of the socket and is read below; without one, getresponse() raises.
-                pass
-            self.assertEqual(conn.getresponse().status, 408)
-        finally:
-            conn.close()
+        # The body is far larger than the buffer of the socket, so the receiver answers 408 while we are still sending.
+        # It must read and drop the rest for a moment before it closes (`linger`); otherwise the strict helper sees a
+        # broken pipe every time, not one run in many.
+        self.assertEqual(self.put("01", bytes(4 << 20))[0], 408)
         self.assertNotIn("error", self.log.getvalue())
         self.assertEqual(self.files(), ["aufnahmen", "saetze.tsv"])
 

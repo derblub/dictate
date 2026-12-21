@@ -86,6 +86,7 @@ PROXY_HOST = "localhost"
 # Per upload: at most this many at a time, and the whole body within this many seconds (15 MB at 0.5 MB/s).
 PUT_SLOTS = 4
 UPLOAD_SECONDS = 30
+LINGER_SECONDS = 2  # after a refusal with an unread body, how long the rest is read and dropped
 LOGGED_METHODS = frozenset({"GET", "PUT", "POST", "DELETE", "PATCH", "HEAD", "OPTIONS"})
 RECORDINGS = "aufnahmen"
 SENTENCES = "saetze.tsv"
@@ -462,6 +463,7 @@ class Handler(BaseHTTPRequestHandler):
     timeout = 15  # per socket operation; a whole upload has UPLOAD_SECONDS
     route = "-"
     body_read = False
+    body_left = 0  # bytes of the announced body that have not been read (set by read_body)
 
     # Logging: only method, route, id and status. The base class would log the request line and error texts.
     def log_request(self, code="-", size="-"):
@@ -496,6 +498,34 @@ class Handler(BaseHTTPRequestHandler):
             if len(lengths) == 1 and LENGTH_PATTERN.fullmatch(lengths[0]) and int(lengths[0]) <= MAX_BYTES:
                 self.read_body(int(lengths[0]), keep=False)
         self.reply(status, {"error": reason})
+        self.linger()
+
+    def linger(self) -> None:
+        """After an answer with an announced body still unread (the upload deadline passed): send the answer and the end
+        of our side first, then read and drop what is still coming for a short grace, so that the close does not reset
+        the connection under a proxy that is still sending (it would answer 502 and the phone would never see the
+        refusal). Never more than the unread bytes, never longer than LINGER_SECONDS."""
+        left = min(self.body_left, MAX_BYTES)
+        if left <= 0:
+            return
+        try:
+            self.wfile.flush()
+            self.connection.shutdown(socket.SHUT_WR)
+        except OSError:
+            return
+        deadline = time.monotonic() + LINGER_SECONDS
+        while left > 0:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            self.connection.settimeout(remaining)
+            try:
+                chunk = self.rfile.read1(min(left, 65536))
+            except (TimeoutError, OSError):
+                return
+            if not chunk:
+                return
+            left -= len(chunk)
 
     def authorised(self) -> bool:
         """Only requests that tailscale serve forwarded (Host: localhost) from the phone, for the expected user.
@@ -606,6 +636,7 @@ class Handler(BaseHTTPRequestHandler):
     def read_body(self, length: int, keep: bool = True) -> bytes | None:
         """Reads exactly `length` bytes within the upload deadline; None when the client is too slow or stops."""
         self.body_read = True
+        self.body_left = length
         deadline = time.monotonic() + self.server.upload_seconds
         parts = []
         left = length
@@ -623,6 +654,7 @@ class Handler(BaseHTTPRequestHandler):
             if keep:
                 parts.append(chunk)
             left -= len(chunk)
+            self.body_left = left
         return b"".join(parts)
 
     def refuse_method(self):
