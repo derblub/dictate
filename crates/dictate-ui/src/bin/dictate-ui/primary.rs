@@ -241,9 +241,9 @@ mod tests {
     /// Keine Shell (Sicherheitsregel 4, CLAUDE.md „Keine Shell“; bis W7 prüfte der Xephyr-Test das für Lua): Prozesse
     /// nur mit festem Programmnamen und argv, nie `sh -c`, nie die Kommandozeilen-Helfer von glib/gio, und die
     /// niri-Kürzel nie mit `spawn-sh`. Seit W5 (Palette, 6g Regel 3) genau zwei Ausnahmen mit nicht festem Programm,
-    /// beide nur mit einem über den Suchpfad aufgelösten absoluten Pfad (`ui::pal_exec::Exe`/`Launch`, deren Felder nur
-    /// `pal_exec` setzen kann): ein `Command::new(exe.path())` in `pal_host.rs` (Kurzläufer) und ein `Action::Spawn` in
-    /// `niri.rs` (langlebige Programme, E10); `SpawnSh` nirgends. Die Teile ohne GTK (Bibliothek des Pakets,
+    /// beide nur mit einem über den Suchpfad aufgelösten absoluten Pfad (`dictate_gtk_kit::programs::Exe`/`Launch`, seit
+    /// Block 10a in `dictate-gtk-kit`, deren Felder nur `programs` setzen kann): ein `Command::new(exe.path())` in
+    /// `pal_host.rs` (Kurzläufer) und ein `Action::Spawn` in `niri.rs` (langlebige Programme, E10); `SpawnSh` nirgends. Die Teile ohne GTK (Bibliothek des Pakets,
     /// `dictate-gtk-kit`, `ctl.rs` in `dictate-protocol`) und das Fenster der Panels (`dictate-gtk-panel`, block 9c)
     /// starten gar keinen Prozess
     #[test]
@@ -276,8 +276,13 @@ mod tests {
                 assert!(!c.contains(bad), "{name} starts a process through {bad}");
             }
             assert!(!c.contains("SpawnSh"), "{name} spawns through niri's shell");
-            // das Einstellungsfenster startet nur niri (`pal_exec::settings_launch`): als Kind erbte es die Härtung von
-            // `dictate-ui.service` (docs/systemd-hardening.md)
+            // an argv for niri is composed only in `pal_exec.rs` and `programs.rs` (block 10a: `Launch::new` is `pub` in
+            // `dictate-gtk-kit`, so no other module builds one), and the real search path of the session is read only by
+            // `main.rs` (`Programs::session` is empty only in the tests of the kit itself)
+            assert!(!c.contains("Launch::new("), "{name} composes a Launch");
+            assert!(name == "main.rs" || !c.contains("Programs::session("), "{name} reads the real search path");
+            // das Einstellungsfenster startet nur niri (`dictate_gtk_kit::programs::settings_launch`): als Kind erbte es die
+            // Härtung von `dictate-ui.service` (docs/systemd-hardening.md)
             assert!(!c.contains("Command::new(\"dictate-settings\")"), "{name} starts the settings window as a child");
             let n = c.matches("Action::Spawn").count();
             assert!(n == 0 || name == "niri.rs", "{name} spawns through niri");
@@ -307,6 +312,9 @@ mod tests {
                 for bad in ["Command::new", "process::Command", "SpawnSh", "Action::Spawn", "spawn_command_line", "Subprocess", "\"-c\""] {
                     assert!(!c.contains(bad), "{name} contains {bad}");
                 }
+                let file = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+                assert!(matches!(file, "pal_exec.rs" | "programs.rs") || !c.contains("Launch::new("), "{name} composes a Launch");
+                assert!(file == "programs.rs" || !c.contains("Programs::session("), "{name} reads the real search path");
             }
         }
         assert!(seen > 20, "{seen} modules without GTK");

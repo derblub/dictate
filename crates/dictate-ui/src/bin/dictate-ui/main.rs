@@ -124,14 +124,14 @@ fn init_logging() {
 
 /// Suchpfad aus genau einem Ordner mit Fake-Programmen (`--fake-programs`, L22): absolut, UTF-8, vorhanden. Sonst ein
 /// Fehler, denn `Programs::with_dirs` verwürfe den Ordner still, und ein leerer Suchpfad sähe wie ein Test aus
-fn fake_programs_dir(dir: &Path) -> Result<ui::pal_exec::Programs, String> {
+fn fake_programs_dir(dir: &Path) -> Result<dictate_gtk_kit::programs::Programs, String> {
     if !dir.is_absolute() || dir.to_str().is_none() {
         return Err(format!("--fake-programs needs an absolute UTF-8 path, not {}", dir.display()));
     }
     if !dir.is_dir() {
         return Err(format!("--fake-programs: {} is not a directory", dir.display()));
     }
-    Ok(ui::pal_exec::Programs::with_dirs([dir.to_path_buf()]))
+    Ok(dictate_gtk_kit::programs::Programs::with_dirs([dir.to_path_buf()]))
 }
 
 fn main() -> ExitCode {
@@ -151,7 +151,7 @@ fn main() -> ExitCode {
             // Suchpfad der Programme der Palette: der der Sitzung, in Tests nur der Ordner mit Fake-Programmen (L22).
             // Ein unbrauchbarer Ordner beendet: nie still auf den echten Suchpfad zurückfallen
             let programs = match fake_programs.as_deref().map(fake_programs_dir) {
-                None => ui::pal_exec::Programs::session(),
+                None => dictate_gtk_kit::programs::Programs::session(),
                 Some(Ok(p)) => {
                     tracing::info!("palette programs only from {} (test mode)", fake_programs.as_deref().unwrap_or(Path::new("")).display());
                     p

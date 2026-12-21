@@ -47,7 +47,7 @@
 //! `item:4`, `check:2`, `ev:1:2`), Abschnitte ihre Kennung `S<n>`.
 
 use crate::gate::Gate;
-use dictate_gtk_kit::panel::{plural, Item, ItemKind, Mods, Scroll, DAEMON_DOWN, SHOW_DELAY};
+use dictate_gtk_kit::panel::{plural, CallErr, Item, ItemKind, Mods, Scroll, DAEMON_DOWN, SHOW_DELAY, UNKNOWN_SESSION_MARK};
 use dictate_guard::{wipe, SecretText};
 use dictate_protocol::Request;
 use serde_json::Value;
@@ -157,51 +157,6 @@ impl Call {
             Call::Copy { id } => Request::DiagCopy { id },
             Call::Cancel { id } => Request::DiagCancel { id },
             Call::Clear => Request::DiagClear,
-        }
-    }
-}
-
-/// Fehler eines Aufrufs (`Debug` nur die Art, die Meldung kann Namen tragen)
-#[derive(Clone, PartialEq, Eq)]
-pub enum CallErr {
-    DaemonDown,
-    Timeout,
-    /// Der Daemon hat abgebrochen (`cancelled`)
-    Cancelled,
-    /// Meldung des Daemons oder der Verbindung (nie loggen: kann Namen tragen)
-    Failed(String),
-}
-
-impl CallErr {
-    /// Der Daemon kennt die Sitzung nicht (mehr)
-    pub fn unknown_session(&self) -> bool {
-        matches!(self, CallErr::Failed(m) if m.to_lowercase().contains(UNKNOWN_SESSION_MARK))
-    }
-
-    /// Aus einer Antwortzeile mit `ok: false`
-    pub fn from_reply(v: &Value) -> CallErr {
-        if v["cancelled"] == true {
-            return CallErr::Cancelled;
-        }
-        CallErr::Failed(v["error"].as_str().unwrap_or("command failed").to_string())
-    }
-
-    fn message(&self) -> String {
-        match self {
-            CallErr::DaemonDown => DAEMON_DOWN.to_string(),
-            CallErr::Timeout => "dictate did not answer in time".to_string(),
-            CallErr::Cancelled => "Cancelled".to_string(),
-            CallErr::Failed(m) => m.clone(),
-        }
-    }
-
-    /// Art fürs Log (ohne Text)
-    pub fn kind(&self) -> &'static str {
-        match self {
-            CallErr::DaemonDown => "daemon down",
-            CallErr::Timeout => "timeout",
-            CallErr::Cancelled => "cancelled",
-            CallErr::Failed(_) => "refused",
         }
     }
 }
@@ -824,9 +779,6 @@ pub struct DiagErr {
     /// Der Daemon kennt die Sitzung nicht mehr (abgelaufen, Neustart des Daemons)
     pub expired: bool,
 }
-
-/// Kennzeichen der Meldung `diagnose::service::UNKNOWN_SESSION` („Unknown or expired diagnosis, collect again“)
-const UNKNOWN_SESSION_MARK: &str = "unknown or expired";
 
 pub fn diag_error(msg: &str, back: Option<View>, copy: bool) -> DiagErr {
     let mut e = DiagErr { title: msg.to_string(), body: None, neutral: false, back, retry: None, copy, expired: false };
@@ -2422,12 +2374,6 @@ opaque_debug!(
     Field,
     Pending
 );
-
-impl std::fmt::Debug for CallErr {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "CallErr({})", self.kind())
-    }
-}
 
 impl std::fmt::Debug for Call {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

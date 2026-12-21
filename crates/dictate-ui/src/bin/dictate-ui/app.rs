@@ -54,10 +54,11 @@ use crate::ui::hold::{self, DaemonCmd, Hold, Out};
 use crate::ui::keys::{Evdev, KeySource};
 use crate::ui::last_text::LastText;
 use crate::ui::output::{OutCfg, Queue};
-use crate::ui::pal_exec::{self, ExecCtx, Handoff, Outcome, Programs};
+use crate::ui::pal_exec::{ExecCtx, Handoff, Outcome};
 use crate::ui::palette::{self, Palette, Source};
 use crate::ui::view::{self, NoticeKind};
 use crate::ui::voice_owner::{Route, VoiceOwner};
+use dictate_gtk_kit::programs::{settings_launch, Programs};
 use dictate_guard::{wipe, SecretText};
 use dictate_protocol::Source as TextSource;
 use gtk::prelude::*;
@@ -1416,7 +1417,7 @@ fn close_own_panels(this: &Shared) {
 /// weder Modelle laden noch einen Browser öffnen (docs/systemd-hardening.md). Die Anfrage an niri läuft in einem eigenen
 /// Thread (der Hauptthread wartet nie auf niri); niri meldet einen Startfehler nicht (`niri::spawn_at`)
 fn open_settings(programs: &Programs, page: &'static str) -> bool {
-    let Some(launch) = pal_exec::settings_launch(programs, Some(page)) else {
+    let Some(launch) = settings_launch(programs, Some(page)) else {
         warn!("cannot start dictate-settings: not in PATH");
         return false;
     };

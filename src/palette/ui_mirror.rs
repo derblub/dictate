@@ -236,7 +236,7 @@ fn the_daemon_finds_programs_like_the_ui() {
     symlink(t.join("bin/dir"), t.join("bin/dirlink")).unwrap();
     // doppelter Ordner wie in echten PATH-Werten
     let dirs = vec![t.join("bin"), t.join("bin"), t.join("other")];
-    let ui = ui::Programs::with_dirs(dirs.clone());
+    let ui = dictate_gtk_kit::programs::Programs::with_dirs(dirs.clone());
     let abs = |rel: &str| t.join(rel).display().to_string();
     let names = [
         "tool".to_string(),

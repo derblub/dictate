@@ -12,7 +12,7 @@ which replaces itself with `dictate-actions-panel`. Settings still opens through
 ## Fallen
 
 - **Härtung der Units** (`docs/systemd-hardening.md`): Kindprozesse erben die Sandbox ihrer Unit. (1) Ein Fenster nie
-  als Kind von `dictate-ui` starten, nur über `niri::spawn_at` (das Einstellungsfenster: `pal_exec::settings_launch`,
+  als Kind von `dictate-ui` starten, nur über `niri::spawn_at` (das Einstellungsfenster: `dictate_gtk_kit::programs::settings_launch`,
   auch für „Settings“ in den Panels); ein Kind hätte einen nur lesbaren Heimatordner und kein Netz. (2) Ein neues
   Programm im Katalog der Diagnose oder ein neuer Kurzläufer der Palette kommt in `tests/systemd/programs.py` und muss
   dort ohne und unter der Unit gleich antworten (so fielen `ip`/`ping` am Filter und `findmnt`/`lsblk`/`ss` im

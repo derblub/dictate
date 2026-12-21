@@ -29,6 +29,7 @@
 //! notice for a missing daemon and the placement math of the floating window. No GTK, so the automata of the panels and
 //! their unit tests use them without a GTK library; the GTK window itself is in `dictate-gtk-panel`.
 
+use serde_json::Value;
 use std::time::Duration;
 
 /// Der Wartezustand beim Lesen der Markierung erscheint erst nach dieser Zeit (kurze Grabs ohne Flackern)
@@ -36,6 +37,62 @@ pub const SHOW_DELAY: Duration = Duration::from_millis(150);
 
 /// Meldung des Daemons, wenn er fehlt (gleicher Text wie im CLI)
 pub const DAEMON_DOWN: &str = "The dictate daemon is not running";
+
+/// Kennzeichen der Meldung `diagnose::service::UNKNOWN_SESSION` („Unknown or expired diagnosis, collect again“)
+pub const UNKNOWN_SESSION_MARK: &str = "unknown or expired";
+
+/// Fehler eines Aufrufs an den Daemon oder ein Werkzeug (`Debug` nur die Art, die Meldung kann Namen tragen); geteilt von
+/// den Panels der Diagnose und der Palette
+#[derive(Clone, PartialEq, Eq)]
+pub enum CallErr {
+    DaemonDown,
+    Timeout,
+    /// Der Daemon hat abgebrochen (`cancelled`)
+    Cancelled,
+    /// Meldung des Daemons oder der Verbindung (nie loggen: kann Namen tragen)
+    Failed(String),
+}
+
+impl CallErr {
+    /// Der Daemon kennt die Sitzung nicht (mehr)
+    pub fn unknown_session(&self) -> bool {
+        matches!(self, CallErr::Failed(m) if m.to_lowercase().contains(UNKNOWN_SESSION_MARK))
+    }
+
+    /// Aus einer Antwortzeile mit `ok: false`
+    pub fn from_reply(v: &Value) -> CallErr {
+        if v["cancelled"] == true {
+            return CallErr::Cancelled;
+        }
+        CallErr::Failed(v["error"].as_str().unwrap_or("command failed").to_string())
+    }
+
+    /// Text für das Overlay
+    pub fn message(&self) -> String {
+        match self {
+            CallErr::DaemonDown => DAEMON_DOWN.to_string(),
+            CallErr::Timeout => "dictate did not answer in time".to_string(),
+            CallErr::Cancelled => "Cancelled".to_string(),
+            CallErr::Failed(m) => m.clone(),
+        }
+    }
+
+    /// Art fürs Log (ohne Text)
+    pub fn kind(&self) -> &'static str {
+        match self {
+            CallErr::DaemonDown => "daemon down",
+            CallErr::Timeout => "timeout",
+            CallErr::Cancelled => "cancelled",
+            CallErr::Failed(_) => "refused",
+        }
+    }
+}
+
+impl std::fmt::Debug for CallErr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CallErr({})", self.kind())
+    }
+}
 
 /// Taste nach `gdk::Key::name()` (X-Keysym-Namen) samt Modifikatoren
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -122,6 +179,26 @@ pub fn shift_into_view(p: &Placement, height: i32) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    /// `CallErr` moved here from `dictate-ui::diag_panel` (block 10a): the replies, the log kind (never the text) and
+    /// the expired-session mark behave as before
+    #[test]
+    fn call_errors_keep_their_replies_kinds_and_texts() {
+        assert_eq!(CallErr::from_reply(&json!({"ok": false, "cancelled": true})), CallErr::Cancelled);
+        assert_eq!(CallErr::from_reply(&json!({"ok": false, "error": "no way"})), CallErr::Failed("no way".into()));
+        assert_eq!(CallErr::from_reply(&json!({"ok": false})), CallErr::Failed("command failed".into()));
+        assert_eq!(CallErr::DaemonDown.message(), DAEMON_DOWN);
+        assert_eq!(CallErr::Timeout.message(), "dictate did not answer in time");
+        assert_eq!(CallErr::Cancelled.message(), "Cancelled");
+        assert_eq!(CallErr::Failed("unit foo".into()).message(), "unit foo");
+        let secret = CallErr::Failed("window title of a secret".into());
+        assert_eq!(secret.kind(), "refused");
+        assert_eq!(format!("{secret:?}"), "CallErr(refused)", "Debug names the kind, never the text");
+        assert!(CallErr::Failed("Unknown or expired diagnosis, collect again".into()).unknown_session());
+        assert!(!CallErr::Failed("something else".into()).unknown_session());
+        assert!(!CallErr::DaemonDown.unknown_session());
+    }
 
     #[test]
     fn shifts_up_only_by_the_overflow() {

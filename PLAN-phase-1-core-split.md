@@ -1164,6 +1164,27 @@ use the documented diagnosis request before the diagnosis leaves.
       out of `dictate-settings` and `dictate-egui-kit` in `workspace` builds (9c-2a decision of 19.12.2026); moving the
       two `std::fs` path checks into `dictate-gtk-kit` so `dictate-palette-panel` can enforce PR #104 `N6`'s `deny-src`
       on `std::fs`; `tests/test_dir` `Drop` guards (9c-1 PR #94); full request wiping (PR #99 `S1`, PR #104 `N5`).
+    - **Status of 10a (21.12.2026): PR #106.** Code complete, no behaviour change.
+      - `src/private_file.rs` is now `dictate_socket::private_file` (two unit tests added; the root file re-exports it
+        until the palette and the diagnosis have left the crate). The `dictate-socket` allow list is unchanged.
+      - `CallErr` is `dictate_gtk_kit::panel::CallErr` (with `UNKNOWN_SESSION_MARK`); `Exe`, `Programs`, `Launch`,
+        `settings_launch`, `is_abs_dir` and `ENV` are `dictate_gtk_kit::programs`. The tests of the search path moved with
+        them, plus a test that the module contains no process start; `no_shell_anywhere` scans the file as part of the kit.
+        `Launch::new` and `Exe::arg` became `pub` (an `Exe` still comes only from `Programs`). `Programs::session()` is
+        empty only in the unit tests of the kit itself; no other unit test calls it. The root crate got `dictate-gtk-kit`
+        as a dev dependency for `palette::ui_mirror` (no new package in `Cargo.lock`).
+      - `src/tool.rs` wipes the whole copy of a forwarded request with `dictate_socket::panel::wipe_value`. A request of a
+        caller that named its own socket (`Target::Socket`) is not copied, so that caller still wipes its own request.
+        The test `the_copy_of_a_forwarded_request_is_wiped_in_every_field` fails with the wipe skipped and with the old
+        `text`-only wipe (both probes run, then reverted).
+      - Separate commit: the flaky recorder test `test_an_upload_past_its_deadline_gets_408_not_an_error` (the receiver
+        answers 408 and closes while the client still sends) is deterministic; five `check.sh --only recorder` runs green.
+      - Review of 10a (Opus, 21.12.2026) fixed in the same PR: the shared test helper is strict again (S1); the copy is
+        wiped by a drop guard on every way out, tests for `Missing`, `ok:false` and a panic (S2); the request line is
+        serialised into one exactly sized buffer that is wiped on drop (S3); the recorder server reads and drops the rest of
+        an unread body for at most 2 seconds after a refusal, so a proxy gets the 408 and not a reset (S4);
+        `no_shell_anywhere` allows `Launch::new(` only in `pal_exec.rs` and `programs.rs` and `Programs::session(` only in
+        `main.rs` (N2, N3). The requirement from N1 is in 10b-2.
   - **10b-1 — Service crate skeleton, read-only config reader, units and probes** (~0.5 to 1 session; ~700 to 1,000
     changed lines; medium risk):
     - *Goal:* create `crates/dictate-palette` (in both `members` and `default-members`), add its standalone read-only
@@ -1220,6 +1241,14 @@ use the documented diagnosis request before the diagnosis leaves.
       tests (PR #92 `N1`); `TempDir` `Drop` guards (PR #94); negative deps probe (`dictate-palette -> dictate-actions`
       and `dictate-palette -> gtk4*` refused). **Security review (Opus, nox decision)** after `10b-2` on the service,
       state writes, request wiping and unit.
+    - *Requirement (review of 10a, N1, nox 21.12.2026):* callers wipe only the text, not the whole request, today
+      (`text_tool::rewrite`, `AiTest` and `forward_actions` clear only `"text"`). `Target::Socket` hands the caller's own
+      `Value` to the program without a copy, and `tool.rs` wipes only the copy it makes for `Target::Session`. So every
+      caller that forwards a `pal_*` request in `10b-2` (`PalResolve`, `PalAsk`, `PalChosen`, `PalSourcesRefresh`,
+      `PalFrecencyClear`) must wipe its own `Value` with `dictate_socket::panel::wipe_value` on **both** target paths and
+      on every way out (a drop guard), with a test for each path that reads the value after the call. The same goes for
+      the line that `forward_actions` builds with `req.to_line()` (a growing `String`, as `RequestLine` in `tool.rs`
+      avoids): it moves to the sized buffer there or in `10b-2`.
   - **10c-1 — Panel session on `ui.sock` for `kind = "palette"`** (~1 session; ~1,100 to 1,500 changed lines; high risk,
     Opus):
     - *Goal:* extend `dictate_socket::panel` and `dictate-ui`'s `panel_link`/`launch`/`app` to support `kind = "palette"`

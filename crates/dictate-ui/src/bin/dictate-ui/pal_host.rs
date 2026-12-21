@@ -31,7 +31,7 @@
 //! - **Fenster ohne eigenes Panel:** `windows` nennt kein Fenster mit `app_id` `dictate-panel` **und** der PID dieses
 //!   Prozesses (Sicherheitsregel 2); der Ausführer kann es darum nie treffen.
 //! - **Kurzläufer** (`pactl`, `playerctl`, `systemctl`, `noctalia msg`): [`run_child`] ist die **einzige** Stelle in
-//!   `dictate-ui`, die ein Programm mit nicht festem Namen startet, und nimmt nur `ui::pal_exec::Exe` (absoluter Pfad
+//!   `dictate-ui`, die ein Programm mit nicht festem Namen startet, und nimmt nur `dictate_gtk_kit::programs::Exe` (absoluter Pfad
 //!   aus dem Suchpfad, nie Text aus Eingabe oder Modell; Test `no_shell_anywhere` in `primary.rs`). Kein stdin, Frist
 //!   [`RUN_TIMEOUT`], danach `kill`; Ausgaben begrenzt; ein Enkel, der die Rohre offen hält, hält den Aufrufer nicht
 //!   auf. Die Fehlerausgabe erscheint nur als erste Zeile im Overlay, nie im Log.
@@ -43,7 +43,8 @@
 use crate::niri;
 use crate::panel::APP_ID;
 use crate::ui::pal_context::{self, Own};
-use crate::ui::pal_exec::{Exe, Host, Launch, NiriOp, RunResult};
+use crate::ui::pal_exec::{Host, NiriOp, RunResult};
+use dictate_gtk_kit::programs::{Exe, Launch};
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -231,7 +232,8 @@ pub fn run_child(exe: &Exe, args: &[&str], timeout: Duration) -> RunResult {
 mod tests {
     use super::*;
     use crate::test_dir::{TestDir, TestPath};
-    use crate::ui::pal_exec::{execute, Candidate, ExecCtx, Outcome, Programs};
+    use crate::ui::pal_exec::{execute, Candidate, ExecCtx, Outcome};
+    use dictate_gtk_kit::programs::Programs;
     use serde_json::json;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::fs::PermissionsExt;

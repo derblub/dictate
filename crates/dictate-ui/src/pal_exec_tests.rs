@@ -32,6 +32,7 @@ use crate::test_dir::TestDir;
 use serde_json::json;
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::os::unix::fs::PermissionsExt;
 use std::rc::Rc;
 
 /// Ordner mit Fake-Programmen (leere ausführbare Dateien; gestartet wird hier nichts), einmal je Testlauf: die Tests
@@ -798,20 +799,15 @@ fn candidates_ignore_search_terms_and_reject_unknown_intents() {
 }
 
 #[test]
-fn programs_come_only_from_the_given_search_path() {
-    // in Tests sieht die Sitzung keinen Ordner (nie die echten Programme)
-    assert_eq!(Programs::session(), Programs::with_dirs([]));
-    assert!(Programs::session().find("sh").is_none());
-    let dir = bin_dir();
-    let not_utf8 = PathBuf::from(std::ffi::OsStr::from_bytes(b"/tmp/dictate-\xff"));
-    let p = Programs::with_dirs([PathBuf::from("relative"), not_utf8.clone(), dir.clone(), dir.clone()]);
-    assert_eq!(p, Programs::with_dirs([dir.clone()]));
-    assert!(!is_abs_dir(&not_utf8));
-    assert_eq!(p.find("pactl").unwrap().path(), dir.join("pactl"));
-    assert!(p.find("noexec").is_none());
-    assert!(p.find("").is_none());
-    assert!(p.find("pa\0ctl").is_none());
-    assert!(p.find("../pactl").is_none());
+fn argv_of_desktop_entries_is_bounded() {
+    // the search path itself (`Programs`, `Exe`, `is_abs_dir`) is tested in `dictate-gtk-kit::programs` (block 10a)
     assert!(valid_argv(&["a".into()]));
     assert!(!valid_argv(&[]));
+    assert!(!valid_argv(&["".into()]));
+    assert!(!valid_argv(&["a\0b".into()]));
+    assert!(!valid_argv(&vec!["a".to_string(); MAX_ARGV + 1]));
+    // the overlay resolves through the shared search path: a program in the given folder, nothing from outside it
+    let programs = Programs::with_dirs([bin_dir()]);
+    assert_eq!(programs.find("pactl").unwrap().path(), bin_dir().join("pactl"));
+    assert!(programs.find("noexec").is_none());
 }

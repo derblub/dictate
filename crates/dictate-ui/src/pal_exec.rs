@@ -67,16 +67,15 @@
 //! sind kurz, englisch und für das Overlay; sie können Programmnamen und Ordner nennen, nie Eingabe oder Kontext.
 
 use serde::Deserialize;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use super::pal_url;
+// Suchpfad, `Exe` und `Launch` liegen seit Block 10a in `dictate-gtk-kit` (auch `app.rs` startet damit das
+// Einstellungsfenster)
+use dictate_gtk_kit::programs::{is_abs_dir, settings_launch, Exe, Launch, Programs, ENV};
 
 /// Höchstens so viele argv-Einträge aus einem Desktop-Eintrag (wie `palette_exec.lua`)
 pub const MAX_ARGV: usize = 128;
-/// Der einzige fest verdrahtete absolute Pfad: Start in einem Arbeitsordner (niri `Spawn` kennt keinen)
-pub const ENV: &str = "/usr/bin/env";
 /// Wie ein Terminal der automatischen Wahl seinen Arbeitsordner bekommt (zusätzlich zu `env -C`, das jedes Terminal
 /// erbt, das einen neuen Prozess startet: Terminals mit einem Server oder einer laufenden Instanz nehmen sonst deren
 /// Ordner)
@@ -343,132 +342,13 @@ impl Candidate {
     }
 }
 
-// --- Programme ----------------------------------------------------------------------------------------------------
-
-/// Ein ausführbares Programm mit absolutem Pfad; entsteht nur in [`Programs`]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Exe(PathBuf);
-
-impl Exe {
-    pub fn path(&self) -> &Path {
-        &self.0
-    }
-
-    fn arg(&self) -> String {
-        self.0.to_string_lossy().into_owned()
-    }
-}
-
-/// Die eine Naht für Programme: Suchpfad, über den der Ausführer jedes Programm zu einem absoluten Pfad auflöst.
-/// Wird einmal oben erzeugt ([`Programs::session`] oder ein Testordner) und durchgereicht
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Programs {
-    dirs: Vec<PathBuf>,
-    /// Shell des Users (`SHELL`) für „Projekt öffnen“ ohne `palette.project_command`; `None` = `sh` im Suchpfad
-    shell: Option<PathBuf>,
-}
-
-fn is_executable(p: &Path) -> bool {
-    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-}
-
-impl Programs {
-    /// `PATH` und `SHELL` dieser Sitzung (nur absolute Ordner bzw. ein absoluter Pfad; systemd setzt `SHELL` auch für
-    /// Dienste des Users). In den Unit-Tests leer: dort findet nichts ein echtes Programm
-    pub fn session() -> Programs {
-        #[cfg(not(test))]
-        let (path, shell) = (std::env::var_os("PATH").unwrap_or_default(), std::env::var_os("SHELL").map(PathBuf::from));
-        #[cfg(test)]
-        let (path, shell) = (std::ffi::OsString::new(), None);
-        Programs { shell, ..Programs::with_dirs(std::env::split_paths(&path)) }
-    }
-
-    /// Eigene Shell des Users (Tests): ein absoluter Pfad oder ein Name im Suchpfad; nicht ausführbar = `sh`
-    pub fn with_shell(self, shell: impl Into<PathBuf>) -> Programs {
-        Programs { shell: Some(shell.into()), ..self }
-    }
-
-    /// Eigener Suchpfad (Tests, Ordner mit Fake-Programmen); relative Ordner zählen nicht, ebenso Ordner, deren Pfad
-    /// kein UTF-8 ist (argv an niri ist Text: ein verlustbehaftet umgewandelter Pfad träfe kein Programm, und niri
-    /// meldete trotzdem `Handled`)
-    pub fn with_dirs(dirs: impl IntoIterator<Item = PathBuf>) -> Programs {
-        let mut out: Vec<PathBuf> = Vec::new();
-        for d in dirs {
-            if d.is_absolute() && d.to_str().is_some() && !out.contains(&d) {
-                out.push(d);
-            }
-        }
-        Programs { dirs: out, shell: None }
-    }
-
-    /// Absoluter Pfad eines ausführbaren Programms: ein Name im Suchpfad oder ein absoluter Pfad; ein relativer Pfad
-    /// mit `/` gilt nie
-    pub fn find(&self, name: &str) -> Option<Exe> {
-        if name.is_empty() || name.contains('\0') {
-            return None;
-        }
-        if name.contains('/') {
-            let p = Path::new(name);
-            return (p.is_absolute() && is_executable(p)).then(|| Exe(p.to_path_buf()));
-        }
-        self.dirs.iter().map(|d| d.join(name)).find(|p| is_executable(p)).map(Exe)
-    }
-
-    /// Die Shell des Users für ein Terminal ohne eigenen Befehl: `SHELL`, falls absolut und ausführbar, sonst `sh` im
-    /// Suchpfad. Sie bekommt nie einen Befehlstext (`-c`), sie ist nur das Programm im Terminal
-    pub fn shell(&self) -> Option<Exe> {
-        match &self.shell {
-            Some(s) if s.to_str().is_some() => self.find(&s.to_string_lossy()).or_else(|| self.find("sh")),
-            _ => self.find("sh"),
-        }
-    }
-
-    /// `/usr/bin/env`, falls ausführbar
-    pub fn env(&self) -> Option<Exe> {
-        let p = Path::new(ENV);
-        is_executable(p).then(|| Exe(p.to_path_buf()))
-    }
-}
-
 /// argv aus einem Desktop-Eintrag: 1 bis [`MAX_ARGV`] Einträge, kein NUL, `argv[0]` nicht leer
 pub fn valid_argv(argv: &[String]) -> bool {
     !argv.is_empty() && argv.len() <= MAX_ARGV && argv.iter().all(|a| !a.contains('\0')) && !argv[0].is_empty()
 }
 
-/// Absoluter, lesbarer Ordner
-fn is_abs_dir(p: &Path) -> bool {
-    p.is_absolute() && p.to_str().is_some() && !p.as_os_str().as_bytes().contains(&0) && std::fs::read_dir(p).is_ok()
-}
-
 fn dir_arg(p: &Path) -> String {
     p.to_string_lossy().into_owned()
-}
-
-/// Ein Start über niri `Spawn`: `argv[0]` ist immer ein absoluter Pfad aus [`Programs`]. Entsteht nur hier
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Launch(Vec<String>);
-
-impl Launch {
-    fn new(exe: &Exe, args: impl IntoIterator<Item = String>) -> Launch {
-        Launch(std::iter::once(exe.arg()).chain(args).collect())
-    }
-
-    pub fn argv(&self) -> &[String] {
-        &self.0
-    }
-
-    pub fn into_argv(self) -> Vec<String> {
-        self.0
-    }
-}
-
-/// Start des Einstellungsfensters, auf Wunsch auf einer Seite aus [`SETTINGS_PAGES`]; `None`: `dictate-settings` ist
-/// nicht im Suchpfad. Für die Palette und für „Settings“ in den Panels: das Fenster startet immer über niri, nie als
-/// Kindprozess von `dictate-ui` (es erbte sonst die Härtung von `dictate-ui.service` und könnte weder Modelle laden
-/// noch einen Browser öffnen, docs/systemd-hardening.md)
-pub fn settings_launch(programs: &Programs, page: Option<&'static str>) -> Option<Launch> {
-    let exe = programs.find("dictate-settings")?;
-    Some(Launch::new(&exe, page.map(|p| vec!["--page".to_string(), p.to_string()]).unwrap_or_default()))
 }
 
 // --- Wirt -----------------------------------------------------------------------------------------------------------

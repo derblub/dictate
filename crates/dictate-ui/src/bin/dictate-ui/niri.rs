@@ -48,8 +48,9 @@
 //! Socket-Pfad; [`socket`] liefert in den Unit-Tests keinen (die Shell läuft oft in der echten Sitzung).
 
 use crate::ui::pal_context::{NiriWindow, NiriWorkspace};
-use crate::ui::pal_exec::{ColumnDisplay, Launch, NiriOp};
+use crate::ui::pal_exec::{ColumnDisplay, NiriOp};
 use dictate_gtk_kit::panel::Placement;
+use dictate_gtk_kit::programs::Launch;
 use niri_ipc::{Action, Request, Response, WorkspaceReferenceArg};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -283,7 +284,7 @@ pub fn run_op_at(path: &Path, op: NiriOp) -> Result<(), String> {
 }
 
 /// Der einzige Start über niri (`Spawn`, Vorlage E10; nie `SpawnSh`): `argv[0]` ist ein absoluter Pfad aus
-/// `ui::pal_exec::Programs`. niri meldet einen Startfehler nicht (`Handled` auch ohne Programm, Spike E10)
+/// `dictate_gtk_kit::programs::Programs`. niri meldet einen Startfehler nicht (`Handled` auch ohne Programm, Spike E10)
 pub fn spawn_at(path: &Path, launch: Launch) -> Result<(), String> {
     handled(path, Action::Spawn { command: launch.into_argv() })
 }

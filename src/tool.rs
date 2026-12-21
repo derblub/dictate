@@ -175,18 +175,42 @@ impl Target {
 
     /// Runs `f` with the socket and the request, which names the daemon's file for the program of the session.
     fn with_socket(&self, req: &Value, f: impl FnOnce(&Path, &Value) -> Result<Value, Failure>) -> Result<Value, Failure> {
+        self.with_socket_then(req, f, |_| {})
+    }
+
+    /// [`Target::with_socket`], and `then` sees the copy of the request that went to the program of the session when the
+    /// copy has been wiped, on the way out of the call by any path (the tests look at it there; nothing else does).
+    ///
+    /// The copy is wiped as a whole ([`dictate_socket::panel::wipe_value`]), every string in it at any depth: a program
+    /// takes whatever fields its requests have, and not only `text` (block 10a: `pal_resolve` and `pal_ask` carry the
+    /// typed `input` and the `context` with window titles). A field that a later request adds is covered without a change
+    /// here. A drop guard ([`Wiped`]) does it, so it holds for every way out: a reply, any [`Failure`], an early return
+    /// with `?` that a later change adds, and a panic in `f`. The request of a caller that named its own socket
+    /// ([`Target::Socket`]) is the caller's; it wipes it.
+    fn with_socket_then(&self, req: &Value, f: impl FnOnce(&Path, &Value) -> Result<Value, Failure>, then: impl FnOnce(&Value)) -> Result<Value, Failure> {
         match self {
             Target::Socket(p) => f(p, req),
             Target::Session { sock, config } => {
-                let mut req = req.clone();
-                name_config(&mut req, config);
-                let r = f(sock, &req);
-                if let Some(Value::String(t)) = req.get_mut("text") {
-                    dictate_guard::wipe(t);
-                }
-                r
+                let mut copy = Wiped { value: req.clone(), then: Some(then) };
+                name_config(&mut copy.value, config);
+                f(sock, &copy.value)
             }
             Target::Off(f) => Err(f.clone()),
+        }
+    }
+}
+
+/// A copy of a request that is wiped when it drops, whatever way the call ends; `then` sees it after the wipe.
+struct Wiped<F: FnOnce(&Value)> {
+    value: Value,
+    then: Option<F>,
+}
+
+impl<F: FnOnce(&Value)> Drop for Wiped<F> {
+    fn drop(&mut self) {
+        dictate_socket::panel::wipe_value(&mut self.value);
+        if let Some(then) = self.then.take() {
+            then(&self.value);
         }
     }
 }
@@ -253,11 +277,9 @@ pub fn exchange_as(
         Err(e) => return Err(Failure::Other(format!("no peer credentials: {e}"))),
     }
     stream.set_write_timeout(Some(WRITE)).map_err(|e| Failure::Other(e.to_string()))?;
-    let mut line = req.to_string();
-    line.push('\n');
-    let sent = stream.write_all(line.as_bytes());
-    dictate_guard::wipe(&mut line);
-    sent.map_err(|e| Failure::Other(e.to_string()))?;
+    // the one copy of the request line, sized exactly, wiped when it drops (every way out of this function)
+    let line = RequestLine::new(req);
+    stream.write_all(line.bytes()).map_err(|e| Failure::Other(e.to_string()))?;
     let mut reader = Lines { stream, buf: Vec::new(), deadline: Instant::now() + wait };
     loop {
         let mut raw = reader.next(cancel)?;
@@ -295,6 +317,54 @@ pub fn exchange_as(
             }
         }
     }
+}
+
+/// The request line (the request as JSON and a newline) in one buffer that never grows while it is written, and is wiped
+/// when it drops (review of 10a, S3). `Value::to_string` starts with an empty `String` and doubles it while serde writes,
+/// so each growth freed the old block with a prefix of the request (`input`, window titles) unwiped, and `push('\n')`
+/// could reallocate once more. Here the size is counted first, so exactly one block ever holds the request.
+struct RequestLine(Vec<u8>);
+
+impl RequestLine {
+    fn new(req: &Value) -> RequestLine {
+        let mut buf = Vec::with_capacity(request_line_len(req));
+        RequestLine::write_into(&mut buf, req);
+        RequestLine(buf)
+    }
+
+    /// Writes the line into `buf`, which holds `request_line_len(req)` bytes of capacity already: no reallocation
+    fn write_into(buf: &mut Vec<u8>, req: &Value) {
+        // a `Value` always serialises: its keys are strings
+        let _ = serde_json::to_writer(&mut *buf, req);
+        buf.push(b'\n');
+    }
+
+    fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Drop for RequestLine {
+    fn drop(&mut self) {
+        dictate_guard::wipe_bytes(&mut self.0);
+    }
+}
+
+/// Bytes of the request line: the JSON of `req` counted without storing it, plus the newline.
+fn request_line_len(req: &Value) -> usize {
+    struct Count(usize);
+    impl Write for Count {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0 += b.len();
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut n = Count(0);
+    let _ = serde_json::to_writer(&mut n, req);
+    n.0 + 1
 }
 
 /// The text of a `delta` line: an object whose only key is `delta`, with a string. Anything else gives `None` (and is
@@ -430,5 +500,151 @@ mod tests {
             assert!(matches!(r, Err(Failure::Other(_))), "{tag}: {r:?}");
             assert_eq!(got, [r#"{"delta":"a"}"#], "{tag}");
         }
+    }
+
+    /// The request of a program of the session is sent from a copy, and the copy is wiped as a whole afterwards (block
+    /// 10a): `pal_resolve` and `pal_ask` carry the typed `input` and the `context` (window titles) outside of `text`, and
+    /// strings in arrays and objects at any depth count as well. `then` sees the copy after the call.
+    #[test]
+    fn the_copy_of_a_forwarded_request_is_wiped_in_every_field() {
+        let (sock, _dir, t) = program("wipe-all", vec![r#"{"ok":true}"#.into()]);
+        let target = Target::Session { sock, config: PathBuf::from("/tmp/dictate-config.toml") };
+        let req = json!({
+            "cmd": "pal_resolve",
+            "input": "open my tax return",
+            "context": {
+                "windows": [{"id": 4, "title": "Tax return 2026 - Firefox", "app_id": "firefox"}],
+                "workspaces": [{"id": 1, "name": "private mail"}],
+                "focused": {"title": "secret.txt - Editor", "nested": {"deep": ["very deep string"]}}
+            },
+            "text": "selected words",
+            "limit": 5,
+            "flag": true,
+            "none": null
+        });
+        let mut after = None;
+        let r = target.with_socket_then(
+            &req,
+            |sock, sent| {
+                // the program gets everything unchanged, and the daemon's file besides
+                assert_eq!(sent["input"], "open my tax return");
+                assert_eq!(sent["context"]["windows"][0]["title"], "Tax return 2026 - Firefox");
+                assert_eq!(sent["context"]["focused"]["nested"]["deep"][0], "very deep string");
+                assert_eq!(sent["config"], "/tmp/dictate-config.toml");
+                request(sock, sent, Duration::from_secs(5), None)
+            },
+            |copy| after = Some(copy.clone()),
+        );
+        t.join().unwrap();
+        assert_eq!(r, Ok(json!({})));
+        // every string is gone, the numbers, booleans, null and the names of the keys stay
+        assert_eq!(
+            after.unwrap(),
+            json!({
+                "cmd": "",
+                "input": "",
+                "context": {
+                    "windows": [{"id": 4, "title": "", "app_id": ""}],
+                    "workspaces": [{"id": 1, "name": ""}],
+                    "focused": {"title": "", "nested": {"deep": [""]}}
+                },
+                "text": "",
+                "limit": 5,
+                "flag": true,
+                "none": null,
+                "config": ""
+            })
+        );
+        // the caller's own request is not touched: the copy was wiped, not the original
+        assert_eq!(req["input"], "open my tax return");
+    }
+
+    /// The request line is written into one buffer of exactly the needed size: capacity and address are the same before
+    /// and after the write, so no earlier block with a prefix of the request was freed unwiped (review of 10a, S3).
+    #[test]
+    fn the_request_line_is_written_without_reallocation() {
+        let req = json!({"cmd": "pal_resolve", "input": "x".repeat(12000), "context": {"windows": (0..200).map(|i| json!({"id": i, "title": format!("window title number {i}")})).collect::<Vec<_>>()}});
+        let expected = {
+            let mut s = req.to_string();
+            s.push('\n');
+            s
+        };
+        let n = request_line_len(&req);
+        assert_eq!(n, expected.len());
+        assert!(n > 16 << 10, "big enough that a growing String would have reallocated several times");
+        let mut buf = Vec::with_capacity(n);
+        let (cap, ptr) = (buf.capacity(), buf.as_ptr());
+        RequestLine::write_into(&mut buf, &req);
+        assert_eq!(buf, expected.as_bytes());
+        assert_eq!((buf.capacity(), buf.as_ptr()), (cap, ptr), "the write reallocated");
+        // the type itself: the buffer has exactly the size of the line
+        let line = RequestLine::new(&req);
+        assert_eq!((line.bytes().len(), line.0.capacity()), (n, n));
+    }
+
+    /// A request that goes to the program of the session, with strings at several depths
+    fn secret_request() -> Value {
+        json!({"cmd": "pal_ask", "input": "open my tax return", "context": {"windows": [{"id": 4, "title": "Tax return 2026"}]}, "text": "selected words"})
+    }
+
+    /// The copy as `then` saw it after the wipe: every string empty, the rest as it was
+    fn assert_wiped(after: &Value) {
+        assert_eq!(
+            after,
+            &json!({"cmd": "", "input": "", "context": {"windows": [{"id": 4, "title": ""}]}, "text": "", "config": ""}),
+            "the copy must hold no string after the call"
+        );
+    }
+
+    /// The wipe does not depend on how the call ends (review of 10a, S2): a missing socket, an `ok: false` answer and a
+    /// panic in the call each leave a wiped copy.
+    #[test]
+    fn the_copy_is_wiped_when_the_call_fails() {
+        let config = PathBuf::from("/tmp/dictate-config.toml");
+        // no program behind the socket: `Failure::Missing`
+        let dir = PrivateDir(std::env::temp_dir().join(format!("dictate-tool-test-{}-missing", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::DirBuilder::new().mode(0o700).create(&dir.0).unwrap();
+        let target = Target::Session { sock: dir.0.join("none.sock"), config: config.clone() };
+        let mut after = None;
+        let r = target.with_socket_then(&secret_request(), |sock, sent| request(sock, sent, Duration::from_secs(5), None), |c| after = Some(c.clone()));
+        assert_eq!(r, Err(Failure::Missing));
+        assert_wiped(&after.expect("then ran"));
+
+        // the program answers `ok: false`: `Failure::Answer`
+        let (sock, _dir, t) = program("wipe-refused", vec![r#"{"ok":false,"error":"nope"}"#.into()]);
+        let target = Target::Session { sock, config: config.clone() };
+        let mut after = None;
+        let r = target.with_socket_then(&secret_request(), |sock, sent| request(sock, sent, Duration::from_secs(5), None), |c| after = Some(c.clone()));
+        t.join().unwrap();
+        assert_eq!(r, Err(Failure::Answer("nope".into())));
+        assert_wiped(&after.expect("then ran"));
+
+        // a panic in the call (for example in a relay closure) unwinds past the caller: the guard still wipes
+        let target = Target::Session { sock: dir.0.join("none.sock"), config };
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let seen_by_then = seen.clone();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = target.with_socket_then(
+                &secret_request(),
+                |_, sent| {
+                    assert_eq!(sent["input"], "open my tax return");
+                    panic!("the relay of a caller panicked")
+                },
+                move |c| *seen_by_then.lock().unwrap() = Some(c.clone()),
+            );
+        }));
+        assert!(unwound.is_err());
+        assert_wiped(seen.lock().unwrap().as_ref().expect("then ran during the unwind"));
+    }
+
+    /// A refused target sends nothing, so there is no copy and nothing to wipe.
+    #[test]
+    fn a_target_without_a_program_sends_and_copies_nothing() {
+        let target = Target::Off(Failure::Missing);
+        let mut called = false;
+        let r = target.with_socket_then(&json!({"input": "x"}), |_, _| Ok(json!({})), |_| called = true);
+        assert_eq!(r, Err(Failure::Missing));
+        assert!(!called);
     }
 }
