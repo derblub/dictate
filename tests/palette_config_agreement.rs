@@ -56,11 +56,19 @@ fn same(toml: &str) {
             assert_eq!(x.model_for(&p.ai), y.model_for(&d.ai), "{toml}");
         }
         (Err(d), Err(p)) => {
-            // the program names the field of a failed check as dictation does; for a value of the wrong type only the
-            // section (dictation's message quotes the value)
-            let field = d.downcast_ref::<dictate::config::ConfigError>().map(|e| e.field.clone()).unwrap_or_default();
-            let section = field.split(['.', '[']).next().unwrap_or_default().to_string();
-            assert!(p.starts_with(&format!("{field}: ")) || (!section.is_empty() && p.starts_with(&section)), "{toml}: dictation {d:#}, program {p}");
+            // the program names the field of a failed check exactly as dictation does ("palette.project_roots[1]: ...")
+            let e = d.downcast_ref::<dictate::config::ConfigError>().unwrap_or_else(|| panic!("{toml}: dictation refused it with {d:#}"));
+            let section = e.field.split(['.', '[']).next().unwrap_or_default();
+            if e.msg.starts_with("invalid type") {
+                // a value of the wrong type: dictation's message quotes the value, the program's names only the section
+                assert!(p.starts_with(&format!("{section}: ")) && !p.contains("invalid type"), "{toml}: dictation {d:#}, program {p}");
+            } else if e.msg.starts_with("unknown field") {
+                // dictation has the key in the path (`palette.what`), the program names the section and the key
+                let key = e.field.rsplit('.').next().unwrap_or_default();
+                assert_eq!(p, format!("{section}: unknown field `{key}`"), "{toml}: dictation {d:#}");
+            } else {
+                assert!(p.starts_with(&format!("{}: ", e.field)), "{toml}: dictation {d:#}, program {p}");
+            }
         }
         (d, p) => panic!("{toml}: dictation {:?}, program {:?}", d.map(|_| ()), p.map(|_| ())),
     }
