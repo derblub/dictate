@@ -89,7 +89,10 @@ need_nested() {
 
 step_fmt() { cargo fmt --all --check -- --color never; }
 step_xref() { python3 scripts/module-xref.py --check; }
-step_recorder() { python3 -I tests/speech/test_recorder_server.py; }
+# A bytecode folder per run: CPython trusts a .pyc by the whole second of the source's mtime and its size, so a probe that is
+# written, imported and reverted within one second would leave a cache that the next run uses for the reverted source
+# (review of 10a, re-check R2). `-I` ignores PYTHONPYCACHEPREFIX, `-X pycache_prefix` still works.
+step_recorder() { python3 -I -X pycache_prefix="$RUN/pycache" tests/speech/test_recorder_server.py; }
 step_deps() { tests/deps/run.sh && scripts/check-deps.sh; }
 step_licenses() {
   need cargo-deny || return 1
