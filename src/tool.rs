@@ -457,9 +457,9 @@ mod tests {
         }
     }
 
-    /// A program that reads one request and writes `lines`, then closes; in a private directory of its own, which goes
+    /// A program that reads one request and writes `lines`, then closes (its thread returns the request line it read); in a private directory of its own, which goes
     /// when the returned guard drops.
-    fn program(tag: &str, lines: Vec<String>) -> (PathBuf, PrivateDir, std::thread::JoinHandle<()>) {
+    fn program(tag: &str, lines: Vec<String>) -> (PathBuf, PrivateDir, std::thread::JoinHandle<String>) {
         let dir = std::env::temp_dir().join(format!("dictate-tool-test-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
@@ -472,9 +472,11 @@ mod tests {
             BufReader::new(s.try_clone().unwrap()).read_line(&mut req).unwrap();
             for line in lines {
                 if writeln!(&s, "{line}").is_err() {
-                    return;
+                    break;
                 }
             }
+            // the request line as the program received it, for the tests that compare it
+            req
         });
         (sock, guard, t)
     }
@@ -592,7 +594,7 @@ mod tests {
     }
 
     /// `exchange_as` sends the request through `RequestLine`: exactly one line is built per call, and the program receives
-    /// the bytes of the request and a newline. A revert to `req.to_string()` builds none and fails here, not only in clippy
+    /// the bytes of the request and a newline, compared with what it read. A revert to `req.to_string()` builds none and fails here, not only in clippy
     /// as dead code (review of 10a, re-check R1).
     #[test]
     fn exchange_as_sends_the_request_through_the_sized_line() {
@@ -600,8 +602,10 @@ mod tests {
         let before = LINES_BUILT.with(|n| n.get());
         let req = json!({"cmd": "pal_ask", "input": "x".repeat(20000)});
         let r = exchange_as(&sock, &req, Duration::from_secs(5), None, own_uid(), None);
-        t.join().unwrap();
+        let received = t.join().unwrap();
         assert!(r.is_ok());
+        // the bytes that arrive are the request and a newline, as `serde_json` writes them (review of 10b-1, F6)
+        assert_eq!(received, serde_json::to_string(&req).unwrap() + "\n");
         assert_eq!(LINES_BUILT.with(|n| n.get()) - before, 1, "exchange_as did not build its line with RequestLine");
     }
 
