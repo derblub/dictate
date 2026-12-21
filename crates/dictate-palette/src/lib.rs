@@ -20,6 +20,9 @@
 // it with NVIDIA CUDA (the libraries of the NVIDIA CUDA Toolkit, such as
 // libcudart, libcublas and libcublasLt, and the CUDA driver library libcuda
 // of the NVIDIA driver) (or a modified version of that library), containing
+// parts covered by the terms of the NVIDIA CUDA Toolkit End User License
+// Agreement or the NVIDIA Driver License Agreement, the licensors of this
+// Program grant you additional permission to convey the resulting work.
 
 //! `dictate-palette`: the command palette as a program of its own (phase 1, block 10 of `PLAN-phase-1-core-split.md`,
 //! decision D1 and the split of block 9c-2b). This is the skeleton of block 10b-1: the crate, the socket path, the

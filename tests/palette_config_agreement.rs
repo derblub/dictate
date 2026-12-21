@@ -20,6 +20,9 @@
 // it with NVIDIA CUDA (the libraries of the NVIDIA CUDA Toolkit, such as
 // libcudart, libcublas and libcublasLt, and the CUDA driver library libcuda
 // of the NVIDIA driver) (or a modified version of that library), containing
+// parts covered by the terms of the NVIDIA CUDA Toolkit End User License
+// Agreement or the NVIDIA Driver License Agreement, the licensors of this
+// Program grant you additional permission to convey the resulting work.
 
 //! The reader of `dictate-palette` (`dictate_palette::config`, the program's own types, plan block 9, proposal 2) against
 //! the configuration of dictation (`dictate-config`) on sample files: the same values for every key the program reads,

@@ -20,6 +20,9 @@
 // it with NVIDIA CUDA (the libraries of the NVIDIA CUDA Toolkit, such as
 // libcudart, libcublas and libcublasLt, and the CUDA driver library libcuda
 // of the NVIDIA driver) (or a modified version of that library), containing
+// parts covered by the terms of the NVIDIA CUDA Toolkit End User License
+// Agreement or the NVIDIA Driver License Agreement, the licensors of this
+// Program grant you additional permission to convey the resulting work.
 
 //! The sections of the configuration file of dictation that the palette reads, read-only and again for every request
 //! (plan section 2.4: until block 12 every section has one writer, the daemon, and a change made in the settings window
