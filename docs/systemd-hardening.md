@@ -62,8 +62,9 @@ stays allowed, and `/dev/nvidiactl`, `AF_NETLINK`, writing the state directory, 
 systemd user manager and the system bus are denied (`EACCES`). The tests of the program pass under the unit
 (`tests/systemd/under-unit.py dictate-text -- <test binary>`), and the host name of a provider (`api.anthropic.com`)
 resolves there.
-Two limits remain. The API key file must lie outside `$XDG_RUNTIME_DIR` (closed by `InaccessiblePaths=%t`) and outside
-`/tmp` (`PrivateTmp`): a key that a secret manager places there (as some Home Manager modules do, also behind a symlink
+Two limits remain. The API key file must lie outside `$XDG_RUNTIME_DIR` (closed by `InaccessiblePaths=%t`), outside
+`/tmp` (`PrivateTmp`) and outside `~/.local/state/dictate` (hidden by `InaccessiblePaths=-%S/dictate` since the review of block
+10b-1, F3): a key that a secret manager places there (as some Home Manager modules do, also behind a symlink
 from `~/.config`) is unreadable for the program, which then reports `AI error: cannot read API key file …: Permission
 denied`. And abstract Unix sockets stay reachable: they belong to the network namespace, not to a path, so
 `InaccessiblePaths` does not cover them, and `PrivateNetwork` would take the provider away. Measured under the unit:
@@ -88,6 +89,9 @@ the service starts. The units are socket-activated and start on demand, in pract
 folder, but a program that is already running when `history.jsonl` first appears (a fresh install, or `features.history`
 turned on for the first time) can read it until its next start. Without the `-` a missing folder would keep the service from
 starting at all.
+A related change in the daemon: `history.jsonl` is opened with `O_NOFOLLOW` and its temporary file is created new, so a symlinked
+`history.jsonl` (some dotfile managers make one) now stops the history with an error (`Too many levels of symbolic links`, logged
+with the path only) instead of being followed; the history reads (`scan`, `entries`, `prune`) still follow it.
 
 **`dictate-palette.service`** (with `dictate-palette.socket`, phase 1, block 10b-1) is the command palette. It has the
 hardening of `dictate-actions.service` and one widening: its own state folder, `StateDirectory=dictate-palette` with
