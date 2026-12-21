@@ -175,15 +175,25 @@ impl Target {
 
     /// Runs `f` with the socket and the request, which names the daemon's file for the program of the session.
     fn with_socket(&self, req: &Value, f: impl FnOnce(&Path, &Value) -> Result<Value, Failure>) -> Result<Value, Failure> {
+        self.with_socket_then(req, f, |_| {})
+    }
+
+    /// [`Target::with_socket`], and `then` sees the copy of the request that went to the program of the session once the
+    /// call is over and the copy is wiped (the tests look at it there; nothing else does).
+    ///
+    /// The copy is wiped as a whole ([`dictate_socket::panel::wipe_value`]), every string in it at any depth: a program
+    /// takes whatever fields its requests have, and not only `text` (block 10a: `pal_resolve` and `pal_ask` carry the
+    /// typed `input` and the `context` with window titles). A field that a later request adds is covered without a change
+    /// here. The request of a caller that named its own socket ([`Target::Socket`]) is the caller's; it wipes it.
+    fn with_socket_then(&self, req: &Value, f: impl FnOnce(&Path, &Value) -> Result<Value, Failure>, then: impl FnOnce(&Value)) -> Result<Value, Failure> {
         match self {
             Target::Socket(p) => f(p, req),
             Target::Session { sock, config } => {
                 let mut req = req.clone();
                 name_config(&mut req, config);
                 let r = f(sock, &req);
-                if let Some(Value::String(t)) = req.get_mut("text") {
-                    dictate_guard::wipe(t);
-                }
+                dictate_socket::panel::wipe_value(&mut req);
+                then(&req);
                 r
             }
             Target::Off(f) => Err(f.clone()),
@@ -430,5 +440,72 @@ mod tests {
             assert!(matches!(r, Err(Failure::Other(_))), "{tag}: {r:?}");
             assert_eq!(got, [r#"{"delta":"a"}"#], "{tag}");
         }
+    }
+
+    /// The request of a program of the session is sent from a copy, and the copy is wiped as a whole afterwards (block
+    /// 10a): `pal_resolve` and `pal_ask` carry the typed `input` and the `context` (window titles) outside of `text`, and
+    /// strings in arrays and objects at any depth count as well. `then` sees the copy after the call.
+    #[test]
+    fn the_copy_of_a_forwarded_request_is_wiped_in_every_field() {
+        let (sock, _dir, t) = program("wipe-all", vec![r#"{"ok":true}"#.into()]);
+        let target = Target::Session { sock, config: PathBuf::from("/tmp/dictate-config.toml") };
+        let req = json!({
+            "cmd": "pal_resolve",
+            "input": "open my tax return",
+            "context": {
+                "windows": [{"id": 4, "title": "Tax return 2026 - Firefox", "app_id": "firefox"}],
+                "workspaces": [{"id": 1, "name": "private mail"}],
+                "focused": {"title": "secret.txt - Editor", "nested": {"deep": ["very deep string"]}}
+            },
+            "text": "selected words",
+            "limit": 5,
+            "flag": true,
+            "none": null
+        });
+        let mut after = None;
+        let r = target.with_socket_then(
+            &req,
+            |sock, sent| {
+                // the program gets everything unchanged, and the daemon's file besides
+                assert_eq!(sent["input"], "open my tax return");
+                assert_eq!(sent["context"]["windows"][0]["title"], "Tax return 2026 - Firefox");
+                assert_eq!(sent["context"]["focused"]["nested"]["deep"][0], "very deep string");
+                assert_eq!(sent["config"], "/tmp/dictate-config.toml");
+                request(sock, sent, Duration::from_secs(5), None)
+            },
+            |copy| after = Some(copy.clone()),
+        );
+        t.join().unwrap();
+        assert_eq!(r, Ok(json!({})));
+        // every string is gone, the numbers, booleans, null and the names of the keys stay
+        assert_eq!(
+            after.unwrap(),
+            json!({
+                "cmd": "",
+                "input": "",
+                "context": {
+                    "windows": [{"id": 4, "title": "", "app_id": ""}],
+                    "workspaces": [{"id": 1, "name": ""}],
+                    "focused": {"title": "", "nested": {"deep": [""]}}
+                },
+                "text": "",
+                "limit": 5,
+                "flag": true,
+                "none": null,
+                "config": ""
+            })
+        );
+        // the caller's own request is not touched: the copy was wiped, not the original
+        assert_eq!(req["input"], "open my tax return");
+    }
+
+    /// A refused target sends nothing, so there is no copy and nothing to wipe.
+    #[test]
+    fn a_target_without_a_program_sends_and_copies_nothing() {
+        let target = Target::Off(Failure::Missing);
+        let mut called = false;
+        let r = target.with_socket_then(&json!({"input": "x"}), |_, _| Ok(json!({})), |_| called = true);
+        assert_eq!(r, Err(Failure::Missing));
+        assert!(!called);
     }
 }
