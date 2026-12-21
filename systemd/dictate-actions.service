@@ -50,6 +50,10 @@ MemoryDenyWriteExecute=yes
 # also lie outside %t.
 InaccessiblePaths=%t
 InaccessiblePaths=-/run/dbus
+# The state folder of the daemon and the overlay holds the dictation history (history.jsonl): the program has no business
+# there (review of block 10b-1, F3). The "-" ignores a folder that does not exist; one that is created after the service
+# started stays visible until it restarts (docs/systemd-hardening.md).
+InaccessiblePaths=-%S/dictate
 # Limits: at most 16 connections at a time, each with its thread, a watch thread and a writer of the streamed lines
 # during a call and a thread for the name lookup, plus the thread that clears an expired selection; a request line is at
 # most 1 MiB, a reply at most a few MiB

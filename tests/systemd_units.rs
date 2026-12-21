@@ -25,8 +25,8 @@
 // Program grant you additional permission to convey the resulting work.
 
 //! The three units of the programs without children (`dictate-text`, `dictate-actions`, `dictate-palette`) carry one
-//! hardening, and the palette adds exactly its own state folder and the hiding of the daemon's (review of block 10b-1, F1,
-//! F2, F4). `tests/systemd/probe.py` measures what the options do in a user manager; this test pins the unit files against
+//! hardening, and all three hide the state folder of the daemon (`InaccessiblePaths=-%S/dictate`, F3), and the palette adds exactly its
+//! own state folder (review of block 10b-1, F1, F2, F4). `tests/systemd/probe.py` measures what the options do in a user manager; this test pins the unit files against
 //! each other, so a line that goes missing from one of them (or is added to one) is found without the user manager.
 
 use std::collections::BTreeMap;
@@ -66,11 +66,17 @@ fn text_and_actions_have_the_same_hardening() {
 }
 
 #[test]
+fn the_programs_hide_the_state_folder_of_the_daemon() {
+    for unit in ["dictate-text", "dictate-actions", "dictate-palette"] {
+        assert!(hardening(unit).contains(&"InaccessiblePaths=-%S/dictate".to_string()), "{unit}");
+    }
+}
+
+#[test]
 fn the_palette_is_the_actions_hardening_plus_its_own_state_folder() {
     let mut expected = hardening("dictate-actions");
     expected.push("StateDirectory=dictate-palette".into());
     expected.push("StateDirectoryMode=0700".into());
-    expected.push("InaccessiblePaths=-%S/dictate".into());
     expected.sort();
     assert_eq!(hardening("dictate-palette"), expected);
 }

@@ -79,6 +79,16 @@ its thread count adds a writer of the streamed lines per call and the thread tha
 below `TasksMax=128`. Measured on 2026-12-19 with `tests/systemd/probe.py dictate-actions`: every needed probe stays
 allowed and the same probes as for `dictate-text` are denied; `systemd-analyze --user security --offline=yes` gives 1.2.
 
+**The daemon's state folder (review of block 10b-1, F3).** `ProtectHome=read-only` of the three programs without children keeps
+them from writing in the home directory, not from reading it, and the palette needs wide read access (its project roots default
+to `~`). None of them needs `~/.local/state/dictate`, where the daemon keeps the dictation history (`history.jsonl`) and the
+boot hint, so all three carry `InaccessiblePaths=-%S/dictate`; `probe.py` has a probe that reading a file there is denied (in
+a throwaway folder of its own, never the real one). Limit: with the leading `-` the folder is hidden only if it exists when
+the service starts. The units are socket-activated and start on demand, in practice long after the daemon created the
+folder, but a program that is already running when `history.jsonl` first appears (a fresh install, or `features.history`
+turned on for the first time) can read it until its next start. Without the `-` a missing folder would keep the service from
+starting at all.
+
 **`dictate-palette.service`** (with `dictate-palette.socket`, phase 1, block 10b-1) is the command palette. It has the
 hardening of `dictate-actions.service` and one widening: its own state folder, `StateDirectory=dictate-palette` with
 `StateDirectoryMode=0700`, because the palette remembers how often targets were chosen (`frecency.json`, replaced atomically
