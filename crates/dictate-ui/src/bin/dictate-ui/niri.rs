@@ -48,8 +48,9 @@
 //! Socket-Pfad; [`socket`] liefert in den Unit-Tests keinen (die Shell läuft oft in der echten Sitzung).
 
 use crate::ui::pal_context::{NiriWindow, NiriWorkspace};
-use crate::ui::pal_exec::{ColumnDisplay, Launch, NiriOp};
+use crate::ui::pal_exec::{ColumnDisplay, NiriOp};
 use dictate_gtk_kit::panel::Placement;
+use dictate_gtk_kit::programs::Launch;
 use niri_ipc::{Action, Request, Response, WorkspaceReferenceArg};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;

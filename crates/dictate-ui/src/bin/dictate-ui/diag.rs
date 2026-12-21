@@ -44,7 +44,8 @@
 use crate::output::{OutTx, Still};
 use crate::sock_client::{wipe_value, Conn, ReadErr};
 use crate::ui::boot_hint::Answer;
-use crate::ui::diag_panel::{Call, CallErr};
+use crate::ui::diag_panel::Call;
+use dictate_gtk_kit::panel::CallErr;
 use dictate_guard::{wipe, SecretText};
 use serde_json::{json, Value};
 use std::collections::HashSet;
