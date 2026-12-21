@@ -253,10 +253,14 @@ impl Request {
     /// never reads, replaces or copies, and has no `chosen` and no `settings` (the deferred `pal_chosen` of a handoff is the
     /// overlay's). `panel_open` and `close` are the same for both. An unknown kind may send nothing.
     pub fn allowed_for(&self, kind: &str) -> bool {
-        match (kind, self) {
-            (KIND_ACTIONS | KIND_PALETTE, Request::Open { .. } | Request::Close) => true,
-            (KIND_ACTIONS, Request::Chosen | Request::Settings | Request::Read | Request::Replace { .. } | Request::Copy { .. }) => true,
-            (KIND_PALETTE, Request::Shown | Request::Leaving | Request::VoiceCancel | Request::Notice { .. } | Request::Handoff(_)) => true,
+        let (open_or_close, actions, palette) = (
+            matches!(self, Request::Open { .. } | Request::Close),
+            matches!(self, Request::Chosen | Request::Settings | Request::Read | Request::Replace { .. } | Request::Copy { .. }),
+            matches!(self, Request::Shown | Request::Leaving | Request::VoiceCancel | Request::Notice { .. } | Request::Handoff(_)),
+        );
+        match kind {
+            KIND_ACTIONS => open_or_close || actions,
+            KIND_PALETTE => open_or_close || palette,
             _ => false,
         }
     }
