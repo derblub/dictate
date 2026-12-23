@@ -24,8 +24,8 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Model transfers for the settings window and the daemon. Only the pinned encoder pair
-//! may be added automatically to a previously installed catalog bundle.
+//! Model transfers for the settings window and the program `dictate-model-download`. Only the pinned encoder pair
+//! may be added automatically to a previously installed catalog bundle ([`helper`]).
 
 use dictate_models::{
     self as models,
@@ -39,6 +39,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
+
+pub mod helper;
 
 /// A remote Content-Length cannot raise a known catalog limit.
 fn size_limit(expected: u64, content_length: u64) -> u64 {

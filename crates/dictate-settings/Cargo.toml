@@ -30,7 +30,8 @@ dictate-egui-kit = { path = "../dictate-egui-kit" }
 dictate-gtk-kit = { path = "../dictate-gtk-kit" }
 dictate-guard = { path = "../dictate-guard" }
 dictate-models = { path = "../dictate-models", features = ["verification"] }
-dictate-model-download = { path = "../dictate-model-download" }
+# `default-features = false`: its feature `cuda` would reach the catalogue of a window built without CUDA
+dictate-model-download = { path = "../dictate-model-download", default-features = false }
 dictate-protocol = { path = "../dictate-protocol" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
@@ -43,5 +44,5 @@ egui = { version = "0.38", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [dev-dependencies]
-dictate-model-download = { path = "../dictate-model-download", features = ["loopback-tests"] }
+dictate-model-download = { path = "../dictate-model-download", default-features = false, features = ["loopback-tests"] }
 sha2 = "0.11"

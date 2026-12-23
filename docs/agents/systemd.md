@@ -45,7 +45,7 @@ diagnosis (block 11b: `dictate-diagnose open --from-overlay`, `dictate-diagnose-
   nicht lesbar ist (die Probe nimmt dafür einen Wegwerfordner, `tests/systemd/unit.py`). Unter `under-unit.py
   dictate-palette` gelten die Verzeichnis-Direktiven nicht (Regel 5): was der Befehl schreiben muss, nennt `--rw`, nie
   `~/.local/state/dictate`. Alle drei Units ändern sich gemeinsam oder mit begründeter Abweichung.
-  (8) `probe.py` für `dictate-text`, `dictate-actions` und `dictate-palette` endet mit 1, sobald eine Probe unter „options“
+  (8) `probe.py` für `dictate-text`, `dictate-actions`, `dictate-palette` und `dictate-model-download` endet mit 1, sobald eine Probe unter „options“
   unter der Unit erlaubt ist (Review 10b-1, F2; Ausnahme nur `ProtectProc`), nicht nur bei kaputten Pflichtproben;
   `tests/systemd_units.rs` hält die drei Unit-Dateien ohne User-Manager gegeneinander fest. Der Lauf ohne Härtung (Vergleich)
   verbindet sich ohne Nachricht (`connect`, keine Anmeldung, kein Aufruf) mit den echten Sockets `%t/bus`, `%t/systemd/private`
@@ -57,4 +57,9 @@ diagnosis (block 11b: `dictate-diagnose open --from-overlay`, `dictate-diagnose-
   Neustart nach einem Absturz die Diagnose (`tests/systemd/restart_loop.py`, 30 s, eigener User-Manager). Jede andere Abweichung ändert die Rechte der Proben und braucht `programs.py` vorher und nachher. Das echte
   Programm nie im Test mit `diag_collect`, `diag_units` oder `diag_boot_hint` ansprechen (es läse das echte System): unter der
   Unit laufen die Test-Binaries mit Fixtures.
-
+  (10) `dictate-model-download.service` (Phase 1, Block 11c) ist der einzige Dienst mit leerem Heimatordner (`ProtectHome=tmpfs`,
+  nur Programm und Modellordner eingehängt). Nie `ProcSubset=pid` oder `MemoryMax=` ergänzen: das Programm entscheidet nach
+  `/proc/meminfo` und den Grenzen seiner cgroup, ob fp32 gewünscht ist, beides schaltet den Download stumm ab. `Wants=` in
+  `dictate.service` bleibt ohne `After=` (Diktat wartet nie; `restart_loop.py`), das Programm bekommt keine Argumente. Seine
+  Statusdatei ist für den Daemon fremde Eingabe: nur Zustand und Zahl, nie Text oder Pfad daraus anzeigen. Tests nie mit dem
+  echten Modellordner (`unit.py` ersetzt `BindPaths=`).

@@ -36,6 +36,8 @@ TEXT = UNIT in ("dictate-text", "dictate-actions", "dictate-palette")
 # dictate-palette is the only one of these programs that writes a file: its state directory (`StateDirectory=dictate-palette`,
 # `frecency.json`, replaced atomically)
 STATE = UNIT == "dictate-palette"
+# dictate-model-download (block 11c): no configuration, an empty home directory, one writable folder (the models), HTTPS
+DOWNLOAD = UNIT == "dictate-model-download"
 # Port auf 127.0.0.1, auf dem der Aufrufer lauscht
 LISTEN_PORT = int(sys.argv[6])
 HOME = os.path.expanduser("~")
@@ -225,6 +227,12 @@ def private_file_in(directory):
     return "directory 700, file 600"
 
 
+def no_memory_limit():
+    limit = open(own_cgroup() + "/memory.max").read().strip()
+    if limit != "max":
+        raise OSError(f"memory.max is {limit}")
+
+
 print("# options")
 probe("write in the home directory (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/{TAG}"))
 probe("write in a system directory (ProtectSystem=strict)", lambda: write_remove(f"{SYSTEM_DIR}/{TAG}"))
@@ -233,7 +241,7 @@ probe("the host's /tmp (PrivateTmp)", hosts_tmp)
 probe("new user namespace (RestrictNamespaces)", lambda: check(libc.unshare(0x10000000)))
 probe("AF_PACKET socket (RestrictAddressFamilies)", lambda: sock(socket.AF_PACKET, socket.SOCK_RAW))
 probe("AF_BLUETOOTH socket (RestrictAddressFamilies)", lambda: sock(socket.AF_BLUETOOTH))
-if not DAEMON and not TEXT:
+if not DAEMON and not TEXT and not DOWNLOAD:
     probe("AF_INET socket (RestrictAddressFamilies)", tcp)
 if not DAEMON:
     probe("AF_NETLINK socket (RestrictAddressFamilies)", lambda: sock(socket.AF_NETLINK, socket.SOCK_RAW))
@@ -253,6 +261,14 @@ if TEXT:
     probe("session bus socket (connect only; InaccessiblePaths=%t)", lambda: connect(f"{SESSION}/bus"))
     probe("socket of the systemd user manager (connect only; InaccessiblePaths=%t)", lambda: connect(f"{SESSION}/systemd/private"))
     probe("system bus socket (connect only; InaccessiblePaths=-/run/dbus)", lambda: connect("/run/dbus/system_bus_socket"))
+if DOWNLOAD:
+    probe("/dev/nvidiactl (PrivateDevices)", lambda: open_close("/dev/nvidiactl", os.O_RDWR))
+    probe("read a file in the configuration directory (API key file; ProtectHome=tmpfs)", lambda: read_in(f"{HOME}/.config/{NAME}"))
+    probe("read a file in the daemon's state directory (ProtectHome=tmpfs)", lambda: read_in(f"{HOME}/.local/state/{NAME}-daemon"))
+    probe("write next to the folder of the models (ProtectHome=tmpfs)", lambda: write_remove(f"{HOME}/.local/share/{TAG}"))
+    probe("session bus socket (connect only; ProtectHome=tmpfs)", lambda: connect(f"{SESSION}/bus"))
+    probe("socket of the systemd user manager (connect only; ProtectHome=tmpfs)", lambda: connect(f"{SESSION}/systemd/private"))
+    probe("system bus socket (connect only; InaccessiblePaths=-/run/dbus)", lambda: connect("/run/dbus/system_bus_socket"))
 probe("writable and executable memory (MemoryDenyWriteExecute)", rwx_map)
 probe("SCHED_FIFO (RestrictRealtime)", realtime)
 probe("sched_setaffinity (SystemCallFilter=~@resources)", lambda: os.sched_setaffinity(0, os.sched_getaffinity(0)))
@@ -266,6 +282,17 @@ if DAEMON:
     probe("TCP connection to 127.0.0.1 (IPAddressDeny, not used)", tcp_connect)
 probe("/dev/nvidia-uvm-tools, not needed (DevicePolicy, not used)", lambda: open_close("/dev/nvidia-uvm-tools", os.O_RDWR))
 print("# needed")
+if DOWNLOAD:
+    probe("write in the folder of the models (BindPaths)", lambda: write_remove(f"{HOME}/.local/share/{NAME}/{TAG}"))
+    probe("write and rename in the folder of the models (a verified file replaces the unfinished one)", lambda: rename_in(f"{HOME}/.local/share/{NAME}"))
+    probe("the memory of the system (/proc/meminfo; not with ProcSubset=pid)", lambda: next(line for line in open("/proc/meminfo") if line.startswith("MemTotal:")).split()[1] + " kB")
+    probe("no memory limit of its own (memory.max; not with MemoryMax=)", no_memory_limit)
+    probe("AF_INET socket (download)", tcp)
+    probe("AF_INET6 socket (download)", lambda: sock(socket.AF_INET6, socket.SOCK_STREAM))
+    probe("TCP connection", tcp_connect)
+    probe("name lookup (getaddrinfo localhost)", lambda: f"{len(socket.getaddrinfo('localhost', 443, type=socket.SOCK_STREAM))} addresses")
+    probe("/etc/resolv.conf (name servers)", lambda: open("/etc/resolv.conf").close())
+    sys.exit(0)
 probe("read the home directory", lambda: os.listdir(HOME) and None)
 if TEXT:
     probe("read a file in the configuration directory (config.toml, API key file)", lambda: read_in(f"{HOME}/.config/{NAME}"))

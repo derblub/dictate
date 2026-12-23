@@ -19,7 +19,7 @@ one that can be repeated on the unit files alone.
 ## What the hardening is, and what it is not
 
 It limits what a bug in dictate can reach: which kernel interfaces, and for the overlay also which files. It is no
-boundary against code running in dictate. The daemon keeps the network (AI providers), the session bus, the GPU and
+boundary against code running in dictate. The daemon keeps the network (it has no code for it any more), the session bus, the GPU and
 the whole home directory. The overlay keeps the compositor's sockets (it types and pastes text), the session bus and
 the key state of the input devices. The exposure level of `systemd-analyze` counts options, not this.
 
@@ -154,9 +154,32 @@ without a unit, and so it does under `dictate.service`, where the probes ran bef
 same test binary) pass under the options of both units (`tests/systemd/under-unit.py dictate -- <daemon_diagnose binary>` and
 `under-unit.py dictate-diagnose -- …`).
 
-Dictation (`dictate.service`) keeps its network and its options for now: since block 11b it links no provider client, but a build
-with the feature `onnx` still downloads the fp32 encoder of an installed Parakeet model itself (`src/daemon/encoder.rs`), and
-file system options for the daemon need a measurement of their own ([Open](#open)).
+**`dictate-model-download.service`** (phase 1, block 11c) completes an installed Parakeet model with the fp32 encoder and ends
+(`Type=oneshot`). It has no socket and no `[Install]` section: `dictate.service` pulls it in (`Wants=`, without `After=`), and it
+ends with it (`PartOf=`). The program takes no argument, reads no configuration and no key; files, addresses and checksums are
+compiled in. It has the options of `dictate-text`, with these differences:
+
+- `ProtectHome=tmpfs` instead of `read-only`: the home directory and `/run/user` are empty, with the program itself
+  (`BindReadOnlyPaths=`) and the folder of the models (`BindPaths=-%D/dictate/models`) put back. That folder is the only place it
+  can write to, and nothing else in the home directory can be read. This includes `%t` and the state folder of the daemon,
+  so their `InaccessiblePaths=` lines are not needed.
+- No `ProcSubset=pid` and no `MemoryMax=`. The program decides by the memory of the system and the limits of its control group
+  whether fp32 is wanted, as the engine does; the first would hide `/proc/meminfo`, the second would count as the limit, and
+  the download would never run. It holds one network buffer at a time.
+- `TasksMax=32` (main thread, signals, name lookup).
+
+Dictation reads what the program reports from a file next to the model, `.dictate-fp32-status.json`
+(`crates/dictate-models/src/upgrade_status.rs`): private (0600), opened without following links, refused if it belongs to
+another user, is shared, has a second name or is longer than 256 bytes. It contributes one of seven states and a number that is
+limited to the size of the encoder; every text is written by the daemon. The file never decides which encoder is loaded, only
+the verification record does. Whether a download is running is told by a lock that ends with the program, so a killed one is
+not shown as running. Measured on 2026-12-24 with `tests/systemd/probe.py dictate-model-download` (every needed probe stays
+allowed, every other one is denied) and `tests/systemd/restart_loop.py` (dictation is active at once while the download never
+ends, fails or is not installed).
+
+Dictation (`dictate.service`) links no provider client since block 11b and no network code at all since block 11c, in any build
+(`scripts/deps-policy.txt`). Its options are unchanged for now: taking `AF_INET` away and adding file system options is
+block 13 and needs a measurement of its own ([Open](#open)), for example of a PulseAudio server that is reached over TCP.
 
 ## Left out, and why
 
@@ -326,6 +349,8 @@ Add a drop-in with `systemctl --user edit dictate-ui.service`; nothing in the un
 
 ## Open
 
+- **Network for the daemon.** Nothing in it needs `AF_INET` any more, except a PulseAudio server on another machine
+  (`PULSE_SERVER=tcp:…`). Closing it is planned with the next point (block 13).
 - **File system options for the daemon.** The daemon kept write access to the home directory because the diagnosis started
   its programs as children, which must see the real system. Since block 11a they are children of `dictate-diagnose`, so
   nothing in the daemon stands against the options the overlay has any more; what it writes (the configuration, the history,

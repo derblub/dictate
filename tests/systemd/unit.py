@@ -20,9 +20,9 @@ import re
 import subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-UNITS = ("dictate", "dictate-ui", "dictate-text", "dictate-actions", "dictate-palette", "dictate-diagnose")
+UNITS = ("dictate", "dictate-ui", "dictate-text", "dictate-actions", "dictate-palette", "dictate-diagnose", "dictate-model-download")
 # [Service]-Zeilen, die keine Härtung sind (Start, Neustart, Umgebung des echten Dienstes)
-NOT_HARDENING = {"Type", "ExecStart", "Restart", "RestartSec", "RestartMode", "Environment"}
+NOT_HARDENING = {"Type", "ExecStart", "Restart", "RestartSec", "RestartMode", "TimeoutStartSec", "TimeoutStopSec", "Environment"}
 DIRECTORY = re.compile(r"^(Runtime|State|Cache|Configuration|Logs)Directory$")
 
 
@@ -46,7 +46,7 @@ def manager_env():
 
 def specifiers():
     home = os.path.expanduser("~")
-    return {"%h": home, "%t": runtime_dir(), "%E": f"{home}/.config", "%S": f"{home}/.local/state", "%C": f"{home}/.cache"}
+    return {"%h": home, "%t": runtime_dir(), "%E": f"{home}/.config", "%S": f"{home}/.local/state", "%C": f"{home}/.cache", "%D": f"{home}/.local/share"}
 
 
 def expand(value):
@@ -91,6 +91,12 @@ def service_options(unit, drop=(), dirs=None):
         elif key.endswith(("DirectoryMode", "DirectoryPreserve")):
             if dirs is None:
                 continue
+        if key == "BindPaths":
+            # the real models never take part in a test: a throwaway folder stands for them, or none
+            assert value == "-%D/dictate/models", f"{key}={value}"
+            if dirs is None:
+                continue
+            value = f"-%D/{dirs}"
         if dirs is not None and key == "InaccessiblePaths" and value.lstrip("-") == "%S/dictate":
             # the daemon's real folder holds the user's history: a probe hides and reads a throwaway folder of its own instead
             value = f"-%S/{dirs}-daemon"
@@ -98,17 +104,18 @@ def service_options(unit, drop=(), dirs=None):
     return out
 
 
-def transient(name, props, argv, env, quiet=True, **kw):
+def transient(name, props, argv, env, quiet=True, workdir=None, **kw):
     """Startet `argv` als flüchtige Unit `name` mit genau der Umgebung `env` und wartet auf ihr Ende
     (`subprocess.Popen`, stdin/stdout/stderr des Aufrufers, wenn `kw` nichts anderes sagt). Ohne `quiet` nennt
-    systemd-run am Ende Laufzeit, CPU-Zeit und Speicherspitze der Unit auf stderr."""
+    systemd-run am Ende Laufzeit, CPU-Zeit und Speicherspitze der Unit auf stderr. `workdir`: the caller's folder unless the
+    unit hides it (`dictate-model-download` has an empty home directory)."""
     cmd = ["/usr/bin/systemd-run", "--user", "--wait", "--pipe", "--collect", f"--unit={name}"]
     if quiet:
         cmd.append("--quiet")
     for p in props:
         cmd += ["-p", p]
     # Rückfall, falls der Aufrufer hart beendet wird und die Unit nicht mehr stoppen kann
-    cmd += ["-p", "RuntimeMaxSec=3600", f"--working-directory={os.getcwd()}"]
+    cmd += ["-p", "RuntimeMaxSec=3600", f"--working-directory={workdir or os.getcwd()}"]
     cmd += ["/usr/bin/env", "-i", *[f"{k}={v}" for k, v in env.items()], *argv]
     return subprocess.Popen(cmd, env=manager_env(), **kw)
 

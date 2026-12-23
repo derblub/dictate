@@ -33,7 +33,7 @@ default = ["cuda"]
 cuda = ["dictate-engines/cuda", "dictate-models/cuda"]
 # ONNX Runtime engine for Parakeet TDT v3 (E3, PLAN-features.md). Off by default: it links the system library
 # `libonnxruntime` (Arch package `onnxruntime`), which the standard build neither needs nor requires. Orthogonal to `cuda`.
-onnx = ["dep:dictate-model-download", "dictate-engines/onnx", "dictate-models/onnx"]
+onnx = ["dictate-engines/onnx", "dictate-models/onnx"]
 
 [dependencies]
 dictate-config = { path = "crates/dictate-config" }
@@ -42,7 +42,6 @@ dictate-engines = { path = "crates/dictate-engines" }
 dictate-finish = { path = "crates/dictate-finish" }
 dictate-guard = { path = "crates/dictate-guard" }
 dictate-models = { path = "crates/dictate-models" }
-dictate-model-download = { path = "crates/dictate-model-download", optional = true }
 dictate-protocol = { path = "crates/dictate-protocol" }
 # the hang-up watch of the tools (`dictate_socket::watch`), shared with `dictate-text` and `dictate-actions` (phase 1, block 9c,
 # review N4 of PR #92); the peer checks come through `dictate_protocol::peer`
@@ -64,7 +63,7 @@ rubato = "5"
 
 [dev-dependencies]
 # The provider client for the tests against the HTTP mock (`tests/*_http.rs`); the service itself links neither it nor
-# `dictate-net` (phase 1, block 11b; the feature `onnx` still brings the latter through `dictate-model-download`)
+# `dictate-net` in any feature set (phase 1, blocks 11b and 11c)
 dictate-ai = { path = "crates/dictate-ai" }
 # The tests that need both sides of a wire format or a front-end type read them from the overlay's library (its parts
 # without GTK: `tests/palette_ui_mirror.rs`, `tests/daemon_actions.rs`, `tests/daemon_palette.rs`)

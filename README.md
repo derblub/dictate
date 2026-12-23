@@ -174,10 +174,12 @@ the architecture before building, for example `CMAKE_CUDA_ARCHITECTURES=86` for 
 ### From source
 
 ```bash
-scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey, dictate-settings, dictate-text, dictate-actions, dictate-actions-panel, dictate-palette, dictate-palette-panel, dictate-diagnose and dictate-diagnose-panel to ~/.cargo/bin
+scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey, dictate-settings, dictate-text, dictate-actions, dictate-actions-panel, dictate-palette, dictate-palette-panel, dictate-diagnose, dictate-diagnose-panel and dictate-model-download to ~/.cargo/bin
 
 cp systemd/dictate.service systemd/dictate-ui.service ~/.config/systemd/user/
 systemctl --user enable --now dictate.service dictate-ui.service
+# only with Parakeet (--onnx or --cpu), dictate.service starts it by itself (see Models and engines):
+cp systemd/dictate-model-download.service ~/.config/systemd/user/
 # only for AI post-processing (see there):
 cp systemd/dictate-text.socket systemd/dictate-text.service ~/.config/systemd/user/
 systemctl --user enable --now dictate-text.socket
@@ -197,8 +199,8 @@ cp niri/dictate-binds.kdl ~/.config/niri/
 
 This build has Whisper on CUDA only. Use `scripts/install.sh --onnx` to build Parakeet in as well, like the AUR package `dictate`;
 that needs the system library ONNX Runtime (see [Models and engines](#parakeet-on-the-cpu)). The script installs all
-programs with one feature set. `dictate` and `dictate-settings` must be built with the same features, or the settings
-window and the service disagree about the default model and about Parakeet. The shortcuts start `dictate-hotkey` and
+programs with one feature set. `dictate`, `dictate-settings` and `dictate-model-download` must be built with the same features,
+or the settings window and the service disagree about the default model and about Parakeet. The shortcuts start `dictate-hotkey` and
 `dictate-ui` by name, so `~/.cargo/bin` must be in the `PATH` of your niri session.
 
 The first CUDA build takes several minutes. It compiles whisper.cpp for the GPU in the machine that builds it (CMake
@@ -208,7 +210,7 @@ a different `nvcc`. Cargo does not notice a later change to these variables: run
 before building again.
 
 Without an NVIDIA GPU or the CUDA toolkit, build the variant that the package `dictate-cpu` ships: `scripts/install.sh
---cpu` (it passes `--no-default-features --features onnx` to `dictate` and `dictate-settings`; the Cargo feature `cuda` is
+--cpu` (it passes `--no-default-features --features onnx` to `dictate`, `dictate-settings` and `dictate-model-download`; the Cargo feature `cuda` is
 on by default). It defaults to
 Parakeet on the CPU. Without `onnx` as well (`--no-default-features` on the `cargo install` commands of the script for `.` and
 `crates/dictate-settings`, by hand), only Whisper is available, and
@@ -776,17 +778,22 @@ dictate checks `memory.max` (v2) or `memory.limit_in_bytes` (v1) for the process
 the standard mounts. If RAM is unknown or below the threshold, dictate uses int8.
 The catalog keeps the int8 base installed and adds 2.3 GiB for fp32 (about 3.15 GB total).
 
-Existing installations can dictate with int8 immediately. The daemon checks or downloads both fp32 files in
-the background if their verification record is missing or out of date. Once both files pass SHA-256 verification,
-restart the daemon to use fp32. **Settings › Model** shows progress, installed size and the active encoder.
-If another installer is working, dictate waits for it in the background. After a download or checksum failure,
-the daemon can retry on a subsequent start at least 15 minutes later.
+Existing installations can dictate with int8 immediately. If the verification record of the two fp32 files is missing or
+out of date, a separate program, `dictate-model-download`, checks or downloads them. Its unit
+`dictate-model-download.service` starts together with `dictate.service`; you do not enable it. Dictation itself has no
+network code and never waits for the download: it starts with int8 if the program is missing, fails or is still busy. Once
+both files pass SHA-256 verification, restart the daemon to use fp32. From then on nothing connects to the network any more.
+**Settings › Model** shows progress, installed size and the active encoder, or says that no download is running (for a daemon
+started by hand, or without the unit). In that case run `dictate-model-download` in a terminal; it shows its progress, takes no
+arguments and ends when it is done. If another installer is working, it waits for it. A stopped download leaves no unfinished
+file behind, and the next start goes on with the file that was not complete, from its beginning. After a download or checksum
+failure it tries again on a start at least 15 minutes later; `journalctl --user -u dictate-model-download` has the reason.
 
 If the fp32 encoder fails to load or warm up, dictate uses int8 until restart. If the process dies during fp32
 startup, a restart within ten minutes uses int8. Settings also shows when another process is starting fp32 or the
 startup marker is inaccessible. Keep the int8 base in the catalog folder. For a manually managed
-folder, add `encoder-model.onnx` and `encoder-model.onnx.data` from the same export yourself. The daemon only
-downloads into the catalog folder.
+folder, add `encoder-model.onnx` and `encoder-model.onnx.data` from the same export yourself. `dictate-model-download` only
+writes to the catalog folder.
 
 Two more differences from Whisper: a fixed `language` does not steer recognition, because Parakeet detects the language itself (it still selects the voice commands), and a
 one-word recording such as "Ja." may come back as "Yeah."; and Parakeet has no streaming mode, so the live preview
@@ -1093,7 +1100,8 @@ package and version you run (`dictate --version`).
 - Speech recognition is local with both engines, Whisper and Parakeet. By default the microphone is open only while dictate is listening. The optional
   [lead-in](#lead-in-keep-the-microphone-open) (`features.preroll`, off by default) keeps it open all the time.
 - dictate itself uses the network only for things you set up: requests to the AI server you configure, the model
-  downloads you start in Settings (from Hugging Face) and the ping targets you list for the diagnosis. There is no
+  downloads you start in Settings (from Hugging Face), the fp32 encoder that completes an installed Parakeet model on a
+  system with at least 16 GiB of memory (also from Hugging Face, `dictate-model-download`) and the ping targets you list for the diagnosis. There is no
   telemetry and no update check.
 - The default AI server is a local Ollama; a cloud provider is used only if you choose one, with your own key.
   Dictation post-processing (`features.ai`), text actions and the diagnosis are off by default; the command palette is

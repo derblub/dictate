@@ -734,7 +734,6 @@ dependencies = [
  "dictate-finish",
  "dictate-gtk-kit",
  "dictate-guard",
- "dictate-model-download",
  "dictate-models",
  "dictate-palette",
  "dictate-palette-panel",
@@ -943,6 +942,7 @@ dependencies = [
  "dictate-net",
  "libc",
  "sha2",
+ "signal-hook",
  "url",
 ]
 

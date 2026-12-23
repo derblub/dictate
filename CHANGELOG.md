@@ -44,10 +44,15 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 
 - Parakeet automatically uses the fp32 encoder with the int8 decoder when RAM and detected cgroup memory limits
-  allow at least 16 GiB. Existing catalog installations use int8 during background verification or download
+  allow at least 16 GiB. Existing catalog installations use int8 during verification or download in the background
   (2.3 GiB) and switch on restart. Settings shows the active encoder, download progress and updated disk usage.
   Failed loads or warm-up runs fall back to int8. A restart guard and a 15-minute download retry delay prevent
   repeated attempts after failures. Model downloads require HTTPS.
+- The download of the fp32 encoder left the dictation service and runs in a program of its own, `dictate-model-download`, with a
+  unit that `dictate.service` starts. The service has no network code any more, in no build. From source, install it with
+  `scripts/install.sh` and copy `systemd/dictate.service` and `systemd/dictate-model-download.service`; without them dictation
+  keeps int8 and says so in the log and under **Settings › Model**, with the command that fetches fp32. The AUR packages
+  contain both.
 - AI rewriting of dictated text runs in a program of its own, `dictate-text`, started by its socket unit; the daemon
   sends it the final text over a private socket and types the answer. Install it with `scripts/install.sh` and copy its
   units as the README says (`systemd/dictate-text.socket` and `systemd/dictate-text.service` to

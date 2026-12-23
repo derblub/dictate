@@ -32,7 +32,7 @@ done
 for cmd in cp readelf ldd python3 pactl paplay; do
   command -v "$cmd" >/dev/null || { echo "FAILED: missing $cmd" >&2; exit 1; }
 done
-for bin in dictate dictate-ui dictate-settings; do
+for bin in dictate dictate-ui dictate-settings dictate-model-download; do
   [[ -x $BIN_DIR/$bin ]] || { echo "FAILED: $BIN_DIR/$bin is not executable" >&2; exit 1; }
 done
 [[ -d $PARAKEET_SRC ]] || { echo "FAILED: Parakeet model directory missing: $PARAKEET_SRC" >&2; exit 1; }
@@ -46,7 +46,7 @@ if find "$BIN_DIR" -maxdepth 2 -name 'libonnxruntime*' | grep .; then
   exit 1
 fi
 CUDA_LIB_RE='(^|[[:space:]/[])(lib(cuda|cudart|cublas|cudnn|nvrtc)|nvidia)'
-for bin in dictate dictate-ui dictate-settings; do
+for bin in dictate dictate-ui dictate-settings dictate-model-download; do
   if readelf -d "$BIN_DIR/$bin" | grep -Ei "$CUDA_LIB_RE"; then
     echo "FAILED: $bin has CUDA/NVIDIA NEEDED entry" >&2
     exit 1
@@ -142,6 +142,8 @@ printf 'source = "%s.monitor"\nidle_unload_s = 0\n' "$SINK" >"$DAEMON_CFG"
 
 # Keep the managed int8 fixture offline, including on hosts eligible for fp32.
 : >"$MODEL_DIR/.dictate-fp32-retry"
+# The unit of the daemon starts the download helper next to it; here it runs first, and the marker keeps it off the network.
+"$BIN_DIR/dictate-model-download"
 echo "==> verifying daemon startup and live dictation over virtual Pulse sink"
 "$BIN_DIR/dictate" --config "$DAEMON_CFG" daemon >"$TMP/daemon.log" 2>&1 &
 DAEMON_PID=$!

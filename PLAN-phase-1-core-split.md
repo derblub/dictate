@@ -1660,6 +1660,12 @@ Two pull requests: fixes (this section's first list), then the download of the P
   name a missing program; the key of `V` carries no other character.
 - **Moved here from block 13:** both PKGBUILDs install `dictate-text` and the socket and service units of the four tools, and
   the install notes name the sockets. Nothing is enabled or published. The split into separate packages stays in block 13.
+- **Download of the fp32 encoder (24.12.2026):** `dictate-model-download` is a program with a unit of its own, pulled in by
+  `Wants=` of `dictate.service` and never waited for; the conditions are those the daemon had. Fixed encoder pair, no
+  argument, no request. The daemon reads a private status file (`dictate_models::upgrade_status`) and links no
+  `dictate-net` and no rustls in any feature set, which closes the conflict named in block 11 and the third acceptance point.
+  Without the program or its unit the daemon keeps int8 and says once in the log and in the settings window how to get fp32.
+  `AF_INET` stays in `dictate.service` until block 13 (a PulseAudio server over TCP needs it).
 - **Open, measured, not changed:** a program under XWayland reads keys with the map that is current when it gets to them. A
   typed text with more than 47 different characters changes the map on the way, and such a program then shows wrong characters
   (960 characters, 20 maps: wrong in 3 of 3 runs, right in a Wayland window). It concerns only typed text (terminals such as

@@ -585,7 +585,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                             ui.label(small("Waiting for another download…"));
                         }
                         Some(DlState::Deferred) => {
-                            ui.label(small("int8 installed. The daemon can retry fp32 on startup after 15 minutes."));
+                            ui.label(small("int8 installed. A start of dictate at least 15 minutes from now can retry fp32."));
                         }
                         Some(DlState::Failed(m)) => {
                             ui.add(egui::Label::new(text(m.clone(), Size::Small, egui::FontFamily::Proportional, th().error)).wrap());

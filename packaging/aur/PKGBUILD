@@ -126,6 +126,10 @@ package() {
   if [[ -d crates/dictate-diagnose-panel ]]; then
     install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-diagnose-panel
   fi
+  # The download of the fp32 encoder left the daemon in block 11c; the program starts no other way than by its unit or by hand.
+  if [[ -f crates/dictate-model-download/src/main.rs ]]; then
+    install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-model-download
+  fi
 
   # The unit files in the repository start the binaries from ~/.cargo/bin (cargo install). The currently pinned release
   # predates the units of the four tools; nothing enables them, the user does (dictate.install names the sockets).
@@ -135,6 +139,10 @@ package() {
       units+=("dictate-$tool.socket" "dictate-$tool.service")
     fi
   done
+  # Pulled in by dictate.service, nothing to enable.
+  if [[ -f systemd/dictate-model-download.service ]]; then
+    units+=(dictate-model-download.service)
+  fi
   for unit in "${units[@]}"; do
     sed 's|%h/\.cargo/bin/|/usr/bin/|' "systemd/$unit" | install -Dm644 /dev/stdin "$pkgdir/usr/lib/systemd/user/$unit"
     if [[ $unit == *.service ]] && ! grep -q '^ExecStart=/usr/bin/' "$pkgdir/usr/lib/systemd/user/$unit"; then

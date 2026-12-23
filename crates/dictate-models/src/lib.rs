@@ -27,6 +27,8 @@
 //! Model catalog, local file checks and verification receipts. Transfers live in `dictate-model-download`.
 
 #[cfg(feature = "verification")]
+pub mod upgrade_status;
+#[cfg(feature = "verification")]
 pub mod verification;
 
 pub const SILERO_VAD_FILE: &str = "ggml-silero-v5.1.2.bin";
