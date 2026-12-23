@@ -166,13 +166,14 @@ const DICTATION: &[&str] = &[
 ];
 
 /// The options of `dictate.service`, where the probes ran before block 11a, in the same order, plus what a program with a
-/// file of its own needs: its own state folder (`LimitCORE=0` is in both since block 11b). Every other
+/// file of its own needs: its own state folder (`LimitCORE=0` is in both since block 11b), and two wide limits that count the
+/// probes too (measured, `docs/systemd-hardening.md`; far above the 28 MiB and 12 tasks of the largest probe). Every other
 /// difference is a change of the rights of the probes and needs `tests/systemd/programs.py` before and after.
 #[test]
 fn the_diagnosis_has_the_options_of_dictation_plus_its_own_folder() {
     let mut expected: Vec<String> = DICTATION.iter().map(|l| l.to_string()).collect();
     assert_eq!(hardening("dictate"), expected);
-    expected.extend(["StateDirectory=dictate-diagnose", "StateDirectoryMode=0700"].map(String::from));
+    expected.extend(["TasksMax=512", "MemoryMax=1G", "StateDirectory=dictate-diagnose", "StateDirectoryMode=0700"].map(String::from));
     assert_eq!(hardening("dictate-diagnose"), expected);
 }
 

@@ -140,8 +140,11 @@ file, a writable home directory, the session and system bus and, for a member of
 equals root).** The unit does not limit that; the limits are in the program: the socket serves only the owner's uid, a request names
 only profiles and probes of the catalogue, one place starts processes from fixed argv templates without a shell, and only
 `diag_send` of a preview that was shown calls the provider (`docs/interfaces/diagnose.md`). Compared with before, the
-dictation daemon no longer runs probes, holds no report and reads no key. No `TasksMax` or `MemoryMax`: they would count the
-probes as well, and a `docker` or `journalctl` that hits the limit would be reported as a failure of the system.
+dictation daemon no longer runs probes, holds no report and reads no key. Since block 11b
+the unit has `TasksMax=512` and `MemoryMax=1G`. They count the probes as well, and a `docker` or `journalctl` that hits a limit
+would be reported as a failure of the system, so they are far above what was measured (2026-12-23, `memory.peak` and `pids.peak`
+of a transient unit per program of the catalogue): at most 28 MiB (`nvidia-smi`) and 12 tasks (`docker`), one probe after the
+other; the program itself serves 20 connections at most, each with a thread or two.
 
 Measured on 2026-12-23 with `tests/systemd/programs.py`: every program of the catalogue answers under `dictate-diagnose.service` as
 without a unit, and so it does under `dictate.service`, where the probes ran before. The daemon tests of the diagnosis (the

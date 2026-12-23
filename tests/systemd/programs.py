@@ -89,7 +89,7 @@ COUNTER = itertools.count()
 
 def run(props, argv):
     env = {"PATH": "/usr/bin", "HOME": str(pathlib.Path.home()), "XDG_RUNTIME_DIR": u.runtime_dir(), "DBUS_SESSION_BUS_ADDRESS": f"unix:path={u.runtime_dir()}/bus", "LC_ALL": "C.UTF-8"}
-    if argv[0].endswith(("/dictate-actions", "/dictate-palette")):
+    if argv[0].endswith(("/dictate-actions", "/dictate-palette", "/dictate-diagnose")):
         env = {"PATH": "/usr/bin", "LC_ALL": "C.UTF-8"}
     if argv[0].endswith("/noctalia") and session_display():
         env["WAYLAND_DISPLAY"] = session_display()

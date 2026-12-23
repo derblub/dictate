@@ -44,6 +44,10 @@ SystemCallErrorNumber=EPERM
 MemoryDenyWriteExecute=yes
 # No core dump: the memory holds reports and, during a call, the API key.
 LimitCORE=0
+# Wide limits against a runaway, not a budget: they count the probes too, and a probe that hit one would look like a failure of
+# the system. Measured on 2026-12-23: a probe uses at most 28 MiB and 12 tasks, one after the other.
+TasksMax=512
+MemoryMax=1G
 # Holds diagnose.json, the boot of the last hint. A folder of its own (0700), not that of the daemon. Besides it the program
 # creates only the empty Docker client folder %t/dictate/diag-docker-config.
 StateDirectory=dictate-diagnose
