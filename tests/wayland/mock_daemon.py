@@ -762,8 +762,11 @@ def listen(path):
 
 
 def main():
-    actions = os.path.join(os.path.dirname(os.path.dirname(sock_path)), "dictate-actions.sock")
-    threading.Thread(target=listen, args=(actions,), daemon=True).start()
+    runtime = os.path.dirname(os.path.dirname(sock_path))
+    # the programs of the session on their own sockets: the text actions (block 9) and, since block 10c-2, the palette,
+    # which its panel asks directly (`pal_resolve`, `pal_ask`, `pal_chosen`); the same handler serves them all
+    for name in ("dictate-actions.sock", "dictate-palette.sock"):
+        threading.Thread(target=listen, args=(os.path.join(runtime, name),), daemon=True).start()
     listen(sock_path)
 
 
