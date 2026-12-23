@@ -291,7 +291,7 @@ fn worker(
         };
         let outcome = match NiriHost::session() {
             Ok(host) => {
-                let mut host = Guarded::new(host, &ended);
+                let mut host = Guarded::new(host.revoked_by(ended.clone()), &ended);
                 pal_exec::execute(&cand, &ctx, &programs, &mut host, &mut accepted)
             }
             Err(_) => Outcome::Failed("niri is not reachable".into()),
@@ -654,7 +654,7 @@ mod tests {
         let src = include_str!("main.rs");
         let src = &src[..src.find("#[cfg(test)]\nmod tests {").unwrap()];
         let worker = &src[src.find("fn worker(").unwrap()..];
-        assert!(worker.contains("Guarded::new(host, &ended)"), "the real host is wrapped in Guarded");
+        assert!(worker.contains("Guarded::new(host.revoked_by(ended.clone()), &ended)"), "the real host is wrapped in Guarded and stops its actions at the connect");
         let serve_src = &src[src.find("fn serve<").unwrap()..src.find("fn worker(").unwrap()];
         assert!(serve_src.contains("ended.store(true, Ordering::SeqCst)"), "a revocation of the worker is the end for the running command");
         let (job_tx, job_rx) = mpsc::channel();
@@ -1009,7 +1009,7 @@ mod tests {
         assert!(host.contains("pub fn run_child(exe: &Exe, args: &[&str], timeout: Duration)"));
         assert_eq!(host.matches("Command::new(").count(), 1);
         let niri = code(include_str!("niri.rs"));
-        assert!(niri.contains("pub fn spawn_at(path: &Path, launch: Launch)"));
+        assert!(niri.contains("pub fn spawn_at(path: &Path, launch: Launch, revoked: Option<&AtomicBool>)"));
         assert_eq!(niri.matches("Action::Spawn").count(), 1);
     }
 }

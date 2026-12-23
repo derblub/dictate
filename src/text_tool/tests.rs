@@ -140,12 +140,18 @@ fn no_answer_in_time_says_so_and_a_cancel_returns_at_once() {
     assert!(started.elapsed() < Duration::from_millis(500));
     t.join().unwrap();
 
-    let t = fake(&sock_again(&dir), None);
+    // a cancel that is set before the call: nothing is sent (review of PR 110, second re-check); the fake never blocks
+    let l = UnixListener::bind(sock_again(&dir)).unwrap();
+    l.set_nonblocking(true).unwrap();
     let cancel: CancelFlag = Arc::new(AtomicBool::new(true));
     let started = Instant::now();
     assert_eq!(rewrite(&sock_again(&dir), "clean", "hallo", Duration::from_secs(5), Some(&cancel)).unwrap_err(), Failure::Cancelled);
     assert!(started.elapsed() < Duration::from_millis(200));
-    t.join().unwrap();
+    if let Ok((mut conn, _)) = l.accept() {
+        conn.set_nonblocking(true).unwrap();
+        let mut buf = [0u8; 64];
+        assert!(!matches!(std::io::Read::read(&mut conn, &mut buf), Ok(n) if n > 0), "a request was sent although the cancel was set");
+    }
 }
 
 fn sock_again(dir: &Dir) -> PathBuf {

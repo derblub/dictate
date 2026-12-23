@@ -54,7 +54,8 @@ use niri_ipc::{Action, Request, Response, WorkspaceReferenceArg};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
 /// Frist je Anfrage; unter Last antwortete das verschachtelte niri in bis zu 960 ms. Eine unbekannte Antwort heißt
 /// tippen statt einfügen und beendet die Ausgabe bei der Fokusprüfung, darum lieber etwas länger warten
@@ -69,14 +70,28 @@ pub struct Focus {
     pub app_id: Option<String>,
 }
 
-/// Eine Anfrage, eine Antwort. Fehler ohne Inhalte der Antwort (serde zitiert sonst Werte, etwa Fenstertitel)
-fn ask(path: &Path, req: &Request, max: u64) -> Result<Response, String> {
-    let mut s = UnixStream::connect(path).map_err(|e| format!("{}: {e}", path.display()))?;
+/// Text of the error of an action that the revocation of the session stopped
+pub const REVOKED: &str = "The command palette was closed";
+
+/// Eine Anfrage, eine Antwort. Fehler ohne Inhalte der Antwort (serde zitiert sonst Werte, etwa Fenstertitel). Eine
+/// Frist für das Ganze: Verbinden (ein volles Warteschlangen-Limit von niri hält den Aufrufer nicht), Schreiben und Lesen.
+/// Ist `revoked` gesetzt, geht nichts mehr hinaus: nicht beim Verbinden, nicht vor dem ersten und nicht zwischen zwei
+/// Teilstücken des Schreibens (review of PR 110, second re-check, finding 1). Was niri schon angenommen hat, wird nicht
+/// zurückgeholt
+fn ask(path: &Path, req: &Request, max: u64, revoked: Option<&AtomicBool>) -> Result<Response, String> {
+    use dictate_socket::client::{connect_until, write_until, ClientErr};
+    let deadline = Instant::now() + TIMEOUT;
+    let stop = |e: ClientErr| match e {
+        ClientErr::Cancelled => REVOKED.to_string(),
+        ClientErr::NoAnswer => format!("{}: no answer in time", path.display()),
+        ClientErr::Missing | ClientErr::NotRunning => format!("{}: niri is not reachable", path.display()),
+        _ => format!("{}: cannot connect", path.display()),
+    };
+    let mut s = connect_until(path, dictate_socket::own_uid(), deadline, revoked).map_err(stop)?;
     s.set_read_timeout(Some(TIMEOUT)).map_err(|e| e.to_string())?;
-    s.set_write_timeout(Some(TIMEOUT)).map_err(|e| e.to_string())?;
     let mut line = serde_json::to_string(req).map_err(|e| e.to_string())?;
     line.push('\n');
-    s.write_all(line.as_bytes()).map_err(|e| format!("write: {e}"))?;
+    write_until(&mut s, line.as_bytes(), deadline, revoked).map_err(stop)?;
     let mut line = String::new();
     BufReader::new((&s).take(max)).read_line(&mut line).map_err(|e| format!("read: {e}"))?;
     let reply: niri_ipc::Reply = serde_json::from_str(line.trim()).map_err(|e| format!("unexpected reply ({:?} at line {})", e.classify(), e.line()))?;
@@ -84,7 +99,7 @@ fn ask(path: &Path, req: &Request, max: u64) -> Result<Response, String> {
 }
 
 pub fn focused_at(path: &Path) -> Result<Option<Focus>, String> {
-    match ask(path, &Request::FocusedWindow, MAX_REPLY)? {
+    match ask(path, &Request::FocusedWindow, MAX_REPLY, None)? {
         Response::FocusedWindow(w) => Ok(w.map(|w| Focus { id: w.id, app_id: w.app_id.filter(|a| !a.is_empty()) })),
         _ => Err("unexpected reply".into()),
     }
@@ -108,7 +123,7 @@ pub fn own_window(app_id: &str) -> Result<Option<u64>, String> {
 }
 
 fn own_window_at(path: &Path, app_id: &str, pid: u32) -> Result<Option<u64>, String> {
-    match ask(path, &Request::Windows, MAX_WINDOWS_REPLY)? {
+    match ask(path, &Request::Windows, MAX_WINDOWS_REPLY, None)? {
         Response::Windows(ws) => {
             Ok(ws.iter().find(|w| w.app_id.as_deref() == Some(app_id) && w.pid.and_then(|p| u32::try_from(p).ok()) == Some(pid)).map(|w| w.id))
         }
@@ -119,7 +134,7 @@ fn own_window_at(path: &Path, app_id: &str, pid: u32) -> Result<Option<u64>, Str
 /// Höhe (logische Pixel) des Fensters `id` setzen; nur für das eigene Panel ([`own_window`])
 pub fn set_window_height(id: u64, height: i32) -> Result<(), String> {
     let req = Request::Action(niri_ipc::Action::SetWindowHeight { id: Some(id), change: niri_ipc::SizeChange::SetFixed(height) });
-    match ask(&socket()?, &req, MAX_REPLY)? {
+    match ask(&socket()?, &req, MAX_REPLY, None)? {
         Response::Handled => Ok(()),
         _ => Err("unexpected reply".into()),
     }
@@ -132,7 +147,7 @@ pub fn placement(id: u64, app_id: &str) -> Result<Option<Placement>, String> {
 }
 
 fn placement_at(path: &Path, id: u64, app_id: &str, pid: u32) -> Result<Option<Placement>, String> {
-    let w = match ask(path, &Request::Windows, MAX_WINDOWS_REPLY)? {
+    let w = match ask(path, &Request::Windows, MAX_WINDOWS_REPLY, None)? {
         Response::Windows(ws) => {
             ws.into_iter().find(|w| w.id == id && w.app_id.as_deref() == Some(app_id) && w.pid.and_then(|p| u32::try_from(p).ok()) == Some(pid))
         }
@@ -140,12 +155,12 @@ fn placement_at(path: &Path, id: u64, app_id: &str, pid: u32) -> Result<Option<P
     };
     let Some(w) = w.filter(|w| w.is_floating) else { return Ok(None) };
     let (Some((_, top)), Some(ws)) = (w.layout.tile_pos_in_workspace_view, w.workspace_id) else { return Ok(None) };
-    let output = match ask(path, &Request::Workspaces, MAX_WINDOWS_REPLY)? {
+    let output = match ask(path, &Request::Workspaces, MAX_WINDOWS_REPLY, None)? {
         Response::Workspaces(all) => all.into_iter().find(|x| x.id == ws).and_then(|x| x.output),
         _ => return Err("unexpected reply".into()),
     };
     let Some(output) = output else { return Ok(None) };
-    let height = match ask(path, &Request::Outputs, MAX_WINDOWS_REPLY)? {
+    let height = match ask(path, &Request::Outputs, MAX_WINDOWS_REPLY, None)? {
         Response::Outputs(all) => all.get(&output).and_then(|o| o.logical.as_ref()).map(|l| f64::from(l.height)),
         _ => return Err("unexpected reply".into()),
     };
@@ -159,7 +174,7 @@ pub fn move_window_by(id: u64, dy: f64) -> Result<(), String> {
         x: niri_ipc::PositionChange::AdjustFixed(0.0),
         y: niri_ipc::PositionChange::AdjustFixed(dy),
     });
-    match ask(&socket()?, &req, MAX_REPLY)? {
+    match ask(&socket()?, &req, MAX_REPLY, None)? {
         Response::Handled => Ok(()),
         _ => Err("unexpected reply".into()),
     }
@@ -169,7 +184,7 @@ pub fn move_window_by(id: u64, dy: f64) -> Result<(), String> {
 
 /// Alle Fenster (samt Titeln; nie loggen)
 pub fn windows_at(path: &Path) -> Result<Vec<niri_ipc::Window>, String> {
-    match ask(path, &Request::Windows, MAX_WINDOWS_REPLY)? {
+    match ask(path, &Request::Windows, MAX_WINDOWS_REPLY, None)? {
         Response::Windows(ws) => Ok(ws),
         _ => Err("unexpected reply".into()),
     }
@@ -177,7 +192,7 @@ pub fn windows_at(path: &Path) -> Result<Vec<niri_ipc::Window>, String> {
 
 /// Alle Arbeitsflächen
 pub fn workspaces_at(path: &Path) -> Result<Vec<niri_ipc::Workspace>, String> {
-    match ask(path, &Request::Workspaces, MAX_WINDOWS_REPLY)? {
+    match ask(path, &Request::Workspaces, MAX_WINDOWS_REPLY, None)? {
         Response::Workspaces(ws) => Ok(ws),
         _ => Err("unexpected reply".into()),
     }
@@ -222,22 +237,27 @@ fn action_of(op: NiriOp) -> Action {
     }
 }
 
-fn handled(path: &Path, action: Action) -> Result<(), String> {
-    match ask(path, &Request::Action(action), MAX_REPLY)? {
+fn handled(path: &Path, action: Action, revoked: Option<&AtomicBool>) -> Result<(), String> {
+    match ask(path, &Request::Action(action), MAX_REPLY, revoked)? {
         Response::Handled => Ok(()),
         _ => Err("unexpected reply".into()),
     }
 }
 
+/// Eine Aktion des Ausführers, die nach dem Widerruf der Sitzung nicht mehr abgeschickt wird
+pub fn run_op_until_revoked(path: &Path, op: NiriOp, revoked: &AtomicBool) -> Result<(), String> {
+    handled(path, action_of(op), Some(revoked))
+}
+
 /// Eine Aktion des Ausführers
 pub fn run_op_at(path: &Path, op: NiriOp) -> Result<(), String> {
-    handled(path, action_of(op))
+    handled(path, action_of(op), None)
 }
 
 /// Der einzige Start über niri (`Spawn`, Vorlage E10; nie `SpawnSh`): `argv[0]` ist ein absoluter Pfad aus
 /// `dictate_gtk_kit::programs::Programs`. niri meldet einen Startfehler nicht (`Handled` auch ohne Programm, Spike E10)
-pub fn spawn_at(path: &Path, launch: Launch) -> Result<(), String> {
-    handled(path, Action::Spawn { command: launch.into_argv() })
+pub fn spawn_at(path: &Path, launch: Launch, revoked: Option<&AtomicBool>) -> Result<(), String> {
+    handled(path, Action::Spawn { command: launch.into_argv() }, revoked)
 }
 
 #[cfg(test)]
@@ -260,6 +280,73 @@ mod tests {
             line
         });
         (TestPath { path, _dir: dir }, h)
+    }
+
+    /// Review of PR 110 (second re-check), finding 1: a revocation that arrives while the connect to niri waits (its queue
+    /// is full) prevents the action. When niri accepts later, no connection carries a byte. Not a matter of timing: the
+    /// revocation is set while the connect still waits, and the bytes are looked for after niri has taken every
+    /// connection
+    #[test]
+    fn a_revocation_during_the_connect_sends_no_action() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Instant;
+        let dir = TestDir::new("niri-revoked-connect");
+        let path = dir.join("niri.sock");
+        let l = UnixListener::bind(&path).unwrap();
+        // fill the queue: niri does not accept
+        let mut held = Vec::new();
+        let far = Instant::now() + Duration::from_millis(200);
+        while let Ok(s) = dictate_socket::client::connect_until(&path, dictate_socket::own_uid(), far, None) {
+            held.push(s);
+            assert!(held.len() < 10_000, "the queue never filled");
+        }
+        assert!(!held.is_empty());
+        let revoked = std::sync::Arc::new(AtomicBool::new(false));
+        let (flag, p) = (revoked.clone(), path.clone());
+        let (done_tx, done) = std::sync::mpsc::channel();
+        let action = std::thread::spawn(move || {
+            let r = run_op_until_revoked(&p, NiriOp::Quit, &flag);
+            let _ = done_tx.send(());
+            r
+        });
+        // the connect waits; then the session is revoked
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(done.try_recv().is_err(), "the connect should still wait");
+        revoked.store(true, Ordering::SeqCst);
+        // niri takes every connection after that (the queue holds thousands); the action thread is given a moment, not an
+        // exact point in time. Whatever it sent is read after the accepting is over
+        l.set_nonblocking(true).unwrap();
+        let mut conns = Vec::new();
+        let until = Instant::now() + Duration::from_millis(600);
+        while Instant::now() < until {
+            match l.accept() {
+                Ok((conn, _)) => conns.push(conn),
+                Err(_) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        let mut bytes = 0;
+        for conn in &mut conns {
+            conn.set_nonblocking(true).unwrap();
+            let mut buf = [0u8; 256];
+            if let Ok(n) = Read::read(conn, &mut buf) {
+                bytes += n;
+            }
+        }
+        let r = action.join().unwrap();
+        assert!(r.is_err(), "the action reported success after the revocation");
+        assert_eq!(bytes, 0, "niri received an action after the revocation");
+        drop(held);
+    }
+
+    /// The same end for a revocation that is set before the call: nothing connects, nothing is sent
+    #[test]
+    fn a_revocation_before_the_call_sends_no_action() {
+        let (p, h) = fake("{\"Ok\":\"Handled\"}\n");
+        let revoked = std::sync::atomic::AtomicBool::new(true);
+        assert!(run_op_until_revoked(&p, NiriOp::Quit, &revoked).is_err());
+        // the fake waits for one connection: give it one that says nothing and ends, so that its thread ends
+        drop(UnixStream::connect(&*p));
+        let _ = h.join();
     }
 
     #[test]

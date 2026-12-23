@@ -48,6 +48,7 @@ use dictate_gtk_panel::APP_ID;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::AtomicBool;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -68,6 +69,9 @@ pub struct NiriHost {
     niri: PathBuf,
     pid: u32,
     run_timeout: Duration,
+    /// The end of the session: an action that is not sent yet never goes out after it (review of PR 110, second
+    /// re-check, finding 1)
+    revoked: Option<Arc<AtomicBool>>,
 }
 
 impl NiriHost {
@@ -77,7 +81,13 @@ impl NiriHost {
     }
 
     pub fn at(niri: PathBuf) -> NiriHost {
-        NiriHost { niri, pid: std::process::id(), run_timeout: RUN_TIMEOUT }
+        NiriHost { niri, pid: std::process::id(), run_timeout: RUN_TIMEOUT, revoked: None }
+    }
+
+    /// The actions of this host stop with `revoked`: not at the connect to niri, not before the first write
+    pub fn revoked_by(mut self, revoked: Arc<AtomicBool>) -> NiriHost {
+        self.revoked = Some(revoked);
+        self
     }
 
     fn own(&self) -> Own<'static> {
@@ -136,11 +146,14 @@ impl Host for NiriHost {
     }
 
     fn niri(&mut self, op: NiriOp) -> Result<(), String> {
-        niri::run_op_at(&self.niri, op)
+        match &self.revoked {
+            Some(r) => niri::run_op_until_revoked(&self.niri, op, r),
+            None => niri::run_op_at(&self.niri, op),
+        }
     }
 
     fn spawn(&mut self, launch: Launch) -> Result<(), String> {
-        niri::spawn_at(&self.niri, launch)
+        niri::spawn_at(&self.niri, launch, self.revoked.as_deref())
     }
 
     fn run(&mut self, exe: &Exe, args: &[&str]) -> RunResult {

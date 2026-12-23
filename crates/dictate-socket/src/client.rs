@@ -226,12 +226,13 @@ fn connect_nonblocking(sock: &Path) -> std::io::Result<UnixStream> {
 /// thread is left behind that could connect and send later. Nothing is sent before the peer is checked
 pub fn connect_until(sock: &Path, own_uid: u32, deadline: Instant, cancel: Option<&AtomicBool>) -> Result<UnixStream, ClientErr> {
     loop {
+        // before every attempt, the first one included: a cancel that is set already connects to nothing
+        if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+            return Err(ClientErr::Cancelled);
+        }
         match connect_nonblocking(sock) {
             Ok(stream) => return check_peer(stream, own_uid),
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
-                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                    return Err(ClientErr::Cancelled);
-                }
                 if Instant::now() >= deadline {
                     return Err(ClientErr::NoAnswer);
                 }
@@ -313,6 +314,34 @@ pub fn exchange_on(
     exchange_by(stream, req, Instant::now() + wait, cancel, relay)
 }
 
+/// How long one attempt of [`write_until`] may block: the longest time a cancel can go unnoticed while bytes are on their way
+const WRITE_SLICE: Duration = Duration::from_millis(50);
+
+/// Writes all of `bytes`, bounded as a whole: before every attempt (the first one too) a set `cancel` ends it with
+/// [`ClientErr::Cancelled`] and a passed `deadline` with [`ClientErr::NoAnswer`]; one attempt blocks for at most
+/// [`WRITE_SLICE`], so a reader that takes a little at a time cannot stretch the write past the deadline, and a cancel
+/// takes effect between two slices. What was written before an end stays written; the caller drops the connection
+pub fn write_until(stream: &mut UnixStream, bytes: &[u8], deadline: Instant, cancel: Option<&AtomicBool>) -> Result<(), ClientErr> {
+    let mut done = 0;
+    while done < bytes.len() {
+        if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+            return Err(ClientErr::Cancelled);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(ClientErr::NoAnswer);
+        }
+        stream.set_write_timeout(Some(WRITE_SLICE.min(left))).map_err(|e| ClientErr::Other(e.to_string()))?;
+        match stream.write(&bytes[done..]) {
+            Ok(0) => return Err(ClientErr::Other("the connection closed during the write".into())),
+            Ok(n) => done += n,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {}
+            Err(e) => return Err(ClientErr::Other(e.to_string())),
+        }
+    }
+    Ok(())
+}
+
 /// [`exchange_on`] with the deadline of the whole exchange as a point in time: the write is bounded by it as well
 pub fn exchange_by(
     mut stream: UnixStream,
@@ -321,17 +350,9 @@ pub fn exchange_by(
     cancel: Option<&AtomicBool>,
     mut relay: Option<&mut dyn FnMut(&str) -> bool>,
 ) -> Result<Value, ClientErr> {
-    let left = deadline.saturating_duration_since(Instant::now());
-    if left.is_zero() {
-        return Err(ClientErr::NoAnswer);
-    }
-    stream.set_write_timeout(Some(WRITE.min(left))).map_err(|e| ClientErr::Other(e.to_string()))?;
     // the one copy of the request line, sized exactly, wiped when it drops (every way out of this function)
     let line = RequestLine::new(req);
-    stream.write_all(line.bytes()).map_err(|e| match e.kind() {
-        ErrorKind::WouldBlock | ErrorKind::TimedOut => ClientErr::NoAnswer,
-        _ => ClientErr::Other(e.to_string()),
-    })?;
+    write_until(&mut stream, line.bytes(), deadline, cancel)?;
     let mut reader = Lines { stream, buf: Vec::new(), deadline };
     loop {
         let mut raw = reader.next(cancel)?;
@@ -782,6 +803,85 @@ mod tests {
             seen += 1;
         }
         assert!(seen >= held.len());
+    }
+
+    /// A program that accepts and reads `slice` bytes every `pause` until the connection ends; counts what it got
+    fn slow_reader(tag: &str, slice: usize, pause: Duration) -> (PathBuf, PrivateDir, std::thread::JoinHandle<usize>) {
+        let dir = std::env::temp_dir().join(format!("dictate-tool-test-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let guard = PrivateDir(dir.clone());
+        let sock = dir.join("p.sock");
+        let l = UnixListener::bind(&sock).unwrap();
+        l.set_nonblocking(true).unwrap();
+        let t = std::thread::spawn(move || {
+            // bounded: a client that never connects must not hang the test
+            let limit = Instant::now() + Duration::from_secs(3);
+            let mut s = loop {
+                match l.accept() {
+                    Ok((s, _)) => break s,
+                    Err(_) if Instant::now() < limit => std::thread::sleep(Duration::from_millis(10)),
+                    Err(_) => return 0,
+                }
+            };
+            s.set_nonblocking(false).unwrap();
+            // bounded as well: the client hangs up when it is done
+            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut got = 0;
+            let mut buf = vec![0u8; slice];
+            loop {
+                std::thread::sleep(pause);
+                match std::io::Read::read(&mut s, &mut buf) {
+                    Ok(0) | Err(_) => return got,
+                    Ok(n) => got += n,
+                }
+            }
+        });
+        (sock, guard, t)
+    }
+
+    /// Review of PR 110 (second re-check), general client: a cancel that is set before the exchange starts sends nothing,
+    /// on a program that accepts at once. Before, the request line went out and only the read noticed the cancel
+    #[test]
+    fn a_cancel_set_before_the_exchange_sends_nothing() {
+        let (sock, _dir, t) = slow_reader("precancel", 1 << 20, Duration::from_millis(50));
+        let cancel = AtomicBool::new(true);
+        let r = exchange_as(&sock, &json!({"cmd": "x", "text": "geheim"}), Duration::from_secs(3), Some(&cancel), crate::own_uid(), None);
+        assert_eq!(r, Err(ClientErr::Cancelled));
+        // nothing connected, nothing was read
+        assert_eq!(t.join().unwrap(), 0, "a request line was sent although the cancel was set");
+    }
+
+    /// Review of PR 110 (second re-check), general client: the deadline binds the whole write, not each attempt. A reader
+    /// that takes a little every few milliseconds lets every attempt make progress; the request still ends at the deadline
+    #[test]
+    fn a_large_request_to_a_slow_reader_ends_at_the_deadline_of_the_whole_exchange() {
+        let (sock, _dir, t) = slow_reader("slowwrite", 64 << 10, Duration::from_millis(100));
+        let big = "x".repeat(4 << 20);
+        let started = Instant::now();
+        let r = exchange_as(&sock, &json!({"cmd": "x", "text": big}), Duration::from_millis(600), None, crate::own_uid(), None);
+        assert_eq!(r, Err(ClientErr::NoAnswer));
+        assert!(started.elapsed() < Duration::from_millis(1500), "{:?}", started.elapsed());
+        assert!(t.join().unwrap() < (4 << 20), "the whole request was delivered");
+    }
+
+    /// The same write, ended by a cancel that arrives while the bytes are on their way
+    #[test]
+    fn a_cancel_during_the_write_ends_it_within_a_slice() {
+        let (sock, _dir, t) = slow_reader("cancelwrite", 64 << 10, Duration::from_millis(100));
+        let big = "x".repeat(4 << 20);
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let c = cancel.clone();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            c.store(true, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        let r = exchange_as(&sock, &json!({"cmd": "x", "text": big}), Duration::from_secs(20), Some(&cancel), crate::own_uid(), None);
+        canceller.join().unwrap();
+        assert_eq!(r, Err(ClientErr::Cancelled));
+        assert!(started.elapsed() < Duration::from_millis(1500), "{:?}", started.elapsed());
+        assert!(t.join().unwrap() < (4 << 20));
     }
 
     /// A missing socket and a socket without a program behind it are named as before
