@@ -35,6 +35,11 @@
 //! ([`FIXED`]); für `Ctrl+V` liegt `v` auf dem echten Code von V ([`Keymap::paste`]). Hat ein Text mehr verschiedene
 //! Zeichen als Plätze, wird er in Abschnitte mit je eigener Belegung geteilt ([`segments`]).
 //!
+//! **The key of V carries nothing else** (block 11c): a program under XWayland reads a key with the map that is current when
+//! it gets to the key, not with the one it was pressed with. A window that hung past the deadline of a paste read the
+//! `Ctrl+V` with the map of the next typed text (measured). With another character on that key it would have been another
+//! shortcut, such as `Ctrl+W`; without one the late key does nothing.
+//!
 //! **Anschläge.** Jede Taste wird in derselben Nachrichtenfolge gedrückt und losgelassen ([`Stroke`]), Modifikatoren
 //! eines Akkords umschließen ihn ganz. Zwischen zwei `flush` hält das Gerät also nie eine Taste: niri lässt beim
 //! Zerstören des Geräts und beim Prozessende nicht los (S2), das Zielprogramm wiederholte sonst die Taste.
@@ -42,12 +47,13 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-/// evdev-Codes, auf denen Zeichen liegen dürfen: 1–0 ß ´ (2–13), Q–Ü + (16–27), A–Ä ^ (30–41), # Y–- (43–53), <> (86)
-pub const CHAR_CODES: [u32; 48] = [
+/// evdev-Codes, auf denen Zeichen liegen dürfen: 1–0 ß ´ (2–13), Q–Ü + (16–27), A–Ä ^ (30–41), # Y–- (43–53, ohne V: 47),
+/// <> (86)
+pub const CHAR_CODES: [u32; 47] = [
     2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, //
     16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, //
     30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, //
-    43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 86,
+    43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 86,
 ];
 
 pub const KEY_BACKSPACE: u32 = 14;
@@ -231,6 +237,17 @@ mod tests {
         }
     }
 
+    /// Block 11c: whatever is typed after a paste, a `Ctrl+V` that a program reads late never is another shortcut
+    #[test]
+    fn only_the_paste_map_has_a_character_on_the_key_of_v() {
+        let many: String = ('a'..='z').chain('A'..='Z').chain('0'..='9').chain("äöüßÄÖÜ".chars()).collect();
+        for (map, _) in segments(&many).unwrap() {
+            assert!(map.codes().all(|c| c != KEY_V) && map.code('v') != Some(KEY_V));
+        }
+        assert!(!CHAR_CODES.contains(&KEY_V));
+        assert_eq!(Keymap::paste().code('v'), Some(KEY_V));
+    }
+
     #[test]
     fn more_distinct_chars_than_slots_split_into_segments() {
         let text: String = (0..120).map(|i| char::from_u32(0x4e00 + i).unwrap()).collect();
@@ -241,9 +258,10 @@ mod tests {
             assert!(part.chars().all(|c| map.code(c).is_some()));
         }
         assert_eq!(segments("").unwrap(), vec![]);
-        // genau 48 verschiedene passen in einen Abschnitt, Leerzeichen zählen nicht
-        let t48: String = (0..48).map(|i| char::from_u32(0x4e00 + i).unwrap()).collect::<String>() + "   ";
-        assert_eq!(segments(&t48).unwrap().len(), 1);
+        // genau so viele verschiedene wie Plätze passen in einen Abschnitt, Leerzeichen zählen nicht
+        let full = |n: u32| (0..n).map(|i| char::from_u32(0x4e00 + i).unwrap()).collect::<String>() + "   ";
+        assert_eq!(segments(&full(CHAR_CODES.len() as u32)).unwrap().len(), 1);
+        assert_eq!(segments(&full(CHAR_CODES.len() as u32 + 1)).unwrap().len(), 2);
     }
 
     #[test]

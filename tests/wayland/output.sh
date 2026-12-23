@@ -105,15 +105,13 @@ nested_wait 10 has_win "$T3APP" || bad "text window $T3APP"
 nested_wait 10 has_win "$KBAPP" || bad "text window $KBAPP"
 nmsg -j windows >"$D/windows-w2.json"
 
-# --- 11. T3: GTK-Feld mit Eingabemethode, Umlaute, zweite Zeile (Shift+Return über T2), langer Text in Stücken ---
+# --- 11. T3: GTK-Feld mit Eingabemethode, Umlaute, langer Text in Stücken; mehrzeilig ganz über einen Weg (eingefügt) --
 focus "$T3APP" || bad "focus $T3APP"
 n=$(routes input-method)
 d0=$(done_count)
-send_final "$TEXT
-Zweite Zeile DICTATE-PRIVACY-MARKER-7f3a"
+send_final "$TEXT DICTATE-PRIVACY-MARKER-7f3a"
 check "T3: route input method" wait_route input-method "$n"
-check "T3: GTK field gets the exact text with a newline" nested_wait 5 text_is t3 "$TEXT
-Zweite Zeile DICTATE-PRIVACY-MARKER-7f3a"
+check "T3: GTK field gets the exact text" nested_wait 5 text_is t3 "$TEXT DICTATE-PRIVACY-MARKER-7f3a"
 wait_done "$d0"
 check "T3: input method destroyed after the output" nested_wait 3 bash -c "grep -q 'input method destroyed' '$UI_LOG'"
 grep -o 'settled after .* niri [0-9]* ms)' "$UI_LOG" | head -n 2 | sed 's/^/info T3 /'
@@ -122,6 +120,17 @@ before=$(text_of t3)
 d0=$(done_count)
 send_final "$LONG"
 check "T3: 5000-byte text arrives exactly (several commits)" nested_wait 8 text_is t3 "$before$LONG"
+wait_done "$d0"
+check "T3: both through the input method" test "$(routes input-method)" -eq $((n + 2))
+# Line breaks are keys, and keys and commits have no common order (order.sh): the whole text is pasted
+before=$(text_of t3)
+n=$(routes paste)
+d0=$(done_count)
+send_final "$TEXT
+Zweite Zeile DICTATE-PRIVACY-MARKER-7f3a"
+check "T3: a text with a line break is pasted whole" wait_route paste "$n"
+check "T3: GTK field gets the exact text with a newline" nested_wait 8 text_is t3 "$before$TEXT
+Zweite Zeile DICTATE-PRIVACY-MARKER-7f3a"
 wait_done "$d0"
 
 # --- 12. T2 im GTK-Feld (Ausnahme keyboard_only, typing.output = type): exakte Zeichen -----------------------------
@@ -291,7 +300,9 @@ exec {OFD}>&-
 # --- 16a. Einfügen in ein XWayland-Programm (eigentlicher Fall des Einfügens: keine Eingabemethode, kein Terminal) -
 XDISP="$(sed 's/\x1b\[[0-9;]*m//g' "$NESTED_DIR/niri.log" | grep -oE 'listening on X11 socket: :[0-9]+' | grep -oE ':[0-9]+$' | head -1)"
 if [[ -n $XDISP && $XDISP != :0 ]]; then
-    DISPLAY="$XDISP" GDK_BACKEND=x11 nested_spawn x11 python3 "$HERE/target.py" text dictate-test-x11
+    # Drawn without the GPU: under XWayland GTK took Vulkan, and once the device was lost (10 s without an event loop, longer
+    # than the 5 s a paste waits), so the window read the Ctrl+V only after the clipboard was restored (block 11c)
+    DISPLAY="$XDISP" GDK_BACKEND=x11 GSK_RENDERER=cairo nested_spawn x11 python3 "$HERE/target.py" text dictate-test-x11
     nested_wait 30 has_win dictate-test-x11 || bad "x11 text window"
     sleep 0.5
     focus dictate-test-x11
@@ -363,7 +374,7 @@ else
     bad "alacritty not installed"
 fi
 
-# --- 18b. Chromium mit T2 (Ausnahmeliste, typing.output = type): Text, der alle 48 Zeichenplätze und einen zweiten
+# --- 18b. Chromium mit T2 (Ausnahmeliste, typing.output = type): Text, der alle Zeichenplätze und einen zweiten
 # Abschnitt füllt. Chromium deutete Code 14 als Rücktaste (S2); jede Taste auf einem Sondercode verlöre hier Zeichen
 if command -v chromium >/dev/null; then
     mkdir -p "$D/chr"

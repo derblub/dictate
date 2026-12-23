@@ -12,6 +12,7 @@ APP_ID, außer die Umgebung setzt `TARGET_TITLE` (Testtext der Palette im Kontex
 import json
 import os
 import sys
+import time
 
 import gi
 
@@ -30,7 +31,20 @@ def text_window(app_id, initial=None):
     win.set_default_size(800, 600)
     view = Gtk.TextView()
     buf = view.get_buffer()
-    buf.connect("changed", lambda b: say("text " + json.dumps(b.get_text(b.get_start_iter(), b.get_end_iter(), False))))
+
+    def on_changed(b):
+        say("text " + json.dumps(b.get_text(b.get_start_iter(), b.get_end_iter(), False)))
+        # TARGET_SLOW_FILE (order.sh): if it exists, this change blocks the window for the milliseconds it contains (once,
+        # the file is removed), like a program that is busy; what arrives meanwhile is handled in one go afterwards
+        try:
+            with open(os.environ["TARGET_SLOW_FILE"], encoding="ascii") as f:
+                busy = int(f.read()) / 1000
+            os.unlink(os.environ["TARGET_SLOW_FILE"])
+            time.sleep(busy)
+        except (KeyError, OSError):
+            pass
+
+    buf.connect("changed", on_changed)
     keys = Gtk.EventControllerKey()
     keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
 

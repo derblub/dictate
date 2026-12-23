@@ -69,13 +69,17 @@ const MODS_POLL: Duration = Duration::from_millis(20);
 const IM_IDLE: Duration = Duration::from_secs(10);
 /// Abstand der Versuche, nach einem Wayland-Fehler neu zu verbinden
 const RECONNECT: Duration = Duration::from_secs(2);
-/// Höchstens so lange wartet die Ausgabe, bis das Feld ein `commit` bzw. eine Taste gemeldet hat, bevor sie auf den
-/// anderen Weg wechselt (`Wl::im_wait_before`)
-const IM_SYNC: Duration = Duration::from_millis(500);
+/// After an output by keys (typed or pasted) the same window gets no text through the input method for this long: a busy
+/// program may still have the keys in its queue, and the text would overtake them (block 11c)
+const AFTER_KEYS: Duration = Duration::from_secs(5);
+/// Focus unknown to niri: how long a field may be without the input method before the output counts it as left
+const IM_GONE: Duration = Duration::from_millis(300);
 /// Replace: so lange wartet die Ausgabe, bis niri den Fokus nach dem Schließen des Panels zurückgegeben hat
 const FOCUS_RETURN: Duration = Duration::from_millis(1500);
 /// Meldung, wenn sich das Ziel während der Ausgabe ändert
 const FOCUS_MOVED: &str = "the focused window changed, output stopped";
+/// Notice when niri does not say during an output whether the target still has the focus
+const FOCUS_UNKNOWN: &str = "niri does not answer, so the focused window is unknown, output stopped";
 /// Meldung, wenn das Panel der Textaktionen offen ist (es hätte den Fokus)
 const PANEL_OPEN: &str = "a dictate panel has the focus, text not written. Paste last pastes it";
 
@@ -259,7 +263,7 @@ impl Output {
         let thread = std::thread::Builder::new()
             .name("output".into())
             .spawn(move || match Wl::connect() {
-                Ok(wl) => Worker { wl, rx, wake: w2, ctl: c2, back, open_keys, im_since: None }.run(),
+                Ok(wl) => Worker { wl, rx, wake: w2, ctl: c2, back, open_keys, im_since: None, keys_sent: None }.run(),
                 Err(e) => {
                     warn!("text output unavailable: {e}");
                     // Aufträge trotzdem beantworten, damit Warteschlange und Panel nicht stehen
@@ -333,6 +337,8 @@ struct Worker {
     open_keys: OpenKeys,
     /// Seit wann die Eingabemethode ohne Auftrag besteht
     im_since: Option<Instant>,
+    /// Window (niri's id, `None`: unknown) and end of the last output that went by keys ([`AFTER_KEYS`])
+    keys_sent: Option<(Option<u64>, Instant)>,
 }
 
 impl Worker {
@@ -526,7 +532,9 @@ impl Worker {
                 Ok(f) => Some(f),
                 Err(d) => return d,
             },
-            None => niri::focused(),
+            // no answer (asked twice) and no window: the target is unknown in both cases, and `route` picks a way that
+            // needs no knowledge of it
+            None => niri::focus().unwrap_or(None),
         };
         let app_id = focus.as_ref().and_then(|f| f.app_id.clone());
         let t_niri = t0.elapsed();
@@ -539,7 +547,11 @@ impl Worker {
         };
         let (im_active, im_terminal) = self.wl.im_state();
         let target = Target { app_id, im_active, im_terminal };
-        let mut route = output::route(&target, cfg);
+        let pieces = output::Pieces(output::pieces(&job.text, &job.keys));
+        let mix = output::mix(&pieces);
+        let window = focus.as_ref().map(|f| f.id);
+        let after_keys = self.keys_sent.is_some_and(|(w, at)| at.elapsed() < AFTER_KEYS && (w == window || w.is_none() || window.is_none()));
+        let mut route = output::route(&target, cfg, mix, after_keys);
         if route == Route::Paste && !mods_readable {
             route = Route::Keyboard;
         }
@@ -567,7 +579,10 @@ impl Worker {
             Ok(k) => k,
             Err(e) => return Done::Failed(e),
         };
-        let res = self.write(job, cfg, route, terminal, focus.map(|f| f.id), &mut kbd);
+        let res = self.write(job, cfg, route, terminal, Aim { window, field: im_active }, &mut kbd);
+        if route != Route::InputMethod || !pieces.iter().any(|p| matches!(p, Piece::Text(_))) {
+            self.keys_sent = Some((window, Instant::now()));
+        }
         // Vor dem Zerstören alles loslassen (auch nach einem Fehler; `Drop` von Vkbd)
         drop(kbd);
         let _ = self.wl.flush();
@@ -596,10 +611,11 @@ impl Worker {
         }
     }
 
-    /// Text und Tasten auf `route` schreiben. `focus`: niri-ID des Zielfensters beim Start; vor jedem Zeilenumbruch,
-    /// jeder Rücktaste und dem `Ctrl+V` wird geprüft, dass es noch fokussiert ist (sonst führte ein Return den Text in
-    /// einem anderen Fenster aus), bei der Eingabemethode vor jedem Stück, dass das Feld noch aktiv ist
-    fn write(&mut self, job: &Job, cfg: &OutCfg, route: Route, terminal: bool, focus: Option<u64>, kbd: &mut Vkbd) -> Result<Done, String> {
+    /// Text und Tasten auf `route` schreiben. `aim`: das Ziel beim Start; vor jedem Zeilenumbruch, jeder Rücktaste und dem
+    /// `Ctrl+V` wird geprüft, dass es noch fokussiert ist (sonst führte ein Return den Text in einem anderen Fenster aus),
+    /// bei der Eingabemethode vor jedem Stück, dass das Feld noch aktiv ist. Text and keys of one output never take two
+    /// ways (`output::route`), so their order is the order of one queue
+    fn write(&mut self, job: &Job, cfg: &OutCfg, route: Route, terminal: bool, aim: Aim, kbd: &mut Vkbd) -> Result<Done, String> {
         let pieces = output::Pieces(output::pieces(&job.text, &job.keys));
         let mut result = Done::Written;
         let mut rest: &[Piece] = &pieces;
@@ -617,9 +633,6 @@ impl Worker {
                     return Ok(Done::Failed(FOCUS_MOVED.into()));
                 }
                 self.wl.im_commit(part)?;
-            }
-            if n_text < pieces.len() && !text.is_empty() {
-                self.sync(job.id, text.as_str())?;
             }
             rest = &pieces[n_text..];
         }
@@ -646,8 +659,8 @@ impl Worker {
                         Err(Done::Failed(e)) => return CtrlV::Failed(e),
                         Err(d) => return CtrlV::Failed(format!("{d:?}")),
                     }
-                    if focus_moved(focus) {
-                        return CtrlV::Failed(FOCUS_MOVED.into());
+                    if let Some(why) = moved(aim, wl) {
+                        return CtrlV::Failed(why.into());
                     }
                     if ctl_v.panel_visible.load(Ordering::SeqCst) {
                         return CtrlV::Failed(PANEL_OPEN.into());
@@ -665,17 +678,12 @@ impl Worker {
                     Outcome::Failed(e) => return Ok(Done::Failed(e)),
                     Outcome::Fallback(why) => {
                         info!("output job {}: not pasting ({why}), typing instead", job.id);
-                        return self.write(job, cfg, Route::Keyboard, terminal, focus, kbd);
+                        return self.write(job, cfg, Route::Keyboard, terminal, aim, kbd);
                     }
                 }
             }
             rest = &pieces[n_text..];
         }
-        // Bei der Eingabemethode: was zuletzt über welchen Weg ging (vor einem Wechsel des Wegs auf die Bestätigung
-        // des Felds warten, `IM_SYNC`)
-        let mut after_commit: Option<&str> = None;
-        // Nach einer Taste: Zahl der `done` davor (danach muss ein neues kommen)
-        let mut after_key: Option<u32> = None;
         for p in rest {
             if self.stopped(job.id) {
                 return Ok(Done::Stopped);
@@ -683,19 +691,6 @@ impl Worker {
             // auch Return und Rücktaste wären im Panel Bedientasten
             if self.panel_open() {
                 return Ok(Done::Failed(PANEL_OPEN.into()));
-            }
-            if route == Route::InputMethod {
-                let commit_next = matches!(p, Piece::Text(_));
-                if commit_next {
-                    if let Some(prev) = after_key.take() {
-                        let t = Instant::now();
-                        if !self.wl.im_wait_done_after(prev, IM_SYNC)? {
-                            debug!("output job {}: no confirmation of the key from the field after {} ms, continuing", job.id, t.elapsed().as_millis());
-                        }
-                    }
-                } else if let Some(want) = after_commit.take() {
-                    self.sync(job.id, want)?;
-                }
             }
             match p {
                 Piece::Text(t) if route == Route::InputMethod => {
@@ -710,7 +705,6 @@ impl Worker {
                         }
                         self.wl.im_commit(part)?;
                     }
-                    after_commit = Some(t.as_str());
                 }
                 Piece::Text(t) => {
                     let segs = keymap::segments(t).ok_or("text has control characters")?;
@@ -730,10 +724,9 @@ impl Worker {
                     }
                 }
                 Piece::Newlines(n) => {
-                    if focus_moved(focus) {
-                        return Ok(Done::Failed(FOCUS_MOVED.into()));
+                    if let Some(why) = moved(aim, &mut self.wl) {
+                        return Ok(Done::Failed(why.into()));
                     }
-                    let serial_keys = self.wl.im_serial();
                     let stroke = if terminal { Stroke::tap(keymap::KEY_ENTER) } else { Stroke::shift_return() };
                     if kbd.map().is_none() {
                         kbd.set_keymap(&Keymap::for_chars([]).expect("empty keymap"))?;
@@ -744,11 +737,10 @@ impl Worker {
                         }
                         self.tap(kbd, &stroke, cfg)?;
                     }
-                    after_key = Some(serial_keys);
                 }
                 Piece::BackSpace => {
-                    if focus_moved(focus) {
-                        return Ok(Done::Failed(FOCUS_MOVED.into()));
+                    if let Some(why) = moved(aim, &mut self.wl) {
+                        return Ok(Done::Failed(why.into()));
                     }
                     if kbd.map().is_none() {
                         kbd.set_keymap(&Keymap::for_chars([]).expect("empty keymap"))?;
@@ -760,15 +752,6 @@ impl Worker {
         Ok(result)
     }
 
-    /// Warten, bis das Feld meldet, dass der Text vor dem Cursor mit `want` endet (höchstens [`IM_SYNC`])
-    fn sync(&mut self, id: u64, want: &str) -> Result<(), String> {
-        let t = Instant::now();
-        if !self.wl.im_wait_before(want, IM_SYNC)? {
-            debug!("output job {id}: no confirmation from the field after {} ms, continuing", t.elapsed().as_millis());
-        }
-        Ok(())
-    }
-
     /// Ein Anschlag: senden, `flush`, dann die Pause (`typing.delay_ms`) mit Verteilen
     fn tap(&mut self, kbd: &mut Vkbd, s: &Stroke, cfg: &OutCfg) -> Result<(), String> {
         kbd.stroke(s)?;
@@ -778,16 +761,38 @@ impl Worker {
     }
 }
 
-/// Ist ein anderes Fenster fokussiert als beim Start (`focus`)? Unbekannt beim Start: nicht prüfbar (`false`); jetzt
-/// unbekannt (niri antwortet nicht, kein Fenster fokussiert): ja
-fn focus_moved(focus: Option<u64>) -> bool {
-    let Some(start) = focus else { return false };
-    let now = niri::focused().map(|f| f.id);
-    if now != Some(start) {
-        info!("output: focus moved from window {start} to {now:?}");
-        return true;
+/// The target of an output when it began
+#[derive(Debug, Clone, Copy)]
+struct Aim {
+    /// niri's id of the focused window; `None`: niri did not answer, or no window has the focus
+    window: Option<u64>,
+    /// The input method was active for the focused field
+    field: bool,
+}
+
+/// Why the rest must not be written: another window has the focus than at the start, or niri does not say (asked twice).
+/// With a window that was unknown at the start only the field is left to go by: it still has the input method
+fn moved(aim: Aim, wl: &mut Wl) -> Option<&'static str> {
+    let Some(start) = aim.window else {
+        let left = aim.field && !wl.im_wait_active(IM_GONE).unwrap_or(false);
+        if left {
+            info!("output: the field lost the input method, the window was unknown at the start");
+        }
+        return left.then_some(FOCUS_MOVED);
+    };
+    let why = why_moved(start, niri::focus());
+    if let Some(why) = why {
+        info!("output: window {start} at the start, {}", if why == FOCUS_MOVED { "now another one" } else { "no answer from niri now" });
     }
-    false
+    why
+}
+
+fn why_moved(start: u64, now: Result<Option<niri::Focus>, niri::NoAnswer>) -> Option<&'static str> {
+    match now {
+        Ok(Some(f)) if f.id == start => None,
+        Ok(_) => Some(FOCUS_MOVED),
+        Err(niri::NoAnswer) => Some(FOCUS_UNKNOWN),
+    }
 }
 
 /// Warten, bis kein Modifikator gehalten ist (auch für das `Ctrl+V` im Ablauf von `clip::paste`). `Ok(true)`: frei;
@@ -861,6 +866,16 @@ mod tests {
         assert!(!writes_into_own_panel(Some("firefox"), false) && !writes_into_own_panel(None, false));
         // what the user sees: the refusal names the situation and the way to the text
         assert!(PANEL_OPEN.contains("panel") && PANEL_OPEN.contains("Paste last"));
+    }
+
+    /// Block 11c: niri without an answer is not "the window changed"; both stop before a key goes anywhere
+    #[test]
+    fn a_missing_answer_and_another_window_stop_with_their_own_notice() {
+        let f = |id| Ok(Some(niri::Focus { id, app_id: None }));
+        assert_eq!(why_moved(3, f(3)), None);
+        assert_eq!(why_moved(3, f(4)), Some(FOCUS_MOVED));
+        assert_eq!(why_moved(3, Ok(None)), Some(FOCUS_MOVED));
+        assert_eq!(why_moved(3, Err(niri::NoAnswer)), Some(FOCUS_UNKNOWN));
     }
 
     /// Durchsicht W3 M1: ein als gescheitert gemeldetes Copy setzt CLIPBOARD nie später doch noch

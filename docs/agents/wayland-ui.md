@@ -6,10 +6,15 @@ Aus der früheren `CLAUDE.md` (Abschnitt „Arbeitsweise mit Agenten“ und Fall
 
 - **Textausgabe unter Wayland** (`dictate-ui`, W2): Reihenfolge Eingabemethode (T3) → Einfügen (nicht in Terminals,
   nicht bei unbekannter `app_id`) → eigene virtuelle Tastatur (T2). Zeichen von T2 nur auf den Codes in
-  `ui::keymap::CHAR_CODES` (Chromium deutet z. B. Code 14 als Rücktaste), jede Taste in einem `flush` gedrückt und
+  `ui::keymap::CHAR_CODES` (Chromium deutet z. B. Code 14 als Rücktaste; der Code von V trägt nie ein anderes Zeichen, weil
+  ein Programm unter XWayland eine Taste mit der Belegung liest, die beim Verarbeiten gilt, Block 11c), jede Taste in einem `flush` gedrückt und
   losgelassen (niri lässt beim Zerstören nicht los). Trägt die Zwischenablage `x-kde-passwordManagerHint: secret`,
   wird getippt und nur der Hinweis gelesen. Eingabemethode nur für die Dauer einer Ausgabe (eine dauerhafte legte
   fcitx5/ibus lahm); niri schickt ihr `activate` erst nach einer Rundreise. Inhalte und Text nie loggen.
+  **Ein Text, ein Weg** (Block 11c, `ui::output::route`, `tests/wayland/order.sh`): Text über T3 und Tasten von T2 haben keine
+  gemeinsame Reihenfolge, und kein `done` und kein `surrounding_text` belegt, dass das Feld eine Taste verarbeitet hat. Ein Text
+  mit Umbrüchen (außer im Terminal) oder mit Rücktasten geht darum nie über T3. Keine neue Wartefrist einbauen, die das umgeht.
+  „niri antwortet nicht“ (`niri::NoAnswer`) ist nicht „kein Fenster“.
 
 - **dictate-ui und GTK/niri:** einen abgelaufenen glib-Zeitgeber (`timeout_add_local_once`, Rückgabe `Break`) nie mit
   `SourceId::remove` entfernen (Panic): im Rückruf das gemerkte `SourceId` nur vergessen. `glib::set_prgname` vor

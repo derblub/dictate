@@ -63,20 +63,37 @@ pub fn focused_app_id() -> Option<String> {
 
 /// Das fokussierte Fenster; `None`: keins fokussiert, kein niri oder Fehler
 pub fn focused() -> Option<Focus> {
+    ask_focus(1).unwrap_or(None)
+}
+
+/// niri gave no usable answer: the focus is unknown. That is not the answer "no window has the focus"
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoAnswer;
+
+/// The focused window for the text output (block 11c): a missing answer is asked for once more ([`TIMEOUT`] each) and is
+/// never taken for "no window"
+pub fn focus() -> Result<Option<Focus>, NoAnswer> {
+    ask_focus(2)
+}
+
+fn ask_focus(tries: u32) -> Result<Option<Focus>, NoAnswer> {
     let Ok(path) = socket() else {
         log_once(false, "NIRI_SOCKET is not set: focus unknown, text output types instead of pasting");
-        return None;
+        return Err(NoAnswer);
     };
-    match focused_at(&path) {
-        Ok(f) => {
-            log_once(true, "niri IPC available");
-            f
-        }
-        Err(e) => {
-            warn!("niri IPC: {e}");
-            None
+    let f = ask_focus_at(&path, tries)?;
+    log_once(true, "niri IPC available");
+    Ok(f)
+}
+
+fn ask_focus_at(path: &Path, tries: u32) -> Result<Option<Focus>, NoAnswer> {
+    for _ in 0..tries {
+        match focused_at(path) {
+            Ok(f) => return Ok(f),
+            Err(e) => warn!("niri IPC: {e}"),
         }
     }
+    Err(NoAnswer)
 }
 
 /// Zustand fürs Log (0 unbekannt, 1 da, 2 fehlt): Verfügbarkeit nur beim Wechsel melden
@@ -198,6 +215,27 @@ mod tests {
             assert_eq!(focus_is_at(&p, "dictate-panel", 42), Ok(want));
             assert_eq!(h.join().unwrap().trim(), r#""FocusedWindow""#);
         }
+    }
+
+    /// Block 11c: "no window" is an answer, a missing answer is asked for once more and then stays unknown
+    #[test]
+    fn a_missing_answer_is_not_no_window() {
+        let (p, h) = fake("{\"Ok\":{\"FocusedWindow\":null}}\n");
+        assert_eq!(ask_focus_at(&p, 2), Ok(None));
+        h.join().unwrap();
+        assert_eq!(ask_focus_at(Path::new("/nonexistent/niri.sock"), 2), Err(NoAnswer));
+        // the first connection is closed without an answer, the second one is answered
+        let dir = TestDir::new("niri-twice");
+        let path = dir.join("niri.sock");
+        let l = UnixListener::bind(&path).unwrap();
+        let h = std::thread::spawn(move || {
+            drop(l.accept().unwrap());
+            let (s, _) = l.accept().unwrap();
+            BufReader::new(&s).read_line(&mut String::new()).unwrap();
+            (&s).write_all(b"{\"Ok\":{\"FocusedWindow\":null}}\n").unwrap();
+        });
+        assert_eq!(ask_focus_at(&path, 2), Ok(None));
+        h.join().unwrap();
     }
 
     #[test]

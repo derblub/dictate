@@ -35,6 +35,11 @@
 //! als Taste: in Terminals Return, sonst Shift+Return (Chatfelder, in denen Return sendet). Ob die Zwischenablage
 //! wirklich benutzt wird, entscheidet der Ausgabe-Thread danach (Passwort darin, Entscheidung 10: tippen).
 //!
+//! **One text, one way** (block 11c): text through the input method and keys of the virtual keyboard reach a program on two
+//! ways without a common order, and nothing the field reports tells for certain that it handled a key: a busy field put the
+//! second line before the line break, however quickly niri answered. So a text that needs keys next to it never goes through
+//! the input method ([`Mix`]): with line breaks it is pasted whole or typed whole, with backspaces after it it is typed.
+//!
 //! **Warteschlange** (Befunde 2, 3 und 12 aus 6b): ein Auftrag zur Zeit; Mod+Ctrl+E leert sie und bricht den laufenden
 //! ab; ein `final`, das nach einem Abbruch einer laufenden Aufnahme noch kommt, wird verworfen. Aus `final.keys` gilt
 //! nur `BackSpace` (nichts anderes aus dem Socket wird je eine Taste).
@@ -227,12 +232,40 @@ pub fn is_terminal(t: &Target, cfg: &OutCfg) -> bool {
     t.im_terminal || t.app_id.as_deref().is_some_and(|a| cfg.terminals.iter().any(|c| c.eq_ignore_ascii_case(a)))
 }
 
-/// Weg für den Text einer Ausgabe
-pub fn route(t: &Target, cfg: &OutCfg) -> Route {
+/// What an output consists of, as far as the order of its parts matters
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mix {
+    /// Only text in one line, or only keys
+    Single,
+    /// Text with line breaks (keys, except in the one commit of a terminal)
+    Lines,
+    /// Text (or line breaks in a terminal's commit) followed by backspaces
+    TextThenKeys,
+}
+
+/// The [`Mix`] of `pieces`
+pub fn mix(pieces: &[Piece]) -> Mix {
+    let text = pieces.iter().any(|p| matches!(p, Piece::Text(_)));
+    let lines = pieces.iter().any(|p| matches!(p, Piece::Newlines(_)));
+    let keys = pieces.contains(&Piece::BackSpace);
+    match (text, lines, keys) {
+        (true, _, true) | (_, true, true) => Mix::TextThenKeys,
+        (true, true, false) => Mix::Lines,
+        _ => Mix::Single,
+    }
+}
+
+/// Way of the text of an output. `after_keys`: the output before it went to the same window by keys just now, and the
+/// window may still have to handle them (a commit of the input method would overtake them)
+pub fn route(t: &Target, cfg: &OutCfg, mix: Mix, after_keys: bool) -> Route {
     let keyboard_only = t.app_id.as_deref().is_some_and(|a| cfg.keyboard_only.iter().any(|c| c.eq_ignore_ascii_case(a)));
-    if t.im_active && !keyboard_only {
+    let terminal = is_terminal(t, cfg);
+    // a terminal takes text and line breaks in one commit
+    let one_commit = mix == Mix::Single || (mix == Mix::Lines && terminal);
+    if t.im_active && !keyboard_only && one_commit && !after_keys {
         Route::InputMethod
-    } else if cfg.paste && t.app_id.is_some() && !is_terminal(t, cfg) {
+    } else if cfg.paste && t.app_id.is_some() && !terminal && mix != Mix::TextThenKeys {
+        // (a program inserts what it fetched when it gets to it: a backspace behind the paste could come first)
         Route::Paste
     } else {
         // Terminal, `typing.output = "type"` oder Ziel unbekannt: tippen
@@ -431,23 +464,62 @@ mod tests {
     #[test]
     fn route_prefers_the_input_method() {
         let c = cfg();
-        assert_eq!(route(&target(Some("firefox"), true), &c), Route::InputMethod);
-        assert_eq!(route(&target(Some("Alacritty"), true), &c), Route::InputMethod);
-        assert_eq!(route(&target(None, true), &c), Route::InputMethod);
+        assert_eq!(route(&target(Some("firefox"), true), &c, Mix::Single, false), Route::InputMethod);
+        assert_eq!(route(&target(Some("Alacritty"), true), &c, Mix::Single, false), Route::InputMethod);
+        assert_eq!(route(&target(None, true), &c, Mix::Single, false), Route::InputMethod);
         // Ausnahme: nie T3, dann wie ohne Eingabemethode
-        assert_eq!(route(&target(Some("com.example.broken"), true), &c), Route::Paste);
+        assert_eq!(route(&target(Some("com.example.broken"), true), &c, Mix::Single, false), Route::Paste);
     }
 
     #[test]
     fn route_without_input_method_types_in_terminals_and_in_doubt() {
         let mut c = cfg();
-        assert_eq!(route(&target(Some("spotify"), false), &c), Route::Paste);
-        assert_eq!(route(&target(Some("xterm"), false), &c), Route::Keyboard, "case-insensitive");
-        assert_eq!(route(&target(None, false), &c), Route::Keyboard, "unknown focus: type (Befund 1)");
+        assert_eq!(route(&target(Some("spotify"), false), &c, Mix::Single, false), Route::Paste);
+        assert_eq!(route(&target(Some("xterm"), false), &c, Mix::Single, false), Route::Keyboard, "case-insensitive");
+        assert_eq!(route(&target(None, false), &c, Mix::Single, false), Route::Keyboard, "unknown focus: type (Befund 1)");
         let t = Target { app_id: Some("unknown".into()), im_active: false, im_terminal: true };
-        assert_eq!(route(&t, &c), Route::Keyboard, "field says terminal");
+        assert_eq!(route(&t, &c, Mix::Single, false), Route::Keyboard, "field says terminal");
         c.paste = false;
-        assert_eq!(route(&target(Some("spotify"), false), &c), Route::Keyboard);
+        assert_eq!(route(&target(Some("spotify"), false), &c, Mix::Single, false), Route::Keyboard);
+    }
+
+    /// Block 11c: whatever is known about the target, text and keys of one output never take two ways
+    #[test]
+    fn a_text_with_keys_never_goes_through_the_input_method() {
+        let mut c = cfg();
+        let lines = mix(&pieces("eins\nzwei", &[]));
+        assert_eq!(lines, Mix::Lines);
+        // niri answered: pasted whole; no answer: typed whole
+        assert_eq!(route(&target(Some("firefox"), true), &c, lines, false), Route::Paste);
+        assert_eq!(route(&target(None, true), &c, lines, false), Route::Keyboard);
+        // a terminal takes the line breaks in the same commit
+        assert_eq!(route(&target(Some("Alacritty"), true), &c, lines, false), Route::InputMethod);
+        let field = Target { app_id: None, im_active: true, im_terminal: true };
+        assert_eq!(route(&field, &c, lines, false), Route::InputMethod);
+        // backspaces behind a text: typed, also where it would be pasted
+        for text in ["eins", "eins\nzwei", "\n"] {
+            let m = mix(&pieces(text, &keys(&["BackSpace"])));
+            assert_eq!(m, Mix::TextThenKeys, "{text:?}");
+            for app in [None, Some("firefox"), Some("spotify"), Some("Alacritty")] {
+                for im in [false, true] {
+                    assert_eq!(route(&target(app, im), &c, m, false), Route::Keyboard, "{app:?} {im}");
+                }
+            }
+        }
+        // one line, only keys or only line breaks: one way anyway
+        for (text, k) in [("eins", vec![]), ("", keys(&["BackSpace", "BackSpace"])), ("\n\n", vec![])] {
+            assert_eq!(mix(&pieces(text, &k)), Mix::Single, "{text:?}");
+        }
+        c.paste = false;
+        assert_eq!(route(&target(Some("firefox"), true), &c, lines, false), Route::Keyboard);
+    }
+
+    #[test]
+    fn a_text_right_behind_keys_does_not_overtake_them() {
+        let c = cfg();
+        assert_eq!(route(&target(Some("firefox"), true), &c, Mix::Single, true), Route::Paste);
+        assert_eq!(route(&target(None, true), &c, Mix::Single, true), Route::Keyboard);
+        assert_eq!(route(&target(Some("Alacritty"), true), &c, Mix::Lines, true), Route::Keyboard);
     }
 
     #[test]

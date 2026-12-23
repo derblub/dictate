@@ -3073,6 +3073,8 @@ Noch offen für später: ~~neue Taste der Palette (W5), Absichten ohne niri-Gege
 11. **Reihenfolge der Ausgabe (W2, 20.11.):** T3 zuerst: aktiviert das Zielfeld die Eingabemethode, wird der Text
     übergeben (Zwischenablage unberührt). Sonst außerhalb von Terminals Einfügen über Data-Control, in Terminals und im
     Zweifel T2. Zeilenumbrüche außerhalb von Terminals als Shift+Return über T2, in Terminals als Return.
+    **Seit Block 11c (24.12.2026):** ein Text mit Umbrüchen (außer im Terminal) geht nie über T3, sondern ganz eingefügt oder
+    ganz getippt; zwei Wege haben keine gemeinsame Reihenfolge.
 
 14. **Abschluss W3 (Daniel, 20.11. abends):** Hinweis im Panel, wenn die Sperr-Erkennung aus ist (umgesetzt);
     Sperre bricht eine laufende Ausgabe samt Diktat ab und verweigert Mod+I (bleibt so); Tippen stoppt, sobald das

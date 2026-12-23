@@ -103,27 +103,6 @@ pub struct Offer {
     pub truncated: bool,
 }
 
-/// So viele Zeichen vor dem Cursor merkt sich die Ausgabe aus `surrounding_text`
-const BEFORE_CHARS: usize = 64;
-
-/// Die letzten [`BEFORE_CHARS`] Zeichen vor `cursor` (Byte-Versatz, auf eine Zeichengrenze gekürzt)
-fn tail_before(text: &str, cursor: u32) -> String {
-    let mut c = (cursor as usize).min(text.len());
-    while !text.is_char_boundary(c) {
-        c -= 1;
-    }
-    let before = &text[..c];
-    let skip = before.chars().count().saturating_sub(BEFORE_CHARS);
-    before.chars().skip(skip).collect()
-}
-
-/// Endet `before` mit dem Ende von `suffix` (höchstens [`BEFORE_CHARS`] Zeichen verglichen)?
-pub fn ends_with_tail(before: &str, suffix: &str) -> bool {
-    let n = suffix.chars().count();
-    let tail: String = suffix.chars().skip(n.saturating_sub(BEFORE_CHARS)).collect();
-    before.ends_with(&tail)
-}
-
 /// Zustand der Eingabemethode (doppelt gepuffert: gilt erst nach `done`)
 #[derive(Debug, Default, Clone, Copy)]
 struct ImState {
@@ -135,10 +114,6 @@ struct ImState {
 pub struct St {
     im_pending: ImState,
     im_now: ImState,
-    /// Text vor dem Cursor laut `surrounding_text` (höchstens [`BEFORE_CHARS`] Zeichen; nur im Speicher, nie geloggt):
-    /// daran sieht die Ausgabe, dass das Feld ein `commit` oder eine Taste verarbeitet hat
-    im_before_pending: Option<String>,
-    im_before: Option<String>,
     /// Zahl der `done` (Serial für `commit`)
     im_serial: u32,
     /// Mindestens ein `done` kam (die Eingabemethode ist am Sitz angenommen)
@@ -176,20 +151,12 @@ impl Dispatch<ZwpInputMethodV2, ()> for St {
     fn event(st: &mut Self, _: &ZwpInputMethodV2, event: zwp_input_method_v2::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         use zwp_input_method_v2::Event;
         match event {
-            Event::Activate => {
-                st.im_pending = ImState { active: true, terminal: false };
-                st.im_before_pending = None;
-            }
-            Event::Deactivate => {
-                st.im_pending = ImState { active: false, terminal: false };
-                st.im_before_pending = None;
-            }
-            Event::SurroundingText { text, cursor, .. } => st.im_before_pending = Some(tail_before(&text, cursor)),
+            Event::Activate => st.im_pending = ImState { active: true, terminal: false },
+            Event::Deactivate => st.im_pending = ImState { active: false, terminal: false },
             Event::ContentType { purpose, .. } => st.im_pending.terminal = matches!(purpose, WEnum::Value(ContentPurpose::Terminal)),
             Event::Done => {
                 st.im_serial = st.im_serial.wrapping_add(1);
                 st.im_now = st.im_pending;
-                st.im_before = st.im_before_pending.clone();
                 st.im_seen_done = true;
                 debug!("input method done {}: active {}, terminal {}", st.im_serial, st.im_now.active, st.im_now.terminal);
             }
@@ -454,8 +421,6 @@ impl Wl {
         let Some(mgr) = &self.im_mgr else { return };
         self.st.im_pending = ImState::default();
         self.st.im_now = ImState::default();
-        self.st.im_before_pending = None;
-        self.st.im_before = None;
         self.st.im_serial = 0;
         self.st.im_seen_done = false;
         self.st.im_unavailable = false;
@@ -500,35 +465,12 @@ impl Wl {
         Ok(trips)
     }
 
-    /// Wartet höchstens `max`, bis das Feld meldet, dass der Text vor dem Cursor mit `suffix` endet (es hat ein `commit`
-    /// oder eine Taste verarbeitet). Eingabemethode und virtuelle Tastatur sind getrennte Wege ohne feste Reihenfolge:
-    /// unter Last kam ein `commit` vor einem zuvor gesendeten Shift+Return an (gemessen). `false`: Frist abgelaufen
-    /// oder das Feld meldet keinen Text (dann geht es ohne Bestätigung weiter)
-    pub fn im_wait_before(&mut self, suffix: &str, max: Duration) -> Result<bool, String> {
+    /// Waits at most `max` until the input method is active for the focused field; `false`: it is not
+    pub fn im_wait_active(&mut self, max: Duration) -> Result<bool, String> {
         let until = Instant::now() + max;
         loop {
-            if self.st.im_before.as_deref().is_some_and(|b| ends_with_tail(b, suffix)) {
-                return Ok(true);
-            }
-            if Instant::now() >= until || self.im.is_none() {
-                return Ok(false);
-            }
-            self.pump((Instant::now() + Duration::from_millis(10)).min(until))?;
-        }
-    }
-
-    /// Zahl der `done` bisher (für [`Wl::im_wait_done_after`])
-    pub fn im_serial(&self) -> u32 {
-        self.st.im_serial
-    }
-
-    /// Wartet höchstens `max` auf ein `done` nach `serial`: das Feld hat nach einer Taste seinen Zustand neu gemeldet.
-    /// Ein festes Ende des Texts taugt dafür nicht: GTK meldet nach Shift+Return neue `done`, aber keinen geänderten
-    /// Text vor dem Cursor (gemessen)
-    pub fn im_wait_done_after(&mut self, serial: u32, max: Duration) -> Result<bool, String> {
-        let until = Instant::now() + max;
-        loop {
-            if self.st.im_serial != serial {
+            self.pump(Instant::now())?;
+            if self.im_state().0 {
                 return Ok(true);
             }
             if Instant::now() >= until || self.im.is_none() {
@@ -686,22 +628,4 @@ fn memfd(data: &[u8]) -> Result<OwnedFd, String> {
         off += n as usize;
     }
     Ok(fd)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn text_before_the_cursor() {
-        assert_eq!(tail_before("Grüße Welt", 7), "Grüße");
-        // Cursor mitten in einem Zeichen: auf die Grenze davor
-        assert_eq!(tail_before("äb", 1), "");
-        assert_eq!(tail_before("abc", 99), "abc");
-        let long = "x".repeat(100) + "Ende";
-        assert_eq!(tail_before(&long, long.len() as u32).chars().count(), BEFORE_CHARS);
-        assert!(ends_with_tail("Hallo Welt\n", "\n"));
-        assert!(ends_with_tail(&tail_before(&long, long.len() as u32), &long));
-        assert!(!ends_with_tail("Hallo", "Welt"));
-    }
 }
