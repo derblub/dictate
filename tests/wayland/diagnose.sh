@@ -207,6 +207,17 @@ check "close while collecting: hung up" nested_wait 5 more_acts "diag_collect hu
 check "close while collecting: diag_clear" nested_wait 5 more_acts diag_clear "$cl0"
 rm -f "$D/slow_diag"
 
+# --- D5b. A panel that is killed cannot delete its report: the overlay does (security review of PR 111) ----------------------
+focus dictate-test-target
+diag_open || bad "killed panel: open"
+check "killed panel: a report is there" diag_collect
+cl0=$(acts diag_clear) ok0=$(grep -c 'diagnose: diag clear: ok' "$UI_LOG")
+diag_pid=$(panel_field 'w["pid"]')
+if [[ $(readlink "/proc/$diag_pid/exe") == "$ROOT/target/release/dictate-diagnose-panel" ]]; then kill -KILL "$diag_pid"; else bad "killed panel: pid $diag_pid is not the panel"; fi
+check "killed panel: window gone" nested_wait 5 panel_down
+check "killed panel: the overlay deletes the report" nested_wait 5 more_acts diag_clear "$cl0"
+check "killed panel: ... and has it confirmed" nested_wait 5 bash -c "(( \$(grep -c 'diagnose: diag clear: ok' '$UI_LOG') > $ok0 ))"
+
 # --- D6. Ein Panel zur Zeit über die Kürzel: Mod+Shift+I schließt die Textaktionen nur, Mod+I die Diagnose nur ------------
 # Close a real selection session. With empty PRIMARY the service has no ID to clear.
 nested_spawn switchsel python3 "$HERE/target.py" text dictate-test-switch "Selection for panel switch"
