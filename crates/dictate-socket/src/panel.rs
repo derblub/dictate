@@ -56,6 +56,10 @@ pub const KIND_ACTIONS: &str = "actions";
 /// pushes the voice events of the palette's recording ([`Event`]) to it. Which request each kind may send:
 /// [`Request::allowed_for`]
 pub const KIND_PALETTE: &str = "palette";
+/// The panel kind of the Linux diagnosis (block 11b): it never reads the selection and never types. It tells the overlay
+/// that its window is shown and is in use ([`Request::Alive`]), and hands the report over for the clipboard
+/// ([`Request::Copy`], only from a verified window). The report itself comes from `dictate-diagnose.sock`, not from here
+pub const KIND_DIAGNOSE: &str = "diagnose";
 /// The error of a request that the kind of the session may not send
 pub const NOT_ALLOWED: &str = "this request is not allowed in this kind of session";
 /// Longest text of a [`Request::Notice`] (characters)
@@ -110,7 +114,10 @@ pub enum Request {
     },
     /// End the session
     Close,
-    /// Palette only: the window is shown; the overlay checks that the focused window is the panel window of the
+    /// Diagnosis only: the panel is in use. It has no other effect than that the session does not count as idle ([`IDLE`]): a
+    /// report is read for longer than that, and its panel needs the overlay for nothing meanwhile
+    Alive,
+    /// Palette and diagnosis: the window is shown; the overlay checks that the focused window is the panel window of the
     /// session's process (up to 3 s) and then counts the window as verified within the opening deadline
     Shown,
     /// Palette only: the panel is leaving (invisible, taking nothing any more): the overlay stops pushing voice events,
@@ -277,6 +284,7 @@ impl Request {
             Request::Replace { .. } => "replace",
             Request::Copy { .. } => "copy",
             Request::Close => "close",
+            Request::Alive => "alive",
             Request::Shown => "shown",
             Request::Leaving { .. } => "leaving",
             Request::VoiceCancel => "voice_cancel",
@@ -287,7 +295,8 @@ impl Request {
 
     /// May a session of `kind` send this request? The text actions never send a request of the palette, and the palette
     /// never reads, replaces or copies, and has no `chosen` and no `settings` (the deferred `pal_chosen` of a handoff is the
-    /// overlay's). `panel_open` and `close` are the same for both. An unknown kind may send nothing.
+    /// overlay's). The diagnosis neither reads nor replaces, asks for no notice and hands nothing over. `panel_open` and
+    /// `close` are the same for all. An unknown kind may send nothing.
     pub fn allowed_for(&self, kind: &str) -> bool {
         let (open_or_close, actions, palette) = (
             matches!(self, Request::Open { .. } | Request::Close),
@@ -297,6 +306,7 @@ impl Request {
         match kind {
             KIND_ACTIONS => open_or_close || actions,
             KIND_PALETTE => open_or_close || palette,
+            KIND_DIAGNOSE => open_or_close || matches!(self, Request::Shown | Request::Alive | Request::Copy { .. } | Request::Chosen),
             _ => false,
         }
     }
@@ -308,7 +318,7 @@ impl Request {
             Request::Chosen | Request::Settings | Request::Read | Request::Close => json!({"cmd": self.name()}),
             Request::Replace { window, text } => json!({"cmd": "replace", "window": window, "text": text.as_str()}),
             Request::Copy { text } => json!({"cmd": "copy", "text": text.as_str()}),
-            Request::Shown | Request::VoiceCancel => json!({"cmd": self.name()}),
+            Request::Shown | Request::Alive | Request::VoiceCancel => json!({"cmd": self.name()}),
             Request::Leaving { input: None } => json!({"cmd": "leaving"}),
             Request::Leaving { input: Some(text) } => json!({"cmd": "leaving", "text": text.as_str()}),
             Request::Notice { text, error } => json!({"cmd": "notice", "text": text.as_str(), "error": error}),
@@ -343,6 +353,7 @@ impl Request {
             (Some("read"), _) => Ok(Request::Read),
             (Some("close"), _) => Ok(Request::Close),
             (Some("shown"), _) => Ok(Request::Shown),
+            (Some("alive"), _) => Ok(Request::Alive),
             (Some("leaving"), None) => Ok(Request::Leaving { input: None }),
             (Some("leaving"), Some(text)) if valid_history_entry(text.as_str()) => Ok(Request::Leaving { input: Some(text) }),
             (Some("leaving"), Some(_)) => Err("the input is not valid".to_string()),
@@ -930,6 +941,24 @@ mod tests {
         for r in [Request::Close, Request::Open { kind: KIND_PALETTE.into(), secret: SecretText::default() }] {
             assert!(r.allowed_for(KIND_ACTIONS) && r.allowed_for(KIND_PALETTE) && !r.allowed_for("other"), "{}", r.name());
         }
+        // the diagnosis: its window, signs of life, copies and the key, nothing else
+        for (r, allowed) in [
+            (Request::Shown, true),
+            (Request::parse(br#"{"cmd":"alive"}"#).unwrap(), true),
+            (Request::Copy { text: SecretText::new("x".into()) }, true),
+            (Request::Chosen, true),
+            (Request::Close, true),
+            (Request::Settings, false),
+            (Request::Read, false),
+            (Request::Replace { window: 1, text: SecretText::new("x".into()) }, false),
+            (Request::Leaving { input: None }, false),
+            (Request::VoiceCancel, false),
+            (Request::Notice { text: SecretText::new("x".into()), error: false }, false),
+        ] {
+            assert_eq!(r.allowed_for(KIND_DIAGNOSE), allowed, "{}", r.name());
+        }
+        assert_eq!(Request::Alive.to_line(), "{\"cmd\":\"alive\"}\n");
+        assert!(!Request::Alive.allowed_for(KIND_ACTIONS) && !Request::Alive.allowed_for(KIND_PALETTE));
         // errors name no content
         let long = "ä".repeat(MAX_NOTICE_CHARS + 1);
         for (line, err) in [

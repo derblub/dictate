@@ -30,6 +30,9 @@
 //! ([`crate::private_dir`]), and every connection is checked with `SO_PEERCRED`; one of another uid gets the program's
 //! fixed refusal and is closed. A request is handled on the thread of its connection by the program's [`Handler`].
 //!
+//! A program that holds private data may name requests that are served even when all connections are taken
+//! ([`Handler::urgent`], security review of PR 111): a few places in reserve read one line and answer only those.
+//!
 //! Limits (review of block 8, N4): at most [`MAX_CONNECTIONS`] connections at a time, one deadline ([`IDLE`]) for each
 //! whole request line however its bytes arrive, a write timeout for each reply. Lines are wiped after use, and nothing of
 //! a request or reply is logged here.
@@ -53,6 +56,10 @@ pub const IDLE: Duration = Duration::from_secs(120);
 const WRITE: Duration = Duration::from_secs(10);
 /// Connections served at the same time; one more gets [`Service::busy`] and is closed.
 pub const MAX_CONNECTIONS: usize = 16;
+/// Places beyond [`MAX_CONNECTIONS`] for a program with urgent requests ([`Handler::has_urgent`]).
+pub const RESERVE: usize = 4;
+/// Time for the one request line on a place in reserve: short, so that a silent client cannot hold the reserve.
+pub const RESERVE_WAIT: Duration = Duration::from_secs(2);
 
 /// What a program answers to one request line.
 pub trait Handler: Send + Sync + 'static {
@@ -60,6 +67,18 @@ pub trait Handler: Send + Sync + 'static {
     /// answer. `peer` gives a copy of the connection, for a watch that notices the hang-up. The line is wiped by the
     /// server after this returns; the handler wipes what it copied.
     fn handle(&self, line: &[u8], peer: &dyn Fn() -> Option<UnixStream>) -> Option<Value>;
+
+    /// Does the program have requests that must be served beyond [`MAX_CONNECTIONS`] ([`Handler::urgent`])? Without them
+    /// one connection too many is refused at once and nothing is read from it.
+    fn has_urgent(&self) -> bool {
+        false
+    }
+
+    /// The reply to `line` if it is an urgent request (one that ends work or deletes data and never starts any), `None` for
+    /// every other: that one gets [`Service::busy`]. The line is wiped by the server.
+    fn urgent(&self, _line: &[u8]) -> Option<Value> {
+        None
+    }
 }
 
 /// The program behind a socket: its name in messages and thread names, the only uid it serves, and its fixed answers.
@@ -196,6 +215,7 @@ pub fn activated(name: &str) -> Result<Option<UnixListener>, String> {
 pub fn serve<H: Handler>(listener: UnixListener, service: Service, handler: Arc<H>, stop: Arc<AtomicBool>) {
     let service = Arc::new(service);
     let open = Arc::new(AtomicUsize::new(0));
+    let reserve = Arc::new(AtomicUsize::new(0));
     for conn in listener.incoming() {
         if stop.load(Ordering::SeqCst) {
             return;
@@ -203,10 +223,15 @@ pub fn serve<H: Handler>(listener: UnixListener, service: Service, handler: Arc<
         match conn {
             Ok(stream) => {
                 let _ = stream.set_write_timeout(Some(WRITE));
-                let Some(slot) = Slot::take(&open) else {
-                    warn!("{MAX_CONNECTIONS} connections open, one more refused");
-                    if let Some(answer) = over_limit(&stream, &service) {
-                        let _ = write_line(&stream, &err(answer));
+                let Some(slot) = Slot::take(&open, MAX_CONNECTIONS) else {
+                    match Slot::take(&reserve, RESERVE).filter(|_| handler.has_urgent()) {
+                        Some(slot) => in_reserve(stream, slot, service.clone(), handler.clone()),
+                        None => {
+                            warn!("{MAX_CONNECTIONS} connections open, one more refused");
+                            if let Some(answer) = over_limit(&stream, &service) {
+                                let _ = write_line(&stream, &err(answer));
+                            }
+                        }
                     }
                     continue;
                 };
@@ -220,6 +245,30 @@ pub fn serve<H: Handler>(listener: UnixListener, service: Service, handler: Arc<
             }
             Err(e) => warn!("accept: {e}"),
         }
+    }
+}
+
+/// A connection beyond [`MAX_CONNECTIONS`] on a place in reserve: after the uid check one line within [`RESERVE_WAIT`],
+/// answered if it is urgent ([`Handler::urgent`]) and with [`Service::busy`] if not (also when no line came), then closed.
+fn in_reserve<H: Handler>(stream: UnixStream, slot: Slot, service: Arc<Service>, handler: Arc<H>) {
+    let spawned = std::thread::Builder::new().name(format!("{}-reserve", service.name)).spawn(move || {
+        let _slot = slot;
+        let Some(answer) = over_limit(&stream, &service) else { return };
+        let mut reply = None;
+        if answer == service.busy {
+            let Ok(read) = stream.try_clone() else { return };
+            if let Next::Line(mut line) = Lines::new(read).next(RESERVE_WAIT) {
+                reply = handler.urgent(&line);
+                dictate_guard::wipe_bytes(&mut line);
+            }
+        }
+        if reply.is_none() {
+            warn!("{MAX_CONNECTIONS} connections open, one more refused");
+        }
+        let _ = write_line(&stream, &reply.unwrap_or_else(|| err(answer)));
+    });
+    if let Err(e) = spawned {
+        warn!("no thread for a connection: {e}");
     }
 }
 
@@ -240,12 +289,12 @@ fn over_limit(stream: &UnixStream, service: &Service) -> Option<&'static str> {
     }
 }
 
-/// One of the [`MAX_CONNECTIONS`] places, given back when dropped (also when the thread cannot start).
+/// One of the [`MAX_CONNECTIONS`] places (or of the [`RESERVE`]), given back when dropped (also when the thread cannot start).
 struct Slot(Arc<AtomicUsize>);
 
 impl Slot {
-    fn take(open: &Arc<AtomicUsize>) -> Option<Slot> {
-        open.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < MAX_CONNECTIONS).then_some(n + 1)).ok().map(|_| Slot(open.clone()))
+    fn take(open: &Arc<AtomicUsize>, max: usize) -> Option<Slot> {
+        open.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < max).then_some(n + 1)).ok().map(|_| Slot(open.clone()))
     }
 }
 

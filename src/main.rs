@@ -157,6 +157,7 @@ fn run(cli: Cli) -> Result<i32> {
 }
 
 fn main() -> ExitCode {
+    dictate_socket::no_core_dump();
     dictate::panic_report::install();
     init_tracing();
     match run(Cli::parse()) {

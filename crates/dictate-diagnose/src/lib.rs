@@ -65,6 +65,7 @@ pub mod catalog;
 pub mod config;
 pub mod filter;
 pub mod identity;
+pub mod open;
 pub mod probe;
 pub mod probes;
 pub mod profile;

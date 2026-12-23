@@ -168,6 +168,7 @@ impl Fx {
             ttl,
             state: Some(self.dir.join("state/diagnose.json")),
             first_id: 0,
+            clock: std::sync::Arc::new(dictate_socket::clock::boottime),
         }
     }
 

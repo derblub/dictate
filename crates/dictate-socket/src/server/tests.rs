@@ -179,6 +179,44 @@ fn at_most_max_connections_are_served_at_a_time() {
     }
 }
 
+/// A program with one urgent request.
+struct Urgent;
+
+impl Handler for Urgent {
+    fn has_urgent(&self) -> bool {
+        true
+    }
+
+    fn handle(&self, line: &[u8], peer: &dyn Fn() -> Option<UnixStream>) -> Option<Value> {
+        Echo.handle(line, peer)
+    }
+
+    fn urgent(&self, line: &[u8]) -> Option<Value> {
+        Echo.handle(line, &|| None).filter(|r| r["cmd"] == "stop")
+    }
+}
+
+/// Security review of PR 111: beyond the limit a place in reserve serves the urgent request and no other; a silent client
+/// holds such a place only for a short time, and one of another uid gets the refusal unread.
+#[test]
+fn an_urgent_request_is_served_beyond_the_limit() {
+    let dir = Dir::new("urgent");
+    let server = Running::start(&dir.0.join("t.sock"), service(crate::own_uid()), Urgent).unwrap();
+    let _open: Vec<UnixStream> = (0..MAX_CONNECTIONS).map(|_| UnixStream::connect(server.path()).unwrap()).collect();
+    assert_eq!(ask(server.path(), &json!({"cmd": "stop"})), json!({"ok": true, "cmd": "stop"}));
+    assert_eq!(ask(server.path(), &json!({"cmd": "start"})), json!({"ok": false, "error": "busy: test"}));
+    let started = Instant::now();
+    let _silent: Vec<UnixStream> = (0..RESERVE).map(|_| UnixStream::connect(server.path()).unwrap()).collect();
+    // the silent ones hold the reserve: one more hears `busy` (a client that repeats gets its place soon)
+    while ask_refused(server.path(), &json!({"cmd": "stop"})).is_none_or(|r| r["ok"] != true) {
+        assert!(started.elapsed() < RESERVE_WAIT * 3, "the reserve stays taken");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let other = Running::start(&dir.0.join("o.sock"), service(crate::own_uid().wrapping_add(1)), Urgent).unwrap();
+    let got = ask_refused(other.path(), &json!({"cmd": "stop"}));
+    assert!(got.is_none() || got == Some(json!({"ok": false, "error": "refused: test"})), "{got:?}");
+}
+
 /// Beyond the limit the owner hears that the server is busy, another uid only the refusal (review of block 9b-1, V2):
 /// the uid is checked before the first byte goes out, as for every connection.
 #[test]

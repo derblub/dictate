@@ -105,6 +105,20 @@ impl Handler for Server {
     fn handle(&self, line: &[u8], peer: &dyn Fn() -> Option<UnixStream>) -> Option<Value> {
         Some(handle(line, self, peer))
     }
+
+    /// `diag_cancel` and `diag_clear` are served on a place in reserve too: a report must not stay in memory because
+    /// sixteen connections are open (security review of PR 111)
+    fn has_urgent(&self) -> bool {
+        true
+    }
+
+    fn urgent(&self, line: &[u8]) -> Option<Value> {
+        let mut fields = Fields::parse(line).ok()?;
+        fields.ends_work().then(|| match request(&mut fields) {
+            Ok(req) => reply_value(run(req, self, &|| None)),
+            Err(e) => e,
+        })
+    }
 }
 
 /// Binds `path` without socket activation ([`dictate_socket::server::bind`]).
@@ -230,6 +244,11 @@ impl Fields {
         Ok(f)
     }
 
+    /// Is this one of the two requests that only end work and delete data?
+    fn ends_work(&self) -> bool {
+        matches!(self.0.get("cmd").and_then(Value::as_str), Some("diag_cancel" | "diag_clear"))
+    }
+
     /// The string `name` as it came, taken out of the request.
     fn take_str(&mut self, name: &str) -> Option<String> {
         match self.0.get_mut(name).map(Value::take) {
@@ -257,16 +276,38 @@ impl Fields {
 
 /// A checked request: only these ten exist, and none of them has a field for a command.
 enum Request {
-    Plan { profile: Option<String>, unit: Option<String>, container: Option<String> },
+    Plan {
+        profile: Option<String>,
+        unit: Option<String>,
+        container: Option<String>,
+    },
     Units,
     Collect(CollectRequest),
-    Preview { id: String, deselected: Option<Vec<String>>, symptom: Option<SecretText> },
-    Check { id: String, checks: Vec<Value>, network: bool },
-    Send { id: String, preview: u64 },
-    Copy { id: String },
+    Preview {
+        id: String,
+        deselected: Option<Vec<String>>,
+        symptom: Option<SecretText>,
+    },
+    Check {
+        id: String,
+        checks: Vec<Value>,
+        network: bool,
+    },
+    Send {
+        id: String,
+        preview: u64,
+    },
+    Copy {
+        id: String,
+    },
     BootHint,
-    Cancel { id: String },
-    Clear,
+    Cancel {
+        id: String,
+    },
+    /// With `id` only the session of that number, without it whatever session there is
+    Clear {
+        id: Option<String>,
+    },
 }
 
 fn request(f: &mut Fields) -> Result<Request, Value> {
@@ -299,7 +340,7 @@ fn request(f: &mut Fields) -> Result<Request, Value> {
         "diag_copy" => Request::Copy { id: f.required(cmd, "id")? },
         "diag_boot_hint" => Request::BootHint,
         "diag_cancel" => Request::Cancel { id: f.required(cmd, "id")? },
-        "diag_clear" => Request::Clear,
+        "diag_clear" => Request::Clear { id: f.optional("id") },
         _ => return Err(err("unknown request")),
     })
 }
@@ -314,7 +355,9 @@ pub fn handle(line: &[u8], s: &Server, peer: &dyn Fn() -> Option<UnixStream>) ->
     // a provider (as the other tools)
     let mut counted = line.len();
     if let Some(named) = fields.0.get("config") {
-        if !named.as_str().is_some_and(|n| same_file(Path::new(n), &s.config)) {
+        // `diag_cancel` and `diag_clear` start nothing and only end what this program holds: accepted whatever file is named
+        // (security review of PR 111)
+        if !fields.ends_work() && !named.as_str().is_some_and(|n| same_file(Path::new(n), &s.config)) {
             debug!("refused: the request names another configuration file");
             return json!({"ok": false, "error": OTHER_CONFIG, "other_config": true});
         }
@@ -339,7 +382,7 @@ fn run(req: Request, s: &Server, peer: &dyn Fn() -> Option<UnixStream>) -> Reply
     // these two always work: a broken configuration file must not keep a session or a running probe alive
     match &req {
         Request::Cancel { id } => return d.cancel(id),
-        Request::Clear => return d.clear(),
+        Request::Clear { id } => return d.clear(id.as_deref()),
         _ => {}
     }
     let cfg = match Config::load(&s.config) {
@@ -377,7 +420,7 @@ fn run(req: Request, s: &Server, peer: &dyn Fn() -> Option<UnixStream>) -> Reply
             d.boot_hint(&cfg, &cancel)
         }
         Request::Cancel { id } => d.cancel(&id),
-        Request::Clear => d.clear(),
+        Request::Clear { id } => d.clear(id.as_deref()),
     }
 }
 

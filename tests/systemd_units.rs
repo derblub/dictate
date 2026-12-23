@@ -162,17 +162,28 @@ const DICTATION: &[&str] = &[
     "SystemCallFilter=capset setuid setpriority ioprio_set",
     "SystemCallErrorNumber=EPERM",
     "MemoryDenyWriteExecute=yes",
+    "LimitCORE=0",
 ];
 
 /// The options of `dictate.service`, where the probes ran before block 11a, in the same order, plus what a program with a
-/// report and a key in its memory and a file of its own needs: no core dump and its own state folder. Every other
+/// file of its own needs: its own state folder (`LimitCORE=0` is in both since block 11b). Every other
 /// difference is a change of the rights of the probes and needs `tests/systemd/programs.py` before and after.
 #[test]
 fn the_diagnosis_has_the_options_of_dictation_plus_its_own_folder() {
     let mut expected: Vec<String> = DICTATION.iter().map(|l| l.to_string()).collect();
     assert_eq!(hardening("dictate"), expected);
-    expected.extend(["LimitCORE=0", "StateDirectory=dictate-diagnose", "StateDirectoryMode=0700"].map(String::from));
+    expected.extend(["StateDirectory=dictate-diagnose", "StateDirectoryMode=0700"].map(String::from));
     assert_eq!(hardening("dictate-diagnose"), expected);
+}
+
+/// The diagnosis stops and restarts with dictation, so a report never outlives it (security review of PR 111); it does not
+/// pull dictation in, and dictation does not need it.
+#[test]
+fn the_diagnosis_is_part_of_dictation() {
+    let text = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("systemd/dictate-diagnose.service")).unwrap();
+    let unit: Vec<&str> = text.lines().skip_while(|l| *l != "[Unit]").skip(1).take_while(|l| !l.starts_with('[')).collect();
+    let deps: Vec<&&str> = unit.iter().filter(|l| ["PartOf=", "Requires=", "Wants=", "BindsTo=", "Requisite="].iter().any(|k| l.starts_with(k))).collect();
+    assert_eq!(deps, [&"Requires=dictate-diagnose.socket", &"PartOf=dictate.service"]);
 }
 
 /// In a user manager each of these puts the unit into a mount or user namespace: `findmnt` and `lsblk` then report another

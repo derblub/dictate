@@ -45,6 +45,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 
 pub mod client;
+pub mod clock;
 pub mod panel;
 pub mod private_file;
 pub mod server;
@@ -56,6 +57,23 @@ mod test_dir;
 
 /// A client found a process of another user behind the socket and sent nothing.
 pub const OTHER_USER: &str = "the socket belongs to a process of another user, nothing was sent";
+
+/// No core dump of this process and of the children it starts later: the memory of the programs holds dictated text,
+/// reports and keys. The units set `LimitCORE=0`; this covers a start by hand (security review of PR 111). Called first
+/// thing in `main`. The limit is the hard one as well, so nothing in the process raises it again
+pub fn no_core_dump() {
+    let mut now = libc::rlimit { rlim_cur: 1, rlim_max: 1 };
+    // SAFETY: getrlimit writes into the valid rlimit it is given
+    if unsafe { libc::getrlimit(libc::RLIMIT_CORE, &raw mut now) } == 0 && now.rlim_max == 0 {
+        // the unit has set it (its filter of system calls may refuse `setrlimit`)
+        return;
+    }
+    let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: setrlimit reads a valid rlimit; lowering a limit needs no right, and a failure changes nothing
+    if unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const none) } != 0 {
+        tracing::warn!("cannot switch off core dumps: {}", std::io::Error::last_os_error());
+    }
+}
 
 /// The uid of this process.
 pub fn own_uid() -> u32 {
