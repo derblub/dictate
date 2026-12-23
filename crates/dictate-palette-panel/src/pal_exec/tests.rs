@@ -875,3 +875,74 @@ fn the_argv_of_the_palette_is_run_as_given_and_never_interpreted() {
     assert_eq!(spawned[at + 1], "a b", "{spawned:?}");
     assert!(!spawned.iter().any(|a| a == "-c" || a.ends_with("/sh") && a != &exe(&dir, "sh")), "{spawned:?}");
 }
+
+/// A host that ends the session right after its first `run` or after the first `chosen`: the step that waited
+struct Ending<'a> {
+    inner: Rec,
+    ended: &'a std::sync::atomic::AtomicBool,
+}
+
+impl Host for Ending<'_> {
+    fn windows(&mut self) -> Result<Vec<u64>, String> {
+        self.inner.windows()
+    }
+    fn workspaces(&mut self) -> Result<Vec<u64>, String> {
+        self.inner.workspaces()
+    }
+    fn focused_window(&mut self) -> Result<Option<u64>, String> {
+        self.inner.focused_window()
+    }
+    fn niri(&mut self, op: NiriOp) -> Result<(), String> {
+        self.inner.niri(op)
+    }
+    fn spawn(&mut self, launch: Launch) -> Result<(), String> {
+        self.inner.spawn(launch)
+    }
+    fn run(&mut self, exe: &Exe, args: &[&str]) -> RunResult {
+        let r = self.inner.run(exe, args);
+        self.ended.store(true, std::sync::atomic::Ordering::SeqCst);
+        r
+    }
+}
+
+/// Review of PR 110, finding 1 (recheck): the session that ends while a step waits stops the next step. The logout waits
+/// for `pal_chosen` and does not send `Quit` afterwards; a volume step that waited for the reading does not set it; and
+/// without the end, the same steps run.
+#[test]
+fn a_step_after_a_wait_does_not_run_when_the_session_ended_meanwhile() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let ctx = ExecCtx { prior_focus: Some(1), prefs: search_prefs(), confirmed: true };
+    let programs = Programs::with_dirs([bin_dir()]);
+    // logout: `pal_chosen` is the wait; the session ends during it
+    let ended = AtomicBool::new(false);
+    let mut host = Guarded::new(Rec::new(), &ended);
+    let log = host.inner.log.clone();
+    let out = execute(&cand(json!({"intent": "logout"}), none(), "confirm"), &ctx, &programs, &mut host, &mut || {
+        log.borrow_mut().push("chosen".into());
+        ended.store(true, Ordering::SeqCst);
+    });
+    assert!(matches!(&out, Outcome::Failed(m) if m.contains("Logging out")), "{out:?}");
+    assert_eq!(*log.borrow(), vec!["chosen".to_string()], "no Quit after the end");
+    // the same without the end: Quit goes out
+    let ended = AtomicBool::new(false);
+    let mut host = Guarded::new(Rec::new(), &ended);
+    let log = host.inner.log.clone();
+    let out = execute(&cand(json!({"intent": "logout"}), none(), "confirm"), &ctx, &programs, &mut host, &mut || log.borrow_mut().push("chosen".into()));
+    assert_eq!(out, Outcome::Done(None));
+    assert_eq!(*log.borrow(), vec!["chosen".to_string(), "Quit".to_string()]);
+    // volume: the reading is the wait, the setting must not follow
+    let reading = "Volume: front-left: 62259 /  95% / -1.34 dB,   front-right: 58982 /  90% / -2.75 dB\n";
+    let ended = AtomicBool::new(false);
+    let mut inner = Rec::new();
+    inner.replies.push_back(RunResult::Ok(reading.into()));
+    let mut host = Guarded::new(Ending { inner, ended: &ended }, &ended);
+    let out = execute(&cand(json!({"intent": "volume", "step": 3}), none(), "run"), &ctx, &programs, &mut host, &mut || {});
+    assert!(matches!(out, Outcome::Failed(_)), "{out:?}");
+    assert_eq!(host.inner.inner.ran.len(), 1, "only the reading ran: {:?}", host.inner.inner.ran);
+    // a window that was listed before the end is not closed after it
+    let ended = AtomicBool::new(true);
+    let mut host = Guarded::new(Rec::new(), &ended);
+    let out = execute(&cand(json!({"intent": "close_window"}), json!({"kind": "window", "id": 2}), "run"), &ctx, &programs, &mut host, &mut || {});
+    assert!(matches!(out, Outcome::Failed(_)));
+    assert!(host.inner.ops.is_empty() && host.inner.spawned.is_empty() && host.inner.ran.is_empty());
+}

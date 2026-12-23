@@ -61,7 +61,7 @@ use dictate_gtk_panel::{UiEv, APP_ID};
 use dictate_guard::{wipe, wipe_bytes, SecretText};
 use dictate_palette_panel::cmdpal::{self, CmdPal, Lane, VoicePhase};
 use dictate_palette_panel::pal_context;
-use dictate_palette_panel::pal_exec::{self, Candidate, ExecCtx, Outcome};
+use dictate_palette_panel::pal_exec::{self, Candidate, ExecCtx, Guarded, Outcome};
 use dictate_socket::panel::{Event, Handoff, Interrupt, Link, LinkErr, KIND_PALETTE};
 use gtk::glib;
 use gtk::prelude::*;
@@ -185,12 +185,6 @@ impl Overlay for Link {
     }
 }
 
-/// What the overlay's session lost for good: it ended, or this end hung up after a request without a reply. A refusal
-/// ("the panel is leaving already") leaves it as it was
-fn session_lost(e: &LinkErr) -> bool {
-    !matches!(e, LinkErr::Refused(_))
-}
-
 /// Runs one command (`run` number, candidate, context, the window before) and says what became of it
 type RunCommand<'a, L> = dyn FnMut(&mut L, u64, Box<Candidate>, ExecCtx, Option<String>) -> &'static str + 'a;
 
@@ -217,15 +211,20 @@ fn serve<L: Overlay>(link: &mut L, jobs: &mpsc::Receiver<Job>, ended: &AtomicBoo
             Job::Leaving if left => {}
             Job::Leaving => {
                 left = true;
-                revoked |= link.leaving().as_ref().is_err_and(session_lost);
+                // any refusal counts: the panel cannot tell what the overlay no longer allows it (review of PR 110)
+                revoked |= link.leaving().is_err();
             }
-            Job::VoiceCancel => revoked |= link.voice_cancel().as_ref().is_err_and(session_lost),
+            Job::VoiceCancel => revoked |= link.voice_cancel().is_err(),
             Job::Execute { run: n, cand, ctx, prior_app } => {
                 let intent = cand.intent.name();
                 let kind = if verified && !revoked && !ended.load(Ordering::SeqCst) { run(link, n, cand, ctx, prior_app) } else { NOT_RUN };
                 let _ = tx.send_blocking(Msg::Executed { run: n, intent, kind });
             }
             Job::Close => break,
+        }
+        if revoked {
+            // the command that runs now stops at its next step as well (`Guarded`), not only the ones that wait
+            ended.store(true, Ordering::SeqCst);
         }
     }
 }
@@ -275,7 +274,10 @@ fn worker(
             pal::chosen(&ep, cand.intent.name(), &cand.target_id);
         };
         let outcome = match NiriHost::session() {
-            Ok(mut host) => pal_exec::execute(&cand, &ctx, &programs, &mut host, &mut accepted),
+            Ok(host) => {
+                let mut host = Guarded::new(host, &ended);
+                pal_exec::execute(&cand, &ctx, &programs, &mut host, &mut accepted)
+            }
             Err(_) => Outcome::Failed("niri is not reachable".into()),
         };
         deliver(link, outcome, &cand, &ctx, prior_app)
@@ -309,6 +311,13 @@ fn route_event(p: &mut CmdPal, ev: UiEv, now: Instant, jobs: &mut Vec<Job>) -> V
         }
         UiEv::Tick => vec![],
     }
+}
+
+/// A real loss of the focus or a close request, before any command was chosen: the panel hangs up at once instead of
+/// waiting for a request that may be in flight (the overlay's check of the window takes up to three seconds). With a
+/// command in flight the window hides on purpose, and the result is still delivered (review of PR 110, finding 1)
+fn hangs_up_at_once(ev: &UiEv, running: u32, open: bool) -> bool {
+    open && running == 0 && matches!(ev, UiEv::FocusLost | UiEv::CloseRequest)
 }
 
 fn phase_of(s: dictate_socket::panel::VoiceState) -> Option<VoicePhase> {
@@ -361,7 +370,15 @@ async fn events(
                 ui.fit_pending();
                 vec![]
             }
-            Msg::Panel(ev) => route_event(&mut pal, ev, now, &mut out),
+            Msg::Panel(ev) => {
+                if hangs_up_at_once(&ev, running, pal.is_open()) {
+                    if let Some(h) = interrupt.take() {
+                        info!("palette: focus lost or closed before a command, hanging up");
+                        let _ = h.shutdown();
+                    }
+                }
+                route_event(&mut pal, ev, now, &mut out)
+            }
             Msg::PalChanged => {
                 if pal.is_open() {
                     let mut text = ui.pal_entry.text().to_string();
@@ -606,6 +623,54 @@ mod tests {
         }
     }
 
+    /// Review of PR 110, finding 1 (recheck): every side effect of a command goes through a host that stops once the session
+    /// is gone, and a revocation that the worker finds itself (a refused check, a lost session) ends it for the command
+    /// that runs as well as for the ones that wait
+    #[test]
+    fn the_worker_guards_every_side_effect_and_shares_the_revocation() {
+        let src = include_str!("main.rs");
+        let src = &src[..src.find("#[cfg(test)]\nmod tests {").unwrap()];
+        let worker = &src[src.find("fn worker(").unwrap()..];
+        assert!(worker.contains("Guarded::new(host, &ended)"), "the real host is wrapped in Guarded");
+        let serve_src = &src[src.find("fn serve<").unwrap()..src.find("fn worker(").unwrap()];
+        assert!(serve_src.contains("ended.store(true, Ordering::SeqCst)"), "a revocation of the worker is the end for the running command");
+        let (job_tx, job_rx) = mpsc::channel();
+        for j in [Job::Shown, execute(1), Job::Close] {
+            job_tx.send(j).unwrap();
+        }
+        let ended = AtomicBool::new(false);
+        let (tx, _rx) = async_channel::unbounded();
+        let mut l = Fake::new();
+        l.shown = Err(LinkErr::Refused("no".into()));
+        serve(&mut l, &job_rx, &ended, &tx, &mut |_, _, _, _, _| "done");
+        assert!(ended.load(Ordering::SeqCst), "a refused window ends the session for a running command as well");
+    }
+
+    /// Review of PR 110, finding 1 (recheck): any refusal of `leaving` or `voice_cancel` is a revocation, not only a lost
+    /// session: the panel cannot tell what the overlay no longer allows it
+    #[test]
+    fn any_refusal_of_leaving_revokes_the_commands_that_wait() {
+        let mut l = Fake::new();
+        l.leaving = Err(LinkErr::Refused("not allowed".into()));
+        let (ran, _) = served(&mut l, false, vec![Job::Shown, Job::Leaving, execute(1)]);
+        assert!(ran.is_empty(), "{ran:?}");
+    }
+
+    /// Review of PR 110, finding 1 (recheck): a real loss of the focus or a close request before any command was chosen
+    /// hangs up at once; with a command in flight the hiding is intended and the result is still delivered
+    #[test]
+    fn a_real_loss_of_the_focus_hangs_up_at_once() {
+        assert!(hangs_up_at_once(&UiEv::FocusLost, 0, true));
+        assert!(hangs_up_at_once(&UiEv::CloseRequest, 0, true));
+        assert!(!hangs_up_at_once(&UiEv::FocusLost, 1, true), "a command runs: the window hides on purpose");
+        assert!(!hangs_up_at_once(&UiEv::CloseRequest, 2, true));
+        assert!(!hangs_up_at_once(&UiEv::FocusLost, 0, false), "not open: nothing to hang up");
+        assert!(!hangs_up_at_once(&UiEv::Tick, 0, true));
+        let src = include_str!("main.rs");
+        let events = &src[src.find("async fn events(").unwrap()..src.find("struct Deadline").unwrap()];
+        assert!(events.contains("hangs_up_at_once(") && events.contains("h.shutdown()"));
+    }
+
     /// Review of PR 110: the log names only the fixed reasons; the words of a refusal or of another program never get in
     #[test]
     fn the_log_names_only_fixed_reasons() {
@@ -717,11 +782,6 @@ mod tests {
         l.leaving = Err(LinkErr::Closed("locked".into()));
         let (ran, _) = served(&mut l, false, vec![Job::Shown, Job::Leaving, execute(1)]);
         assert!(ran.is_empty(), "{ran:?}");
-        // a refusal of `leaving` ("already leaving") is no revocation
-        let mut l = Fake::new();
-        l.leaving = Err(LinkErr::Refused("the panel is leaving already".into()));
-        let (ran, _) = served(&mut l, false, vec![Job::Shown, Job::Leaving, execute(1)]);
-        assert_eq!(ran, [1]);
         // the overlay ended the session (the reader thread of the link says so): nothing runs
         let (ran, told) = served(&mut Fake::new(), true, vec![Job::Shown, execute(1)]);
         assert!(ran.is_empty() && told == [format!("executed 1 {NOT_RUN}")]);

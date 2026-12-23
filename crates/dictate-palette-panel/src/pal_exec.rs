@@ -406,6 +406,58 @@ pub trait Host {
     fn run(&mut self, exe: &Exe, args: &[&str]) -> RunResult;
 }
 
+/// The text of a step that was refused because the session of the window is gone
+pub const SESSION_GONE: &str = "The command palette was closed";
+
+/// A host whose side effects stop once the session is gone (`ended`): the overlay ended it, the lock came, another panel
+/// opened, or the window was never verified. The reads (`windows`, `workspaces`, `focused_window`) still answer. A
+/// command that waits (the frequency of `pal_chosen` before a logout, a query of the volume) therefore does not do its next
+/// step after the session ended; what niri already took is not taken back (review of PR 110, finding 1)
+pub struct Guarded<'a, H: Host> {
+    inner: H,
+    ended: &'a std::sync::atomic::AtomicBool,
+}
+
+impl<'a, H: Host> Guarded<'a, H> {
+    pub fn new(inner: H, ended: &'a std::sync::atomic::AtomicBool) -> Self {
+        Guarded { inner, ended }
+    }
+
+    fn gone(&self) -> bool {
+        self.ended.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl<H: Host> Host for Guarded<'_, H> {
+    fn windows(&mut self) -> Result<Vec<u64>, String> {
+        self.inner.windows()
+    }
+    fn workspaces(&mut self) -> Result<Vec<u64>, String> {
+        self.inner.workspaces()
+    }
+    fn focused_window(&mut self) -> Result<Option<u64>, String> {
+        self.inner.focused_window()
+    }
+    fn niri(&mut self, op: NiriOp) -> Result<(), String> {
+        if self.gone() {
+            return Err(SESSION_GONE.into());
+        }
+        self.inner.niri(op)
+    }
+    fn spawn(&mut self, launch: Launch) -> Result<(), String> {
+        if self.gone() {
+            return Err(SESSION_GONE.into());
+        }
+        self.inner.spawn(launch)
+    }
+    fn run(&mut self, exe: &Exe, args: &[&str]) -> RunResult {
+        if self.gone() {
+            return RunResult::Failed(SESSION_GONE.into());
+        }
+        self.inner.run(exe, args)
+    }
+}
+
 // --- Ausführung ---------------------------------------------------------------------------------------------------
 
 /// Was der Ausführer über die Sitzung des Panels weiß

@@ -149,6 +149,8 @@ struct App {
     cmd: Commander,
     /// Nummer des letzten `start` (siehe `Msg::Failed`)
     start_seq: u64,
+    /// When the last start or toggle went to the command thread; cleared by the first state event that shows a recording
+    start_sent: Option<Instant>,
     /// Beobachtet `palette.json` (Noctalia schreibt sie bei jedem Wechsel von Schema oder Modus neu)
     _palette_watch: Option<gio::FileMonitor>,
     palette_reload: Option<glib::SourceId>,
@@ -254,6 +256,7 @@ pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs, 
         in_tick: false,
         cmd,
         start_seq: 0,
+        start_sent: None,
         _palette_watch: None,
         palette_reload: None,
         queue: Queue::new(),
@@ -499,12 +502,17 @@ fn handle_msg(this: &Shared, msg: Msg) {
                 tracing::debug!(target: "dictate_capture", stage = "ui_dispatch");
             }
             info!("shortcut {}", c.name());
-            // Decided before the hold state changes: a refused start leaves no polling, no latch and no release that
-            // could stop anything later. A recording that runs is stopped by the same shortcut (review of PR 110, 3)
-            if matches!(c, UiCmd::Hold | UiCmd::Toggle) && {
-                let a = this.borrow();
-                recording_start_refused(palette_not_ready(&a), recording_runs(&a))
-            } {
+            // Decided before the hold state changes (review of PR 110, finding 3): a refused start leaves no polling, no
+            // latch and no release that could stop anything later, and a start that may already run is stopped by the
+            // same shortcut with a `stop`, which never starts
+            let gate = match c {
+                UiCmd::Hold | UiCmd::Toggle => {
+                    let a = this.borrow();
+                    palette_gate(palette_not_ready(&a), a.state, start_in_flight(&a), a.hold.polling() || a.hold.latched())
+                }
+                _ => Gate::Allow,
+            };
+            if gate == Gate::Refuse {
                 info!("palette: recording not started, the window is not verified yet");
                 notice(this, "Command palette is not ready yet".into(), NoticeKind::Info);
                 return;
@@ -512,6 +520,7 @@ fn handle_msg(this: &Shared, msg: Msg) {
             let outs = {
                 let mut a = this.borrow_mut();
                 match c {
+                    UiCmd::Hold | UiCmd::Toggle if gate == Gate::Stop => a.hold.stop_only(),
                     UiCmd::Hold => a.hold.press(Instant::now()),
                     UiCmd::Toggle => a.hold.toggle(),
                     UiCmd::Cancel => {
@@ -604,6 +613,7 @@ fn handle_msg(this: &Shared, msg: Msg) {
             let (outs, opened) = {
                 let mut a = this.borrow_mut();
                 if matches!(cmd, DaemonCmd::Start | DaemonCmd::Toggle) {
+                    a.start_sent = None;
                     // das `start`/`toggle` der Palette: es beginnt keine Sitzung für sie
                     a.voice.failed(seq);
                 }
@@ -663,6 +673,9 @@ fn event(this: &Shared, ev: Event) {
                 let a = &mut *a;
                 let was_recording = matches!(a.state, State::Loading | State::Listening);
                 a.state = state;
+                if state != State::Idle {
+                    a.start_sent = None;
+                }
                 let recording = matches!(state, State::Loading | State::Listening);
                 // jede Aufnahme (auch die der Palette): das Mikrofon hört die Musik so oder so
                 a.media.recording(recording);
@@ -1058,11 +1071,30 @@ fn boot_answer(this: &Shared, ans: boot_hint::Answer) {
     }
 }
 
-/// A palette whose window is not verified yet takes no recording, and the output is blocked while its session is open: a
-/// recording that would start now belongs to nobody (review of 10c-1, N1). A recording that already runs is not refused:
-/// the shortcut that stops it must always get through, or the microphone stays on (review of PR 110, finding 3)
-fn recording_start_refused(palette_not_ready: bool, recording_runs: bool) -> bool {
-    palette_not_ready && !recording_runs
+/// How long a start that no state event has answered counts as on its way
+const START_ANSWER: Duration = Duration::from_secs(3);
+
+/// What a start shortcut (hold or toggle) does while the palette is on its way
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gate {
+    /// No palette is pending: the shortcut works as always
+    Allow,
+    /// A recording runs, is asked for or is being stopped: only a `stop` goes out (it never starts one)
+    Stop,
+    /// Nothing runs: no recording starts for a palette that is not verified (review of 10c-1, N1)
+    Refuse,
+}
+
+fn palette_gate(palette_not_ready: bool, state: State, start_in_flight: bool, holding: bool) -> Gate {
+    if !palette_not_ready {
+        Gate::Allow
+    } else if start_in_flight || holding || matches!(state, State::Loading | State::Listening) {
+        // `Loading` may be a model that loads without a recording, and a `stop` then does nothing: it never starts
+        Gate::Stop
+    } else {
+        // idle, finalizing (the recording is gone, a toggle would be a new start) or failed
+        Gate::Refuse
+    }
 }
 
 /// The palette is on its way (its launch ticket is not redeemed yet) or its window is not verified yet
@@ -1070,10 +1102,10 @@ fn palette_not_ready(a: &App) -> bool {
     a.sessions.palette_pending() || a.ticket.as_ref().is_some_and(|t| t.start.kind == Kind::Palette)
 }
 
-/// Does a recording run, or is one asked for (the keys are polled, a latched fallback)? The daemon state may lag behind a
-/// start that was just sent
-fn recording_runs(a: &App) -> bool {
-    a.state != State::Idle || a.hold.polling() || a.hold.latched()
+/// Is a start on its way to the daemon that no state event has answered yet? (A few seconds at most: a daemon that
+/// ignores it must not keep the gate in "stop" for good)
+fn start_in_flight(a: &App) -> bool {
+    a.start_sent.is_some_and(|t| t.elapsed() < START_ANSWER)
 }
 
 /// Folgen der Haltelogik ausführen
@@ -1091,6 +1123,9 @@ fn apply(this: &Shared, outs: Vec<Out>) {
                 }
                 if c == DaemonCmd::Start {
                     a.start_seq = seq;
+                }
+                if matches!(c, DaemonCmd::Start | DaemonCmd::Toggle) {
+                    a.start_sent = Some(Instant::now());
                 }
             }
             Out::Keys(true) => start_polling(this),
@@ -1309,6 +1344,15 @@ fn session_closed_for_own_panel(this: &Shared, what: &str) -> bool {
     if this.borrow_mut().ticket.take().is_some() {
         this.borrow_mut().act_origin = None;
         return true;
+    }
+    // a palette whose window is gone and that only waits for the result of a command is no window to close: the shortcut
+    // (the palette's, the text actions' and the diagnosis') ends that session and goes on to open its own panel instead
+    // of closing an invisible one (review of PR 110, finding 2)
+    if this.borrow().sessions.palette_leaving() {
+        info!("{what}: the previous palette only waits for a command, ending it");
+        let (_, effects) = this.borrow_mut().sessions.own_panel_asked();
+        apply_link(this, effects);
+        return false;
     }
     let kind = this.borrow().sessions.kind();
     let (open, effects) = this.borrow_mut().sessions.own_panel_asked();
@@ -1616,14 +1660,7 @@ fn schedule_diag(this: &Shared) {
 /// (`dictate-palette open --from-overlay`, `kind = "palette"` on `ui.sock`), unless the session is locked. The panel
 /// captures the focus and the context itself, before its window is mapped
 fn palette_key(this: &Shared) {
-    // a palette whose window is gone and that only waits for the result of a command is no window to close: the key opens
-    // the next one at once instead of closing an invisible session (review of PR 110, finding 2)
-    let leaving = this.borrow().sessions.palette_leaving();
-    if leaving {
-        info!("palette: the previous one only waits for a command, ending it");
-        let (_, effects) = this.borrow_mut().sessions.own_panel_asked();
-        apply_link(this, effects);
-    } else if session_closed_for_own_panel(this, "palette") {
+    if session_closed_for_own_panel(this, "palette") {
         return;
     }
     if this.borrow().diag.is_open() {
@@ -1707,7 +1744,8 @@ fn cancel_palette_voice(this: &Shared) {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_error_notice, format_model_missing_notice, Kind};
+    use super::{format_error_notice, format_model_missing_notice, Gate, Kind};
+    use crate::protocol::State;
     use crate::protocol::{BACKGROUND_LOAD_ERROR_PREFIX, GLOBAL_LOAD_PROFILE_ACTIVE_PREFIX, OPENING_MODEL_SETTINGS};
 
     /// The body of `fn name` of this file (up to the next function at the left margin)
@@ -1781,29 +1819,70 @@ mod tests {
         // the shortcut starts the palette's panel with the ticket, like the text actions' one
         let key = body("palette_key");
         assert!(key.contains("session_closed_for_own_panel(this, \"palette\")") && key.contains("Kind::Palette"));
-        assert!(key.contains("sessions.palette_leaving()"), "an invisible palette is no window to close");
+        // all three shortcuts (Mod+Alt+Space, Mod+I, Mod+Shift+I) share it
+        assert!(body("session_closed_for_own_panel").contains("sessions.palette_leaving()"), "an invisible palette is no window to close");
+        let src = include_str!("app.rs");
+        for what in ["\"text actions\"", "\"diagnose\"", "\"palette\""] {
+            assert!(src.contains(&format!("session_closed_for_own_panel(this, {what})")), "{what}");
+        }
         assert!(body("pal_takes_voice").contains("a.sessions.takes_voice()"));
         assert!(body("start_panel").contains("complete_meta(&mut start,"));
         // review of 10c-1, N1: no recording starts for a palette whose window is not verified; it says so
-        // review of PR 110, finding 3: the decision is made before the hold state changes, and never for a recording that runs
+        // review of PR 110, finding 3: the decision is made before the hold state changes, a stop goes out as `stop`, and
+        // a start that went out counts until a state event or a failure answers it
         let dispatch = body("handle_msg");
-        let refusal = dispatch.find("recording_start_refused(").expect("the refusal is in the dispatch");
-        assert!(refusal < dispatch.find("a.hold.press(").unwrap() && refusal < dispatch.find("a.hold.toggle()").unwrap());
-        assert!(dispatch.contains("Command palette is not ready yet"));
-        assert!(!body("apply").contains("palette_pending"), "apply decides nothing about the palette any more");
+        let gate = dispatch.find("palette_gate(").expect("the gate is in the dispatch");
+        assert!(gate < dispatch.find("a.hold.press(").unwrap() && gate < dispatch.find("a.hold.toggle()").unwrap());
+        assert!(dispatch.contains("a.hold.stop_only()") && dispatch.contains("Command palette is not ready yet"));
+        assert!(!body("apply").contains("palette_pending"), "apply decides nothing about the palette");
         assert!(body("palette_not_ready").contains("sessions.palette_pending()") && body("palette_not_ready").contains("Kind::Palette"));
-        assert!(body("recording_runs").contains("State::Idle") && body("recording_runs").contains("hold.polling()"));
+        assert!(body("apply").contains("a.start_sent = Some("));
+        let event_body = body("event");
+        assert!(event_body.contains("a.start_sent = None"), "a state event answers the start");
+        assert!(dispatch.contains("a.start_sent = None"), "a failure answers the start");
     }
 
-    /// Review of PR 110, finding 3: the refusal covers only a start; a recording that runs (or is being asked for) is
-    /// stopped by the shortcut while the palette opens or its window is not verified yet
+    /// Review of PR 110, findings 3 and N1: while the palette is on its way the shortcuts of the recording only stop. A
+    /// start that went out and has no state event yet, a loading or listening daemon and a hold or latch all get a
+    /// `stop`; an idle, finalizing or failed daemon gets a refusal (a toggle there would become a new start of the daemon),
+    /// and no palette on its way leaves the shortcuts alone
     #[test]
-    fn a_shortcut_that_stops_a_recording_is_never_refused_for_the_palette() {
-        use super::recording_start_refused as refused;
-        assert!(refused(true, false), "a start for a palette that is not ready");
-        assert!(!refused(true, true), "the stop of a recording that runs");
-        assert!(!refused(false, false), "no palette on its way");
-        assert!(!refused(false, true));
+    fn while_the_palette_is_on_its_way_a_shortcut_only_stops_or_is_refused() {
+        use super::palette_gate as gate;
+        for state in [State::Idle, State::Loading, State::Listening, State::Finalizing, State::Error] {
+            for (in_flight, holding) in [(false, false), (true, false), (false, true), (true, true)] {
+                assert_eq!(gate(false, state, in_flight, holding), Gate::Allow, "{state:?}");
+            }
+        }
+        // a toggle that went out and is not answered yet: the second one stops it, whatever the state still says
+        assert_eq!(gate(true, State::Idle, true, false), Gate::Stop);
+        assert_eq!(gate(true, State::Loading, false, false), Gate::Stop);
+        assert_eq!(gate(true, State::Listening, false, false), Gate::Stop);
+        assert_eq!(gate(true, State::Idle, false, true), Gate::Stop, "a hold or latch");
+        // nothing runs, or the recording is already removed (finalizing): never a start
+        for state in [State::Idle, State::Finalizing, State::Error] {
+            assert_eq!(gate(true, state, false, false), Gate::Refuse, "{state:?}");
+        }
+    }
+
+    /// Review of PR 110, finding 3: a stop for the palette that is not ready ends a hold or latch and goes out as the
+    /// unambiguous `stop`, and it never starts the polling of the keys
+    #[test]
+    fn the_stop_of_a_shortcut_is_a_stop_and_never_starts_the_keys() {
+        use crate::ui::hold::{DaemonCmd, Hold, Out};
+        let stop = |o: &Out| matches!(o, Out::Daemon(DaemonCmd::Stop));
+        let mut h = Hold::new();
+        let outs = h.stop_only();
+        assert!(outs.len() == 1 && stop(&outs[0]), "idle: just the stop");
+        assert!(!h.polling() && !h.latched());
+        // while a key is held, the stop ends the polling and nothing starts it again
+        let mut h = Hold::new();
+        h.press(std::time::Instant::now());
+        assert!(h.polling());
+        let outs = h.stop_only();
+        assert!(matches!(outs[0], Out::Keys(false)) && stop(&outs[1]) && outs.len() == 2, "held: keys off, then stop");
+        assert!(!h.polling());
+        assert!(!h.stop_only().iter().any(|o| matches!(o, Out::Keys(true) | Out::Daemon(DaemonCmd::Start | DaemonCmd::Toggle))));
     }
 
     /// Review of 10c-1, N8: the reply of `panel_open` to a palette carries no `source`; the text actions' one still does
