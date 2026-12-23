@@ -811,3 +811,67 @@ fn argv_of_desktop_entries_is_bounded() {
     assert_eq!(programs.find("pactl").unwrap().path(), bin_dir().join("pactl"));
     assert!(programs.find("noexec").is_none());
 }
+
+/// The argv that the palette's reply carries (`Target::App.argv`, from a desktop entry) is **trusted**: the panel cannot
+/// re-derive it (it reads no desktop entry and no file, `deny-src std::fs`), so a program that the palette names runs with
+/// the arguments the palette names (`docs/interfaces/palette.md`, `docs/systemd-hardening.md`: the palette is trusted for
+/// argv; residual risk for the security review of block 10c-2). What the panel pins here is how it runs them: only through
+/// the search path (`Programs`, an absolute `Exe`), every element as an element of its own and never joined, quoted,
+/// expanded or handed to a shell, and nothing of it ever becomes `-c`.
+#[test]
+fn the_argv_of_the_palette_is_run_as_given_and_never_interpreted() {
+    let dir = bin_dir();
+    let programs = Programs::with_dirs([dir.clone()]);
+    let ctx = ExecCtx { confirmed: true, ..ExecCtx::default() };
+    let sh = exe(&dir, "sh");
+    let nasty = ["$(touch /tmp/pwned)", "`id`", "a b; c", "&&", "|", ">", "*", "~", "--", "-c", "\n"];
+    let mut argv = vec!["firefox".to_string()];
+    argv.extend(nasty.iter().map(|s| s.to_string()));
+    let mut h = Rec::new();
+    ok(&exec_with(
+        &cand(json!({"intent": "launch_app", "query": "x"}), json!({"kind": "app", "id": "f", "argv": argv, "terminal": false}), "run"),
+        &ctx,
+        &programs,
+        &mut h,
+    ));
+    let mut expected = vec![exe(&dir, "firefox")];
+    expected.extend(nasty.iter().map(|s| s.to_string()));
+    assert_eq!(h.spawned, vec![expected], "every element is one element of the argv, exactly as the palette gave it");
+    // a program that is a shell is run like any program of the search path, and its arguments stay the palette's: the
+    // trust is in the palette, the panel adds no `-c` and no joined text of its own
+    let mut h = Rec::new();
+    ok(&exec_with(
+        &cand(json!({"intent": "launch_app", "query": "x"}), json!({"kind": "app", "id": "f", "argv": ["sh", "script.sh"], "terminal": false}), "run"),
+        &ctx,
+        &programs,
+        &mut h,
+    ));
+    assert_eq!(h.spawned, vec![vec![sh.clone(), "script.sh".to_string()]]);
+    // the name of the program is resolved through the search path only: a path of the palette's own making is not
+    // followed (relative and `..` forms), and an unknown name has no fallback to a shell
+    for name in ["./sh", "../sh", "bin/sh", "sh/../sh", "/nonexistent/sh", "nosuch"] {
+        let mut h = Rec::new();
+        failed(
+            &exec_with(
+                &cand(json!({"intent": "launch_app", "query": "x"}), json!({"kind": "app", "id": "f", "argv": [name, "-c", "id"], "terminal": false}), "run"),
+                &ctx,
+                &programs,
+                &mut h,
+            ),
+            "Program not found",
+        );
+        assert!(h.nothing_done(), "{name}");
+    }
+    // the same in a terminal: the command is an element of its own after the terminal's own switches
+    let mut h = Rec::new();
+    ok(&exec_with(
+        &cand(json!({"intent": "launch_app", "query": "x"}), json!({"kind": "app", "id": "f", "argv": ["firefox", "a b"], "terminal": true}), "run"),
+        &ctx,
+        &programs,
+        &mut h,
+    ));
+    let spawned = &h.spawned[0];
+    let at = spawned.iter().position(|a| *a == exe(&dir, "firefox")).expect("the resolved command is an element");
+    assert_eq!(spawned[at + 1], "a b", "{spawned:?}");
+    assert!(!spawned.iter().any(|a| a == "-c" || a.ends_with("/sh") && a != &exe(&dir, "sh")), "{spawned:?}");
+}

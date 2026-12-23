@@ -1178,14 +1178,19 @@ fn capital(s: &str) -> String {
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
+/// The fields of the `panel_open` reply that the overlay adds to what the shortcut chose. The source has no meaning for the
+/// palette's panel (it reads no text and has no source to name; review of 10c-1, N8), so the reply of a palette has none
+fn complete_meta(start: &mut Start, lock_off: bool) {
+    if start.kind != Kind::Palette {
+        start.meta["source"] = start.source.as_str().into();
+    }
+    start.meta["lock_off"] = lock_off.into();
+}
+
 fn start_panel(this: &Shared, mut start: Start) {
     let mut a = this.borrow_mut();
     let kind = start.kind;
-    // the source has no meaning for the palette's panel: it reads no text (review of 10c-1, N8)
-    if kind != Kind::Palette {
-        start.meta["source"] = start.source.as_str().into();
-    }
-    start.meta["lock_off"] = a.logind.as_ref().is_some_and(Logind::off).into();
+    complete_meta(&mut start, a.logind.as_ref().is_some_and(Logind::off));
     match launch::launch(start, a.fake_programs.as_deref(), a.tx.clone()) {
         Ok(ticket) => {
             let tx = a.tx.clone();
@@ -1745,9 +1750,22 @@ mod tests {
         let key = body("palette_key");
         assert!(key.contains("session_closed_for_own_panel(this, \"palette\")") && key.contains("Kind::Palette"));
         assert!(body("pal_takes_voice").contains("a.sessions.takes_voice()"));
+        assert!(body("start_panel").contains("complete_meta(&mut start,"));
         // review of 10c-1, N1: no recording starts for a palette whose window is not verified; it says so
         let apply_body = body("apply");
         assert!(apply_body.contains("sessions.palette_pending()") && apply_body.contains("Command palette is not ready yet"));
+    }
+
+    /// Review of 10c-1, N8: the reply of `panel_open` to a palette carries no `source`; the text actions' one still does
+    #[test]
+    fn the_palette_reply_has_no_source_and_the_text_actions_one_has() {
+        use crate::launch::Start;
+        let mut palette = Start { kind: Kind::Palette, ..Start::default() };
+        super::complete_meta(&mut palette, true);
+        assert_eq!(palette.meta, serde_json::json!({"lock_off": true}));
+        let mut actions = Start { kind: Kind::Actions, source: dictate_protocol::Source::Question, meta: serde_json::json!({"handoff": true}), ..Start::default() };
+        super::complete_meta(&mut actions, false);
+        assert_eq!(actions.meta, serde_json::json!({"handoff": true, "source": "question", "lock_off": false}));
     }
 
     #[test]

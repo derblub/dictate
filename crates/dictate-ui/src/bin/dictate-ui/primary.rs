@@ -111,69 +111,19 @@ pub fn decode(bytes: Vec<u8>, latin1: bool) -> Result<SecretText, String> {
 }
 
 #[cfg(test)]
+#[path = "../../../../../tests/source_scan/mod.rs"]
+mod source_scan;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use super::source_scan::{code, strip_comments, test_module};
 
     #[test]
     fn decoding() {
         assert_eq!(decode("Grüße".as_bytes().to_vec(), false).unwrap().as_str(), "Grüße");
         assert!(decode(vec![0x47, 0xfc], false).is_err());
         assert_eq!(decode(vec![0x47, 0xfc], true).unwrap().as_str(), "Gü");
-    }
-
-    /// Quelltext ohne Kommentare und ohne Testmodul. Geschnitten wird nur am Testmodul (`#[cfg(test)]` vor
-    /// `mod tests`), nicht an einem anderen `#[cfg(test)]` (seit W5 etwa in `niri::socket`): sonst bliebe der Rest der
-    /// Datei ungeprüft. `//` beginnt nur außerhalb von Strings einen Kommentar (W5 Durchsicht H1: sonst verschwand
-    /// `let u = "https://x"; Command::new(p)` hinter der Adresse)
-    fn code(src: &str) -> String {
-        let body = test_module(src).map_or(src, |i| &src[..i]);
-        strip_comments(body)
-    }
-
-    /// Entfernt Zeilenkommentare außerhalb von String-Literalen (gewöhnliche mit Escapes, rohe `r#"…"#`, Zeichen `'"'`)
-    fn strip_comments(src: &str) -> String {
-        let b = src.as_bytes();
-        let mut out = String::with_capacity(src.len());
-        let mut i = 0;
-        let mut start = 0;
-        while i < b.len() {
-            match b[i] {
-                b'/' if b.get(i + 1) == Some(&b'/') => {
-                    out.push_str(&src[start..i]);
-                    while i < b.len() && b[i] != b'\n' {
-                        i += 1;
-                    }
-                    start = i;
-                    continue;
-                }
-                b'\'' if b.get(i + 2) == Some(&b'\'') || (b.get(i + 1) == Some(&b'\\') && b.get(i + 3) == Some(&b'\'')) => {
-                    // Zeichenliteral wie '"' oder '\"'
-                    i += if b[i + 1] == b'\\' { 4 } else { 3 };
-                    continue;
-                }
-                b'r' if matches!(b.get(i + 1), Some(b'"' | b'#')) && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_')) => {
-                    let mut j = i + 1;
-                    while b.get(j) == Some(&b'#') {
-                        j += 1;
-                    }
-                    if b.get(j) == Some(&b'"') {
-                        let end = format!("\"{}", "#".repeat(j - i - 1));
-                        i = src[j + 1..].find(&end).map_or(b.len(), |k| j + 1 + k + end.len());
-                        continue;
-                    }
-                }
-                b'"' => {
-                    i += 1;
-                    while i < b.len() && b[i] != b'"' {
-                        i += if b[i] == b'\\' { 2 } else { 1 };
-                    }
-                }
-                _ => {}
-            }
-            i += 1;
-        }
-        out.push_str(&src[start.min(src.len())..]);
-        out
     }
 
     #[test]
@@ -183,17 +133,6 @@ mod tests {
         assert_eq!(strip_comments("let q = '\"'; x() // \"y\"\nz"), "let q = '\"'; x() \nz");
         assert_eq!(strip_comments("s(\"a\\\"//b\"); t()"), "s(\"a\\\"//b\"); t()");
         assert_eq!(strip_comments("// nur Kommentar\nfn f() {}"), "\nfn f() {}");
-    }
-
-    /// Anfang des Testmoduls: `#[cfg(test)]`, danach höchstens Attribute, dann `mod tests`
-    fn test_module(src: &str) -> Option<usize> {
-        src.match_indices("#[cfg(test)]").map(|(i, _)| i).find(|&i| {
-            let mut rest = src[i + "#[cfg(test)]".len()..].trim_start();
-            while rest.starts_with("#[") {
-                rest = rest.split_once('\n').map_or("", |(_, r)| r).trim_start();
-            }
-            rest.starts_with("mod tests")
-        })
     }
 
     #[test]
@@ -303,7 +242,11 @@ mod tests {
         // `dictate-protocol`) und das Fenster der Panels in `dictate-gtk-panel` (bis block 9c `panel.rs` hier) starten
         // nichts
         let mut seen = 0;
-        for dir in ["src", "../dictate-actions-panel/src", "../dictate-gtk-kit/src", "../dictate-gtk-panel/src", "../dictate-protocol/src"] {
+        // the palette panel (block 10c-2) joins the folders: it composes `Launch` in `pal_exec.rs`, reads the real search path
+        // in `main.rs`, starts the one short runner in `pal_host.rs` and spawns through niri in `niri.rs`; those four are the
+        // named exceptions below, nothing else of it may start a process (its own test, `no_shell_anywhere` of the panel,
+        // checks the same and more)
+        for dir in ["src", "../dictate-actions-panel/src", "../dictate-palette-panel/src", "../dictate-gtk-kit/src", "../dictate-gtk-panel/src", "../dictate-protocol/src"] {
             for e in std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir)).unwrap() {
                 let path = e.unwrap().path();
                 // `dictate-protocol` hat nur `ctl.rs` mit dem Kürzel-Client zu diesem Zweck; sein Draht-Client spricht den Daemon
@@ -313,12 +256,14 @@ mod tests {
                 seen += 1;
                 let c = code(&std::fs::read_to_string(&path).unwrap());
                 let name = path.display();
-                for bad in ["Command::new", "process::Command", "SpawnSh", "Action::Spawn", "spawn_command_line", "Subprocess", "\"-c\""] {
-                    assert!(!c.contains(bad), "{name} contains {bad}");
-                }
                 let file = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+                let panel = dir.contains("palette-panel");
+                for bad in ["Command::new", "process::Command", "SpawnSh", "Action::Spawn", "spawn_command_line", "Subprocess", "\"-c\""] {
+                    let named = panel && ((bad == "Command::new" && file == "pal_host.rs") || (bad == "Action::Spawn" && file == "niri.rs"));
+                    assert!(named || !c.contains(bad), "{name} contains {bad}");
+                }
                 assert!(matches!(file, "pal_exec.rs" | "programs.rs") || !c.contains("Launch::new("), "{name} composes a Launch");
-                assert!(file == "programs.rs" || !c.contains("Programs::session("), "{name} reads the real search path");
+                assert!(matches!(file, "programs.rs" | "main.rs") && (file == "programs.rs" || panel) || !c.contains("Programs::session("), "{name} reads the real search path");
             }
         }
         assert!(seen > 20, "{seen} modules without GTK");

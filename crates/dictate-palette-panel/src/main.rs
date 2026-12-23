@@ -51,6 +51,9 @@ mod pal_host;
 mod pal_view;
 mod panel;
 #[cfg(test)]
+#[path = "../../../tests/source_scan/mod.rs"]
+mod source_scan;
+#[cfg(test)]
 mod test_dir;
 
 use dictate_gtk_kit::programs::Programs;
@@ -531,5 +534,86 @@ mod tests {
         let launched = &worker[worker.find("Link::launched_as(").unwrap()..worker.find("let mut link = match link").unwrap()];
         assert_eq!(launched.matches("try_send(").count(), 2, "both callbacks hand over without waiting");
         assert!(!launched.contains("send_blocking") && !launched.contains(".recv") && !launched.contains("lock()"), "{launched}");
+    }
+
+    /// Every source file of the panel: the library and the binary (a new file must be listed here, or the test refuses)
+    const SOURCES: [(&str, &str); 14] = [
+        ("cmdpal.rs", include_str!("cmdpal.rs")),
+        ("lib.rs", include_str!("lib.rs")),
+        ("main.rs", include_str!("main.rs")),
+        ("niri.rs", include_str!("niri.rs")),
+        ("pal.rs", include_str!("pal.rs")),
+        ("pal_context.rs", include_str!("pal_context.rs")),
+        ("pal_exec.rs", include_str!("pal_exec.rs")),
+        ("pal_host.rs", include_str!("pal_host.rs")),
+        ("pal_url.rs", include_str!("pal_url.rs")),
+        ("pal_view.rs", include_str!("pal_view.rs")),
+        ("panel.rs", include_str!("panel.rs")),
+        ("test_dir.rs", include_str!("test_dir.rs")),
+        ("cmdpal/tests.rs", include_str!("cmdpal/tests.rs")),
+        ("pal_exec/tests.rs", include_str!("pal_exec/tests.rs")),
+    ];
+
+    /// No shell and no free command (the rule of the project: argv only, never `sh -c`). The panel starts a process in
+    /// exactly two places, both named here and neither by a name from the wire: the one short runner of `pal_host.rs`
+    /// (`Command::new(exe.path())` with an `Exe` that `Programs` resolved, run by `run_child` only) and the one niri
+    /// `Action::Spawn` of `niri.rs` (a long-lived program, an absolute path and an argv that `Launch` carries). The folder
+    /// is not an excuse: `crates/dictate-ui`'s scan reads this crate too and allows only these two files. `Launch::new(`
+    /// stays in `pal_exec.rs` and `Programs::session(` in this file.
+    #[test]
+    fn no_shell_anywhere() {
+        use source_scan::code;
+        const SHELLS: [&str; 5] = ["sh", "bash", "zsh", "dash", "fish"];
+        let on_disk = {
+            let mut n = 0;
+            let mut stack = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
+            while let Some(d) = stack.pop() {
+                for e in std::fs::read_dir(d).unwrap() {
+                    let p = e.unwrap().path();
+                    if p.is_dir() {
+                        stack.push(p);
+                    } else if p.extension().is_some_and(|x| x == "rs") {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        assert_eq!(SOURCES.len(), on_disk, "list every source file of the panel in SOURCES");
+        let mut dynamic = vec![];
+        let mut spawns = vec![];
+        for &(name, src) in SOURCES.iter().filter(|(n, _)| !n.contains("tests.rs") && *n != "test_dir.rs") {
+            let c = code(src);
+            for (i, _) in c.match_indices("Command::new(") {
+                let arg = c[i + "Command::new(".len()..].trim_start();
+                if arg.starts_with('"') {
+                    let prog = arg[1..].split('"').next().unwrap_or("");
+                    assert!(!SHELLS.contains(&prog.rsplit('/').next().unwrap_or(prog)), "{name} runs a shell");
+                    panic!("{name}: a fixed program name is not expected in the panel: {prog}");
+                }
+                assert!(arg.starts_with("exe.path())"), "{name}: Command::new only with a resolved Exe");
+                dynamic.push(name);
+            }
+            assert!(!c.contains("\"-c\""), "{name} passes -c");
+            assert!(!c.contains("spawn_command_line") && !c.contains("Subprocess"), "{name} starts a process through glib/gio");
+            for bad in ["Command as", "CommandExt", "spawn_async", "AppInfo", "UriLauncher", "show_uri", "posix_spawn", "libc::exec", "\"Spawn\"", "process::Command"] {
+                assert!(!c.contains(bad), "{name} starts a process through {bad}");
+            }
+            assert!(!c.contains("SpawnSh"), "{name} spawns through niri's shell");
+            assert!(name == "pal_exec.rs" || !c.contains("Launch::new("), "{name} composes a Launch");
+            assert!(name == "main.rs" || !c.contains("Programs::session("), "{name} reads the real search path");
+            if c.contains("Action::Spawn") {
+                spawns.push(name);
+            }
+        }
+        assert_eq!(dynamic, ["pal_host.rs"], "exactly one Command::new with a resolved program");
+        assert_eq!(spawns, ["niri.rs"], "exactly one niri Spawn");
+        // pal_host starts only through `run_child`, which takes only an `Exe`
+        let host = code(include_str!("pal_host.rs"));
+        assert!(host.contains("pub fn run_child(exe: &Exe, args: &[&str], timeout: Duration)"));
+        assert_eq!(host.matches("Command::new(").count(), 1);
+        let niri = code(include_str!("niri.rs"));
+        assert!(niri.contains("pub fn spawn_at(path: &Path, launch: Launch)"));
+        assert_eq!(niri.matches("Action::Spawn").count(), 1);
     }
 }
