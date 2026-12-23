@@ -32,6 +32,21 @@ use crate::prompts::{formality_line, with_guard, ADDRESS_AUTO, PROMPT_CLEAN, PRO
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Mindest-Zeitgrenze des Modus `prompt` beim Diktat: Haiku braucht für einen gegliederten Prompt mehrere Sekunden,
+/// die Vorgabe `ai.timeout_ms` (4 s) ist für kurze Korrekturen bemessen. Abbrechen geht wie immer (Mod+Ctrl+e).
+const REFINE_MIN_TIMEOUT_MS: u64 = 20_000;
+
+/// Time limit of a rewrite in `mode` with the settings `cfg` in ms: `ai.timeout_ms`, for the mode `prompt` at least 20 s.
+/// Dictation waits that long plus a margin for the answer of `dictate-text`, which enforces the limit itself; the rule
+/// lives here so that dictation knows it without linking the provider client (phase 1, block 11b).
+pub fn call_timeout_ms(cfg: &AiCfg, mode: &str) -> u64 {
+    if mode.eq_ignore_ascii_case(REFINE_MODE) {
+        cfg.timeout_ms.max(REFINE_MIN_TIMEOUT_MS)
+    } else {
+        cfg.timeout_ms
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AiCfg {

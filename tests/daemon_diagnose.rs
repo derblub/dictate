@@ -1212,7 +1212,7 @@ fn the_two_sides_agree_on_limits_and_names() {
     assert!(dictate::diagnose_tool::SEND_WAIT > Duration::from_millis(dictate_diagnose::config::TIMEOUT_RANGE.1));
     // the panel's own deadline ends before that of the forward: closing its connection cancels the work, and a late result
     // of the program is not replaced by "did not answer in time"
-    let panel = include_str!("../crates/dictate-ui/src/diag_panel.rs");
+    let panel = include_str!("../crates/dictate-diagnose-panel/src/diag_panel.rs");
     for (name, wait) in [
         ("COLLECT_TIMEOUT", dictate::diagnose_tool::PROBE_WAIT),
         ("SEND_TIMEOUT", dictate::diagnose_tool::SEND_WAIT),

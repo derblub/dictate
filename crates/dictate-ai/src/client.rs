@@ -49,9 +49,6 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// dürfen) gilt als Ausreißer (Modell plaudert statt umzuschreiben). Ausnahme: der Modus `prompt` ([`Shape`]).
 const MAX_GROWTH: usize = 3;
 const MIN_GROWTH_CHARS: usize = 40;
-/// Mindest-Zeitgrenze des Modus `prompt` beim Diktat: Haiku braucht für einen gegliederten Prompt mehrere Sekunden,
-/// die Vorgabe `ai.timeout_ms` (4 s) ist für kurze Korrekturen bemessen. Abbrechen geht wie immer (Mod+Ctrl+e).
-const REFINE_MIN_TIMEOUT_MS: u64 = 20_000;
 
 /// Was die Antwort eines Modus gegenüber der Eingabe darf. Die Modi korrigieren, übersetzen oder formatieren ihre
 /// Eingabe, darum sind Länge und Zeilen eng begrenzt (Schutz gegen ein Modell, das plaudert oder antwortet). Zwei
@@ -93,19 +90,6 @@ impl Shape {
     fn max_tokens(self, len: usize) -> Option<u64> {
         self.refine.then(|| dictate_ai_config::replace_tokens(self.max_chars(len)))
     }
-
-    fn timeout_ms(self, configured: u64) -> u64 {
-        if self.refine {
-            configured.max(REFINE_MIN_TIMEOUT_MS)
-        } else {
-            configured
-        }
-    }
-}
-/// Time limit of a rewrite in `mode` with the settings `cfg` in ms: `ai.timeout_ms`, for the mode `prompt` at least 20 s.
-/// Dictation waits that long plus a margin for the answer of `dictate-text`, which enforces the limit itself.
-pub fn call_timeout_ms(cfg: &AiCfg, mode: &str) -> u64 {
-    shape(mode).timeout_ms(cfg.timeout_ms)
 }
 
 /// Obergrenze für Antworten, die wir lesen
@@ -1028,7 +1012,7 @@ fn rewrite_impl(cfg: &AiCfg, model: &str, mode: &str, text: &str, cancel: Option
         text,
         max_tokens: shape.max_tokens(len),
         ollama_temperature: Some(0.2),
-        timeout_ms: shape.timeout_ms(cfg.timeout_ms),
+        timeout_ms: dictate_ai_config::call_timeout_ms(cfg, mode),
         idle_ms: STREAM_IDLE_MS,
         on_text: None,
         structured: None,
@@ -1877,10 +1861,11 @@ mod tests {
 
     #[test]
     fn only_the_prompt_mode_may_grow_a_lot_and_take_longer() {
+        let limit = |mode: &str, timeout_ms| dictate_ai_config::call_timeout_ms(&AiCfg { timeout_ms, ..AiCfg::default() }, mode);
         for mode in ["clean", "email", "to_de", "mine"] {
             let s = shape(mode);
             assert_eq!((s.max_chars(10), s.max_chars(1000)), (50, 3000), "{mode}");
-            assert_eq!((s.max_tokens(1000), s.timeout_ms(4000)), (None, 4000), "{mode}");
+            assert_eq!((s.max_tokens(1000), limit(mode, 4000)), (None, 4000), "{mode}");
         }
         assert!(shape("email").lines && !shape("clean").lines && !shape("to_en").lines);
         let p = shape("prompt");
@@ -1889,7 +1874,7 @@ mod tests {
         assert_eq!((p.max_chars(60), p.max_chars(1000)), (270, 4500));
         assert_eq!(p.max_tokens(60), Some(1024));
         assert_eq!(p.max_tokens(1000), Some(2506));
-        assert_eq!((p.timeout_ms(4000), p.timeout_ms(45_000)), (20_000, 45_000));
+        assert_eq!((limit("prompt", 4000), limit("Prompt", 45_000)), (20_000, 45_000));
     }
 
     #[test]

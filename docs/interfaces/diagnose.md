@@ -2,8 +2,9 @@
 
 `dictate-diagnose` is the separate program behind the Linux diagnosis (phase 1, block 11a of `PLAN-phase-1-core-split.md`):
 it runs read-only probes from a fixed catalogue, builds a redacted report, and, after the user has seen exactly that text,
-asks a model for causes and for further read-only checks. Until block 11b the overlay's panel and the settings window keep
-sending the ten `diag_*` requests to the dictation socket, which forwards them. The example lines are in
+asks a model for causes and for further read-only checks. Since block 11b its window, `dictate-diagnose-panel`, and the
+overlay (the boot hint, the end of a report) talk to this socket directly. The dictation socket still forwards the ten
+`diag_*` requests for the transition release, for a client that has not been updated. The example lines are in
 [diagnose.jsonl](diagnose.jsonl), and both sides test against them: `crates/dictate-diagnose/src/server/tests.rs` runs every
 example against the program (with probes against a fixture folder and a mock provider), `tests/daemon_diagnose.rs` runs the
 same examples directly and through dictation's forward.
@@ -23,7 +24,9 @@ same examples directly and through dictation's forward.
 - JSON lines: one request object per line (UTF-8), one reply object per request, in order. Before the reply of
   `diag_collect` and `diag_check` come `progress` lines (below); a client reads until the first line with `ok`. A connection
   may carry several requests. Each request line must be complete within two minutes, otherwise the connection is closed. At
-  most 16 connections are served at a time; one more gets `busy: dictate-diagnose serves too many connections`.
+  most 16 connections are served at a time; one more gets `busy: dictate-diagnose serves too many connections`. The two
+  requests that end work, `diag_cancel` and `diag_clear`, are served beyond that limit: up to four more connections may send
+  one line within two seconds; one of these two requests is carried out and answered, anything else gets the `busy` error.
 - Line limit, the newline not counted: 64 KiB. A longer line gets `request too large`. A request that comes through
   dictation carries the field `config` (below); that field is not counted, so the line dictation accepted is accepted by
   the program too. `tests/daemon_diagnose.rs` pins the constants against each other.
@@ -32,7 +35,8 @@ same examples directly and through dictation's forward.
   `DICTATE_LOG=debug`. The user's own words in a request are wiped when the request is done.
 - State: `diagnose.json` in `$STATE_DIRECTORY` (the unit's `StateDirectory=dictate-diagnose`,
   `~/.local/state/dictate-diagnose`), mode 0600 in a folder of mode 0700, holds the id of the boot that was last checked
-  for the hint and nothing else. Reports and answers live in memory only, at most 30 minutes from the collection. The one
+  for the hint and nothing else. Reports and answers live in memory only, at most 30 minutes from the collection. The time the machine is suspended counts (`CLOCK_BOOTTIME`): a report that is older than that is
+  deleted within 15 seconds of the wake-up, without a request. The one
   other thing the program creates is the empty Docker client folder `$XDG_RUNTIME_DIR/dictate/diag-docker-config` (0500).
 
 ## Requests
@@ -53,13 +57,13 @@ left out on both sides before the comparison (seconds and milliseconds). `$TIME`
 | `diag_copy` | `id` | `text`, `bytes`, `preview`: exactly the text of the preview |
 | `diag_boot_hint` | none | `show`, `reason` (`unclean`, `clean`, `already_checked`, `no_previous`, `unknown`, `busy`, `off`) |
 | `diag_cancel` | `id` | nothing; ends the running collection or call of this session |
-| `diag_clear` | none | nothing; deletes the session |
+| `diag_clear` | optional `id` | nothing; deletes the session, with `id` only if that session is the current one (so the late clear of a closed window never deletes the report of the next one). It succeeds as well when there is nothing to delete, so it can be repeated |
 
 Every request may carry `config` (below). The checks run before anything else: the line, the fields
 (`diag_collect needs "profile"`, `bad request: "skip"[1] must be a non-negative integer`; the messages never quote a value),
 the configuration, the switch. With `diagnose.enabled = false` every request gets `Diagnosis is off (Settings › Diagnose)`
 and an existing session is deleted; `diag_cancel` and `diag_clear` always answer `{"ok": true}`, also when the configuration
-cannot be read, and `diag_boot_hint` answers `{"ok": true, "show": false, "reason": "off"}`. Any other `cmd` gets
+cannot be read or the request names another configuration file (`config`) than the program reads: they delete and never read, and `diag_boot_hint` answers `{"ok": true, "show": false, "reason": "off"}`. Any other `cmd` gets
 `unknown request`; a line that is no JSON object gets a fixed error that names the position, never the content.
 
 - **A progress line** is `{"progress": {...}}` with this one key: `phase` `start` (`id`, `index`, `total`, `probe`,
@@ -121,14 +125,11 @@ Dictation and the program must read the same file:
 - It waits two seconds longer than the overlay's panel: 42 seconds for requests that run probes, 332 seconds for `diag_send`,
   17 seconds for the others. So the panel's own deadline ends first, and closing its connection cancels the work.
 - Dictation runs no probe, holds no report and wipes the request it passes on.
-- The session lives in the program, not in dictation: a restart of dictation does not end it, and a `diag_clear` that cannot
-  be forwarded (dictation down or restarting while the panel closes or the screen locks) is not repeated. The session then
-  ends with its 30 minutes, the next collection or the program. Block 11b, where the panel talks to the program itself,
-  closes this gap.
+- The session lives in the program, not in dictation. A forwarded `diag_clear` is not repeated by dictation; the panel and the
+  overlay therefore send theirs directly (below). `dictate-diagnose.service` is part of `dictate.service`
+  (`PartOf=`): stopping or restarting dictation ends the program and with it the report.
 - A program started by hand (`serve --socket`) and ended by a signal does not wait for a running probe: the probe, a read-only
   program, ends by itself. Under the unit systemd ends it together with the program.
-- `diag_boot_hint` is asked by the overlay once after its start. The forwarded request starts the service through its
-  socket; without the program the overlay shows no hint and no error.
 - When no reply comes, the reply is `{"ok": false, "error": <the text of the case>}`:
   - socket path missing: `the Linux diagnosis moved to the separate program dictate-diagnose; install it to use it
     (install its units as the README says, then: systemctl --user enable --now dictate-diagnose.socket)`
@@ -141,6 +142,29 @@ Dictation and the program must read the same file:
   - another configuration file without `DICTATE_DIAGNOSE_SOCKET`: `dictate runs with another configuration file than
     dictate-diagnose reads (start dictate-diagnose serve --config FILE --socket PATH and set DICTATE_DIAGNOSE_SOCKET=PATH
     for dictate)`
+
+## The window and the overlay
+
+- **Start.** The key binding is `dictate-diagnose open`, which only relays to the overlay (`dictate-ui diagnose`); the overlay
+  toggles or refuses (locked session), then launches `dictate-diagnose open --from-overlay` with a launch ticket on its stdin.
+  That process replaces itself (`execv`, the process id stays) with `dictate-diagnose-panel` next to it. Any other form of
+  `open` is refused with exit code 2.
+- **The session on `ui.sock`** is that of the text actions ([actions.md](actions.md#the-panel-session-on-uisock)) with the kind
+  `diagnose`. It may send `panel_open`, `shown`, `alive`, `copy`, `chosen` and `close`, and nothing else: it cannot read the
+  selection, type, show a notice, hand over or take a recording, and it gets no history. `copy` and `chosen` need a window that
+  the overlay has verified (`shown`). `alive` has no effect but that the session does not count as idle: a user may read a report
+  for longer than the 15 minutes after which a silent session ends. The reply to `panel_open` carries the preset of a handoff
+  of the palette (`handoff`, `profile`, `unit`, `container`: search terms, never logged).
+- **`copy`** carries the text of `diag_copy` from the panel to the overlay, which owns the clipboard. The panel program neither
+  reads nor writes the clipboard or the selection, starts no program and reads no file.
+- **The end of a report.** The panel sends `diag_clear` to this program when it closes, whatever the reason, and repeats it for up
+  to 60 seconds until it is confirmed; its process lives on without a window until then. The overlay sends one as well when
+  the session of the panel ends (also when the panel was killed), when the screen locks, and when the overlay starts, and
+  repeats it for up to 31 minutes, longer than a report can live; it stops when the program confirms, when no program is
+  behind the socket (then there is no report), or when a new window of the diagnosis is admitted. When the overlay ends it
+  tries once.
+- `diag_boot_hint` is asked by the overlay after its start, directly at this socket, which starts the service. While the program
+  is not there or is busy the question is repeated, four times at most; without the program there is no hint and no error.
 
 ## The old state file
 

@@ -44,12 +44,16 @@
 //! every request to the program of the session names the daemon's file (`config`), and the program refuses it, before
 //! it does anything, when it reads another one.
 
-use dictate_ai::CancelFlag;
 pub use dictate_socket::client::{Intermediate, Relay};
 use serde_json::Value;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use std::time::Duration;
+
+/// Set to end a running exchange with a program (the client hung up, the user cancelled): its connection is closed
+pub type CancelFlag = Arc<AtomicBool>;
 
 /// A separate program as dictation reaches it: its socket and the texts of the failures.
 #[derive(Debug)]

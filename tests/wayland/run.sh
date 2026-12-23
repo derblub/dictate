@@ -30,7 +30,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 UI="$ROOT/target/release/dictate-ui"
-[[ -x $ROOT/target/release/dictate-actions-panel && -x $ROOT/target/release/dictate-actions && -x $ROOT/target/release/dictate-palette && -x $ROOT/target/release/dictate-palette-panel && -x $UI && -x $ROOT/target/release/dictate-hotkey ]] || { echo "FAILED: dictate-ui or dictate-hotkey is not built"; exit 1; }
+[[ -x $ROOT/target/release/dictate-actions-panel && -x $ROOT/target/release/dictate-actions && -x $ROOT/target/release/dictate-palette && -x $ROOT/target/release/dictate-palette-panel && -x $ROOT/target/release/dictate-diagnose && -x $ROOT/target/release/dictate-diagnose-panel && -x $UI && -x $ROOT/target/release/dictate-hotkey ]] || { echo "FAILED: dictate-ui or dictate-hotkey is not built"; exit 1; }
 [[ -x $HERE/nested/target/debug/nested-inject && -x $HERE/nested/target/debug/nested-clip ]] || { echo "FAILED: injector/clip not built (tests/wayland/nested)"; exit 1; }
 
 # shellcheck source=nested/harness.sh
@@ -69,7 +69,7 @@ trap 'echo interrupted; exit 130' INT TERM
 
 # niri startet die Programme der Kürzel mit seiner Umgebung: dictate-ui aus dem Build zuerst im PATH
 export PATH="$ROOT/target/release:$PATH"
-unset DICTATE_ACTIONS_SOCKET DICTATE_SOCKET DICTATE_UI_SOCKET DICTATE_PALETTE DICTATE_PALETTE_SOCKET
+unset DICTATE_ACTIONS_SOCKET DICTATE_SOCKET DICTATE_UI_SOCKET DICTATE_PALETTE DICTATE_PALETTE_SOCKET DICTATE_DIAGNOSE_SOCKET
 export NESTED_MODE=2600x1462 # 1600x900 logisch bei 1,625
 # xwayland-satellite für xterm (W2); Mod+Q legt eine Marke an (Positivkontrolle: löst eine virtuelle Taste kein Kürzel aus?)
 export NESTED_XWAYLAND=1
@@ -104,6 +104,7 @@ python3 "$HERE/mock_daemon.py" "$NESTED_RT/dictate/control.sock" "$MOCK_LOG" 120
 MOCK_PID=$!
 nested_wait 5 test -S "$NESTED_RT/dictate-actions.sock" || { echo "FAILED: mock actions service"; exit 1; }
 nested_wait 5 test -S "$NESTED_RT/dictate-palette.sock" || { echo "FAILED: mock palette service"; exit 1; }
+nested_wait 5 test -S "$NESTED_RT/dictate-diagnose.sock" || { echo "FAILED: mock diagnosis service"; exit 1; }
 nested_wait 5 test -S "$NESTED_RT/dictate/control.sock" || { echo "FAILED: mock daemon"; exit 1; }
 # Falsches logind auf dem privaten System-Bus (tests/wayland/fake-logind belegt den Namen auf „seinem“ Session-Bus):
 # eigene Sitzung _32 (Nummer 2, "auto"), fremde _33; GetSession-Aufrufe in logind.calls
@@ -376,6 +377,8 @@ check "log: no report, plain values, symptom or pstore dump" bash -c "! grep -h 
 # Review of PR 110: the palette's requests came on the palette's socket (the panel and the overlay's `pal_chosen`), none on the
 # daemon's: a fallback to the daemon would count in the shared log of the mock as if nothing had happened
 check "palette: its requests came on dictate-palette.sock, none on the daemon's" bash -c "grep -q 'socket=palette cmd=pal_resolve' '$MOCK_LOG' && grep -q 'socket=palette cmd=pal_chosen' '$MOCK_LOG' && ! grep -q 'socket=control cmd=pal_' '$MOCK_LOG'"
+# Block 11b: the same for the diagnosis: its panel, the boot hint and every `diag_clear` of the overlay ask dictate-diagnose.sock
+check "diagnose: its requests came on dictate-diagnose.sock, none on the daemon's" bash -c "grep -q 'socket=diagnose cmd=diag_collect' '$MOCK_LOG' && grep -q 'socket=diagnose cmd=diag_boot_hint' '$MOCK_LOG' && grep -q 'socket=diagnose cmd=diag_clear' '$MOCK_LOG' && ! grep -q 'socket=control cmd=diag_' '$MOCK_LOG'"
 # Befehlspalette (W5): Eingaben, Anzeige der Kandidaten und Fenstertitel tragen `palmarker` (Absichten wie `reboot` stehen
 # zu Recht im Log), dazu die getippten Wörter als Eingabe
 check "log: no palette input, candidate or window title" bash -c "! grep -h -e 'palmarker' -e 'fakeapp' -e 'from-palette' -e 'Fenster der Palette' '$D'/ui*.log"

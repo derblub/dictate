@@ -117,11 +117,11 @@ def main():
         # Exercise exec under the overlay restrictions. Empty stdin means no
         # launch secret, so the child exits before GTK or any socket access.
         folder = u.ROOT / "target/release"
-        for binary in ("dictate-actions", "dictate-actions-panel", "dictate-palette", "dictate-palette-panel"):
+        for binary in ("dictate-actions", "dictate-actions-panel", "dictate-palette", "dictate-palette-panel", "dictate-diagnose", "dictate-diagnose-panel"):
             if not os.access(folder / binary, os.X_OK):
                 sys.exit(f"Build {binary} in release mode first")
-        # the text actions' panel and, since block 10c-2, the palette's: each is the program that the overlay launches
-        groups = (("dictate-ui", [[str(folder / "dictate-actions"), "open", "--from-overlay"], [str(folder / "dictate-palette"), "open", "--from-overlay"]]),)
+        # the panels of the text actions, the palette (block 10c-2) and the diagnosis (block 11b): each is the program that the overlay launches
+        groups = (("dictate-ui", [[str(folder / name), "open", "--from-overlay"] for name in ("dictate-actions", "dictate-palette", "dictate-diagnose")]),)
 
     for unit_name, commands in groups:
         props = u.service_options(unit_name, drop=a.drop) + a.add

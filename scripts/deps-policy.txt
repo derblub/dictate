@@ -359,6 +359,26 @@ dictate  deny  dictate-text
 dictate  deny  dictate-actions
 dictate  deny  dictate-palette
 dictate  deny  dictate-diagnose
+dictate  deny  dictate-*-panel
+# Dictation has no network and no provider client (from block 11b): the last AI caller left the daemon. With the feature `onnx`
+# the daemon still upgrades an installed Parakeet model itself (`src/daemon/encoder.rs`, `dictate-model-download`), which
+# brings `dictate-net` and rustls; so these rules name the two feature sets without `onnx`. The rule for every set waits for
+# a decision on that download (PR of block 11b).
+dictate  deny  dictate-ai
+dictate  deny  dictate-net  no-default
+dictate  deny  dictate-net  default
+dictate  deny  dictate-model-download  no-default
+dictate  deny  dictate-model-download  default
+dictate  deny  rustls*  no-default
+dictate  deny  rustls*  default
+dictate  deny  webpki-roots  no-default
+dictate  deny  webpki-roots  default
+dictate  deny  httparse  no-default
+dictate  deny  httparse  default
+dictate  deny  socket2  no-default
+dictate  deny  socket2  default
+dictate  deny  ring  no-default
+dictate  deny  ring  default
 
 # --- dictate-models: the model catalogue and the checks of model files (from block 7). It links no other dictate crate and
 # nothing that loads, runs or downloads a model: no engine, no network, no UI, no audio server. The tree is closed (the
@@ -854,3 +874,71 @@ dictate-diagnose  deny  dictate-actions-panel
 dictate-diagnose  deny  dictate-palette-panel
 # The overlay reaches the diagnosis only over a socket.
 dictate-ui  deny  dictate-diagnose
+
+# --- dictate-diagnose-panel: the window of the diagnosis (from block 11b), matching the other two panels. It links GTK, niri
+# and the shared socket types and is a client of `dictate-diagnose.sock` and of the overlay's `ui.sock`. It reads no
+# configuration, no key and no selection, starts no program (test `the_sources_start_no_program_and_read_no_selection` and the
+# source rules below), links no HTTP or TLS crate and no provider client, and no program crate.
+dictate-diagnose-panel  deny  dictate
+dictate-diagnose-panel  deny  dictate-core
+dictate-diagnose-panel  deny  dictate-engines
+dictate-diagnose-panel  deny  dictate-finish
+dictate-diagnose-panel  deny  dictate-models
+dictate-diagnose-panel  deny  dictate-ai*
+dictate-diagnose-panel  deny  dictate-protocol
+dictate-diagnose-panel  deny  dictate-net
+dictate-diagnose-panel  deny  dictate-config
+dictate-diagnose-panel  deny  dictate-egui-kit
+dictate-diagnose-panel  deny  dictate-ui
+dictate-diagnose-panel  deny  dictate-settings
+dictate-diagnose-panel  deny  dictate-hotkey
+dictate-diagnose-panel  deny  dictate-text
+dictate-diagnose-panel  deny  dictate-actions
+dictate-diagnose-panel  deny  dictate-actions-panel
+dictate-diagnose-panel  deny  dictate-palette
+dictate-diagnose-panel  deny  dictate-palette-panel
+dictate-diagnose-panel  deny  dictate-diagnose
+dictate-diagnose-panel  deny  rustls*
+dictate-diagnose-panel  deny  socket2
+dictate-diagnose-panel  deny  http*
+dictate-diagnose-panel  deny  url
+dictate-diagnose-panel  deny  webpki-roots
+dictate-diagnose-panel  deny  reqwest
+dictate-diagnose-panel  deny  ureq*
+dictate-diagnose-panel  deny  hyper*
+dictate-diagnose-panel  deny  minreq*
+dictate-diagnose-panel  deny  attohttpc*
+dictate-diagnose-panel  deny  isahc*
+dictate-diagnose-panel  deny  curl*
+dictate-diagnose-panel  deny  openssl*
+dictate-diagnose-panel  deny  native-tls
+dictate-diagnose-panel  deny  tokio*
+dictate-diagnose-panel  deny  ring
+dictate-diagnose-panel  deny  whisper-rs*
+dictate-diagnose-panel  deny  ort
+dictate-diagnose-panel  deny  libpulse*
+dictate-diagnose-panel  deny  eframe
+dictate-diagnose-panel  deny  egui
+dictate-diagnose-panel  deny  wayland-*
+# Neither the overlay, a service nor another panel links this one.
+dictate-ui  deny  dictate-diagnose-panel
+dictate-actions  deny  dictate-diagnose-panel
+dictate-actions-panel  deny  dictate-diagnose-panel
+dictate-palette  deny  dictate-diagnose-panel
+dictate-palette-panel  deny  dictate-diagnose-panel
+dictate-diagnose  deny  dictate-diagnose-panel
+dictate-gtk-panel  deny  dictate-diagnose-panel
+dictate-gtk-kit  deny  dictate-diagnose-panel
+# Source-level rules as for the other panels, and no process start.
+dictate-diagnose-panel  deny-src  std::net
+dictate-diagnose-panel  deny-src  TcpStream
+dictate-diagnose-panel  deny-src  TcpListener
+dictate-diagnose-panel  deny-src  UdpSocket
+dictate-diagnose-panel  deny-src  SocketAddr
+dictate-diagnose-panel  deny-src  ToSocketAddrs
+dictate-diagnose-panel  deny-src  std::fs
+dictate-diagnose-panel  deny-src  fs::
+dictate-diagnose-panel  deny-src  File::open
+dictate-diagnose-panel  deny-src  OpenOptions
+dictate-diagnose-panel  deny-src  Command::new
+dictate-diagnose-panel  deny-src  process::Command

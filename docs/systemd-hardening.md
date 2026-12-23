@@ -31,7 +31,8 @@ Both units get the options that need no namespace:
 `RestrictAddressFamilies`, `RestrictNamespaces`, `KeyringMode=private`, `RestrictRealtime` and a system call filter
 (`@system-service` without `@privileged` and `@resources`, answering `EPERM`).
 
-**`dictate.service`** stops there, with two additions: `MemoryDenyWriteExecute=yes`, and four calls allowed again in
+**`dictate.service`** stops there, with three additions: `MemoryDenyWriteExecute=yes`, `LimitCORE=0` (no core dump, since block
+11b: the memory holds audio and dictated text; the program sets the same limit itself when it is started by hand), and four calls allowed again in
 the filter for the Linux diagnosis. The daemon starts every probe with a low CPU and I/O priority (`setpriority`,
 `ioprio_set`) and does not start it if it cannot; `ip` and `ping` drop their capabilities and their user ID when they
 start (`capset`, `setuid`) and end if they may not. Address families: `AF_UNIX AF_INET AF_INET6 AF_NETLINK`.
@@ -124,9 +125,11 @@ only `dictate.service` and `dictate-ui.service` so far); the user copies the two
 hardened like the three programs above, on purpose: its probes (`systemctl`, `journalctl`, `ss`, `findmnt`, `docker`, …) are its
 children and must see the real system, and every option that needs a mount or user namespace makes some of them report the
 sandbox instead ([Left out, and why](#left-out-and-why); measured on the daemon's unit, where the probes ran before). So it
-carries exactly the options of `dictate.service`, in the same order, and three lines of its own:
+carries exactly the options of `dictate.service`, in the same order (`LimitCORE=0` among them: the memory holds reports and,
+during a call, the API key), and these lines of its own:
 
-- `LimitCORE=0`: no core dump, the memory holds reports and, during a call, the API key.
+- `PartOf=dictate.service` (block 11b, review of PR 111): stopping or restarting dictation stops the program and with it a
+  report in its memory. It does not start the program and does not tie it to a running dictation: the socket still starts it.
 - `StateDirectory=dictate-diagnose` with `StateDirectoryMode=0700`: the folder of `diagnose.json` (the id of the boot last
   checked for the hint). A folder of its own for the reasons given for the palette. The option changes no view of the system
   in a user manager; it only creates the folder.
@@ -145,7 +148,8 @@ without a unit, and so it does under `dictate.service`, where the probes ran bef
 same test binary) pass under the options of both units (`tests/systemd/under-unit.py dictate -- <daemon_diagnose binary>` and
 `under-unit.py dictate-diagnose -- …`).
 
-Dictation (`dictate.service`) keeps its network and its options for now: it still links the provider client until block 11b, and
+Dictation (`dictate.service`) keeps its network and its options for now: since block 11b it links no provider client, but a build
+with the feature `onnx` still downloads the fp32 encoder of an installed Parakeet model itself (`src/daemon/encoder.rs`), and
 file system options for the daemon need a measurement of their own ([Open](#open)).
 
 ## Left out, and why

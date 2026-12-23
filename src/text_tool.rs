@@ -33,9 +33,9 @@
 //! this module names them for `dictate-text` ([`TOOL`]) and builds the request lines with `serde_json`, without a type of
 //! `dictate-text`.
 
+use crate::tool::CancelFlag;
 use crate::tool::Tool;
 pub use crate::tool::{request, request_as, Failure, Target};
-use dictate_ai::CancelFlag;
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::path::Path;
@@ -124,11 +124,11 @@ fn answer_text(r: Result<Value, Failure>) -> Result<String, Failure> {
     }
 }
 
-/// How long dictation waits for the answer to a rewrite in `mode`: the AI timeout of the call ([`dictate_ai::call_timeout_ms`])
+/// How long dictation waits for the answer to a rewrite in `mode`: the AI timeout of the call ([`crate::config::call_timeout_ms`])
 /// plus [`GRACE`]. The program holds that timeout as one deadline for all attempts of the call (retries after a refused
 /// parameter included) and then answers with the timeout error.
-pub fn rewrite_wait(ai: &dictate_ai::AiCfg, mode: &str) -> Duration {
-    Duration::from_millis(dictate_ai::call_timeout_ms(ai, mode)) + GRACE
+pub fn rewrite_wait(ai: &crate::config::AiCfg, mode: &str) -> Duration {
+    Duration::from_millis(crate::config::call_timeout_ms(ai, mode)) + GRACE
 }
 
 #[cfg(test)]

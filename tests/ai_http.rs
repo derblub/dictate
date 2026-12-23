@@ -30,7 +30,7 @@ mod daemon_common;
 mod mock_http;
 
 use dictate::config::AiCfg;
-use dictate::pipeline::ai::{list_models, rewrite, rewrite_as, with_guard, AiError, INPUT_GUARD};
+use dictate_ai::{list_models, rewrite, rewrite_as, with_guard, AiError, INPUT_GUARD};
 use mock_http::*;
 use serde_json::json;
 use std::time::{Duration, Instant};
@@ -562,7 +562,7 @@ fn real_anthropic_register_and_no_answers() {
 #[test]
 #[ignore]
 fn real_anthropic_thinking_needs_no_retry() {
-    use dictate::pipeline::ai::thinking_for;
+    use dictate_ai::thinking_for;
     // Opus 5.5 lässt sich nicht abschalten: effort low und Reserve in max_tokens, die Antwort muss trotzdem ganz sein
     for model in ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"] {
         let before = thinking_for(model);
@@ -688,7 +688,7 @@ fn auth_errors_do_not_wait_for_the_body() {
 
 #[test]
 fn cancel_closes_the_connection_without_a_lingering_request() {
-    use dictate::pipeline::ai::rewrite_with;
+    use dictate_ai::rewrite_with;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     // Der Server antwortet nie; nach dem Abbruch muss er das Schließen sofort sehen (früher lief ein Thread mit offener
@@ -710,7 +710,7 @@ fn cancel_closes_the_connection_without_a_lingering_request() {
 
 #[test]
 fn error_body_respects_cancel() {
-    use dictate::pipeline::ai::rewrite_with;
+    use dictate_ai::rewrite_with;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     // Fehlerstatus mit hängendem Körper: Abbruch bleibt Abbruch (nicht „HTTP 500“)
@@ -754,7 +754,7 @@ fn key_is_never_sent_over_plain_http_to_a_foreign_host() {
 
 #[test]
 fn cancel_ends_the_call_without_waiting_for_the_timeout() {
-    use dictate::pipeline::ai::rewrite_with;
+    use dictate_ai::rewrite_with;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     let m = Mock::start(|_| ollama_reply("late").delayed(5000));
@@ -819,7 +819,7 @@ fn length_limit_is_max_of_triple_and_plus_forty() {
 
 mod ask_tests {
     use super::*;
-    use dictate::pipeline::ai::{ask, AskOpts};
+    use dictate_ai::{ask, AskOpts};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
@@ -1056,7 +1056,7 @@ mod ask_tests {
         text: &str,
         o: AskOpts,
         cancel: Option<&Arc<AtomicBool>>,
-    ) -> (Result<dictate::pipeline::ai::Answer, AiError>, Vec<String>) {
+    ) -> (Result<dictate_ai::Answer, AiError>, Vec<String>) {
         let got = Mutex::new(Vec::new());
         let on = |d: &str| got.lock().unwrap().push(d.to_string());
         let r = ask(c, model, "Explain.", text, &o.on_delta(&on), cancel);

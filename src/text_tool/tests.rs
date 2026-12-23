@@ -160,9 +160,9 @@ fn sock_again(dir: &Dir) -> PathBuf {
 
 #[test]
 fn the_wait_is_the_ai_timeout_of_the_mode_plus_grace() {
-    let ai = dictate_ai::AiCfg { timeout_ms: 4000, ..Default::default() };
+    let ai = crate::config::AiCfg { timeout_ms: 4000, ..Default::default() };
     assert_eq!(rewrite_wait(&ai, "clean"), Duration::from_millis(4000) + GRACE);
-    assert_eq!(rewrite_wait(&ai, dictate_ai::REFINE_MODE), Duration::from_millis(20_000) + GRACE);
+    assert_eq!(rewrite_wait(&ai, crate::config::REFINE_MODE), Duration::from_millis(20_000) + GRACE);
 }
 
 #[test]

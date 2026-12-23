@@ -26,7 +26,7 @@ Phase 1 (Kern abtrennen, Werkzeuge als eigene Programme; Messung und 14 Blöcke,
   installiert und am 23.11. von Daniel live abgenommen (Entscheidung 23). Geschichte, Entscheidungen 1–23 und die
   Liste „nicht belegt, beobachten“: `PLAN-wayland.md` (Kopf, 6h „Live-Abnahme W2–W6“, Abschnitt 7).
 - **Aufbau:** `dictate` (`daemon` als Dienst, `transcribe` zum Offline-Test), `dictate-ui` (Overlay als Layer-Fläche,
-  Halten über `EVIOCGKEY`, Textausgabe, Panels für Textaktionen, Diagnose und Palette, Sperre über logind),
+  Halten über `EVIOCGKEY`, Textausgabe, Sperre über logind; die Fenster für Textaktionen, Palette und Diagnose sind seit Block 9c, 10c und 11b eigene Programme `dictate-*-panel`),
   `dictate-settings` (Einstellungsfenster, egui, Noctalia-Farben). AwesomeWM und die X11-Wege sind entfernt (W7, auch
   aus chezmoi und `~`; Reste unter `/home/data/archiv/`); `x11rb` bleibt transitiv über arboard.
 - **Bausteine** (`ROADMAP.md`): Textaktionen (`act_*`, Seite „Actions“, standardmäßig aus), Befehlspalette (`pal_*`,
