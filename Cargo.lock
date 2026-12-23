@@ -737,6 +737,7 @@ dependencies = [
  "dictate-models",
  "dictate-net",
  "dictate-palette",
+ "dictate-palette-panel",
  "dictate-protocol",
  "dictate-socket",
  "dictate-text",
