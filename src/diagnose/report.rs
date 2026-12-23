@@ -118,7 +118,7 @@ use super::profile::{container_probes, failed_unit_choices, problem_containers, 
 use super::pseudo::{Category, Identity, Pseudonyms};
 use super::run::MAX_OVERRUN;
 use super::UnitRef;
-use crate::pipeline::ai::CancelFlag;
+use dictate_ai::CancelFlag;
 use dictate_guard::SecretText;
 use serde_json::Value;
 use std::collections::VecDeque;

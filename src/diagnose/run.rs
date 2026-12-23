@@ -109,7 +109,7 @@
 
 use super::argv::{Argv, Program};
 use super::catalog::{ProbeSpec, MAX_DEADLINE};
-use crate::pipeline::ai::CancelFlag;
+use dictate_ai::CancelFlag;
 use std::ffi::OsString;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};

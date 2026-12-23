@@ -2906,13 +2906,18 @@ fn execute(
 /// brechen ab, wenn der Client auflegt ([`Watch`]).
 fn diag_request(req: Request, core: &Sender<Msg>, diag: &Diagnose, lines: &dyn Fn() -> Option<LineOut>, peer: &dyn Fn() -> Option<UnixStream>) -> Reply {
     match req {
-        Request::DiagCancel { id } => return diag.cancel(&id),
-        Request::DiagClear => return diag.clear(),
+        Request::DiagCancel { id } => return diag_reply(diag.cancel(&id)),
+        Request::DiagClear => return diag_reply(diag.clear()),
         _ => {}
     }
     let cfg = match full_cfg(core) {
         Ok(c) => c,
         Err(r) => return r,
+    };
+    // the types of the diagnosis are its own; both sides accept the same section (`tests/diagnose_config_agreement.rs`)
+    let cfg = match serde_json::to_value(&cfg.diagnose).and_then(serde_json::from_value) {
+        Ok(diagnose) => crate::diagnose::config::Config { diagnose, ai: cfg.ai },
+        Err(_) => return Reply::err("internal: configuration of the diagnosis"),
     };
     // Abbruch: Auflegen des Clients, `diag_cancel`, eine neue Sammlung oder das Ende der Sitzung
     let watched = || {
@@ -2921,7 +2926,7 @@ fn diag_request(req: Request, core: &Sender<Msg>, diag: &Diagnose, lines: &dyn F
         (cancel, watch)
     };
     let mut out: LineOut = lines().unwrap_or_else(|| Box::new(|_: &str| Ok(())));
-    match req {
+    diag_reply(match req {
         Request::DiagPlan { profile, unit, container } => diag.plan(&cfg, profile.as_deref(), unit.as_deref(), container.as_deref()),
         Request::DiagUnits => {
             let (cancel, _watch) = watched();
@@ -2945,8 +2950,13 @@ fn diag_request(req: Request, core: &Sender<Msg>, diag: &Diagnose, lines: &dyn F
             let (cancel, _watch) = watched();
             diag.boot_hint(&cfg, &cancel)
         }
-        _ => Reply::err("internal: wrong handler"),
-    }
+        _ => crate::diagnose::reply::Reply::err("internal: wrong handler"),
+    })
+}
+
+/// The answer of the diagnosis as a reply of the daemon.
+fn diag_reply(r: crate::diagnose::reply::Reply) -> Reply {
+    Reply { ok: r.ok, state: None, error: r.error, extra: r.extra }
 }
 
 /// Ganze Konfiguration vom Kern (Diagnose).

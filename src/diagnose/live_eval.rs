@@ -53,13 +53,14 @@ mod test_root;
 
 use super::ai::{ask_diagnosis, DiagRequest, SectionLines};
 use super::argv::Program;
+use super::config::{DiagnoseCfg, PingTargetEntry};
 use super::probe::UnitRef;
 use super::probes::testkit::{arm, at, boots_json, journal_line, World};
 use super::profile::{Plan, Profile, ProfileArgs};
 use super::pseudo::Identity;
 use super::report::{CollectLock, CollectParams, Report, ReportBudget, Session};
-use crate::config::{AiCfg, DiagnoseCfg, PingTargetEntry};
-use crate::pipeline::ai::{thinking_for, tool_caps_for};
+use dictate_ai::AiCfg;
+use dictate_ai::{thinking_for, tool_caps_for};
 use serde_json::{json, Value};
 use std::fmt::Write as _;
 use std::fs;
@@ -644,7 +645,7 @@ fn build(case: &Case) -> Built {
     let w = World::new(&format!("live-{}", case.name));
     (case.setup)(&w);
     let plan = Plan::new(case.profile, &(case.args)()).expect("the plan of the case");
-    let mut s = Session::new(identity(), true, ReportBudget::from_kib(crate::config::DIAGNOSE_DEFAULT_REPORT_KIB).unwrap());
+    let mut s = Session::new(identity(), true, ReportBudget::from_kib(crate::diagnose::config::DEFAULT_REPORT_KIB).unwrap());
     s.collect_steps(&CollectLock::new(), &w.ctx, &w.cancel, Some(case.profile), plan.selected_steps(), &CollectParams::default(), &mut |_| {})
         .unwrap_or_else(|e| panic!("case {}: {e}", case.id));
     let report = s.report();

@@ -33,9 +33,10 @@
 mod daemon_common;
 mod mock_http;
 
-use dictate::config::{AiCfg, DiagnoseCfg, PingTargetEntry, INPUT_GUARD};
+use dictate::config::{AiCfg, INPUT_GUARD};
 use dictate::diagnose::ai::{answer_schema, ask_diagnosis, DiagAiError, DiagRequest, Outcome, SectionLines, MAX_TOKENS, SCHEMA_NAME, TOOL_NAME};
 use dictate::diagnose::catalog_text;
+use dictate::diagnose::config::{DiagnoseCfg, PingTargetEntry};
 use dictate::diagnose::Profile;
 use dictate::pipeline::ai::{AiError, CancelFlag};
 use mock_http::*;

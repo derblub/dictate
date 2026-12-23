@@ -34,15 +34,15 @@
 //! - **An das Modell geht genau der Bericht der Vorschau** als einzige Nachricht des Users (`Session::outgoing`, byte-gleich
 //!   mit dem, was die Vorschau zeigt und Copy liefert). Der System-Prompt ist fester Text plus Katalog
 //!   ([`catalog_text`], eine Quelle mit dem Schema), Profil, Runde und die Namen der Ping-Ziele aus der Config (nur die
-//!   Namen, die der User dafür eingetragen hat; die Adressen nie). Der Schutzrahmen [`crate::config::INPUT_GUARD`] steht
-//!   vorn (eingefügt von [`crate::pipeline::ai::ask_structured`]): der Bericht ist fremder Text, und Logs können
+//!   Namen, die der User dafür eingetragen hat; die Adressen nie). Der Schutzrahmen [`dictate_ai::INPUT_GUARD`] steht
+//!   vorn (eingefügt von [`dictate_ai::ask_structured`]): der Bericht ist fremder Text, und Logs können
 //!   Anweisungen enthalten (Container-Logs, Fenstertitel in Journal-Meldungen, Dateinamen). Frühere Antworten des Modells
 //!   gehen **nicht** wieder mit: Runde 2 und 3 senden den ganzen Bericht samt neuer Abschnitte (Kopf `round N`), das
 //!   Modell antwortet neu für alles. So bleibt das Gesendete genau die Vorschau, und Text, den eine Injektion in eine
 //!   Antwort gebracht haben könnte, kommt nie in eine spätere Anfrage.
-//! - **Strukturierte Antwort je Anbieter** ([`crate::pipeline::ai::Structured`]): Claude über Tool-Use (ein Werkzeug
+//! - **Strukturierte Antwort je Anbieter** ([`dictate_ai::Structured`]): Claude über Tool-Use (ein Werkzeug
 //!   [`TOOL_NAME`], `strict`, wo das Modell es kann; Sonnet 5.5 mit `tool_choice` `auto` und `thinking`
-//!   `between_tools`, beides laut [`crate::pipeline::ai::ToolCaps`]/`Thinking`), OpenAI-kompatibel über `response_format`
+//!   `between_tools`, beides laut [`dictate_ai::ToolCaps`]/`Thinking`), OpenAI-kompatibel über `response_format`
 //!   `json_schema` strict und Ollama über `format`, alle mit demselben Schema [`answer_schema`]. Das Schema der Prüfbefehle
 //!   ist die flache Form des Katalogs ([`flat_schema`]: `probe` als Aufzählung, jeder Parameter „Wert oder null“; die
 //!   Vereinigung je Probe lehnte die API mit strict als zu große Grammatik ab, Aufgabe 10), ohne die Schlüsselwörter, die
@@ -68,10 +68,11 @@
 //!   Modell, Dauer, Tokens und Zahlen.
 
 use super::catalog::{catalog_text, flat_schema};
+use super::config::DiagnoseCfg;
 use super::probe::{parse_value, Probe, ProbeError};
 use super::profile::Profile;
-use crate::config::{AiCfg, DiagnoseCfg};
-use crate::pipeline::ai::{self as ai, AiError, AskOpts, CancelFlag, Choice, Provider, Structured, Tool, Usage};
+use dictate_ai::AiCfg;
+use dictate_ai::{self as ai, AiError, AskOpts, CancelFlag, Choice, Provider, Structured, Tool, Usage};
 use serde_json::{json, Map, Value};
 use std::fmt;
 use std::sync::OnceLock;
@@ -864,7 +865,7 @@ mod tests {
             assert!(p.contains("round 1 of at most 3"));
             assert!(p.contains("net_reach only with one of these targets: nas."));
             assert!(!p.contains("last round"));
-            assert!(!p.contains(crate::config::INPUT_GUARD), "der Schutzrahmen kommt erst in ask_structured davor");
+            assert!(!p.contains(dictate_ai::INPUT_GUARD), "der Schutzrahmen kommt erst in ask_structured davor");
             assert!(!p.contains(['–', '—']), "keine Gedankenstriche");
         }
         assert!(system_prompt(AnswerForm::Tool, &args).contains("calling the tool report_diagnosis exactly once"));

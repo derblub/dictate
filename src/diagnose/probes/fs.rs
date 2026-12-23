@@ -48,7 +48,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 
 /// Vorgabe des Temperaturloggers (`diagnose.temp_log_dir`): leer, kein Logger.
-pub const DEFAULT_TEMP_LOG_DIR: &str = crate::config::DIAGNOSE_DEFAULT_TEMP_LOG_DIR;
+pub const DEFAULT_TEMP_LOG_DIR: &str = crate::diagnose::config::DEFAULT_TEMP_LOG_DIR;
 
 /// Wo die festen Orte der Lese-Proben liegen.
 #[derive(Debug, Clone, PartialEq, Eq)]

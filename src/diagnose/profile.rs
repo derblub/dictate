@@ -56,9 +56,9 @@
 //! sie werden als [`ContainerRef`] geprüft und wie jeder Suchbegriff gegen die echten Listen aufgelöst (eingesetzt wird die
 //! ID). Wer `docker_ps` abwählt, wählt damit auch diesen Schritt ab, und umgekehrt ([`Plan::set_selected`]).
 
+use super::config::{ProfileInfo, PROFILES};
 use super::probe::{BootOffset, ContainerRef, Days, Lines, Probe, Since, UnitRef, WindowMin};
 use super::probes::{ListedContainer, ProbeOutput};
-use crate::config::{DiagnoseProfileInfo, DIAGNOSE_PROFILES};
 use serde::{Deserialize, Serialize};
 
 /// So viele Container, die nicht laufen, bekommen `docker_state` und `docker_logs` (je Container zwei Proben, jede mit bis
@@ -97,11 +97,11 @@ impl Profile {
         Profile::ALL.into_iter().find(|p| p.name() == name)
     }
 
-    /// Eintrag in [`DIAGNOSE_PROFILES`] (Überschrift und Erklärung; die Tabelle steht in `config.rs`, weil das
+    /// Eintrag in [`PROFILES`] (Überschrift und Erklärung; die Tabelle steht in `config.rs`, weil das
     /// Einstellungsfenster `crate::diagnose` nicht einbindet). Die Reihenfolge der Tabelle ist die von [`Profile::ALL`]
     /// (ein Test hält sie gleich).
-    fn info(self) -> &'static DiagnoseProfileInfo {
-        &DIAGNOSE_PROFILES[self as usize]
+    fn info(self) -> &'static ProfileInfo {
+        &PROFILES[self as usize]
     }
 
     /// Englische Überschrift für Panel und Bericht.
@@ -471,7 +471,7 @@ mod tests {
     fn profile_names_round_trip() {
         for (i, p) in Profile::ALL.into_iter().enumerate() {
             // die Tabelle in `config.rs` (Einstellungsfenster) steht in der Reihenfolge von `Profile::ALL`
-            assert_eq!((p as usize, DIAGNOSE_PROFILES[i].name), (i, p.name()));
+            assert_eq!((p as usize, PROFILES[i].name), (i, p.name()));
             assert_eq!(Profile::from_name(p.name()), Some(p));
             assert_eq!(serde_json::to_string(&p).unwrap(), format!("\"{}\"", p.name()));
             assert!(!p.label().is_empty() && !p.description().is_empty());

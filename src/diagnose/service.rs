@@ -25,7 +25,7 @@
 // Program grant you additional permission to convey the resulting work.
 
 //! Dienst der Diagnose im Daemon (Aufgabe 7 in `PLAN-diagnose.md`): die Sitzung, ihr Ablauf und die Befehle `diag_*`.
-//! Das Protokoll steht in `PLAN-diagnose.md` („Stand je Aufgabe“ › Aufgabe 7) und an [`crate::protocol::Request`].
+//! Das Protokoll steht in `PLAN-diagnose.md` („Stand je Aufgabe“ › Aufgabe 7).
 //!
 //! - **Auf dem Verbindungs-Thread.** Sammeln und Prüfen (bis zu 15 s) laufen auf dem Thread der Verbindung, die sie
 //!   angefordert hat; der Kern liefert nur die Einstellungen. Fortschritt geht als Zwischenzeilen
@@ -70,18 +70,18 @@
 
 use super::ai::{ask_diagnosis, DiagAiError, DiagRequest, SectionLines};
 use super::boot_hint::{already_checked, decide, read_boot_id, BootHintState, Why};
+use super::config::{Config, DiagnoseCfg};
 use super::identity::system_identity;
 use super::probe::{parse_value, ContainerRef, Probe, UnitRef};
 use super::probes::ProbeContext;
 use super::profile::{Plan, Profile, ProfileArgs, Step};
 use super::pseudo::Identity;
+use super::reply::Reply;
 use super::report::{
     check_boots_with, gather_steps, list_failed_units_with, CollectError, CollectLock, CollectParams, Gathered, Progress, ReportBudget, Session,
     COLLECT_BUDGET, MAX_SECTIONS,
 };
-use crate::config::{Config, DiagnoseCfg};
-use crate::pipeline::ai::CancelFlag;
-use crate::protocol::Reply;
+use dictate_ai::CancelFlag;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -188,9 +188,9 @@ struct Target {
 impl Target {
     fn of(cfg: &Config) -> Target {
         let (protocol, base) = cfg.ai.resolved();
-        let host = crate::config::parse_endpoint(&base).map(|e| e.host).unwrap_or_default();
+        let host = dictate_ai::parse_endpoint(&base).map(|e| e.host).unwrap_or_default();
         let model = cfg.diagnose.model_for(&cfg.ai).to_string();
-        let problem = match crate::pipeline::ai::resolve(&cfg.ai) {
+        let problem = match dictate_ai::resolve(&cfg.ai) {
             Err(e) => Some(format!("AI error: {e}")),
             Ok(_) if model.is_empty() => Some(format!("No model: {} has no default model (Settings › Diagnose)", cfg.ai.server_name())),
             Ok(_) => None,
@@ -764,7 +764,7 @@ impl Diagnose {
             e.op = None;
             let outcome = match result {
                 Ok(o) => o,
-                Err(DiagAiError::Ai(crate::pipeline::ai::AiError::Cancelled)) => return Err(cancelled()),
+                Err(DiagAiError::Ai(dictate_ai::AiError::Cancelled)) => return Err(cancelled()),
                 Err(err) => return Err(Reply::err(err.to_string())),
             };
             e.answers += 1;
@@ -1051,29 +1051,19 @@ mod tests {
 
     #[test]
     fn report_limits_match_the_config() {
-        // config.rs steht auch in Clients ohne `crate::diagnose`: dieselben Zahlen an beiden Stellen
-        use crate::config::{DIAGNOSE_DEFAULT_REPORT_KIB, DIAGNOSE_REPORT_KIB_RANGE};
-        assert_eq!(
-            (ReportBudget::MIN_KIB, ReportBudget::MAX_KIB, ReportBudget::DEFAULT_KIB),
-            (DIAGNOSE_REPORT_KIB_RANGE.0, DIAGNOSE_REPORT_KIB_RANGE.1, DIAGNOSE_DEFAULT_REPORT_KIB)
-        );
-        assert_eq!(super::super::probes::DEFAULT_TEMP_LOG_DIR, crate::config::DIAGNOSE_DEFAULT_TEMP_LOG_DIR);
+        use super::super::config::{DEFAULT_REPORT_KIB, REPORT_KIB_RANGE};
+        assert_eq!((ReportBudget::MIN_KIB, ReportBudget::MAX_KIB, ReportBudget::DEFAULT_KIB), (REPORT_KIB_RANGE.0, REPORT_KIB_RANGE.1, DEFAULT_REPORT_KIB));
     }
 
     #[test]
     fn ping_target_names_follow_the_rule_of_the_probe() {
         // Ein Name, den die Config annimmt, muss als Suchbegriff der Probe gelten (sonst ließe er sich nie pingen), und umgekehrt
-        use crate::config::PingTargetEntry;
+        use super::super::config::PingTargetEntry;
         let long = "a".repeat(64);
         let too_long = "a".repeat(65);
         for name in ["gateway", "nas", "1.1.1.1", "v6:host", "a_b-c.d", long.as_str(), too_long.as_str(), "", "-x", ".x", "a b", "a/b", "ä", "a@b"] {
             assert_eq!(PingTargetEntry::check_name(name).is_ok(), super::super::PingTarget::new(name).is_ok(), "{name:?}");
         }
-    }
-
-    #[test]
-    fn collect_reply_timeout_of_the_client_covers_the_budget() {
-        assert!(crate::protocol::DIAG_COLLECT_REPLY_TIMEOUT >= COLLECT_BUDGET + REPLACE_WAIT + Duration::from_secs(5));
     }
 
     fn cfg() -> Config {

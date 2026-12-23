@@ -38,7 +38,7 @@ use super::ProbePaths;
 use crate::diagnose::argv::Program;
 use crate::diagnose::probe::parse_validated;
 use crate::diagnose::run::ProbeEnv;
-use crate::pipeline::ai::CancelFlag;
+use dictate_ai::CancelFlag;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

@@ -48,7 +48,7 @@ use crate::diagnose::argv::{Argv, Program};
 use crate::diagnose::catalog::ProbeSpec;
 use crate::diagnose::probe::Probe;
 use crate::diagnose::run::{self, Exit, Keep, ProbeEnv, Reason, RunLimits};
-use crate::pipeline::ai::CancelFlag;
+use dictate_ai::CancelFlag;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
