@@ -462,24 +462,23 @@ impl ExecOptions {
 /// [`HandoffKind::check`], dieselbe wie im Overlay (Durchsicht von 10c-1, N2)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Handoff {
-    Ask { question: String },
+    Ask { question: SecretText },
     TextAction { action: String },
     ExplainClipboard,
-    Diagnose { profile: Option<String>, unit: Option<String>, container: Option<String> },
+    Diagnose { profile: Option<String>, unit: Option<SecretText>, container: Option<SecretText> },
 }
 
 impl Handoff {
-    /// The handoff as the session on `ui.sock` carries it (the texts in `SecretText`, which wipes them when it drops)
+    /// The handoff as the session on `ui.sock` carries it. The free texts (question, search terms) are `SecretText` from
+    /// the moment the intent is read, so they are wiped wherever the handoff ends (review of 10c-1, N3)
     pub fn to_kind(&self) -> HandoffKind {
         match self {
-            Handoff::Ask { question } => HandoffKind::Ask { question: SecretText::new(question.clone()) },
+            Handoff::Ask { question } => HandoffKind::Ask { question: question.clone() },
             Handoff::TextAction { action } => HandoffKind::TextAction { action: action.clone() },
             Handoff::ExplainClipboard => HandoffKind::ExplainClipboard,
-            Handoff::Diagnose { profile, unit, container } => HandoffKind::Diagnose {
-                profile: profile.clone(),
-                unit: unit.clone().map(SecretText::new),
-                container: container.clone().map(SecretText::new),
-            },
+            Handoff::Diagnose { profile, unit, container } => {
+                HandoffKind::Diagnose { profile: profile.clone(), unit: unit.clone(), container: container.clone() }
+            }
         }
     }
 
@@ -746,11 +745,11 @@ fn step(c: &Candidate, ctx: &ExecCtx, programs: &Programs, host: &mut dyn Host) 
             Intent::Suspend {} => done_or(run(programs, host, "systemctl", &["suspend"], "Suspend")),
 
             // Andere Panels
-            Intent::Ask { question } => handoff(Handoff::Ask { question: question.clone() })?,
+            Intent::Ask { question } => handoff(Handoff::Ask { question: SecretText::new(question.clone()) })?,
             Intent::TextAction { action } => handoff(Handoff::TextAction { action: action.clone() })?,
             Intent::ExplainClipboard {} => Step::Handoff(Handoff::ExplainClipboard),
             Intent::Diagnose { profile, unit, container } => {
-                handoff(Handoff::Diagnose { profile: profile.clone(), unit: unit.clone(), container: container.clone() })?
+                handoff(Handoff::Diagnose { profile: profile.clone(), unit: unit.clone().map(SecretText::new), container: container.clone().map(SecretText::new) })?
             }
         })
     })();

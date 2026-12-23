@@ -756,12 +756,12 @@ fn widgets_and_settings() {
 #[test]
 fn panels_take_over_without_counting() {
     for (intent, want) in [
-        (json!({"intent": "ask", "question": "why?"}), Handoff::Ask { question: "why?".into() }),
+        (json!({"intent": "ask", "question": "why?"}), Handoff::Ask { question: SecretText::new("why?".into()) }),
         (json!({"intent": "text_action", "action": "translate"}), Handoff::TextAction { action: "translate".into() }),
         (json!({"intent": "explain_clipboard"}), Handoff::ExplainClipboard),
         (
             json!({"intent": "diagnose", "profile": "unit", "unit": "nginx"}),
-            Handoff::Diagnose { profile: Some("unit".into()), unit: Some("nginx".into()), container: None },
+            Handoff::Diagnose { profile: Some("unit".into()), unit: Some(SecretText::new("nginx".into())), container: None },
         ),
         (json!({"intent": "diagnose"}), Handoff::Diagnose { profile: None, unit: None, container: None }),
     ] {
