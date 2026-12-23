@@ -691,7 +691,8 @@ Privacy:
   addresses, the machine ID and personal paths under `/home` are replaced per session by placeholders (`user-1`,
   `host-2`, `ip-3` …); equal values get equal placeholders. The mapping lives only in memory.
 - **Nothing stored:** report, probe output and answers live only in the memory of `dictate-diagnose` (a session lasts at most 30
-  minutes; closing the panel and locking the screen delete it) and never appear in a log. The only file of the
+  minutes; closing the panel and locking the screen delete it, but if the daemon is down or restarting at that moment, it
+  stays for the rest of the 30 minutes) and never appear in a log. The only file of the
   diagnosis is `~/.local/state/dictate-diagnose/diagnose.json` (0600) with the identifier of the last boot checked for the hint.
 - **Docker** is accessed only through the local socket, with an empty Docker configuration of its own and only with
   reading commands.
@@ -1097,7 +1098,8 @@ package and version you run (`dictate --version`).
   turn it on. With the history off, nothing is saved and no file is created; once it is on, entries are deleted after 7
   days (see [History](#history)).
 - Locking the screen closes open panels, aborts a running output and discards selection and diagnosis data held in
-  memory.
+  memory. The daemon passes this on to the programs that hold them; if it is down or restarting at that moment, the data
+  expires by itself: a selection five minutes after its last use, a diagnosis 30 minutes after its collection.
 - The systemd units are sandboxed (see [Installation](#from-source) and
   [docs/systemd-hardening.md](docs/systemd-hardening.md)): the overlay cannot write outside its own directories and
   has no network; both services run with a system call filter and cannot gain privileges.
