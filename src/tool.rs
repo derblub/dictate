@@ -46,16 +46,8 @@
 use dictate_ai::CancelFlag;
 use serde_json::Value;
 use std::ffi::OsString;
-use std::io::{ErrorKind, Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
-
-/// Longest reply line that is read (an answer of a provider is far shorter).
-const MAX_REPLY: usize = 4 << 20;
-/// Longest wait for the program to take a request line.
-const WRITE: Duration = Duration::from_secs(5);
+use std::time::Duration;
 
 /// A separate program as dictation reaches it: its socket and the texts of the failures.
 #[derive(Debug)]
@@ -149,15 +141,20 @@ impl Tool {
     /// - Without an absolute `XDG_RUNTIME_DIR` there is no private place for the socket ([`Failure::NoRuntimeDir`]); a
     ///   shared directory such as `/tmp` is never used.
     pub fn resolve(&self, own_socket: Option<OsString>, runtime_dir: Option<OsString>, config: Option<&Path>, default_config: &Path) -> Target {
-        if let Some(p) = own_socket.filter(|p| !p.is_empty()) {
-            return Target::Socket(PathBuf::from(p));
+        use dictate_socket::client::{socket_for, Socket, SocketErr};
+        // an override is used as given when it is absolute; a relative one would resolve against the working folder of
+        // this process (review of block 10c-1, S2)
+        match socket_for(own_socket.clone(), None, self.socket_name) {
+            Ok(Socket::Own(p)) => return Target::Socket(p),
+            Err(SocketErr::RelativeOverride) => return Target::Off(Failure::Other(format!("{} is not an absolute path", self.socket_env))),
+            _ => {}
         }
         let Some(config) = config.filter(|c| same_file(c, default_config)) else {
             return Target::Off(Failure::OtherConfig);
         };
-        match runtime_dir.map(PathBuf::from).filter(|d| d.is_absolute()) {
-            Some(dir) => Target::Session { sock: dir.join(self.socket_name), config: std::fs::canonicalize(config).unwrap_or_else(|_| config.to_path_buf()) },
-            None => Target::Off(Failure::NoRuntimeDir),
+        match socket_for(None, runtime_dir, self.socket_name) {
+            Ok(Socket::Session(sock)) => Target::Session { sock, config: std::fs::canonicalize(config).unwrap_or_else(|_| config.to_path_buf()) },
+            _ => Target::Off(Failure::NoRuntimeDir),
         }
     }
 }
@@ -274,192 +271,33 @@ pub fn request_as(sock: &Path, req: &Value, wait: Duration, cancel: Option<&Canc
 }
 
 /// Sends one request line to the program at `sock` (a process of the user `own_uid`, checked before anything is sent) and
-/// returns its whole reply object, `ok` true or false with all its fields. With `relay`, the `delta` lines of a streamed
-/// answer before the reply (objects whose only key is `delta`, with a string) go to `relay` one by one as they come, in
-/// the form `{"delta":"…"}`; any other line without `ok` is an error, so the program cannot put lines of another shape
-/// (such as events) into the stream of a client. When `relay` returns `false` (the client is gone), the connection is
-/// closed and the program cancels its call. Without `relay`, the first line is the reply. A reply that says the program reads another configuration file is [`Failure::OtherConfig`]. Waits at most
-/// `wait` for the reply and gives up at once when `cancel` is set. The lines read are wiped after use.
+/// returns its whole reply object, `ok` true or false with all its fields: [`dictate_socket::client::exchange_as`], which
+/// the overlay and the palette panel use as well (review of block 10c-1, S2: one bounded exchange for every client; a
+/// reply line is read up to 4 MiB). A reply that says the program reads another configuration file is
+/// [`Failure::OtherConfig`].
 pub fn exchange_as(
     sock: &Path,
     req: &Value,
     wait: Duration,
     cancel: Option<&CancelFlag>,
     own_uid: u32,
-    mut relay: Option<&mut dyn FnMut(&str) -> bool>,
+    relay: Option<&mut dyn FnMut(&str) -> bool>,
 ) -> Result<Value, Failure> {
-    let mut stream = match UnixStream::connect(sock) {
-        Ok(s) => s,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Err(Failure::Missing),
-        Err(e) if e.kind() == ErrorKind::ConnectionRefused => return Err(Failure::NotRunning),
-        Err(e) => return Err(Failure::Other(e.to_string())),
-    };
-    // the process behind the socket must run as the same user as dictation; otherwise nothing is sent to it
-    match crate::protocol::peer::check(&stream, own_uid) {
-        Ok(()) => {}
-        Err(e) if e.kind() == ErrorKind::PermissionDenied => return Err(Failure::OtherUser),
-        Err(e) => return Err(Failure::Other(format!("no peer credentials: {e}"))),
-    }
-    stream.set_write_timeout(Some(WRITE)).map_err(|e| Failure::Other(e.to_string()))?;
-    // the one copy of the request line, sized exactly, wiped when it drops (every way out of this function)
-    let line = RequestLine::new(req);
-    stream.write_all(line.bytes()).map_err(|e| Failure::Other(e.to_string()))?;
-    let mut reader = Lines { stream, buf: Vec::new(), deadline: Instant::now() + wait };
-    loop {
-        let mut raw = reader.next(cancel)?;
-        let parsed = serde_json::from_slice::<Value>(&raw);
-        let v = match parsed {
-            Ok(v) => v,
-            Err(_) => {
-                dictate_guard::wipe_bytes(&mut raw);
-                return Err(Failure::Other("the answer is not a JSON line".into()));
-            }
-        };
-        let intermediate = v.is_object() && v.get("ok").is_none();
-        match relay.as_mut() {
-            Some(relay) if intermediate => {
-                dictate_guard::wipe_bytes(&mut raw);
-                let Some(mut delta) = delta_of(v) else {
-                    return Err(Failure::Other("the program sent a line that is neither a delta nor a reply".into()));
-                };
-                // written anew: exactly the one key, whatever spacing the program used
-                let mut text = serde_json::json!({ "delta": delta }).to_string();
-                dictate_guard::wipe(&mut delta);
-                let alive = relay(&text);
-                dictate_guard::wipe(&mut text);
-                if !alive {
-                    return Err(Failure::Cancelled);
-                }
-            }
-            _ => {
-                dictate_guard::wipe_bytes(&mut raw);
-                // the program reads another configuration file than the one the request names: nothing was done
-                if v.get("other_config") == Some(&Value::Bool(true)) {
-                    return Err(Failure::OtherConfig);
-                }
-                return Ok(v);
-            }
+    dictate_socket::client::exchange_as(sock, req, wait, cancel.map(|c| &**c), own_uid, relay).map_err(Failure::from)
+}
+
+impl From<dictate_socket::client::ClientErr> for Failure {
+    fn from(e: dictate_socket::client::ClientErr) -> Failure {
+        use dictate_socket::client::ClientErr as E;
+        match e {
+            E::Missing => Failure::Missing,
+            E::NotRunning => Failure::NotRunning,
+            E::NoAnswer => Failure::NoAnswer,
+            E::OtherUser => Failure::OtherUser,
+            E::OtherConfig => Failure::OtherConfig,
+            E::Cancelled => Failure::Cancelled,
+            E::Other(m) => Failure::Other(m),
         }
-    }
-}
-
-/// The request line (the request as JSON and a newline) in one buffer that never grows while it is written, and is wiped
-/// when it drops (review of 10a, S3). `Value::to_string` starts with an empty `String` and doubles it while serde writes,
-/// so each growth freed the old block with a prefix of the request (`input`, window titles) unwiped, and `push('\n')`
-/// could reallocate once more. Here the size is counted first, so exactly one block ever holds the request.
-struct RequestLine(Vec<u8>);
-
-#[cfg(test)]
-thread_local! {
-    /// How many request lines this thread has built (tests only): proves that `exchange_as` sends through `RequestLine`
-    /// and not through a growing `String` (review of 10a, re-check R1)
-    static LINES_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-impl RequestLine {
-    fn new(req: &Value) -> RequestLine {
-        #[cfg(test)]
-        LINES_BUILT.with(|n| n.set(n.get() + 1));
-        let mut buf = Vec::with_capacity(request_line_len(req));
-        RequestLine::write_into(&mut buf, req);
-        RequestLine(buf)
-    }
-
-    /// Writes the line into `buf`, which holds `request_line_len(req)` bytes of capacity already: no reallocation
-    fn write_into(buf: &mut Vec<u8>, req: &Value) {
-        // a `Value` always serialises: its keys are strings
-        let _ = serde_json::to_writer(&mut *buf, req);
-        buf.push(b'\n');
-    }
-
-    fn bytes(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-impl Drop for RequestLine {
-    fn drop(&mut self) {
-        dictate_guard::wipe_bytes(&mut self.0);
-    }
-}
-
-/// Bytes of the request line: the JSON of `req` counted without storing it, plus the newline.
-fn request_line_len(req: &Value) -> usize {
-    struct Count(usize);
-    impl Write for Count {
-        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-            self.0 += b.len();
-            Ok(b.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut n = Count(0);
-    let _ = serde_json::to_writer(&mut n, req);
-    n.0 + 1
-}
-
-/// The text of a `delta` line: an object whose only key is `delta`, with a string. Anything else gives `None` (and is
-/// wiped as far as it holds text in `delta`).
-fn delta_of(v: Value) -> Option<String> {
-    let Value::Object(mut m) = v else { return None };
-    let d = m.remove("delta");
-    match d {
-        Some(Value::String(t)) if m.is_empty() => Some(t),
-        Some(Value::String(mut t)) => {
-            dictate_guard::wipe(&mut t);
-            None
-        }
-        _ => None,
-    }
-}
-
-/// The reply lines of one request: one deadline for all of them; polls in short steps so that a cancel takes effect at
-/// once (dropping the stream closes the connection, and the program cancels its call when it sees the hang-up).
-struct Lines {
-    stream: UnixStream,
-    buf: Vec<u8>,
-    deadline: Instant,
-}
-
-impl Lines {
-    fn next(&mut self, cancel: Option<&CancelFlag>) -> Result<Vec<u8>, Failure> {
-        let mut chunk = vec![0u8; 8192];
-        let r = loop {
-            if let Some(end) = self.buf.iter().position(|&b| b == b'\n') {
-                let line = self.buf[..end].to_vec();
-                let rest = self.buf[end + 1..].to_vec();
-                dictate_guard::wipe_bytes(&mut self.buf);
-                self.buf = rest;
-                break Ok(line);
-            }
-            if self.buf.len() > MAX_REPLY {
-                break Err(Failure::Other("the answer is too long".into()));
-            }
-            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                break Err(Failure::Cancelled);
-            }
-            let left = self.deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break Err(Failure::NoAnswer);
-            }
-            let _ = self.stream.set_read_timeout(Some(left.min(Duration::from_millis(50))));
-            match self.stream.read(&mut chunk) {
-                Ok(0) => break Err(Failure::Other("the connection closed without an answer".into())),
-                Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
-                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {}
-                Err(e) => break Err(Failure::Other(e.to_string())),
-            }
-        };
-        dictate_guard::wipe_bytes(&mut chunk);
-        r
-    }
-}
-
-impl Drop for Lines {
-    fn drop(&mut self) {
-        dictate_guard::wipe_bytes(&mut self.buf);
     }
 }
 
@@ -467,9 +305,21 @@ impl Drop for Lines {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::io::{BufRead, BufReader};
+    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::fs::DirBuilderExt;
     use std::os::unix::net::UnixListener;
+
+    const TOOL_FOR_TESTS: Tool = Tool {
+        name: "dictate-test",
+        socket_env: "DICTATE_TEST_TOOL_SOCKET",
+        socket_name: "p.sock",
+        missing: "missing",
+        not_running: "not running",
+        no_answer: "no answer",
+        other_user: "other user",
+        no_runtime_dir: "no runtime dir",
+        other_config: "other config",
+    };
 
     /// A private directory of a test (mode 0700), removed with everything in it when the guard drops, also when the
     /// test fails or panics (phase 1, block 9c).
@@ -594,43 +444,22 @@ mod tests {
         assert_eq!(req["input"], "open my tax return");
     }
 
-    /// The request line is written into one buffer of exactly the needed size: capacity and address are the same before
-    /// and after the write, so no earlier block with a prefix of the request was freed unwiped (review of 10a, S3).
+    /// Review of 10c-1, S2 (3): an override that is not an absolute path is no socket (it would resolve against the working
+    /// folder of the daemon); an absolute one is used as given, whatever the configuration file is.
     #[test]
-    fn the_request_line_is_written_without_reallocation() {
-        let req = json!({"cmd": "pal_resolve", "input": "x".repeat(12000), "context": {"windows": (0..200).map(|i| json!({"id": i, "title": format!("window title number {i}")})).collect::<Vec<_>>()}});
-        let expected = {
-            let mut s = req.to_string();
-            s.push('\n');
-            s
-        };
-        let n = request_line_len(&req);
-        assert_eq!(n, expected.len());
-        assert!(n > 16 << 10, "big enough that a growing String would have reallocated several times");
-        let mut buf = Vec::with_capacity(n);
-        let (cap, ptr) = (buf.capacity(), buf.as_ptr());
-        RequestLine::write_into(&mut buf, &req);
-        assert_eq!(buf, expected.as_bytes());
-        assert_eq!((buf.capacity(), buf.as_ptr()), (cap, ptr), "the write reallocated");
-        // the type itself: the buffer has exactly the size of the line
-        let line = RequestLine::new(&req);
-        assert_eq!((line.bytes().len(), line.0.capacity()), (n, n));
-    }
-
-    /// `exchange_as` sends the request through `RequestLine`: exactly one line is built per call, and the program receives
-    /// the bytes of the request and a newline, compared with what it read. A revert to `req.to_string()` builds none and fails here, not only in clippy
-    /// as dead code (review of 10a, re-check R1).
-    #[test]
-    fn exchange_as_sends_the_request_through_the_sized_line() {
-        let (sock, _dir, t) = program("sized-line", vec![r#"{"ok":true}"#.to_string()]);
-        let before = LINES_BUILT.with(|n| n.get());
-        let req = json!({"cmd": "pal_ask", "input": "x".repeat(20000)});
-        let r = exchange_as(&sock, &req, Duration::from_secs(5), None, own_uid(), None);
-        let received = t.join().unwrap();
-        assert!(r.is_ok());
-        // the bytes that arrive are the request and a newline, as `serde_json` writes them (review of 10b-1, F6)
-        assert_eq!(received, serde_json::to_string(&req).unwrap() + "\n");
-        assert_eq!(LINES_BUILT.with(|n| n.get()) - before, 1, "exchange_as did not build its line with RequestLine");
+    fn a_relative_override_is_refused() {
+        let tool = TOOL_FOR_TESTS;
+        let default = Path::new("/home/u/.config/dictate/config.toml");
+        let run = Some(OsString::from("/run/user/1000"));
+        for rel in ["p.sock", "./p.sock", "../x/p.sock"] {
+            let t = tool.resolve(Some(OsString::from(rel)), run.clone(), Some(default), default);
+            assert!(matches!(t, Target::Off(Failure::Other(m)) if m.contains("absolute")), "{rel}");
+        }
+        assert_eq!(tool.resolve(Some(OsString::from("/x/p.sock")), run.clone(), None, default), Target::Socket(PathBuf::from("/x/p.sock")));
+        assert_eq!(
+            tool.resolve(None, run, Some(default), default),
+            Target::Session { sock: PathBuf::from("/run/user/1000/p.sock"), config: default.to_path_buf() }
+        );
     }
 
     /// A request that goes to the program of the session, with strings at several depths
@@ -784,74 +613,5 @@ mod tests {
             assert!(unwound.is_err());
             assert_owned_wiped(seen.lock().unwrap().as_ref().expect("then ran during the unwind"));
         }
-    }
-
-    /// A program that answers its first connection with `chunks` of bytes, in the order given, and keeps the connection open
-    /// until the daemon's side hangs up (at most `hold`). Writes that fail (the daemon hung up) end it quietly.
-    fn raw_program(tag: &str, chunks: Vec<Vec<u8>>, hold: Duration) -> (PathBuf, PrivateDir, std::thread::JoinHandle<()>) {
-        let dir = std::env::temp_dir().join(format!("dictate-tool-test-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-        let guard = PrivateDir(dir.clone());
-        let sock = dir.join("p.sock");
-        let l = UnixListener::bind(&sock).unwrap();
-        let t = std::thread::spawn(move || {
-            let (mut s, _) = l.accept().unwrap();
-            let mut req = String::new();
-            BufReader::new(s.try_clone().unwrap()).read_line(&mut req).unwrap();
-            for c in chunks {
-                if s.write_all(&c).is_err() {
-                    return;
-                }
-            }
-            // keep the connection open: only the hang-up of the other side (or `hold`) ends it
-            let _ = s.set_read_timeout(Some(hold));
-            let mut sink = [0u8; 16];
-            let _ = std::io::Read::read(&mut s, &mut sink);
-        });
-        (sock, guard, t)
-    }
-
-    /// Review of 10b-2, S2: a reply that grows without a newline is cut at `MAX_REPLY`, long before the deadline, and not
-    /// buffered until a newline or the deadline arrives (a program that is compromised or broken must not make the daemon
-    /// hold gigabytes). The check is per line: one line over the limit fails, however it ends, and many short `delta` lines
-    /// that together exceed it do not.
-    #[test]
-    fn a_reply_over_the_limit_is_cut_and_never_buffered_without_a_bound() {
-        // the bytes go out in blocks, so the reader is at the limit long before the writer is done
-        let block = vec![b'a'; 64 * 1024];
-        let mut chunks: Vec<Vec<u8>> = vec![block; MAX_REPLY / (64 * 1024) + 1];
-        chunks.push(vec![b'a'; 1]);
-        let (sock, _dir, t) = raw_program("reply-no-newline", chunks, Duration::from_secs(20));
-        let started = Instant::now();
-        // a deadline of 20 s: the answer must come from the limit
-        let r = exchange_as(&sock, &json!({"cmd": "pal_resolve"}), Duration::from_secs(20), None, own_uid(), None);
-        assert_eq!(r, Err(Failure::Other("the answer is too long".into())));
-        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
-        t.join().unwrap();
-
-        // one line over the limit that ends with a newline fails as well (the newline arrives after the limit)
-        let mut long = vec![b'a'; MAX_REPLY + 64 * 1024];
-        long.push(b'\n');
-        let (sock, _dir, t) = raw_program("reply-long-line", vec![long], Duration::from_secs(20));
-        let r = exchange_as(&sock, &json!({"cmd": "pal_resolve"}), Duration::from_secs(20), None, own_uid(), None);
-        assert_eq!(r, Err(Failure::Other("the answer is too long".into())));
-        t.join().unwrap();
-
-        // short `delta` lines over the limit together are fine: the limit is per line
-        let line = format!("{{\"delta\":\"{}\"}}\n", "d".repeat(1000));
-        let n = MAX_REPLY / line.len() + 8;
-        let mut lines = vec![line.as_bytes().repeat(n)];
-        lines.push(b"{\"ok\":true}\n".to_vec());
-        let (sock, _dir, t) = raw_program("reply-many-deltas", lines, Duration::from_millis(200));
-        let mut relayed = 0usize;
-        let mut relay = |_: &str| {
-            relayed += 1;
-            true
-        };
-        let r = exchange_as(&sock, &json!({"cmd": "act_run"}), Duration::from_secs(20), None, own_uid(), Some(&mut relay));
-        assert_eq!(r, Ok(json!({"ok": true})));
-        assert_eq!(relayed, n);
-        t.join().unwrap();
     }
 }
