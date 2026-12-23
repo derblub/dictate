@@ -51,8 +51,7 @@ use crate::pal_exec::{ColumnDisplay, NiriOp};
 use dictate_gtk_kit::panel::Placement;
 use dictate_gtk_kit::programs::Launch;
 use niri_ipc::{Action, Request, Response, WorkspaceReferenceArg};
-use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -264,7 +263,8 @@ pub fn spawn_at(path: &Path, launch: Launch, revoked: Option<&AtomicBool>) -> Re
 mod tests {
     use super::*;
     use crate::test_dir::{TestDir, TestPath};
-    use std::os::unix::net::UnixListener;
+    use std::io::Write;
+    use std::os::unix::net::{UnixListener, UnixStream};
 
     /// Ein falsches niri im Temp-Ordner (nie das echte `$NIRI_SOCKET`): beantwortet eine Anfrage mit `reply`
     /// The socket lies in a directory of the test ([`TestPath`]), removed when the returned guard drops.
