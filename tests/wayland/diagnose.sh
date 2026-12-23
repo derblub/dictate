@@ -213,7 +213,7 @@ diag_open || bad "killed panel: open"
 check "killed panel: a report is there" diag_collect
 cl0=$(acts diag_clear) ok0=$(grep -c 'diagnose: diag clear: ok' "$UI_LOG")
 diag_pid=$(panel_field 'w["pid"]')
-if [[ $(readlink "/proc/$diag_pid/exe") == "$ROOT/target/release/dictate-diagnose-panel" ]]; then kill -KILL "$diag_pid"; else bad "killed panel: pid $diag_pid is not the panel"; fi
+if [[ $(readlink "/proc/$diag_pid/exe") == "$(readlink -f "$ROOT/target/release/dictate-diagnose-panel")" ]]; then kill -KILL "$diag_pid"; else bad "killed panel: pid $diag_pid is not the panel"; fi
 check "killed panel: window gone" nested_wait 5 panel_down
 check "killed panel: the overlay deletes the report" nested_wait 5 more_acts diag_clear "$cl0"
 check "killed panel: ... and has it confirmed" nested_wait 5 bash -c "(( \$(grep -c 'diagnose: diag clear: ok' '$UI_LOG') > $ok0 ))"
