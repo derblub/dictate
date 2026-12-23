@@ -175,9 +175,9 @@ echo "info panel select: ${w_select}x${h_select}"
 
 # --- 21b. Diktat bei fokussiertem Panel wird verweigert: „e“ getippt wäre die Aktionstaste Explain ----------------
 r0=$(acts "act_run")
-o0=$(grep -c 'text actions panel has the focus' "$UI_LOG")
+o0=$(grep -c 'dictate panel has the focus' "$UI_LOG")
 send_final "e"
-check "actions: dictation into the focused panel is refused" nested_wait 5 bash -c "(( \$(grep -c 'text actions panel has the focus' '$UI_LOG') > $o0 ))"
+check "actions: dictation into the focused panel is refused" nested_wait 5 bash -c "(( \$(grep -c 'dictate panel has the focus' '$UI_LOG') > $o0 ))"
 sleep 0.4
 check "actions: refused dictation runs no action" test "$(acts act_run)" -eq "$r0"
 check "actions: panel stays open after the refused dictation" panel_up
@@ -319,13 +319,13 @@ nested_spawn typ python3 "$HERE/target.py" text dictate-test-typ "x"
 nested_wait 10 has_win dictate-test-typ || bad "actions: typing window"
 nested_wait 5 grep -q '^selected' "$NESTED_DIR/typ.log"
 focus dictate-test-typ
-p0=$(grep -c 'text actions panel has the focus' "$UI_LOG")
+p0=$(grep -c 'dictate panel has the focus' "$UI_LOG")
 d0=$(done_count)
 send_final "$(python3 -c 'print("abcdefghij" * 15, end="")')"
 typed10() { (($(tlen typ) >= 10)); }
 nested_wait 5 typed10
 key alt+i
-check "actions: typing stops when the panel opens" nested_wait 6 bash -c "(( \$(grep -c 'text actions panel has the focus' '$UI_LOG') > $p0 ))"
+check "actions: typing stops when the panel opens" nested_wait 6 bash -c "(( \$(grep -c 'dictate panel has the focus' '$UI_LOG') > $p0 ))"
 wait_done "$d0"
 # schon gesendete Tasten verarbeitet das Fenster noch: erst ruhig werden lassen, dann darf nichts mehr dazukommen
 sleep 0.6

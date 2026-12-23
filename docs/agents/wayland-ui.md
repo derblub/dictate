@@ -45,9 +45,9 @@ Aus der früheren `CLAUDE.md` (Abschnitt „Arbeitsweise mit Agenten“ und Fall
   Klickziele im Panel erst berechnen, wenn es liegt und ruht (`panel_settled` in `tests/wayland/actions.sh`: das
   Hochschieben läuft im Resizer-Thread). Neue Zeilen oder längere Texte auf einer Seite des Einstellungsfensters
   prüft der Schritt `gui`; seit W6 Block B kommen die Klickziele dort aus dem Lage-Log, nicht aus festen Zahlen.
-- **dictate-ui, Regeln aus W5 (Befehlspalette):** Neue Module in `crates/dictate-ui/src/bin/dictate-ui/` in `MODULES`
-  (`sources_stay_apart`). `no_shell_anywhere` erlaubt genau ein `Command::new(exe.path())` (`pal_host.rs`) und genau ein
-  `Action::Spawn` (`niri.rs`), kein `SpawnSh`; die Teile ohne GTK (Bibliothek von `crates/dictate-ui`, `crates/dictate-gtk-kit`, `ctl.rs` in `dictate-protocol`) und das Fenster der Panels (`crates/dictate-gtk-panel`) starten keinen Prozess; Programme nur über die Naht
+- **Befehlspalette, Regeln aus W5 (seit Block 10c-2 im Programm `crates/dictate-palette-panel`, nicht mehr in `dictate-ui`):** Neue Module des Overlays in `crates/dictate-ui/src/bin/dictate-ui/` in `MODULES`
+  (`sources_stay_apart`), neue Quelldateien des Panels in `SOURCES` (`no_shell_anywhere` in `crates/dictate-palette-panel/src/main.rs`). Das Overlay hat kein `Command::new` mit aufgelöstem Programm mehr; `no_shell_anywhere` des Panels erlaubt genau ein `Command::new(exe.path())` (`pal_host.rs`) und genau ein
+  `Action::Spawn` (`niri.rs`), kein `SpawnSh`, `Launch::new(` nur in `pal_exec.rs`, `Programs::session(` nur in `main.rs`; der Test des Overlays liest den Ordner des Panels mit und kennt nur diese zwei Ausnahmen. Das Panel liest keine Datei (`deny-src std::fs`) und hat kein `dictate-config`; die argv eines Desktop-Eintrags aus der Antwort der Palette gelten als vertraut (`docs/interfaces/palette.md`); die Teile ohne GTK (Bibliothek von `crates/dictate-ui`, `crates/dictate-gtk-kit`, `ctl.rs` in `dictate-protocol`) und das Fenster der Panels (`crates/dictate-gtk-panel`) starten keinen Prozess; Programme nur über die Naht
   `Programs` (Suchpfad, Tests legen ihn auf Fake-Programme, `run.sh` bricht ohne sie ab). Jede niri-Aktion nur mit
   der ID aus dem Kandidaten bzw. dem Fenster vor dem Öffnen, nie „das fokussierte“. Nie `{:?}` auf Palettentypen;
   `CallErr` und `pal::Origin` ohne `Debug`. Jeder Auftrag an eine Bahn in `pal.rs` antwortet genau einmal. In `app.rs`

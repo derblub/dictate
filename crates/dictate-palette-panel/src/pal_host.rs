@@ -41,13 +41,14 @@
 //! [`NiriHost::at`] mit einem falschen niri im Temp-Ordner und Fake-Programme.
 
 use crate::niri;
-use crate::panel::APP_ID;
-use crate::ui::pal_context::{self, Own};
-use crate::ui::pal_exec::{Host, NiriOp, RunResult};
+use crate::pal_context::{self, Own};
+use crate::pal_exec::{Host, NiriOp, RunResult};
 use dictate_gtk_kit::programs::{Exe, Launch};
+use dictate_gtk_panel::APP_ID;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::AtomicBool;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -68,6 +69,9 @@ pub struct NiriHost {
     niri: PathBuf,
     pid: u32,
     run_timeout: Duration,
+    /// The end of the session: an action that is not sent yet never goes out after it (review of PR 110, second
+    /// re-check, finding 1)
+    revoked: Option<Arc<AtomicBool>>,
 }
 
 impl NiriHost {
@@ -77,7 +81,13 @@ impl NiriHost {
     }
 
     pub fn at(niri: PathBuf) -> NiriHost {
-        NiriHost { niri, pid: std::process::id(), run_timeout: RUN_TIMEOUT }
+        NiriHost { niri, pid: std::process::id(), run_timeout: RUN_TIMEOUT, revoked: None }
+    }
+
+    /// The actions of this host stop with `revoked`: not at the connect to niri, not before the first write
+    pub fn revoked_by(mut self, revoked: Arc<AtomicBool>) -> NiriHost {
+        self.revoked = Some(revoked);
+        self
     }
 
     fn own(&self) -> Own<'static> {
@@ -136,11 +146,14 @@ impl Host for NiriHost {
     }
 
     fn niri(&mut self, op: NiriOp) -> Result<(), String> {
-        niri::run_op_at(&self.niri, op)
+        match &self.revoked {
+            Some(r) => niri::run_op_until_revoked(&self.niri, op, r),
+            None => niri::run_op_at(&self.niri, op),
+        }
     }
 
     fn spawn(&mut self, launch: Launch) -> Result<(), String> {
-        niri::spawn_at(&self.niri, launch)
+        niri::spawn_at(&self.niri, launch, self.revoked.as_deref())
     }
 
     fn run(&mut self, exe: &Exe, args: &[&str]) -> RunResult {
@@ -231,8 +244,8 @@ pub fn run_child(exe: &Exe, args: &[&str], timeout: Duration) -> RunResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pal_exec::{execute, Candidate, ExecCtx, Outcome};
     use crate::test_dir::{TestDir, TestPath};
-    use crate::ui::pal_exec::{execute, Candidate, ExecCtx, Outcome};
     use dictate_gtk_kit::programs::Programs;
     use serde_json::json;
     use std::io::{BufRead, BufReader, Write};
@@ -319,7 +332,7 @@ mod tests {
 
     #[test]
     fn every_action_carries_its_fixed_id() {
-        use crate::ui::pal_exec::ColumnDisplay;
+        use crate::pal_exec::ColumnDisplay;
         let cases = [
             (NiriOp::FocusWindow(5), r#"{"Action":{"FocusWindow":{"id":5}}}"#),
             (NiriOp::CloseWindow(5), r#"{"Action":{"CloseWindow":{"id":5}}}"#),

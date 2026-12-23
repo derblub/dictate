@@ -110,6 +110,10 @@ package() {
   if [[ -f crates/dictate-palette/src/server.rs ]]; then
     install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-palette
   fi
+  # Its window and command executor are a program of their own since block 10c-2 (`dictate-palette open` starts it).
+  if [[ -d crates/dictate-palette-panel ]]; then
+    install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-palette-panel
+  fi
 
   # The unit files in the repository start the binaries from ~/.cargo/bin (cargo install)
   local unit

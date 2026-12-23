@@ -11,6 +11,14 @@ All notable changes to this project are documented here. The format follows
   `android/testrecorder/` and its receiver `tests/speech/recorder_server.py`, reached through `tailscale serve`
   (see `android/testrecorder/README.md`). Not part of the installed programs.
 
+### Fixed
+
+- While the command palette's window opens, the hold-to-talk and toggle shortcuts now always send a plain `stop`
+  behind an earlier start (no three-second window), so a start that still waits at the daemon is taken back. A
+  revocation of the palette session during the connect to niri sends no action, and the general socket client checks
+  its cancel before every attempt and bounds each write by the deadline. A dictation refused in the transition of a
+  screenshot says that a dictate panel has the focus and can be pasted with paste-last.
+
 ### Changed
 
 - Parakeet automatically uses the fp32 encoder with the int8 decoder when RAM and detected cgroup memory limits
@@ -61,6 +69,18 @@ All notable changes to this project are documented here. The format follows
   updating, restart `dictate.service` once before the first use of the new palette** (`systemctl --user restart
   dictate.service`): the palette can now be used without the daemon, and only the daemon moves the counts from
   `~/.local/state/dictate/frecency.json`.
+
+- The command palette's window is a program of its own, `dictate-palette-panel`: `Mod+Alt+Space` now runs
+  `dictate-palette open`, which asks the overlay, and the overlay starts the window (with a ticket, as for the text actions)
+  and only serves its session on `ui.sock`; the window asks `dictate-palette` directly and runs what you choose. The built-in
+  window and the short commands are gone from `dictate-ui`. The new binary is installed by `scripts/install.sh` and the AUR
+  packages next to `dictate-palette`; `niri/dictate-binds.kdl` has the new key (copy the file again, `dictate-ui palette`
+  still works for the transition release). Details: the voice of the hold-to-talk shortcut reaches the palette only once its
+  window is verified, a cleared history stays cleared when the daemon moves an old one, and a relative
+  `DICTATE_PALETTE_SOCKET` is refused. A command that waits when the window is refused or the session ends does not run;
+  hiding the window for a command frees the dictation and the text output at once (the shortcut then opens the next
+  window); a shortcut that stops a running recording is never refused while the palette opens; the last 50 inputs of the window are still recalled with `↑` across openings (the overlay keeps them in memory only and hands them to the next window); `DICTATE_PALETTE_SOCKET` must be set for the overlay as
+  well as for the daemon when you run an instance of your own.
 
 - Building from source: `dictate-ui`, `dictate-hotkey` and `dictate-settings` are packages of their own in the workspace
   (under `crates/`), and the Cargo features `gui` and `ui` are gone. `cargo build --release` still builds all four

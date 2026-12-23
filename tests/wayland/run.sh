@@ -30,7 +30,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 UI="$ROOT/target/release/dictate-ui"
-[[ -x $ROOT/target/release/dictate-actions-panel && -x $ROOT/target/release/dictate-actions && -x $UI && -x $ROOT/target/release/dictate-hotkey ]] || { echo "FAILED: dictate-ui or dictate-hotkey is not built"; exit 1; }
+[[ -x $ROOT/target/release/dictate-actions-panel && -x $ROOT/target/release/dictate-actions && -x $ROOT/target/release/dictate-palette && -x $ROOT/target/release/dictate-palette-panel && -x $UI && -x $ROOT/target/release/dictate-hotkey ]] || { echo "FAILED: dictate-ui or dictate-hotkey is not built"; exit 1; }
 [[ -x $HERE/nested/target/debug/nested-inject && -x $HERE/nested/target/debug/nested-clip ]] || { echo "FAILED: injector/clip not built (tests/wayland/nested)"; exit 1; }
 
 # shellcheck source=nested/harness.sh
@@ -69,7 +69,7 @@ trap 'echo interrupted; exit 130' INT TERM
 
 # niri startet die Programme der Kürzel mit seiner Umgebung: dictate-ui aus dem Build zuerst im PATH
 export PATH="$ROOT/target/release:$PATH"
-unset DICTATE_ACTIONS_SOCKET DICTATE_SOCKET DICTATE_UI_SOCKET DICTATE_PALETTE
+unset DICTATE_ACTIONS_SOCKET DICTATE_SOCKET DICTATE_UI_SOCKET DICTATE_PALETTE DICTATE_PALETTE_SOCKET
 export NESTED_MODE=2600x1462 # 1600x900 logisch bei 1,625
 # xwayland-satellite für xterm (W2); Mod+Q legt eine Marke an (Positivkontrolle: löst eine virtuelle Taste kein Kürzel aus?)
 export NESTED_XWAYLAND=1
@@ -103,6 +103,7 @@ chmod 700 "$NESTED_RT/dictate"
 python3 "$HERE/mock_daemon.py" "$NESTED_RT/dictate/control.sock" "$MOCK_LOG" 120 >"$D/mock-out.log" 2>&1 &
 MOCK_PID=$!
 nested_wait 5 test -S "$NESTED_RT/dictate-actions.sock" || { echo "FAILED: mock actions service"; exit 1; }
+nested_wait 5 test -S "$NESTED_RT/dictate-palette.sock" || { echo "FAILED: mock palette service"; exit 1; }
 nested_wait 5 test -S "$NESTED_RT/dictate/control.sock" || { echo "FAILED: mock daemon"; exit 1; }
 # Falsches logind auf dem privaten System-Bus (tests/wayland/fake-logind belegt den Namen auf „seinem“ Session-Bus):
 # eigene Sitzung _32 (Nummer 2, "auto"), fremde _33; GetSession-Aufrufe in logind.calls
@@ -180,7 +181,7 @@ mkdir -p "$FAKES"
 for f in loginctl noctalia playerctl xdg-open rofi copyq bemoji kitty claude sh dictate-settings dictate-fake-app; do
     make_fake "$f"
 done
-# das automatisch gewählte Terminal (alacritty vor kitty, `ui::pal_exec::TERMINALS`) schreibt dazu seinen Arbeitsordner:
+# das automatisch gewählte Terminal (alacritty vor kitty, `dictate_palette_panel::pal_exec::TERMINALS`) schreibt dazu seinen Arbeitsordner:
 # „Projekt öffnen“ startet es über `env -C <Projektordner>`
 make_fake alacritty "echo \"alacritty-cwd [\$(pwd)]\" >>'$FAKE_LOG'"
 # pactl liest die Lautstärke aus einer Datei (die Palette hebt höchstens bis 100 %); systemctl suspend scheitert wie auf blub
@@ -206,7 +207,7 @@ if [[ -n ${DICTATE_UI_UNDER_UNIT:-} ]]; then
 fi
 start_ui() {
     # NIRI_SOCKET wie live (der User-Manager hat ihn): nur der verschachtelte Socket im eigenen Laufzeitordner
-    nested_spawn ui env DICTATE_LOG=dictate_ui=debug,dictate_actions_panel=debug,dictate_gtk_panel=debug,info NIRI_SOCKET="$NESTED_NIRI_SOCKET" XDG_SESSION_ID="${UI_SESSION_ID:-2}" DBUS_SYSTEM_BUS_ADDRESS="${UI_SYSBUS:-$DBUS_SYSTEM_BUS_ADDRESS}" DBUS_SESSION_BUS_ADDRESS="${UI_SESSBUS:-disabled:}" "${UI_UNDER[@]}" "$UI" run --fake-keys "$KEYS" --fake-programs "$FAKES" ${UI_BOOT_MS:+--boot-hint-ms "$UI_BOOT_MS"}
+    nested_spawn ui env DICTATE_LOG=dictate_ui=debug,dictate_actions_panel=debug,dictate_palette_panel=debug,dictate_gtk_panel=debug,info NIRI_SOCKET="$NESTED_NIRI_SOCKET" XDG_SESSION_ID="${UI_SESSION_ID:-2}" DBUS_SYSTEM_BUS_ADDRESS="${UI_SYSBUS:-$DBUS_SYSTEM_BUS_ADDRESS}" DBUS_SESSION_BUS_ADDRESS="${UI_SESSBUS:-disabled:}" "${UI_UNDER[@]}" "$UI" run --fake-keys "$KEYS" --fake-programs "$FAKES" ${UI_BOOT_MS:+--boot-hint-ms "$UI_BOOT_MS"}
     UI_PID=$NESTED_LAST_PID
     nested_wait 10 test -S "$NESTED_RT/dictate/ui.sock" || return 1
     # nur mit den Fakes weiter (die Zeile kommt vor dem Steuer-Socket)
@@ -372,6 +373,9 @@ check "log: no transcript, final text or clipboard content" bash -c "! grep -h -
 check "paste-last: the text never reaches a file of dictate-ui" bash -c "! find '$XDG_STATE_HOME/dictate' '$XDG_CACHE_HOME' '$NESTED_RT/dictate' -type f -print0 2>/dev/null | xargs -0 -r grep -l -e 'Grüße' -e 'Zweite Zeile'"
 # Diagnose (W4): Bericht, Pseudonyme im Klartext, Platzhalter samt Wert, Symptom, pstore-Abbild
 check "log: no report, plain values, symptom or pstore dump" bash -c "! grep -h -e 'diagmarker' -e 'geheimhost' -e 'erika.musterfrau' -e 'musterfrau' -e 'bootet' -e 'nicht check' -e 'Kernel panic' -e 'nvidia_isr' -e 'REDACTED' -e 'host-1' -e 'user-1 ' '$D'/ui*.log"
+# Review of PR 110: the palette's requests came on the palette's socket (the panel and the overlay's `pal_chosen`), none on the
+# daemon's: a fallback to the daemon would count in the shared log of the mock as if nothing had happened
+check "palette: its requests came on dictate-palette.sock, none on the daemon's" bash -c "grep -q 'socket=palette cmd=pal_resolve' '$MOCK_LOG' && grep -q 'socket=palette cmd=pal_chosen' '$MOCK_LOG' && ! grep -q 'socket=control cmd=pal_' '$MOCK_LOG'"
 # Befehlspalette (W5): Eingaben, Anzeige der Kandidaten und Fenstertitel tragen `palmarker` (Absichten wie `reboot` stehen
 # zu Recht im Log), dazu die getippten Wörter als Eingabe
 check "log: no palette input, candidate or window title" bash -c "! grep -h -e 'palmarker' -e 'fakeapp' -e 'from-palette' -e 'Fenster der Palette' '$D'/ui*.log"

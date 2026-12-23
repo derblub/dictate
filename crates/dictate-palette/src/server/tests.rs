@@ -350,9 +350,9 @@ fn a_choice_writes_only_the_palette_folder() {
     let mut names: Vec<_> = std::fs::read_dir(dir.state()).unwrap().map(|e| e.unwrap().file_name()).collect();
     names.sort();
     assert_eq!(names, vec![std::ffi::OsString::from("frecency.json")]);
-    // the clear removes it
+    // the clear empties it: an empty document stays in the folder (review of 10b-2, N9)
     assert_eq!(run(&s, &json!({"cmd": "pal_frecency_clear"})), json!({"ok": true}));
-    assert!(!file.exists());
+    assert!(std::fs::read_to_string(&file).unwrap().contains(r#""entries": {}"#));
 }
 
 /// The log holds no content at the most verbose level: a request with an input, a context, an environment and a model

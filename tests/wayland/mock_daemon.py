@@ -210,7 +210,7 @@ def act_run(conn, req):
     return {"ok": True, "text": act["result"], "output": "answer", "truncated": False}
 
 
-def handle(conn):
+def handle(conn, name="control"):
     f = conn.makefile("rb")
     for raw in f:
         try:
@@ -223,6 +223,10 @@ def handle(conn):
             conn.sendall(b'{"ok":false,"error":"expected the actions socket"}\n')
             return
         log(cmd)
+        if str(cmd).startswith("pal_"):
+            # on which socket the request came (review of PR 110): the palette's panel asks `dictate-palette.sock` only, and
+            # a request of the palette on the daemon's socket would be a fallback that the shared log does not show
+            log(f"socket={name} cmd={cmd}")
         window_capture = cmd in ("window_start", "window_toggle")
         if window_capture:
             if os.path.exists(os.path.join(ctl_dir, "legacy_window_capture")):
@@ -749,7 +753,7 @@ def diag_cmd(conn, cmd, req):
     return {"ok": False, "error": f"unknown command: {cmd}"}
 
 
-def listen(path):
+def listen(path, name="control"):
     os.makedirs(os.path.dirname(sock_path), mode=0o700, exist_ok=True)
     if os.path.exists(path):
         os.unlink(path)
@@ -758,12 +762,15 @@ def listen(path):
     srv.listen(16)
     while True:
         conn, _ = srv.accept()
-        threading.Thread(target=handle, args=(conn,), daemon=True).start()
+        threading.Thread(target=handle, args=(conn, name), daemon=True).start()
 
 
 def main():
-    actions = os.path.join(os.path.dirname(os.path.dirname(sock_path)), "dictate-actions.sock")
-    threading.Thread(target=listen, args=(actions,), daemon=True).start()
+    runtime = os.path.dirname(os.path.dirname(sock_path))
+    # the programs of the session on their own sockets: the text actions (block 9) and, since block 10c-2, the palette,
+    # which its panel asks directly (`pal_resolve`, `pal_ask`, `pal_chosen`); the same handler serves them all
+    for name in ("dictate-actions.sock", "dictate-palette.sock"):
+        threading.Thread(target=listen, args=(os.path.join(runtime, name), name.removeprefix("dictate-").removesuffix(".sock")), daemon=True).start()
     listen(sock_path)
 
 

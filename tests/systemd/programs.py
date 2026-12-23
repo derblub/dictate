@@ -89,7 +89,7 @@ COUNTER = itertools.count()
 
 def run(props, argv):
     env = {"PATH": "/usr/bin", "HOME": str(pathlib.Path.home()), "XDG_RUNTIME_DIR": u.runtime_dir(), "DBUS_SESSION_BUS_ADDRESS": f"unix:path={u.runtime_dir()}/bus", "LC_ALL": "C.UTF-8"}
-    if argv[0].endswith("/dictate-actions"):
+    if argv[0].endswith(("/dictate-actions", "/dictate-palette")):
         env = {"PATH": "/usr/bin", "LC_ALL": "C.UTF-8"}
     if argv[0].endswith("/noctalia") and session_display():
         env["WAYLAND_DISPLAY"] = session_display()
@@ -117,10 +117,11 @@ def main():
         # Exercise exec under the overlay restrictions. Empty stdin means no
         # launch secret, so the child exits before GTK or any socket access.
         folder = u.ROOT / "target/release"
-        for binary in ("dictate-actions", "dictate-actions-panel"):
+        for binary in ("dictate-actions", "dictate-actions-panel", "dictate-palette", "dictate-palette-panel"):
             if not os.access(folder / binary, os.X_OK):
                 sys.exit(f"Build {binary} in release mode first")
-        groups = (("dictate-ui", [[str(folder / "dictate-actions"), "open", "--from-overlay"]]),)
+        # the text actions' panel and, since block 10c-2, the palette's: each is the program that the overlay launches
+        groups = (("dictate-ui", [[str(folder / "dictate-actions"), "open", "--from-overlay"], [str(folder / "dictate-palette"), "open", "--from-overlay"]]),)
 
     for unit_name, commands in groups:
         props = u.service_options(unit_name, drop=a.drop) + a.add

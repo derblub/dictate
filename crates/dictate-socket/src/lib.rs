@@ -44,6 +44,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
+pub mod client;
 pub mod panel;
 pub mod private_file;
 pub mod server;

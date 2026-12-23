@@ -159,6 +159,16 @@ impl Hold {
         out
     }
 
+    /// A shortcut that may only stop (the palette is not ready, review of PR 110, finding 3): ends holding and latching
+    /// and sends `stop`, which never starts a recording and takes back one that is still waiting at the daemon. No key
+    /// polling starts
+    pub fn stop_only(&mut self) -> Vec<Out> {
+        self.recording_seen = false;
+        let mut out = self.end();
+        out.push(Out::Daemon(DaemonCmd::Stop));
+        out
+    }
+
     /// Kürzel `Mod+Ctrl+E`: abbrechen; danach stoppt kein Loslassen mehr
     pub fn cancel(&mut self) -> Vec<Out> {
         let mut out = self.end();

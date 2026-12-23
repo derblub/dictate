@@ -36,6 +36,35 @@
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+static AT_EXIT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+extern "C" {
+    /// The C library of every Rust program; declared here so that no crate needs `libc` for the guard
+    fn atexit(callback: extern "C" fn()) -> i32;
+}
+
+/// Removes `dir` when the test program ends. For a directory that a `static` shares between the tests, which no guard can
+/// hold (a `static` is never dropped): `atexit` takes the place of the guard, and the test harness ends through `exit` also
+/// when tests failed.
+pub fn remove_at_exit(dir: PathBuf) {
+    let mut dirs = AT_EXIT.lock().unwrap_or_else(|e| e.into_inner());
+    if dirs.is_empty() {
+        // SAFETY: registers a function without arguments that only removes directories; it never unwinds (`remove_all`
+        // ignores every error and does not block on the lock)
+        unsafe { atexit(remove_all) };
+    }
+    dirs.push(dir);
+}
+
+extern "C" fn remove_all() {
+    if let Ok(dirs) = AT_EXIT.try_lock() {
+        for d in dirs.iter() {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+}
 
 /// Keep the guard in a variable for as long as the directory is used: a temporary guard, as in `TestDir::new(..).join(..)`,
 /// removes it at the end of its statement.

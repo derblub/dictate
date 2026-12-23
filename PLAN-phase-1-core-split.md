@@ -1458,6 +1458,46 @@ use the documented diagnosis request before the diagnosis leaves.
       compromised palette can label a candidate "Firefox" with any argv. The security review of this block decides: either the
       panel re-derives argv (the desktop-file id read by the panel, the preferences from the configuration), or the documents
       (`docs/interfaces/palette.md`, `docs/systemd-hardening.md`) state that the palette is trusted for argv.
+    - **Status of 10c-2 (23.12.2026): PR #110.** Code complete; the panel runs in the nested niri (full `tests/wayland/run.sh`,
+      600 checks, none failed, directly).
+      - Done: the crate `dictate-palette-panel` (the palette modules moved with `git mv`, `PanelUi` over `Shell<Msg>` with
+        read-only `Deref` and the compile-time `NoDerefMut` guard, the ticket order rule, `leaving` on focus loss and on
+        vanish before the tool starts), `dictate-palette open` and `open --from-overlay [--fake-programs DIR]` (a pure function
+        `dictate_palette::open::exec_for` decides, `execv` replaces the process; `Command::new` stays out of the service,
+        `deny-src` unchanged), the overlay without the palette (`chosen.rs` records `pal_chosen` through
+        `dictate_socket::client::record_chosen`), the key `Mod+Alt+Space` -> `dictate-palette open`, `scripts/{deps-policy.txt,
+        check.sh,install.sh}`, both PKGBUILDs, the mock (serves `dictate-palette.sock`), `tests/systemd/programs.py`, the docs.
+      - Carried notes with tests: S2 (`dictate-socket::client`: one resolver, a relative override refused, 4 MiB reply, `config`
+        named; tests in `client.rs`, `tool.rs`, `chosen.rs`), N1 (`PanelLink::takes_voice` needs `shown == Done`, no recording
+        starts while a palette window is not verified, with a notice; the panel's `route_event` sends `leaving`), N2 (one
+        `HandoffKind::check` in `dictate-socket`, the sets `TEXT_ACTIONS` and `DIAG_PROFILES` pinned against
+        `config::actions::BUILTIN` and `DiagProfile::NAMES` in `tests/palette_ui_mirror.rs`), N3 (`SecretText` in both
+        `Handoff` types and `Handover.target_id`), N4 (comment), N5, N6, N9 (`frecency.rs` with a seam; `tests/daemon_palette.rs` for
+        clear-then-migrate), N7 (the callbacks of the link only `try_send`; source test), N8 (`complete_meta`).
+      - Argv trust boundary (N6 of 10b-2): decided to **document** that the palette is trusted for argv (`docs/interfaces/palette.md`,
+        `docs/systemd-hardening.md`), because the panel may not read desktop entries (`deny-src std::fs`, no `dictate-config`);
+        what the panel does with it is pinned (`the_argv_of_the_palette_is_run_as_given_and_never_interpreted`).
+      - Deviations: the test files of the moved modules are `src/cmdpal/tests.rs` and `src/pal_exec/tests.rs`, not
+        `tests/` (`check-deps.sh` cuts only `#[cfg(test)] mod tests;` of a file named `tests.rs`, so `deny-src` still scans
+        production code only); `DICTATE_PALETTE_SOCKET` is now unset in `tests/wayland/run.sh`; the panel's `Handoff` is
+        converted by `HandoffKind::check` before it is sent; `ExecOptions` is the old `ExecPrefs` (the name contained `fs::`).
+      - Found in the nested run: removing a glib source that already fired panics; the panel's deadline timer is now `Deadline`
+        (test `a_deadline_that_fired_is_cancelled_without_a_panic`).
+      - Follow-up to the two independent reviews of PR 110 (head `fa37f0c` and after): commands run only for a verified,
+        not revoked session and every side effect goes through `Guarded` (a step after a wait does not run once the session
+        ended); hiding the window sends `leaving` (dictation and output free at once, no second release, the three shortcuts
+        end a leaving session); while the palette opens, shortcuts only stop (`stop`, never a start) or are refused,
+        including a start that no state event has answered and finalizing; a real loss of the focus hangs up at once;
+        the last 50 inputs are kept in the overlay's memory (`shown` reply, `leaving` with `text`), so the history works across
+        openings; one deadline from connect to read with a non-blocking connect (no thread left behind); confined paths only in
+        test mode. Not run in isolation (they use the user manager or the live desktop): the second wayland round
+        `DICTATE_UI_UNDER_UNIT=1`, `tests/systemd/probe.py dictate-ui`, `tests/systemd/programs.py` and `--panel-only`.
+      - Second re-check of PR 110 (head `8ed59b7`): the clock window for starts is gone (`start_sent`, `START_ANSWER`):
+        while the palette opens, a shortcut always sends `stop` behind earlier starts (a daemon test shows that `stop`
+        takes back `pending_start` during finalizing); niri actions bound the connect, watch the revocation at the
+        connect and before every write slice; the general client checks cancel before every attempt and the first write,
+        and its write is bounded by the one deadline per slice; the output refusal in the screenshot transition is tested
+        and documented. Gap: a real dictation during a real screenshot is not deterministic in the nested harness.
     - *Files:* `Cargo.toml`, `crates/dictate-palette-panel/**`, `crates/dictate-palette/src/main.rs`,
       `crates/dictate-ui/src/{lib,cmdpal*,pal_*}.rs`, `crates/dictate-ui/src/bin/dictate-ui/{main,app,panel,niri,link,
       primary,launch,pal*}.rs`, `niri/dictate-binds.kdl`, `scripts/{deps-policy.txt,check.sh,install.sh}`,

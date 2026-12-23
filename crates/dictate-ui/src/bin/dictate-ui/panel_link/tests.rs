@@ -53,12 +53,9 @@ fn issue_ticket(slot: &TicketSlot, pid: u32, secret: &str, until: Instant) {
 }
 
 fn issue_ticket_of(slot: &TicketSlot, kind: Kind, pid: u32, secret: &str, until: Instant) {
-    let start = crate::launch::Start {
-        kind,
-        source: Source::Selection,
-        question: SecretText::default(),
-        meta: serde_json::json!({"source": "selection", "lock_off": false}),
-    };
+    // the meta of the reply as the overlay completes it (a palette's reply has no `source`, review of 10c-1, N8)
+    let mut start = crate::launch::Start { kind, source: Source::Selection, question: SecretText::default(), meta: serde_json::json!({}) };
+    crate::app::complete_meta(&mut start, false);
     *slot.lock().unwrap() = Some(crate::launch::Ticket::for_test(pid, SecretText::new(secret.into()), until, start));
 }
 
@@ -147,7 +144,7 @@ fn main_thread_pushing(
                     }
                     Effect::Notice { text, error } => rec.push(format!("notice {} {}", if error { "error" } else { "info" }, text.as_str())),
                     Effect::VoiceCancel => rec.push("voice cancel".into()),
-                    Effect::Handoff(h) => rec.push(format!("handoff {} {}", h.intent, h.target_id)),
+                    Effect::Handoff(h) => rec.push(format!("handoff {} {}", h.intent, h.target_id.as_str())),
                     other => panic!("written by Sessions: {other:?}"),
                 }
             }
@@ -303,6 +300,46 @@ fn wait_for_closed(log: &Log, want: &str) {
     assert_eq!(log.lock().unwrap().first().map(String::as_str), Some(want));
 }
 
+/// Review of PR 110, finding 4, over the real socket and three connections that follow each other as three windows do: the
+/// inputs go in with `leaving` from a verified window, come back in the `shown` reply of the next one, oldest first, and
+/// only a verified window of the palette gets them
+#[test]
+fn the_inputs_of_the_palette_windows_come_back_in_the_next_window() {
+    let (_d, path, _server, tx, rx) = server("history", dictate_socket::own_uid());
+    let ticket: TicketSlot = Arc::default();
+    let focused = Arc::new(AtomicU32::new(std::process::id()));
+    let log = main_thread_with_focus(rx, tx, focused, ticket.clone());
+    let texts = |h: Vec<SecretText>| h.iter().map(|t| t.as_str().to_string()).collect::<Vec<_>>();
+    // window 1: nothing remembered; it hides for a command and names the input with `leaving`
+    let mut one = open_palette(&path, &ticket, |_| {}, |_| {}).unwrap();
+    assert!(texts(one.shown().unwrap()).is_empty());
+    one.leaving(Some(SecretText::new("open firefox".into()))).unwrap();
+    assert!(one.leaving(Some(SecretText::new("again".into()))).is_err(), "once per session");
+    one.close();
+    // window 2 is a vanishing one: the plain `leaving` first, the input when the command starts
+    let mut two = open_palette(&path, &ticket, |_| {}, |_| {}).unwrap();
+    assert_eq!(texts(two.shown().unwrap()), ["open firefox"]);
+    two.leaving(None).unwrap();
+    two.leaving(Some(SecretText::new("screenshot".into()))).unwrap();
+    two.close();
+    // window 3 gets both, oldest first; a window that is not verified yet cannot add anything
+    let mut three = open_palette(&path, &ticket, |_| {}, |_| {}).unwrap();
+    assert_eq!(texts(three.shown().unwrap()), ["open firefox", "screenshot"]);
+    three.close();
+    let mut four = open_palette(&path, &ticket, |_| {}, |_| {}).unwrap();
+    four.leaving(Some(SecretText::new("unverified".into()))).unwrap();
+    four.close();
+    let mut five = open_palette(&path, &ticket, |_| {}, |_| {}).unwrap();
+    assert_eq!(texts(five.shown().unwrap()), ["open firefox", "screenshot"]);
+    five.close();
+    // the text actions never ask for it, and the line that carries an input too long is refused on the wire
+    let mut six = open_palette(&path, &ticket, |_| {}, |_| {}).unwrap();
+    six.shown().unwrap();
+    assert!(six.leaving(Some(SecretText::new("x".repeat(1001)))).is_err());
+    six.close();
+    let _ = log;
+}
+
 /// A ticket opens only the kind of session it was issued for, whichever way round, and a refusal burns nothing
 #[test]
 fn a_ticket_opens_only_its_own_kind_of_session() {
@@ -328,7 +365,7 @@ fn an_actions_session_cannot_send_the_requests_of_the_palette() {
     let log = main_thread(rx, tx, std::process::id(), ticket.clone());
     let mut link = open_admitted(&path, &ticket, |_| {}).unwrap();
     assert_eq!(link.shown().unwrap_err(), LinkErr::Refused(NOT_ALLOWED.into()));
-    assert_eq!(link.leaving().unwrap_err(), LinkErr::Refused(NOT_ALLOWED.into()));
+    assert_eq!(link.leaving(None).unwrap_err(), LinkErr::Refused(NOT_ALLOWED.into()));
     assert_eq!(link.voice_cancel().unwrap_err(), LinkErr::Refused(NOT_ALLOWED.into()));
     assert_eq!(link.notice(SecretText::new("x".into()), false).unwrap_err(), LinkErr::Refused(NOT_ALLOWED.into()));
     let h = Handoff { kind: HandoffKind::ExplainClipboard, window: None, app: None, target_id: SecretText::new("t".into()) };
@@ -375,14 +412,15 @@ fn the_voice_events_are_pushed_until_the_panel_is_leaving() {
     // a cancel by the panel reaches the main thread (the recording is discarded), the session stays
     link.voice_cancel().unwrap();
     // the panel is leaving: nothing is pushed any more (the request is answered after the push before it was written)
-    link.leaving().unwrap();
+    link.leaving(None).unwrap();
     push.send(PanelEvent::VoiceState(VoiceState::Finalizing)).unwrap();
     push.send(PanelEvent::VoiceFinal { text: SecretText::new("zu spät".into()) }).unwrap();
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(events.lock().unwrap().len(), 4, "no event after `leaving`: {:?}", events.lock().unwrap());
     link.close();
-    // cancel by the panel, cancel by `leaving`, and the end of the session
-    wait_for(&log, &["output blocked true", "voice cancel", "voice cancel", "output blocked false", "voice cancel"]);
+    // cancel by the panel, `leaving` (cancels and frees the text output), and the end of the session, which frees nothing a
+    // second time (review of PR 110, finding 2)
+    wait_for(&log, &["output blocked true", "voice cancel", "voice cancel", "output blocked false"]);
 }
 
 /// No text of a pushed event reaches an actions session, and a hang-up of the panel cancels the recording

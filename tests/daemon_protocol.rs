@@ -191,6 +191,35 @@ fn start_during_finalizing_restarts_after_final() {
     h.cmd("cancel");
 }
 
+/// Review of PR 110, finding 3: the overlay stops a start that went out before the palette opened, with a plain `stop`
+/// behind it. At the daemon that start waits as `pending_start` while the recording is finalizing; the `stop` takes it
+/// back, and the end of the finalizing then neither starts nor loads a recording
+#[test]
+fn a_stop_during_finalizing_takes_back_the_start_that_waits() {
+    let ctl = std::sync::Arc::new(Ctl::default());
+    ctl.finish_delay_ms.store(600, Ordering::SeqCst);
+    let h = Harness::start_with(quick_cfg(), ctl);
+    h.wait_state("idle");
+    let mut s = h.subscribe();
+    h.cmd("start");
+    assert_eq!(h.cmd("stop"), r#"{"ok":true,"state":"finalizing"}"#);
+    // the next recording is asked for while the last one finalizes (it waits), and a stop follows
+    h.cmd("start");
+    assert_eq!(h.cmd("stop"), r#"{"ok":true,"state":"finalizing"}"#, "the stop never starts");
+    s.until(is_final);
+    h.wait_state("idle");
+    // nothing starts later: give the daemon the time that a revived start would need
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(h.state(), "idle");
+    // a start that was not taken back still runs (the control of the test)
+    h.cmd("start");
+    h.cmd("stop");
+    h.cmd("start");
+    s.until(is_final);
+    h.wait_state("listening");
+    h.cmd("cancel");
+}
+
 #[test]
 fn multiple_subscribers_get_the_same_events() {
     let h = Harness::start(quick_cfg());

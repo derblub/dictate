@@ -231,6 +231,14 @@ fn state_file(h: &P) -> PathBuf {
     h.dir.join("state/dictate-palette/frecency.json")
 }
 
+/// A cleared history is a document without entries (N9): deleting the file would let a later migration bring the
+/// old copy back
+fn assert_history_cleared(h: &P) {
+    let text = std::fs::read_to_string(state_file(h)).expect("a cleared history is an empty document, not a missing file");
+    let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(doc["entries"].as_object().is_some_and(|e| e.is_empty()), "the history still has entries: {doc}");
+}
+
 /// Eine Datei im Zustandsordner des Daemons (`history.jsonl`, die alte Häufigkeit, die Farbdatei)
 fn old_file(h: &P, name: &str) -> PathBuf {
     h.dir.join("state/dictate").join(name)
@@ -404,7 +412,7 @@ fn when_the_palette_has_its_file_already_it_wins_and_the_old_copy_is_emptied(via
     assert_eq!(ids(&resolve(&h, "terminal", None, None, None))[0], "launch_app:terminal-aaa.desktop", "es gilt die Datei der Palette");
     // die Palette fasst den Ordner des Daemons nie an: ein Löschen betrifft nur ihre Datei, und nichts kommt zurück
     assert_eq!(h.req(r#"{"cmd":"pal_frecency_clear"}"#)["ok"], true);
-    assert!(!state_file(&h).exists());
+    assert_history_cleared(&h);
     drop(h);
 
     // der Fall des Absturzes mitten in der Übernahme: beide Dateien gleichen Inhalts; der nächste Start leert die alte
@@ -476,10 +484,10 @@ fn frecency_off_records_nothing_and_clear_deletes_the_file(via: Via) {
     resolve(&h, "alpha", None, None, None);
     assert_eq!(chosen(&h, "launch_app", "alpha.desktop")["recorded"], true);
     assert!(state_file(&h).exists());
-    // Löschen: Datei weg, Reihenfolge wieder neutral
+    // Löschen: leeres Dokument, Reihenfolge wieder neutral
     let r = h.req(r#"{"cmd":"pal_frecency_clear"}"#);
     assert_eq!(r["ok"], true, "{r}");
-    assert!(!state_file(&h).exists());
+    assert_history_cleared(&h);
     // ein zweites Löschen ohne Datei ist kein Fehler
     assert_eq!(h.req(r#"{"cmd":"pal_frecency_clear"}"#)["ok"], true);
 }
@@ -1036,6 +1044,38 @@ fn a_file_written_by_the_palette_is_moved_by_the_migration() {
     // and the palette reads what it finds there
     let again = dictate_palette::sources::frecency::Frecency::open(new.join("frecency.json"), dictate_palette::sources::frecency::FrecencySettings::default());
     assert_eq!(again.len(), 2);
+}
+
+/// Review of 10b-2, N9: after the user cleared the history, the migration of the daemon must not bring an old copy back
+/// from the daemon's folder. The clear leaves an empty document, so the target name is taken, the old copy loses
+/// (`target_won`), and the palette still has no counts.
+#[test]
+fn a_cleared_history_stays_cleared_when_the_migration_finds_an_old_copy() {
+    use dictate_palette::sources::frecency::{Frecency, FrecencySettings};
+    let t = temp_dir();
+    let old = t.join("state/dictate");
+    let new = t.join("state/dictate-palette");
+    // the old copy of the daemon, not yet migrated
+    std::fs::create_dir_all(&old).unwrap();
+    {
+        let f = Frecency::open(old.join("frecency.json"), FrecencySettings::default());
+        f.record("launch_app", "firefox.desktop", 1_700_000_000).unwrap();
+    }
+    // the palette (a store of its own folder) is cleared before the daemon started it
+    let store = Frecency::open(new.join("frecency.json"), FrecencySettings::default());
+    store.record("launch_app", "x.desktop", 1_700_000_050).unwrap();
+    store.clear().unwrap();
+    let r = dictate::frecency_migration::migrate(&old, &new).unwrap();
+    assert!(r.found && !r.moved && r.target_won, "{r:?}");
+    let again = Frecency::open(new.join("frecency.json"), FrecencySettings::default());
+    assert!(again.is_empty(), "the old counts did not come back");
+    // and a clear before anything was written there does the same
+    let (old2, new2) = (t.join("state2/dictate"), t.join("state2/dictate-palette"));
+    std::fs::create_dir_all(&old2).unwrap();
+    Frecency::open(old2.join("frecency.json"), FrecencySettings::default()).record("launch_app", "firefox.desktop", 1_700_000_000).unwrap();
+    Frecency::open(new2.join("frecency.json"), FrecencySettings::default()).clear().unwrap();
+    assert!(dictate::frecency_migration::migrate(&old2, &new2).unwrap().target_won);
+    assert!(Frecency::open(new2.join("frecency.json"), FrecencySettings::default()).is_empty());
 }
 
 /// Every example of `docs/interfaces/palette.jsonl` gives the same replies from `dictate-palette` directly as through the

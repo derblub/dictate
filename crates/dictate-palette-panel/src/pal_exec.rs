@@ -69,7 +69,9 @@
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
-use super::pal_url;
+use crate::pal_url;
+use dictate_guard::SecretText;
+use dictate_socket::panel::HandoffKind;
 // Suchpfad, `Exe` und `Launch` liegen seit Block 10a in `dictate-gtk-kit` (auch `app.rs` startet damit das
 // Einstellungsfenster)
 use dictate_gtk_kit::programs::{is_abs_dir, settings_launch, Exe, Launch, Programs, ENV};
@@ -207,8 +209,9 @@ pub enum ScreenshotMode {
 /// Seiten von `dictate-settings --page` (`palette::intent::SettingsPage::NAMES`)
 pub const SETTINGS_PAGES: [&str; 14] =
     ["general", "audio", "model", "recognition", "overlay", "voice", "vocabulary", "profiles", "ai", "actions", "palette", "diagnose", "history", "about"];
-/// Profile der Diagnose (`palette::intent::DiagProfile::NAMES`)
-pub const DIAG_PROFILES: [&str; 6] = ["last_crash", "now", "unit", "docker", "network", "heat"];
+/// Profile der Diagnose (`palette::intent::DiagProfile::NAMES`); die Menge steht in `dictate-socket`, wo das Overlay sie
+/// ebenfalls prüft (gleiche Prüfung, Durchsicht von 10c-1, N2)
+pub use dictate_socket::panel::DIAG_PROFILES;
 
 /// Absicht eines Kandidaten (`palette::intent::Intent`), nur mit den Feldern, die die Ausführung braucht. Suchbegriffe
 /// (`query`, `workspace`) fehlen absichtlich: das Ziel steht in [`Target`] (L10). Unbekannte Felder überliest serde.
@@ -403,6 +406,58 @@ pub trait Host {
     fn run(&mut self, exe: &Exe, args: &[&str]) -> RunResult;
 }
 
+/// The text of a step that was refused because the session of the window is gone
+pub const SESSION_GONE: &str = "The command palette was closed";
+
+/// A host whose side effects stop once the session is gone (`ended`): the overlay ended it, the lock came, another panel
+/// opened, or the window was never verified. The reads (`windows`, `workspaces`, `focused_window`) still answer. A
+/// command that waits (the frequency of `pal_chosen` before a logout, a query of the volume) therefore does not do its next
+/// step after the session ended; what niri already took is not taken back (review of PR 110, finding 1)
+pub struct Guarded<'a, H: Host> {
+    inner: H,
+    ended: &'a std::sync::atomic::AtomicBool,
+}
+
+impl<'a, H: Host> Guarded<'a, H> {
+    pub fn new(inner: H, ended: &'a std::sync::atomic::AtomicBool) -> Self {
+        Guarded { inner, ended }
+    }
+
+    fn gone(&self) -> bool {
+        self.ended.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl<H: Host> Host for Guarded<'_, H> {
+    fn windows(&mut self) -> Result<Vec<u64>, String> {
+        self.inner.windows()
+    }
+    fn workspaces(&mut self) -> Result<Vec<u64>, String> {
+        self.inner.workspaces()
+    }
+    fn focused_window(&mut self) -> Result<Option<u64>, String> {
+        self.inner.focused_window()
+    }
+    fn niri(&mut self, op: NiriOp) -> Result<(), String> {
+        if self.gone() {
+            return Err(SESSION_GONE.into());
+        }
+        self.inner.niri(op)
+    }
+    fn spawn(&mut self, launch: Launch) -> Result<(), String> {
+        if self.gone() {
+            return Err(SESSION_GONE.into());
+        }
+        self.inner.spawn(launch)
+    }
+    fn run(&mut self, exe: &Exe, args: &[&str]) -> RunResult {
+        if self.gone() {
+            return RunResult::Failed(SESSION_GONE.into());
+        }
+        self.inner.run(exe, args)
+    }
+}
+
 // --- Ausführung ---------------------------------------------------------------------------------------------------
 
 /// Was der Ausführer über die Sitzung des Panels weiß
@@ -411,15 +466,15 @@ pub struct ExecCtx {
     /// Das Fenster, das vor dem Öffnen fokussiert war (nie das Panel)
     pub prior_focus: Option<u64>,
     /// Was der Daemon aus `[palette]` mitschickt (Suchadresse, Terminal, Befehl im Projekt)
-    pub prefs: ExecPrefs,
+    pub prefs: ExecOptions,
     /// Der User hat eine Bestätigung gegeben (zweites Return)
     pub confirmed: bool,
 }
 
-/// Spiegel von `palette::service::ExecPrefs`: steht in jeder Antwort auf `pal_resolve` und `pal_ask` neben den
+/// Spiegel von `palette::service::ExecOptions`: steht in jeder Antwort auf `pal_resolve` und `pal_ask` neben den
 /// Kandidaten (Schlüssel `web_search_url`, `terminal`, `project_command`, `clipboard_command`, `emoji_command`)
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ExecPrefs {
+pub struct ExecOptions {
     /// Vorlage der Suchmaschine (`palette.web_search_url`)
     pub web_search_url: String,
     /// `palette.terminal`: argv bis vor den Befehl; leer = automatisch ([`TERMINALS`])
@@ -432,7 +487,7 @@ pub struct ExecPrefs {
     pub emoji_command: Vec<String>,
 }
 
-impl ExecPrefs {
+impl ExecOptions {
     /// Übernimmt die Felder einer Antwort, die da und gültig geformt sind (Text bzw. Liste aus Texten); andere bleiben
     pub fn update(&mut self, reply: &serde_json::Value) {
         if let Some(u) = reply["web_search_url"].as_str() {
@@ -454,37 +509,35 @@ impl ExecPrefs {
     }
 }
 
-/// Ein anderes Panel übernimmt (Block D); `chosen` erst, wenn es offen ist
+/// Ein anderes Panel übernimmt (Block D); `chosen` erst, wenn es offen ist. Der Panel schickt sie als
+/// [`dictate_socket::panel::HandoffKind`] über `ui.sock` ([`Handoff::to_kind`]); die Prüfung gegen die festen Mengen ist
+/// [`HandoffKind::check`], dieselbe wie im Overlay (Durchsicht von 10c-1, N2)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Handoff {
-    Ask { question: String },
-    TextAction { action: &'static str },
+    Ask { question: SecretText },
+    TextAction { action: String },
     ExplainClipboard,
-    Diagnose { profile: Option<&'static str>, unit: Option<String>, container: Option<String> },
+    Diagnose { profile: Option<String>, unit: Option<SecretText>, container: Option<SecretText> },
 }
 
 impl Handoff {
-    /// The handoff that a palette panel asks for over `ui.sock` (block 10c-1), checked against the same fixed sets as
-    /// the built-in palette: the text action must be a built-in one, the profile one of the diagnosis. The error names
-    /// no content
-    pub fn from_wire(kind: &dictate_socket::panel::HandoffKind) -> Result<Handoff, &'static str> {
-        use dictate_socket::panel::HandoffKind as K;
-        Ok(match kind {
-            K::Ask { question } if question.as_str().trim().is_empty() => return Err("Nothing to ask"),
-            K::Ask { question } => Handoff::Ask { question: question.as_str().to_string() },
-            K::TextAction { action } => {
-                Handoff::TextAction { action: dictate_config::actions::BUILTIN.iter().find(|b| b.name == action).ok_or("Unknown text action")?.name }
+    /// The handoff as the session on `ui.sock` carries it. The free texts (question, search terms) are `SecretText` from
+    /// the moment the intent is read, so they are wiped wherever the handoff ends (review of 10c-1, N3)
+    pub fn to_kind(&self) -> HandoffKind {
+        match self {
+            Handoff::Ask { question } => HandoffKind::Ask { question: question.clone() },
+            Handoff::TextAction { action } => HandoffKind::TextAction { action: action.clone() },
+            Handoff::ExplainClipboard => HandoffKind::ExplainClipboard,
+            Handoff::Diagnose { profile, unit, container } => {
+                HandoffKind::Diagnose { profile: profile.clone(), unit: unit.clone(), container: container.clone() }
             }
-            K::ExplainClipboard => Handoff::ExplainClipboard,
-            K::Diagnose { profile, unit, container } => Handoff::Diagnose {
-                profile: match profile {
-                    None => None,
-                    Some(p) => Some(*DIAG_PROFILES.iter().find(|x| **x == p.as_str()).ok_or("Unknown diagnosis profile")?),
-                },
-                unit: unit.as_ref().map(|t| t.as_str().to_string()),
-                container: container.as_ref().map(|t| t.as_str().to_string()),
-            },
-        })
+        }
+    }
+
+    /// The fixed sets: a question is not empty, the text action is a built-in one, the profile one of the diagnosis (the
+    /// one check of [`HandoffKind::check`])
+    pub fn check(&self) -> Result<(), &'static str> {
+        self.to_kind().check()
     }
 }
 
@@ -519,6 +572,12 @@ enum Step {
 
 fn fail(msg: impl Into<String>) -> Step {
     Step::Failed(msg.into())
+}
+
+/// A handoff, checked against the fixed sets ([`Handoff::check`]); the error is the message for the overlay
+fn handoff(h: Handoff) -> Result<Step, Step> {
+    h.check().map_err(fail)?;
+    Ok(Step::Handoff(h))
 }
 
 /// Führt `c` aus (Modulkopf). `chosen` läuft höchstens einmal und nur bei Erfolg, bei `logout` vor `Quit`
@@ -738,24 +797,14 @@ fn step(c: &Candidate, ctx: &ExecCtx, programs: &Programs, host: &mut dyn Host) 
             Intent::Suspend {} => done_or(run(programs, host, "systemctl", &["suspend"], "Suspend")),
 
             // Andere Panels
-            Intent::Ask { question } => {
-                if question.trim().is_empty() {
-                    return Err(fail("Nothing to ask"));
-                }
-                Step::Handoff(Handoff::Ask { question: question.clone() })
-            }
-            Intent::TextAction { action } => {
-                let b = dictate_config::actions::BUILTIN.iter().find(|b| b.name == action).ok_or_else(|| fail("Unknown text action"))?;
-                Step::Handoff(Handoff::TextAction { action: b.name })
-            }
+            Intent::Ask { question } => handoff(Handoff::Ask { question: SecretText::new(question.clone()) })?,
+            Intent::TextAction { action } => handoff(Handoff::TextAction { action: action.clone() })?,
             Intent::ExplainClipboard {} => Step::Handoff(Handoff::ExplainClipboard),
-            Intent::Diagnose { profile, unit, container } => {
-                let profile = match profile {
-                    None => None,
-                    Some(p) => Some(*DIAG_PROFILES.iter().find(|x| **x == p.as_str()).ok_or_else(|| fail("Unknown diagnosis profile"))?),
-                };
-                Step::Handoff(Handoff::Diagnose { profile, unit: unit.clone(), container: container.clone() })
-            }
+            Intent::Diagnose { profile, unit, container } => handoff(Handoff::Diagnose {
+                profile: profile.clone(),
+                unit: unit.clone().map(SecretText::new),
+                container: container.clone().map(SecretText::new),
+            })?,
         })
     })();
     r.unwrap_or_else(|s| s)
@@ -864,5 +913,4 @@ fn volume(programs: &Programs, host: &mut dyn Host, set: Option<u8>, step: Optio
 }
 
 #[cfg(test)]
-#[path = "pal_exec_tests.rs"]
 mod tests;

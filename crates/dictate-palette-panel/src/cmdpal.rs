@@ -57,8 +57,8 @@
 //!
 //! Eingabe, Kandidaten (Fenstertitel, Programme) und Antworten nie loggen; beim Schließen werden sie überschrieben.
 
-use crate::gate::{Gate, IDLE};
-use crate::pal_exec::{Candidate, Class, ExecPrefs};
+use crate::pal_exec::{Candidate, Class, ExecOptions};
+use dictate_gtk_kit::gate::{Gate, IDLE};
 use dictate_gtk_kit::panel::{CallErr, Mods};
 use dictate_guard::wipe;
 use serde_json::Value;
@@ -77,9 +77,9 @@ pub const VANISH_MAX: Duration = Duration::from_millis(300);
 pub const RUN_MAX: Duration = Duration::from_secs(2);
 /// Anfang der Meldung des Daemons, wenn die Palette aus ist (neutral, nicht rot)
 pub const OFF_PREFIX: &str = "The command palette is off";
-/// Meldung, wenn der Daemon fehlt (wie bei den anderen Panels)
-pub const DAEMON_DOWN: &str = dictate_gtk_kit::panel::DAEMON_DOWN;
-const DAEMON_DOWN_BODY: &str = "Start it with: systemctl --user start dictate";
+/// Meldung, wenn `dictate-palette` fehlt (seit Block 10c-2 spricht das Panel das Programm direkt an, nicht den Daemon)
+pub const DAEMON_DOWN: &str = "The command palette program is not running";
+const DAEMON_DOWN_BODY: &str = "Start it with: systemctl --user start dictate-palette.socket";
 const RETRY_AI: &str = "Edit the input, or press Enter to try again.";
 
 /// Ein Fehler im Panel: Titel, optional eine graue Zeile darunter; `neutral` = nicht rot (Palette aus)
@@ -172,10 +172,12 @@ pub enum Effect {
     Execute {
         cand: Box<Candidate>,
         confirmed: bool,
-        prefs: ExecPrefs,
+        prefs: ExecOptions,
         via: Via,
         run: u64,
         late: bool,
+        /// The input line of this command, when it may enter the history of the overlay (`leaving` carries it, once)
+        remembered: Option<String>,
     },
     /// Abgang: Panel unsichtbar machen und [`CmdPal::vanished`] mit `gen` melden, sobald niri den Frame hat
     Vanish {
@@ -202,7 +204,7 @@ pub struct Counters {
 struct Run {
     cand: Candidate,
     confirmed: bool,
-    prefs: ExecPrefs,
+    prefs: ExecOptions,
     via: Via,
     /// Eingabe für den Verlauf (gemerkt erst beim Ausführen)
     input: String,
@@ -266,7 +268,7 @@ pub struct CmdPal {
     hist_idx: Option<usize>,
     hist_draft: Option<String>,
     /// Aus der letzten Antwort des Daemons (Suchadresse, Terminal, Befehl im Projekt)
-    prefs: ExecPrefs,
+    prefs: ExecOptions,
     gate: Gate,
     /// Abgang läuft (Panel offen, aber unsichtbar)
     leave: Option<Leave>,
@@ -399,7 +401,7 @@ impl CmdPal {
         self.voice = None;
         self.hist_idx = None;
         self.hist_draft = None;
-        self.prefs = ExecPrefs::default();
+        self.prefs = ExecOptions::default();
     }
 
     // --- Anfragen -----------------------------------------------------------------------------------------------
@@ -793,9 +795,10 @@ impl CmdPal {
     /// Ausführen: Eingabe in den Verlauf, `run` zählt hoch
     fn start(&mut self, run: Run, late: bool) -> Effect {
         let Run { cand, confirmed, prefs, via, input } = run;
+        let remembered = dictate_socket::panel::valid_history_entry(&input).then(|| input.clone());
         self.remember(input);
         self.run_seq += 1;
-        Effect::Execute { cand: Box::new(cand), confirmed, prefs, via, run: self.run_seq, late }
+        Effect::Execute { cand: Box::new(cand), confirmed, prefs, via, run: self.run_seq, late, remembered }
     }
 
     /// Abgang: die Hülle meldet, dass niri den unsichtbaren Frame hat (`gen` der Öffnung): jetzt ausführen
@@ -822,6 +825,19 @@ impl CmdPal {
             Some(Leave::Running { run: r, .. }) if r == run && self.open => self.close(),
             _ => vec![],
         }
+    }
+
+    /// The inputs of earlier windows, oldest first (the reply to `shown`): they go in front of what this window remembers
+    /// itself, an equal one keeps its newer place, and no more than [`HISTORY_MAX`] stay
+    pub fn load_history(&mut self, earlier: Vec<String>) {
+        let mut merged: Vec<String> = earlier.into_iter().filter(|e| has_text(e) && !self.history.contains(e)).collect();
+        merged.append(&mut self.history);
+        if merged.len() > HISTORY_MAX {
+            for mut h in merged.drain(..merged.len() - HISTORY_MAX) {
+                wipe(&mut h);
+            }
+        }
+        self.history = merged;
     }
 
     fn remember(&mut self, text: String) {
@@ -1061,5 +1077,4 @@ impl CmdPal {
 }
 
 #[cfg(test)]
-#[path = "cmdpal_tests.rs"]
 mod tests;

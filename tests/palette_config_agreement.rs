@@ -216,3 +216,14 @@ fn the_constants_and_texts_are_those_of_dictation() {
     assert_eq!(p::MAX_ARG_BYTES, d::PALETTE_MAX_ARG_BYTES);
     assert_eq!(dictate_palette::DISABLED, dictate_actions::server::PALETTE_OFF);
 }
+
+/// Review of 10c-1, S2: the overlay and the palette panel name the default configuration file without `dictate-config`
+/// (`dictate_socket::client::default_config_path`); it is the file that dictation and `dictate-palette` compute.
+#[test]
+fn the_default_configuration_file_is_the_same_for_every_client() {
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty());
+    let xdg = std::env::var_os("XDG_CONFIG_HOME");
+    let named = dictate_socket::client::default_config_path(xdg, home.clone()).expect("a test run has HOME");
+    assert_eq!(named, Dictation::default_path());
+    assert_eq!(named, dictate_palette::default_config_path());
+}

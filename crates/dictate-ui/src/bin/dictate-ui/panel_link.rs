@@ -193,6 +193,11 @@ impl Sessions {
         self.link.is_open()
     }
 
+    /// The kind of the open session
+    pub fn kind(&self) -> Option<crate::ui::panel_link::Kind> {
+        self.link.kind()
+    }
+
     /// Admit a `panel_open` against the pending launch ticket before changing session state, then handle `m`.
     /// Returns the opened session id (so the caller can arm its window deadline) and the remaining effects.
     pub fn admit(&mut self, ticket: &mut Option<crate::launch::Ticket>, m: LinkMsg, own_open: bool, locked: bool) -> (Option<u64>, Vec<Effect>) {
@@ -252,9 +257,19 @@ impl Sessions {
         self.route(effects)
     }
 
-    /// Does an open palette session take the recording of the palette (its panel is not leaving)?
+    /// Does an open palette session take the recording of the palette (its window is verified and it is not leaving)?
     pub fn takes_voice(&self) -> bool {
         self.link.takes_voice()
+    }
+
+    /// Is the open session a palette whose window is gone (it only waits for the result of a command)?
+    pub fn palette_leaving(&self) -> bool {
+        self.link.palette_leaving()
+    }
+
+    /// Is a palette session open whose window is not verified yet? Then no recording starts (N1 of the review of 10c-1)
+    pub fn palette_pending(&self) -> bool {
+        self.link.palette_pending()
     }
 
     /// Push an event of the palette's recording to the open palette session. Nothing is sent without one, or once its panel
@@ -296,6 +311,7 @@ impl Sessions {
                                 v
                             }
                             Reply::Ok => wire::ok(),
+                            Reply::History(history) => wire::history_reply(history),
                             Reply::Read { source, text } => {
                                 wire::read_reply(if self.start.source == Source::Selection { source } else { self.start.source.as_str() }, text)
                             }

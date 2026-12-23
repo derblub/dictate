@@ -724,6 +724,70 @@ dictate-actions-panel  deny-src  fs::
 dictate-actions-panel  deny-src  File::open
 dictate-actions-panel  deny-src  OpenOptions
 
+# --- dictate-palette-panel: the window and the command executor of the palette (from block 10c-2), matching
+# `dictate-actions-panel`. It links GTK, niri and the shared socket types, is a client of `dictate-palette.sock` and of the
+# overlay's `ui.sock`, and runs what the user chose through the search path of the session (`dictate-gtk-kit::programs`).
+# It reads no configuration (`dictate-config`) and no key, links no HTTP or TLS crate and no provider client (`url` included:
+# the web search URL is filled in by the program, the panel only checks and opens it), and no program crate.
+dictate-palette-panel  deny  dictate
+dictate-palette-panel  deny  dictate-core
+dictate-palette-panel  deny  dictate-engines
+dictate-palette-panel  deny  dictate-finish
+dictate-palette-panel  deny  dictate-models
+dictate-palette-panel  deny  dictate-ai*
+dictate-palette-panel  deny  dictate-protocol
+dictate-palette-panel  deny  dictate-net
+dictate-palette-panel  deny  dictate-config
+dictate-palette-panel  deny  dictate-egui-kit
+dictate-palette-panel  deny  dictate-ui
+dictate-palette-panel  deny  dictate-settings
+dictate-palette-panel  deny  dictate-hotkey
+dictate-palette-panel  deny  dictate-text
+dictate-palette-panel  deny  dictate-actions
+dictate-palette-panel  deny  dictate-actions-panel
+dictate-palette-panel  deny  dictate-palette
+dictate-palette-panel  deny  dictate-diagnose
+dictate-palette-panel  deny  rustls*
+dictate-palette-panel  deny  socket2
+dictate-palette-panel  deny  http*
+dictate-palette-panel  deny  url
+dictate-palette-panel  deny  webpki-roots
+dictate-palette-panel  deny  reqwest
+dictate-palette-panel  deny  ureq*
+dictate-palette-panel  deny  hyper*
+dictate-palette-panel  deny  minreq*
+dictate-palette-panel  deny  attohttpc*
+dictate-palette-panel  deny  isahc*
+dictate-palette-panel  deny  curl*
+dictate-palette-panel  deny  openssl*
+dictate-palette-panel  deny  native-tls
+dictate-palette-panel  deny  tokio*
+dictate-palette-panel  deny  ring
+dictate-palette-panel  deny  whisper-rs*
+dictate-palette-panel  deny  ort
+dictate-palette-panel  deny  libpulse*
+dictate-palette-panel  deny  eframe
+dictate-palette-panel  deny  egui
+dictate-palette-panel  deny  wayland-*
+# Only the presentation processes link GTK and niri; neither the overlay, the service nor another panel links this one.
+dictate-ui  deny  dictate-palette-panel
+dictate-actions  deny  dictate-palette-panel
+dictate-actions-panel  deny  dictate-palette-panel
+dictate-gtk-panel  deny  dictate-palette-panel
+dictate-gtk-kit  deny  dictate-palette-panel
+# Source-level rules as for the text actions' panel: no stdlib networking and no direct file I/O in the sources of the panel
+# (the palette's files, the configuration and the history are read by the program; `std::fs` stays out of the executor).
+dictate-palette-panel  deny-src  std::net
+dictate-palette-panel  deny-src  TcpStream
+dictate-palette-panel  deny-src  TcpListener
+dictate-palette-panel  deny-src  UdpSocket
+dictate-palette-panel  deny-src  SocketAddr
+dictate-palette-panel  deny-src  ToSocketAddrs
+dictate-palette-panel  deny-src  std::fs
+dictate-palette-panel  deny-src  fs::
+dictate-palette-panel  deny-src  File::open
+dictate-palette-panel  deny-src  OpenOptions
+
 # --- dictate-palette: the command palette as a program of its own (from block 10b-1). The same limits as `dictate-actions`: the
 # shared leaf crates (`dictate-ai`, `dictate-guard`, `dictate-socket`) and never dictation, its internals, the configuration
 # or the wire types of dictation, another tool, a UI or compositor library or either of the two window programs (section

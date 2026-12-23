@@ -80,8 +80,6 @@ pub enum Msg {
     Quit,
     FieldText(dictate_guard::SecretText),
     FieldFocus,
-    PalChanged,
-    Vanished(u64),
     ChildExited(u32),
     TicketExpired(u32),
     WindowDeadline(u64),
@@ -89,10 +87,6 @@ pub enum Msg {
     Diag(crate::diag::DiagMsg),
     /// Medien pausieren: Zeitgeber und Ergebnisse der Bus-Aufrufe (`mpris.rs`)
     Media(crate::mpris::MediaMsg),
-    /// Befehlspalette: Öffnen, Antworten des Daemons, Ergebnis der Ausführung (`pal.rs`)
-    Pal(crate::pal::PalMsg),
-    /// `palette.timeout_ms` des Daemons (Frist von `pal_ask`, beim Verbinden und nach jeder Änderung der Config)
-    PalAskTimeout(u64),
     /// Boot-Hinweis: Antwort auf `diag_boot_hint` (`diag::boot_hint`, Hilfsthread)
     BootHint(crate::ui::boot_hint::Answer),
     /// Klick auf einen anklickbaren Hinweis im Overlay (Modell- oder Boot-Hinweis)
@@ -342,9 +336,6 @@ fn send_config(sock: &Path, tx: &async_channel::Sender<Msg>) {
                 let _ = tx.send_blocking(Msg::Limit(n));
             }
             let _ = tx.send_blocking(Msg::OutCfg(crate::ui::output::OutCfg::from_config_json(c)));
-            if let Some(ms) = c["palette"]["timeout_ms"].as_u64() {
-                let _ = tx.send_blocking(Msg::PalAskTimeout(ms));
-            }
             if let Some(ready) = r.extra.get("model_ready").and_then(|v| v.as_bool()) {
                 let hint = r.extra.get("model_hint").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string);
                 let _ = tx.send_blocking(Msg::ModelReady { ready, hint });

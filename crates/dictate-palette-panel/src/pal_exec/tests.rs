@@ -188,8 +188,8 @@ fn failed(r: &Run, part: &str) {
     assert_eq!(r.chosen, 0);
 }
 
-fn search_prefs() -> ExecPrefs {
-    ExecPrefs { web_search_url: "https://duckduckgo.com/?q={query}".into(), ..ExecPrefs::default() }
+fn search_prefs() -> ExecOptions {
+    ExecOptions { web_search_url: "https://duckduckgo.com/?q={query}".into(), ..ExecOptions::default() }
 }
 
 fn ok(r: &Run) {
@@ -411,7 +411,7 @@ fn launch_app_starts_the_resolved_program() {
         (vec!["kitty".to_string()], vec![exe(&dir, "kitty")]),
         (vec![exe(&dir, "kitty"), "--single-instance".into()], vec![exe(&dir, "kitty"), "--single-instance".into()]),
     ] {
-        let ctx = ExecCtx { confirmed: true, prefs: ExecPrefs { terminal, ..ExecPrefs::default() }, ..ExecCtx::default() };
+        let ctx = ExecCtx { confirmed: true, prefs: ExecOptions { terminal, ..ExecOptions::default() }, ..ExecCtx::default() };
         let mut h = Rec::new();
         ok(&exec_with(
             &cand(json!({"intent": "launch_app", "query": "x"}), json!({"kind": "app", "id": "f", "argv": ["firefox", "a"], "terminal": true}), "run"),
@@ -472,7 +472,7 @@ fn launch_app_refuses_what_it_cannot_check() {
     // ein eingetragenes Terminal, das fehlt, nennt seinen Namen (kein stiller Rückfall auf ein anderes)
     let mut h = Rec::new();
     let ctx =
-        ExecCtx { confirmed: true, prefs: ExecPrefs { terminal: vec!["missing-term".into(), "-e".into()], ..ExecPrefs::default() }, ..ExecCtx::default() };
+        ExecCtx { confirmed: true, prefs: ExecOptions { terminal: vec!["missing-term".into(), "-e".into()], ..ExecOptions::default() }, ..ExecCtx::default() };
     failed(
         &exec_with(
             &cand(json!({"intent": "launch_app", "query": "x"}), json!({"kind": "app", "id": "f", "argv": ["firefox"], "terminal": true}), "run"),
@@ -525,7 +525,7 @@ fn a_terminal_path_with_equals_cannot_start_in_a_folder() {
     // env läse `a=b` nach `--` als Zuweisung: ein solches Terminal startet ohne Ordner, mit Ordner nie
     let dir = bin_dir();
     let programs = Programs::with_dirs([dir.clone()]);
-    let ctx = ExecCtx { confirmed: true, prefs: ExecPrefs { terminal: vec!["a=b".into()], ..ExecPrefs::default() }, ..ExecCtx::default() };
+    let ctx = ExecCtx { confirmed: true, prefs: ExecOptions { terminal: vec!["a=b".into()], ..ExecOptions::default() }, ..ExecCtx::default() };
     let tmp = std::env::temp_dir().to_string_lossy().into_owned();
     let mut h = Rec::new();
     failed(
@@ -542,7 +542,7 @@ fn a_terminal_path_with_equals_cannot_start_in_a_folder() {
     ));
     assert_eq!(h.spawned, vec![vec![exe(&dir, "a=b"), exe(&dir, "firefox")]]);
     // als Befehl im Terminal ist `a=b` nur ein argv-Element des Terminals: erlaubt
-    let ctx = ExecCtx { confirmed: true, prefs: ExecPrefs { project_command: vec!["a=b".into()], ..ExecPrefs::default() }, ..ExecCtx::default() };
+    let ctx = ExecCtx { confirmed: true, prefs: ExecOptions { project_command: vec!["a=b".into()], ..ExecOptions::default() }, ..ExecCtx::default() };
     let mut h = Rec::new();
     ok(&exec_with(&cand(json!({"intent": "open_project", "query": "p"}), json!({"kind": "project", "path": tmp}), "run"), &ctx, &programs, &mut h));
     assert_eq!(h.spawned[0].last(), Some(&exe(&dir, "a=b")));
@@ -574,11 +574,11 @@ fn projects_folders_urls_and_searches() {
         assert_eq!(h.spawned, vec![in_project(&[want])], "{shell}");
     }
     // mit `palette.project_command`: dieser Befehl, aufgelöst zu einem absoluten Pfad, mit seinen Argumenten
-    let with_cmd = ExecCtx { prefs: ExecPrefs { project_command: vec!["claude".into(), "--continue".into()], ..search_prefs() }, ..ctx.clone() };
+    let with_cmd = ExecCtx { prefs: ExecOptions { project_command: vec!["claude".into(), "--continue".into()], ..search_prefs() }, ..ctx.clone() };
     let mut h = Rec::new();
     ok(&exec_with(&cand(json!({"intent": "open_project", "query": "p"}), json!({"kind": "project", "path": tmp}), "run"), &with_cmd, &programs, &mut h));
     assert_eq!(h.spawned, vec![in_project(&[exe(&dir, "claude"), "--continue".into()])]);
-    let missing = ExecCtx { prefs: ExecPrefs { project_command: vec!["missing".into()], ..search_prefs() }, ..ctx.clone() };
+    let missing = ExecCtx { prefs: ExecOptions { project_command: vec!["missing".into()], ..search_prefs() }, ..ctx.clone() };
     let mut h = Rec::new();
     failed(
         &exec_with(&cand(json!({"intent": "open_project", "query": "p"}), json!({"kind": "project", "path": tmp}), "run"), &missing, &programs, &mut h),
@@ -717,7 +717,7 @@ fn widgets_and_settings() {
     assert_eq!(s, vec![vec![exe(&dir, "rofi"), "-modi".into(), "emoji".into(), "-show".into(), "emoji".into()]]);
     // eingestellte Befehle (`palette.clipboard_command`, `palette.emoji_command`): über niri, nie als Kurzläufer
     let set = ExecCtx {
-        prefs: ExecPrefs { clipboard_command: vec!["copyq".into(), "toggle".into()], emoji_command: vec!["bemoji".into()], ..ExecPrefs::default() },
+        prefs: ExecOptions { clipboard_command: vec!["copyq".into(), "toggle".into()], emoji_command: vec!["bemoji".into()], ..ExecOptions::default() },
         ..ctx.clone()
     };
     for (widget, argv) in [("clipboard_history", vec![exe(&dir, "copyq"), "toggle".into()]), ("emoji", vec![exe(&dir, "bemoji")])] {
@@ -727,11 +727,11 @@ fn widgets_and_settings() {
         assert!(h.ran.is_empty() && h.ops.is_empty(), "{widget}");
     }
     // ein absoluter Pfad gilt ohne Suchpfad; ein fehlendes Programm wird nicht gestartet
-    let abs = ExecCtx { prefs: ExecPrefs { emoji_command: vec![exe(&dir, "bemoji"), "-t".into()], ..ExecPrefs::default() }, ..ctx.clone() };
+    let abs = ExecCtx { prefs: ExecOptions { emoji_command: vec![exe(&dir, "bemoji"), "-t".into()], ..ExecOptions::default() }, ..ctx.clone() };
     let mut h = Rec::new();
     ok(&exec_with(&cand(json!({"intent": "show_widget", "widget": "emoji"}), none(), "run"), &abs, &Programs::with_dirs([]), &mut h));
     assert_eq!(h.spawned, vec![vec![exe(&dir, "bemoji"), "-t".into()]]);
-    let missing = ExecCtx { prefs: ExecPrefs { clipboard_command: vec!["missing".into()], ..ExecPrefs::default() }, ..ctx.clone() };
+    let missing = ExecCtx { prefs: ExecOptions { clipboard_command: vec!["missing".into()], ..ExecOptions::default() }, ..ctx.clone() };
     let mut h = Rec::new();
     let r = exec_with(&cand(json!({"intent": "show_widget", "widget": "clipboard_history"}), none(), "run"), &missing, &programs, &mut h);
     failed(&r, "Program not found: missing");
@@ -756,12 +756,12 @@ fn widgets_and_settings() {
 #[test]
 fn panels_take_over_without_counting() {
     for (intent, want) in [
-        (json!({"intent": "ask", "question": "why?"}), Handoff::Ask { question: "why?".into() }),
-        (json!({"intent": "text_action", "action": "translate"}), Handoff::TextAction { action: "translate" }),
+        (json!({"intent": "ask", "question": "why?"}), Handoff::Ask { question: SecretText::new("why?".into()) }),
+        (json!({"intent": "text_action", "action": "translate"}), Handoff::TextAction { action: "translate".into() }),
         (json!({"intent": "explain_clipboard"}), Handoff::ExplainClipboard),
         (
             json!({"intent": "diagnose", "profile": "unit", "unit": "nginx"}),
-            Handoff::Diagnose { profile: Some("unit"), unit: Some("nginx".into()), container: None },
+            Handoff::Diagnose { profile: Some("unit".into()), unit: Some(SecretText::new("nginx".into())), container: None },
         ),
         (json!({"intent": "diagnose"}), Handoff::Diagnose { profile: None, unit: None, container: None }),
     ] {
@@ -810,4 +810,139 @@ fn argv_of_desktop_entries_is_bounded() {
     let programs = Programs::with_dirs([bin_dir()]);
     assert_eq!(programs.find("pactl").unwrap().path(), bin_dir().join("pactl"));
     assert!(programs.find("noexec").is_none());
+}
+
+/// The argv that the palette's reply carries (`Target::App.argv`, from a desktop entry) is **trusted**: the panel cannot
+/// re-derive it (it reads no desktop entry and no file, `deny-src std::fs`), so a program that the palette names runs with
+/// the arguments the palette names (`docs/interfaces/palette.md`, `docs/systemd-hardening.md`: the palette is trusted for
+/// argv; residual risk for the security review of block 10c-2). What the panel pins here is how it runs them: only through
+/// the search path (`Programs`, an absolute `Exe`), every element as an element of its own and never joined, quoted,
+/// expanded or handed to a shell, and nothing of it ever becomes `-c`.
+#[test]
+fn the_argv_of_the_palette_is_run_as_given_and_never_interpreted() {
+    let dir = bin_dir();
+    let programs = Programs::with_dirs([dir.clone()]);
+    let ctx = ExecCtx { confirmed: true, ..ExecCtx::default() };
+    let sh = exe(&dir, "sh");
+    let nasty = ["$(touch /tmp/pwned)", "`id`", "a b; c", "&&", "|", ">", "*", "~", "--", "-c", "\n"];
+    let mut argv = vec!["firefox".to_string()];
+    argv.extend(nasty.iter().map(|s| s.to_string()));
+    let mut h = Rec::new();
+    ok(&exec_with(
+        &cand(json!({"intent": "launch_app", "query": "x"}), json!({"kind": "app", "id": "f", "argv": argv, "terminal": false}), "run"),
+        &ctx,
+        &programs,
+        &mut h,
+    ));
+    let mut expected = vec![exe(&dir, "firefox")];
+    expected.extend(nasty.iter().map(|s| s.to_string()));
+    assert_eq!(h.spawned, vec![expected], "every element is one element of the argv, exactly as the palette gave it");
+    // a program that is a shell is run like any program of the search path, and its arguments stay the palette's: the
+    // trust is in the palette, the panel adds no `-c` and no joined text of its own
+    let mut h = Rec::new();
+    ok(&exec_with(
+        &cand(json!({"intent": "launch_app", "query": "x"}), json!({"kind": "app", "id": "f", "argv": ["sh", "script.sh"], "terminal": false}), "run"),
+        &ctx,
+        &programs,
+        &mut h,
+    ));
+    assert_eq!(h.spawned, vec![vec![sh.clone(), "script.sh".to_string()]]);
+    // the name of the program is resolved through the search path only: a path of the palette's own making is not
+    // followed (relative and `..` forms), and an unknown name has no fallback to a shell
+    for name in ["./sh", "../sh", "bin/sh", "sh/../sh", "/nonexistent/sh", "nosuch"] {
+        let mut h = Rec::new();
+        failed(
+            &exec_with(
+                &cand(json!({"intent": "launch_app", "query": "x"}), json!({"kind": "app", "id": "f", "argv": [name, "-c", "id"], "terminal": false}), "run"),
+                &ctx,
+                &programs,
+                &mut h,
+            ),
+            "Program not found",
+        );
+        assert!(h.nothing_done(), "{name}");
+    }
+    // the same in a terminal: the command is an element of its own after the terminal's own switches
+    let mut h = Rec::new();
+    ok(&exec_with(
+        &cand(json!({"intent": "launch_app", "query": "x"}), json!({"kind": "app", "id": "f", "argv": ["firefox", "a b"], "terminal": true}), "run"),
+        &ctx,
+        &programs,
+        &mut h,
+    ));
+    let spawned = &h.spawned[0];
+    let at = spawned.iter().position(|a| *a == exe(&dir, "firefox")).expect("the resolved command is an element");
+    assert_eq!(spawned[at + 1], "a b", "{spawned:?}");
+    assert!(!spawned.iter().any(|a| a == "-c" || a.ends_with("/sh") && a != &exe(&dir, "sh")), "{spawned:?}");
+}
+
+/// A host that ends the session right after its first `run` or after the first `chosen`: the step that waited
+struct Ending<'a> {
+    inner: Rec,
+    ended: &'a std::sync::atomic::AtomicBool,
+}
+
+impl Host for Ending<'_> {
+    fn windows(&mut self) -> Result<Vec<u64>, String> {
+        self.inner.windows()
+    }
+    fn workspaces(&mut self) -> Result<Vec<u64>, String> {
+        self.inner.workspaces()
+    }
+    fn focused_window(&mut self) -> Result<Option<u64>, String> {
+        self.inner.focused_window()
+    }
+    fn niri(&mut self, op: NiriOp) -> Result<(), String> {
+        self.inner.niri(op)
+    }
+    fn spawn(&mut self, launch: Launch) -> Result<(), String> {
+        self.inner.spawn(launch)
+    }
+    fn run(&mut self, exe: &Exe, args: &[&str]) -> RunResult {
+        let r = self.inner.run(exe, args);
+        self.ended.store(true, std::sync::atomic::Ordering::SeqCst);
+        r
+    }
+}
+
+/// Review of PR 110, finding 1 (recheck): the session that ends while a step waits stops the next step. The logout waits
+/// for `pal_chosen` and does not send `Quit` afterwards; a volume step that waited for the reading does not set it; and
+/// without the end, the same steps run.
+#[test]
+fn a_step_after_a_wait_does_not_run_when_the_session_ended_meanwhile() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let ctx = ExecCtx { prior_focus: Some(1), prefs: search_prefs(), confirmed: true };
+    let programs = Programs::with_dirs([bin_dir()]);
+    // logout: `pal_chosen` is the wait; the session ends during it
+    let ended = AtomicBool::new(false);
+    let mut host = Guarded::new(Rec::new(), &ended);
+    let log = host.inner.log.clone();
+    let out = execute(&cand(json!({"intent": "logout"}), none(), "confirm"), &ctx, &programs, &mut host, &mut || {
+        log.borrow_mut().push("chosen".into());
+        ended.store(true, Ordering::SeqCst);
+    });
+    assert!(matches!(&out, Outcome::Failed(m) if m.contains("Logging out")), "{out:?}");
+    assert_eq!(*log.borrow(), vec!["chosen".to_string()], "no Quit after the end");
+    // the same without the end: Quit goes out
+    let ended = AtomicBool::new(false);
+    let mut host = Guarded::new(Rec::new(), &ended);
+    let log = host.inner.log.clone();
+    let out = execute(&cand(json!({"intent": "logout"}), none(), "confirm"), &ctx, &programs, &mut host, &mut || log.borrow_mut().push("chosen".into()));
+    assert_eq!(out, Outcome::Done(None));
+    assert_eq!(*log.borrow(), vec!["chosen".to_string(), "Quit".to_string()]);
+    // volume: the reading is the wait, the setting must not follow
+    let reading = "Volume: front-left: 62259 /  95% / -1.34 dB,   front-right: 58982 /  90% / -2.75 dB\n";
+    let ended = AtomicBool::new(false);
+    let mut inner = Rec::new();
+    inner.replies.push_back(RunResult::Ok(reading.into()));
+    let mut host = Guarded::new(Ending { inner, ended: &ended }, &ended);
+    let out = execute(&cand(json!({"intent": "volume", "step": 3}), none(), "run"), &ctx, &programs, &mut host, &mut || {});
+    assert!(matches!(out, Outcome::Failed(_)), "{out:?}");
+    assert_eq!(host.inner.inner.ran.len(), 1, "only the reading ran: {:?}", host.inner.inner.ran);
+    // a window that was listed before the end is not closed after it
+    let ended = AtomicBool::new(true);
+    let mut host = Guarded::new(Rec::new(), &ended);
+    let out = execute(&cand(json!({"intent": "close_window"}), json!({"kind": "window", "id": 2}), "run"), &ctx, &programs, &mut host, &mut || {});
+    assert!(matches!(out, Outcome::Failed(_)));
+    assert!(host.inner.ops.is_empty() && host.inner.spawned.is_empty() && host.inner.ran.is_empty());
 }
