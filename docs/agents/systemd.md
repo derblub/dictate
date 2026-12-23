@@ -53,7 +53,8 @@ diagnosis (block 11b: `dictate-diagnose open --from-overlay`, `dictate-diagnose-
   `systemd/private` in beiden Läufen „nicht da“); das ist die eine bewusste Ausnahme von „System- und Session-Bus privat“.
   (9) `dictate-diagnose.service` (Phase 1, Block 11a) hat bewusst **nicht** die Härtung der drei Programme, sondern genau die
   Optionen von `dictate.service` (seit Block 11b samt `LimitCORE=0`), dazu `PartOf=dictate.service` und einen eigenen Zustandsordner; `tests/systemd_units.rs`
-  hält das fest. Jede andere Abweichung ändert die Rechte der Proben und braucht `programs.py` vorher und nachher. Das echte
+  hält das fest. `RestartMode=direct` in `dictate.service` (Block 11c) gehört dazu: ohne die Zeile beendet jeder automatische
+  Neustart nach einem Absturz die Diagnose (`tests/systemd/restart_loop.py`, 30 s, eigener User-Manager). Jede andere Abweichung ändert die Rechte der Proben und braucht `programs.py` vorher und nachher. Das echte
   Programm nie im Test mit `diag_collect`, `diag_units` oder `diag_boot_hint` ansprechen (es läse das echte System): unter der
   Unit laufen die Test-Binaries mit Fixtures.
 

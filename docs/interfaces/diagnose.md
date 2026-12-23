@@ -128,6 +128,7 @@ Dictation and the program must read the same file:
 - The session lives in the program, not in dictation. A forwarded `diag_clear` is not repeated by dictation; the panel and the
   overlay therefore send theirs directly (below). `dictate-diagnose.service` is part of `dictate.service`
   (`PartOf=`): stopping or restarting dictation ends the program and with it the report.
+  An automatic restart after a crash of dictation does not (`RestartMode=direct`).
 - A program started by hand (`serve --socket`) and ended by a signal does not wait for a running probe: the probe, a read-only
   program, ends by itself. Under the unit systemd ends it together with the program.
 - When no reply comes, the reply is `{"ok": false, "error": <the text of the case>}`:

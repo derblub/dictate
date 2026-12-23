@@ -11,6 +11,9 @@ Type=simple
 ExecStart=%h/.cargo/bin/dictate daemon
 Restart=on-failure
 RestartSec=2
+# An automatic restart after a crash does not pass through "inactive": units that are PartOf= this one (the diagnosis) keep
+# running while dictation crashes in a loop, which is when they are needed. A stop or restart by hand still ends them.
+RestartMode=direct
 
 # Hardening. Only options that need no namespace: in a user manager every file system option (ProtectSystem,
 # ProtectHome, PrivateTmp, ProtectKernel*, ...) and ProtectClock and ProtectHostname put the service into a mount or

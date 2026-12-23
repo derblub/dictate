@@ -52,11 +52,15 @@ fn service(name: &str) -> Vec<(String, String)> {
     out
 }
 
-/// The hardening: every `[Service]` line except how the program starts (`Type`, `ExecStart`, `Restart`, `RestartSec`), as
+/// The hardening: every `[Service]` line except how the program starts (`Type`, `ExecStart`, `Restart`, `RestartSec`, `RestartMode`), as
 /// `key=value` in the order of the file. The order counts: the two `SystemCallFilter` lines are an allow-list and a
 /// deny-list on top of it only in this order, and swapped they deny nothing that matters (review of block 10b-1, N1).
 fn hardening(name: &str) -> Vec<String> {
-    service(name).into_iter().filter(|(k, _)| !["Type", "ExecStart", "Restart", "RestartSec"].contains(&k.as_str())).map(|(k, v)| format!("{k}={v}")).collect()
+    service(name)
+        .into_iter()
+        .filter(|(k, _)| !["Type", "ExecStart", "Restart", "RestartSec", "RestartMode"].contains(&k.as_str()))
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect()
 }
 
 /// The hardening of `dictate-actions.service` (block 9), as a literal list: a change here is a decision of its own, made in
@@ -185,6 +189,14 @@ fn the_diagnosis_is_part_of_dictation() {
     let unit: Vec<&str> = text.lines().skip_while(|l| *l != "[Unit]").skip(1).take_while(|l| !l.starts_with('[')).collect();
     let deps: Vec<&&str> = unit.iter().filter(|l| ["PartOf=", "Requires=", "Wants=", "BindsTo=", "Requisite="].iter().any(|k| l.starts_with(k))).collect();
     assert_eq!(deps, [&"Requires=dictate-diagnose.socket", &"PartOf=dictate.service"]);
+}
+
+/// Without `RestartMode=direct` every automatic restart of a crashing daemon would end the diagnosis through `PartOf=`, just
+/// when it is needed (review of PR 112). `tests/systemd/restart_loop.py` shows both in a user manager of its own.
+#[test]
+fn a_crash_loop_of_dictation_leaves_the_diagnosis_alone() {
+    let start: Vec<String> = service("dictate").into_iter().filter(|(k, _)| k.starts_with("Restart")).map(|(k, v)| format!("{k}={v}")).collect();
+    assert_eq!(start, ["Restart=on-failure", "RestartSec=2", "RestartMode=direct"]);
 }
 
 /// In a user manager each of these puts the unit into a mount or user namespace: `findmnt` and `lsblk` then report another

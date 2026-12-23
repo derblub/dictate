@@ -7,8 +7,8 @@
 Description=dictate - Linux diagnosis (dictate-diagnose)
 Requires=dictate-diagnose.socket
 After=dictate-diagnose.socket
-# Stops and restarts with dictation: a report in memory does not outlive the program that showed it. The next request
-# starts the program again over its socket.
+# Stops and restarts with dictation: a stop or restart by hand also ends a report in memory. The next request starts the
+# program again over its socket. An automatic restart after a crash of dictation leaves it running (RestartMode=direct there).
 PartOf=dictate.service
 
 [Service]
