@@ -1483,6 +1483,15 @@ use the documented diagnosis request before the diagnosis leaves.
         converted by `HandoffKind::check` before it is sent; `ExecOptions` is the old `ExecPrefs` (the name contained `fs::`).
       - Found in the nested run: removing a glib source that already fired panics; the panel's deadline timer is now `Deadline`
         (test `a_deadline_that_fired_is_cancelled_without_a_panic`).
+      - Follow-up to the two independent reviews of PR 110 (head `fa37f0c` and after): commands run only for a verified,
+        not revoked session and every side effect goes through `Guarded` (a step after a wait does not run once the session
+        ended); hiding the window sends `leaving` (dictation and output free at once, no second release, the three shortcuts
+        end a leaving session); while the palette opens, shortcuts only stop (`stop`, never a start) or are refused,
+        including a start that no state event has answered and finalizing; a real loss of the focus hangs up at once;
+        the last 50 inputs are kept in the overlay's memory (`shown` reply, `leaving` with `text`), so the history works across
+        openings; one deadline from connect to read with a non-blocking connect (no thread left behind); confined paths only in
+        test mode. Not run in isolation (they use the user manager or the live desktop): the second wayland round
+        `DICTATE_UI_UNDER_UNIT=1`, `tests/systemd/probe.py dictate-ui`, `tests/systemd/programs.py` and `--panel-only`.
     - *Files:* `Cargo.toml`, `crates/dictate-palette-panel/**`, `crates/dictate-palette/src/main.rs`,
       `crates/dictate-ui/src/{lib,cmdpal*,pal_*}.rs`, `crates/dictate-ui/src/bin/dictate-ui/{main,app,panel,niri,link,
       primary,launch,pal*}.rs`, `niri/dictate-binds.kdl`, `scripts/{deps-policy.txt,check.sh,install.sh}`,
