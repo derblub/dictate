@@ -32,8 +32,8 @@ use super::common::{commands, is_silent_no_match, plain_text_probe, single, tabl
 use super::json;
 use super::output::{Part, Status};
 use super::text::{cut_to_bytes, human_bytes};
-use crate::diagnose::pseudo::Category;
-use crate::diagnose::run::Keep;
+use crate::pseudo::Category;
+use crate::run::Keep;
 use serde_json::Value;
 
 fn str_field(v: &Value, key: &str) -> String {

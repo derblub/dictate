@@ -93,7 +93,7 @@
 //! nur mit `=` oder als CLI-Option. Die 13 gekürzten Zeilen sind `audit proctitle=<hex>` mit zufälligem Hex, das keinen
 //! Text ergibt (wird ganz entfernt). Aus der ersten Messung: `InvocationID=<hex>` und `ViewPortOut=2211x1963+0+0` (35
 //! Zeilen) sind seit damals frei (Hex bzw. Maße hinter einem Bezeichner, Test `hex_behind_an_identifier_is_like_hex_alone`
-//! in `secrets.rs`), `user-1000.journal` bleibt stehen (Platzhalter-Formen im Rohtext, siehe [`crate::diagnose::pseudo`]).
+//! in `secrets.rs`), `user-1000.journal` bleibt stehen (Platzhalter-Formen im Rohtext, siehe [`crate::pseudo`]).
 
 use super::probes::boot::secret_param_name;
 use super::probes::units::program_of;
@@ -441,8 +441,8 @@ fn execve_args(line: &str, count: &mut usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diagnose::probes::{Part, Status};
-    use crate::diagnose::pseudo::Identity;
+    use crate::probes::{Part, Status};
+    use crate::pseudo::Identity;
 
     fn session() -> Pseudonyms {
         Pseudonyms::new(Identity { user: "anna".into(), home: "/home/anna".into(), hostname: "werkbank".into(), keep_dirs: vec![], ..Default::default() }, true)
@@ -617,11 +617,11 @@ mod tests {
     #[test]
     fn false_alarm_corpus() {
         let files = [
-            ("journal", include_str!("../../tests/diagnose/corpus/journal.txt")),
-            ("docker", include_str!("../../tests/diagnose/corpus/docker.txt")),
-            ("systemd", include_str!("../../tests/diagnose/corpus/systemd.txt")),
-            ("logmode", include_str!("../../tests/diagnose/corpus/logmode.txt")),
-            ("structured", include_str!("../../tests/diagnose/corpus/structured.txt")),
+            ("journal", include_str!("../../../tests/diagnose/corpus/journal.txt")),
+            ("docker", include_str!("../../../tests/diagnose/corpus/docker.txt")),
+            ("systemd", include_str!("../../../tests/diagnose/corpus/systemd.txt")),
+            ("logmode", include_str!("../../../tests/diagnose/corpus/logmode.txt")),
+            ("structured", include_str!("../../../tests/diagnose/corpus/structured.txt")),
         ];
         let all = std::env::var_os("DICTATE_CORPUS_ALL").is_some();
         let mut got = Vec::new();

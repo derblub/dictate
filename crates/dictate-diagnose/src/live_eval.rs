@@ -48,7 +48,7 @@
 //! aussieht (keine „not installed“-Abschnitte).
 
 // Testordner (DICTATE_TEST_ROOT): dieselbe Regel wie die Integrationstests und scripts/test-root.sh
-#[path = "../../tests/test_root/mod.rs"]
+#[path = "../../../tests/test_root/mod.rs"]
 mod test_root;
 
 use super::ai::{ask_diagnosis, DiagRequest, SectionLines};
@@ -645,7 +645,7 @@ fn build(case: &Case) -> Built {
     let w = World::new(&format!("live-{}", case.name));
     (case.setup)(&w);
     let plan = Plan::new(case.profile, &(case.args)()).expect("the plan of the case");
-    let mut s = Session::new(identity(), true, ReportBudget::from_kib(crate::diagnose::config::DEFAULT_REPORT_KIB).unwrap());
+    let mut s = Session::new(identity(), true, ReportBudget::from_kib(crate::config::DEFAULT_REPORT_KIB).unwrap());
     s.collect_steps(&CollectLock::new(), &w.ctx, &w.cancel, Some(case.profile), plan.selected_steps(), &CollectParams::default(), &mut |_| {})
         .unwrap_or_else(|e| panic!("case {}: {e}", case.id));
     let report = s.report();

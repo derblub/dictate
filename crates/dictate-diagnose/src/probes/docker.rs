@@ -35,7 +35,7 @@ use super::common::{commands, plain_text_probe, single, table};
 use super::json;
 use super::output::{ListedContainer, Part, Status};
 use super::text::{clean, collapse_repeats, cut_to_bytes, human_bytes, LineFormat};
-use crate::diagnose::run::Keep;
+use crate::run::Keep;
 use serde_json::Value;
 
 const PORTS_CHARS: usize = 60;

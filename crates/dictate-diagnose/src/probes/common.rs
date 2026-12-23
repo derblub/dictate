@@ -31,9 +31,9 @@ use super::collect::{Cmd, ProbeResult, Run};
 use super::output::{Part, Status};
 use super::resolve;
 use super::text::{collapse_repeats, cut_to_bytes, human_bytes, LineFormat};
-use crate::diagnose::argv::{expand_probe, Argv, Bindings};
-use crate::diagnose::probe::{Probe, Since};
-use crate::diagnose::run::Keep;
+use crate::argv::{expand_probe, Argv, Bindings};
+use crate::probe::{Probe, Since};
+use crate::run::Keep;
 
 /// Löst alle Parameter der Probe gegen die echten Listen auf und liefert die Werte für die argv-Vorlagen. Was
 /// aufgelöst wurde, steht in `run.out.resolved`. Ein Parameter, der auf nichts oder auf mehreres passt, ist
@@ -116,7 +116,7 @@ pub fn log_part(run: &mut Run, cmd: &Cmd, format: LineFormat, label: &str, budge
 /// Hat der Befehl nichts gefunden? Leere Ausgabe, Exit-Code 1 und keine Meldung (so enden `journalctl --grep` und
 /// `findmnt -t` ohne Treffer).
 pub fn is_silent_no_match(cmd: &Cmd) -> bool {
-    use crate::diagnose::run::Exit;
+    use crate::run::Exit;
     cmd.stdout.iter().all(|b| b.is_ascii_whitespace()) && cmd.exit == Some(Exit::Code(1)) && cmd.stderr.iter().all(|b| b.is_ascii_whitespace())
 }
 

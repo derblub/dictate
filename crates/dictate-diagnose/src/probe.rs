@@ -662,7 +662,7 @@ impl std::error::Error for ProbeError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diagnose::test_support::{examples, full_probes, rejected};
+    use crate::test_support::{examples, full_probes, rejected};
     use serde_json::json;
     use std::collections::BTreeSet;
 

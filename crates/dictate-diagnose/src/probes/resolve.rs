@@ -50,10 +50,10 @@ use super::fs::Fs;
 use super::json;
 use super::output::{ProbeOutput, Status};
 use super::time::Clock;
-use crate::diagnose::argv::{resolution, Command, ResolvedUnit};
-use crate::diagnose::catalog::Term;
-use crate::diagnose::probe::{BootOffset, ContainerRef, PingTarget, UnitRef};
-use crate::diagnose::run::Keep;
+use crate::argv::{resolution, Command, ResolvedUnit};
+use crate::catalog::Term;
+use crate::probe::{BootOffset, ContainerRef, PingTarget, UnitRef};
+use crate::run::Keep;
 
 /// Wie viel eine Liste der Auflösung höchstens liefern darf (Bytes).
 pub const LIST_LIMIT: usize = 512 * 1024;
@@ -190,7 +190,7 @@ fn units<'c>(run: &'c mut Run, user: bool) -> &'c Result<Vec<UnitEntry>, Resolve
 
 /// Hat der Begriff schon einen Unit-Typ als Endung (`docker.socket`)?
 fn has_unit_type(term: &str) -> bool {
-    term.rsplit_once('.').is_some_and(|(_, kind)| crate::diagnose::catalog::UNIT_TYPES.contains(&kind))
+    term.rsplit_once('.').is_some_and(|(_, kind)| crate::catalog::UNIT_TYPES.contains(&kind))
 }
 
 fn shown_list(names: &[&str]) -> String {

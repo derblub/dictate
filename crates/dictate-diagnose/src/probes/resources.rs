@@ -33,7 +33,7 @@ use super::common::{commands, journal_probe, table};
 use super::json;
 use super::output::{Part, Status};
 use super::text::{clean, cut_to_bytes, human_bytes};
-use crate::diagnose::run::Keep;
+use crate::run::Keep;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io;

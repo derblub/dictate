@@ -30,7 +30,7 @@
 use super::output::{Filter, ProbeOutput, Status};
 use super::testkit::{arm, at, boots_json, journal_line, now, us, Arm, World};
 use super::time::{parse_iso, DAY};
-use crate::diagnose::argv::Program;
+use crate::argv::Program;
 use std::fs;
 use std::time::Duration;
 
@@ -42,7 +42,7 @@ const CID_DB: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0ffeeddccbbaa99887766554433
 fn assert_sane(out: &ProbeOutput) {
     let text = out.text();
     assert!(!text.contains("may not open"), "{}: {text}", out.probe);
-    let spec = crate::diagnose::catalog::spec(out.probe).unwrap();
+    let spec = crate::catalog::spec(out.probe).unwrap();
     assert!(text.len() <= spec.limit_bytes, "{}: {} bytes exceed the limit of {}", out.probe, text.len(), spec.limit_bytes);
     assert!(std::str::from_utf8(text.as_bytes()).is_ok());
     assert!(!text.chars().any(|c| c.is_control() && c != '\n' && c != '\t'), "{}: control characters in the text", out.probe);
@@ -532,7 +532,7 @@ fn temps_tail_without_a_configured_logger_says_so_and_reads_nothing() {
     assert!(matches!(&out.status, Status::Unavailable(m) if m.contains("no temperature log is set up")), "{:?}", out.status);
     assert!(!out.text().contains("2026-11-04"), "{}", out.text());
     // die Lese-Liste der Probe erlaubt ohne Ordner nichts, auch nicht unter der Wurzel
-    let spec = crate::diagnose::catalog::spec("temps_tail").unwrap();
+    let spec = crate::catalog::spec("temps_tail").unwrap();
     let fs = super::fs::Fs::for_spec(&w.ctx.paths, spec);
     assert!(!fs.allows_file(&root.join("templog/temps-2026-11-04.csv")));
     assert!(!fs.allows_file(&root.join("temps-2026-11-04.csv")));
@@ -1101,7 +1101,7 @@ fn docker_state_rejects_invented_ambiguous_and_short_ids() {
     w.fake(Program::Docker, &[arm("ps -a --no-trunc", docker_list()), arm("inspect", "SHOULD NOT RUN")]);
     for (term, needle) in [("nope", "no container matches"), ("dataroom", "matches several containers"), ("--all", ""), ("a1b", "no container matches")] {
         if needle.is_empty() {
-            assert!(crate::diagnose::probe::parse_validated(&format!(r#"{{"probe":"docker_state","container":"{term}"}}"#)).is_err());
+            assert!(crate::probe::parse_validated(&format!(r#"{{"probe":"docker_state","container":"{term}"}}"#)).is_err());
             continue;
         }
         let out = w.collect(&format!(r#"{{"probe":"docker_state","container":"{term}"}}"#));
@@ -1325,7 +1325,7 @@ fn net_reach_needs_confirmation_and_a_configured_target() {
     let w = World::new("reach");
     w.fake(Program::Ping, &[arm("-c 3 -W 1 -- nas.example.org", "PING nas.example.org (192.0.2.10) 56(84) bytes of data.\n\n--- nas.example.org ping statistics ---\n3 packets transmitted, 0 received, 100% packet loss, time 2050ms\n").exit(1)]);
     // Ohne Bestätigung läuft nichts
-    let probe = crate::diagnose::probe::parse_validated(r#"{"probe":"net_reach","target":"nas"}"#).unwrap();
+    let probe = crate::probe::parse_validated(r#"{"probe":"net_reach","target":"nas"}"#).unwrap();
     let mut collector = super::collect::Collector::new(&w.ctx, &w.cancel);
     let out = collector.collect(&probe, super::collect::CollectOptions::new(Duration::from_secs(10)));
     assert_eq!(out.status, Status::NeedsConfirmation);
@@ -1784,9 +1784,9 @@ fn recording_world(tag: &str) -> (World, std::path::PathBuf) {
 
 /// Die festen Elemente, die mit `-` beginnen dürfen: alle Literale der Vorlagen und die Anfänge der eingesetzten Optionen.
 fn allowed_dash_elements() -> std::collections::BTreeSet<String> {
-    use crate::diagnose::argv::{resolution, Arg, Exec};
+    use crate::argv::{resolution, Arg, Exec};
     let mut set = std::collections::BTreeSet::new();
-    let mut add = |c: &crate::diagnose::argv::Command| {
+    let mut add = |c: &crate::argv::Command| {
         for a in c.args {
             if let Arg::Lit(l) = a {
                 if l.starts_with('-') {
@@ -1795,7 +1795,7 @@ fn allowed_dash_elements() -> std::collections::BTreeSet<String> {
             }
         }
     };
-    for spec in crate::diagnose::catalog::all() {
+    for spec in crate::catalog::all() {
         if let Exec::Commands(cs) = spec.exec {
             cs.iter().for_each(&mut add);
         }
@@ -1806,7 +1806,7 @@ fn allowed_dash_elements() -> std::collections::BTreeSet<String> {
 
 #[test]
 fn no_argument_that_starts_with_a_dash_ever_comes_from_a_parameter() {
-    use crate::diagnose::probe::Probe;
+    use crate::probe::Probe;
     use std::os::unix::fs::PermissionsExt;
     let (w, log) = recording_world("argv-dash");
     // Hostile Listen: Namen mit `-`, Zahlen, Pfade; nur `user.service` und `web` sind brauchbar
@@ -1834,7 +1834,7 @@ fn no_argument_that_starts_with_a_dash_ever_comes_from_a_parameter() {
         r#"{"probe":"coredumps","since":"1h"}"#,
     ]
     .iter()
-    .map(|j| crate::diagnose::probe::parse_validated(j).unwrap())
+    .map(|j| crate::probe::parse_validated(j).unwrap())
     .collect();
     let mut collector = super::collect::Collector::new(&w.ctx, &w.cancel);
     for p in &probes {
@@ -1862,7 +1862,7 @@ fn no_argument_that_starts_with_a_dash_ever_comes_from_a_parameter() {
 
 #[test]
 fn every_probe_survives_an_empty_world_and_stays_within_its_limit() {
-    use crate::diagnose::test_support::full_probes;
+    use crate::test_support::full_probes;
     let w = World::new("empty-world");
     let mut collector = super::collect::Collector::new(&w.ctx, &w.cancel);
     for probe in full_probes() {
@@ -1876,7 +1876,7 @@ fn every_probe_survives_an_empty_world_and_stays_within_its_limit() {
 
 #[test]
 fn every_command_probe_survives_garbage_output() {
-    use crate::diagnose::test_support::full_probes;
+    use crate::test_support::full_probes;
     use std::os::unix::fs::PermissionsExt;
     let w = World::new("garbage");
     // Ein Fake für jedes Programm: 3 MB Unsinn mit Steuerzeichen, Escape-Folgen, NUL, ungültigem UTF-8 und riesigen Zeilen
@@ -1914,7 +1914,7 @@ fn deadlines_cancel_and_zero_budget() {
     let original = fs::read_to_string(&hang).unwrap();
     fs::write(&hang, original.replace("case \"$args\" in\n", "case \"$args\" in\n  *\"--boot=-1\"*) exec sleep 30;;\n")).unwrap();
     fs::set_permissions(&hang, fs::Permissions::from_mode(0o755)).unwrap();
-    let probe = crate::diagnose::probe::parse_validated(r#"{"probe":"boot_end","boot":-1,"lines":50}"#).unwrap();
+    let probe = crate::probe::parse_validated(r#"{"probe":"boot_end","boot":-1,"lines":50}"#).unwrap();
     let mut collector = super::collect::Collector::new(&w.ctx, &w.cancel);
     let started = std::time::Instant::now();
     let out = collector.collect(&probe, super::collect::CollectOptions::new(Duration::from_millis(400)));

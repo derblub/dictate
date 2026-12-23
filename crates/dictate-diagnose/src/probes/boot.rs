@@ -35,9 +35,9 @@ use super::output::{Filter, ListedBoots, Part, PreviousBoot, Status};
 use super::resolve::{self, BootEntry};
 use super::text::{clean, collapse_repeats, cut_to_bytes, human_bytes, without_partial_first_line, LineFormat};
 use super::time::{format_duration, parse_iso_prefix, Clock};
-use crate::diagnose::argv::{expand_probe, Bindings};
-use crate::diagnose::probe::{BootOffset, Lines, Probe};
-use crate::diagnose::run::Keep;
+use crate::argv::{expand_probe, Bindings};
+use crate::probe::{BootOffset, Lines, Probe};
+use crate::run::Keep;
 use std::io;
 use std::path::{Path, PathBuf};
 

@@ -25,10 +25,10 @@
 // Program grant you additional permission to convey the resulting work.
 
 //! Die Proben v1 (Aufgabe 3 in `PLAN-diagnose.md`): je Probe des Katalogs die argv aus den Parametern, das Ausführen
-//! (über [`crate::diagnose::run`]) oder Lesen in Rust (feste Pfade, Pfadbasis austauschbar), der Parser, das Kürzen auf
+//! (über [`crate::run`]) oder Lesen in Rust (feste Pfade, Pfadbasis austauschbar), der Parser, das Kürzen auf
 //! die Grenze und die probenspezifische Schwärzung.
 //!
-//! **Einstieg:** [`Collector`] (Kontext, Abbruch, Zwischenspeicher der Auflösung) führt eine [`crate::diagnose::Probe`]
+//! **Einstieg:** [`Collector`] (Kontext, Abbruch, Zwischenspeicher der Auflösung) führt eine [`crate::Probe`]
 //! mit [`Collector::collect`] aus und liefert immer eine [`ProbeOutput`]: Teile mit Text, Status, Hinweise, was lokal
 //! aufgelöst wurde, die Schwärzungen der Probe selbst und die Zahlen für den Kopf des Abschnitts. Das ist die Schnittstelle
 //! für den allgemeinen Geheimnis-Filter und das Pseudonymisieren (Aufgabe 4: arbeitet auf [`Part::text`] und beachtet
@@ -97,7 +97,7 @@ pub use fs::{ProbePaths, DEFAULT_TEMP_LOG_DIR};
 pub use output::{Filter, Listed, ListedBoots, ListedContainer, ListedUnit, Part, PreviousBoot, ProbeOutput, Redaction, Status, KERNEL_CMDLINE_MARK};
 pub use time::Clock;
 
-use crate::diagnose::probe::Probe;
+use crate::probe::Probe;
 
 /// Ruft die Funktion der Probe auf.
 pub(crate) fn dispatch(run: &mut Run) -> ProbeResult {

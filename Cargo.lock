@@ -729,6 +729,7 @@ dependencies = [
  "dictate-ai",
  "dictate-config",
  "dictate-core",
+ "dictate-diagnose",
  "dictate-engines",
  "dictate-finish",
  "dictate-gtk-kit",
@@ -834,6 +835,22 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "tracing",
+]
+
+[[package]]
+name = "dictate-diagnose"
+version = "0.4.0"
+dependencies = [
+ "dictate-ai",
+ "dictate-guard",
+ "dictate-socket",
+ "dirs",
+ "libc",
+ "serde",
+ "serde_json",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

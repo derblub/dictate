@@ -49,7 +49,7 @@
 //!
 //! **Docker: Container, die nicht laufen.** `docker_state` und `docker_logs` brauchen einen Container; welcher, steht erst
 //! nach `docker_ps` fest. Darum gibt es den Schritt [`Step::ProblemContainers`]: er wartet auf die Liste von `docker_ps`
-//! ([`crate::diagnose::probes::Listed::containers`], aus derselben Ausgabe wie der Abschnitt im Bericht) und hängt je
+//! ([`crate::probes::Listed::containers`], aus derselben Ausgabe wie der Abschnitt im Bericht) und hängt je
 //! Container, dessen `State` nicht `running` ist, `docker_state` und `docker_logs` an. Geordnet nach Schwere (neu startend,
 //! tot, mit Fehler beendet, angehalten, erzeugt, mit Code 0 beendet), höchstens [`MAX_PROBLEM_CONTAINERS`]; was
 //! darüber hinaus fehlt, vermerkt der Abschnitt von `docker_ps` in einem Hinweis. Die Namen aus der Liste sind fremder Text:
@@ -349,7 +349,7 @@ pub fn failed_unit_choices(output: &ProbeOutput) -> Vec<(UnitRef, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diagnose::probes::ListedUnit;
+    use crate::probes::ListedUnit;
 
     fn names(plan: &Plan) -> Vec<String> {
         plan.items().iter().map(|i| i.step.label()).collect()

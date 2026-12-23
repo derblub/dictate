@@ -30,10 +30,10 @@
 //! mit, damit parallel laufende Tests sich nicht gegenseitig abweisen.
 
 use super::*;
-use crate::diagnose::argv::Program;
-use crate::diagnose::probe::parse_validated;
-use crate::diagnose::probes::testkit::{arm, boots_json, journal_line, Arm, World};
-use crate::diagnose::profile::{Plan, Profile, ProfileArgs, Step};
+use crate::argv::Program;
+use crate::probe::parse_validated;
+use crate::probes::testkit::{arm, boots_json, journal_line, Arm, World};
+use crate::profile::{Plan, Profile, ProfileArgs, Step};
 use std::sync::atomic::AtomicBool;
 use std::sync::{mpsc, Arc};
 
@@ -370,7 +370,7 @@ fn the_report_has_a_preamble_headers_and_the_resolved_values() {
 
 #[test]
 fn parameters_are_listed_in_the_order_of_the_catalog() {
-    use crate::diagnose::probe::parse_validated as p;
+    use crate::probe::parse_validated as p;
     assert_eq!(describe_params(&p(r#"{"probe":"mem"}"#).unwrap()), "");
     assert_eq!(describe_params(&p(r#"{"probe":"boot_end","boot":-1,"lines":200}"#).unwrap()), "boot=-1 lines=200");
     assert_eq!(describe_params(&p(r#"{"probe":"docker_logs","container":"web","since":"24h","lines":50}"#).unwrap()), "container=web since=24h lines=50");
@@ -1093,7 +1093,7 @@ fn the_unit_profile_collects_status_show_and_journal_for_the_chosen_unit() {
         ],
     );
     w.fake(Program::Journalctl, &[arm("-u docker.service --boot=0 -n 200", journal(10, "unit"))]);
-    let args = ProfileArgs { unit: Some(crate::diagnose::UnitRef::new("docker").unwrap()), container: None };
+    let args = ProfileArgs { unit: Some(crate::UnitRef::new("docker").unwrap()), container: None };
     let plan = Plan::new(Profile::Unit, &args).unwrap();
     let mut s = session(48);
     s.collect_steps(&CollectLock::new(), &w.ctx, &w.cancel, Some(Profile::Unit), plan.selected_steps(), &CollectParams::default(), &mut |_| {}).unwrap();
@@ -1137,7 +1137,7 @@ fn the_failed_units_for_the_choice_come_from_the_failed_units_probe() {
 fn header_without_parameters_has_no_empty_field_and_counts_in_the_singular() {
     let mut s = Session::new(Identity::default(), true, ReportBudget::DEFAULT);
     let id = push(&mut s, "boots", "a\nb\nc\nd");
-    s.sections[0].counts.redactions.push(crate::diagnose::Redaction { kind: "api_key", count: 1 });
+    s.sections[0].counts.redactions.push(crate::Redaction { kind: "api_key", count: 1 });
     s.sections[0].counts.pseudonyms.push((Category::User, 1));
     let r = s.report();
     let v = r.sections.iter().find(|v| v.id == id).unwrap();

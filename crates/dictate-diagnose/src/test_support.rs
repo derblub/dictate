@@ -248,7 +248,7 @@ pub fn rejected() -> Vec<(String, &'static str, bool)> {
     add(r#"{"probe":"net_reach","target":""}"#.into(), "must not be empty", true);
     add(format!(r#"{{"probe":"net_reach","target":"{}"}}"#, long(65)), "at most 64", true);
     // Jede Probe lehnt ein fremdes Feld ab; jede mit Parametern verlangt sie alle
-    for spec in crate::diagnose::catalog::all() {
+    for spec in crate::catalog::all() {
         if spec.params.is_empty() {
             add(format!(r#"{{"probe":"{}","extra":1}}"#, spec.name), "unknown field", true);
         } else {

@@ -309,9 +309,9 @@ pub fn expand_probe(probe: &Probe, bindings: &Bindings) -> Result<Vec<Argv>, Exp
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diagnose::catalog::{self, DOCKER_STATE_FORMAT, GPU_QUERY, UNIT_SHOW_PROPERTIES};
-    use crate::diagnose::probe::parse_validated;
-    use crate::diagnose::test_support::full_probes;
+    use crate::catalog::{self, DOCKER_STATE_FORMAT, GPU_QUERY, UNIT_SHOW_PROPERTIES};
+    use crate::probe::parse_validated;
+    use crate::test_support::full_probes;
     use std::collections::BTreeSet;
     use std::path::Path;
 

@@ -29,7 +29,7 @@
 //! der Bericht (Aufgabe 5) baut aus [`ProbeOutput::text`], den Zahlen und [`ProbeOutput::redactions`] den Kopf des
 //! Abschnitts („probe · Parameter · Zeilen · Bytes · Schwärzungen“).
 
-use crate::diagnose::pseudo::Category;
+use crate::pseudo::Category;
 use std::time::Duration;
 
 /// Wie eine Probe endete.

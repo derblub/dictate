@@ -837,8 +837,8 @@ pub fn catalog_text() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diagnose::probe::{parse_validated, Probe};
-    use crate::diagnose::test_support::{examples, full_probes, rejected, schema_accepts};
+    use crate::probe::{parse_validated, Probe};
+    use crate::test_support::{examples, full_probes, rejected, schema_accepts};
     use std::collections::BTreeSet;
 
     /// Die Proben des Plans (Katalog v1) in seiner Reihenfolge.

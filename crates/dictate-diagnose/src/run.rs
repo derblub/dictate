@@ -925,7 +925,7 @@ fn reaper_main(rx: mpsc::Receiver<libc::pid_t>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diagnose::catalog;
+    use crate::catalog;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;

@@ -1,0 +1,33 @@
+# Copyright (C) 2026 Daniel Kurdoghlian
+# Pushing Pixels, Vienna <https://pushingpixels.at>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "dictate-diagnose"
+description = "Linux diagnosis of dictate: a separate program with its own socket that runs read-only probes from a fixed catalogue"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# The library holds the catalogue, the probes, the report and the server, so the tests of the root package can run it
+# in-process with probes against fakes; the binary is the program of the units.
+[lib]
+name = "dictate_diagnose"
+path = "src/lib.rs"
+
+[dependencies]
+# the provider client and, through it, the reader of [ai] (dictate-ai-config)
+dictate-ai = { path = "../dictate-ai" }
+# the secret filter, SecretText and wipe, the panic hook without content
+dictate-guard = { path = "../dictate-guard" }
+# the shared socket server of the tools, the hang-up watch, private files
+dictate-socket = { path = "../dictate-socket" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# reads [diagnose] and [ai] of the configuration file of dictation (read-only, plan section 2.4)
+toml = "1.2"
+dirs = "7"
+libc = "0.2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

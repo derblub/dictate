@@ -35,7 +35,8 @@ pub use dictate_config as config;
 pub mod core_options;
 pub mod daemon;
 pub mod decode;
-pub mod diagnose;
+/// The diagnosis lives in the crate `dictate-diagnose` (phase 1, block 11); the old path stays until the daemon forwards to it.
+pub use dictate_diagnose as diagnose;
 pub mod engine;
 pub mod filter;
 pub mod frecency_migration;

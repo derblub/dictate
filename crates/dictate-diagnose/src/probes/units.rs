@@ -32,7 +32,7 @@ use super::json;
 use super::output::{ListedUnit, Part, Status};
 use super::text::{cut_to_bytes, human_bytes};
 use super::time::format_duration;
-use crate::diagnose::run::Keep;
+use crate::run::Keep;
 use serde_json::Value;
 
 /// Längste Beschreibung einer Unit im Bericht (Zeichen).

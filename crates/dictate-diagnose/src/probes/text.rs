@@ -33,7 +33,7 @@
 //! Segfault-Serie nicht das Budget frisst; [`cut_to_bytes`] kürzt auf die Grenze und sagt, wie viele Zeilen fehlen.
 
 use super::time::parse_iso_prefix;
-use crate::diagnose::run::Keep;
+use crate::run::Keep;
 
 /// Längste Zeile (Bytes); längere Zeilen werden am Ende gekürzt (minifizierte JSON-Logs können 100 KB je Zeile haben).
 pub const MAX_LINE: usize = 2000;

@@ -24,7 +24,7 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Ausführung einer Probe: Kontext, Frist und Budget, Befehle über den Ausführer ([`crate::diagnose::run`]), Auflösung
+//! Ausführung einer Probe: Kontext, Frist und Budget, Befehle über den Ausführer ([`crate::run`]), Auflösung
 //! gegen die echten Listen und die Ausgabe ([`ProbeOutput`]).
 //!
 //! [`Collector`] ist der Einstieg für die folgenden Aufgaben (Bericht, Daemon): er hält den Kontext, den Abbruch und den
@@ -44,10 +44,10 @@ use super::resolve::Cache;
 use super::text::{cut_to_bytes, human_bytes};
 use super::time::Clock;
 use super::{output::*, ProbePaths};
-use crate::diagnose::argv::{Argv, Program};
-use crate::diagnose::catalog::ProbeSpec;
-use crate::diagnose::probe::Probe;
-use crate::diagnose::run::{self, Exit, Keep, ProbeEnv, Reason, RunLimits};
+use crate::argv::{Argv, Program};
+use crate::catalog::ProbeSpec;
+use crate::probe::Probe;
+use crate::run::{self, Exit, Keep, ProbeEnv, Reason, RunLimits};
 use dictate_ai::CancelFlag;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -282,10 +282,10 @@ pub struct Cmd {
     pub seen: u64,
     /// Welches Ende bei einem Überlauf blieb.
     pub keep: Keep,
-    /// Der Ausführer hat die Pipe vorzeitig geschlossen ([`crate::diagnose::run::Captured::closed_early`]): das Programm
+    /// Der Ausführer hat die Pipe vorzeitig geschlossen ([`crate::run::Captured::closed_early`]): das Programm
     /// hat mehr geliefert, als gelesen wurde, und bei [`Keep::Tail`] ist das Behaltene nicht sicher das echte Ende.
     pub closed_early: bool,
-    /// Hinweis des Ausführers zur Kürzung ([`crate::diagnose::run::Captured::note`]), wenn gekürzt wurde.
+    /// Hinweis des Ausführers zur Kürzung ([`crate::run::Captured::note`]), wenn gekürzt wurde.
     pub capture_note: Option<String>,
 }
 

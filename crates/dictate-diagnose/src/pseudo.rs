@@ -103,7 +103,7 @@
 //!
 //! Nicht erkannt: Namen von Menschen im Fließtext, Rechnernamen ohne lokale Endung, die keine Probe strukturell zeigt
 //! (z. B. nur in einer Container-Meldung), Namen unter 4 Zeichen neben `-`/`_`/`.`. Gelernte Namen gelten ab
-//! dem Lernen; Abschnitte einer Runde lernen vor dem Ersetzen gemeinsam ([`crate::diagnose::filter::filter_outputs`]),
+//! dem Lernen; Abschnitte einer Runde lernen vor dem Ersetzen gemeinsam ([`crate::filter::filter_outputs`]),
 //! schon gesendete Runden werden nicht nachträglich geändert.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -525,7 +525,7 @@ impl Pseudonyms {
         self.names.entry(name.to_ascii_lowercase()).or_insert(Category::Host);
     }
 
-    /// Lernt Namen, die eine Probe strukturiert meldet ([`crate::diagnose::probes::ProbeOutput::names`]: Rechner und
+    /// Lernt Namen, die eine Probe strukturiert meldet ([`crate::probes::ProbeOutput::names`]: Rechner und
     /// Gegenstellen von `net_tailscale`, Server, entfernte Benutzer und Freigaben von `net_mounts`). Namen dürfen
     /// Leerzeichen und Apostrophe enthalten (`Daniel's iPad`) und werden als Ganzes ersetzt.
     pub fn learn_names(&mut self, names: &[(Category, String)]) {

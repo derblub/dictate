@@ -39,8 +39,8 @@
 //! reguläre Dateien, und gelesen wird nie mehr als die Grenze, die die Probe nennt. Ordner dürfen nur die Pfade
 //! heißen, die einen erlaubten Pfad enthalten können (ab dem Ordner mit dem ersten Platzhalter).
 
-use crate::diagnose::argv::Exec;
-use crate::diagnose::catalog::ProbeSpec;
+use crate::argv::Exec;
+use crate::catalog::ProbeSpec;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -48,7 +48,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 
 /// Vorgabe des Temperaturloggers (`diagnose.temp_log_dir`): leer, kein Logger.
-pub const DEFAULT_TEMP_LOG_DIR: &str = crate::diagnose::config::DEFAULT_TEMP_LOG_DIR;
+pub const DEFAULT_TEMP_LOG_DIR: &str = crate::config::DEFAULT_TEMP_LOG_DIR;
 
 /// Wo die festen Orte der Lese-Proben liegen.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -366,8 +366,8 @@ fn compile(paths: &ProbePaths, pattern: &str) -> Option<Vec<Seg>> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::diagnose::catalog;
-    use crate::diagnose::probes::testkit::TempDir;
+    use crate::catalog;
+    use crate::probes::testkit::TempDir;
     use std::os::unix::fs::symlink;
 
     fn paths(root: &Path) -> ProbePaths {
