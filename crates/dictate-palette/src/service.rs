@@ -744,7 +744,8 @@ mod tests {
         assert_eq!(p.chosen("launch_app", "alpha.desktop"), Ok(true));
         assert!(t.join("state/frecency.json").exists());
         p.clear_history().unwrap();
-        assert!(!t.join("state/frecency.json").exists());
+        // an empty document, not a missing file (review of 10b-2, N9)
+        assert!(std::fs::read_to_string(t.join("state/frecency.json")).unwrap().contains(r#""entries": {}"#));
     }
 
     #[test]

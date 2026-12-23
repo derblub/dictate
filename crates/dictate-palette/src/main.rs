@@ -41,11 +41,26 @@ use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-const USAGE: &str = "usage: dictate-palette [serve] [--socket PATH] [--config PATH]\n\
-Command palette for dictate. Started by dictate-palette.socket; the overlay and dictation talk to it over its socket.";
+const USAGE: &str = "usage: dictate-palette open | [serve] [--socket PATH] [--config PATH]\n\
+Command palette for dictate. Started by dictate-palette.socket; the overlay and dictation talk to it over its socket.\n\
+`open` is the shortcut: it asks the overlay to show the palette.";
 
 fn main() -> ExitCode {
     dictate_guard::panic_report::install();
+    // The shortcut goes through the overlay so it can toggle or refuse before a window appears. The overlay launches the
+    // panel as `open --from-overlay` with a private stdin pipe: the exec keeps the process id (`dictate_palette::open`).
+    let argv: Vec<_> = std::env::args_os().skip(1).collect();
+    if argv.first().is_some_and(|a| a == "open") {
+        use std::os::unix::process::CommandExt;
+        let Ok(exe) = std::env::current_exe() else { return ExitCode::FAILURE };
+        let Some(run) = dictate_palette::open::exec_for(&argv, &exe) else {
+            eprintln!("dictate-palette: unknown argument for open\n{USAGE}");
+            return ExitCode::from(2);
+        };
+        let _ = std::process::Command::new(run.program).args(run.args).exec();
+        eprintln!("dictate-palette: install dictate-ui and dictate-palette-panel next to dictate-palette");
+        return ExitCode::FAILURE;
+    }
     let mut socket: Option<PathBuf> = None;
     let mut config = dictate_palette::default_config_path();
     let mut args = std::env::args_os().skip(1);

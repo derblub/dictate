@@ -1038,6 +1038,38 @@ fn a_file_written_by_the_palette_is_moved_by_the_migration() {
     assert_eq!(again.len(), 2);
 }
 
+/// Review of 10b-2, N9: after the user cleared the history, the migration of the daemon must not bring an old copy back
+/// from the daemon's folder. The clear leaves an empty document, so the target name is taken, the old copy loses
+/// (`target_won`), and the palette still has no counts.
+#[test]
+fn a_cleared_history_stays_cleared_when_the_migration_finds_an_old_copy() {
+    use dictate_palette::sources::frecency::{Frecency, FrecencySettings};
+    let t = temp_dir();
+    let old = t.join("state/dictate");
+    let new = t.join("state/dictate-palette");
+    // the old copy of the daemon, not yet migrated
+    std::fs::create_dir_all(&old).unwrap();
+    {
+        let f = Frecency::open(old.join("frecency.json"), FrecencySettings::default());
+        f.record("launch_app", "firefox.desktop", 1_700_000_000).unwrap();
+    }
+    // the palette (a store of its own folder) is cleared before the daemon started it
+    let store = Frecency::open(new.join("frecency.json"), FrecencySettings::default());
+    store.record("launch_app", "x.desktop", 1_700_000_050).unwrap();
+    store.clear().unwrap();
+    let r = dictate::frecency_migration::migrate(&old, &new).unwrap();
+    assert!(r.found && !r.moved && r.target_won, "{r:?}");
+    let again = Frecency::open(new.join("frecency.json"), FrecencySettings::default());
+    assert!(again.is_empty(), "the old counts did not come back");
+    // and a clear before anything was written there does the same
+    let (old2, new2) = (t.join("state2/dictate"), t.join("state2/dictate-palette"));
+    std::fs::create_dir_all(&old2).unwrap();
+    Frecency::open(old2.join("frecency.json"), FrecencySettings::default()).record("launch_app", "firefox.desktop", 1_700_000_000).unwrap();
+    Frecency::open(new2.join("frecency.json"), FrecencySettings::default()).clear().unwrap();
+    assert!(dictate::frecency_migration::migrate(&old2, &new2).unwrap().target_won);
+    assert!(Frecency::open(new2.join("frecency.json"), FrecencySettings::default()).is_empty());
+}
+
 /// Every example of `docs/interfaces/palette.jsonl` gives the same replies from `dictate-palette` directly as through the
 /// daemon: the daemon forwards the request and its reply unchanged. The examples marked `direct` concern the program's own
 /// socket (another uid, the field `config`) and are checked by the program's tests only, the first of them (the field

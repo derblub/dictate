@@ -54,6 +54,7 @@ pub mod ai;
 pub mod catalog;
 pub mod config;
 pub mod intent;
+pub mod open;
 pub mod resolve;
 pub mod server;
 pub mod service;

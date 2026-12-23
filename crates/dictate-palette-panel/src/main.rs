@@ -146,7 +146,7 @@ fn deliver(link: &mut Link, outcome: Outcome, cand: &Candidate, ctx: &ExecCtx, p
     kind
 }
 
-fn worker(secret: SecretText, tx: async_channel::Sender<Msg>, jobs: mpsc::Receiver<Job>, ep: std::sync::Arc<Result<dictate_socket::client::Endpoint, String>>) {
+fn worker(secret: SecretText, programs: Programs, tx: async_channel::Sender<Msg>, jobs: mpsc::Receiver<Job>, ep: std::sync::Arc<Result<dictate_socket::client::Endpoint, String>>) {
     let Some(sock) = socket_path() else {
         let _ = tx.send_blocking(Msg::Closed("no socket of the overlay".into()));
         return;
@@ -176,7 +176,6 @@ fn worker(secret: SecretText, tx: async_channel::Sender<Msg>, jobs: mpsc::Receiv
     if tx.send_blocking(Msg::Ready(meta, interrupt)).is_err() {
         return;
     }
-    let programs = Programs::session();
     for job in jobs {
         match job {
             Job::Shown => {
@@ -395,10 +394,41 @@ async fn events(mut ui: PanelUi, rx: async_channel::Receiver<Msg>, jobs: mpsc::S
     interrupt
 }
 
+/// The search path of the programs that the palette's commands run: the one of the session, or in a test run
+/// (`--fake-programs DIR`, passed on by `dictate-palette open --from-overlay`) only that folder: absolute, UTF-8 and
+/// present, else an error (`Programs::with_dirs` would drop a bad folder silently, and an empty search path would look
+/// like a test). The one place of this program that reads the real search path
+fn programs_of(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Programs, String> {
+    let Some(first) = args.next() else { return Ok(Programs::session()) };
+    if first != "--fake-programs" {
+        return Err(format!("unknown argument {}", first.to_string_lossy()));
+    }
+    let dir = PathBuf::from(args.next().ok_or("--fake-programs needs a folder")?);
+    if let Some(extra) = args.next() {
+        return Err(format!("unknown argument {}", extra.to_string_lossy()));
+    }
+    if !dir.is_absolute() || dir.to_str().is_none() {
+        return Err(format!("--fake-programs needs an absolute UTF-8 path, not {}", dir.display()));
+    }
+    if !dir.is_dir() {
+        return Err(format!("--fake-programs: {} is not a directory", dir.display()));
+    }
+    info!("palette programs only from {} (test mode)", dir.display());
+    Ok(Programs::with_dirs([dir]))
+}
+
 fn main() {
     dictate_guard::panic_report::install();
     let filter = tracing_subscriber::EnvFilter::try_from_env("DICTATE_LOG").unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     tracing_subscriber::fmt().with_ansi(false).with_env_filter(filter).with_writer(std::io::stderr).init();
+    // the arguments before anything else: a folder for tests that fails never falls back to the real search path
+    let programs = match programs_of(std::env::args_os().skip(1)) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("dictate-palette-panel: {e}");
+            std::process::exit(2);
+        }
+    };
     let mut bytes = vec![0; 64];
     if std::io::stdin().read_exact(&mut bytes).is_err() || !bytes.iter().all(u8::is_ascii_hexdigit) {
         wipe_bytes(&mut bytes);
@@ -428,7 +458,7 @@ fn main() {
     let w_tx = tx.clone();
     let (done_tx, done) = mpsc::channel::<()>();
     let worker_thread = std::thread::spawn(move || {
-        worker(secret, w_tx.clone(), work, ep);
+        worker(secret, programs, w_tx.clone(), work, ep);
         let _ = w_tx.try_send(Msg::Closed("done".into()));
         let _ = done_tx.send(());
     });
@@ -440,4 +470,66 @@ fn main() {
         }
     }
     let _ = worker_thread.join();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_dir::TestDir;
+    use std::ffi::OsString;
+
+    fn args(a: &[&str]) -> impl Iterator<Item = OsString> {
+        a.iter().map(OsString::from).collect::<Vec<_>>().into_iter()
+    }
+
+    /// `--fake-programs` is the one way to another search path, and a folder that is not usable ends the program: it
+    /// never falls back to the real search path
+    #[test]
+    fn the_search_path_is_the_session_or_one_existing_absolute_folder() {
+        assert_eq!(programs_of(args(&[])).unwrap(), Programs::session());
+        let dir = TestDir::new("panel-fake-programs");
+        let d = dir.path().to_str().unwrap();
+        assert_eq!(programs_of(args(&["--fake-programs", d])).unwrap(), Programs::with_dirs([dir.path().to_path_buf()]));
+        for bad in [
+            vec!["--fake-programs"],
+            vec!["--fake-programs", "relative"],
+            vec!["--fake-programs", "/does/not/exist/at/all"],
+            vec!["--fake-programs", d, "more"],
+            vec!["--other"],
+            vec!["extra"],
+        ] {
+            assert!(programs_of(args(&bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    /// Review of 10c-1, N1: the panel tells the overlay that it is leaving whenever its window loses the focus or is
+    /// closed, before the automaton closes, so the overlay stops pushing the recording at once and does not rely on the
+    /// session ending
+    #[test]
+    fn losing_the_focus_or_closing_tells_the_overlay_first() {
+        for ev in [UiEv::FocusLost, UiEv::CloseRequest] {
+            let mut jobs = vec![];
+            let mut p = CmdPal::new();
+            route_event(&mut p, ev, Instant::now(), &mut jobs);
+            assert!(matches!(jobs.as_slice(), [Job::Leaving]), "one `leaving`");
+        }
+        // an ordinary key or a tick tells it nothing
+        let mut jobs = vec![];
+        let mut p = CmdPal::new();
+        route_event(&mut p, UiEv::Tick, Instant::now(), &mut jobs);
+        route_event(&mut p, UiEv::Hover(None), Instant::now(), &mut jobs);
+        assert!(jobs.is_empty());
+    }
+
+    /// N7: the callback of the link only hands the event to the main loop (`try_send`); it never waits for the window
+    #[test]
+    fn the_callbacks_of_the_link_only_hand_over_and_never_wait() {
+        let src = include_str!("main.rs");
+        let src = &src[..src.find("#[cfg(test)]\nmod tests {").unwrap()];
+        let worker = &src[src.find("fn worker(").unwrap()..];
+        let worker = &worker[..worker.find("\n}\n").unwrap()];
+        let launched = &worker[worker.find("Link::launched_as(").unwrap()..worker.find("let mut link = match link").unwrap()];
+        assert_eq!(launched.matches("try_send(").count(), 2, "both callbacks hand over without waiting");
+        assert!(!launched.contains("send_blocking") && !launched.contains(".recv") && !launched.contains("lock()"), "{launched}");
+    }
 }

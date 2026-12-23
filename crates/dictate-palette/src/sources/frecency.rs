@@ -265,30 +265,54 @@ impl Frecency {
         let mut seen = self.io.lock().unwrap_or_else(|e| e.into_inner());
         // The file may have been replaced since this store last saw it (the daemon links the migrated counts into place):
         // take what is there first, so that the increment lands on it and nothing of it is lost.
+        let mut missing = false;
         match lstat_stamp(&self.path) {
             Ok(now_stamp) if now_stamp != *seen => {
                 let (fresh, stamp) = load_stamped(&self.path, self.settings.max_entries);
                 *self.lock() = fresh;
                 *seen = stamp;
+                missing = now_stamp.is_none();
             }
-            Ok(_) => {}
+            Ok(now_stamp) => missing = now_stamp.is_none(),
             Err(e) => tracing::warn!("palette: cannot look at {}: {e}; writing without a reload", self.path.display()),
         }
-        let snapshot = {
-            let mut entries = self.lock();
-            let e = entries.entry(key(intent, target)).or_insert(Entry { count: 0, last: now });
-            e.count = e.count.saturating_add(1).min(MAX_COUNT);
-            e.last = now;
-            evict(&mut entries, self.settings.max_entries);
-            entries.clone()
-        };
-        save(&self.path, &snapshot)?;
+        let mut snapshot = self.bump(intent, target, now);
+        if missing {
+            // No file yet: it is created without replacing anything. The migration of the daemon links the old counts into
+            // place the same way, and between the `lstat` above and this publish it may have won; then its counts are
+            // loaded and the increment is applied to them (review of 10b-2, N5)
+            #[cfg(test)]
+            tests::between_lstat_and_publish(&self.path);
+            match publish_new(&self.path, &snapshot) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let (fresh, stamp) = load_stamped(&self.path, self.settings.max_entries);
+                    *self.lock() = fresh;
+                    *seen = stamp;
+                    snapshot = self.bump(intent, target, now);
+                    save(&self.path, &snapshot)?;
+                }
+                Err(e) => return Err(e).with_context(|| format!("writing {}", self.path.display())),
+            }
+        } else {
+            save(&self.path, &snapshot)?;
+        }
         // The file is ours now; a failed `lstat` makes the next record reload, which is harmless.
         *seen = lstat_stamp(&self.path).ok().flatten();
         Ok(())
     }
 
-    /// Löscht alle Einträge im Speicher und die Datei. Eine alte Häufigkeit im Ordner des Daemons (`dictate`) fasst die
+    /// The increment of one choice on the counts in memory; the copy that is written
+    fn bump(&self, intent: &str, target: &str, now: i64) -> HashMap<String, Entry> {
+        let mut entries = self.lock();
+        let e = entries.entry(key(intent, target)).or_insert(Entry { count: 0, last: now });
+        e.count = e.count.saturating_add(1).min(MAX_COUNT);
+        e.last = now;
+        evict(&mut entries, self.settings.max_entries);
+        entries.clone()
+    }
+
+    /// Löscht alle Einträge im Speicher und leert die Datei (ein leeres Dokument, nie ein fehlender Name, siehe unten). Eine alte Häufigkeit im Ordner des Daemons (`dictate`) fasst die
     /// Palette nicht an: sie sieht den Ordner nicht (`InaccessiblePaths=-%S/dictate`); der Daemon räumt sie beim Start ab
     /// (`frecency_migration` im Hauptpaket).
     ///
@@ -298,19 +322,17 @@ impl Frecency {
         let mut seen = self.io.lock().unwrap_or_else(|e| e.into_inner());
         self.lock().clear();
         remove_stale_temp_files(&self.path, SystemTime::now());
-        let result = match std::fs::remove_file(&self.path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e).with_context(|| format!("removing {}", self.path.display())),
-        };
+        // An empty document, not a missing file: the migration of the daemon links the old counts into place only where
+        // the target is missing, so a removed file would bring the cleared history back from the daemon's folder
+        // (review of 10b-2, N9)
+        let result = save(&self.path, &HashMap::new());
         if result.is_ok() {
-            *seen = None;
+            *seen = lstat_stamp(&self.path).ok().flatten();
         }
         result
     }
 }
 
-/// Wirft die ältesten Einträge hinaus, bis höchstens `max` bleiben.
 fn evict(entries: &mut HashMap<String, Entry>, max: usize) {
     if entries.len() <= max {
         return;
@@ -402,7 +424,11 @@ fn valid_key(k: &str) -> bool {
 /// Deskriptor (`fstat`), beschreibt also genau die gelesenen Bytes.
 fn read_limited(path: &Path) -> Result<(Option<String>, Option<Stamp>)> {
     use std::io::Read;
-    let f = match std::fs::File::open(path) {
+    use std::os::unix::fs::OpenOptionsExt;
+    // `O_NOFOLLOW`: the file is read only if it is the file itself. A link in its place (`ELOOP`) is a broken file like any
+    // other that cannot be read: the history starts empty and the next write replaces the link, never what it points to
+    // (review of 10b-2, N6; the stamp and the write path already use `lstat` and `rename`)
+    let f = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((None, None)),
         Err(e) => return Err(e.into()),
@@ -461,6 +487,23 @@ fn remove_stale_temp_files(path: &Path, now: SystemTime) -> usize {
     removed
 }
 
+/// Creates the file with `entries` if it does not exist: the folder (0700, as `write_atomic` makes it) and a no-clobber
+/// publish (`write_new`, `AlreadyExists` when the name is taken). Never replaces a file
+fn publish_new(path: &Path, entries: &HashMap<String, Entry>) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    }
+    let doc = Doc { version: FILE_VERSION, entries: entries.iter().map(|(k, e)| (k.clone(), *e)).collect() };
+    let mut json = serde_json::to_string_pretty(&doc).map_err(std::io::Error::other)?;
+    json.push('\n');
+    dictate_socket::private_file::write_new(path, json.as_bytes())?;
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        dictate_socket::private_file::sync_dir(dir);
+    }
+    Ok(())
+}
+
 fn save(path: &Path, entries: &HashMap<String, Entry>) -> Result<()> {
     let doc = Doc { version: FILE_VERSION, entries: entries.iter().map(|(k, e)| (k.clone(), *e)).collect() };
     let mut json = serde_json::to_string_pretty(&doc)?;
@@ -475,6 +518,18 @@ mod tests {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     const NOW: i64 = 1_800_000_000;
+
+    thread_local! {
+        /// What a test does between the `lstat` of `record` (no file) and the publish of the new file
+        static BETWEEN: std::cell::RefCell<Option<Box<dyn FnOnce(&Path)>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// The seam of `record` (called from there under `cfg(test)`)
+    pub(super) fn between_lstat_and_publish(path: &Path) {
+        if let Some(f) = BETWEEN.with(|b| b.borrow_mut().take()) {
+            f(path);
+        }
+    }
 
     fn open(t: &TempDir) -> Frecency {
         Frecency::open(t.join("state/dictate/frecency.json"), FrecencySettings::default())
@@ -815,20 +870,77 @@ mod tests {
     }
 
     #[test]
-    fn clear_removes_entries_and_file() {
+    fn clear_empties_the_entries_and_the_file() {
         let t = TempDir::new("frec-clear");
         let f = open(&t);
         f.record("launch_app", "a.desktop", NOW).unwrap();
         assert!(f.path().exists());
         f.clear().unwrap();
         assert!(f.is_empty());
-        assert!(!f.path().exists());
+        // review of 10b-2, N9: the file stays, with an empty document (its name keeps the migration of the daemon away)
+        assert_eq!(std::fs::read_to_string(f.path()).unwrap().split_whitespace().collect::<String>(), r#"{"version":1,"entries":{}}"#);
+        assert_eq!(mode(f.path()), 0o600);
         assert_eq!(f.score("launch_app", "a.desktop", NOW), 0.0);
         f.clear().unwrap();
         assert!(open(&t).is_empty());
+        // a clear before anything was written makes the folder and the empty document
+        let fresh = TempDir::new("frec-clear-fresh");
+        let g = open(&fresh);
+        g.clear().unwrap();
+        assert!(g.path().exists() && open(&fresh).is_empty());
         // danach geht es weiter
         f.record("launch_app", "b.desktop", NOW).unwrap();
         assert_eq!(open(&t).len(), 1);
+    }
+
+    /// Review of 10b-2, N5: no file at `record`; between the `lstat` and the publish the migration of the daemon links its
+    /// counts into place. The new file is created without replacing anything: the migrated counts and the increment both
+    /// land, and no temporary file is left.
+    #[test]
+    fn a_file_that_wins_between_the_lstat_and_the_publish_is_not_replaced() {
+        let t = TempDir::new("frec-race");
+        let f = open(&t);
+        assert!(!f.path().exists());
+        BETWEEN.with(|b| {
+            *b.borrow_mut() = Some(Box::new(|path| {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                dictate_socket::private_file::write_new(path, doc_text(&[("launch_app:old.desktop", 7, NOW - 100)]).as_bytes()).unwrap();
+            }))
+        });
+        f.record("launch_app", "new.desktop", NOW).unwrap();
+        assert_eq!(f.score("launch_app", "old.desktop", NOW - 100), 28.0, "the migrated count is kept in memory");
+        let again = Frecency::open(f.path().to_path_buf(), FrecencySettings::default());
+        assert_eq!(again.len(), 2, "both are on disk");
+        assert_eq!(again.score("launch_app", "old.desktop", NOW - 100), 28.0);
+        assert_eq!(again.score("launch_app", "new.desktop", NOW), 4.0);
+        let names: Vec<_> = std::fs::read_dir(f.path().parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, [std::ffi::OsString::from(FILE_NAME)], "no temporary file is left");
+        // the same without a race: the folder is made private and the file appears
+        let u = TempDir::new("frec-first");
+        let g = open(&u);
+        g.record("launch_app", "x.desktop", NOW).unwrap();
+        assert_eq!(mode(g.path()), 0o600);
+        assert_eq!(mode(g.path().parent().unwrap()), 0o700);
+    }
+
+    /// Review of 10b-2, N6: a link in the place of the file is not read (`O_NOFOLLOW`): the history starts empty, and the
+    /// next write replaces the link; what it pointed to is neither read nor changed.
+    #[test]
+    fn a_link_in_place_of_the_file_is_neither_read_nor_written_through() {
+        let t = TempDir::new("frec-link");
+        let path = t.join("state/dictate/frecency.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let target = t.join("elsewhere.json");
+        let text = doc_text(&[("launch_app:secret.desktop", 9, NOW - 100)]);
+        std::fs::write(&target, &text).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        let f = Frecency::open(path.clone(), FrecencySettings::default());
+        assert!(f.is_empty(), "the file behind the link is not read");
+        assert_eq!(f.score("launch_app", "secret.desktop", NOW), 0.0);
+        f.record("launch_app", "new.desktop", NOW).unwrap();
+        assert!(!std::fs::symlink_metadata(&path).unwrap().file_type().is_symlink(), "the link is replaced");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), text, "what it pointed to is untouched");
+        assert_eq!(Frecency::open(path, FrecencySettings::default()).len(), 1);
     }
 
     fn doc_text(entries: &[(&str, u32, i64)]) -> String {
@@ -967,7 +1079,7 @@ mod tests {
         f.record("launch_app", "a.desktop", NOW).unwrap();
         f.clear().unwrap();
         assert!(!later.exists(), "gone after clear");
-        assert!(!path.exists());
+        assert!(std::fs::read_to_string(&path).unwrap().contains(r#""entries": {}"#), "an empty document stays (N9)");
         assert!(fresh.exists(), "a fresh one stays on clear too");
         assert_untouched("on clear");
     }
@@ -1014,7 +1126,7 @@ mod tests {
         assert_eq!(std::fs::read(t.join("state/dictate/frecency.json")).unwrap(), before, "die Datei bleibt unberührt");
         // löschen geht trotzdem ausdrücklich
         f.clear().unwrap();
-        assert!(!t.join("state/dictate/frecency.json").exists());
+        assert!(std::fs::read_to_string(t.join("state/dictate/frecency.json")).unwrap().contains(r#""entries": {}"#), "an empty document (N9)");
     }
 
     #[test]
