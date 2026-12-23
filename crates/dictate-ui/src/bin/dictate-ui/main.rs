@@ -53,6 +53,7 @@ use dictate_ui as ui;
 use dictate_ui::selection;
 
 mod app;
+mod chosen;
 mod clip;
 mod diag;
 mod diag_view;
@@ -63,9 +64,6 @@ mod mpris;
 mod niri;
 mod output;
 mod overlay;
-mod pal;
-mod pal_host;
-mod pal_view;
 mod panel;
 mod panel_link;
 mod primary;

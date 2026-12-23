@@ -41,9 +41,9 @@
 //! [`NiriHost::at`] mit einem falschen niri im Temp-Ordner und Fake-Programme.
 
 use crate::niri;
-use crate::panel::APP_ID;
-use crate::ui::pal_context::{self, Own};
-use crate::ui::pal_exec::{Host, NiriOp, RunResult};
+use dictate_gtk_panel::APP_ID;
+use crate::pal_context::{self, Own};
+use crate::pal_exec::{Host, NiriOp, RunResult};
 use dictate_gtk_kit::programs::{Exe, Launch};
 use std::io::Read;
 use std::path::PathBuf;
@@ -232,7 +232,7 @@ pub fn run_child(exe: &Exe, args: &[&str], timeout: Duration) -> RunResult {
 mod tests {
     use super::*;
     use crate::test_dir::{TestDir, TestPath};
-    use crate::ui::pal_exec::{execute, Candidate, ExecCtx, Outcome};
+    use crate::pal_exec::{execute, Candidate, ExecCtx, Outcome};
     use dictate_gtk_kit::programs::Programs;
     use serde_json::json;
     use std::io::{BufRead, BufReader, Write};
@@ -319,7 +319,7 @@ mod tests {
 
     #[test]
     fn every_action_carries_its_fixed_id() {
-        use crate::ui::pal_exec::ColumnDisplay;
+        use crate::pal_exec::ColumnDisplay;
         let cases = [
             (NiriOp::FocusWindow(5), r#"{"Action":{"FocusWindow":{"id":5}}}"#),
             (NiriOp::CloseWindow(5), r#"{"Action":{"CloseWindow":{"id":5}}}"#),

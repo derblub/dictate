@@ -25,35 +25,9 @@
 // Program grant you additional permission to convey the resulting work.
 
 //! Directories of the tests of the overlay library under the temporary directory, removed by the tests themselves
-//! (phase 1, block 9c): the guard [`TestDir`] of `tests/test_dir` for a directory of one test, and
-//! [`remove_at_exit`] for a directory that a `static` shares between the tests, which no guard can hold. Neither runs
-//! when the test program is killed by a signal or aborts.
-
-use std::path::PathBuf;
-use std::sync::Mutex;
+//! (phase 1, block 9c): the guard [`TestDir`] of `tests/test_dir` for a directory of one test. It does not run when the
+//! test program is killed by a signal or aborts.
 
 #[path = "../../../tests/test_dir/mod.rs"]
 mod shared;
 pub use shared::TestDir;
-
-static AT_EXIT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-
-/// Removes `dir` when the test program ends. A `static` is never dropped, so `atexit` takes the place of a guard: the
-/// test harness ends through `exit` also when tests failed.
-pub fn remove_at_exit(dir: PathBuf) {
-    let mut dirs = AT_EXIT.lock().unwrap_or_else(|e| e.into_inner());
-    if dirs.is_empty() {
-        // SAFETY: registers a function without arguments that only removes directories; it never unwinds (`remove`
-        // ignores every error and does not block on the lock)
-        unsafe { libc::atexit(remove) };
-    }
-    dirs.push(dir);
-}
-
-extern "C" fn remove() {
-    if let Ok(dirs) = AT_EXIT.try_lock() {
-        for d in dirs.iter() {
-            let _ = std::fs::remove_dir_all(d);
-        }
-    }
-}

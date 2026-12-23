@@ -63,11 +63,6 @@ const COPY_WAIT: Duration = Duration::from_secs(10);
 pub struct Wiped(Value);
 
 impl Wiped {
-    /// Nimmt einen gelesenen Wert in Obhut (auch für `pal.rs`)
-    pub fn new(v: Value) -> Wiped {
-        Wiped(v)
-    }
-
     pub fn value_mut(&mut self) -> &mut Value {
         &mut self.0
     }

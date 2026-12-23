@@ -24,37 +24,27 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Shared window of the palette and diagnosis panel. Only program-specific widgets and events live here.
-//! The action window uses its own instance of the shell in dictate-actions-panel.
+//! The window of the diagnosis panel (the shared shell with its field). The text actions and the command palette each have
+//! their own instance of the shell in their own program (`dictate-actions-panel`, `dictate-palette-panel`).
 //! The niri calls of the height fit go through [`NiriSizer`] (`niri.rs`).
 //!
-//! Text der Markierung, des Felds, der Eingabezeile und der Antwort nie loggen.
+//! Text des Felds und der Antwort nie loggen.
 
 use crate::link::Msg;
 use dictate_gtk_kit::palette::Palette;
 use dictate_gtk_kit::panel::{Item, Scroll};
-pub(crate) use dictate_gtk_panel::{chip, clear, clickable, field_has_focus, hbox, label, markup, vbox, Source, UiEv, APP_ID, NO_HYPHENS};
+pub(crate) use dictate_gtk_panel::{chip, clickable, field_has_focus, hbox, label, markup, vbox, Source, UiEv, APP_ID, NO_HYPHENS};
 use dictate_gtk_panel::{Placement, Shell, WindowSizer};
 use dictate_guard::SecretText;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
-use std::cell::RefCell;
 use std::ops::Deref;
-use std::rc::Rc;
 
 /// Tasten, die auch bei fokussiertem Eingabefeld an den Automaten gehen (alle anderen bekommt das Feld)
 const FIELD_KEYS: [&str; 5] = ["Escape", "Return", "KP_Enter", "Tab", "ISO_Left_Tab"];
 
 fn field_key(name: &str, _: gdk::ModifierType) -> bool {
     FIELD_KEYS.contains(&name)
-}
-
-/// Tasten, die auch bei fokussierter Eingabezeile der Palette an den Automaten gehen (dazu Ctrl+J/M); alle anderen
-/// bekommt die Zeile (Cursor, Löschen, Einfügen, Ctrl+C/G nach L24)
-const PAL_KEYS: [&str; 7] = ["Escape", "Return", "KP_Enter", "Tab", "ISO_Left_Tab", "Up", "Down"];
-
-fn pal_key(name: &str, state: gdk::ModifierType) -> bool {
-    PAL_KEYS.contains(&name) || (state.contains(gdk::ModifierType::CONTROL_MASK) && matches!(name, "j" | "m" | "J" | "M"))
 }
 
 impl From<UiEv> for Msg {
@@ -95,15 +85,6 @@ pub struct PanelUi {
     field_changed: glib::SignalHandlerId,
     /// Diagnose, Vorschau: der gezeichnete Bericht (bleibt bei ↑/↓ stehen, siehe `diag_view.rs`)
     pub(crate) report: Option<crate::diag_view::Report>,
-    /// Eingabezeile der Befehlspalette: fester Platz zwischen Kopf und Scrollbereich, außerhalb jedes Neuaufbaus, nur
-    /// bei der Quelle Palette sichtbar (`pal_view.rs`)
-    pub(crate) pal_box: gtk::Box,
-    pub(crate) pal_entry: gtk::Entry,
-    pal_changed: glib::SignalHandlerId,
-    /// Teile der Palette, die ohne Neuaufbau nachgezogen werden (Aufnahme, Pegel)
-    pub(crate) pal: crate::pal_view::PalParts,
-    /// Abgang der Palette: Frame-Uhr und Handler, der auf den durchsichtigen Frame wartet (`pal_view.rs`)
-    pub(crate) vanish_wait: Rc<RefCell<Option<(gdk::FrameClock, glib::SignalHandlerId)>>>,
 }
 
 /// Read access for the views: the widgets they draw into and the getters of the shell (`lock_off`, `look`, `shown`,
@@ -156,26 +137,6 @@ impl PanelUi {
             let _ = t7.send_blocking(Msg::FieldFocus);
         });
         field.add_controller(focus);
-        // Eingabezeile der Palette (siehe `pal_box`): wie das Feld der Diagnose ohne Undo, privat für Eingabemethoden,
-        // höchstens so lang wie die Eingabe im Daemon
-        let pal_box = vbox(6);
-        pal_box.add_css_class("dp-field-box");
-        let pal_entry = gtk::Entry::new();
-        pal_entry.add_css_class("dp-field");
-        pal_entry.set_placeholder_text(Some("Search windows, apps and projects, or type a command"));
-        pal_entry.set_max_length(i32::try_from(crate::ui::cmdpal::MAX_INPUT).unwrap_or(i32::MAX));
-        pal_entry.set_enable_undo(false);
-        pal_entry.set_input_hints(gtk::InputHints::PRIVATE);
-        pal_box.append(&pal_entry);
-        pal_box.set_visible(false);
-        let t8 = tx.clone();
-        let pal_changed = pal_entry.connect_changed(move |_| {
-            // programmatisches Setzen blockiert den Handler (`set_pal_text`)
-            let _ = t8.send_blocking(Msg::PalChanged);
-        });
-        // Reihenfolge im Fenster: Kopf, Eingabezeile der Palette, Feld der Diagnose, Scrollbereich. Das Loslassen von
-        // Tasten, die das Feld der Diagnose behält, geht nicht an den Automaten; bei der Palette schon (Totzeit)
-        shell.add_entry(&pal_box, &pal_entry, pal_key, false);
         shell.add_entry(&field_box, &field, field_key, true);
         PanelUi {
             shell,
@@ -183,11 +144,6 @@ impl PanelUi {
             field,
             field_changed,
             report: None,
-            pal_box,
-            pal_entry,
-            pal_changed,
-            pal: Default::default(),
-            vanish_wait: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -198,24 +154,13 @@ impl PanelUi {
     }
 
     pub fn show(&mut self, source: Source) {
-        // nach einem Abgang der Palette wieder deckend (vor dem Zeigen, nie in `hide`: ein deckender Frame vor dem
-        // Verbergen wäre wieder im Bild)
-        self.stop_vanish();
-        self.window.set_opacity(1.0);
-        // die Eingabezeile nur bei der Palette (vor dem Zeigen: sonst misst niri die erste Höhe ohne sie)
-        self.pal_box.set_visible(source == Source::Palette);
         self.shell.show(source);
     }
 
     pub fn hide(&mut self) {
-        self.stop_vanish();
         self.shell.hide();
         self.set_field_text("");
         self.field_box.set_visible(false);
-        self.set_pal_text("");
-        self.pal_entry.set_editable(true);
-        self.pal_box.set_visible(false);
-        self.pal = Default::default();
         self.report = None;
     }
 
@@ -227,17 +172,6 @@ impl PanelUi {
         self.field.block_signal(&self.field_changed);
         self.field.set_text(t);
         self.field.unblock_signal(&self.field_changed);
-    }
-
-    /// Text der Eingabezeile der Palette setzen (Verlauf, Stimme, Leeren), ohne dass `changed` ihn als Eingabe meldet;
-    /// der Cursor steht danach am Ende
-    pub(crate) fn set_pal_text(&self, t: &str) {
-        if self.pal_entry.text() != t {
-            self.pal_entry.block_signal(&self.pal_changed);
-            self.pal_entry.set_text(t);
-            self.pal_entry.unblock_signal(&self.pal_changed);
-        }
-        self.pal_entry.set_position(-1);
     }
 
     /// Fokus ins Eingabefeld (Cursor ans Ende) bzw. heraus (`Effect::Field`)
@@ -254,13 +188,7 @@ impl PanelUi {
         }
     }
 
-    /// Neuaufbau beginnen: Inhalt, Knöpfe und Bedienflächen leeren (✕ bleibt). `true`: Quelle oder Ansicht hat
-    /// gewechselt
-    pub(crate) fn begin(&mut self, source: Source, view: String) -> bool {
-        self.begin_keeping(source, view, None)
-    }
-
-    /// Wie [`Self::begin`], aber `keep` (ein Kind des Inhalts) bleibt stehen, samt seiner gemessenen Größe (Bericht der
+    /// Neuaufbau beginnen: Inhalt, Knöpfe und Bedienflächen leeren (✕ bleibt); `keep` (ein Kind des Inhalts) bleibt stehen, samt seiner gemessenen Größe (Bericht der
     /// Diagnose bei ↑/↓)
     pub(crate) fn begin_keeping(&mut self, source: Source, view: String, keep: Option<&gtk::Widget>) -> bool {
         let changed = self.shell.begin_keeping(source, view, keep);

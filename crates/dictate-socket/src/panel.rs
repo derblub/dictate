@@ -129,7 +129,27 @@ pub enum HandoffKind {
     Diagnose { profile: Option<String>, unit: Option<SecretText>, container: Option<SecretText> },
 }
 
+/// The built-in text actions that the palette may preselect in the text actions panel (`dictate_ai_config::actions::BUILTIN`;
+/// pinned by `tests/palette_ui_mirror.rs`, because this crate links neither the AI configuration nor the palette)
+pub const TEXT_ACTIONS: [&str; 6] = ["explain", "translate", "rephrase", "refine_prompt", "analyze_error", "explain_code"];
+
+/// The profiles of the diagnosis that the palette may preselect (`dictate_palette::intent::DiagProfile::NAMES`; pinned by
+/// `tests/palette_ui_mirror.rs`)
+pub const DIAG_PROFILES: [&str; 6] = ["last_crash", "now", "unit", "docker", "network", "heat"];
+
 impl HandoffKind {
+    /// The one check of a handoff (review of 10c-1, N2), run by the palette's panel before it asks and by the overlay
+    /// before it opens another panel: a question is not empty, the text action is a built-in one, the profile is one of
+    /// the diagnosis. The error names no content
+    pub fn check(&self) -> Result<(), &'static str> {
+        match self {
+            HandoffKind::Ask { question } if question.as_str().trim().is_empty() => Err("Nothing to ask"),
+            HandoffKind::TextAction { action } if !TEXT_ACTIONS.contains(&action.as_str()) => Err("Unknown text action"),
+            HandoffKind::Diagnose { profile: Some(p), .. } if !DIAG_PROFILES.contains(&p.as_str()) => Err("Unknown diagnosis profile"),
+            _ => Ok(()),
+        }
+    }
+
     /// The intent of the palette that hands over (also the key of the deferred `pal_chosen`)
     pub fn intent(&self) -> &'static str {
         match self {
@@ -745,6 +765,31 @@ impl Drop for Link {
 
 #[cfg(test)]
 mod tests {
+    /// Review of 10c-1, N2: the one check of a handoff, for the panel and the overlay alike
+    #[test]
+    fn a_handoff_is_checked_against_the_fixed_sets() {
+        use HandoffKind as K;
+        let secret = |t: &str| SecretText::new(t.into());
+        for (kind, error) in [
+            (K::Ask { question: secret("") }, "Nothing to ask"),
+            (K::Ask { question: secret(" \t\n") }, "Nothing to ask"),
+            (K::TextAction { action: "rm-rf".into() }, "Unknown text action"),
+            (K::TextAction { action: "".into() }, "Unknown text action"),
+            (K::TextAction { action: "Explain".into() }, "Unknown text action"),
+            (K::Diagnose { profile: Some("root".into()), unit: None, container: None }, "Unknown diagnosis profile"),
+            (K::Diagnose { profile: Some("".into()), unit: None, container: None }, "Unknown diagnosis profile"),
+        ] {
+            assert_eq!(kind.check(), Err(error), "{kind:?}");
+        }
+        let fine = [K::Ask { question: secret("what is a monad?") }, K::ExplainClipboard, K::Diagnose { profile: None, unit: Some(secret("a.service")), container: None }]
+            .into_iter()
+            .chain(TEXT_ACTIONS.iter().map(|a| K::TextAction { action: (*a).into() }))
+            .chain(DIAG_PROFILES.iter().map(|p| K::Diagnose { profile: Some((*p).into()), unit: None, container: None }));
+        for kind in fine {
+            assert_eq!(kind.check(), Ok(()), "{kind:?}");
+        }
+    }
+
     use super::*;
 
     #[test]

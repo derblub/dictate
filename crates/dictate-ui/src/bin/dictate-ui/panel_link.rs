@@ -252,9 +252,14 @@ impl Sessions {
         self.route(effects)
     }
 
-    /// Does an open palette session take the recording of the palette (its panel is not leaving)?
+    /// Does an open palette session take the recording of the palette (its window is verified and it is not leaving)?
     pub fn takes_voice(&self) -> bool {
         self.link.takes_voice()
+    }
+
+    /// Is a palette session open whose window is not verified yet? Then no recording starts (N1 of the review of 10c-1)
+    pub fn palette_pending(&self) -> bool {
+        self.link.palette_pending()
     }
 
     /// Push an event of the palette's recording to the open palette session. Nothing is sent without one, or once its panel

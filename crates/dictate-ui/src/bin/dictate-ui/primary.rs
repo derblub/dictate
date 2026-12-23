@@ -211,9 +211,10 @@ mod tests {
     }
 
     /// Alle Module des Binaries (`sources_stay_apart` prüft die Liste gegen den Ordner; ein neues muss dazu)
-    const MODULES: [(&str, &str); 20] = [
+    const MODULES: [(&str, &str); 18] = [
         ("launch.rs", include_str!("launch.rs")),
         ("app.rs", include_str!("app.rs")),
+        ("chosen.rs", include_str!("chosen.rs")),
         ("clip.rs", include_str!("clip.rs")),
         ("diag.rs", include_str!("diag.rs")),
         ("diag_view.rs", include_str!("diag_view.rs")),
@@ -224,9 +225,6 @@ mod tests {
         ("niri.rs", include_str!("niri.rs")),
         ("output.rs", include_str!("output.rs")),
         ("overlay.rs", include_str!("overlay.rs")),
-        ("pal.rs", include_str!("pal.rs")),
-        ("pal_host.rs", include_str!("pal_host.rs")),
-        ("pal_view.rs", include_str!("pal_view.rs")),
         ("panel.rs", include_str!("panel.rs")),
         ("panel_link.rs", include_str!("panel_link.rs")),
         ("primary.rs", include_str!("primary.rs")),
@@ -240,10 +238,9 @@ mod tests {
 
     /// Keine Shell (Sicherheitsregel 4, CLAUDE.md „Keine Shell“; bis W7 prüfte der Xephyr-Test das für Lua): Prozesse
     /// nur mit festem Programmnamen und argv, nie `sh -c`, nie die Kommandozeilen-Helfer von glib/gio, und die
-    /// niri-Kürzel nie mit `spawn-sh`. Seit W5 (Palette, 6g Regel 3) genau zwei Ausnahmen mit nicht festem Programm,
-    /// beide nur mit einem über den Suchpfad aufgelösten absoluten Pfad (`dictate_gtk_kit::programs::Exe`/`Launch`, seit
-    /// Block 10a in `dictate-gtk-kit`, deren Felder nur `programs` setzen kann): ein `Command::new(exe.path())` in
-    /// `pal_host.rs` (Kurzläufer) und ein `Action::Spawn` in `niri.rs` (langlebige Programme, E10); `SpawnSh` nirgends. Die Teile ohne GTK (Bibliothek des Pakets,
+    /// niri-Kürzel nie mit `spawn-sh`. Seit Block 10c-2 führt das Overlay nichts mehr aus, was die Palette wählt (das tut
+    /// `dictate-palette-panel`, mit eigenem Test): hier bleibt genau ein `Action::Spawn` in `niri.rs` (das
+    /// Einstellungsfenster) und der eine feste Start eines Panel-Programms in `launch.rs`; `SpawnSh` nirgends. Die Teile ohne GTK (Bibliothek des Pakets,
     /// `dictate-gtk-kit`, `ctl.rs` in `dictate-protocol`) und das Fenster der Panels (`dictate-gtk-panel`, block 9c)
     /// starten gar keinen Prozess
     #[test]
@@ -296,11 +293,10 @@ mod tests {
             assert!(n == 0 || name == "niri.rs", "{name} spawns through niri");
             spawns += n;
         }
-        assert_eq!(dynamic, ["pal_host.rs"], "exactly one Command::new with a resolved program");
+        // since block 10c-2 the overlay executes nothing of the palette: no `Command::new` with a resolved program (the
+        // panel program has its own test of the same kind, `dictate-palette-panel`)
+        assert!(dynamic.is_empty(), "no Command::new with a resolved program in the overlay: {dynamic:?}");
         assert_eq!(spawns, 1, "exactly one niri Spawn");
-        // pal_host startet nur über `run_child`, und das nimmt nur ein `Exe`
-        let host = code(include_str!("pal_host.rs"));
-        assert!(host.contains("pub fn run_child(exe: &Exe, args: &[&str], timeout: Duration)"));
         let niri = code(include_str!("niri.rs"));
         assert!(niri.contains("pub fn spawn_at(path: &Path, launch: Launch)"));
         // die Teile ohne GTK (die Bibliothek dieses Pakets, die Teile in `dictate-gtk-kit` und der Steuer-Socket in

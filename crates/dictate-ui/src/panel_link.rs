@@ -50,7 +50,7 @@
 //! Texts are [`SecretText`] and never logged.
 
 use dictate_guard::SecretText;
-use dictate_socket::panel::{Closed, Request, KIND_ACTIONS, KIND_PALETTE, NOT_ALLOWED};
+use dictate_socket::panel::{Closed, HandoffKind, Request, DIAG_PROFILES, KIND_ACTIONS, KIND_PALETTE, NOT_ALLOWED, TEXT_ACTIONS};
 
 /// The kind of a panel session
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,14 +97,50 @@ pub enum Reply {
     Error(String),
 }
 
+/// What the palette's panel asks the overlay to open instead of itself, checked against the fixed sets (the text actions
+/// that exist, the diagnosis profiles): the free texts (question, search terms) are [`SecretText`], so they are wiped
+/// wherever they end and `Debug` never shows them
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Handoff {
+    Ask { question: SecretText },
+    TextAction { action: &'static str },
+    ExplainClipboard,
+    Diagnose { profile: Option<&'static str>, unit: Option<SecretText>, container: Option<SecretText> },
+}
+
+impl Handoff {
+    /// The handoff of `kind`. The check is the one of [`HandoffKind::check`] (shared with the panel, which refuses before it
+    /// asks); the name is then looked up in the fixed sets, so the result carries a `&'static str` and never text of the
+    /// wire. The error names no content
+    pub fn from_wire(kind: &HandoffKind) -> Result<Handoff, &'static str> {
+        kind.check()?;
+        Ok(match kind {
+            HandoffKind::Ask { question } => Handoff::Ask { question: question.clone() },
+            HandoffKind::TextAction { action } => {
+                Handoff::TextAction { action: TEXT_ACTIONS.iter().find(|a| **a == action.as_str()).ok_or("Unknown text action")? }
+            }
+            HandoffKind::ExplainClipboard => Handoff::ExplainClipboard,
+            HandoffKind::Diagnose { profile, unit, container } => Handoff::Diagnose {
+                profile: match profile {
+                    None => None,
+                    Some(p) => Some(*DIAG_PROFILES.iter().find(|x| **x == p.as_str()).ok_or("Unknown diagnosis profile")?),
+                },
+                unit: unit.clone(),
+                container: container.clone(),
+            },
+        })
+    }
+}
+
 /// A handoff of the palette's panel, checked: the panel that takes over, the window that had the focus before the palette
-/// opened, and the target for the deferred `pal_chosen`. `Debug` shows only the intent
+/// opened, and the target for the deferred `pal_chosen` (a [`SecretText`], wiped on every way out). `Debug` shows only the
+/// intent
 pub struct Handover {
-    pub handoff: crate::pal_exec::Handoff,
+    pub handoff: Handoff,
     pub intent: &'static str,
     pub window: Option<u64>,
     pub app: Option<String>,
-    pub target_id: String,
+    pub target_id: SecretText,
 }
 
 impl std::fmt::Debug for Handover {
@@ -245,15 +281,23 @@ impl PanelLink {
         self.cur.as_ref().map(|s| s.kind)
     }
 
-    /// Does an open palette session take the recording of the palette (its panel is not leaving)? Then the overlay pushes
-    /// the voice events ([`dictate_socket::panel::Event`]) to it
+    /// Does an open palette session take the recording of the palette? Its window is verified (`shown`, so the user sees
+    /// what is dictated into it) and it is not leaving. Then the overlay pushes the voice events
+    /// ([`dictate_socket::panel::Event`]) to it (review of 10c-1, N1)
     pub fn takes_voice(&self) -> bool {
-        self.cur.as_ref().is_some_and(|s| s.kind == Kind::Palette && !s.leaving)
+        self.cur.as_ref().is_some_and(|s| s.kind == Kind::Palette && !s.leaving && s.shown == Shown::Done)
+    }
+
+    /// Is a palette session open whose window is not verified yet (and not leaving)? A recording that starts now belongs
+    /// to nobody: the output is blocked while a session is open, and the palette does not take it yet, so the overlay
+    /// refuses to start it, with a notice (review of 10c-1, N1)
+    pub fn palette_pending(&self) -> bool {
+        self.cur.as_ref().is_some_and(|s| s.kind == Kind::Palette && !s.leaving && s.shown != Shown::Done)
     }
 
     /// `panel_open` of `kind` on connection `id` from process `pid`. An unknown kind never gets here from the wire (the launch
     /// ticket carries its kind and `redeem` refuses any other first, with `no panel session`); the refusal here is defence in
-    /// depth. `own_open`: the overlay shows a panel itself or is
+    /// depth, and its test is the only way to reach it (review of 10c-1, N4). `own_open`: the overlay shows a panel itself or is
     /// opening one; `locked`: the desktop is locked
     pub fn open(&mut self, id: u64, pid: u32, kind: &str, own_open: bool, locked: bool) -> Vec<Effect> {
         let Some(kind) = Kind::of(kind) else {
@@ -301,11 +345,11 @@ impl PanelLink {
             Request::Notice { text, error } => vec![Effect::Notice { text, error }, Effect::Reply { id, reply: Reply::Ok }],
             Request::Handoff(h) => {
                 // the same fixed sets as the built-in palette; a refused handoff leaves the session as it was
-                let handoff = match crate::pal_exec::Handoff::from_wire(&h.kind) {
+                let handoff = match Handoff::from_wire(&h.kind) {
                     Ok(handoff) => handoff,
                     Err(e) => return error(e),
                 };
-                let handover = Handover { handoff, intent: h.kind.intent(), window: h.window, app: h.app.clone(), target_id: h.target_id.as_str().to_string() };
+                let handover = Handover { handoff, intent: h.kind.intent(), window: h.window, app: h.app.clone(), target_id: h.target_id.clone() };
                 // the session ends in this step: the overlay opens the other panel after it, with no request in between
                 let mut out = s.released();
                 self.cur = None;
@@ -570,7 +614,7 @@ mod tests {
 #[cfg(test)]
 mod palette_tests {
     use super::*;
-    use dictate_socket::panel::{Handoff, HandoffKind};
+    use dictate_socket::panel::Handoff as Wire;
 
     fn text(s: &str) -> SecretText {
         SecretText::new(s.into())
@@ -602,8 +646,8 @@ mod palette_tests {
             .collect()
     }
 
-    fn handoff() -> Handoff {
-        Handoff { kind: HandoffKind::ExplainClipboard, window: Some(3), app: None, target_id: text("id") }
+    fn handoff() -> Wire {
+        Wire { kind: HandoffKind::ExplainClipboard, window: Some(3), app: None, target_id: text("id") }
     }
 
     /// An open palette session whose window was shown and verified
@@ -640,6 +684,30 @@ mod palette_tests {
         }
         assert_eq!(l.current(), Some(1), "the session is still open and untouched");
         assert!(l.takes_voice());
+    }
+
+    /// Review of 10c-1, N1: the recording of the palette is routed to a session only after its window is verified; before
+    /// that no recording starts for nobody, and a leaving panel is neither pending nor taking
+    #[test]
+    fn voice_goes_to_a_palette_session_only_after_its_window_is_verified() {
+        let mut l = PanelLink::new();
+        assert!(!l.takes_voice() && !l.palette_pending(), "no session");
+        l.open(1, 100, KIND_PALETTE, false, false);
+        assert!(!l.takes_voice(), "opened, not shown");
+        assert!(l.palette_pending());
+        l.request(1, Request::Shown);
+        assert!(!l.takes_voice() && l.palette_pending(), "being checked is not verified");
+        l.shown_done(1, Err("not focused".into()));
+        assert!(!l.takes_voice() && l.palette_pending(), "a failed check is not verified");
+        l.request(1, Request::Shown);
+        l.shown_done(1, Ok(()));
+        assert!(l.takes_voice() && !l.palette_pending());
+        l.request(1, Request::Leaving);
+        assert!(!l.takes_voice() && !l.palette_pending(), "leaving: nothing is pushed, nothing waits");
+        // the text actions never take a recording and are never pending for one
+        let mut a = PanelLink::new();
+        a.open(1, 100, KIND_ACTIONS, false, false);
+        assert!(!a.takes_voice() && !a.palette_pending());
     }
 
     #[test]
@@ -702,7 +770,7 @@ mod palette_tests {
     /// ends nothing and hands nothing over; a name of each set is accepted
     #[test]
     fn a_handoff_outside_the_fixed_sets_is_refused_and_the_session_stays() {
-        let with = |kind| Handoff { kind, window: Some(3), app: None, target_id: text("id") };
+        let with = |kind| Wire { kind, window: Some(3), app: None, target_id: text("id") };
         let refused = [
             (HandoffKind::TextAction { action: "rm-rf".into() }, "Unknown text action"),
             (HandoffKind::TextAction { action: "translate2".into() }, "Unknown text action"),
@@ -718,23 +786,23 @@ mod palette_tests {
         }
         // one of each set is accepted, and `from_wire` itself gives the same answers
         let accepted = [
-            HandoffKind::TextAction { action: dictate_config::actions::BUILTIN[0].name.into() },
-            HandoffKind::Diagnose { profile: Some(crate::pal_exec::DIAG_PROFILES[0].into()), unit: None, container: None },
+            HandoffKind::TextAction { action: TEXT_ACTIONS[0].into() },
+            HandoffKind::Diagnose { profile: Some(DIAG_PROFILES[0].into()), unit: None, container: None },
             HandoffKind::Diagnose { profile: None, unit: Some(text("backup.service")), container: None },
             HandoffKind::Ask { question: text("what is a monad?") },
             HandoffKind::ExplainClipboard,
         ];
         for kind in accepted {
-            assert!(crate::pal_exec::Handoff::from_wire(&kind).is_ok(), "{kind:?}");
+            assert!(Handoff::from_wire(&kind).is_ok(), "{kind:?}");
             let mut l = shown();
             assert!(names(&l.request(1, Request::Handoff(with(kind)))).last().is_some_and(|n| n.starts_with("handoff ")));
             assert!(!l.is_open());
         }
-        for p in crate::pal_exec::DIAG_PROFILES {
-            assert!(crate::pal_exec::Handoff::from_wire(&HandoffKind::Diagnose { profile: Some(p.into()), unit: None, container: None }).is_ok(), "{p}");
+        for p in DIAG_PROFILES {
+            assert!(Handoff::from_wire(&HandoffKind::Diagnose { profile: Some(p.into()), unit: None, container: None }).is_ok(), "{p}");
         }
         assert_eq!(
-            crate::pal_exec::Handoff::from_wire(&HandoffKind::Diagnose { profile: Some("root".into()), unit: None, container: None }),
+            Handoff::from_wire(&HandoffKind::Diagnose { profile: Some("root".into()), unit: None, container: None }),
             Err("Unknown diagnosis profile")
         );
     }

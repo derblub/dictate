@@ -37,12 +37,12 @@
 //! Inhalte nie loggen: Eingabe, Anzeige und Detail der Kandidaten tragen Fenstertitel, Namen und Pfade; das Debug-Log
 //! nennt nur Ansicht und Zahlen.
 
-use crate::link::Msg;
+use crate::cmdpal::{one_space, CmdPal, Problem, VoicePhase};
+use crate::pal_exec::{Candidate, Class, Intent};
 use crate::panel::{chip, clickable, hbox, label, markup, vbox, PanelUi, Source};
-use crate::ui::cmdpal::{one_space, CmdPal, Problem, VoicePhase};
-use crate::ui::markdown;
-use crate::ui::pal_exec::{Candidate, Class, Intent};
-use crate::ui::panel::{Item, ItemKind};
+use crate::Msg;
+use dictate_gtk_kit::markdown;
+use dictate_gtk_kit::panel::{Item, ItemKind};
 use gtk::prelude::*;
 use gtk::{gdk, pango};
 use std::time::Instant;

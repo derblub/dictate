@@ -957,6 +957,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "dictate-palette-panel"
+version = "0.4.0"
+dependencies = [
+ "async-channel",
+ "dictate-gtk-kit",
+ "dictate-gtk-panel",
+ "dictate-guard",
+ "dictate-socket",
+ "gtk4",
+ "libc",
+ "niri-ipc",
+ "serde",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "dictate-protocol"
 version = "0.4.0"
 dependencies = [

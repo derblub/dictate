@@ -147,7 +147,7 @@ fn main_thread_pushing(
                     }
                     Effect::Notice { text, error } => rec.push(format!("notice {} {}", if error { "error" } else { "info" }, text.as_str())),
                     Effect::VoiceCancel => rec.push("voice cancel".into()),
-                    Effect::Handoff(h) => rec.push(format!("handoff {} {}", h.intent, h.target_id)),
+                    Effect::Handoff(h) => rec.push(format!("handoff {} {}", h.intent, h.target_id.as_str())),
                     other => panic!("written by Sessions: {other:?}"),
                 }
             }

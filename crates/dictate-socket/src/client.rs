@@ -205,6 +205,33 @@ pub fn exchange_as(
     exchange_on(stream, req, wait, cancel, relay)
 }
 
+/// Deadline of `pal_chosen` (only the frequency; a failure changes nothing about what the user did)
+pub const CHOSEN_WAIT: Duration = Duration::from_secs(2);
+
+/// `pal_chosen` of `intent` for `target_id` at the program behind `ep`, on a connection of its own: the overlay (after a
+/// handoff that succeeded) and the palette panel (after an execution) record the frequency the same way. `target_id` is
+/// read, never kept; the request is wiped after use. The error is a fixed text that names no content
+pub fn record_chosen(ep: &Endpoint, intent: &str, target_id: &str) -> Result<(), &'static str> {
+    let mut req = serde_json::json!({"cmd": "pal_chosen", "intent": intent, "target_id": target_id});
+    ep.name_config(&mut req);
+    let r = exchange_as(ep.socket.path(), &req, CHOSEN_WAIT, None, crate::own_uid(), None);
+    crate::panel::wipe_value(&mut req);
+    match r {
+        Ok(mut v) => {
+            let ok = v["ok"] == true;
+            crate::panel::wipe_value(&mut v);
+            if ok {
+                Ok(())
+            } else {
+                Err("refused")
+            }
+        }
+        Err(ClientErr::NoAnswer) => Err("no answer in time"),
+        Err(ClientErr::Missing | ClientErr::NotRunning) => Err("dictate-palette not running"),
+        Err(_) => Err("cannot reach dictate-palette"),
+    }
+}
+
 /// [`exchange_as`] on a connection that [`connect`] made (the caller may keep a clone of it to hang up from another
 /// thread: a reply that never comes then ends with `Other("the connection closed without an answer")`).
 pub fn exchange_on(

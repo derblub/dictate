@@ -57,7 +57,7 @@
 //!
 //! Eingabe, Kandidaten (Fenstertitel, Programme) und Antworten nie loggen; beim Schließen werden sie überschrieben.
 
-use crate::gate::{Gate, IDLE};
+use dictate_gtk_kit::gate::{Gate, IDLE};
 use crate::pal_exec::{Candidate, Class, ExecPrefs};
 use dictate_gtk_kit::panel::{CallErr, Mods};
 use dictate_guard::wipe;
@@ -77,9 +77,9 @@ pub const VANISH_MAX: Duration = Duration::from_millis(300);
 pub const RUN_MAX: Duration = Duration::from_secs(2);
 /// Anfang der Meldung des Daemons, wenn die Palette aus ist (neutral, nicht rot)
 pub const OFF_PREFIX: &str = "The command palette is off";
-/// Meldung, wenn der Daemon fehlt (wie bei den anderen Panels)
-pub const DAEMON_DOWN: &str = dictate_gtk_kit::panel::DAEMON_DOWN;
-const DAEMON_DOWN_BODY: &str = "Start it with: systemctl --user start dictate";
+/// Meldung, wenn `dictate-palette` fehlt (seit Block 10c-2 spricht das Panel das Programm direkt an, nicht den Daemon)
+pub const DAEMON_DOWN: &str = "The command palette program is not running";
+const DAEMON_DOWN_BODY: &str = "Start it with: systemctl --user start dictate-palette.socket";
 const RETRY_AI: &str = "Edit the input, or press Enter to try again.";
 
 /// Ein Fehler im Panel: Titel, optional eine graue Zeile darunter; `neutral` = nicht rot (Palette aus)
@@ -1061,5 +1061,4 @@ impl CmdPal {
 }
 
 #[cfg(test)]
-#[path = "cmdpal_tests.rs"]
 mod tests;

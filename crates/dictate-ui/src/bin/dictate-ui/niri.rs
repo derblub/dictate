@@ -42,16 +42,13 @@
 //! nie nach unten, also kein Springen beim Streaming. Relativ (`AdjustFixed`), weil `SetFixed` im Arbeitsbereich zählt,
 //! den niri über IPC nicht nennt (Leisten). Eine Leiste unten (exklusive Zone) kennt die Rechnung nicht.
 //!
-//! Befehlspalette (W5, Block B): Abfragen `Windows`/`Workspaces` für Kontext und Ausführer und die geschlossene Liste
-//! der Aktionen `ui::pal_exec::NiriOp` ([`run_op_at`], jede mit der festen ID aus dem Kandidaten, wo niri eine kennt),
-//! dazu der einzige Start über niri ([`spawn_at`], `Spawn`, nie `SpawnSh`). Alles nur in der `_at`-Form mit einem
+//! Der einzige Start über niri des Overlays ([`spawn_at`], `Spawn`, nie `SpawnSh`; für das Einstellungsfenster). Die Abfragen
+//! und Aktionen der Befehlspalette liegen seit Block 10c-2 in `dictate-palette-panel`. Alles nur in der `_at`-Form mit einem
 //! Socket-Pfad; [`socket`] liefert in den Unit-Tests keinen (die Shell läuft oft in der echten Sitzung).
 
-use crate::ui::pal_context::{NiriWindow, NiriWorkspace};
-use crate::ui::pal_exec::{ColumnDisplay, NiriOp};
 use dictate_gtk_kit::panel::Placement;
 use dictate_gtk_kit::programs::Launch;
-use niri_ipc::{Action, Request, Response, WorkspaceReferenceArg};
+use niri_ipc::{Action, Request, Response};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -214,73 +211,11 @@ pub fn move_window_by(id: u64, dy: f64) -> Result<(), String> {
     }
 }
 
-// --- Befehlspalette (W5, PLAN-wayland.md 6g, Block B) -------------------------------------------------------------
-
-/// Alle Fenster (samt Titeln; nie loggen)
-pub fn windows_at(path: &Path) -> Result<Vec<niri_ipc::Window>, String> {
-    match ask(path, &Request::Windows, MAX_WINDOWS_REPLY)? {
-        Response::Windows(ws) => Ok(ws),
-        _ => Err("unexpected reply".into()),
-    }
-}
-
-/// Alle Arbeitsflächen
-pub fn workspaces_at(path: &Path) -> Result<Vec<niri_ipc::Workspace>, String> {
-    match ask(path, &Request::Workspaces, MAX_WINDOWS_REPLY)? {
-        Response::Workspaces(ws) => Ok(ws),
-        _ => Err("unexpected reply".into()),
-    }
-}
-
-/// Fenster in der Form des Kontexts (`ui::pal_context`)
-pub fn context_window(w: niri_ipc::Window) -> NiriWindow {
-    NiriWindow { id: w.id, app_id: w.app_id, title: w.title, pid: w.pid, workspace_id: w.workspace_id, focus_ts: w.focus_timestamp.map(|t| (t.secs, t.nanos)) }
-}
-
-/// Arbeitsfläche in der Form des Kontexts
-pub fn context_workspace(w: niri_ipc::Workspace) -> NiriWorkspace {
-    NiriWorkspace { id: w.id, idx: w.idx, name: w.name, output: w.output, active: w.is_active, focused: w.is_focused }
-}
-
-/// Die Aktionen des Ausführers (geschlossene Liste `NiriOp`): jede mit der festen ID aus dem Kandidaten, wo niri eine
-/// kennt. `SetColumnDisplay`, `FocusWorkspacePrevious` und die Aufnahmen von Bildschirm und Auswahl wirken auf den
-/// Fokus (der Ausführer prüft ihn vorher, `ui::pal_exec`). Aufnahmen wie Print, Ctrl+Print und Alt+Print (Vorgaben
-/// von niri: auf die Platte und in die Zwischenablage, mit Zeiger)
-fn action_of(op: NiriOp) -> Action {
-    match op {
-        NiriOp::FocusWindow(id) => Action::FocusWindow { id },
-        NiriOp::CloseWindow(id) => Action::CloseWindow { id: Some(id) },
-        NiriOp::FocusWorkspace(id) => Action::FocusWorkspace { reference: WorkspaceReferenceArg::Id(id) },
-        NiriOp::FocusWorkspacePrevious => Action::FocusWorkspacePrevious {},
-        NiriOp::MoveWindowToWorkspace { window, workspace } => {
-            Action::MoveWindowToWorkspace { window_id: Some(window), reference: WorkspaceReferenceArg::Id(workspace), focus: false }
-        }
-        NiriOp::ToggleFloating(id) => Action::ToggleWindowFloating { id: Some(id) },
-        NiriOp::Fullscreen(id) => Action::FullscreenWindow { id: Some(id) },
-        NiriOp::Maximize(id) => Action::MaximizeWindowToEdges { id: Some(id) },
-        NiriOp::SetColumnDisplay(d) => Action::SetColumnDisplay {
-            display: match d {
-                ColumnDisplay::Normal => niri_ipc::ColumnDisplay::Normal,
-                ColumnDisplay::Tabbed => niri_ipc::ColumnDisplay::Tabbed,
-            },
-        },
-        NiriOp::ScreenshotArea => Action::Screenshot { show_pointer: true, path: None },
-        NiriOp::ScreenshotScreen => Action::ScreenshotScreen { write_to_disk: true, show_pointer: true, path: None },
-        NiriOp::ScreenshotWindow(id) => Action::ScreenshotWindow { id: Some(id), write_to_disk: true, show_pointer: true, path: None },
-        NiriOp::Quit => Action::Quit { skip_confirmation: true },
-    }
-}
-
 fn handled(path: &Path, action: Action) -> Result<(), String> {
     match ask(path, &Request::Action(action), MAX_REPLY)? {
         Response::Handled => Ok(()),
         _ => Err("unexpected reply".into()),
     }
-}
-
-/// Eine Aktion des Ausführers
-pub fn run_op_at(path: &Path, op: NiriOp) -> Result<(), String> {
-    handled(path, action_of(op))
 }
 
 /// Der einzige Start über niri (`Spawn`, Vorlage E10; nie `SpawnSh`): `argv[0]` ist ein absoluter Pfad aus
