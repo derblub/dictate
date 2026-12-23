@@ -116,8 +116,8 @@ mod source_scan;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::source_scan::{code, strip_comments, test_module};
+    use super::*;
 
     #[test]
     fn decoding() {
@@ -246,7 +246,14 @@ mod tests {
         // in `main.rs`, starts the one short runner in `pal_host.rs` and spawns through niri in `niri.rs`; those four are the
         // named exceptions below, nothing else of it may start a process (its own test, `no_shell_anywhere` of the panel,
         // checks the same and more)
-        for dir in ["src", "../dictate-actions-panel/src", "../dictate-palette-panel/src", "../dictate-gtk-kit/src", "../dictate-gtk-panel/src", "../dictate-protocol/src"] {
+        for dir in [
+            "src",
+            "../dictate-actions-panel/src",
+            "../dictate-palette-panel/src",
+            "../dictate-gtk-kit/src",
+            "../dictate-gtk-panel/src",
+            "../dictate-protocol/src",
+        ] {
             for e in std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir)).unwrap() {
                 let path = e.unwrap().path();
                 // `dictate-protocol` hat nur `ctl.rs` mit dem Kürzel-Client zu diesem Zweck; sein Draht-Client spricht den Daemon
@@ -263,7 +270,10 @@ mod tests {
                     assert!(named || !c.contains(bad), "{name} contains {bad}");
                 }
                 assert!(matches!(file, "pal_exec.rs" | "programs.rs") || !c.contains("Launch::new("), "{name} composes a Launch");
-                assert!(matches!(file, "programs.rs" | "main.rs") && (file == "programs.rs" || panel) || !c.contains("Programs::session("), "{name} reads the real search path");
+                assert!(
+                    matches!(file, "programs.rs" | "main.rs") && (file == "programs.rs" || panel) || !c.contains("Programs::session("),
+                    "{name} reads the real search path"
+                );
             }
         }
         assert!(seen > 20, "{seen} modules without GTK");

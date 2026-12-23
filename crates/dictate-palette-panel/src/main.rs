@@ -88,9 +88,15 @@ pub enum Msg {
     /// The overlay pushed an event of the palette's recording
     Voice(Event),
     /// The command was accepted by niri or the program (before `pal_chosen`; ends a vanish)
-    Accepted { run: u64 },
+    Accepted {
+        run: u64,
+    },
     /// The command `run` is done; `note`: what the overlay shows (the message may carry names: never in the log)
-    Executed { run: u64, intent: &'static str, kind: &'static str },
+    Executed {
+        run: u64,
+        intent: &'static str,
+        kind: &'static str,
+    },
     /// The session ended (the overlay ended it, a request got no answer, or the window was refused)
     Closed(String),
     /// The deadline of the automaton
@@ -139,17 +145,27 @@ fn deliver(link: &mut Link, outcome: Outcome, cand: &Candidate, ctx: &ExecCtx, p
     };
     if let Err(e) = res {
         // only the kind of the failure (a reason may carry words of the overlay, never content)
-        info!("palette: the overlay did not take the result of {} ({})", cand.intent.name(), match e {
-            LinkErr::NotRunning => "not running",
-            LinkErr::Refused(_) => "refused",
-            LinkErr::Closed(_) => "closed",
-            LinkErr::Broken(_) => "broken",
-        });
+        info!(
+            "palette: the overlay did not take the result of {} ({})",
+            cand.intent.name(),
+            match e {
+                LinkErr::NotRunning => "not running",
+                LinkErr::Refused(_) => "refused",
+                LinkErr::Closed(_) => "closed",
+                LinkErr::Broken(_) => "broken",
+            }
+        );
     }
     kind
 }
 
-fn worker(secret: SecretText, programs: Programs, tx: async_channel::Sender<Msg>, jobs: mpsc::Receiver<Job>, ep: std::sync::Arc<Result<dictate_socket::client::Endpoint, String>>) {
+fn worker(
+    secret: SecretText,
+    programs: Programs,
+    tx: async_channel::Sender<Msg>,
+    jobs: mpsc::Receiver<Job>,
+    ep: std::sync::Arc<Result<dictate_socket::client::Endpoint, String>>,
+) {
     let Some(sock) = socket_path() else {
         let _ = tx.send_blocking(Msg::Closed("no socket of the overlay".into()));
         return;
@@ -249,7 +265,14 @@ fn phase_of(s: dictate_socket::panel::VoiceState) -> Option<VoicePhase> {
     }
 }
 
-async fn events(mut ui: PanelUi, rx: async_channel::Receiver<Msg>, jobs: mpsc::Sender<Job>, io: PalIo, prior_focus: Option<(u64, Option<String>)>, context: Option<SecretText>) -> Option<Interrupt> {
+async fn events(
+    mut ui: PanelUi,
+    rx: async_channel::Receiver<Msg>,
+    jobs: mpsc::Sender<Job>,
+    io: PalIo,
+    prior_focus: Option<(u64, Option<String>)>,
+    context: Option<SecretText>,
+) -> Option<Interrupt> {
     let mut pal = CmdPal::new();
     let mut ctx = context;
     let mut interrupt: Option<Interrupt> = None;
@@ -632,8 +655,8 @@ mod tests {
             let c = code(src);
             for (i, _) in c.match_indices("Command::new(") {
                 let arg = c[i + "Command::new(".len()..].trim_start();
-                if arg.starts_with('"') {
-                    let prog = arg[1..].split('"').next().unwrap_or("");
+                if let Some(rest) = arg.strip_prefix('"') {
+                    let prog = rest.split('"').next().unwrap_or("");
                     assert!(!SHELLS.contains(&prog.rsplit('/').next().unwrap_or(prog)), "{name} runs a shell");
                     panic!("{name}: a fixed program name is not expected in the panel: {prog}");
                 }
@@ -642,7 +665,9 @@ mod tests {
             }
             assert!(!c.contains("\"-c\""), "{name} passes -c");
             assert!(!c.contains("spawn_command_line") && !c.contains("Subprocess"), "{name} starts a process through glib/gio");
-            for bad in ["Command as", "CommandExt", "spawn_async", "AppInfo", "UriLauncher", "show_uri", "posix_spawn", "libc::exec", "\"Spawn\"", "process::Command"] {
+            for bad in
+                ["Command as", "CommandExt", "spawn_async", "AppInfo", "UriLauncher", "show_uri", "posix_spawn", "libc::exec", "\"Spawn\"", "process::Command"]
+            {
                 assert!(!c.contains(bad), "{name} starts a process through {bad}");
             }
             assert!(!c.contains("SpawnSh"), "{name} spawns through niri's shell");

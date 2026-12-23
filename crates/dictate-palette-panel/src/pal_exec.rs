@@ -748,9 +748,11 @@ fn step(c: &Candidate, ctx: &ExecCtx, programs: &Programs, host: &mut dyn Host) 
             Intent::Ask { question } => handoff(Handoff::Ask { question: SecretText::new(question.clone()) })?,
             Intent::TextAction { action } => handoff(Handoff::TextAction { action: action.clone() })?,
             Intent::ExplainClipboard {} => Step::Handoff(Handoff::ExplainClipboard),
-            Intent::Diagnose { profile, unit, container } => {
-                handoff(Handoff::Diagnose { profile: profile.clone(), unit: unit.clone().map(SecretText::new), container: container.clone().map(SecretText::new) })?
-            }
+            Intent::Diagnose { profile, unit, container } => handoff(Handoff::Diagnose {
+                profile: profile.clone(),
+                unit: unit.clone().map(SecretText::new),
+                container: container.clone().map(SecretText::new),
+            })?,
         })
     })();
     r.unwrap_or_else(|s| s)

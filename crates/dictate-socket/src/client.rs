@@ -134,13 +134,7 @@ impl Endpoint {
 
     /// [`Endpoint::resolve`] from the environment of this process.
     pub fn from_env(own_var: &str, name: &str) -> Result<Endpoint, SocketErr> {
-        Endpoint::resolve(
-            std::env::var_os(own_var),
-            std::env::var_os("XDG_RUNTIME_DIR"),
-            name,
-            std::env::var_os("XDG_CONFIG_HOME"),
-            std::env::var_os("HOME"),
-        )
+        Endpoint::resolve(std::env::var_os(own_var), std::env::var_os("XDG_RUNTIME_DIR"), name, std::env::var_os("XDG_CONFIG_HOME"), std::env::var_os("HOME"))
     }
 
     /// Puts the file `config` into the request when the program of the session gets it.

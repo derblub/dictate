@@ -519,9 +519,12 @@ mod tests {
 
     const NOW: i64 = 1_800_000_000;
 
+    /// The action of a test at the seam
+    type Hook = Box<dyn FnOnce(&Path)>;
+
     thread_local! {
         /// What a test does between the `lstat` of `record` (no file) and the publish of the new file
-        static BETWEEN: std::cell::RefCell<Option<Box<dyn FnOnce(&Path)>>> = const { std::cell::RefCell::new(None) };
+        static BETWEEN: std::cell::RefCell<Option<Hook>> = const { std::cell::RefCell::new(None) };
     }
 
     /// The seam of `record` (called from there under `cfg(test)`)

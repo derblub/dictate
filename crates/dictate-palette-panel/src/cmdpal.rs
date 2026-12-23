@@ -57,8 +57,8 @@
 //!
 //! Eingabe, Kandidaten (Fenstertitel, Programme) und Antworten nie loggen; beim Schließen werden sie überschrieben.
 
-use dictate_gtk_kit::gate::{Gate, IDLE};
 use crate::pal_exec::{Candidate, Class, ExecOptions};
+use dictate_gtk_kit::gate::{Gate, IDLE};
 use dictate_gtk_kit::panel::{CallErr, Mods};
 use dictate_guard::wipe;
 use serde_json::Value;

@@ -95,4 +95,3 @@ pub fn test_module(src: &str) -> Option<usize> {
         rest.starts_with("mod tests")
     })
 }
-

@@ -53,12 +53,9 @@ fn issue_ticket(slot: &TicketSlot, pid: u32, secret: &str, until: Instant) {
 }
 
 fn issue_ticket_of(slot: &TicketSlot, kind: Kind, pid: u32, secret: &str, until: Instant) {
-    let start = crate::launch::Start {
-        kind,
-        source: Source::Selection,
-        question: SecretText::default(),
-        meta: serde_json::json!({"source": "selection", "lock_off": false}),
-    };
+    // the meta of the reply as the overlay completes it (a palette's reply has no `source`, review of 10c-1, N8)
+    let mut start = crate::launch::Start { kind, source: Source::Selection, question: SecretText::default(), meta: serde_json::json!({}) };
+    crate::app::complete_meta(&mut start, false);
     *slot.lock().unwrap() = Some(crate::launch::Ticket::for_test(pid, SecretText::new(secret.into()), until, start));
 }
 

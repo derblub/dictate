@@ -781,10 +781,14 @@ mod tests {
         ] {
             assert_eq!(kind.check(), Err(error), "{kind:?}");
         }
-        let fine = [K::Ask { question: secret("what is a monad?") }, K::ExplainClipboard, K::Diagnose { profile: None, unit: Some(secret("a.service")), container: None }]
-            .into_iter()
-            .chain(TEXT_ACTIONS.iter().map(|a| K::TextAction { action: (*a).into() }))
-            .chain(DIAG_PROFILES.iter().map(|p| K::Diagnose { profile: Some((*p).into()), unit: None, container: None }));
+        let fine = [
+            K::Ask { question: secret("what is a monad?") },
+            K::ExplainClipboard,
+            K::Diagnose { profile: None, unit: Some(secret("a.service")), container: None },
+        ]
+        .into_iter()
+        .chain(TEXT_ACTIONS.iter().map(|a| K::TextAction { action: (*a).into() }))
+        .chain(DIAG_PROFILES.iter().map(|p| K::Diagnose { profile: Some((*p).into()), unit: None, container: None }));
         for kind in fine {
             assert_eq!(kind.check(), Ok(()), "{kind:?}");
         }

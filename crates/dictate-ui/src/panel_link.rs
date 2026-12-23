@@ -801,10 +801,7 @@ mod palette_tests {
         for p in DIAG_PROFILES {
             assert!(Handoff::from_wire(&HandoffKind::Diagnose { profile: Some(p.into()), unit: None, container: None }).is_ok(), "{p}");
         }
-        assert_eq!(
-            Handoff::from_wire(&HandoffKind::Diagnose { profile: Some("root".into()), unit: None, container: None }),
-            Err("Unknown diagnosis profile")
-        );
+        assert_eq!(Handoff::from_wire(&HandoffKind::Diagnose { profile: Some("root".into()), unit: None, container: None }), Err("Unknown diagnosis profile"));
     }
 
     /// The handoff ends the session in the same step: the effects are the end of the session, then the handoff, and a later

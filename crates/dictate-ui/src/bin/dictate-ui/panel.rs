@@ -138,13 +138,7 @@ impl PanelUi {
         });
         field.add_controller(focus);
         shell.add_entry(&field_box, &field, field_key, true);
-        PanelUi {
-            shell,
-            field_box,
-            field,
-            field_changed,
-            report: None,
-        }
+        PanelUi { shell, field_box, field, field_changed, report: None }
     }
 
     pub fn update_palette(&mut self, p: Palette) {

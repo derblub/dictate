@@ -197,7 +197,7 @@ impl Track {
         match &l.current {
             Some((s, sock)) if *s == seq => {
                 // without a clone: the connection is just opening; `exec` sees `current_hung` afterwards and hangs up itself
-                if let Some(Err(e)) = sock.as_ref().map(|s| client::hang_up(s)) {
+                if let Some(Err(e)) = sock.as_ref().map(client::hang_up) {
                     debug!("palette: hangup: {e}");
                 }
                 l.current_hung = true;
@@ -377,9 +377,9 @@ pub fn chosen(ep: &Result<Endpoint, String>, intent: &'static str, target_id: &s
 mod tests {
     use super::*;
     use serde_json::{json, Value};
-    use std::path::PathBuf;
-        use std::io::{BufRead, BufReader, Read, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
     use std::sync::mpsc;
 
     /// Fake-Daemon: liest die Zeile, meldet Befehl und Eingabe; Eingabe `hang` wartet, bis der Client auflegt, `slow`

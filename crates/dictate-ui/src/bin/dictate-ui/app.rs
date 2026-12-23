@@ -52,8 +52,8 @@ use crate::ui::hold::{self, DaemonCmd, Hold, Out};
 use crate::ui::keys::{Evdev, KeySource};
 use crate::ui::last_text::LastText;
 use crate::ui::output::{OutCfg, Queue};
-use crate::ui::panel_link::Handoff;
 use crate::ui::palette::{self, Palette, Source};
+use crate::ui::panel_link::Handoff;
 use crate::ui::panel_link::Kind;
 use crate::ui::view::{self, NoticeKind};
 use crate::ui::voice_owner::{Route, VoiceOwner};
@@ -487,10 +487,8 @@ fn handle_msg(this: &Shared, msg: Msg) {
             let a = &mut *a;
             let off = a.logind.as_ref().is_some_and(Logind::off);
             if let Some(ui) = a.panel_ui.as_mut() {
-                if ui.set_lock_off(off) {
-                    if a.diag.is_open() {
-                        ui.render_diag(&mut a.diag);
-                    }
+                if ui.set_lock_off(off) && a.diag.is_open() {
+                    ui.render_diag(&mut a.diag);
                 }
             }
         }
@@ -1180,7 +1178,7 @@ fn capital(s: &str) -> String {
 
 /// The fields of the `panel_open` reply that the overlay adds to what the shortcut chose. The source has no meaning for the
 /// palette's panel (it reads no text and has no source to name; review of 10c-1, N8), so the reply of a palette has none
-fn complete_meta(start: &mut Start, lock_off: bool) {
+pub(crate) fn complete_meta(start: &mut Start, lock_off: bool) {
     if start.kind != Kind::Palette {
         start.meta["source"] = start.source.as_str().into();
     }
@@ -1766,7 +1764,8 @@ mod tests {
         let mut palette = Start { kind: Kind::Palette, ..Start::default() };
         super::complete_meta(&mut palette, true);
         assert_eq!(palette.meta, serde_json::json!({"lock_off": true}));
-        let mut actions = Start { kind: Kind::Actions, source: dictate_protocol::Source::Question, meta: serde_json::json!({"handoff": true}), ..Start::default() };
+        let mut actions =
+            Start { kind: Kind::Actions, source: dictate_protocol::Source::Question, meta: serde_json::json!({"handoff": true}), ..Start::default() };
         super::complete_meta(&mut actions, false);
         assert_eq!(actions.meta, serde_json::json!({"handoff": true, "source": "question", "lock_off": false}));
     }

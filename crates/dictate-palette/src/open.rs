@@ -93,14 +93,8 @@ mod tests {
     #[test]
     fn the_shortcut_goes_to_the_overlay_and_the_launch_to_the_panel() {
         let exe = Path::new("/usr/bin/dictate-palette");
-        assert_eq!(
-            exec_for(&argv(&["open"]), exe),
-            Some(Exec { program: "/usr/bin/dictate-ui".into(), args: argv(&["palette"]) })
-        );
-        assert_eq!(
-            exec_for(&argv(&["open", "--from-overlay"]), exe),
-            Some(Exec { program: "/usr/bin/dictate-palette-panel".into(), args: vec![] })
-        );
+        assert_eq!(exec_for(&argv(&["open"]), exe), Some(Exec { program: "/usr/bin/dictate-ui".into(), args: argv(&["palette"]) }));
+        assert_eq!(exec_for(&argv(&["open", "--from-overlay"]), exe), Some(Exec { program: "/usr/bin/dictate-palette-panel".into(), args: vec![] }));
         assert_eq!(
             exec_for(&argv(&["open", "--from-overlay", "--fake-programs", "/tmp/fakes"]), exe),
             Some(Exec { program: "/usr/bin/dictate-palette-panel".into(), args: argv(&["--fake-programs", "/tmp/fakes"]) })

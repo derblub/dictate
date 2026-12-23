@@ -41,10 +41,10 @@
 //! [`NiriHost::at`] mit einem falschen niri im Temp-Ordner und Fake-Programme.
 
 use crate::niri;
-use dictate_gtk_panel::APP_ID;
 use crate::pal_context::{self, Own};
 use crate::pal_exec::{Host, NiriOp, RunResult};
 use dictate_gtk_kit::programs::{Exe, Launch};
+use dictate_gtk_panel::APP_ID;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -231,8 +231,8 @@ pub fn run_child(exe: &Exe, args: &[&str], timeout: Duration) -> RunResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_dir::{TestDir, TestPath};
     use crate::pal_exec::{execute, Candidate, ExecCtx, Outcome};
+    use crate::test_dir::{TestDir, TestPath};
     use dictate_gtk_kit::programs::Programs;
     use serde_json::json;
     use std::io::{BufRead, BufReader, Write};
