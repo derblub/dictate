@@ -156,7 +156,6 @@ impl E2e {
             backend: Arc::new(RealBackend { allow_fallback: !dictate::engine::fallback_disabled_by(std::env::var("DICTATE_NO_FALLBACK").ok().as_deref()) }),
             audio: Arc::new(Tap { inner: PulseSource::default(), pcm: pcm.clone() }),
             history: dir.join("state/history.jsonl"),
-            diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
             client_uid: dictate::protocol::peer::own_uid(),
         };
         let s2 = sock.clone();

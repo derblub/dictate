@@ -3,7 +3,7 @@
 # Pushing Pixels, Vienna <https://pushingpixels.at>
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Installs the nine programs of dictate from this checkout with one feature set: dictate, dictate-ui, dictate-hotkey,
-# dictate-settings, dictate-text, dictate-actions, dictate-actions-panel, dictate-palette and dictate-palette-panel, into ~/.cargo/bin (or the folder of CARGO_INSTALL_ROOT or --root).
+# dictate-settings, dictate-text, dictate-actions, dictate-actions-panel, dictate-palette, dictate-palette-panel and dictate-diagnose, into ~/.cargo/bin (or the folder of CARGO_INSTALL_ROOT or --root).
 #
 #   scripts/install.sh [--cuda [--onnx] | --cpu] [--dry-run] [-- <more arguments for cargo install>]
 #
@@ -15,7 +15,7 @@
 # `dictate` and `dictate-settings` read the model catalogue of `dictate-models`, which the features `cuda` and `onnx`
 # shape (the default model, the engines that count as available). They must get the same features, or the settings window
 # and the daemon disagree about the default model and the availability of Parakeet. This script is the one place that
-# says so; `dictate-ui`, `dictate-hotkey`, `dictate-text`, `dictate-actions`, `dictate-palette` and `dictate-palette-panel` have no such features and always install
+# says so; `dictate-ui`, `dictate-hotkey`, `dictate-text`, `dictate-actions`, `dictate-palette`, `dictate-palette-panel` and `dictate-diagnose` have no such features and always install
 # as they are.
 # Every package is installed with --locked. One `cargo install --path .` installs only `dictate`.
 
@@ -85,6 +85,7 @@ run crates/dictate-actions no
 run crates/dictate-actions-panel no
 run crates/dictate-palette no
 run crates/dictate-palette-panel no
+run crates/dictate-diagnose no
 
 if ((!dry_run)); then
     cat <<'NOTICE'

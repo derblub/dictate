@@ -30,7 +30,7 @@ Phase 1 (Kern abtrennen, Werkzeuge als eigene Programme; Messung und 14 Blöcke,
   `dictate-settings` (Einstellungsfenster, egui, Noctalia-Farben). AwesomeWM und die X11-Wege sind entfernt (W7, auch
   aus chezmoi und `~`; Reste unter `/home/data/archiv/`); `x11rb` bleibt transitiv über arboard.
 - **Bausteine** (`ROADMAP.md`): Textaktionen (`act_*`, Seite „Actions“, standardmäßig aus), Befehlspalette (`pal_*`,
-  `crates/dictate-palette/`, Seite „Palette“, standardmäßig an), Linux-Diagnose (`diag_*`, `src/diagnose/` mit 33 lesenden Proben,
+  `crates/dictate-palette/`, Seite „Palette“, standardmäßig an), Linux-Diagnose (`diag_*`, `crates/dictate-diagnose/` mit 33 lesenden Proben,
   Seite „Diagnose“, standardmäßig aus). Die Pläne `PLAN-actions.md`, `PLAN-palette.md`, `PLAN-diagnose.md`
   beschreiben den Stand unter AwesomeWM (Archiv); Protokoll und Daemon-Teile gelten weiter.
 - **Läuft:** User-Dienste `dictate.service` (`~/.cargo/bin/dictate daemon`) und `dictate-ui.service` (`dictate-ui run`,
@@ -38,7 +38,7 @@ Phase 1 (Kern abtrennen, Werkzeuge als eigene Programme; Messung und 14 Blöcke,
 - **Härtung der Units** (25.11., `docs/systemd-hardening.md`, englisch, weil die Units darauf verweisen):
   `dictate-ui.service` mit Dateisystem-, Kernel- und Netz-Optionen (`systemd-analyze` offline 9.2 → 1.4),
   `dictate.service` nur mit den Optionen ohne Namespace (9.2 → 5.9), weil die Programme der Diagnose als Kinder des
-  Daemons laufen und im Namespace Falsches melden. Regeln dazu unter „Fallen“. Installiert sind die neuen Units erst,
+  Daemons liefen und im Namespace Falsches melden (seit Block 11a unter `dictate-diagnose.service`). Regeln dazu unter „Fallen“. Installiert sind die neuen Units erst,
   wenn Daniel sie nach `~/.config/systemd/user/` kopiert (nur zusammen mit dem passenden `dictate-ui`: ein altes
   startete das Einstellungsfenster in der Sandbox). Beim nächsten AUR-Release installiert der PKGBUILD zusätzlich
   `docs/systemd-hardening.md` nach `/usr/share/doc/dictate/docs/` (der Tarball von 0.1.0 enthält die Seite nicht).
@@ -81,8 +81,10 @@ Phase 1 (Kern abtrennen, Werkzeuge als eigene Programme; Messung und 14 Blöcke,
    keinem Release: Wiedervorlage K1b beim nächsten niri-Release (erst ohne, dann mit `gnome-control-center`), bis dahin
    bleibt die Gruppe `input` Voraussetzung.
 4. **Voller Schutz für `dictate.service`** (Entscheidung in Daniels Auftrag, 25.11.: festhalten, nicht bauen): Der Daemon
-   behält Schreibzugriff auf den Heimatordner, weil die Programme der Diagnose als seine Kinder laufen und im
-   Namespace Falsches melden. Ausweg: Proben außerhalb der Sandbox starten (etwa als flüchtige Units), dann die
-   Dateisystem-Optionen wie bei `dictate-ui`. Das ändert den Probenstarter (`src/diagnose/run.rs`: Drossel, Frist,
-   Abholen, Katalog als einzige Schranke) und braucht Entwurf und Security-Review. Dazu `MemoryDenyWriteExecute` für
+   behielt Schreibzugriff auf den Heimatordner, weil die Programme der Diagnose als seine Kinder liefen und im
+   Namespace Falsches melden. Seit Block 11a laufen sie in `dictate-diagnose`; damit sind Dateisystem-Optionen für
+   `dictate.service` möglich, aber noch nicht gemessen (Config-Schreiben, Verlauf, Pulse, GPU). Offen bleibt der Schutz von
+   `dictate-diagnose.service` selbst: Proben außerhalb der Sandbox starten (etwa als flüchtige Units) ändert den Probenstarter
+   (`crates/dictate-diagnose/src/run.rs`: Drossel, Frist, Abholen, Katalog als einzige Schranke) und braucht Entwurf und
+   Security-Review. Dazu `MemoryDenyWriteExecute` für
    `dictate-ui` und Daniels Handtest nach dem Installieren der Units (`docs/systemd-hardening.md`, „Open“).

@@ -31,7 +31,7 @@
 //! profiles and the client's time limit are compared here too: neither side links the other.
 
 use dictate::config::{Config as Dictation, DiagnoseCfg as DictationCfg, PingTargetEntry as DictationTarget};
-use dictate::diagnose::config::{self as program, Config as Diagnosis, DiagnoseCfg, PingTargetEntry};
+use dictate_diagnose::config::{self as program, Config as Diagnosis, DiagnoseCfg, PingTargetEntry};
 use std::time::Duration;
 
 /// Both read `toml` alike: the same values, or both refuse it naming the same field.
@@ -95,8 +95,7 @@ fn defaults_and_files_without_the_sections_read_the_same() {
 #[test]
 fn the_full_file_reads_the_same() {
     same(&toml::to_string(&Dictation::default().to_json()).unwrap());
-    let mut c = Dictation::default();
-    c.diagnose = DictationCfg {
+    let diagnose = DictationCfg {
         enabled: true,
         model: "m-diag".into(),
         timeout_ms: 120_000,
@@ -107,6 +106,7 @@ fn the_full_file_reads_the_same() {
         pseudonymize: false,
         boot_hint: false,
     };
+    let mut c = Dictation { diagnose, ..Dictation::default() };
     c.ai.model = "m-ai".into();
     same(&toml::to_string(&c.to_json()).unwrap());
     // and as the settings window saves it (only what differs from the defaults)
@@ -178,6 +178,6 @@ fn the_profiles_of_the_settings_window_are_those_of_the_program() {
 
 #[test]
 fn the_time_limit_of_the_client_covers_a_collection() {
-    use dictate::diagnose::{service::REPLACE_WAIT, COLLECT_BUDGET};
+    use dictate_diagnose::{service::REPLACE_WAIT, COLLECT_BUDGET};
     assert!(dictate::protocol::DIAG_COLLECT_REPLY_TIMEOUT >= COLLECT_BUDGET + REPLACE_WAIT + Duration::from_secs(5));
 }

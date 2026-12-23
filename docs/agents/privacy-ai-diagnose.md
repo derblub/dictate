@@ -11,7 +11,7 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
   `~/.config/anthropic/api-key` (0600), dictate liest ihn nur über `ai.api_key_file`; das KI-Umschreiben nach dem Diktat
   liest ihn seit Phase 1, Block 8 im Programm `dictate-text` (Schnittstelle `docs/interfaces/text.md`), die Textaktionen
   und die Frage der Palette seit Block 9 im Programm `dictate-actions` (`docs/interfaces/actions.md`; der Daemon reicht
-  `act_*` nur weiter), Palette und Diagnose bis zu ihren Blöcken noch im Daemon. Schlüssel nie ausgeben, nie in Logs oder die Config.
+  `act_*` nur weiter) und die Diagnose seit Block 11a im Programm `dictate-diagnose` (`docs/interfaces/diagnose.md`). Schlüssel nie ausgeben, nie in Logs oder die Config.
 - Config `~/.config/dictate/config.toml` existiert (vom Fenster geschrieben); Agents ändern sie nie selbst. Schreiben
   nur über `Config::save` (toml_edit, Kommentare bleiben, 0600). Im Speicher und im JSON stehen alle wirksamen
   Modi/Prompts, in der Datei nur Abweichungen (`Config::from_toml`/`render_toml`). `ai.model` leer = Vorgabemodell des Anbieters (`AiCfg::effective_model`);
@@ -49,14 +49,17 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
   `ProbePaths::system` gibt es unter `cfg(test)` nicht (Tests nehmen `ProbePaths::rooted`, `ProbeEnv::with_bin_dir` und
   Fake-Programme in Temp-Ordnern). Keine echten Logs des Rechners des Autors im Repo, auch nicht gekürzt; der Korpus der Fehlalarm-Messung
   entsteht aus `tests/diagnose/corpus/generate.py`.
-- **Der Katalog ist die einzige Schranke, keine freien Befehle.** Eine neue Probe ist ein neuer Eintrag in `src/diagnose/`
+- **Der Katalog ist die einzige Schranke, keine freien Befehle.** Eine neue Probe ist ein neuer Eintrag in
+  `crates/dictate-diagnose/src/`
   (argv-Vorlage als Daten, typisierte Parameter, Grenze, Frist, Begründung „Read-only, weil …“ am Enum; die Tests prüfen
   verbotene Wörter und eine Erlaubnisliste je Programm). Nie `sh -c`, nie `sudo`; Unit, Container, Boot und Ping-Ziel nur
   nach lokaler Auflösung gegen die echten Listen, nie ein Text des Modells als argv-Element. Ändernde Aktionen gibt es nicht.
+  Seit Block 11a läuft alles in `dictate-diagnose` (eigener Socket, `docs/interfaces/diagnose.md`); der Daemon leitet nur
+  weiter. Prozesse startet nur `run.rs`, eine zweite Stelle fällt in `processes_start_in_one_place_from_the_fixed_programs` auf.
 - **`secrets::redact` hat den Modus `Log`** (`Strictness`), `scan` der Textaktionen bleibt unverändert (`Selection`). Das
   Netz vor dem Senden ist `secrets::residue` (was `redact` noch fände), nicht `scan`: `scan` meldete Zeilen wie
   `systemctl show` und sperrte jeden Bericht. Wer `secrets.rs` ändert, hält die Tests der Textaktionen und den
-  Fehlalarm-Korpus (Kopf von `src/diagnose/filter.rs`) grün.
+  Fehlalarm-Korpus (Kopf von `crates/dictate-diagnose/src/filter.rs`) grün.
 - **Schema der Antwort flach wegen der Grenze der strict-Grammatik:** ein `anyOf` über die damals 34 Proben lehnte die API ab
   („compiled grammar is too large“), und das Produkt fiel still auf „ohne strict“ zurück. Darum `catalog::flat_schema` (ein
   Objekt, `probe` als Aufzählung, jeder Parameter Pflichtfeld „Wert oder null“; Rust entfernt `null` und prüft mit

@@ -28,6 +28,9 @@
 //! hardening, a literal list pinned here (review of block 10b-1, N1), and the palette adds exactly its own state folder
 //! (F1, F4). `tests/systemd/probe.py` measures what the options do in a user manager; this test needs no user manager, so a
 //! line that goes missing, is added or changes its value or its place in one of the files is found in CI.
+//!
+//! `dictate-diagnose` is the named deviation (block 11a): its probes are children that must see the real system, so it carries
+//! the options of `dictate.service`, where they ran before, and none that needs a namespace.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -126,7 +129,7 @@ fn the_palette_is_the_baseline_plus_its_own_state_folder() {
 #[test]
 fn no_state_folder_is_shared_and_the_palette_never_owns_the_daemons() {
     let mut owners: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-    for unit in ["dictate", "dictate-ui", "dictate-text", "dictate-actions", "dictate-palette"] {
+    for unit in ["dictate", "dictate-ui", "dictate-text", "dictate-actions", "dictate-palette", "dictate-diagnose"] {
         for (k, v) in service(unit) {
             if k == "StateDirectory" {
                 for folder in v.split_whitespace() {
@@ -138,5 +141,83 @@ fn no_state_folder_is_shared_and_the_palette_never_owns_the_daemons() {
     // `dictate-ui.service` owns `dictate` (it and the daemon write history, hint and colours there); nobody else may
     assert_eq!(owners.get("dictate"), Some(&vec!["dictate-ui"]), "{owners:?}");
     assert_eq!(owners.get("dictate-palette"), Some(&vec!["dictate-palette"]), "{owners:?}");
+    assert_eq!(owners.get("dictate-diagnose"), Some(&vec!["dictate-diagnose"]), "{owners:?}");
     assert!(owners.values().all(|u| u.len() == 1), "{owners:?}");
+}
+
+/// The hardening of `dictate.service`, as a literal list like [`BASELINE`]: a line taken out of it and of
+/// `dictate-diagnose.service` in one edit fails here.
+const DICTATION: &[&str] = &[
+    "NoNewPrivileges=yes",
+    "UMask=0077",
+    "LockPersonality=yes",
+    "RestrictSUIDSGID=yes",
+    "SystemCallArchitectures=native",
+    "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK",
+    "RestrictNamespaces=yes",
+    "KeyringMode=private",
+    "RestrictRealtime=yes",
+    "SystemCallFilter=@system-service",
+    "SystemCallFilter=~@privileged @resources",
+    "SystemCallFilter=capset setuid setpriority ioprio_set",
+    "SystemCallErrorNumber=EPERM",
+    "MemoryDenyWriteExecute=yes",
+];
+
+/// The options of `dictate.service`, where the probes ran before block 11a, in the same order, plus what a program with a
+/// report and a key in its memory and a file of its own needs: no core dump and its own state folder. Every other
+/// difference is a change of the rights of the probes and needs `tests/systemd/programs.py` before and after.
+#[test]
+fn the_diagnosis_has_the_options_of_dictation_plus_its_own_folder() {
+    let mut expected: Vec<String> = DICTATION.iter().map(|l| l.to_string()).collect();
+    assert_eq!(hardening("dictate"), expected);
+    expected.extend(["LimitCORE=0", "StateDirectory=dictate-diagnose", "StateDirectoryMode=0700"].map(String::from));
+    assert_eq!(hardening("dictate-diagnose"), expected);
+}
+
+/// In a user manager each of these puts the unit into a mount or user namespace: `findmnt` and `lsblk` then report another
+/// system and `ss` loses the names of the processes (docs/systemd-hardening.md).
+#[test]
+fn the_diagnosis_has_no_option_that_needs_a_namespace() {
+    const NAMESPACE: &[&str] = &[
+        "ProtectSystem",
+        "ProtectHome",
+        "PrivateTmp",
+        "PrivateUsers",
+        "PrivateDevices",
+        "PrivateIPC",
+        "PrivateNetwork",
+        "PrivateMounts",
+        "PrivatePIDs",
+        "ProtectKernelTunables",
+        "ProtectKernelModules",
+        "ProtectKernelLogs",
+        "ProtectControlGroups",
+        "ProtectClock",
+        "ProtectHostname",
+        "ProtectProc",
+        "ProcSubset",
+        "InaccessiblePaths",
+        "ReadOnlyPaths",
+        "ReadWritePaths",
+        "BindPaths",
+        "BindReadOnlyPaths",
+        "TemporaryFileSystem",
+        "CapabilityBoundingSet",
+        "RootDirectory",
+    ];
+    for unit in ["dictate", "dictate-diagnose"] {
+        let found: Vec<_> = service(unit).into_iter().filter(|(k, _)| NAMESPACE.contains(&k.as_str())).collect();
+        assert!(found.is_empty(), "{unit}: {found:?}");
+    }
+}
+
+/// The socket is private from the moment it exists, and its unit starts the service of the same name.
+#[test]
+fn the_socket_of_the_diagnosis_is_private() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("systemd/dictate-diagnose.socket");
+    let text = std::fs::read_to_string(path).unwrap();
+    let lines = text.lines().filter(|l| !l.is_empty() && !l.starts_with('#'));
+    let socket: Vec<&str> = lines.skip_while(|l| *l != "[Socket]").skip(1).take_while(|l| !l.starts_with('[')).collect();
+    assert_eq!(socket, ["ListenStream=%t/dictate-diagnose.sock", "SocketMode=0600", "Accept=no"]);
 }

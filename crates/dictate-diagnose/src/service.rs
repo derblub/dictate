@@ -87,7 +87,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tracing::{info, warn};
 
 /// Höchste Lebensdauer einer Sitzung ab dem Sammeln (`PLAN-diagnose.md`, Aufgabe 7).
@@ -124,6 +124,10 @@ pub struct DiagDeps {
     /// Datei, in der der Hinweis nach einem unsauberen Boot-Ende den geprüften Boot merkt (`diagnose.json` im
     /// State-Ordner). `None` = der Daemon setzt sie neben die Verlaufsdatei; Tests nehmen eine eigene.
     pub state: Option<PathBuf>,
+    /// The ids of the sessions count up from here. In production the time of the start in microseconds: a panel behind the
+    /// forward of dictation does not notice a restart of this program, and its old id must not name the session of somebody
+    /// else, whose report it never showed. Tests start at 0.
+    pub first_id: u64,
 }
 
 impl DiagDeps {
@@ -146,6 +150,7 @@ impl DiagDeps {
             lock: CollectLock::global(),
             ttl: SESSION_TTL,
             state: None,
+            first_id: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64),
         }
     }
 
@@ -157,6 +162,7 @@ impl DiagDeps {
             lock: Box::leak(Box::new(CollectLock::new())),
             ttl: SESSION_TTL,
             state: None,
+            first_id: 0,
         }
     }
 }
@@ -370,7 +376,7 @@ impl Diagnose {
     /// Dienst mit Ablauf-Thread.
     pub fn start(deps: DiagDeps) -> std::io::Result<(Diagnose, DiagSweeper)> {
         let shared = Arc::new(Shared {
-            state: Mutex::new(State { entry: None, next_id: 0, next_seq: 0, ttl: deps.ttl }),
+            state: Mutex::new(State { entry: None, next_id: deps.first_id, next_seq: 0, ttl: deps.ttl }),
             changed: Condvar::new(),
             stop: AtomicBool::new(false),
             boot_hint: Mutex::new(()),

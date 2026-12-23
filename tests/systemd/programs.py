@@ -6,8 +6,8 @@
 
     tests/systemd/programs.py [--drop KEY ...] [--diff N]
 
-Die Kindprozesse erben die Härtung: unter `dictate.service` die Programme der Linux-Diagnose (eine argv je Programm
-des Katalogs `src/diagnose/argv.rs`, dieselben festen Vorlagen), unter `dictate-ui.service` die Kurzläufer der
+Die Kindprozesse erben die Härtung: unter `dictate-diagnose.service` (bis Block 11a `dictate.service`) die Programme der
+Linux-Diagnose (eine argv je Programm des Katalogs `crates/dictate-diagnose/src/argv.rs`, dieselben festen Vorlagen), unter `dictate-ui.service` die Kurzläufer der
 Befehlspalette (`crates/dictate-ui/src/bin/dictate-ui/pal_host.rs`), hier nur in lesenden Aufrufen. Jeder Befehl läuft einmal als
 flüchtige Unit ohne Härtung und einmal mit; verglichen werden Rückgabewert, Fehlerausgabe und Ausgabe. Eine Zeile je
 Befehl: `same` (gleich), `varies` (gleich bis auf Ziffern und Zeilenfolge: Zähler, Zeiten, Messwerte), `DIFFERENT`
@@ -33,7 +33,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import unit as u  # noqa: E402
 
-DAEMON = [
+DIAGNOSE = [
     ["journalctl", "--list-boots", "--no-pager", "-o", "json"],
     ["journalctl", "-k", "--boot=0", "-p", "warning", "-o", "short-iso", "--no-pager", "-n", "50"],
     ["journalctl", "-u", "systemd-journald.service", "--boot=0", "-n", "50", "-o", "short-iso", "--no-pager"],
@@ -112,7 +112,7 @@ def main():
     ap.add_argument("--panel-only", action="store_true", help="check the local panel executable without contacting desktop services")
     a = ap.parse_args()
     different = unstable = 0
-    groups = (("dictate", DAEMON), ("dictate-ui", UI))
+    groups = (("dictate-diagnose", DIAGNOSE), ("dictate-ui", UI))
     if a.panel_only:
         # Exercise exec under the overlay restrictions. Empty stdin means no
         # launch secret, so the child exits before GTK or any socket access.

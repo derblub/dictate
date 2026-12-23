@@ -1596,6 +1596,17 @@ use the documented diagnosis request before the diagnosis leaves.
       shown, the uid check of the socket, private files.
     - *Check:* `scripts/check.sh --only fmt,xref,deps,licenses,clippy,unit` and every systemd test of `docs/agents/systemd.md`.
     - *Review:* security review (Opus) on the pull request.
+    - **Status of 11a (23.12.2026): PR #111.** Code complete.
+      - `src/diagnose/**` lives in `crates/dictate-diagnose` (moved with path edits only); `dictate-diagnose serve` runs
+        `server.rs` on `dictate-socket` (uid check, 16 connections, 64 KiB lines counted without the daemon's `config` field,
+        hang-up cancel through `Watch`, the configuration read for every request). The daemon forwards the ten `diag_*` requests
+        through `src/diagnose_tool.rs` (`Tools.diagnose`) and has no probe, report or session.
+      - The unit has the options of `dictate.service`, pinned as a literal list, plus `LimitCORE=0` and a state folder of its own.
+      - Session ids start at the time of the program's start, so an id of an earlier run names no session.
+      - Mutation probes (reverted): the uid check of `dictate-socket` accepting everyone fails 1 test of the crate, the check of
+        the characters of a unit or container name switched off fails 19.
+      - *Left to 11b:* a `diag_clear` that the daemon cannot forward is not repeated (the panel talks to the program itself
+        there); the options of `dictate.service` that only the probes needed can go once they are measured.
   - **11b: panel, `dictate-diagnose open`, cutover and the rules "from block 11"** (~2 sessions; high risk, Opus):
     - *Goal:* the diagnosis panel and the boot hint leave `dictate-ui` (a panel crate on `dictate-gtk-panel::Shell`, a `ui.sock`
       session of its own kind); `dictate-diagnose open` and `open --from-overlay`; the key in `niri/dictate-binds.kdl`; the

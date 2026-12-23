@@ -24,33 +24,39 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Linux-Diagnose (Baustein 4, `PLAN-diagnose.md`): ausgewählte, nur lesende Infos über das System sammeln und die KI
-//! Ursachen und weitere lesende Prüfungen vorschlagen lassen.
+//! `dictate-diagnose`: the Linux diagnosis as a program of its own (phase 1, block 11 of `PLAN-phase-1-core-split.md`; the
+//! design is `PLAN-diagnose.md`). A client (today the overlay's panel through the daemon of dictation, which forwards the
+//! requests) collects selected, read-only facts about the system, reads and trims the report, and, after the user has seen
+//! exactly what leaves the machine, asks the AI for causes and for further read-only checks. The socket is
+//! `$XDG_RUNTIME_DIR/dictate-diagnose.sock`, the interface (JSON lines) `docs/interfaces/diagnose.md` with the example lines
+//! `docs/interfaces/diagnose.jsonl`, which both sides test against; neither side links the other's types.
 //!
-//! Dieses Modul enthält bisher die Grundlage (Aufgabe 1): den Katalog der Proben ([`catalog`]: Gruppe, Parameter, Grenze,
-//! Frist, Schema für Prompt und Tool-Use aus *einer* Quelle), die Proben selbst mit ihrer Validierung ([`probe`]) und die
-//! festen argv-Vorlagen als Daten ([`argv`]), dazu den Ausführer ([`run`]: argv, Frist, Grenzen, Umgebung, Drossel) und die
-//! Proben v1 ([`probes`]: Auflösung der Parameter gegen die echten Listen, Ausführen oder Lesen in Rust, Parser, Kürzen,
-//! Schwärzung der Probe selbst, Ausgabe als Text plus Metadaten) und den Filter des Berichts ([`filter`]: probenspezifisch,
-//! dann der Geheimnisfilter `secrets::redact`, dann Pseudonymisieren mit [`pseudo`]), die Profile ([`profile`]) und den Bericht ([`report`]: Sammeln mit Budget und Sperre,
-//! Abschnitte, Größenbudget, Abwahl, Vorschau), dazu der Dienst im Daemon ([`service`]: Sitzung, Ablauf, Befehle `diag_*`),
-//! die Identität für das Pseudonymisieren ([`identity`]) und der KI-Pfad ([`ai`]: Prompt aus
-//! Katalog und Profil, strukturierte Antwort je Anbieter, Prüfung von Befunden, Belegen und Prüfbefehlen) samt der
-//! Rückübersetzung der Platzhalter fürs Panel ([`restore`]: nur Fließtext, nie Code, Links, URLs oder Prüfbefehle).
+//! - [`server`]: the socket (mode 0600, only connections of the owner's uid) and the ten `diag_*` requests.
+//! - [`config`]: the sections of the configuration file of dictation that the diagnosis reads, read-only and again for
+//!   every request (plan section 2.4, until block 12).
+//! - [`service`]: the session behind the requests, held in memory only and deleted after at most 30 minutes.
+//! - [`catalog`], [`probe`], [`argv`]: the probes with their parameters, validation and fixed argv templates, all as data.
+//!   [`run`] runs them (deadline, limits, environment), [`probes`] resolves the parameters against the real lists, reads
+//!   files and parses the output.
+//! - [`profile`], [`report`]: which probes belong to a question, and the report with its budgets and the preview.
+//! - [`filter`], [`pseudo`], [`identity`], [`restore`]: what is redacted and replaced by placeholders before anything is
+//!   shown or sent, and the way back for the panel (prose only, never code, links, URLs or checks).
+//! - [`ai`]: the prompt, the structured answer of each provider and the check of findings, evidence and suggested checks.
 //!
-//! **Fester Katalog statt Befehle.** Weder das Modell noch der User tippt einen Befehl. Eine [`Probe`] ist ein Eintrag aus
-//! dem Katalog mit typisierten Parametern (Aufzählungen und unaufgelöste Suchbegriffe), z. B.
-//! `{"probe":"unit_journal","unit":"docker.service","since":"1h","lines":200}`. Das Modell kann nur Einträge daraus
-//! vorschlagen; die Rust-Validierung ([`parse_validated`], [`Probe::validate`]) ist die einzige Schranke: unbekannte Probe,
-//! unbekanntes Feld und Wert außerhalb des Bereichs sind Fehler. Parameter werden lokal gegen die echten Listen aufgelöst
-//! und gelangen nie als freier Text in ein argv.
+//! **A fixed catalogue instead of commands.** Neither the model nor the user types a command. A [`Probe`] is an entry of the
+//! catalogue with typed parameters (enumerations and search terms), for example
+//! `{"probe":"unit_journal","unit":"docker.service","since":"1h","lines":200}`. The validation in Rust ([`parse_validated`],
+//! [`Probe::validate`]) is the only barrier, whatever a request or a model says: an unknown probe, an unknown field and a
+//! value out of range are errors. Parameters are resolved against the real lists on this machine and never reach an argv as
+//! free text.
 //!
-//! **Nur lesend, jede Probe einzeln begründet** (Doku-Kommentar an [`probe::Probe`]). Ändernde Aktionen gibt es nicht.
-//! Nur [`run`] startet Programme, und nur als [`Argv`] aus den Vorlagen (auch die Auflösung der Parameter: [`argv::resolution`]); die Tests prüfen die Vorlagen (kein verbotenes Wort, je Programm nur erlaubte Elemente,
-//! nur feste Pfade).
+//! **Read-only.** There are no actions that change anything; the reason for each probe is at [`probe::Probe`]. Only [`run`]
+//! starts programs, and only as an [`Argv`] from the templates (also to resolve parameters: [`argv::resolution`]). The tests
+//! check the templates (no forbidden word, the allowed elements of each program, fixed paths) and that there is one place.
 //!
-//! Diagnose-Inhalte (Berichte, Ausgaben der Proben, Antworten) werden nie geloggt, auch nicht mit `DICTATE_DEBUG`, und
-//! kommen nie in `history.rs`.
+//! The one thing the program writes is `diagnose.json` in its state folder: the id of the boot the user was last asked about
+//! ([`boot_hint`]); besides that it creates only the empty Docker client folder in the runtime directory ([`run`]). Reports, outputs of the probes and answers never reach a file or a log, also not with `DICTATE_DEBUG` or
+//! `DICTATE_LOG=debug`.
 
 pub mod ai;
 pub mod argv;
@@ -67,12 +73,25 @@ pub mod reply;
 pub mod report;
 pub mod restore;
 pub mod run;
+pub mod server;
 pub mod service;
 
 #[cfg(test)]
 mod live_eval;
 #[cfg(test)]
 mod test_support;
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+/// Name of the program in messages and in the units (`dictate-diagnose.socket`).
+pub const NAME: &str = "dictate-diagnose";
+
+/// Name of the state folder of the program (`StateDirectory=dictate-diagnose`): `$XDG_STATE_HOME/dictate-diagnose`.
+pub const STATE_DIR_NAME: &str = "dictate-diagnose";
+
+/// The one file in the state folder ([`boot_hint::BootHintState`]).
+pub const STATE_FILE: &str = "diagnose.json";
 
 pub use argv::{expand_probe, Arg, Argv, Bindings, Command, Exec, ExpandError, Program, ResolvedUnit};
 pub use catalog::{catalog_text, combined_schema, flat_schema, Group, ParamKind, ProbeSpec, Term};
@@ -88,3 +107,64 @@ pub use report::{
     ReportBudget, SectionView, SelectError, Session, COLLECT_BUDGET, MAX_SECTIONS, MIN_PROBE_TIME,
 };
 pub use run::{run, stuck_processes, Captured, Exit, Keep, ProbeEnv, Reason, RunLimits, RunResult};
+
+/// The state folder of the program: the first entry of `$STATE_DIRECTORY` (set by systemd for `StateDirectory=`, an
+/// absolute path), else `$XDG_STATE_HOME/dictate-diagnose`, else `~/.local/state/dictate-diagnose`.
+pub fn state_dir() -> Option<PathBuf> {
+    state_dir_from(std::env::var_os("STATE_DIRECTORY"), dirs::state_dir())
+}
+
+/// [`state_dir`] from the value of `STATE_DIRECTORY` and the state folder of the user.
+pub fn state_dir_from(unit: Option<OsString>, user_state: Option<PathBuf>) -> Option<PathBuf> {
+    let first = unit.and_then(|v| std::env::split_paths(&v).next()).filter(|p| p.is_absolute());
+    first.or_else(|| user_state.map(|s| s.join(STATE_DIR_NAME)))
+}
+
+/// Socket of the program: `DICTATE_DIAGNOSE_SOCKET` if set, else `$XDG_RUNTIME_DIR/dictate-diagnose.sock` (the socket unit
+/// `dictate-diagnose.socket` listens there). Without either there is no private place for the socket: an error, never a
+/// shared directory such as `/tmp`.
+pub fn socket_path() -> Result<PathBuf, String> {
+    socket_path_from(std::env::var_os("DICTATE_DIAGNOSE_SOCKET"), std::env::var_os("XDG_RUNTIME_DIR"))
+}
+
+/// [`socket_path`] from the values of `DICTATE_DIAGNOSE_SOCKET` and `XDG_RUNTIME_DIR`.
+pub fn socket_path_from(own: Option<OsString>, runtime_dir: Option<OsString>) -> Result<PathBuf, String> {
+    if let Some(p) = own.filter(|p| !p.is_empty()) {
+        return Ok(PathBuf::from(p));
+    }
+    match runtime_dir.map(PathBuf::from).filter(|d| d.is_absolute()) {
+        Some(dir) => Ok(dir.join("dictate-diagnose.sock")),
+        None => Err("XDG_RUNTIME_DIR is not set; start dictate-diagnose in the user session, or pass --socket PATH".into()),
+    }
+}
+
+/// The configuration file of dictation, `~/.config/dictate/config.toml` (as `Config::default_path` of `dictate-config`).
+pub fn default_config_path() -> PathBuf {
+    dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("dictate/config.toml")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_socket_lies_in_the_runtime_directory_and_never_in_a_shared_one() {
+        let own = Some(OsString::from("/x/own.sock"));
+        let run = Some(OsString::from("/run/user/1000"));
+        assert_eq!(socket_path_from(own.clone(), None).unwrap(), PathBuf::from("/x/own.sock"));
+        assert_eq!(socket_path_from(own, run.clone()).unwrap(), PathBuf::from("/x/own.sock"));
+        assert_eq!(socket_path_from(Some(OsString::new()), run).unwrap(), PathBuf::from("/run/user/1000/dictate-diagnose.sock"));
+        assert!(socket_path_from(None, None).unwrap_err().contains("XDG_RUNTIME_DIR is not set"));
+        assert!(socket_path_from(None, Some(OsString::from("relative/dir"))).is_err());
+    }
+
+    #[test]
+    fn the_state_folder_is_that_of_the_unit_or_a_folder_of_its_own() {
+        let user = Some(PathBuf::from("/h/.local/state"));
+        assert_eq!(state_dir_from(Some("/s/dictate-diagnose:/s/b".into()), user.clone()), Some(PathBuf::from("/s/dictate-diagnose")));
+        for unit in [None, Some(OsString::new()), Some(OsString::from("relative"))] {
+            assert_eq!(state_dir_from(unit, user.clone()), Some(PathBuf::from("/h/.local/state/dictate-diagnose")));
+        }
+        assert_eq!(state_dir_from(None, None), None);
+    }
+}

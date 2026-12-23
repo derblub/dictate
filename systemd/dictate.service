@@ -14,10 +14,11 @@ RestartSec=2
 
 # Hardening. Only options that need no namespace: in a user manager every file system option (ProtectSystem,
 # ProtectHome, PrivateTmp, ProtectKernel*, ...) and ProtectClock and ProtectHostname put the service into a mount or
-# user namespace of its own (CapabilityBoundingSet= does not even start without one), and the programs of the Linux
-# diagnosis run as children of the daemon. Inside those namespaces findmnt and lsblk report mount options and mount points that are not the system's,
-# and ss no longer names the user's own processes: the diagnosis would be wrong. What is left limits which kernel
-# interfaces a bug in the daemon reaches; it does not limit which files the daemon can write.
+# user namespace of its own (CapabilityBoundingSet= does not even start without one), and until block 11a the programs of
+# the Linux diagnosis ran as children of the daemon and had to see the real system. They run under dictate-diagnose.service
+# now; the options here are unchanged until file system options for the daemon are measured on their own
+# (docs/systemd-hardening.md, "Open"). What is here limits which kernel interfaces a bug in the daemon reaches; it does not
+# limit which files the daemon can write.
 NoNewPrivileges=yes
 UMask=0077
 LockPersonality=yes
@@ -29,9 +30,8 @@ KeyringMode=private
 RestrictRealtime=yes
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
-# Calls the Linux diagnosis needs although they are in the two groups above: the daemon starts every probe with a low
-# CPU and I/O priority (setpriority, ioprio_set) and does not start it if it cannot, and ip and ping drop their
-# capabilities and their user ID when they start (capset, setuid) and end if they may not.
+# Calls the Linux diagnosis needed here although they are in the two groups above, until its probes moved to
+# dictate-diagnose.service (block 11a); kept with the rest of the options until they are measured again.
 SystemCallFilter=capset setuid setpriority ioprio_set
 SystemCallErrorNumber=EPERM
 MemoryDenyWriteExecute=yes

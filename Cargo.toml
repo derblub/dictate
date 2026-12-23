@@ -64,8 +64,6 @@ url = "2"
 libc = "0.2"
 symphonia = { version = "0.6", default-features = false, features = ["wav", "pcm", "flac", "mp3", "ogg", "vorbis", "isomp4", "aac", "mkv"] }
 rubato = "5"
-# the diagnosis, in-process until the next commit cuts it out of the daemon (block 11a)
-dictate-diagnose = { path = "crates/dictate-diagnose" }
 
 [dev-dependencies]
 # The tests that need both sides of a wire format or a front-end type read them from the overlay's library (its parts
@@ -85,6 +83,9 @@ dictate-palette-panel = { path = "crates/dictate-palette-panel" }
 # `dictate-palette` (phase 1, block 10b-1): the agreement test of its configuration reader with `dictate-config`; the
 # backend tests run it in-process from block 10b-2 on
 dictate-palette = { path = "crates/dictate-palette" }
+# `dictate-diagnose` (phase 1, block 11a) in-process with probes against fixtures, reached over its socket; and the agreement
+# of its configuration reader with `dictate-config`
+dictate-diagnose = { path = "crates/dictate-diagnose" }
 # writes the section [ai] for that program in the test harness
 toml = "1.2"
 

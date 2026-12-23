@@ -28,8 +28,8 @@
 //! the diagnosis accepts, it keeps a plain copy (profile names, term rules, the message when the diagnosis is off). This
 //! test is the only place that sees both sides and keeps the copies equal to what the diagnosis exports.
 
-use dictate::diagnose::catalog::Term;
-use dictate::diagnose::profile::Profile;
+use dictate_diagnose::catalog::Term;
+use dictate_diagnose::profile::Profile;
 use dictate_palette::intent::{DiagProfile, Intent, DIAG_CONTAINER_TERM, DIAG_UNIT_TERM};
 
 /// The profiles of the palette are exactly those of the diagnosis, in the same order.
@@ -90,5 +90,5 @@ fn term_rules_agree() {
 /// The palette names the switched-off diagnosis with the text the diagnosis replies.
 #[test]
 fn diagnosis_off_message_agrees() {
-    assert_eq!(dictate_palette::resolve::DIAGNOSIS_OFF, dictate::diagnose::service::DISABLED);
+    assert_eq!(dictate_palette::resolve::DIAGNOSIS_OFF, dictate_diagnose::service::DISABLED);
 }

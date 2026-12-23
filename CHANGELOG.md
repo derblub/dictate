@@ -82,6 +82,18 @@ All notable changes to this project are documented here. The format follows
   window); a shortcut that stops a running recording is never refused while the palette opens; the last 50 inputs of the window are still recalled with `↑` across openings (the overlay keeps them in memory only and hands them to the next window); `DICTATE_PALETTE_SOCKET` must be set for the overlay as
   well as for the daemon when you run an instance of your own.
 
+- The Linux diagnosis (probes, report, the AI answer) runs in a program of its own, `dictate-diagnose`, started by its
+  socket unit; the daemon forwards the panel's requests to it over a private socket and passes its answers on unchanged, and
+  no longer runs a probe or reads the API key for it. After an update, until the program is installed the diagnosis answers
+  with a notice that it moved, and the hint after an unclean shutdown stays silent. Install it with `scripts/install.sh` and
+  copy its units as the README says (`systemd/dictate-diagnose.socket` and `systemd/dictate-diagnose.service` to
+  `~/.config/systemd/user/`), then run `systemctl --user daemon-reload` and
+  `systemctl --user enable --now dictate-diagnose.socket`. The AUR packages install the program but not yet its units. It
+  remembers the last boot checked for the hint in `~/.local/state/dictate-diagnose/diagnose.json`; the old
+  `~/.local/state/dictate/diagnose.json` is not read any more and can be deleted, so the hint can appear once more after the
+  update. A daemon started with `--config FILE` reaches it only through an instance of its own:
+  `dictate-diagnose serve --config FILE --socket PATH`, and `DICTATE_DIAGNOSE_SOCKET=PATH` for the daemon.
+
 - Building from source: `dictate-ui`, `dictate-hotkey` and `dictate-settings` are packages of their own in the workspace
   (under `crates/`), and the Cargo features `gui` and `ui` are gone. `cargo build --release` still builds all four
   programs, and the binary names and the units are the same. `scripts/install.sh` installs all four with one feature set (`--cuda`

@@ -26,15 +26,15 @@
 
 //! Hinweis nach einem unsauberen Ende des vorigen Boots (Antwort 8 und Aufgabe 9 in `PLAN-diagnose.md`).
 //!
-//! Der Daemon beantwortet `diag_boot_hint` (die Oberfläche fragt einmal nach ihrem Start; bis W7 Awesome, unter niri
+//! `dictate-diagnose` beantwortet `diag_boot_hint` (die Oberfläche fragt einmal nach ihrem Start; bis W7 Awesome, unter niri
 //! ab W4 `dictate-ui`): endete der Boot vor dem laufenden ohne
 //! Spur eines geordneten Herunterfahrens (Absturz, Freeze, Stromausfall), zeigt die Oberfläche einmal einen Hinweis im Overlay.
 //! Es wird nichts gesammelt und nichts gesendet; geprüft wird nur, was die Probe `boots` ohnehin liefert (die Liste der
 //! Boots und das Ende des Journals von Boot −1 samt [`super::probes::ended_cleanly`], siehe
 //! [`super::probes::ListedBoots`]).
 //!
-//! - **Je Boot höchstens einmal.** Der Daemon merkt sich die Kennung des laufenden Boots in `diagnose.json` (State-Ordner,
-//!   neben `history.jsonl`; 0600, atomar geschrieben, nur diese Kennung). Ein Neustart der Oberfläche im selben Boot findet
+//! - **Je Boot höchstens einmal.** Das Programm merkt sich die Kennung des laufenden Boots in `diagnose.json` (eigener
+//!   State-Ordner, `StateDirectory=dictate-diagnose`; 0600, atomar geschrieben, nur diese Kennung). Ein Neustart der Oberfläche im selben Boot findet
 //!   die Kennung und meldet nichts mehr. Ein Boot zählt als geprüft, sobald das Urteil feststeht (sauber, unsauber, kein
 //!   Vorgänger); ließ sich das Ende nicht lesen, wird nichts gemerkt, damit der nächste Start es noch einmal versucht.
 //! - **Fehlt die Datei oder ist sie kaputt** (kein JSON, falsche Version, keine Kennung, zu groß, Symlink), gilt der Boot als

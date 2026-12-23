@@ -105,6 +105,10 @@ package() {
   if [[ -d crates/dictate-palette-panel ]]; then
     install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-palette-panel
   fi
+  # The Linux diagnosis is a program of its own since block 11a.
+  if [[ -d crates/dictate-diagnose ]]; then
+    install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-diagnose
+  fi
 
   # The unit files in the repository start the binaries from ~/.cargo/bin (cargo install)
   local unit

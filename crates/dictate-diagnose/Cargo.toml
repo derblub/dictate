@@ -16,6 +16,10 @@ publish = false
 name = "dictate_diagnose"
 path = "src/lib.rs"
 
+[[bin]]
+name = "dictate-diagnose"
+path = "src/main.rs"
+
 [dependencies]
 # the provider client and, through it, the reader of [ai] (dictate-ai-config)
 dictate-ai = { path = "../dictate-ai" }
