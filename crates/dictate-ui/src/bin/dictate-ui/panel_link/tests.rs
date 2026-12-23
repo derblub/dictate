@@ -276,6 +276,16 @@ fn a_palette_session_shows_notices_and_hands_over() {
     // a handoff with a name that is no text action is refused and the session stays
     let bad = Handoff { kind: HandoffKind::TextAction { action: "rm-rf".into() }, window: None, app: None, target_id: SecretText::new("t".into()) };
     assert_eq!(link.handoff(bad).unwrap_err(), LinkErr::Refused("Unknown text action".into()));
+    // the same for the diagnosis profiles and for a question that says nothing (review of 10c-1, S1)
+    let bad = Handoff {
+        kind: HandoffKind::Diagnose { profile: Some("root".into()), unit: None, container: None },
+        window: None,
+        app: None,
+        target_id: SecretText::new("t".into()),
+    };
+    assert_eq!(link.handoff(bad).unwrap_err(), LinkErr::Refused("Unknown diagnosis profile".into()));
+    let bad = Handoff { kind: HandoffKind::Ask { question: SecretText::new("  ".into()) }, window: None, app: None, target_id: SecretText::new("t".into()) };
+    assert_eq!(link.handoff(bad).unwrap_err(), LinkErr::Refused("Nothing to ask".into()));
     link.handoff(handoff()).unwrap();
     // the session is over with the reply: every later request is closed
     wait_for(&log, &["output blocked true", "notice error Command palette: done", "output blocked false", "voice cancel", "handoff ask target-1"]);

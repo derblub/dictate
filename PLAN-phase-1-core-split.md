@@ -1419,6 +1419,10 @@ use the documented diagnosis request before the diagnosis leaves.
       - Check: `fmt,xref,deps,licenses,clippy,unit,recorder` and `wayland` (640 s) green, unit 1,913 tests. Mutations run and
         reverted: reload dropped, the `lstat` of the cleanup replaced by a following `metadata`, the per-kind gate off, the ticket
         kind off; each is caught by the new tests.
+      - Review of 10c-1 (Opus, 21.12.2026, 0 blocker, 2 should fix, 9 nits): S1 fixed in the same PR (the fixed sets of a palette
+        handoff: `a_handoff_outside_the_fixed_sets_is_refused_and_the_session_stays` and two refused handoffs on the real socket;
+        the reviewer's mutation, any diagnosis profile accepted, is now caught). S2, N1, N2, N3, N5 to N9 are carried to 10c-2
+        (below); N4 is a comment only.
       - Open for the review: the window between the `lstat` and the `rename` of `write_atomic` (a migration `hard_link` in that
         window is overwritten; the plan prescribes the `lstat` mechanism); the scores of a long-running store follow the file
         only at the next `record`; `N1` of the 10b-2 review is accepted and not part of 10c-1; the real chain overlay, daemon and
@@ -1434,6 +1438,20 @@ use the documented diagnosis request before the diagnosis leaves.
       PID); delete all built-in palette modules and plumbing from `dictate-ui`; switch `niri/dictate-binds.kdl`, update
       `scripts/deps-policy.txt`, `scripts/check.sh`, `scripts/install.sh`, AUR PKGBUILDs, Wayland/systemd harnesses and
       agent docs; verify in real nested niri both directly and under `DICTATE_UI_UNDER_UNIT=1`.
+    - *Carried from the review of 10c-1 (21.12.2026), each with a test:* (S2) one resolver and one bounded exchange for the
+      daemon, the overlay and the panel (move `Tool::resolve` and the bounded exchange into a crate the overlay may link, for
+      example `dictate-socket`): refuse a relative `DICTATE_PALETTE_SOCKET`, read at most 4 MiB of a reply, and send `config` (the
+      default file) when the session's socket is used; the mock serves `dictate-palette.sock` and an end-to-end test covers the
+      direct `pal_chosen`. (N1) `takes_voice` also requires `shown == Done`; a recording that started before the window was
+      verified is discarded with a notice, and the panel is tested to send `leaving` on focus loss. (N2) one shared check of the
+      handoff for the built-in path and `from_wire`. (N3) `SecretText` fields in `pal_exec::Handoff` and `Handover`, or a wipe on
+      the early return of `pal_handoff`. (N5, open point 4 of 10c-1) when the `lstat` in `Frecency::record` found no file,
+      create the folder (0700) and publish with no-clobber (`write_new`); on `AlreadyExists` reload, apply the increment again and
+      publish with `write_atomic`; test with a seam between the `lstat` and the publish. (N6) `read_limited` opens with
+      `O_NOFOLLOW` and treats `ELOOP` as a broken file. (N7) the panel's `on_event` only hands the event to its main loop (it
+      runs on the reader thread of `Link`). (N8) leave `source` out of the `panel_open` reply for kind `palette`, or document
+      that it has no meaning there. (N9) `Frecency::clear` writes an empty document instead of unlinking, so a migration after a
+      clear finds the target and the old counts cannot come back; test: clear, migrate with an old copy, the store stays empty.
     - *Review point from 10b-2 (N6, trust boundary of argv):* the palette's reply carries `Target::App.argv`, `terminal`,
       `project_command` and `clipboard_command`, and the executing side runs them. Before 10b-2 they came from the
       unsandboxed daemon; now they come from the sandboxed network process, whose sandbox ends at its reply, so a

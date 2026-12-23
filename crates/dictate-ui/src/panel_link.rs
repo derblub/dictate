@@ -251,7 +251,9 @@ impl PanelLink {
         self.cur.as_ref().is_some_and(|s| s.kind == Kind::Palette && !s.leaving)
     }
 
-    /// `panel_open` of `kind` on connection `id` from process `pid`. `own_open`: the overlay shows a panel itself or is
+    /// `panel_open` of `kind` on connection `id` from process `pid`. An unknown kind never gets here from the wire (the launch
+    /// ticket carries its kind and `redeem` refuses any other first, with `no panel session`); the refusal here is defence in
+    /// depth. `own_open`: the overlay shows a panel itself or is
     /// opening one; `locked`: the desktop is locked
     pub fn open(&mut self, id: u64, pid: u32, kind: &str, own_open: bool, locked: bool) -> Vec<Effect> {
         let Some(kind) = Kind::of(kind) else {
@@ -693,6 +695,48 @@ mod palette_tests {
         let mut l = PanelLink::new();
         l.open(1, 100, KIND_ACTIONS, false, false);
         assert_eq!(names(&l.gone(1, false)), ["output blocked false"]);
+    }
+
+    /// Review of 10c-1, S1: the handoff of a palette panel is checked against the fixed sets of the built-in palette (the
+    /// built-in text actions, the diagnosis profiles, a question that says something). A refused handoff names no content,
+    /// ends nothing and hands nothing over; a name of each set is accepted
+    #[test]
+    fn a_handoff_outside_the_fixed_sets_is_refused_and_the_session_stays() {
+        let with = |kind| Handoff { kind, window: Some(3), app: None, target_id: text("id") };
+        let refused = [
+            (HandoffKind::TextAction { action: "rm-rf".into() }, "Unknown text action"),
+            (HandoffKind::TextAction { action: "translate2".into() }, "Unknown text action"),
+            (HandoffKind::Diagnose { profile: Some("root".into()), unit: None, container: None }, "Unknown diagnosis profile"),
+            (HandoffKind::Diagnose { profile: Some("".into()), unit: None, container: None }, "Unknown diagnosis profile"),
+            (HandoffKind::Ask { question: text("") }, "Nothing to ask"),
+            (HandoffKind::Ask { question: text("  \t ") }, "Nothing to ask"),
+        ];
+        for (kind, error) in refused {
+            let mut l = shown();
+            assert_eq!(names(&l.request(1, Request::Handoff(with(kind)))), [format!("reply 1 error {error}")], "{error}");
+            assert!(l.is_open() && l.takes_voice(), "{error}: the session is untouched");
+        }
+        // one of each set is accepted, and `from_wire` itself gives the same answers
+        let accepted = [
+            HandoffKind::TextAction { action: dictate_config::actions::BUILTIN[0].name.into() },
+            HandoffKind::Diagnose { profile: Some(crate::pal_exec::DIAG_PROFILES[0].into()), unit: None, container: None },
+            HandoffKind::Diagnose { profile: None, unit: Some(text("backup.service")), container: None },
+            HandoffKind::Ask { question: text("what is a monad?") },
+            HandoffKind::ExplainClipboard,
+        ];
+        for kind in accepted {
+            assert!(crate::pal_exec::Handoff::from_wire(&kind).is_ok(), "{kind:?}");
+            let mut l = shown();
+            assert!(names(&l.request(1, Request::Handoff(with(kind)))).last().is_some_and(|n| n.starts_with("handoff ")));
+            assert!(!l.is_open());
+        }
+        for p in crate::pal_exec::DIAG_PROFILES {
+            assert!(crate::pal_exec::Handoff::from_wire(&HandoffKind::Diagnose { profile: Some(p.into()), unit: None, container: None }).is_ok(), "{p}");
+        }
+        assert_eq!(
+            crate::pal_exec::Handoff::from_wire(&HandoffKind::Diagnose { profile: Some("root".into()), unit: None, container: None }),
+            Err("Unknown diagnosis profile")
+        );
     }
 
     /// The handoff ends the session in the same step: the effects are the end of the session, then the handoff, and a later
