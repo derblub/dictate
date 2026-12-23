@@ -147,11 +147,32 @@ actions ([actions.md](actions.md#the-panel-session-on-uisock)). The differences:
 
 | Request | Fields | Reply |
 |---|---|---|
-| `shown` | none; sent after the window is presented | nothing. The overlay checks over niri (up to three seconds) that the focused window is the panel window of the session's process; otherwise `The panel window does not have the focus` and the panel may ask again. A session whose window is not verified within ten seconds of its `panel_open` (the launch ticket itself expires ten seconds after the launch) is closed with `no_window` |
-| `leaving` | none | nothing. The panel's window is gone (hidden for a command, vanishing, closing, or its focus is lost): the overlay stops pushing voice events, cancels the palette's recording and frees the text output at once, although the session stays open until the panel closes it (a command may take seconds). A dictation that starts meanwhile goes to the focused window, and the end of the session frees nothing a second time. The shortcut of the palette ends such a session and opens the next window. A second `leaving` is refused as `the panel is leaving already` |
+| `shown` | none; sent after the window is presented | `history`: the inputs of the earlier windows that the overlay remembers, oldest first, at most 50 of at most 1000 characters each (empty at first). The overlay checks over niri (up to three seconds) that the focused window is the panel window of the session's process; otherwise `The panel window does not have the focus` and the panel may ask again. A session whose window is not verified within ten seconds of its `panel_open` (the launch ticket itself expires ten seconds after the launch) is closed with `no_window` |
+| `leaving` | optional `text`: the input line of the command that was chosen | nothing. The panel's window is gone (hidden for a command, vanishing, closing, or its focus is lost): the overlay stops pushing voice events, cancels the palette's recording and frees the text output at once, although the session stays open until the panel closes it (a command may take seconds). A dictation that starts meanwhile goes to the focused window, and the end of the session frees nothing a second time. The shortcuts of the palette, the text actions and the diagnosis end such a session and open their own panel. The `text` goes into the history (below), once per session and only from a verified window; a vanishing window sends a plain `leaving` first and one more with only the `text` when the command starts. Any other second `leaving` is refused as `the panel is leaving already`; a `text` that is empty, has a control character or exceeds 1000 characters is refused as `the input is not valid` |
 | `voice_cancel` | none | nothing. Cancels the palette's recording (Esc while recording) |
 | `notice` | `text` (at most 300 characters, no control character), optional `error` | nothing. The overlay shows the text as a notice. Needs a shown window |
 | `handoff` | `handoff` (`ask`, `text_action`, `explain_clipboard`, `diagnose`), `target_id` (for the deferred `pal_chosen`), optional `window` and `app` (the window that had the focus before the palette opened), and `question` (`ask`), `action` (`text_action`, one of the built-in actions), `profile`, `unit`, `container` (`diagnose`, the profile one of the diagnosis profiles) | nothing. Needs a shown window. The palette session ends in the same step (the connection is closed after the reply, and the recording is cancelled) and the overlay opens the other panel at once, the text actions through the same ticketed launch or the diagnosis panel. When that panel reports success, the overlay sends `pal_chosen` for `target_id` straight to this program's socket (`DICTATE_PALETTE_SOCKET`, else `$XDG_RUNTIME_DIR/dictate-palette.sock`, the uid of the other end checked). It is forgotten when that panel closes without success, and on lock |
+
+**Recordings while the window opens.** From the launch of the window until the overlay has verified it (`shown` answered) the
+hold-to-talk and toggle shortcuts only stop: a recording that runs, loads or is asked for (a start that no state event has
+answered yet, for three seconds at most), a hold and a latch get a plain `stop`, which never starts and takes back a start
+that still waits at the daemon, and they start no polling of the keys. When nothing runs, or the daemon is finalizing (the
+recording is gone, a toggle would be a new start) or in error, the shortcut is refused with `Command palette is not ready yet`.
+
+**Commands after a revocation.** The panel runs a command only after `shown` was answered, and every side effect of the command
+(a niri action, a program start, a short run) is refused as `The command palette was closed` once the session is gone: the
+overlay ended it, a refused window check, or any refusal of `leaving` or `voice_cancel`. This holds for the step after a wait
+(the `pal_chosen` of a logout, the reading of the volume) as well as for commands that wait in the queue. Actions that niri has
+taken already are not taken back. A real loss of the focus or a close request before any command was chosen hangs up at once;
+with a command in flight the window hides on purpose and the result is still delivered.
+
+**The history of the inputs.** The window is a new program at every opening, so the overlay, which lives on, keeps the
+last 50 inputs of the palette's windows, in memory only: never written to a file, never in `history.rs`, never in a log, and
+overwritten when an entry leaves or the overlay ends. It stays through a lock, as the single palette of the overlay did
+before the window became a program. It gives them to a palette session in the reply to its verified `shown`, and takes the
+input of a chosen command from `leaving` (an equal older entry moves up). Only a session of the palette gets or adds them: the
+text actions and the diagnosis never, the palette service never, and no request reads them without a verified window. Nothing
+that is typed but not chosen is kept (a draft, a closed or refused window, a screenshot that is cancelled before it starts).
 
 - Voice. While the session is open and the panel is not leaving, the palette takes the recording of the user's hold-to-talk
   shortcut. The overlay pushes these event lines (no reply, at any time between replies; a client must not take one for

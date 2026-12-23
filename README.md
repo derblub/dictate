@@ -585,7 +585,7 @@ shot, then the panel closes.
 
 | In the panel | Effect |
 |---|---|
-| `↑`/`↓`, `Tab`/`Shift+Tab` | move the selection (`↑` in the first row recalls earlier inputs of the same window; they are not kept from one opening to the next, because each opening is a new program) |
+| `↑`/`↓`, `Tab`/`Shift+Tab` | move the selection (`↑` in the first row recalls earlier inputs, 50, kept in memory only: the overlay holds them between openings and gives them to the next window) |
 | `Enter` / `Ctrl+Enter` | run or ask the AI / always ask the AI |
 | hold `Mod+E` | speak; the text replaces the input line, `Enter` runs it (never automatically). `Mod+Shift+E` hands-free, `Mod+Ctrl+E` cancel |
 | `Esc`, ✕ | cancel a confirmation, recording or AI request, otherwise close |

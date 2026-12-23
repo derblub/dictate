@@ -135,6 +135,8 @@ struct Line {
     /// The running call from its start and, once the connection stands, a clone of its socket
     current: Option<(u64, Option<UnixStream>)>,
     current_hung: bool,
+    /// Set with `current_hung`: the connect of the running call, which may wait for a full queue, stops at once
+    current_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The highest `seq` the thread has begun (jobs come in ascending order)
     started: u64,
     /// Hung up before they began
@@ -201,6 +203,7 @@ impl Track {
                     debug!("palette: hangup: {e}");
                 }
                 l.current_hung = true;
+                l.current_cancel.store(true, Ordering::SeqCst);
             }
             _ if seq > l.started => {
                 l.hung.insert(seq);
@@ -271,6 +274,7 @@ fn call_err(e: ClientErr, hung: bool) -> CallErr {
 /// Run the call; input and context are wiped with the job (`SecretText`)
 fn exec(lane: Lane, job: Job, ep: &Result<Endpoint, String>, line: &Mutex<Line>) -> Result<Wiped, CallErr> {
     let Job { seq, input, context, timeout, .. } = job;
+    let cancel;
     let _registered = {
         let mut l = lock(line);
         l.started = l.started.max(seq);
@@ -279,10 +283,14 @@ fn exec(lane: Lane, job: Job, ep: &Result<Endpoint, String>, line: &Mutex<Line>)
         }
         l.current = Some((seq, None));
         l.current_hung = false;
+        l.current_cancel = std::sync::Arc::default();
+        cancel = l.current_cancel.clone();
         Registered(line)
     };
     let ep = ep.as_ref().map_err(|m| CallErr::Failed(m.clone()))?;
-    let stream = client::connect(ep.socket.path(), dictate_socket::own_uid()).map_err(|e| call_err(e, false))?;
+    // one deadline for the connect, the write and the read; a hang-up ends the wait for a full queue at once
+    let deadline = Instant::now() + timeout;
+    let stream = client::connect_until(ep.socket.path(), dictate_socket::own_uid(), deadline, Some(&cancel)).map_err(|e| call_err(e, false))?;
     let handle = stream.try_clone().map_err(|e| CallErr::Failed(format!("Cannot reach dictate-palette: {e}")))?;
     {
         let mut l = lock(line);
@@ -298,7 +306,7 @@ fn exec(lane: Lane, job: Job, ep: &Result<Endpoint, String>, line: &Mutex<Line>)
     };
     drop((input, context));
     ep.name_config(&mut req);
-    let r = client::exchange_on(stream, &req, timeout, None, None);
+    let r = client::exchange_by(stream, &req, deadline, None, None);
     dictate_socket::panel::wipe_value(&mut req);
     let mut v = r.map_err(|e| call_err(e, hung()))?;
     if v["ok"] != true {

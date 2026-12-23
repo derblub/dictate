@@ -311,6 +311,7 @@ impl Sessions {
                                 v
                             }
                             Reply::Ok => wire::ok(),
+                            Reply::History(history) => wire::history_reply(history),
                             Reply::Read { source, text } => {
                                 wire::read_reply(if self.start.source == Source::Selection { source } else { self.start.source.as_str() }, text)
                             }

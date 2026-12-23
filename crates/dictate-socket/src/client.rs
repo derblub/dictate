@@ -164,20 +164,86 @@ pub enum ClientErr {
     Other(String),
 }
 
-/// Connects to `sock` and checks that the process behind it runs as `own_uid`, before anything is sent.
+/// Connects to `sock` and checks that the process behind it runs as `own_uid`, before anything is sent. Waits as long as
+/// the system does when the queue of the socket is full; [`connect_until`] has a deadline
 pub fn connect(sock: &Path, own_uid: u32) -> Result<UnixStream, ClientErr> {
     let stream = match UnixStream::connect(sock) {
         Ok(s) => s,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Err(ClientErr::Missing),
-        Err(e) if e.kind() == ErrorKind::ConnectionRefused => return Err(ClientErr::NotRunning),
-        Err(e) => return Err(ClientErr::Other(e.to_string())),
+        Err(e) => return Err(connect_err(&e)),
     };
+    check_peer(stream, own_uid)
+}
+
+fn connect_err(e: &std::io::Error) -> ClientErr {
+    match e.kind() {
+        ErrorKind::NotFound => ClientErr::Missing,
+        ErrorKind::ConnectionRefused => ClientErr::NotRunning,
+        _ => ClientErr::Other(e.to_string()),
+    }
+}
+
+fn check_peer(stream: UnixStream, own_uid: u32) -> Result<UnixStream, ClientErr> {
     match crate::check(&stream, own_uid) {
         Ok(()) => Ok(stream),
         Err(e) if e.kind() == ErrorKind::PermissionDenied => Err(ClientErr::OtherUser),
         Err(e) => Err(ClientErr::Other(format!("no peer credentials: {e}"))),
     }
 }
+
+/// One attempt to connect without blocking: a socket whose queue is full answers `WouldBlock` at once instead of holding the
+/// caller (`connect` of a blocking socket waits for room). The stream that comes back blocks again
+fn connect_nonblocking(sock: &Path) -> std::io::Result<UnixStream> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = sock.as_os_str().as_bytes();
+    // SAFETY: sockaddr_un is plain data; all zero is a valid value
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if bytes.is_empty() || bytes.len() >= addr.sun_path.len() || bytes.contains(&0) {
+        return Err(std::io::Error::new(ErrorKind::InvalidInput, "the socket path is empty or too long"));
+    }
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (d, s) in addr.sun_path.iter_mut().zip(bytes) {
+        *d = *s as libc::c_char;
+    }
+    let len = (std::mem::size_of::<libc::sa_family_t>() + bytes.len() + 1) as libc::socklen_t;
+    // SAFETY: socket has no preconditions; a non-negative result is a new descriptor that nothing else owns
+    let raw = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, 0) };
+    if raw < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `raw` is the descriptor just created
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    // SAFETY: a valid descriptor, and `addr`/`len` describe a valid sockaddr_un with a NUL-terminated path
+    if unsafe { libc::connect(std::os::fd::AsRawFd::as_raw_fd(&fd), (&raw const addr).cast(), len) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let stream = UnixStream::from(fd);
+    stream.set_nonblocking(false)?;
+    Ok(stream)
+}
+
+/// [`connect`] that gives up at `deadline` (or when `cancel` is set): a full queue is retried every few milliseconds, and no
+/// thread is left behind that could connect and send later. Nothing is sent before the peer is checked
+pub fn connect_until(sock: &Path, own_uid: u32, deadline: Instant, cancel: Option<&AtomicBool>) -> Result<UnixStream, ClientErr> {
+    loop {
+        match connect_nonblocking(sock) {
+            Ok(stream) => return check_peer(stream, own_uid),
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                    return Err(ClientErr::Cancelled);
+                }
+                if Instant::now() >= deadline {
+                    return Err(ClientErr::NoAnswer);
+                }
+                std::thread::sleep(CONNECT_STEP.min(deadline.saturating_duration_since(Instant::now())));
+            }
+            Err(e) => return Err(connect_err(&e)),
+        }
+    }
+}
+
+/// How long [`connect_until`] waits between two attempts at a socket whose queue is full
+const CONNECT_STEP: Duration = Duration::from_millis(10);
 
 /// Sends one request line to the program at `sock` (a process of the user `own_uid`, checked before anything is sent) and
 /// returns its whole reply object, `ok` true or false with all its fields. With `relay`, the `delta` lines of a streamed
@@ -195,8 +261,10 @@ pub fn exchange_as(
     own_uid: u32,
     relay: Option<&mut dyn FnMut(&str) -> bool>,
 ) -> Result<Value, ClientErr> {
-    let stream = connect(sock, own_uid)?;
-    exchange_on(stream, req, wait, cancel, relay)
+    // one deadline for the whole exchange: connect, write and read (review of PR 110, finding 6)
+    let deadline = Instant::now() + wait;
+    let stream = connect_until(sock, own_uid, deadline, cancel)?;
+    exchange_by(stream, req, deadline, cancel, relay)
 }
 
 /// Hangs up a connection of [`connect`] from another thread (both directions): the program sees the end of the line and
@@ -214,15 +282,9 @@ pub const CHOSEN_WAIT: Duration = Duration::from_secs(2);
 pub fn record_chosen(ep: &Endpoint, intent: &str, target_id: &str) -> Result<(), &'static str> {
     let mut req = serde_json::json!({"cmd": "pal_chosen", "intent": intent, "target_id": target_id});
     ep.name_config(&mut req);
-    let path = ep.socket.path().to_path_buf();
-    // the whole exchange has one deadline: the connect and the write come before the read deadline of `exchange_as`, and
-    // a socket whose queue is full blocks both (review of PR 110, finding 6). The request is wiped by the thread
-    let r = within(CHOSEN_WAIT, move || {
-        let r = exchange_as(&path, &req, CHOSEN_WAIT, None, crate::own_uid(), None);
-        crate::panel::wipe_value(&mut req);
-        r
-    })
-    .unwrap_or(Err(ClientErr::NoAnswer));
+    // one deadline for connect, write and read: nothing is left running behind it (review of PR 110, finding 6)
+    let r = exchange_as(ep.socket.path(), &req, CHOSEN_WAIT, None, crate::own_uid(), None);
+    crate::panel::wipe_value(&mut req);
     match r {
         Ok(mut v) => {
             let ok = v["ok"] == true;
@@ -239,34 +301,38 @@ pub fn record_chosen(ep: &Endpoint, intent: &str, target_id: &str) -> Result<(),
     }
 }
 
-/// Runs `f` on a thread of its own and waits at most `wait` for its result: `None` when it is not done by then (the thread
-/// is left to end by itself; what it holds is wiped by `f`). For the steps that have no deadline of their own, such as the
-/// connect to a socket whose queue is full
-pub fn within<T: Send + 'static>(wait: Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
-        .name("socket-bounded".into())
-        .spawn(move || {
-            let _ = tx.send(f());
-        })
-        .ok()?;
-    rx.recv_timeout(wait).ok()
-}
-
 /// [`exchange_as`] on a connection that [`connect`] made (the caller may keep a clone of it to hang up from another
 /// thread: a reply that never comes then ends with `Other("the connection closed without an answer")`).
 pub fn exchange_on(
-    mut stream: UnixStream,
+    stream: UnixStream,
     req: &Value,
     wait: Duration,
     cancel: Option<&AtomicBool>,
+    relay: Option<&mut dyn FnMut(&str) -> bool>,
+) -> Result<Value, ClientErr> {
+    exchange_by(stream, req, Instant::now() + wait, cancel, relay)
+}
+
+/// [`exchange_on`] with the deadline of the whole exchange as a point in time: the write is bounded by it as well
+pub fn exchange_by(
+    mut stream: UnixStream,
+    req: &Value,
+    deadline: Instant,
+    cancel: Option<&AtomicBool>,
     mut relay: Option<&mut dyn FnMut(&str) -> bool>,
 ) -> Result<Value, ClientErr> {
-    stream.set_write_timeout(Some(WRITE)).map_err(|e| ClientErr::Other(e.to_string()))?;
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(ClientErr::NoAnswer);
+    }
+    stream.set_write_timeout(Some(WRITE.min(left))).map_err(|e| ClientErr::Other(e.to_string()))?;
     // the one copy of the request line, sized exactly, wiped when it drops (every way out of this function)
     let line = RequestLine::new(req);
-    stream.write_all(line.bytes()).map_err(|e| ClientErr::Other(e.to_string()))?;
-    let mut reader = Lines { stream, buf: Vec::new(), deadline: Instant::now() + wait };
+    stream.write_all(line.bytes()).map_err(|e| match e.kind() {
+        ErrorKind::WouldBlock | ErrorKind::TimedOut => ClientErr::NoAnswer,
+        _ => ClientErr::Other(e.to_string()),
+    })?;
+    let mut reader = Lines { stream, buf: Vec::new(), deadline };
     loop {
         let mut raw = reader.next(cancel)?;
         let parsed = serde_json::from_slice::<Value>(&raw);
@@ -674,17 +740,61 @@ mod tests {
         t.join().unwrap();
     }
 
-    /// Review of PR 110, finding 6: a step without a deadline of its own does not hold the caller past `wait`
+    /// Review of PR 110, finding 6 (recheck): a socket whose queue is full holds nobody. The connect gives up at the
+    /// deadline, no thread is left that could connect later, and when the program finally accepts, no request is found
+    /// on any connection
     #[test]
-    fn a_step_that_hangs_is_given_up_at_the_deadline() {
+    fn a_full_queue_ends_at_the_deadline_and_nothing_is_sent_later() {
+        let dir = std::env::temp_dir().join(format!("dictate-tool-test-{}-fullqueue", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let _guard = PrivateDir(dir.clone());
+        let sock = dir.join("p.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        // fill the queue: the program never accepts
+        let mut held = Vec::new();
+        let far = Instant::now() + Duration::from_millis(200);
+        while let Ok(s) = connect_until(&sock, crate::own_uid(), far, None) {
+            held.push(s);
+            assert!(held.len() < 10_000, "the queue never filled");
+        }
+        assert!(!held.is_empty());
+        // the exchange with a full queue: one deadline, no answer, and nobody is left behind
         let started = Instant::now();
-        let r = within(Duration::from_millis(100), || {
-            std::thread::sleep(Duration::from_secs(3));
-            1
-        });
-        assert_eq!(r, None);
-        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
-        assert_eq!(within(Duration::from_secs(2), || 7), Some(7));
+        let r = exchange_as(&sock, &json!({"cmd": "pal_chosen", "target_id": "geheim"}), Duration::from_millis(300), None, crate::own_uid(), None);
+        assert_eq!(r, Err(ClientErr::NoAnswer));
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+        // nothing runs behind the deadline: the client starts no thread at all
+        let src = include_str!("client.rs");
+        assert!(!src[..src.find("#[cfg(test)]\nmod tests {").unwrap()].contains("spawn("), "the client starts no thread");
+        // a cancel ends it as well
+        let cancel = AtomicBool::new(true);
+        let r = connect_until(&sock, crate::own_uid(), Instant::now() + Duration::from_secs(5), Some(&cancel));
+        assert_eq!(r.err(), Some(ClientErr::Cancelled));
+        // the program wakes up: every connection that it accepts is silent, none carries the request
+        listener.set_nonblocking(true).unwrap();
+        let mut seen = 0;
+        std::thread::sleep(Duration::from_millis(200));
+        while let Ok((mut conn, _)) = listener.accept() {
+            conn.set_nonblocking(true).unwrap();
+            let mut buf = [0u8; 64];
+            assert!(std::io::Read::read(&mut conn, &mut buf).is_err() || buf.iter().all(|b| *b == 0), "a request was sent");
+            seen += 1;
+        }
+        assert!(seen >= held.len());
+    }
+
+    /// A missing socket and a socket without a program behind it are named as before
+    #[test]
+    fn connect_until_names_a_missing_or_dead_socket() {
+        let dir = std::env::temp_dir().join(format!("dictate-tool-test-{}-deadsock", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let _guard = PrivateDir(dir.clone());
+        let far = Instant::now() + Duration::from_secs(1);
+        assert_eq!(connect_until(&dir.join("none.sock"), crate::own_uid(), far, None).err(), Some(ClientErr::Missing));
+        drop(UnixListener::bind(dir.join("dead.sock")).unwrap());
+        assert_eq!(connect_until(&dir.join("dead.sock"), crate::own_uid(), far, None).err(), Some(ClientErr::NotRunning));
     }
 
     /// Review of PR 110, finding 6: `pal_chosen` against a program that accepts and never answers ends at its own

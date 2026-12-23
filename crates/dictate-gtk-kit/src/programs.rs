@@ -115,7 +115,8 @@ impl Programs {
             let p = Path::new(name);
             let inside = !self.confined || self.dirs.iter().any(|d| p.starts_with(d));
             // `starts_with` compares whole components, but `..` would climb out of the folder again
-            let plain = !p.components().any(|c| matches!(c, std::path::Component::ParentDir));
+            // only a confined search path refuses `..`: the session accepts every absolute path as it always did
+            let plain = !self.confined || !p.components().any(|c| matches!(c, std::path::Component::ParentDir));
             return (p.is_absolute() && inside && plain && is_executable(p)).then(|| Exe(p.to_path_buf()));
         }
         self.dirs.iter().map(|d| d.join(name)).find(|p| is_executable(p)).map(Exe)
@@ -221,6 +222,7 @@ mod tests {
         assert_eq!(shut.find("tool").unwrap().path(), t.join("tool"));
         let climbing = format!("{}/dir/../../{}/tool", t.to_string_lossy(), other.to_string_lossy().rsplit('/').next().unwrap());
         assert!(shut.find(&climbing).is_none(), "{climbing}");
+        assert!(open.find(&climbing).is_some(), "the session search path keeps accepting an absolute path with `..`: {climbing}");
         assert_ne!(open, shut);
     }
 

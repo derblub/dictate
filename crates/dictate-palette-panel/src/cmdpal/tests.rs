@@ -430,6 +430,63 @@ fn errors_of_the_ai_and_of_the_daemon() {
     assert_eq!(t.p.err.as_ref().unwrap().title, "dictate sent an invalid answer");
 }
 
+/// Review of PR 110, finding 4: each opening is a new process, so the inputs of earlier windows come from the overlay
+/// (`load_history`, oldest first): the first ↑ recalls the newest one and the draft comes back, as with one automaton
+#[test]
+fn the_inputs_of_earlier_windows_are_recalled_in_a_new_window() {
+    let mut t = T::open();
+    t.p.load_history(vec!["alpha".into(), "beta".into(), "  ".into()]);
+    assert_eq!(t.p.history_len(), 2, "an entry without text is not taken");
+    t.resolved("dr", answer(vec![], true));
+    let out = t.key("Up");
+    assert!(out.contains(&Effect::SetInput("beta".into())));
+    assert!(t.p.key_press("Up", no_mods(), t.now).contains(&Effect::SetInput("alpha".into())));
+    t.later(Duration::from_millis(200));
+    assert!(t.key("Down").contains(&Effect::SetInput("beta".into())));
+    assert!(t.key("Down").contains(&Effect::SetInput("dr".into())), "the draft comes back");
+}
+
+/// Review of PR 110, finding 4: loading keeps no more than 50, the newest, an entry that this window made itself keeps its
+/// place, and a repeated input stands once
+#[test]
+fn loading_the_history_keeps_fifty_and_never_duplicates() {
+    let mut p = CmdPal::new();
+    p.load_history((0..60).map(|n| format!("e{n}")).collect());
+    assert_eq!(p.history_len(), HISTORY_MAX);
+    p.load_history(vec!["e59".into(), "fresh".into()]);
+    assert_eq!(p.history_len(), HISTORY_MAX, "an equal entry is not added twice, the newest 50 stay");
+    let mut t = T::open();
+    t.p.load_history(vec!["alpha".into(), "beta".into()]);
+    t.resolved("beta", answer(vec![window(1, "beta")], true));
+    t.later(DEADTIME);
+    let out = t.key("Return");
+    // the effect names the input that enters the overlay's history; this window's own history keeps one `beta`
+    let remembered: Vec<Option<String>> = out
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Execute { remembered, .. } => Some(remembered.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(remembered, [Some("beta".to_string())]);
+    assert_eq!(t.p.history_len(), 2);
+}
+
+/// Review of PR 110, finding 4: what may not enter the history is not named for the overlay either, and an abandoned
+/// window names nothing (no `Execute`, no input)
+#[test]
+fn only_a_chosen_valid_input_is_named_for_the_overlay() {
+    let mut t = T::open();
+    t.resolved("a\u{7}b", answer(vec![window(1, "w")], true));
+    t.later(DEADTIME);
+    let out = t.key("Return");
+    assert!(out.iter().any(|e| matches!(e, Effect::Execute { remembered: None, .. })), "a control character is not remembered");
+    let mut t = T::open();
+    t.resolved("draft only", answer(vec![window(1, "w")], true));
+    let out = t.key("Escape");
+    assert!(!out.iter().any(|e| matches!(e, Effect::Execute { .. })), "Escape chooses nothing");
+}
+
 #[test]
 fn history_recalls_chosen_inputs_and_keeps_the_draft() {
     let mut t = T::open();

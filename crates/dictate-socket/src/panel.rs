@@ -71,6 +71,17 @@ pub const MAX_HANDOFF_BYTES: usize = 4096;
 /// A panel that gets no reply in time ends the session ([`Link`] hangs up): a late reply must never be taken for the
 /// reply of the next request, and the overlay frees "one panel at a time" and the text output at once.
 pub const REPLY_WAIT: Duration = Duration::from_secs(25);
+/// How many inputs of the palette's window the overlay keeps in memory for the next windows (never on disk, never logged)
+pub const HISTORY_MAX: usize = 50;
+/// The longest input that is kept (characters); a longer one is not remembered
+pub const HISTORY_ENTRY_CHARS: usize = 1000;
+
+/// May `text` enter the history of the palette's inputs? Not empty after trimming, within [`HISTORY_ENTRY_CHARS`], and no
+/// control character (the input line is one line)
+pub fn valid_history_entry(text: &str) -> bool {
+    !text.trim().is_empty() && text.chars().count() <= HISTORY_ENTRY_CHARS && !text.chars().any(char::is_control)
+}
+
 /// Shared refusal for a password-manager offer.
 pub const CLIPBOARD_PASSWORD: &str = "The clipboard holds a password";
 /// The overlay ends a session without a request for this long ([`Closed::Idle`])
@@ -102,9 +113,14 @@ pub enum Request {
     /// Palette only: the window is shown; the overlay checks that the focused window is the panel window of the
     /// session's process (up to 3 s) and then counts the window as verified within the opening deadline
     Shown,
-    /// Palette only: the panel is leaving (invisible, taking nothing any more): the overlay stops pushing voice events
-    /// and cancels a recording of the palette
-    Leaving,
+    /// Palette only: the panel is leaving (invisible, taking nothing any more): the overlay stops pushing voice events,
+    /// cancels a recording of the palette and frees the text output. `input` is the input line of the command that was
+    /// just chosen: the overlay keeps the last [`HISTORY_MAX`] of them in memory for the next windows (it travels in the
+    /// `text` field, so it is wiped like every text). It is taken at most once per session, only from a verified window, and
+    /// may follow the first `leaving` as a second one that carries only it
+    Leaving {
+        input: Option<SecretText>,
+    },
     /// Palette only: cancel a recording of the palette (Esc while recording)
     VoiceCancel,
     /// Palette only: show `text` as a notice of the overlay (`error`: in the colour of an error)
@@ -262,7 +278,7 @@ impl Request {
             Request::Copy { .. } => "copy",
             Request::Close => "close",
             Request::Shown => "shown",
-            Request::Leaving => "leaving",
+            Request::Leaving { .. } => "leaving",
             Request::VoiceCancel => "voice_cancel",
             Request::Notice { .. } => "notice",
             Request::Handoff(_) => "handoff",
@@ -276,7 +292,7 @@ impl Request {
         let (open_or_close, actions, palette) = (
             matches!(self, Request::Open { .. } | Request::Close),
             matches!(self, Request::Chosen | Request::Settings | Request::Read | Request::Replace { .. } | Request::Copy { .. }),
-            matches!(self, Request::Shown | Request::Leaving | Request::VoiceCancel | Request::Notice { .. } | Request::Handoff(_)),
+            matches!(self, Request::Shown | Request::Leaving { .. } | Request::VoiceCancel | Request::Notice { .. } | Request::Handoff(_)),
         );
         match kind {
             KIND_ACTIONS => open_or_close || actions,
@@ -292,7 +308,9 @@ impl Request {
             Request::Chosen | Request::Settings | Request::Read | Request::Close => json!({"cmd": self.name()}),
             Request::Replace { window, text } => json!({"cmd": "replace", "window": window, "text": text.as_str()}),
             Request::Copy { text } => json!({"cmd": "copy", "text": text.as_str()}),
-            Request::Shown | Request::Leaving | Request::VoiceCancel => json!({"cmd": self.name()}),
+            Request::Shown | Request::VoiceCancel => json!({"cmd": self.name()}),
+            Request::Leaving { input: None } => json!({"cmd": "leaving"}),
+            Request::Leaving { input: Some(text) } => json!({"cmd": "leaving", "text": text.as_str()}),
             Request::Notice { text, error } => json!({"cmd": "notice", "text": text.as_str(), "error": error}),
             Request::Handoff(h) => h.to_value(),
         };
@@ -325,7 +343,9 @@ impl Request {
             (Some("read"), _) => Ok(Request::Read),
             (Some("close"), _) => Ok(Request::Close),
             (Some("shown"), _) => Ok(Request::Shown),
-            (Some("leaving"), _) => Ok(Request::Leaving),
+            (Some("leaving"), None) => Ok(Request::Leaving { input: None }),
+            (Some("leaving"), Some(text)) if valid_history_entry(text.as_str()) => Ok(Request::Leaving { input: Some(text) }),
+            (Some("leaving"), Some(_)) => Err("the input is not valid".to_string()),
             (Some("voice_cancel"), _) => Ok(Request::VoiceCancel),
             (Some("notice"), Some(text)) => {
                 // the shape is checked here, so that no later stage sees a text it must not show
@@ -482,6 +502,12 @@ pub fn opened(session: u64) -> Value {
 /// The reply to [`Request::Read`]; it takes `text` (the caller wipes the line after writing it)
 pub fn read_reply(source: &str, text: SecretText) -> Value {
     json!({"ok": true, "source": source, "text": text.as_str()})
+}
+
+/// The reply to a verified `shown`: the remembered inputs, oldest first; it takes them (the caller wipes the line after
+/// writing it)
+pub fn history_reply(history: Vec<SecretText>) -> Value {
+    json!({"ok": true, "history": history.iter().map(SecretText::as_str).collect::<Vec<_>>()})
 }
 
 /// Overwrites every string of `v` ([`wipe`]); numbers and names of keys stay
@@ -717,14 +743,32 @@ impl Link {
         self.request(&Request::Copy { text }).map(|mut v| wipe_value(&mut v))
     }
 
-    /// Palette: the window is shown (the overlay checks its focus before it answers)
-    pub fn shown(&mut self) -> Result<(), LinkErr> {
-        self.request(&Request::Shown).map(|mut v| wipe_value(&mut v))
+    /// Palette: the window is shown (the overlay checks its focus before it answers). The reply carries the inputs that the
+    /// overlay remembers from earlier windows, oldest first (at most [`HISTORY_MAX`], each valid for [`valid_history_entry`])
+    pub fn shown(&mut self) -> Result<Vec<SecretText>, LinkErr> {
+        let mut v = self.request(&Request::Shown)?;
+        let mut out = Vec::new();
+        if let Some(Value::Array(items)) = v.as_object_mut().and_then(|o| o.remove("history")) {
+            for item in items {
+                if let Value::String(s) = item {
+                    // a reply that does not keep to the limits is not trusted further than they allow
+                    if out.len() < HISTORY_MAX && valid_history_entry(&s) {
+                        out.push(SecretText::new(s));
+                    } else {
+                        let mut s = s;
+                        wipe(&mut s);
+                    }
+                }
+            }
+        }
+        wipe_value(&mut v);
+        Ok(out)
     }
 
-    /// Palette: the panel is leaving, the overlay stops pushing voice events
-    pub fn leaving(&mut self) -> Result<(), LinkErr> {
-        self.request(&Request::Leaving).map(|mut v| wipe_value(&mut v))
+    /// Palette: the panel is leaving, the overlay stops pushing voice events and frees the dictation and the text output.
+    /// `input`: the input line of the command that was chosen (see [`Request::Leaving`])
+    pub fn leaving(&mut self, input: Option<SecretText>) -> Result<(), LinkErr> {
+        self.request(&Request::Leaving { input }).map(|mut v| wipe_value(&mut v))
     }
 
     /// Palette: cancel the recording of the palette
@@ -839,7 +883,12 @@ mod tests {
             HandoffKind::ExplainClipboard,
             HandoffKind::Diagnose { profile: Some("unit".into()), unit: Some(SecretText::new("geheim.service".into())), container: None },
         ];
-        let mut reqs = vec![Request::Shown, Request::Leaving, Request::VoiceCancel, Request::Notice { text: SecretText::new("geheim".into()), error: true }];
+        let mut reqs = vec![
+            Request::Shown,
+            Request::Leaving { input: None },
+            Request::VoiceCancel,
+            Request::Notice { text: SecretText::new("geheim".into()), error: true },
+        ];
         reqs.extend(
             handoffs
                 .into_iter()
@@ -1117,5 +1166,28 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(*closed.lock().unwrap(), ["hangup"]);
+    }
+
+    /// Review of PR 110, finding 4: `leaving` may carry the chosen input in `text`, within the limits of the history
+    #[test]
+    fn leaving_carries_a_valid_input_only() {
+        let line = Request::Leaving { input: Some(SecretText::new("open firefox".into())) }.to_line();
+        assert_eq!(line.trim(), r#"{"cmd":"leaving","text":"open firefox"}"#);
+        match Request::parse(line.as_bytes()).unwrap() {
+            Request::Leaving { input } => assert_eq!(input.as_ref().map(SecretText::as_str), Some("open firefox")),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(Request::parse(br#"{"cmd":"leaving"}"#).unwrap(), Request::Leaving { input: None }));
+        let at_limit = "a".repeat(HISTORY_ENTRY_CHARS);
+        let over = "a".repeat(HISTORY_ENTRY_CHARS + 1);
+        for (text, ok) in [(at_limit.as_str(), true), (over.as_str(), false), ("", false), ("   ", false), ("a\nb", false), ("a\u{7}b", false), ("ä ö ü", true)]
+        {
+            let line = serde_json::json!({"cmd": "leaving", "text": text}).to_string();
+            assert_eq!(Request::parse(line.as_bytes()).is_ok(), ok, "{}", text.len());
+        }
+        assert_eq!(Request::parse(br#"{"cmd":"leaving","text":5}"#).map(|r| r.name()), Ok("leaving"), "a non-text field is dropped");
+        assert!(!format!("{:?}", Request::Leaving { input: Some(SecretText::new("geheim".into())) }).contains("geheim"));
+        assert!(Request::Leaving { input: None }.allowed_for(KIND_PALETTE) && !Request::Leaving { input: None }.allowed_for(KIND_ACTIONS));
+        assert_eq!(history_reply(vec![SecretText::new("a".into()), SecretText::new("b".into())]), json!({"ok": true, "history": ["a", "b"]}));
     }
 }

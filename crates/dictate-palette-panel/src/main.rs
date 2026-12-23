@@ -88,6 +88,8 @@ pub enum Msg {
     Pal(PalMsg),
     /// The overlay pushed an event of the palette's recording
     Voice(Event),
+    /// The inputs of earlier windows that the overlay remembers (the reply to a verified `shown`), oldest first
+    History(Vec<SecretText>),
     /// The command was accepted by niri or the program (before `pal_chosen`; ends a vanish)
     Accepted {
         run: u64,
@@ -107,9 +109,16 @@ pub enum Msg {
 /// What the worker does on the session socket and in the executor, in order
 enum Job {
     Shown,
-    Leaving,
+    /// The window is gone; `input` is the input line of the command that was chosen (the overlay keeps it for the next
+    /// windows, once)
+    Leaving(Option<SecretText>),
     VoiceCancel,
-    Execute { run: u64, cand: Box<Candidate>, ctx: ExecCtx, prior_app: Option<String> },
+    Execute {
+        run: u64,
+        cand: Box<Candidate>,
+        ctx: ExecCtx,
+        prior_app: Option<String>,
+    },
     Close,
 }
 
@@ -168,17 +177,17 @@ fn deliver(link: &mut Link, outcome: Outcome, cand: &Candidate, ctx: &ExecCtx, p
 
 /// What the worker asks of the overlay's session (a fake in the tests)
 trait Overlay {
-    fn shown(&mut self) -> Result<(), LinkErr>;
-    fn leaving(&mut self) -> Result<(), LinkErr>;
+    fn shown(&mut self) -> Result<Vec<SecretText>, LinkErr>;
+    fn leaving(&mut self, input: Option<SecretText>) -> Result<(), LinkErr>;
     fn voice_cancel(&mut self) -> Result<(), LinkErr>;
 }
 
 impl Overlay for Link {
-    fn shown(&mut self) -> Result<(), LinkErr> {
+    fn shown(&mut self) -> Result<Vec<SecretText>, LinkErr> {
         Link::shown(self)
     }
-    fn leaving(&mut self) -> Result<(), LinkErr> {
-        Link::leaving(self)
+    fn leaving(&mut self, input: Option<SecretText>) -> Result<(), LinkErr> {
+        Link::leaving(self, input)
     }
     fn voice_cancel(&mut self) -> Result<(), LinkErr> {
         Link::voice_cancel(self)
@@ -201,18 +210,25 @@ fn serve<L: Overlay>(link: &mut L, jobs: &mpsc::Receiver<Job>, ended: &AtomicBoo
     for job in jobs {
         match job {
             Job::Shown => match link.shown() {
-                Ok(()) => verified = true,
+                Ok(history) => {
+                    verified = true;
+                    let _ = tx.send_blocking(Msg::History(history));
+                }
                 Err(e) => {
                     revoked = true;
                     let _ = tx.send_blocking(Msg::Closed(reason(e)));
                 }
             },
-            // once is enough: the second `leaving` is refused as already said
-            Job::Leaving if left => {}
-            Job::Leaving => {
+            // The input of the chosen command only from a verified, not revoked window. A second `leaving` goes out only for
+            // it (the overlay frees everything at the first one, and takes the input once)
+            Job::Leaving(input) => {
+                let input = if verified && !revoked { input } else { None };
+                if left && input.is_none() {
+                    continue;
+                }
                 left = true;
                 // any refusal counts: the panel cannot tell what the overlay no longer allows it (review of PR 110)
-                revoked |= link.leaving().is_err();
+                revoked |= link.leaving(input).is_err();
             }
             Job::VoiceCancel => revoked |= link.voice_cancel().is_err(),
             Job::Execute { run: n, cand, ctx, prior_app } => {
@@ -302,11 +318,11 @@ fn route_event(p: &mut CmdPal, ev: UiEv, now: Instant, jobs: &mut Vec<Job>) -> V
         UiEv::Hover(id) => p.hover(id.as_deref()),
         UiEv::FocusLost => {
             info!("palette: panel lost the focus, closing");
-            jobs.push(Job::Leaving);
+            jobs.push(Job::Leaving(None));
             p.focus_lost()
         }
         UiEv::CloseRequest => {
-            jobs.push(Job::Leaving);
+            jobs.push(Job::Leaving(None));
             p.close()
         }
         UiEv::Tick => vec![],
@@ -396,6 +412,11 @@ async fn events(
                 (Lane::Ask, Ok(mut v)) => pal.ask_reply(gen, seq, Ok(&*v.value_mut()), now),
                 (Lane::Ask, Err(e)) => pal.ask_reply(gen, seq, Err(e), now),
             },
+            Msg::History(earlier) => {
+                info!("palette: {} earlier entries", earlier.len());
+                pal.load_history(earlier.iter().map(|t| t.as_str().to_string()).collect());
+                vec![]
+            }
             Msg::Voice(ev) => match ev {
                 Event::VoiceState(s) => pal.voice_state(phase_of(s)),
                 Event::VoicePartial { stable, tail } => pal.voice_partial(stable.as_str(), tail.as_str()),
@@ -433,7 +454,7 @@ async fn events(
                     ctx = None;
                     // the overlay frees the dictation and the text output now, not when the command is done (it may take
                     // seconds): `leaving` also cancels a recording that was claimed and has not begun (review of PR 110, 2)
-                    out.push(Job::Leaving);
+                    out.push(Job::Leaving(None));
                 }
                 E::Render => ui.render_pal(&pal, Instant::now()),
                 E::Highlight => ui.highlight_pal(&pal),
@@ -445,7 +466,7 @@ async fn events(
                 E::Resolve { gen, seq, input } => io.request(Lane::Resolve, gen, seq, input, ctx.clone()),
                 E::Ask { gen, seq, input } => io.request(Lane::Ask, gen, seq, input, ctx.clone()),
                 E::Hangup { lane, seq } => io.hangup(lane, seq),
-                E::Execute { cand, confirmed, prefs, via, run, late } => {
+                E::Execute { cand, confirmed, prefs, via, run, late, remembered } => {
                     info!(
                         "palette: run {} ({}{}{})",
                         cand.intent.name(),
@@ -454,6 +475,8 @@ async fn events(
                         if late { ", panel not repainted in time" } else { "" }
                     );
                     running += 1;
+                    // the input line goes to the overlay's history before the command starts (once, with `leaving`)
+                    out.push(Job::Leaving(remembered.map(SecretText::new)));
                     out.push(Job::Execute {
                         run,
                         cand,
@@ -464,7 +487,7 @@ async fn events(
                 // vanish (decision 17): the panel turns transparent, the shell reports `Vanished`. The overlay hears
                 // `leaving` first (the worker keeps the order), before the screenshot tool can start
                 E::Vanish { gen } => {
-                    out.push(Job::Leaving);
+                    out.push(Job::Leaving(None));
                     ui.vanish(gen);
                 }
                 // Esc during the recording, or closing: cancel it (the overlay drops a late `final`)
@@ -646,13 +669,47 @@ mod tests {
         assert!(ended.load(Ordering::SeqCst), "a refused window ends the session for a running command as well");
     }
 
+    /// Review of PR 110, finding 4: the history of the overlay reaches the automaton from the reply to `shown`, and the
+    /// input of the chosen command goes back with `leaving`, once, before the command starts and only from a verified,
+    /// not revoked window
+    #[test]
+    fn the_input_of_the_chosen_command_goes_to_the_overlay_with_leaving() {
+        // verified: the earlier inputs come in, and the input follows the plain `leaving` of the hide
+        let mut l = Fake::new();
+        l.history = vec!["one", "two"];
+        let jobs = vec![Job::Shown, Job::Leaving(None), Job::Leaving(Some(SecretText::new("open firefox".into()))), execute(1)];
+        let (ran, told) = served(&mut l, false, jobs);
+        assert_eq!(ran, [1]);
+        assert_eq!(told[0], "history 2");
+        assert_eq!(l.inputs, [None, Some("open firefox".to_string())], "the input once, after the first `leaving`");
+        // nothing more once the input went: a later `leaving` that carries nothing is not sent again
+        let mut l = Fake::new();
+        served(&mut l, false, vec![Job::Shown, Job::Leaving(Some(SecretText::new("a".into()))), Job::Leaving(None), Job::Leaving(None)]);
+        assert_eq!(l.inputs, [Some("a".to_string())]);
+        // a window that was refused takes no input to the overlay, nor does a revoked one
+        let mut l = Fake::new();
+        l.shown = Err(LinkErr::Refused("no".into()));
+        served(&mut l, false, vec![Job::Shown, Job::Leaving(Some(SecretText::new("secret input".into())))]);
+        assert_eq!(l.inputs, [None], "only the plain `leaving` goes out");
+        let mut l = Fake::new();
+        l.leaving = Err(LinkErr::Closed("locked".into()));
+        served(&mut l, false, vec![Job::Shown, Job::Leaving(None), Job::Leaving(Some(SecretText::new("secret input".into())))]);
+        assert_eq!(l.inputs, [None]);
+        // an input never reaches the log: the worker and the loop log counts, no text
+        let src = include_str!("main.rs");
+        let code = &src[..src.find("#[cfg(test)]\nmod tests {").unwrap()];
+        for line in code.lines().filter(|l| l.contains("info!(") || l.contains("debug!(") || l.contains("warn!(")) {
+            assert!(!line.contains("remembered") && !line.contains("input"), "{line}");
+        }
+    }
+
     /// Review of PR 110, finding 1 (recheck): any refusal of `leaving` or `voice_cancel` is a revocation, not only a lost
     /// session: the panel cannot tell what the overlay no longer allows it
     #[test]
     fn any_refusal_of_leaving_revokes_the_commands_that_wait() {
         let mut l = Fake::new();
         l.leaving = Err(LinkErr::Refused("not allowed".into()));
-        let (ran, _) = served(&mut l, false, vec![Job::Shown, Job::Leaving, execute(1)]);
+        let (ran, _) = served(&mut l, false, vec![Job::Shown, Job::Leaving(None), execute(1)]);
         assert!(ran.is_empty(), "{ran:?}");
     }
 
@@ -685,23 +742,27 @@ mod tests {
     /// The overlay's session of the tests: what it answers to `shown`, and what it was asked
     struct Fake {
         shown: Result<(), LinkErr>,
+        history: Vec<&'static str>,
         leaving: Result<(), LinkErr>,
         asked: Vec<&'static str>,
+        /// What each `leaving` carried
+        inputs: Vec<Option<String>>,
     }
 
     impl Fake {
         fn new() -> Fake {
-            Fake { shown: Ok(()), leaving: Ok(()), asked: vec![] }
+            Fake { shown: Ok(()), history: vec![], leaving: Ok(()), asked: vec![], inputs: vec![] }
         }
     }
 
     impl Overlay for Fake {
-        fn shown(&mut self) -> Result<(), LinkErr> {
+        fn shown(&mut self) -> Result<Vec<SecretText>, LinkErr> {
             self.asked.push("shown");
-            clone_of(&self.shown)
+            clone_of(&self.shown).map(|()| self.history.iter().map(|h| SecretText::new((*h).into())).collect())
         }
-        fn leaving(&mut self) -> Result<(), LinkErr> {
+        fn leaving(&mut self, input: Option<SecretText>) -> Result<(), LinkErr> {
             self.asked.push("leaving");
+            self.inputs.push(input.map(|t| t.as_str().to_string()));
             clone_of(&self.leaving)
         }
         fn voice_cancel(&mut self) -> Result<(), LinkErr> {
@@ -751,6 +812,7 @@ mod tests {
             match m {
                 Msg::Closed(why) => told.push(format!("closed {why}")),
                 Msg::Executed { run, kind, .. } => told.push(format!("executed {run} {kind}")),
+                Msg::History(h) => told.push(format!("history {}", h.len())),
                 _ => told.push("other".into()),
             }
         }
@@ -766,7 +828,7 @@ mod tests {
         // verified: runs
         let mut l = Fake::new();
         let (ran, told) = served(&mut l, false, vec![Job::Shown, execute(1)]);
-        assert_eq!((ran, told), (vec![1], vec!["executed 1 done".to_string()]));
+        assert_eq!((ran, told), (vec![1], vec!["history 0".to_string(), "executed 1 done".to_string()]));
         // the overlay refuses the window: the command typed during the check is dropped
         let mut l = Fake::new();
         l.shown = Err(LinkErr::Refused("The panel window does not have the focus".into()));
@@ -780,15 +842,15 @@ mod tests {
         // the lock (or any end) before the answer to `leaving`: the screenshot that waits behind it does not start
         let mut l = Fake::new();
         l.leaving = Err(LinkErr::Closed("locked".into()));
-        let (ran, _) = served(&mut l, false, vec![Job::Shown, Job::Leaving, execute(1)]);
+        let (ran, _) = served(&mut l, false, vec![Job::Shown, Job::Leaving(None), execute(1)]);
         assert!(ran.is_empty(), "{ran:?}");
         // the overlay ended the session (the reader thread of the link says so): nothing runs
         let (ran, told) = served(&mut Fake::new(), true, vec![Job::Shown, execute(1)]);
-        assert!(ran.is_empty() && told == [format!("executed 1 {NOT_RUN}")]);
+        assert!(ran.is_empty() && told == ["history 0".to_string(), format!("executed 1 {NOT_RUN}")]);
         // once revoked, always revoked: a later command does not run either
         let mut l = Fake::new();
         l.leaving = Err(LinkErr::Closed("hangup".into()));
-        let (ran, _) = served(&mut l, false, vec![Job::Shown, Job::Leaving, execute(1), execute(2)]);
+        let (ran, _) = served(&mut l, false, vec![Job::Shown, Job::Leaving(None), execute(1), execute(2)]);
         assert!(ran.is_empty());
     }
 
@@ -797,7 +859,7 @@ mod tests {
     #[test]
     fn the_overlay_hears_leaving_once() {
         let mut l = Fake::new();
-        served(&mut l, false, vec![Job::Shown, Job::Leaving, Job::Leaving, Job::VoiceCancel]);
+        served(&mut l, false, vec![Job::Shown, Job::Leaving(None), Job::Leaving(None), Job::VoiceCancel]);
         assert_eq!(l.asked, ["shown", "leaving", "voice_cancel"]);
     }
 
@@ -821,7 +883,7 @@ mod tests {
             let mut jobs = vec![];
             let mut p = CmdPal::new();
             route_event(&mut p, ev, Instant::now(), &mut jobs);
-            assert!(matches!(jobs.as_slice(), [Job::Leaving]), "one `leaving`");
+            assert!(matches!(jobs.as_slice(), [Job::Leaving(None)]), "one `leaving`");
         }
         // an ordinary key or a tick tells it nothing
         let mut jobs = vec![];

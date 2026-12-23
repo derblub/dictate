@@ -71,8 +71,7 @@ All notable changes to this project are documented here. The format follows
   window is verified, a cleared history stays cleared when the daemon moves an old one, and a relative
   `DICTATE_PALETTE_SOCKET` is refused. A command that waits when the window is refused or the session ends does not run;
   hiding the window for a command frees the dictation and the text output at once (the shortcut then opens the next
-  window); a shortcut that stops a running recording is never refused while the palette opens; the window's inputs are
-  not recalled across openings (each opening is a new program); `DICTATE_PALETTE_SOCKET` must be set for the overlay as
+  window); a shortcut that stops a running recording is never refused while the palette opens; the last 50 inputs of the window are still recalled with `↑` across openings (the overlay keeps them in memory only and hands them to the next window); `DICTATE_PALETTE_SOCKET` must be set for the overlay as
   well as for the daemon when you run an instance of your own.
 
 - Building from source: `dictate-ui`, `dictate-hotkey` and `dictate-settings` are packages of their own in the workspace

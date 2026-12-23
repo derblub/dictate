@@ -176,6 +176,8 @@ pub enum Effect {
         via: Via,
         run: u64,
         late: bool,
+        /// The input line of this command, when it may enter the history of the overlay (`leaving` carries it, once)
+        remembered: Option<String>,
     },
     /// Abgang: Panel unsichtbar machen und [`CmdPal::vanished`] mit `gen` melden, sobald niri den Frame hat
     Vanish {
@@ -793,9 +795,10 @@ impl CmdPal {
     /// Ausführen: Eingabe in den Verlauf, `run` zählt hoch
     fn start(&mut self, run: Run, late: bool) -> Effect {
         let Run { cand, confirmed, prefs, via, input } = run;
+        let remembered = dictate_socket::panel::valid_history_entry(&input).then(|| input.clone());
         self.remember(input);
         self.run_seq += 1;
-        Effect::Execute { cand: Box::new(cand), confirmed, prefs, via, run: self.run_seq, late }
+        Effect::Execute { cand: Box::new(cand), confirmed, prefs, via, run: self.run_seq, late, remembered }
     }
 
     /// Abgang: die Hülle meldet, dass niri den unsichtbaren Frame hat (`gen` der Öffnung): jetzt ausführen
@@ -822,6 +825,19 @@ impl CmdPal {
             Some(Leave::Running { run: r, .. }) if r == run && self.open => self.close(),
             _ => vec![],
         }
+    }
+
+    /// The inputs of earlier windows, oldest first (the reply to `shown`): they go in front of what this window remembers
+    /// itself, an equal one keeps its newer place, and no more than [`HISTORY_MAX`] stay
+    pub fn load_history(&mut self, earlier: Vec<String>) {
+        let mut merged: Vec<String> = earlier.into_iter().filter(|e| has_text(e) && !self.history.contains(e)).collect();
+        merged.append(&mut self.history);
+        if merged.len() > HISTORY_MAX {
+            for mut h in merged.drain(..merged.len() - HISTORY_MAX) {
+                wipe(&mut h);
+            }
+        }
+        self.history = merged;
     }
 
     fn remember(&mut self, text: String) {

@@ -136,6 +136,19 @@ check "palette (run): done in the log" nested_wait 3 grep -q 'palette: launch_ap
 check "palette (run): Return on a confident match does not ask the AI" test "$(count 'pal_ask 7')" -eq "$a0"
 settle
 
+# --- P2b. Verlauf über Öffnungen (Durchsicht von PR 110, Befund 4): jede Öffnung ist ein neues Programm; das Overlay hält die
+# gewählten Eingaben im Speicher und gibt sie dem nächsten Fenster. „fakeapp“ (7 Zeichen) wurde eben gewählt: ↑ in der ersten Zeile ruft
+# sie zurück, die Anfrage mit 7 Zeichen kommt vom neuen Fenster. Das Log nennt nur die Zahl der Einträge, nie den Text
+e0=$(ui_has ' earlier entries')
+r7=$(count 'pal_resolve 7')
+pal_open || bad "palette (history): open"
+check "palette (history): the new window got the earlier inputs from the overlay" nested_wait 5 more_ui ' earlier entries' "$e0"
+check "palette (history): the count is at least one" bash -c "grep 'palette: [0-9]* earlier entries' '$UI_LOG' | tail -1 | grep -q 'palette: [1-9][0-9]* earlier entries'"
+key up
+check "palette (history): Up recalls the input of the window before" nested_wait 5 more 'pal_resolve 7' "$r7"
+check "palette (history): the log names no input" bash -c "! grep -q 'fakeapp' '$UI_LOG'"
+pal_close
+
 # --- P3. Return auf dem Fenster fokussiert es (echte niri-ID aus dem Kontext) -----------------------------------------
 c0=$(count 'pal_chosen focus_window')
 focus dictate-test-target
