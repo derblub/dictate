@@ -654,7 +654,10 @@ mod tests {
         let src = include_str!("main.rs");
         let src = &src[..src.find("#[cfg(test)]\nmod tests {").unwrap()];
         let worker = &src[src.find("fn worker(").unwrap()..];
-        assert!(worker.contains("Guarded::new(host.revoked_by(ended.clone()), &ended)"), "the real host is wrapped in Guarded and stops its actions at the connect");
+        assert!(
+            worker.contains("Guarded::new(host.revoked_by(ended.clone()), &ended)"),
+            "the real host is wrapped in Guarded and stops its actions at the connect"
+        );
         let serve_src = &src[src.find("fn serve<").unwrap()..src.find("fn worker(").unwrap()];
         assert!(serve_src.contains("ended.store(true, Ordering::SeqCst)"), "a revocation of the worker is the end for the running command");
         let (job_tx, job_rx) = mpsc::channel();

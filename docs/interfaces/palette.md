@@ -154,17 +154,27 @@ actions ([actions.md](actions.md#the-panel-session-on-uisock)). The differences:
 | `handoff` | `handoff` (`ask`, `text_action`, `explain_clipboard`, `diagnose`), `target_id` (for the deferred `pal_chosen`), optional `window` and `app` (the window that had the focus before the palette opened), and `question` (`ask`), `action` (`text_action`, one of the built-in actions), `profile`, `unit`, `container` (`diagnose`, the profile one of the diagnosis profiles) | nothing. Needs a shown window. The palette session ends in the same step (the connection is closed after the reply, and the recording is cancelled) and the overlay opens the other panel at once, the text actions through the same ticketed launch or the diagnosis panel. When that panel reports success, the overlay sends `pal_chosen` for `target_id` straight to this program's socket (`DICTATE_PALETTE_SOCKET`, else `$XDG_RUNTIME_DIR/dictate-palette.sock`, the uid of the other end checked). It is forgotten when that panel closes without success, and on lock |
 
 **Recordings while the window opens.** From the launch of the window until the overlay has verified it (`shown` answered) the
-hold-to-talk and toggle shortcuts only stop: a recording that runs, loads or is asked for (a start that no state event has
-answered yet, for three seconds at most), a hold and a latch get a plain `stop`, which never starts and takes back a start
-that still waits at the daemon, and they start no polling of the keys. When nothing runs, or the daemon is finalizing (the
-recording is gone, a toggle would be a new start) or in error, the shortcut is refused with `Command palette is not ready yet`.
+hold-to-talk and toggle shortcuts only stop, in every state of the daemon: they send a plain `stop` behind whatever went
+out before, which never starts a recording, takes back a start that still waits at the daemon (a recording that is still
+finalizing keeps a waiting start as `pending_start`; a slow first start may answer late) and ends a hold or a latch without
+starting any polling of the keys. No clock or event decides whether an earlier start is done, so a late answer, a late
+state event or a late sample of the keys cannot bring one back. When nothing is known to run (idle, finalizing, error) the
+user also sees `Command palette is not ready yet`.
 
 **Commands after a revocation.** The panel runs a command only after `shown` was answered, and every side effect of the command
 (a niri action, a program start, a short run) is refused as `The command palette was closed` once the session is gone: the
 overlay ended it, a refused window check, or any refusal of `leaving` or `voice_cancel`. This holds for the step after a wait
-(the `pal_chosen` of a logout, the reading of the volume) as well as for commands that wait in the queue. Actions that niri has
+(the `pal_chosen` of a logout, the reading of the volume) as well as for commands that wait in the queue. The connect to niri is bounded (one deadline for connect, write and read) and watches the revocation: a revocation
+that arrives while the connect waits sends nothing, and the write checks it before every slice. Actions that niri has
 taken already are not taken back. A real loss of the focus or a close request before any command was chosen hangs up at once;
 with a command in flight the window hides on purpose and the result is still delivered.
+
+**Dictation while a screenshot starts.** The window of a screen or area screenshot reports `leaving` as soon as it turns
+transparent, so the voice mapping and the output block are free at once, but the transparent window keeps the focus until
+niri has taken the shot (a frame, then up to two seconds). A dictation whose output falls into that moment is refused by the
+`app_id` of the focused window (both panel programs share it), never typed into the panel; the user sees `a dictate panel has
+the focus, text not written. Paste last pastes it`, and the text stays in the memory of `paste-last`. The output is not retried
+after the focus has moved on.
 
 **The history of the inputs.** The window is a new program at every opening, so the overlay, which lives on, keeps the
 last 50 inputs of the palette's windows, in memory only: never written to a file, never in `history.rs`, never in a log, and

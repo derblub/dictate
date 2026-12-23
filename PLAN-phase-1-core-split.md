@@ -1492,6 +1492,12 @@ use the documented diagnosis request before the diagnosis leaves.
         openings; one deadline from connect to read with a non-blocking connect (no thread left behind); confined paths only in
         test mode. Not run in isolation (they use the user manager or the live desktop): the second wayland round
         `DICTATE_UI_UNDER_UNIT=1`, `tests/systemd/probe.py dictate-ui`, `tests/systemd/programs.py` and `--panel-only`.
+      - Second re-check of PR 110 (head `8ed59b7`): the clock window for starts is gone (`start_sent`, `START_ANSWER`):
+        while the palette opens, a shortcut always sends `stop` behind earlier starts (a daemon test shows that `stop`
+        takes back `pending_start` during finalizing); niri actions bound the connect, watch the revocation at the
+        connect and before every write slice; the general client checks cancel before every attempt and the first write,
+        and its write is bounded by the one deadline per slice; the output refusal in the screenshot transition is tested
+        and documented. Gap: a real dictation during a real screenshot is not deterministic in the nested harness.
     - *Files:* `Cargo.toml`, `crates/dictate-palette-panel/**`, `crates/dictate-palette/src/main.rs`,
       `crates/dictate-ui/src/{lib,cmdpal*,pal_*}.rs`, `crates/dictate-ui/src/bin/dictate-ui/{main,app,panel,niri,link,
       primary,launch,pal*}.rs`, `niri/dictate-binds.kdl`, `scripts/{deps-policy.txt,check.sh,install.sh}`,

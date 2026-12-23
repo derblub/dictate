@@ -77,7 +77,7 @@ const FOCUS_RETURN: Duration = Duration::from_millis(1500);
 /// Meldung, wenn sich das Ziel während der Ausgabe ändert
 const FOCUS_MOVED: &str = "the focused window changed, output stopped";
 /// Meldung, wenn das Panel der Textaktionen offen ist (es hätte den Fokus)
-const PANEL_OPEN: &str = "the text actions panel has the focus, text not written";
+const PANEL_OPEN: &str = "a dictate panel has the focus, text not written. Paste last pastes it";
 
 pub type OpenKeys = Arc<dyn Fn() -> Box<dyn KeySource> + Send + Sync>;
 
@@ -545,7 +545,7 @@ impl Worker {
         }
         // Nie ins eigene Panel schreiben: getippte Buchstaben wären dort Aktionstasten (`e` sendet an die KI). Erkannt
         // an der `app_id` und, unabhängig von niri, am Zustand des Hauptthreads
-        if target.app_id.as_deref() == Some(crate::panel::APP_ID) || self.panel_open() {
+        if writes_into_own_panel(target.app_id.as_deref(), self.panel_open()) {
             return Done::Failed(PANEL_OPEN.into());
         }
         let terminal = output::is_terminal(&target, cfg);
@@ -818,6 +818,15 @@ fn wait_mods_with(wl: &mut Wl, open_keys: &OpenKeys, stopped: &dyn Fn() -> bool,
     }
 }
 
+/// Would the text go into a panel of dictate itself? Letters typed there are action keys (`e` sends to the AI), so the
+/// output refuses in two independent ways: the panel flag of the overlay (a session with a visible window; it is freed at
+/// `leaving`, although the window may still hold the focus for a moment, as in a screenshot transition: review of PR 110,
+/// second re-check) and the `app_id` of the focused window, which both panel programs share. The refused text stays in
+/// the memory of `paste-last`
+fn writes_into_own_panel(focused_app_id: Option<&str>, panel_flag: bool) -> bool {
+    focused_app_id == Some(crate::panel::APP_ID) || panel_flag
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -831,6 +840,27 @@ mod tests {
         let wake = Arc::new(unsafe { OwnedFd::from_raw_fd(libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK)) });
         let (tx, rx) = std::sync::mpsc::channel();
         (OutTx { tx, wake }, rx)
+    }
+
+    /// Review of PR 110 (second re-check), screenshot timing: after `leaving` the flag of the overlay is free while the
+    /// transparent window of the palette still has the focus (screen and area screenshots wait for a frame and for the
+    /// compositor). A dictation whose output falls into that moment is refused by the `app_id` of the focused window, not
+    /// typed into the panel; with another focus it is written, and with the flag set it is refused whatever the focus says.
+    /// Both panel programs of dictate share the `app_id`
+    #[test]
+    fn a_text_in_the_screenshot_transition_is_refused_by_the_focus_and_never_typed_into_the_panel() {
+        let panel = crate::panel::APP_ID;
+        // the palette panel program names its window with the very constant of the overlay
+        let src = include_str!("../../../../dictate-palette-panel/src/main.rs");
+        assert!(src.contains("use dictate_gtk_panel::{UiEv, APP_ID};") && panel == dictate_gtk_panel::APP_ID);
+        // the window has the focus, the flag is already free (after `leaving`)
+        assert!(writes_into_own_panel(Some(panel), false));
+        // the window with the flag still set, and the flag alone while niri does not answer
+        assert!(writes_into_own_panel(Some(panel), true) && writes_into_own_panel(None, true));
+        // the focus is back at the window of the user: the text is written
+        assert!(!writes_into_own_panel(Some("firefox"), false) && !writes_into_own_panel(None, false));
+        // what the user sees: the refusal names the situation and the way to the text
+        assert!(PANEL_OPEN.contains("panel") && PANEL_OPEN.contains("Paste last"));
     }
 
     /// Durchsicht W3 M1: ein als gescheitert gemeldetes Copy setzt CLIPBOARD nie später doch noch

@@ -11,6 +11,14 @@ All notable changes to this project are documented here. The format follows
   `android/testrecorder/` and its receiver `tests/speech/recorder_server.py`, reached through `tailscale serve`
   (see `android/testrecorder/README.md`). Not part of the installed programs.
 
+### Fixed
+
+- While the command palette's window opens, the hold-to-talk and toggle shortcuts now always send a plain `stop`
+  behind an earlier start (no three-second window), so a start that still waits at the daemon is taken back. A
+  revocation of the palette session during the connect to niri sends no action, and the general socket client checks
+  its cancel before every attempt and bounds each write by the deadline. A dictation refused in the transition of a
+  screenshot says that a dictate panel has the focus and can be pasted with paste-last.
+
 ### Changed
 
 - Parakeet automatically uses the fp32 encoder with the int8 decoder when RAM and detected cgroup memory limits
