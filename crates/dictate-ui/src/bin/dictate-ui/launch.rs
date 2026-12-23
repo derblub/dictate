@@ -40,11 +40,38 @@ pub struct Start {
     pub kind: Kind,
     pub source: Source,
     pub question: SecretText,
-    pub meta: serde_json::Value,
+    /// Fields that go into the reply to `panel_open`; they may carry search terms of the palette's handoff
+    pub meta: Meta,
 }
+
+/// A JSON object that is wiped when it drops, whatever way the launch ends (not redeemed, refused, session over)
+pub struct Meta(serde_json::Value);
+
+impl From<serde_json::Value> for Meta {
+    fn from(v: serde_json::Value) -> Meta {
+        Meta(v)
+    }
+}
+impl std::ops::Deref for Meta {
+    type Target = serde_json::Value;
+    fn deref(&self) -> &serde_json::Value {
+        &self.0
+    }
+}
+impl std::ops::DerefMut for Meta {
+    fn deref_mut(&mut self) -> &mut serde_json::Value {
+        &mut self.0
+    }
+}
+impl Drop for Meta {
+    fn drop(&mut self) {
+        dictate_socket::panel::wipe_value(&mut self.0);
+    }
+}
+
 impl Default for Start {
     fn default() -> Self {
-        Self { kind: Kind::Actions, source: Source::Selection, question: SecretText::default(), meta: serde_json::json!({}) }
+        Self { kind: Kind::Actions, source: Source::Selection, question: SecretText::default(), meta: serde_json::json!({}).into() }
     }
 }
 
@@ -80,6 +107,7 @@ fn program(kind: Kind) -> &'static str {
     match kind {
         Kind::Actions => "dictate-actions",
         Kind::Palette => "dictate-palette",
+        Kind::Diagnose => "dictate-diagnose",
     }
 }
 
@@ -139,4 +167,11 @@ fn a_ticket_belongs_to_one_kind_of_session() {
     assert_eq!(redeem(&mut palette, 42, &key, "palette").map(|s| s.kind), Some(Kind::Palette));
     assert_eq!(program(Kind::Actions), "dictate-actions");
     assert_eq!(program(Kind::Palette), "dictate-palette");
+    let mut diagnose = ticket(Kind::Diagnose);
+    for other in ["actions", "palette"] {
+        assert!(redeem(&mut diagnose, 42, &key, other).is_none(), "a ticket of the diagnosis opens no {other} session");
+    }
+    assert_eq!(redeem(&mut diagnose, 42, &key, "diagnose").map(|s| s.kind), Some(Kind::Diagnose));
+    assert!(redeem(&mut ticket(Kind::Palette), 42, &key, "diagnose").is_none());
+    assert_eq!(program(Kind::Diagnose), "dictate-diagnose");
 }

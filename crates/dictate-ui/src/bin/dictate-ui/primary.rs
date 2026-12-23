@@ -150,13 +150,12 @@ mod tests {
     }
 
     /// Alle Module des Binaries (`sources_stay_apart` prüft die Liste gegen den Ordner; ein neues muss dazu)
-    const MODULES: [(&str, &str); 18] = [
+    const MODULES: [(&str, &str); 16] = [
         ("launch.rs", include_str!("launch.rs")),
         ("app.rs", include_str!("app.rs")),
         ("chosen.rs", include_str!("chosen.rs")),
         ("clip.rs", include_str!("clip.rs")),
-        ("diag.rs", include_str!("diag.rs")),
-        ("diag_view.rs", include_str!("diag_view.rs")),
+        ("diagnose.rs", include_str!("diagnose.rs")),
         ("link.rs", include_str!("link.rs")),
         ("lock.rs", include_str!("lock.rs")),
         ("mpris.rs", include_str!("mpris.rs")),
@@ -164,7 +163,6 @@ mod tests {
         ("niri.rs", include_str!("niri.rs")),
         ("output.rs", include_str!("output.rs")),
         ("overlay.rs", include_str!("overlay.rs")),
-        ("panel.rs", include_str!("panel.rs")),
         ("panel_link.rs", include_str!("panel_link.rs")),
         ("primary.rs", include_str!("primary.rs")),
         ("test_dir.rs", include_str!("test_dir.rs")),
@@ -193,7 +191,7 @@ mod tests {
                 let arg = c[i + "Command::new(".len()..].trim_start();
                 if !arg.starts_with('"') {
                     if name == "launch.rs" && arg.starts_with("exe);") {
-                        // the one start of a panel program (block 10c-1: the text actions or the palette): a name that
+                        // the one start of a panel program (the text actions, the palette or the diagnosis): a name that
                         // `program` returns for a kind, next to the overlay, with these arguments and no others
                         assert!(c.contains("let exe = std::env::current_exe()?.with_file_name(program(start.kind));"));
                         assert!(c.contains("command.args([\"open\", \"--from-overlay\"]);"));
@@ -202,8 +200,9 @@ mod tests {
                         assert_eq!(c.matches("command.arg").count(), 2, "no other argument");
                         let program = &c[c.find("fn program(").expect("fn program")..];
                         let program = &program[..program.find("\n}").expect("end of program")];
-                        assert_eq!(program.matches('"').count(), 4, "program names only the two fixed programs: {program}");
+                        assert_eq!(program.matches('"').count(), 6, "program names only the three fixed programs: {program}");
                         assert!(program.contains("\"dictate-actions\"") && program.contains("\"dictate-palette\""));
+                        assert!(program.contains("\"dictate-diagnose\""));
                         continue;
                     }
                     assert!(arg.starts_with("exe.path())"), "{name}: Command::new only with a fixed program name or a resolved Exe");

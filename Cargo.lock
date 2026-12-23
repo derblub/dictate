@@ -854,6 +854,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "dictate-diagnose-panel"
+version = "0.4.0"
+dependencies = [
+ "async-channel",
+ "dictate-gtk-kit",
+ "dictate-gtk-panel",
+ "dictate-guard",
+ "dictate-socket",
+ "gtk4",
+ "niri-ipc",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "dictate-egui-kit"
 version = "0.4.0"
 dependencies = [

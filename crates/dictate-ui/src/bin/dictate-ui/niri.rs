@@ -29,24 +29,11 @@
 //! `niri_ipc::socket::Socket` (das blockiert ohne Frist): hängt niri, gilt der Fokus als unbekannt, und die Ausgabe
 //! tippt (im Zweifel tippen, Regel 4.8).
 //!
-//! Einzige Aktionen (Entscheidung 13, W3): die Höhe des **eigenen** Panels setzen (`SetWindowHeight` mit fester ID)
-//! und es hochschieben, wenn es nach dem Wachsen unten aus dem Ausgang ragte (`MoveFloatingWindow`, nur relativ, W4).
-//! Die ID kommt aus `Windows`, nur ein Fenster mit `app_id` `dictate-panel` **und** der PID dieses Prozesses gilt
-//! ([`own_window`], vor dem Schieben noch einmal in [`placement`]); ohne Treffer wird nichts geändert. Nie eine Aktion
-//! ohne ID (die träfe das fokussierte Fenster).
-//!
-//! Lage (Befund Block C, W4): niri behält beim Wachsen die Oberkante, wo es das schwebende Fenster beim Öffnen mittig
-//! platziert hat, und klemmt es nicht auf den Ausgang. Darum nach jeder Höhenänderung: Lage aus `Windows`
-//! (`tile_pos_in_workspace_view`, gilt sofort nach einer Aktion, auch mit Animationen; Spike im verschachtelten niri),
-//! Ausgang aus `Workspaces`, logische Höhe aus `Outputs`; nur bei Überstand um genau diesen hoch ([`dictate_gtk_kit::panel::shift_into_view`]),
-//! nie nach unten, also kein Springen beim Streaming. Relativ (`AdjustFixed`), weil `SetFixed` im Arbeitsbereich zählt,
-//! den niri über IPC nicht nennt (Leisten). Eine Leiste unten (exklusive Zone) kennt die Rechnung nicht.
-//!
 //! Der einzige Start über niri des Overlays ([`spawn_at`], `Spawn`, nie `SpawnSh`; für das Einstellungsfenster). Die Abfragen
-//! und Aktionen der Befehlspalette liegen seit Block 10c-2 in `dictate-palette-panel`. Alles nur in der `_at`-Form mit einem
+//! und Aktionen der Befehlspalette liegen seit Block 10c-2 in `dictate-palette-panel`; Höhe und Lage eines Panels setzt
+//! jedes Panel-Programm selbst (seit Block 11b hat das Overlay kein eigenes Fenster mehr). Alles nur in der `_at`-Form mit einem
 //! Socket-Pfad; [`socket`] liefert in den Unit-Tests keinen (die Shell läuft oft in der echten Sitzung).
 
-use dictate_gtk_kit::panel::Placement;
 use dictate_gtk_kit::programs::Launch;
 use niri_ipc::{Action, Request, Response};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -136,9 +123,6 @@ fn focus_is_at(path: &Path, app_id: &str, pid: u32) -> Result<bool, String> {
     }
 }
 
-/// Längste Antwort auf `Windows` (alle Fenster samt Titeln)
-const MAX_WINDOWS_REPLY: u64 = 8 * 1024 * 1024;
-
 /// Socket der niri-Sitzung aus `$NIRI_SOCKET`. In den Unit-Tests nie (dort läuft die Shell oft in der echten Sitzung):
 /// Tests nehmen die `_at`-Formen mit einem falschen niri im Temp-Ordner
 pub fn socket() -> Result<std::path::PathBuf, String> {
@@ -146,69 +130,6 @@ pub fn socket() -> Result<std::path::PathBuf, String> {
     return std::env::var_os(niri_ipc::socket::SOCKET_PATH_ENV).map(Into::into).ok_or_else(|| "NIRI_SOCKET is not set".to_string());
     #[cfg(test)]
     Err("no niri session in tests".to_string())
-}
-
-/// niri-ID des eigenen Fensters mit `app_id` (und der PID dieses Prozesses); `None`: keins (noch nicht gemappt)
-pub fn own_window(app_id: &str) -> Result<Option<u64>, String> {
-    own_window_at(&socket()?, app_id, std::process::id())
-}
-
-fn own_window_at(path: &Path, app_id: &str, pid: u32) -> Result<Option<u64>, String> {
-    match ask(path, &Request::Windows, MAX_WINDOWS_REPLY)? {
-        Response::Windows(ws) => {
-            Ok(ws.iter().find(|w| w.app_id.as_deref() == Some(app_id) && w.pid.and_then(|p| u32::try_from(p).ok()) == Some(pid)).map(|w| w.id))
-        }
-        _ => Err("unexpected reply".into()),
-    }
-}
-
-/// Höhe (logische Pixel) des Fensters `id` setzen; nur für das eigene Panel ([`own_window`])
-pub fn set_window_height(id: u64, height: i32) -> Result<(), String> {
-    let req = Request::Action(niri_ipc::Action::SetWindowHeight { id: Some(id), change: niri_ipc::SizeChange::SetFixed(height) });
-    match ask(&socket()?, &req, MAX_REPLY)? {
-        Response::Handled => Ok(()),
-        _ => Err("unexpected reply".into()),
-    }
-}
-
-/// Lage des eigenen Fensters `id` (`app_id` und PID wie bei [`own_window`]); `None`: nicht da, nicht schwebend oder
-/// Ausgang unbekannt
-pub fn placement(id: u64, app_id: &str) -> Result<Option<Placement>, String> {
-    placement_at(&socket()?, id, app_id, std::process::id())
-}
-
-fn placement_at(path: &Path, id: u64, app_id: &str, pid: u32) -> Result<Option<Placement>, String> {
-    let w = match ask(path, &Request::Windows, MAX_WINDOWS_REPLY)? {
-        Response::Windows(ws) => {
-            ws.into_iter().find(|w| w.id == id && w.app_id.as_deref() == Some(app_id) && w.pid.and_then(|p| u32::try_from(p).ok()) == Some(pid))
-        }
-        _ => return Err("unexpected reply".into()),
-    };
-    let Some(w) = w.filter(|w| w.is_floating) else { return Ok(None) };
-    let (Some((_, top)), Some(ws)) = (w.layout.tile_pos_in_workspace_view, w.workspace_id) else { return Ok(None) };
-    let output = match ask(path, &Request::Workspaces, MAX_WINDOWS_REPLY)? {
-        Response::Workspaces(all) => all.into_iter().find(|x| x.id == ws).and_then(|x| x.output),
-        _ => return Err("unexpected reply".into()),
-    };
-    let Some(output) = output else { return Ok(None) };
-    let height = match ask(path, &Request::Outputs, MAX_WINDOWS_REPLY)? {
-        Response::Outputs(all) => all.get(&output).and_then(|o| o.logical.as_ref()).map(|l| f64::from(l.height)),
-        _ => return Err("unexpected reply".into()),
-    };
-    Ok(height.map(|output_height| Placement { top, frame: w.layout.tile_size.1 - f64::from(w.layout.window_size.1), output_height }))
-}
-
-/// Das schwebende Fenster `id` um `dy` logische Pixel senkrecht verschieben; nur für das eigene Panel ([`placement`])
-pub fn move_window_by(id: u64, dy: f64) -> Result<(), String> {
-    let req = Request::Action(niri_ipc::Action::MoveFloatingWindow {
-        id: Some(id),
-        x: niri_ipc::PositionChange::AdjustFixed(0.0),
-        y: niri_ipc::PositionChange::AdjustFixed(dy),
-    });
-    match ask(&socket()?, &req, MAX_REPLY)? {
-        Response::Handled => Ok(()),
-        _ => Err("unexpected reply".into()),
-    }
 }
 
 fn handled(path: &Path, action: Action) -> Result<(), String> {
@@ -257,26 +178,6 @@ mod tests {
     }
 
     #[test]
-    fn own_window_needs_app_id_and_pid() {
-        let w = |id: u64, app: &str, pid: u32| {
-            format!(
-                r#"{{"id":{id},"title":"t","app_id":"{app}","pid":{pid},"workspace_id":1,"is_focused":false,"is_floating":true,"is_urgent":false,"layout":{{"pos_in_scrolling_layout":null,"tile_size":[1.0,1.0],"window_size":[1,1],"tile_pos_in_workspace_view":null,"window_offset_in_tile":[0.0,0.0]}},"focus_timestamp":null}}"#
-            )
-        };
-        let me = std::process::id();
-        let reply = format!("{{\"Ok\":{{\"Windows\":[{},{},{}]}}}}\n", w(1, "dictate-panel", me + 1), w(2, "other", me), w(3, "dictate-panel", me));
-        let reply: &'static str = Box::leak(reply.into_boxed_str());
-        let (p, h) = fake(reply);
-        assert_eq!(own_window_at(&p, "dictate-panel", me), Ok(Some(3)));
-        assert_eq!(h.join().unwrap().trim(), r#""Windows""#);
-        let (p, h) = fake("{\"Ok\":{\"Windows\":[]}}\n");
-        assert_eq!(own_window_at(&p, "dictate-panel", me), Ok(None));
-        h.join().unwrap();
-    }
-
-    /// The panel session reads the selection only while the focused window has the panel's `app_id` and the process id
-    /// of the session's peer
-    #[test]
     fn the_focus_check_needs_app_id_and_pid() {
         let focused = |app: &str, pid: u32| -> &'static str {
             Box::leak(
@@ -297,70 +198,6 @@ mod tests {
             assert_eq!(focus_is_at(&p, "dictate-panel", 42), Ok(want));
             assert_eq!(h.join().unwrap().trim(), r#""FocusedWindow""#);
         }
-    }
-
-    /// Ein falsches niri, das nacheinander je Verbindung eine Antwort aus `replies` gibt; liefert die Anfragen
-    fn fake_seq(tag: &str, replies: Vec<String>) -> (TestPath, std::thread::JoinHandle<Vec<String>>) {
-        let dir = TestDir::new(&format!("niri-seq-{tag}"));
-        let path = dir.join("niri.sock");
-        let l = UnixListener::bind(&path).unwrap();
-        let h = std::thread::spawn(move || {
-            let mut asked = Vec::new();
-            for r in replies {
-                let (s, _) = l.accept().unwrap();
-                let mut line = String::new();
-                BufReader::new(&s).read_line(&mut line).unwrap();
-                (&s).write_all(r.as_bytes()).unwrap();
-                asked.push(line.trim().to_string());
-            }
-            asked
-        });
-        (TestPath { path, _dir: dir }, h)
-    }
-
-    fn window(id: u64, app: &str, pid: u32, floating: bool, top: f64, tile_h: f64, win_h: i32) -> String {
-        format!(
-            r#"{{"id":{id},"title":"t","app_id":"{app}","pid":{pid},"workspace_id":7,"is_focused":true,"is_floating":{floating},"is_urgent":false,"layout":{{"pos_in_scrolling_layout":null,"tile_size":[800.0,{tile_h}],"window_size":[800,{win_h}],"tile_pos_in_workspace_view":[400.0,{top}],"window_offset_in_tile":[0.0,0.0]}},"focus_timestamp":null}}"#
-        )
-    }
-
-    const WORKSPACES: &str = r#"{"Ok":{"Workspaces":[{"id":3,"idx":1,"name":null,"output":"DP-1","is_urgent":false,"is_active":true,"is_focused":false,"active_window_id":null},{"id":7,"idx":2,"name":null,"output":"DP-4","is_urgent":false,"is_active":true,"is_focused":true,"active_window_id":2}]}}"#;
-
-    fn outputs() -> String {
-        let o = |name: &str, h: u32| {
-            format!(
-                r#""{name}":{{"name":"{name}","make":"m","model":"m","serial":null,"physical_size":null,"modes":[],"current_mode":null,"is_custom_mode":false,"vrr_supported":false,"vrr_enabled":false,"logical":{{"x":0,"y":0,"width":1600,"height":{h},"scale":1.625,"transform":"Normal"}}}}"#
-            )
-        };
-        format!("{{\"Ok\":{{\"Outputs\":{{{},{}}}}}}}\n", o("DP-1", 500), o("DP-4", 899))
-    }
-
-    #[test]
-    fn placement_reads_the_output_of_the_own_window() {
-        let me = std::process::id();
-        let wins = format!(
-            "{{\"Ok\":{{\"Windows\":[{},{}]}}}}\n",
-            window(1, "dictate-panel", me + 1, true, 0.0, 10.0, 10),
-            window(2, "dictate-panel", me, true, 150.0, 602.0, 600)
-        );
-        let (p, h) = fake_seq("place", vec![wins, format!("{WORKSPACES}\n"), outputs()]);
-        assert_eq!(placement_at(&p, 2, "dictate-panel", me), Ok(Some(Placement { top: 150.0, frame: 2.0, output_height: 899.0 })));
-        assert_eq!(h.join().unwrap(), vec![r#""Windows""#, r#""Workspaces""#, r#""Outputs""#]);
-    }
-
-    #[test]
-    fn placement_only_for_the_own_floating_window() {
-        let me = std::process::id();
-        // fremde PID mit derselben ID: nichts, keine weitere Anfrage
-        let wins = format!("{{\"Ok\":{{\"Windows\":[{}]}}}}\n", window(2, "dictate-panel", me + 1, true, 150.0, 600.0, 600));
-        let (p, h) = fake_seq("foreign", vec![wins]);
-        assert_eq!(placement_at(&p, 2, "dictate-panel", me), Ok(None));
-        assert_eq!(h.join().unwrap().len(), 1);
-        // gekachelt: nichts verschieben
-        let wins = format!("{{\"Ok\":{{\"Windows\":[{}]}}}}\n", window(2, "dictate-panel", me, false, 150.0, 600.0, 600));
-        let (p, h) = fake_seq("tiled", vec![wins]);
-        assert_eq!(placement_at(&p, 2, "dictate-panel", me), Ok(None));
-        h.join().unwrap();
     }
 
     #[test]

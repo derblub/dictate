@@ -25,7 +25,7 @@
 // Program grant you additional permission to convey the resulting work.
 
 //! Ansichten des Diagnose-Panels (PLAN-wayland.md 6e Punkt 3, „Rest Block B“ Punkt 2): zeichnet den Automaten
-//! `ui::diag_panel` in die gemeinsame Hülle [`PanelUi`] (Fenster `dictate-panel`, Quelle [`Source::Diagnose`]). Texte und
+//! `diag_panel` in die gemeinsame Hülle [`PanelUi`] (Fenster `dictate-panel`, Quelle [`Source::Diagnose`]). Texte und
 //! Aufbau wie `render_*` im früheren `diagnose.lua` (Zeilen 579–1235).
 //!
 //! Jedes Stück aus Bericht, Fortschritt und Antwort geht durch `markdown::esc` (sonst scheitert `set_markup`, und die
@@ -36,15 +36,15 @@
 //! Eingabefeld „What is wrong?“: ein `gtk::Entry` an festem Platz der Hülle (`PanelUi::field`), nur in der Vorschau
 //! sichtbar; solange der User darin tippt, setzt der Neuaufbau seinen Text nicht. Lesart (von Daniel am 21.11. bestätigt):
 //! Eine Auswahl im Feld setzt PRIMARY (GTK), Einfügen per Strg+V bzw. Mittelklick liest CLIPBOARD bzw. PRIMARY – beides
-//! nur auf ausdrückliche Handlung des Users im Feld, wie Tippen; dictate-ui liest dabei selbst nichts.
+//! nur auf ausdrückliche Handlung des Users im Feld, wie Tippen; dieses Programm liest dabei selbst nichts.
 //!
 //! Inhalte nie loggen: das Debug-Log nennt nur Ansicht, Dauer und Zahlen.
 
 use crate::panel::{chip, clickable, hbox, label, markup, vbox, PanelUi, Source, NO_HYPHENS};
-use crate::ui::diag_notes::{self, Counts, PhLook, NOTES_WARNING};
-use crate::ui::diag_panel::{self, line_number, mark_line, params_of, split_report, DiagPanel, Mark, View};
-use crate::ui::markdown::{self, Block};
-use crate::ui::panel::{plural, ItemKind};
+use dictate_diagnose_panel::diag_notes::{self, Counts, PhLook, NOTES_WARNING};
+use dictate_diagnose_panel::diag_panel::{self, line_number, mark_line, params_of, split_report, DiagPanel, Mark, View};
+use dictate_gtk_kit::markdown::{self, Block};
+use dictate_gtk_kit::panel::{plural, ItemKind};
 use gtk::prelude::*;
 use gtk::{glib, pango};
 use std::time::Instant;
@@ -728,7 +728,7 @@ pub(crate) struct Report {
 /// Bericht zeichnen: Kopf des Berichts (grau), je Abschnitt ein klickbarer Kopf (■/□) und ein Mono-Label für den Körper
 /// (Zeilennummer grau, Schwärzung rot hinterlegt, Platzhalter im Akzent, Beleg-Zeilen hinterlegt). Klicks prüft der
 /// Automat (`enabled`), darum ist jeder Kopf klickbar.
-fn build_report(d: &DiagPanel, pv: &diag_panel::PreviewInfo, tx: &async_channel::Sender<crate::link::Msg>, colors: (&str, &str, &str, &str, &str)) -> Report {
+fn build_report(d: &DiagPanel, pv: &diag_panel::PreviewInfo, tx: &async_channel::Sender<crate::Msg>, colors: (&str, &str, &str, &str, &str)) -> Report {
     let (fg, soft, tail, err, acc) = colors;
     let limits = diag_panel::limits(pv);
     let (pre, secs) = split_report(&pv.text, &pv.sections);

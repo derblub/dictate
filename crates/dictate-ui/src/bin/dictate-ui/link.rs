@@ -78,21 +78,15 @@ pub enum Msg {
     },
     /// SIGTERM, SIGINT oder SIGHUP: geordnet beenden
     Quit,
-    FieldText(dictate_guard::SecretText),
-    FieldFocus,
     ChildExited(u32),
     TicketExpired(u32),
     WindowDeadline(u64),
-    /// Diagnose: Zwischenzeilen und Antworten des Daemons (`diag.rs`)
-    Diag(crate::diag::DiagMsg),
     /// Medien pausieren: Zeitgeber und Ergebnisse der Bus-Aufrufe (`mpris.rs`)
     Media(crate::mpris::MediaMsg),
-    /// Boot-Hinweis: Antwort auf `diag_boot_hint` (`diag::boot_hint`, Hilfsthread)
+    /// Boot-Hinweis: Antwort auf `diag_boot_hint` (`diagnose::boot_hint`, Hilfsthread)
     BootHint(crate::ui::boot_hint::Answer),
     /// Klick auf einen anklickbaren Hinweis im Overlay (Modell- oder Boot-Hinweis)
     OverlayClick,
-    /// Textaktionen: Eingaben im Panel (`panel.rs`)
-    Panel(crate::panel::UiEv),
     /// Sperr-Erkennung über logind (`lock.rs`)
     Lock(crate::lock::LockEv),
     /// The panel session on this control socket (`panel_link.rs`, block 9c-2b)

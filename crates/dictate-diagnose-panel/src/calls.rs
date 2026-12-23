@@ -24,42 +24,64 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Daemon-Seite des Diagnose-Panels in `dictate-ui` (PLAN-wayland.md 6e Punkt 2, Block B Punkt 1): alle `diag_*`-Aufrufe
-//! laufen der Reihe nach in einem eigenen Thread (ein `diag_clear` trifft nie eine neuere Diagnose), jeder auf einer
-//! eigenen Verbindung mit der Frist seines Aufrufs (`Call::timeout`). Zwischenzeilen (`{"progress":…}`) und Antworten
-//! gehen als [`DiagMsg`] an den Hauptthread, der sie dem Automaten `ui::diag_panel` gibt; dort zählen nur Antworten des
-//! aktuellen `gen` und eines wartenden Aufrufs.
+//! The diagnosis program's side of the panel (until block 11a the daemon side in `dictate-ui`): all `diag_*` calls run one
+//! after the other on a thread of their own, each on a connection of its own with the deadline of its call
+//! ([`Call::timeout`]), straight to `dictate-diagnose.sock` (not through the daemon's forward). Progress lines and replies
+//! go to the main thread as [`DiagMsg`], which hands them to the automaton `diag_panel`; only answers of the current `gen`
+//! and of a waiting call count there.
 //!
-//! Aufrufe mit veraltetem `gen` werden gar nicht erst begonnen, außer `diag_cancel` und `diag_clear` (sie kommen beim
-//! Schließen mit dem alten `gen`). Auflegen ([`Diag::hangup`]) geht nicht durch die Reihe (es stünde hinter dem
-//! blockierten Aufruf), sondern direkt vom Hauptthread auf einen Klon des Sockets des laufenden Aufrufs: `shutdown(Both)`,
-//! der blockierte Leser kehrt zurück, der Daemon sieht das Auflegen und bricht ab (`dictate_socket::watch` im Daemon, Test
-//! `shutdown_on_a_clone_hangs_up_a_blocked_call`). Ein Aufruf, der noch nicht begonnen hat, wird gemerkt und übersprungen.
+//! **The socket and its rules** are those of the other panels ([`dictate_socket::client`]): an absolute override or
+//! `$XDG_RUNTIME_DIR/dictate-diagnose.sock`, the default configuration file named in every request to the program of the
+//! session, the uid of the program checked before anything is sent.
 //!
-//! Copy holt den Bericht mit `diag_copy` und legt ihn über den Ausgabe-Thread in CLIPBOARD (wie `panel_link.rs`); an den
-//! Hauptthread geht nur die Zahl der Zeichen. Bericht, Fortschritt mit Parametern, Antworten, Klartext der Platzhalter
-//! und Symptom gehen nie ins Log und nie in argv: gesendete Zeilen werden überschrieben, gelesene Werte reisen in
-//! [`Wiped`] (beim Freigeben überschrieben). Ins Log nur Name des Aufrufs, Dauer und Art des Fehlers.
+//! **Calls of an old `gen`** are not even begun, except `diag_cancel` and `diag_clear` (they come with the old `gen` when the
+//! panel closes). **The clear is repeated** until the program confirms it ([`clear_until`], security review of PR 111): the
+//! process lives on without a window until then ([`Diag::finish`]). The overlay clears as well when the session ends, so a
+//! panel that dies leaves no report behind.
+//!
+//! **Hanging up** ([`Diag::hangup`]) does not go through the queue but straight from the main thread to a clone of the running
+//! call's socket: the blocked reader returns, the program sees the hang-up and cancels. A call that has not begun is
+//! remembered and skipped.
+//!
+//! Copy fetches the report with `diag_copy` and hands it to the overlay over the panel session, which fills the clipboard;
+//! the main thread gets only the number of characters. The report, progress lines with parameters, answers, the clear text of
+//! the placeholders and the symptom never reach a log or an argv: the requests sent are wiped, the values read travel in
+//! [`Wiped`]. The log gets the name of a call, its duration and the kind of an error.
 
-use crate::output::{OutTx, Still};
-use crate::sock_client::{wipe_value, Conn, ReadErr};
-use crate::ui::boot_hint::Answer;
-use crate::ui::diag_panel::Call;
+use dictate_diagnose_panel::diag_panel::{Call, CLOSED, MISSING, NOT_RUNNING};
 use dictate_gtk_kit::panel::CallErr;
-use dictate_guard::{wipe, SecretText};
+use dictate_guard::SecretText;
+use dictate_socket::client::{self, ClientErr, Endpoint, Intermediate, SocketErr};
+use dictate_socket::panel::wipe_value;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
-/// Höchstens so lange wartet Copy auf den Ausgabe-Thread
-const COPY_WAIT: Duration = Duration::from_secs(10);
+/// The override variable of the program's socket (as for the daemon and the overlay)
+pub const SOCKET_ENV: &str = "DICTATE_DIAGNOSE_SOCKET";
+/// The socket of the program in `$XDG_RUNTIME_DIR`
+pub const SOCKET_NAME: &str = "dictate-diagnose.sock";
+/// How long the clear is repeated after the panel closed; the overlay goes on after that
+pub const CLEAR_FOR: Duration = Duration::from_secs(60);
+/// First and longest pause between two attempts of the clear
+const CLEAR_PAUSE: (Duration, Duration) = (Duration::from_millis(200), Duration::from_secs(5));
 
-/// Ein gelesener Wert des Daemons; wird beim Freigeben überschrieben (kann Bericht, Namen und Klartext tragen)
+/// Does a call still belong to the open panel?
+pub type Still = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Where the program is: the endpoint of the environment, or why there is none (the text for the panel)
+pub fn endpoint() -> Result<Endpoint, String> {
+    Endpoint::from_env(SOCKET_ENV, SOCKET_NAME).map_err(|e| match e {
+        SocketErr::RelativeOverride => format!("{SOCKET_ENV} is not an absolute path"),
+        SocketErr::NoRuntimeDir => "dictate-diagnose cannot be reached: XDG_RUNTIME_DIR or HOME is not set".to_string(),
+    })
+}
+
+/// A value of the program; wiped when it drops (it may carry the report, names and clear text)
 pub struct Wiped(Value);
 
 impl Wiped {
@@ -74,9 +96,9 @@ impl Drop for Wiped {
     }
 }
 
-/// Nachrichten an den Hauptthread
+/// Messages to the main thread
 pub enum DiagMsg {
-    /// Zwischenzeile eines Sammelns oder Prüfens
+    /// A progress line of a collection or a check
     Progress {
         gen: u64,
         seq: u64,
@@ -89,15 +111,9 @@ pub enum DiagMsg {
     },
 }
 
-/// Zwischenablage für Copy (im Binary der Ausgabe-Thread, in Tests ein Fake)
+/// The clipboard for Copy (the overlay over the panel session; a fake in the tests)
 pub trait Clip: Send + 'static {
     fn copy(&self, text: SecretText, still: Still) -> Result<(), String>;
-}
-
-impl Clip for OutTx {
-    fn copy(&self, text: SecretText, still: Still) -> Result<(), String> {
-        OutTx::copy(self, text, COPY_WAIT, still)
-    }
 }
 
 struct Job {
@@ -106,17 +122,19 @@ struct Job {
     call: Call,
 }
 
-/// Was gerade läuft, für das Auflegen vom Hauptthread
+/// What is running, for the hang-up from the main thread
 #[derive(Default)]
 struct Line {
-    /// Laufender Aufruf ab seinem Beginn und, sobald die Verbindung steht, ein Klon seines Sockets (ab dem Beginn
-    /// eingetragen: ein Auflegen, während die Verbindung aufgeht, ginge sonst verloren)
+    /// The running call from its start and, once the connection stands, a clone of its socket (entered from the start: a
+    /// hang-up while the connection opens would be lost otherwise)
     current: Option<(u64, Option<UnixStream>)>,
-    /// Der laufende Aufruf wurde aufgelegt
+    /// The running call was hung up
     current_hung: bool,
-    /// Höchste `seq`, die der Thread begonnen hat (Aufrufe kommen aufsteigend)
+    /// Set with `current_hung`: a connect that waits for a full queue stops at once
+    current_cancel: Arc<AtomicBool>,
+    /// The highest `seq` the thread has begun (calls come in ascending order)
     started: u64,
-    /// Aufgelegt, bevor sie begannen
+    /// Hung up before they began
     hung: HashSet<u64>,
 }
 
@@ -124,8 +142,8 @@ fn lock(l: &Mutex<Line>) -> MutexGuard<'_, Line> {
     l.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Trägt den laufenden Aufruf auf jedem Ausgang aus (der Klon des Sockets bliebe sonst offen, und der Daemon sähe das
-/// Auflegen nie)
+/// Takes the running call out on every way out (the clone of the socket would stay open otherwise, and the program would
+/// never see the hang-up)
 struct Registered<'a>(&'a Mutex<Line>);
 
 impl Drop for Registered<'_> {
@@ -136,35 +154,35 @@ impl Drop for Registered<'_> {
     }
 }
 
-/// Griff des Hauptthreads
+/// The handle of the main thread
 pub struct Diag {
     tx: std::sync::mpsc::Sender<Job>,
-    /// `gen` der aktuellen Öffnung: ein Aufruf einer älteren wird gar nicht erst begonnen
+    /// `gen` of the current opening: a call of an older one is not even begun
     gen: Arc<AtomicU64>,
     line: Arc<Mutex<Line>>,
+    thread: std::thread::JoinHandle<()>,
 }
 
 impl Diag {
-    /// `back` gibt eine Nachricht an den Hauptthread; `false`: niemand hört mehr zu (der Thread endet)
-    pub fn spawn(sock: PathBuf, clip: impl Clip, back: impl Fn(DiagMsg) -> bool + Send + 'static) -> Diag {
+    /// `back` hands a message to the main thread. When nobody listens any more the calls go on all the same: the clear must
+    /// reach the program
+    pub fn spawn(ep: Result<Endpoint, String>, clip: impl Clip, back: impl Fn(DiagMsg) + Send + 'static) -> Diag {
         let (tx, rx) = std::sync::mpsc::channel::<Job>();
         let gen = Arc::new(AtomicU64::new(0));
         let line = Arc::new(Mutex::new(Line::default()));
         let (g2, l2) = (gen.clone(), line.clone());
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("diag".into())
             .spawn(move || {
                 for job in rx {
-                    if !worker(job, &sock, &clip, &g2, &l2, &back) {
-                        return;
-                    }
+                    worker(job, &ep, &clip, &g2, &l2, &back);
                 }
             })
             .expect("thread");
-        Diag { tx, gen, line }
+        Diag { tx, gen, line, thread }
     }
 
-    /// Aktuelle Öffnung (vor und nach jedem Schritt des Automaten)
+    /// The current opening (before and after every step of the automaton)
     pub fn set_gen(&self, gen: u64) {
         self.gen.store(gen, Ordering::SeqCst);
     }
@@ -173,17 +191,18 @@ impl Diag {
         let _ = self.tx.send(Job { gen, seq, call });
     }
 
-    /// Aufruf `seq` auflegen: läuft er, sofort (`shutdown` auf dem Klon); hat er noch nicht begonnen, wird er
-    /// übersprungen; ist er schon fertig, geschieht nichts
+    /// Hang up call `seq`: if it runs, at once (`shutdown` on the clone); if it has not begun, it is skipped; if it is done,
+    /// nothing happens
     pub fn hangup(&self, seq: u64) {
         let mut l = lock(&self.line);
         match &l.current {
             Some((s, sock)) if *s == seq => {
-                // ohne Klon: die Verbindung geht gerade auf; `exec` sieht `current_hung` danach und legt selbst auf
-                if let Some(Err(e)) = sock.as_ref().map(|s| s.shutdown(std::net::Shutdown::Both)) {
+                // without a clone: the connection is just opening; `exec` sees `current_hung` afterwards and hangs up itself
+                if let Some(Err(e)) = sock.as_ref().map(client::hang_up) {
                     debug!("diag: hangup: {e}");
                 }
                 l.current_hung = true;
+                l.current_cancel.store(true, Ordering::SeqCst);
             }
             _ if seq > l.started => {
                 l.hung.insert(seq);
@@ -191,51 +210,92 @@ impl Diag {
             _ => {}
         }
     }
+
+    /// The thread after the last call: it ends when the queue is empty, so when the clear is confirmed or given up
+    pub fn finish(self) -> std::thread::JoinHandle<()> {
+        self.thread
+    }
 }
 
-/// Ein Auftrag; `false`: der Hauptthread ist weg
-fn worker(job: Job, sock: &std::path::Path, clip: &dyn Clip, gen: &Arc<AtomicU64>, line: &Mutex<Line>, back: &dyn Fn(DiagMsg) -> bool) -> bool {
+/// One job
+fn worker(job: Job, ep: &Result<Endpoint, String>, clip: &dyn Clip, gen: &Arc<AtomicU64>, line: &Mutex<Line>, back: &dyn Fn(DiagMsg)) {
     let Job { gen: g, seq, call } = job;
     let name = call.name();
-    // `diag_cancel` und `diag_clear` immer (sie kommen beim Schließen mit dem alten `gen`)
-    let always = matches!(call, Call::Cancel { .. } | Call::Clear);
+    // `diag_cancel` and `diag_clear` always (they come with the old `gen` when the panel closes)
+    let always = matches!(call, Call::Cancel { .. } | Call::Clear { .. });
     if !always && gen.load(Ordering::SeqCst) != g {
         let mut l = lock(line);
         l.started = l.started.max(seq);
         l.hung.remove(&seq);
         debug!("diag {name} skipped (panel closed before it started)");
-        return true;
+        return;
     }
     let t = Instant::now();
     let mut progress = 0usize;
-    let mut alive = true;
     let gen = gen.clone();
     let current: Still = Arc::new(move || gen.load(Ordering::SeqCst) == g);
-    let res = exec(seq, &call, sock, clip, line, current, &mut |v| {
-        progress += 1;
-        if alive {
-            alive = back(DiagMsg::Progress { gen: g, seq, line: v });
-        }
-    });
+    let mut once = || {
+        exec(seq, &call, ep, clip, line, current.clone(), &mut |v| {
+            progress += 1;
+            back(DiagMsg::Progress { gen: g, seq, line: v });
+        })
+    };
+    let res = if matches!(call, Call::Clear { .. }) { clear_until(Instant::now() + CLEAR_FOR, &mut once) } else { once() };
     let ms = t.elapsed().as_millis();
     match &res {
         Ok(_) if progress > 0 => info!("diag {name}: ok after {ms} ms, {progress} progress lines"),
         Ok(_) => info!("diag {name}: ok after {ms} ms"),
         Err(e) => info!("diag {name}: {} after {ms} ms", e.kind()),
     }
-    alive && back(DiagMsg::Reply { gen: g, seq, res })
+    back(DiagMsg::Reply { gen: g, seq, res });
 }
 
-/// Aufruf ausführen; `current`: gehört er noch zur offenen Diagnose (vor dem Setzen der Zwischenablage geprüft)
+/// Repeats the clear until the program confirms it, no program is there (then there is no report either) or `end` has passed
+fn clear_until(end: Instant, once: &mut dyn FnMut() -> Result<Wiped, CallErr>) -> Result<Wiped, CallErr> {
+    let mut pause = CLEAR_PAUSE.0;
+    loop {
+        let res = once();
+        let gone = matches!(&res, Err(CallErr::Failed(m)) if m == MISSING || m == NOT_RUNNING);
+        if res.is_ok() || gone || Instant::now() + pause >= end {
+            if res.is_err() && !gone {
+                warn!("diag clear: not confirmed, the overlay goes on");
+            }
+            return res;
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(CLEAR_PAUSE.1);
+    }
+}
+
+/// The error of a failed exchange as the panel shows it
+fn call_err(e: ClientErr, hung: bool) -> CallErr {
+    if hung {
+        return CallErr::Cancelled;
+    }
+    match e {
+        ClientErr::Missing => CallErr::Failed(MISSING.into()),
+        ClientErr::NotRunning => CallErr::Failed(NOT_RUNNING.into()),
+        ClientErr::NoAnswer => CallErr::Failed("dictate-diagnose did not answer in time".into()),
+        ClientErr::Cancelled => CallErr::Cancelled,
+        ClientErr::OtherUser => CallErr::Failed("The socket of dictate-diagnose belongs to another user".into()),
+        ClientErr::OtherConfig => CallErr::Failed("dictate-diagnose reads another configuration file than this session".into()),
+        // the program ended in the middle of the call (a restart, a crash)
+        ClientErr::Other(m) if m == client::NO_REPLY => CallErr::Failed(CLOSED.into()),
+        ClientErr::Other(m) => CallErr::Failed(format!("dictate-diagnose: {m}")),
+    }
+}
+
+/// Runs a call; `current`: does it still belong to the open panel (checked before the clipboard is filled)
 fn exec(
     seq: u64,
     call: &Call,
-    sock: &std::path::Path,
+    ep: &Result<Endpoint, String>,
     clip: &dyn Clip,
     line: &Mutex<Line>,
     current: Still,
     on_progress: &mut dyn FnMut(Wiped),
 ) -> Result<Wiped, CallErr> {
+    let cancel;
     let _registered = {
         let mut l = lock(line);
         l.started = l.started.max(seq);
@@ -244,63 +304,52 @@ fn exec(
         }
         l.current = Some((seq, None));
         l.current_hung = false;
+        l.current_cancel = Arc::default();
+        cancel = l.current_cancel.clone();
         Registered(line)
     };
-    let mut conn = match Conn::open(sock) {
-        Ok(Some(c)) => c,
-        Ok(None) => return Err(CallErr::DaemonDown),
-        Err(e) => return Err(CallErr::Failed(format!("{e:#}"))),
-    };
-    let handle = conn.hangup_handle().map_err(|e| CallErr::Failed(format!("Cannot reach the daemon: {e}")))?;
+    let ep = ep.as_ref().map_err(|m| CallErr::Failed(m.clone()))?;
+    // one deadline for the connect, the write and the read
+    let deadline = Instant::now() + call.timeout();
+    let stream = client::connect_until(ep.socket.path(), dictate_socket::own_uid(), deadline, Some(&cancel)).map_err(|e| call_err(e, false))?;
+    let handle = stream.try_clone().map_err(|e| CallErr::Failed(format!("Cannot reach dictate-diagnose: {e}")))?;
     {
         let mut l = lock(line);
-        // aufgelegt, während die Verbindung aufging: nichts senden (beim Verwerfen schließt die Verbindung)
+        // hung up while the connection opened: send nothing (the connection closes when it drops)
         if l.current_hung {
             return Err(CallErr::Cancelled);
         }
         l.current = Some((seq, Some(handle)));
     }
     let hung = || lock(line).current_hung;
-    let req = call.request();
-    let mut sent = req.to_line();
-    drop(req); // überschreibt das Symptom
-    let r = conn.send(&sent);
-    wipe(&mut sent);
-    if let Err(e) = r {
-        return Err(if hung() { CallErr::Cancelled } else { CallErr::Failed(format!("{e:#}")) });
-    }
-    let reply = conn.reply_with(Instant::now() + call.timeout(), &mut |_, v| {
-        if v.get("progress").is_some() {
-            on_progress(Wiped(std::mem::take(v)));
+    let mut req = call.request();
+    ep.name_config(&mut req);
+    let mut relay = |text: &str| {
+        if let Ok(v) = serde_json::from_str::<Value>(text) {
+            on_progress(Wiped(v));
         }
-        Ok(())
-    });
-    let mut r = match reply {
-        Ok(r) => r,
-        Err(_) if hung() => return Err(CallErr::Cancelled),
-        Err(ReadErr::Timeout(_)) => return Err(CallErr::Timeout),
-        // der Daemon ist mitten im Aufruf weg (Neustart, Absturz)
-        Err(ReadErr::Closed) => return Err(CallErr::DaemonDown),
-        Err(e @ ReadErr::Other(_)) => return Err(CallErr::Failed(e.message())),
+        true
     };
-    if !r.ok() {
-        return Err(CallErr::from_reply(&r.v));
+    let lines = matches!(call, Call::Collect { .. } | Call::Check { .. });
+    let r = client::exchange_by(stream, &req, deadline, None, if lines { Some((Intermediate::Progress, &mut relay)) } else { None });
+    wipe_value(&mut req);
+    let mut v = Wiped(r.map_err(|e| call_err(e, hung()))?);
+    if v.0["ok"] != true {
+        return Err(CallErr::from_reply(&v.0));
     }
     if matches!(call, Call::Copy { .. }) {
-        return copy(&mut r.v, clip, current);
+        return copy(&mut v.0, clip, current);
     }
-    // den Rest der Zeile überschreibt `ReplyLine` beim Verwerfen
-    Ok(Wiped(std::mem::take(&mut r.v)))
+    Ok(v)
 }
 
-/// Bericht aus der Antwort von `diag_copy` in CLIPBOARD; zurück nur die Zahl der Zeichen
+/// The report of a `diag_copy` reply into the clipboard; back comes only the number of characters
 fn copy(v: &mut Value, clip: &dyn Clip, current: Still) -> Result<Wiped, CallErr> {
     let text = match v["text"].take() {
-        Value::String(s) => s,
-        _ => return Err(CallErr::Failed("Unexpected answer from dictate".into())),
+        Value::String(s) => SecretText::new(s),
+        _ => return Err(CallErr::Failed("Unexpected answer from dictate-diagnose".into())),
     };
-    let chars = text.chars().count();
-    let text = SecretText::new(text);
+    let chars = text.as_str().chars().count();
     if !current() {
         return Err(CallErr::Failed("The panel was closed".into()));
     }
@@ -309,54 +358,15 @@ fn copy(v: &mut Value, clip: &dyn Clip, current: Still) -> Result<Wiped, CallErr
     Ok(Wiped(json!({"ok": true, "chars": chars})))
 }
 
-/// Beim Beenden mit offener Diagnose: Sitzung im Daemon sofort löschen (der Thread lebt danach nicht mehr)
-pub fn clear_now(sock: &std::path::Path) {
-    let r = Conn::open(sock).map_err(|e| format!("{e:#}")).and_then(|c| {
-        let Some(mut c) = c else { return Ok(()) };
-        c.send(&Call::Clear.request().to_line()).map_err(|e| format!("{e:#}"))?;
-        c.reply(Instant::now() + crate::ui::diag_panel::CALL_TIMEOUT, &mut |_, _| Ok(())).map(|_| ()).map_err(|e| e.message())
-    });
-    if let Err(e) = r {
-        warn!("diag clear on exit: {e}");
-    }
-}
-
-/// `diag_boot_hint` (Boot-Hinweis, `ui::boot_hint`): eine Frage auf eigener Verbindung, blockierend (im Hilfsthread),
-/// nicht durch die Reihe des Panels (die Probe `boots` kann dauern, das Panel soll dabei nicht warten). Frist wie
-/// Sammeln: der Daemon liest dafür das Journal des vorigen Boots. Die Antwort trägt nur `show` und `reason`; ins Log nur
-/// die Einordnung (im Hauptthread)
-pub fn boot_hint(sock: &std::path::Path) -> Answer {
-    let mut conn = match Conn::open(sock) {
-        Ok(Some(c)) => c,
-        Ok(None) => return Answer::DaemonDown,
-        Err(e) => {
-            debug!("boot hint: cannot connect ({})", e.root_cause());
-            return Answer::No;
-        }
-    };
-    if conn.send(&crate::protocol::Request::DiagBootHint.to_line()).is_err() {
-        return Answer::DaemonDown;
-    }
-    match conn.reply(Instant::now() + crate::ui::diag_panel::COLLECT_TIMEOUT, &mut |_, _| Ok(())) {
-        Ok(r) if r.ok() => Answer::from_reply(&r.v),
-        Ok(_) => Answer::No,
-        // ohne Antwort zu: der Daemon startet gerade neu oder ist weg
-        Err(ReadErr::Closed) => Answer::DaemonDown,
-        Err(e) => {
-            info!("boot hint: {}", if matches!(e, ReadErr::Timeout(_)) { "no answer in time" } else { "reading the answer failed" });
-            Answer::No
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
     use std::sync::mpsc;
 
-    /// Fake-Daemon: nimmt Verbindungen an, liest die Zeile und antwortet je Befehl; `diag_units` hängt, bis der Client
+    /// Fake-Programm: nimmt Verbindungen an, liest die Zeile und antwortet je Befehl; `diag_units` hängt, bis der Client
     /// auflegt, und meldet das
     struct Fake {
         dir: PathBuf,
@@ -364,11 +374,21 @@ mod tests {
     }
 
     impl Fake {
-        fn start() -> Fake {
+        /// Only the folder
+        fn empty() -> Fake {
             static N: AtomicU64 = AtomicU64::new(0);
-            let dir = std::env::temp_dir().join(format!("dictate-ui-diag-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+            let dir = std::env::temp_dir().join(format!("dictate-diagnose-panel-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
             std::fs::create_dir_all(&dir).unwrap();
-            let listener = UnixListener::bind(dir.join("sock")).unwrap();
+            Fake { dir, seen: mpsc::channel().1 }
+        }
+
+        fn endpoint(&self) -> Result<Endpoint, String> {
+            Endpoint::resolve(Some(self.sock().into()), None, SOCKET_NAME, None, None).map_err(|_| "no endpoint".into())
+        }
+
+        fn start() -> Fake {
+            let mut fake = Fake::empty();
+            let listener = UnixListener::bind(fake.sock()).unwrap();
             let (tx, seen) = mpsc::channel();
             std::thread::spawn(move || {
                 for s in listener.incoming() {
@@ -377,7 +397,8 @@ mod tests {
                     std::thread::spawn(move || serve(s, &tx));
                 }
             });
-            Fake { dir, seen }
+            fake.seen = seen;
+            fake
         }
 
         fn sock(&self) -> PathBuf {
@@ -421,7 +442,6 @@ mod tests {
             }
             "diag_copy" => json!({"ok": true, "text": "Diagnostic report äöü", "bytes": 24, "preview": 1}),
             "diag_send" => json!({"ok": false, "error": "AI server changed since the preview"}),
-            "diag_boot_hint" => json!({"ok": true, "show": true, "reason": "unclean"}),
             _ => json!({"ok": true}),
         };
         let _ = writeln!(s, "{reply}");
@@ -440,7 +460,7 @@ mod tests {
     fn spawn(f: &Fake) -> (Diag, mpsc::Receiver<DiagMsg>, Arc<Mutex<Vec<String>>>) {
         let (tx, rx) = mpsc::channel();
         let clipped = Arc::new(Mutex::new(Vec::new()));
-        let d = Diag::spawn(f.sock(), FakeClip(clipped.clone()), move |m| tx.send(m).is_ok());
+        let d = Diag::spawn(f.endpoint(), FakeClip(clipped.clone()), move |m| drop(tx.send(m)));
         (d, rx, clipped)
     }
 
@@ -462,7 +482,7 @@ mod tests {
         d.set_gen(2);
         d.call(1, 1, Call::Plan { profile: None, unit: None, container: None });
         d.call(1, 2, Call::Cancel { id: "4".into() });
-        d.call(1, 3, Call::Clear);
+        d.call(1, 3, Call::Clear { id: None });
         d.call(2, 4, Call::Plan { profile: None, unit: None, container: None });
         assert_eq!([f.next(), f.next(), f.next()], ["diag_cancel", "diag_clear", "diag_plan"]);
         let seqs: Vec<u64> = (0..3).map(|_| reply(&rx).0).collect();
@@ -505,7 +525,7 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
         assert_eq!(f.next(), "hung up");
         // die Reihe läuft weiter
-        d.call(1, 2, Call::Clear);
+        d.call(1, 2, Call::Clear { id: None });
         assert_eq!(f.next(), "diag_clear");
         assert!(reply(&rx).1.is_ok());
     }
@@ -524,7 +544,7 @@ mod tests {
         assert_eq!(reply(&rx).1.err(), Some(CallErr::Cancelled));
         assert_eq!(reply(&rx).1.err(), Some(CallErr::Cancelled));
         assert_eq!(f.next(), "hung up");
-        d.call(1, 3, Call::Clear);
+        d.call(1, 3, Call::Clear { id: None });
         assert_eq!(f.next(), "diag_clear", "the plan never reached the daemon");
         // ein Auflegen nach dem Ende merkt sich nichts
         let _ = reply(&rx);
@@ -567,23 +587,77 @@ mod tests {
         assert_eq!(clipped.lock().unwrap().len(), 1);
     }
 
+    /// Security review of PR 111: a clear that fails is repeated until the program confirms it, also when nobody listens to
+    /// the replies any more (the window is gone); without a program there is nothing to clear and no repetition
     #[test]
-    fn boot_hint_asks_once_and_names_a_missing_daemon() {
-        let f = Fake::start();
-        assert_eq!(boot_hint(&f.sock()), Answer::Show);
-        assert_eq!(f.next(), "diag_boot_hint");
-        // kein Socket: Daemon fehlt (der Hinweis fragt dann noch einmal)
-        assert_eq!(boot_hint(&f.dir.join("no-such-sock")), Answer::DaemonDown);
-        // Verbindung ohne Antwort zu (Daemon startet neu): ebenso
-        let drop_sock = f.dir.join("drop");
-        let l = UnixListener::bind(&drop_sock).unwrap();
+    fn a_clear_is_repeated_until_it_is_confirmed() {
+        let dir = Fake::empty();
+        let listener = UnixListener::bind(dir.sock()).unwrap();
+        let (tx, seen) = mpsc::channel();
+        let t = std::thread::spawn(move || {
+            // a program that hangs up, one that is busy, and then the answer
+            for reply in [None, Some(json!({"ok": false, "error": "busy"})), Some(json!({"ok": true}))] {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut l = String::new();
+                BufReader::new(s.try_clone().unwrap()).read_line(&mut l).unwrap();
+                tx.send(serde_json::from_str::<Value>(&l).unwrap()).unwrap();
+                if let Some(r) = reply {
+                    writeln!(s, "{r}").unwrap();
+                }
+            }
+        });
+        let d = Diag::spawn(dir.endpoint(), FakeClip(Arc::default()), |_| {});
+        d.set_gen(9);
+        d.call(1, 1, Call::Clear { id: Some("4".into()) });
+        d.finish().join().unwrap();
+        t.join().unwrap();
+        let got: Vec<Value> = seen.try_iter().collect();
+        assert_eq!(got, vec![json!({"cmd": "diag_clear", "id": "4"}); 3]);
+        // no program: one attempt
+        let t = Instant::now();
+        let d = Diag::spawn(
+            Endpoint::resolve(Some(dir.dir.join("none").into()), None, SOCKET_NAME, None, None).map_err(|_| String::new()),
+            FakeClip(Arc::default()),
+            |_| {},
+        );
+        d.call(1, 1, Call::Clear { id: None });
+        d.finish().join().unwrap();
+        assert!(t.elapsed() < CLEAR_PAUSE.0, "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn the_clear_gives_up_at_its_end() {
+        let mut n = 0;
+        let t = Instant::now();
+        let r = clear_until(t + Duration::from_millis(700), &mut || {
+            n += 1;
+            Err(CallErr::Failed("busy".into()))
+        });
+        assert!(r.is_err() && n >= 2 && t.elapsed() < Duration::from_millis(900), "{n} {:?}", t.elapsed());
+    }
+
+    /// What the panel says when the program is missing, not running or ends in the middle of a call
+    #[test]
+    fn a_program_that_is_not_there_is_named() {
+        let dir = Fake::empty();
+        let ask = |sock: PathBuf| {
+            let (tx, rx) = mpsc::channel();
+            let ep = Endpoint::resolve(Some(sock.into()), None, SOCKET_NAME, None, None).map_err(|_| String::new());
+            let d = Diag::spawn(ep, FakeClip(Arc::default()), move |m| drop(tx.send(m)));
+            d.set_gen(1);
+            d.call(1, 1, Call::Units);
+            reply(&rx).1.err()
+        };
+        assert_eq!(ask(dir.sock()), Some(CallErr::Failed(MISSING.into())));
+        drop(UnixListener::bind(dir.sock()).unwrap());
+        assert_eq!(ask(dir.sock()), Some(CallErr::Failed(NOT_RUNNING.into())));
+        let gone = dir.dir.join("gone");
+        let l = UnixListener::bind(&gone).unwrap();
         let t = std::thread::spawn(move || {
             let (s, _) = l.accept().unwrap();
-            let mut line = String::new();
-            BufReader::new(&s).read_line(&mut line).unwrap();
-            assert!(line.contains("diag_boot_hint"), "{line}");
+            BufReader::new(&s).read_line(&mut String::new()).unwrap();
         });
-        assert_eq!(boot_hint(&drop_sock), Answer::DaemonDown);
+        assert_eq!(ask(gone), Some(CallErr::Failed(CLOSED.into())));
         t.join().unwrap();
     }
 }
