@@ -172,7 +172,7 @@ the architecture before building, for example `CMAKE_CUDA_ARCHITECTURES=86` for 
 ### From source
 
 ```bash
-scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey, dictate-settings, dictate-text, dictate-actions, dictate-actions-panel and dictate-palette to ~/.cargo/bin
+scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey, dictate-settings, dictate-text, dictate-actions, dictate-actions-panel, dictate-palette and dictate-palette-panel to ~/.cargo/bin
 
 cp systemd/dictate.service systemd/dictate-ui.service ~/.config/systemd/user/
 systemctl --user enable --now dictate.service dictate-ui.service
@@ -538,7 +538,7 @@ found instead of the actions.
 The palette runs in a separate program, `dictate-palette`, which starts on first use through its socket unit
 (`systemctl --user enable --now dictate-palette.socket`; from source, copy `systemd/dictate-palette.socket` and
 `systemd/dictate-palette.service` to `~/.config/systemd/user/` first). It sees the home directory read-only, writes only
-its own state folder `~/.local/state/dictate-palette` and starts no program; the overlay runs what you pick. The key for the AI path is read by this program alone. Without it the palette says that `dictate-palette` is not
+its own state folder `~/.local/state/dictate-palette` and starts no program; the window of the palette (`dictate-palette-panel`, started by the overlay) runs what you pick. The key for the AI path is read by this program alone. Without it the palette says that `dictate-palette` is not
 installed, not enabled or not running, and names the command that fixes it. A daemon started with `--config FILE`
 reaches it only through an instance of its own, as for [text actions](#text-actions-on-the-selection):
 `dictate-palette serve --config FILE --socket PATH` and `DICTATE_PALETTE_SOCKET=PATH` for the daemon. The counts for
@@ -917,7 +917,7 @@ background with `opacity`, default 0.8; `false`: opaque).
 | `dictate bench MODEL` | benchmarks a model on your own recordings (`--list` shows catalog models), see [below](#benchmarking-models) |
 | `dictate-ui run` | the overlay and the panels (the user service `dictate-ui.service`, Wayland session only) |
 | `dictate-ui hold`, `toggle`, `cancel` | what `Mod+E`, `Mod+Shift+E` and `Mod+Ctrl+E` do; `cancel` also works without a running `dictate-ui` and goes straight to the daemon |
-| `dictate-actions open` (also `dictate-ui actions`), `dictate-ui diagnose`, `dictate-ui palette` | open or close the text actions panel, the diagnosis and the command palette |
+| `dictate-actions open` (also `dictate-ui actions`), `dictate-ui diagnose`, `dictate-palette open` (also `dictate-ui palette`) | open or close the text actions panel, the diagnosis and the command palette |
 | `dictate-ui paste-last` | pastes the last dictation again (`Mod+Alt+E`, see [Output](#output)) |
 | `dictate-hotkey hold`, `toggle` | the lightweight client (no GTK) that the recording shortcuts in `dictate-binds.kdl` start |
 | `dictate-settings [--page NAME]` | the settings window, optionally on one page: `general`, `audio`, `model`, `recognition`, `overlay`, `voice`, `vocabulary`, `profiles`, `ai`, `actions`, `palette`, `diagnose`, `history` or `about` |
