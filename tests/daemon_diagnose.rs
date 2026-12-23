@@ -1149,7 +1149,8 @@ fn the_examples_of_the_interface_give_their_replies(via: Via) {
         assert_eq!(!mock.requests().is_empty(), ex.get("provider").is_some(), "{case}: calls of the provider");
         n += 1;
     }
-    assert!(n >= 8, "{n} examples");
+    // nine examples: all but the one marked `peer`, and through the daemon also not the one marked `direct`
+    assert_eq!(n, if via == Via::Forward { 7 } else { 8 }, "examples that ran");
 }
 
 /// The value without the keys `ignore` at any depth.
