@@ -153,6 +153,8 @@ paru -S dictate       # NVIDIA GPU (or makepkg -si in a clone of the AUR reposit
 paru -S dictate-cpu
 
 systemctl --user enable --now dictate.service dictate-ui.service
+# from the first release after 0.4.0, for the tools you use (AI post-processing, text actions, palette, diagnosis):
+systemctl --user enable --now dictate-text.socket dictate-actions.socket dictate-palette.socket dictate-diagnose.socket
 ```
 
 Then add `include "/usr/share/dictate/dictate-binds.kdl"` to `~/.config/niri/config.kdl`. The package updates this file
@@ -284,8 +286,11 @@ the [command line](#command-line).
 (save, offer, Ctrl+V, restore; if the clipboard carries `x-kde-passwordManagerHint: secret`, the text is typed
 instead), otherwise through dictate's own virtual keyboard. Terminals (`actions.terminal_classes`) are never pasted
 into, because pasted multi-line text could run commands; line breaks go there as Return, elsewhere as Shift+Return
-(chat fields where Enter sends). `type` always types; `typing.keyboard_only_app_ids` lists programs that never get the
-input method.
+(chat fields where Enter sends). A text with line breaks takes one way as a whole, so that no break can land behind the
+line that follows it: outside terminals it is pasted (or typed) even if the field has an input method. `type` always types
+what does not go through the input method; `typing.keyboard_only_app_ids` lists programs that never get the input method.
+If niri does not answer, the target is unknown and a text with line breaks is typed; if it falls silent during an output,
+the output stops at the next check of the focus and says so.
 
 **Paste the last dictation again** (`Mod+Alt+E`, or `dictate-ui paste-last`): types or pastes the last finished dictation
 once more through the same path, for example after the focus was in the wrong window. The text is kept only in the memory
@@ -622,7 +627,9 @@ profile preselected.
 It runs in a separate program, `dictate-diagnose`, which starts on first use through its socket unit
 (`systemctl --user enable --now dictate-diagnose.socket`; from source, copy `systemd/dictate-diagnose.socket` and
 `systemd/dictate-diagnose.service` to `~/.config/systemd/user/` first). Without it the panel says that `dictate-diagnose` is
-not installed, not enabled or not running, and names the command that fixes it. The panel, a program of its own
+not installed, not enabled or not running, and names the command that fixes it. If one of the two programs is missing next to
+`dictate-ui`, a notice names it. One case stays silent: niri starts `dictate-diagnose` for the key itself and shows no error,
+so if `Mod+Shift+I` does nothing at all, install `dictate-diagnose`. The panel, a program of its own
 (`dictate-diagnose-panel`, started by the overlay), talks to it directly and needs no running daemon. Another configuration
 file than the default one needs an instance of its own: `dictate-diagnose serve --config FILE --socket PATH` and
 `DICTATE_DIAGNOSE_SOCKET=PATH` for `dictate-ui` (and for a daemon started with `--config FILE`).

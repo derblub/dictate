@@ -438,7 +438,7 @@ fn handle_msg(this: &Shared, msg: Msg) {
                 a.act_origin = None;
                 drop(a);
                 info!("{name}: panel process exited before connecting");
-                notice(this, format!("{} exited before opening", capital(name)), NoticeKind::Info);
+                notice(this, format!("{} ended before it opened. The reason is in the log: journalctl --user -u dictate-ui", capital(name)), NoticeKind::Info);
             }
         }
         Msg::TicketExpired(pid) => {
@@ -1214,19 +1214,15 @@ fn start_panel(this: &Shared, mut start: Start) {
                 let _ = tx.try_send(Msg::TicketExpired(pid));
             });
         }
-        Err(_) => {
+        Err(e) => {
             a.act_origin = None;
             drop(a);
-            notice(
-                this,
-                match kind {
-                    Kind::Actions => "Cannot start text actions. Install dictate-actions and dictate-actions-panel.",
-                    Kind::Palette => "Cannot start the command palette. Install dictate-palette and dictate-palette-panel.",
-                    Kind::Diagnose => "Cannot start the diagnosis. Install dictate-diagnose and dictate-diagnose-panel.",
-                }
-                .into(),
-                NoticeKind::Info,
-            );
+            let name = panel_name(Some(kind));
+            match &e {
+                launch::LaunchError::Missing(names) => warn!("{name}: not opened, missing next to dictate-ui: {}", names.join(", ")),
+                launch::LaunchError::Io(e) => warn!("{name}: not opened: {e}"),
+            }
+            notice(this, e.notice(name), NoticeKind::Error);
         }
     }
 }

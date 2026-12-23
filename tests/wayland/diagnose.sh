@@ -347,6 +347,26 @@ nested_wait 5 panel_down
 sleep 0.5
 check "boot hint (shortcut): does not come back" overlay_down
 
-# Für lock.sh: Oberfläche mit den echten Zeiten, ohne Antwortdatei
+# --- D13. Incomplete installation (block 11c): the overlay names the missing program, and how to install it --------------
 rm -f "$D/boot_hint"
-restart_ui boot-shortcut || bad "diagnose: restart dictate-ui for lock.sh"
+UI_FULL=$UI
+mkdir -p "$D/partial"
+cp "$UI_FULL" "$D/partial/dictate-ui"
+UI=$D/partial/dictate-ui
+restart_ui boot-shortcut || bad "missing programs: restart"
+focus dictate-test-target
+diag_key
+check "missing programs: both named" nested_wait 5 grep -q 'diagnosis: not opened, missing next to dictate-ui: dictate-diagnose, dictate-diagnose-panel' "$UI_LOG"
+check "missing programs: the notice is shown" nested_wait 3 overlay_up
+sleep 0.5 # mapped, now drawn
+nested_shot "$D/diag-missing.png"
+nested_wait 6 overlay_down
+cp "$ROOT/target/release/dictate-diagnose" "$D/partial/"
+diag_key
+check "missing programs: the window program named alone" nested_wait 5 grep -q 'diagnosis: not opened, missing next to dictate-ui: dictate-diagnose-panel$' "$UI_LOG"
+check "missing programs: no panel" panel_down
+nested_wait 6 overlay_down
+UI=$UI_FULL
+
+# Für lock.sh: Oberfläche mit den echten Zeiten, ohne Antwortdatei
+restart_ui missing-programs || bad "diagnose: restart dictate-ui for lock.sh"

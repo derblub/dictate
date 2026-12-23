@@ -1634,6 +1634,20 @@ use the documented diagnosis request before the diagnosis leaves.
         Proposal: a small download helper of its own, started by its unit, so that the daemon keeps the behaviour and loses the
         network; needed at the latest for block 13. Moving it to the settings window alone would end the automatic upgrade.
 
+### Block 11c: Follow-ups of the reviews of #111 and #112
+
+Two pull requests: fixes (this section's first list), then the download of the Parakeet encoder out of the daemon.
+
+- **Fixes (24.12.2026):** a text with line breaks takes one way (`tests/wayland/order.sh`: on `main` a busy field got the
+  wrong order in 5 of 5 runs, also when niri answered in time); `RestartMode=direct` in `dictate.service`; notices that
+  name a missing program; the key of `V` carries no other character.
+- **Moved here from block 13:** both PKGBUILDs install `dictate-text` and the socket and service units of the four tools, and
+  the install notes name the sockets. Nothing is enabled or published. The split into separate packages stays in block 13.
+- **Open, measured, not changed:** a program under XWayland reads keys with the map that is current when it gets to them. A
+  typed text with more than 47 different characters changes the map on the way, and such a program then shows wrong characters
+  (960 characters, 20 maps: wrong in 3 of 3 runs, right in a Wayland window). It concerns only typed text (terminals such as
+  xterm, `typing.output = "type"`), not pasted text.
+
 ### Block 12: Configuration split and migration
 
 - **Goal:** one versioned file per program (`schema_version = 2`): `~/.config/dictate/dictate.toml` (dictation),
@@ -1681,10 +1695,8 @@ use the documented diagnosis request before the diagnosis leaves.
   (D6) belongs to no package, each tool package reads it; CI builds CPU dictation, CUDA dictation
   (build only) and the tools; the release workflow attaches one source tarball and per program a checksum list, so
   each AUR recipe can pin its own source.
-- **From the review of 10b-2:** the PKGBUILDs install the binary of `dictate-palette` but no units (nor do they for
-  `dictate-text` and `dictate-actions`: they ship only `dictate.service` and `dictate-ui.service`). This block puts the
-  units of all three tools into the packages (`sed` of `ExecStart` to `/usr/bin` with the check of the existing loop), and
-  removes the "copy the units from the repository" step from the `CHANGELOG.md` entries and the README.
+- **From the review of 10b-2:** the PKGBUILDs had no units of the tools. Done in block 11c for all four (`sed` of `ExecStart` to
+  `/usr/bin` with the check of the existing loop, and `dictate-text` itself). Left here: the split into packages of their own.
 - **Files:** `systemd/*.service`, `docs/systemd-hardening.md`, `packaging/aur/**`, `.github/workflows/ci.yml`,
   `docs/agents/release.md`, `README.md` (install section), `CHANGELOG.md`.
 - **Acceptance:** `systemd-analyze` score of `dictate.service` lower than before (both numbers in the PR); each PKGBUILD

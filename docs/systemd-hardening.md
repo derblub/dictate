@@ -116,10 +116,9 @@ StateDirectory --drop StateDirectoryMode` ends with 1), without `InaccessiblePat
 and nothing else), `pal_frecency_clear` and the refusal of another configuration file answer as without the unit, and the 9 tests
 of the server (`server::`, the examples of `docs/interfaces/palette.jsonl` among them) pass in the unit. The unit starts no program: the window and the commands the palette
 chooses run in the child of `dictate-ui.service` (`dictate-palette-panel`, since block 10c-2: `dictate-ui` launches it through `dictate-palette open --from-overlay`, which replaces itself with the panel, so the panel keeps the hardening of the overlay's unit and runs no short command or niri spawn the overlay did not run before). The panel runs the launch command of an application (`argv` of a desktop entry) that the palette names; it cannot check it (no file I/O in its sources), so **the palette is trusted for argv**: a compromised `dictate-palette` could name a shell as the program. The panel starts the program only through the session's search path, as separate arguments and never through a shell (`docs/interfaces/palette.md`); this is the residual risk that the security review of block 10c-2 looks at. The same two remaining limits as for
-`dictate-text` apply (key file outside `%t` and `/tmp`, abstract sockets reachable). The unit files are in the repository; since block 10b-2 `scripts/install.sh` and the
-AUR packages install the program `dictate-palette` and no unit, as for `dictate-text` and `dictate-actions` (the packages ship
-only `dictate.service` and `dictate-ui.service` so far); the user copies the two units from the repository as the README says
-(nothing installs or enables a unit by itself).
+`dictate-text` apply (key file outside `%t` and `/tmp`, abstract sockets reachable). The unit files are in the repository; `scripts/install.sh` installs
+the programs and no unit, the user copies the units from the repository as the README says; the AUR packages install the units of
+all four tools as well (block 11c). Nothing enables a unit by itself.
 
 **`dictate-diagnose.service`** (with `dictate-diagnose.socket`, phase 1, block 11a) runs the Linux diagnosis. It is **not**
 hardened like the three programs above, on purpose: its probes (`systemctl`, `journalctl`, `ss`, `findmnt`, `docker`, …) are its
@@ -130,6 +129,10 @@ during a call, the API key), and these lines of its own:
 
 - `PartOf=dictate.service` (block 11b, review of PR 111): stopping or restarting dictation stops the program and with it a
   report in its memory. It does not start the program and does not tie it to a running dictation: the socket still starts it.
+  An automatic restart after a crash would end it too, every two seconds in a crash loop. `RestartMode=direct` in
+  `dictate.service` (block 11c, systemd 254 or newer) keeps such a restart from passing through "inactive", so the diagnosis
+  survives it, and with it a report, which the panel and the overlay still delete. `tests/systemd/restart_loop.py` shows both
+  in a user manager of its own.
 - `StateDirectory=dictate-diagnose` with `StateDirectoryMode=0700`: the folder of `diagnose.json` (the id of the boot last
   checked for the hint). A folder of its own for the reasons given for the palette. The option changes no view of the system
   in a user manager; it only creates the folder.
