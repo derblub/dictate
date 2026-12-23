@@ -62,6 +62,15 @@ All notable changes to this project are documented here. The format follows
   dictate.service`): the palette can now be used without the daemon, and only the daemon moves the counts from
   `~/.local/state/dictate/frecency.json`.
 
+- The command palette's window is a program of its own, `dictate-palette-panel`: `Mod+Alt+Space` now runs
+  `dictate-palette open`, which asks the overlay, and the overlay starts the window (with a ticket, as for the text actions)
+  and only serves its session on `ui.sock`; the window asks `dictate-palette` directly and runs what you choose. The built-in
+  window and the short commands are gone from `dictate-ui`. The new binary is installed by `scripts/install.sh` and the AUR
+  packages next to `dictate-palette`; `niri/dictate-binds.kdl` has the new key (copy the file again, `dictate-ui palette`
+  still works for the transition release). Details: the voice of the hold-to-talk shortcut reaches the palette only once its
+  window is verified, a cleared history stays cleared when the daemon moves an old one, and a relative
+  `DICTATE_PALETTE_SOCKET` is refused.
+
 - Building from source: `dictate-ui`, `dictate-hotkey` and `dictate-settings` are packages of their own in the workspace
   (under `crates/`), and the Cargo features `gui` and `ui` are gone. `cargo build --release` still builds all four
   programs, and the binary names and the units are the same. `scripts/install.sh` installs all four with one feature set (`--cuda`

@@ -193,6 +193,11 @@ impl Sessions {
         self.link.is_open()
     }
 
+    /// The kind of the open session
+    pub fn kind(&self) -> Option<crate::ui::panel_link::Kind> {
+        self.link.kind()
+    }
+
     /// Admit a `panel_open` against the pending launch ticket before changing session state, then handle `m`.
     /// Returns the opened session id (so the caller can arm its window deadline) and the remaining effects.
     pub fn admit(&mut self, ticket: &mut Option<crate::launch::Ticket>, m: LinkMsg, own_open: bool, locked: bool) -> (Option<u64>, Vec<Effect>) {

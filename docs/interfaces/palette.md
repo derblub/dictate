@@ -3,10 +3,11 @@
 `dictate-palette` is the separate program behind the command palette (phase 1, block 10b of
 `PLAN-phase-1-core-split.md`): it resolves what the user typed against the windows, workspaces, applications, projects
 and settings of the session, asks a model when the local resolving finds nothing, and counts what the user chose
-(frecency). In this release only the daemon of dictation (and, after a handoff from the palette's own window, the overlay's
-`pal_chosen`) talks to its socket: the overlay and the settings window still send the five requests to the dictation
-socket, which forwards them. The overlay serves the palette window's session on `ui.sock` ([below](#the-panel-session-on-uisock));
-the window itself, and with it direct use of the program's socket for the other requests, come with block 10c-2. The example lines are in [palette.jsonl](palette.jsonl),
+(frecency). The palette's window, `dictate-palette-panel` (block 10c-2), talks to the program's socket directly for
+`pal_resolve`, `pal_ask` and `pal_chosen`, as the overlay does for the `pal_chosen` of a handoff; the settings window still
+sends `pal_sources_refresh` and `pal_frecency_clear` to the dictation socket, which forwards them (and, during the transition
+release, the other three too). The overlay serves the palette window's session on `ui.sock` ([below](#the-panel-session-on-uisock)).
+The example lines are in [palette.jsonl](palette.jsonl),
 and both sides test against them: `crates/dictate-palette/src/server/tests.rs` runs every example against the program
 (and a mock provider for the AI path), `tests/daemon_palette.rs` runs the same examples through dictation's forward.
 
@@ -163,3 +164,33 @@ actions ([actions.md](actions.md#the-panel-session-on-uisock)). The differences:
 - The examples with `"socket": "ui.sock"` in [palette.jsonl](palette.jsonl) are run against the overlay's server by the
   tests of `dictate-ui` (`panel_link/tests.rs`); the tests of the program and of dictation's forward skip them. A step
   `{"push": EVENT}` makes the overlay push `EVENT` and expects exactly that line.
+
+## The window of the palette (`dictate-palette-panel`)
+
+- **Start.** The key binding is `dictate-palette open`, which only relays to the overlay (`dictate-ui palette`); the
+  overlay launches `dictate-palette open --from-overlay [--fake-programs DIR]`, which replaces itself (`execv`, the process
+  id stays) with `dictate-palette-panel` next to it. Any other form of `open` is refused with exit code 2.
+- **Order.** The panel reads its ticket from stdin, asks niri for the focused window and the context (windows and
+  workspaces) while its own window is not mapped, builds the window hidden, sends `panel_open`, presents the window after
+  the admission and sends `shown`. A panel that loses the focus, or is asked to close, sends `leaving` first and then ends
+  its session.
+- **Where the program is.** One resolver for the daemon, the overlay and the panel (`dictate_socket::client`): the
+  override `DICTATE_PALETTE_SOCKET` must be an absolute path (a relative one is refused with
+  `DICTATE_PALETTE_SOCKET is not an absolute path`, and nothing is sent), else `$XDG_RUNTIME_DIR/dictate-palette.sock`. A request
+  to the program of the session carries `config` (the file that the caller uses, `~/.config/dictate/config.toml` by
+  default), and the program refuses another one; a program that an override named reads its own file. A reply is read up to
+  4 MiB and until one deadline; the uid of the process behind the socket is checked before anything is sent.
+- **The argv of a desktop entry is trusted.** The reply of `pal_resolve` carries the launch command of an application
+  (`target.argv`, from the `Exec` line of its desktop entry). The panel runs it and cannot check it: it reads no desktop
+  entry and no file (`deny-src std::fs` in `scripts/deps-policy.txt`), so the program is trusted for that argv, as it is for
+  the target of every other intent. What the panel does with it is fixed and tested (`the_argv_of_the_palette_is_run_as_given_and_never_interpreted`):
+  `argv[0]` is resolved through the session's search path only (`dictate_gtk_kit::programs`: a name or an absolute path, never
+  `./x` or `a/../b`) into an absolute executable; every other element stays one element, never joined, quoted or expanded; no
+  shell is started and nothing becomes `-c`. A program that is a shell and sits in the search path runs like any other
+  program; the residual risk is that a compromised `dictate-palette` can name one.
+- **The meta of `panel_open`.** The reply to a palette session carries `lock_off` and no `source`: the palette reads no text.
+- **Frecency.** `pal_frecency_clear` leaves an empty document `{"version":1,"entries":{}}` in the palette's folder
+  and does not remove the file, so the migration of the daemon (which moves an old copy only where the target is missing)
+  cannot bring an old history back. A first write with no file creates it without replacing anything (`write_new`); if the
+  migration won in the meantime, its counts are loaded and the choice is added to them. A link in the place of the file is
+  not followed when it is read (`O_NOFOLLOW`): the history starts empty and the next write replaces the link.

@@ -253,7 +253,7 @@ async fn events(mut ui: PanelUi, rx: async_channel::Receiver<Msg>, jobs: mpsc::S
     let mut pal = CmdPal::new();
     let mut ctx = context;
     let mut interrupt: Option<Interrupt> = None;
-    let mut timer: Option<glib::SourceId> = None;
+    let mut timer = Deadline::default();
     let mut running: u32 = 0;
     let mut opened = false;
     let tx = ui.tx.clone();
@@ -380,21 +380,42 @@ async fn events(mut ui: PanelUi, rx: async_channel::Receiver<Msg>, jobs: mpsc::S
                 return interrupt;
             }
         }
-        if let Some(old) = timer.take() {
-            old.remove();
-        }
+        timer.cancel();
         if !pal.is_open() && running == 0 {
             break;
         }
         if let Some(at) = pal.next_deadline() {
-            let t2 = tx.clone();
-            timer = Some(glib::timeout_add_local_once(at.saturating_duration_since(Instant::now()), move || {
-                let _ = t2.try_send(Msg::Timer);
-            }));
+            timer.arm(at.saturating_duration_since(Instant::now()), &tx);
         }
     }
     let _ = jobs.send(Job::Close);
     interrupt
+}
+
+/// The timer of the automaton's next deadline (`Msg::Timer`), at most one. A source that fired is gone, and removing a
+/// source that is gone panics in glib: `cancel` removes only one that has not fired
+#[derive(Default)]
+struct Deadline(Option<(glib::SourceId, std::rc::Rc<std::cell::Cell<bool>>)>);
+
+impl Deadline {
+    fn arm(&mut self, after: Duration, tx: &async_channel::Sender<Msg>) {
+        self.cancel();
+        let (tx, fired) = (tx.clone(), std::rc::Rc::new(std::cell::Cell::new(false)));
+        let seen = fired.clone();
+        let id = glib::timeout_add_local_once(after, move || {
+            seen.set(true);
+            let _ = tx.try_send(Msg::Timer);
+        });
+        self.0 = Some((id, fired));
+    }
+
+    fn cancel(&mut self) {
+        if let Some((id, fired)) = self.0.take() {
+            if !fired.get() {
+                id.remove();
+            }
+        }
+    }
 }
 
 /// The search path of the programs that the palette's commands run: the one of the session, or in a test run
@@ -522,6 +543,31 @@ mod tests {
         route_event(&mut p, UiEv::Tick, Instant::now(), &mut jobs);
         route_event(&mut p, UiEv::Hover(None), Instant::now(), &mut jobs);
         assert!(jobs.is_empty());
+    }
+
+    /// A deadline that fired is not removed again (glib panics on the id of a source that is gone): the screenshot's
+    /// `panel not repainted in time` is such a deadline, and the next event used to cancel it
+    #[test]
+    fn a_deadline_that_fired_is_cancelled_without_a_panic() {
+        let (tx, rx) = async_channel::unbounded();
+        // `timeout_add_local_once` attaches to the default context of the process
+        let ctx = glib::MainContext::default();
+        let _owner = ctx.acquire().expect("the default main context");
+        {
+            let mut d = Deadline::default();
+            d.arm(Duration::from_millis(1), &tx);
+            while rx.is_empty() {
+                ctx.iteration(true);
+            }
+            assert!(matches!(rx.try_recv(), Ok(Msg::Timer)));
+            d.cancel();
+            d.cancel();
+            // one that has not fired is removed, and is replaced by the next
+            d.arm(Duration::from_secs(60), &tx);
+            d.arm(Duration::from_secs(60), &tx);
+            d.cancel();
+            assert!(rx.is_empty());
+        }
     }
 
     /// N7: the callback of the link only hands the event to the main loop (`try_send`); it never waits for the window

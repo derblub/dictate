@@ -1290,9 +1290,10 @@ fn session_closed_for_own_panel(this: &Shared, what: &str) -> bool {
         this.borrow_mut().act_origin = None;
         return true;
     }
+    let kind = this.borrow().sessions.kind();
     let (open, effects) = this.borrow_mut().sessions.own_panel_asked();
     if open {
-        info!("{what}: the text actions panel is open, closing it");
+        info!("{what}: the {} is open, closing it", if kind == Some(Kind::Palette) { "command palette" } else { "text actions panel" });
     }
     apply_link(this, effects);
     open
@@ -1702,6 +1703,8 @@ mod tests {
         assert!(locked[at..].contains("apply_link(this, effects)"), "the effects of the lock are carried out");
         // a panel of the overlay ends it (one panel at a time)
         assert!(body("session_closed_for_own_panel").contains("sessions.own_panel_asked()"));
+        // the log names the panel of the session that is closed (a palette is no text actions panel)
+        assert!(body("session_closed_for_own_panel").contains("\"command palette\""));
         // `panel_open` is admitted against the launch ticket with the state of the overlay: its own panels and the lock
         let msg = body("link_msg");
         assert!(

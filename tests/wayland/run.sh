@@ -22,7 +22,6 @@
 # PID/Prozessgruppe, auch bei Abbruch (trap).
 #
 # Aufruf: tests/wayland/run.sh (nach `cargo build --release --bin dictate-ui --bin dictate-hotkey` und dem Bau des Injektors)
-#   DICTATE_WL_ONLY=a,b     nur diese Abschnitte nach den Grundtests (output, actions, diagnose, palette, lock, media, first_start, logout)
 #   DICTATE_UI_UNDER_UNIT=1 dictate-ui unter der Härtung von systemd/dictate-ui.service (docs/systemd-hardening.md)
 #   DICTATE_TEST_LOGS=DIR   Logs dorthin kopieren (Vorgabe $DICTATE_TEST_ROOT/logs/wl-test, Testordner aus
 #                           scripts/test-root.sh)
@@ -48,10 +47,6 @@ check() { # NAME CMD...: ok, wenn CMD gelingt
     shift
     if "$@"; then ok "$name"; else bad "$name"; fi
 }
-
-# DICTATE_WL_ONLY=palette,lock runs only these sections after the basic ones (output, actions, diagnose, palette, lock, media,
-# first_start, logout), to iterate on one of them; the check step always runs all of them
-section() { [[ -z ${DICTATE_WL_ONLY:-} || ,$DICTATE_WL_ONLY, == *,$1,* ]]; }
 
 MOCK_PID=""
 UI_PID=""
@@ -342,35 +337,35 @@ check "first instance keeps its socket" test -S "$NESTED_RT/dictate/ui.sock"
 
 # --- 11.–20. Textausgabe (W2) ---------------------------------------------------------------------------------
 # shellcheck source=output.sh
-section output && source "$HERE/output.sh"
+source "$HERE/output.sh"
 
 # --- 21.–26. Textaktionen (W3) ---------------------------------------------------------------------------------
 # shellcheck source=actions.sh
-section actions && source "$HERE/actions.sh"
+source "$HERE/actions.sh"
 
 # --- D1.–D12. Diagnose-Panel und Boot-Hinweis (W4) ---------------------------------------------------------------
 # shellcheck source=diagnose.sh
-section diagnose && source "$HERE/diagnose.sh"
+source "$HERE/diagnose.sh"
 
 # --- P1.–P27. Befehlspalette (W5) ------------------------------------------------------------------------------------
 # shellcheck source=palette.sh
-section palette && source "$HERE/palette.sh"
+source "$HERE/palette.sh"
 
 # --- 27.–33. Sperre (W3c, Diagnose W4, Palette W5) ----------------------------------------------------------------
 # shellcheck source=lock.sh
-section lock && source "$HERE/lock.sh"
+source "$HERE/lock.sh"
 
 # --- M1.–M12. Medien pausieren (F2) ----------------------------------------------------------------------------------
 # shellcheck source=media.sh
-section media && source "$HERE/media.sh"
+source "$HERE/media.sh"
 
 # --- E3a. Geführter Erststart (Hinweis im Overlay + Mod+E/Mod+Shift+E -> dictate-settings --page model) ------------
 # shellcheck source=first_start.sh
-section first_start && source "$HERE/first_start.sh"
+source "$HERE/first_start.sh"
 
 # --- P28. Abmelden (W5): beendet das verschachtelte niri, darum zuletzt ---------------------------------------------------
 # shellcheck source=logout.sh
-section logout && source "$HERE/logout.sh"
+source "$HERE/logout.sh"
 
 # --- 10. Nie Mitschrift, Text oder Inhalt der Zwischenablage ins Log -----------------------------------------------
 check "log: no transcript, final text or clipboard content" bash -c "! grep -h -e 'Testsatz' -e 'Umlauten' -e 'Grüße' -e 'Zweite Zeile' -e 'DICTATE-PRIVACY-MARKER-7f3a' -e 'Eingefügt' -e 'Passwort123' -e 'alte Zwischenablage' -e 'echo eins' -e 'abcdefghij' -e 'danach' -e 'Während des Sicherns' -e 'Neben dem Passwort' -e 'Über X' -e 'Markierter Text' -e 'Alter Text' -e 'Ersetzter Text' -e 'Erklärung' -e 'Antwortliste' -e 'ls -l /tmp' '$D'/ui*.log"
