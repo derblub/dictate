@@ -17,6 +17,9 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 UI="$ROOT/target/release/dictate-ui"
 [[ -x $UI ]] || { echo "FAILED: $UI is not built"; exit 1; }
+for bin in dictate-palette dictate-palette-panel; do
+    [[ -x $ROOT/target/release/$bin ]] || { echo "FAILED: $ROOT/target/release/$bin is not built"; exit 1; }
+done
 [[ -x $HERE/nested/target/debug/nested-inject ]] || { echo "FAILED: injector not built (tests/wayland/nested)"; exit 1; }
 
 # shellcheck source=nested/harness.sh
@@ -50,7 +53,7 @@ trap cleanup EXIT
 trap 'echo interrupted; exit 130' INT TERM
 
 export PATH="$ROOT/target/release:$PATH"
-unset DICTATE_ACTIONS_SOCKET DICTATE_SOCKET DICTATE_UI_SOCKET DICTATE_PALETTE
+unset DICTATE_ACTIONS_SOCKET DICTATE_SOCKET DICTATE_UI_SOCKET DICTATE_PALETTE DICTATE_PALETTE_SOCKET
 export NESTED_MODE=2600x1950 NESTED_LAYOUT=us NESTED_VARIANT=""
 # DIAG_EXTRA_KDL: weitere Regeln für Versuche (z. B. Breite je Titel); DIAG_ONLY_OPEN=1: nur öffnen und Größe melden
 export NESTED_EXTRA_KDL="include \"$ROOT/niri/dictate-binds.kdl\"
@@ -66,6 +69,7 @@ mkdir -p "$NESTED_RT/dictate" && chmod 700 "$NESTED_RT/dictate"
 python3 "$HERE/mock_daemon.py" "$NESTED_RT/dictate/control.sock" "$MOCK_LOG" 120 >"$D/mock-out.log" 2>&1 &
 MOCK_PID=$!
 nested_wait 5 test -S "$NESTED_RT/dictate/control.sock" || { echo "FAILED: mock daemon"; exit 1; }
+nested_wait 5 test -S "$NESTED_RT/dictate-palette.sock" || { echo "FAILED: mock daemon, palette socket"; exit 1; }
 nested_spawn logind env DBUS_SESSION_BUS_ADDRESS="$DBUS_SYSTEM_BUS_ADDRESS" FAKE_LOGIND_LOG="$D/logind.calls" python3 "$HERE/fake-logind"
 nested_wait 5 grep -q ready "$D/logind.log" || { echo "FAILED: fake logind"; exit 1; }
 # Programme der Palette nur aus einem leeren Ordner (L22): hier wird nichts gestartet, nie der echte Suchpfad

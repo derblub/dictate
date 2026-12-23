@@ -460,10 +460,12 @@ fn handle_msg(this: &Shared, msg: Msg) {
             }
         }
         Msg::WindowDeadline(id) => {
+            // the notice names the panel of the session that ends, not always the text actions (review of PR 110)
+            let name = panel_name(this.borrow().sessions.kind());
             let effects = this.borrow_mut().sessions.deadline(id);
             if !effects.is_empty() {
                 apply_link(this, effects);
-                notice(this, "Cannot verify the text actions window".into(), NoticeKind::Info);
+                notice(this, format!("Cannot verify the {name} window"), NoticeKind::Info);
             }
         }
         Msg::FieldText(t) => {
@@ -497,6 +499,16 @@ fn handle_msg(this: &Shared, msg: Msg) {
                 tracing::debug!(target: "dictate_capture", stage = "ui_dispatch");
             }
             info!("shortcut {}", c.name());
+            // Decided before the hold state changes: a refused start leaves no polling, no latch and no release that
+            // could stop anything later. A recording that runs is stopped by the same shortcut (review of PR 110, 3)
+            if matches!(c, UiCmd::Hold | UiCmd::Toggle) && {
+                let a = this.borrow();
+                recording_start_refused(palette_not_ready(&a), recording_runs(&a))
+            } {
+                info!("palette: recording not started, the window is not verified yet");
+                notice(this, "Command palette is not ready yet".into(), NoticeKind::Info);
+                return;
+            }
             let outs = {
                 let mut a = this.borrow_mut();
                 match c {
@@ -1046,19 +1058,29 @@ fn boot_answer(this: &Shared, ans: boot_hint::Answer) {
     }
 }
 
+/// A palette whose window is not verified yet takes no recording, and the output is blocked while its session is open: a
+/// recording that would start now belongs to nobody (review of 10c-1, N1). A recording that already runs is not refused:
+/// the shortcut that stops it must always get through, or the microphone stays on (review of PR 110, finding 3)
+fn recording_start_refused(palette_not_ready: bool, recording_runs: bool) -> bool {
+    palette_not_ready && !recording_runs
+}
+
+/// The palette is on its way (its launch ticket is not redeemed yet) or its window is not verified yet
+fn palette_not_ready(a: &App) -> bool {
+    a.sessions.palette_pending() || a.ticket.as_ref().is_some_and(|t| t.start.kind == Kind::Palette)
+}
+
+/// Does a recording run, or is one asked for (the keys are polled, a latched fallback)? The daemon state may lag behind a
+/// start that was just sent
+fn recording_runs(a: &App) -> bool {
+    a.state != State::Idle || a.hold.polling() || a.hold.latched()
+}
+
 /// Folgen der Haltelogik ausführen
 fn apply(this: &Shared, outs: Vec<Out>) {
     for o in outs {
         match o {
             Out::Daemon(c) => {
-                // a palette whose window is not verified yet takes no recording, and the output is blocked while its session
-                // is open: no recording starts for nobody (review of 10c-1, N1)
-                let pending = matches!(c, DaemonCmd::Start | DaemonCmd::Toggle) && this.borrow().sessions.palette_pending();
-                if pending {
-                    info!("palette: recording not started, the window is not verified yet");
-                    notice(this, "Command palette is not ready yet".into(), NoticeKind::Info);
-                    continue;
-                }
                 let mut a = this.borrow_mut();
                 let a = &mut *a;
                 // Mod+E bei offener Palette: die Aufnahme gehört ihrer Eingabezeile, wenn gerade keine läuft (L23, L32)
@@ -1594,7 +1616,14 @@ fn schedule_diag(this: &Shared) {
 /// (`dictate-palette open --from-overlay`, `kind = "palette"` on `ui.sock`), unless the session is locked. The panel
 /// captures the focus and the context itself, before its window is mapped
 fn palette_key(this: &Shared) {
-    if session_closed_for_own_panel(this, "palette") {
+    // a palette whose window is gone and that only waits for the result of a command is no window to close: the key opens
+    // the next one at once instead of closing an invisible session (review of PR 110, finding 2)
+    let leaving = this.borrow().sessions.palette_leaving();
+    if leaving {
+        info!("palette: the previous one only waits for a command, ending it");
+        let (_, effects) = this.borrow_mut().sessions.own_panel_asked();
+        apply_link(this, effects);
+    } else if session_closed_for_own_panel(this, "palette") {
         return;
     }
     if this.borrow().diag.is_open() {
@@ -1728,6 +1757,8 @@ mod tests {
         // block 10c-1: the notices name the panel of the ticket (text actions or command palette), each with its own text
         assert!(dispatch.contains("Msg::TicketExpired(pid)") && dispatch.contains("did not start in time"));
         assert!(dispatch.contains("exited before opening"));
+        // review of PR 110: the window deadline names the panel of the session, not always the text actions
+        assert!(dispatch.contains("Cannot verify the {name} window") && !dispatch.contains("Cannot verify the text actions window"));
         assert!(dispatch.contains("panel_name(a.ticket.as_ref().map(|t| t.start.kind))"));
         assert_eq!(
             (super::panel_name(Some(Kind::Actions)), super::panel_name(Some(Kind::Palette)), super::panel_name(None)),
@@ -1750,11 +1781,29 @@ mod tests {
         // the shortcut starts the palette's panel with the ticket, like the text actions' one
         let key = body("palette_key");
         assert!(key.contains("session_closed_for_own_panel(this, \"palette\")") && key.contains("Kind::Palette"));
+        assert!(key.contains("sessions.palette_leaving()"), "an invisible palette is no window to close");
         assert!(body("pal_takes_voice").contains("a.sessions.takes_voice()"));
         assert!(body("start_panel").contains("complete_meta(&mut start,"));
         // review of 10c-1, N1: no recording starts for a palette whose window is not verified; it says so
-        let apply_body = body("apply");
-        assert!(apply_body.contains("sessions.palette_pending()") && apply_body.contains("Command palette is not ready yet"));
+        // review of PR 110, finding 3: the decision is made before the hold state changes, and never for a recording that runs
+        let dispatch = body("handle_msg");
+        let refusal = dispatch.find("recording_start_refused(").expect("the refusal is in the dispatch");
+        assert!(refusal < dispatch.find("a.hold.press(").unwrap() && refusal < dispatch.find("a.hold.toggle()").unwrap());
+        assert!(dispatch.contains("Command palette is not ready yet"));
+        assert!(!body("apply").contains("palette_pending"), "apply decides nothing about the palette any more");
+        assert!(body("palette_not_ready").contains("sessions.palette_pending()") && body("palette_not_ready").contains("Kind::Palette"));
+        assert!(body("recording_runs").contains("State::Idle") && body("recording_runs").contains("hold.polling()"));
+    }
+
+    /// Review of PR 110, finding 3: the refusal covers only a start; a recording that runs (or is being asked for) is
+    /// stopped by the shortcut while the palette opens or its window is not verified yet
+    #[test]
+    fn a_shortcut_that_stops_a_recording_is_never_refused_for_the_palette() {
+        use super::recording_start_refused as refused;
+        assert!(refused(true, false), "a start for a palette that is not ready");
+        assert!(!refused(true, true), "the stop of a recording that runs");
+        assert!(!refused(false, false), "no palette on its way");
+        assert!(!refused(false, true));
     }
 
     /// Review of 10c-1, N8: the reply of `panel_open` to a palette carries no `source`; the text actions' one still does

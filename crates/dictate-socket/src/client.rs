@@ -214,8 +214,15 @@ pub const CHOSEN_WAIT: Duration = Duration::from_secs(2);
 pub fn record_chosen(ep: &Endpoint, intent: &str, target_id: &str) -> Result<(), &'static str> {
     let mut req = serde_json::json!({"cmd": "pal_chosen", "intent": intent, "target_id": target_id});
     ep.name_config(&mut req);
-    let r = exchange_as(ep.socket.path(), &req, CHOSEN_WAIT, None, crate::own_uid(), None);
-    crate::panel::wipe_value(&mut req);
+    let path = ep.socket.path().to_path_buf();
+    // the whole exchange has one deadline: the connect and the write come before the read deadline of `exchange_as`, and
+    // a socket whose queue is full blocks both (review of PR 110, finding 6). The request is wiped by the thread
+    let r = within(CHOSEN_WAIT, move || {
+        let r = exchange_as(&path, &req, CHOSEN_WAIT, None, crate::own_uid(), None);
+        crate::panel::wipe_value(&mut req);
+        r
+    })
+    .unwrap_or(Err(ClientErr::NoAnswer));
     match r {
         Ok(mut v) => {
             let ok = v["ok"] == true;
@@ -230,6 +237,20 @@ pub fn record_chosen(ep: &Endpoint, intent: &str, target_id: &str) -> Result<(),
         Err(ClientErr::Missing | ClientErr::NotRunning) => Err("dictate-palette not running"),
         Err(_) => Err("cannot reach dictate-palette"),
     }
+}
+
+/// Runs `f` on a thread of its own and waits at most `wait` for its result: `None` when it is not done by then (the thread
+/// is left to end by itself; what it holds is wiped by `f`). For the steps that have no deadline of their own, such as the
+/// connect to a socket whose queue is full
+pub fn within<T: Send + 'static>(wait: Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("socket-bounded".into())
+        .spawn(move || {
+            let _ = tx.send(f());
+        })
+        .ok()?;
+    rx.recv_timeout(wait).ok()
 }
 
 /// [`exchange_as`] on a connection that [`connect`] made (the caller may keep a clone of it to hang up from another
@@ -369,6 +390,11 @@ impl Lines {
         let mut chunk = vec![0u8; 8192];
         let r = loop {
             if let Some(end) = self.buf.iter().position(|&b| b == b'\n') {
+                // the end of the line may arrive in the same block as the bytes that make it too long: the line counts,
+                // not only the buffer (review of PR 110, finding 6)
+                if end > MAX_REPLY {
+                    break Err(ClientErr::Other("the answer is too long".into()));
+                }
                 let line = self.buf[..end].to_vec();
                 let rest = self.buf[end + 1..].to_vec();
                 dictate_guard::wipe_bytes(&mut self.buf);
@@ -605,6 +631,32 @@ mod tests {
         assert_eq!(r, Err(ClientErr::Other("the answer is too long".into())));
         t.join().unwrap();
 
+        // review of PR 110, finding 6: the end of the line may come in the same block as the bytes that make it too
+        // long. A line of exactly `MAX_REPLY` bytes is the largest that is read; one byte more is refused, however the
+        // newline and what follows it are cut into blocks
+        let line_of = |n: usize| -> Vec<u8> {
+            let head = b"{\"ok\":true,\"pad\":\"";
+            let tail = b"\"}";
+            let mut v = head.to_vec();
+            v.extend(std::iter::repeat_n(b'a', n - head.len() - tail.len()));
+            v.extend_from_slice(tail);
+            assert_eq!(v.len(), n);
+            v
+        };
+        for (extra, ok) in [(0usize, true), (1, false), (5, false)] {
+            let mut bytes = line_of(MAX_REPLY + extra);
+            bytes.push(b'\n');
+            bytes.extend_from_slice(b"more bytes behind the line that arrive with its end");
+            let (sock, _dir, t) = raw_program("reply-limit-edge", vec![bytes], Duration::from_secs(20));
+            let r = exchange_as(&sock, &json!({"cmd": "pal_resolve"}), Duration::from_secs(20), None, crate::own_uid(), None);
+            if ok {
+                assert_eq!(r.map(|v| v["ok"].clone()), Ok(json!(true)), "{extra}");
+            } else {
+                assert_eq!(r, Err(ClientErr::Other("the answer is too long".into())), "{extra}");
+            }
+            t.join().unwrap();
+        }
+
         // short `delta` lines over the limit together are fine: the limit is per line
         let line = format!("{{\"delta\":\"{}\"}}\n", "d".repeat(1000));
         let n = MAX_REPLY / line.len() + 8;
@@ -619,6 +671,31 @@ mod tests {
         let r = exchange_as(&sock, &json!({"cmd": "act_run"}), Duration::from_secs(20), None, crate::own_uid(), Some(&mut relay));
         assert_eq!(r, Ok(json!({"ok": true})));
         assert_eq!(relayed, n);
+        t.join().unwrap();
+    }
+
+    /// Review of PR 110, finding 6: a step without a deadline of its own does not hold the caller past `wait`
+    #[test]
+    fn a_step_that_hangs_is_given_up_at_the_deadline() {
+        let started = Instant::now();
+        let r = within(Duration::from_millis(100), || {
+            std::thread::sleep(Duration::from_secs(3));
+            1
+        });
+        assert_eq!(r, None);
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        assert_eq!(within(Duration::from_secs(2), || 7), Some(7));
+    }
+
+    /// Review of PR 110, finding 6: `pal_chosen` against a program that accepts and never answers ends at its own
+    /// deadline, not later
+    #[test]
+    fn recording_a_choice_is_bounded_by_its_deadline() {
+        let (sock, _dir, t) = raw_program("chosen-silent", vec![], Duration::from_secs(4));
+        let ep = Endpoint { socket: Socket::Own(sock), config: None };
+        let started = Instant::now();
+        assert_eq!(record_chosen(&ep, "launch_app", "x"), Err("no answer in time"));
+        assert!(started.elapsed() < CHOSEN_WAIT + Duration::from_secs(1), "{:?}", started.elapsed());
         t.join().unwrap();
     }
 }

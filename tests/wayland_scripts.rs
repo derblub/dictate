@@ -1,0 +1,47 @@
+// Copyright (C) 2026 Daniel Kurdoghlian
+// Pushing Pixels, Vienna <https://pushingpixels.at>
+//
+// This program is free software; you can redistribute it and/or modify it
+// under the terms of the GNU General Public License as published by the Free
+// Software Foundation; either version 3 of the License, or (at your option)
+// any later version.
+//
+// This program is distributed in the hope that it will be useful, but
+// WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+// or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+// for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, see <https://www.gnu.org/licenses>.
+//
+// Additional permission under GNU GPL version 3 section 7
+//
+// If you modify this Program, or any covered work, by linking or combining
+// it with NVIDIA CUDA (the libraries of the NVIDIA CUDA Toolkit, such as
+// libcudart, libcublas and libcublasLt, and the CUDA driver library libcuda
+// of the NVIDIA driver) (or a modified version of that library), containing
+// parts covered by the terms of the NVIDIA CUDA Toolkit End User License
+// Agreement or the NVIDIA Driver License Agreement, the licensors of this
+// Program grant you additional permission to convey the resulting work.
+
+//! The scripts that open the palette in a nested niri (review of PR 110, finding 5): the window of the palette inherits
+//! `DICTATE_PALETTE_SOCKET` from the overlay and asks that service directly. A value of the caller would send it past the
+//! mock of the script to another instance, so every such script clears the variable before it starts the overlay, and
+//! the scripts that need the two programs of the palette say so when they are not built.
+
+const SCRIPTS: [(&str, &str); 3] = [
+    ("run.sh", include_str!("wayland/run.sh")),
+    ("readme-shots.sh", include_str!("wayland/readme-shots.sh")),
+    ("diag-shots.sh", include_str!("wayland/diag-shots.sh")),
+];
+
+#[test]
+fn the_scripts_that_open_the_palette_clear_the_socket_of_the_caller_and_need_both_programs() {
+    for (name, text) in SCRIPTS {
+        let unset: Vec<&str> = text.lines().filter(|l| l.trim_start().starts_with("unset ")).collect();
+        assert!(unset.iter().any(|l| l.split_whitespace().any(|w| w == "DICTATE_PALETTE_SOCKET")), "{name} keeps a DICTATE_PALETTE_SOCKET of the caller");
+        assert!(text.contains("dictate-palette-panel"), "{name} does not require dictate-palette-panel");
+        assert!(text.contains("dictate-palette ") || text.contains("dictate-palette &&"), "{name} does not require dictate-palette");
+        assert!(text.contains("dictate-palette.sock"), "{name} does not wait for the socket of the mock palette");
+    }
+}

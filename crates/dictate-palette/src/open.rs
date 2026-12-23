@@ -38,11 +38,25 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-/// The program that takes the place of `dictate-palette open …`, and its arguments
+/// The program that takes the place of `dictate-palette open …`, and its arguments. Only [`exec_for`] makes one: the
+/// fields are private, so no caller of the library composes a program of its own and the rule against free program starts
+/// holds for the library as well as for the binary (review of PR 110)
 #[derive(Debug, PartialEq, Eq)]
 pub struct Exec {
-    pub program: OsString,
-    pub args: Vec<OsString>,
+    program: OsString,
+    args: Vec<OsString>,
+}
+
+impl Exec {
+    /// The program that takes the place of this one
+    pub fn program(&self) -> &std::ffi::OsStr {
+        &self.program
+    }
+
+    /// Its arguments
+    pub fn args(&self) -> &[OsString] {
+        &self.args
+    }
 }
 
 /// Replaces this process with `run` (`execv`: the process id stays, nothing is started next to it, and the environment and
@@ -99,6 +113,21 @@ mod tests {
             exec_for(&argv(&["open", "--from-overlay", "--fake-programs", "/tmp/fakes"]), exe),
             Some(Exec { program: "/usr/bin/dictate-palette-panel".into(), args: argv(&["--fake-programs", "/tmp/fakes"]) })
         );
+    }
+
+    /// Review of PR 110: no code outside this module can make an `Exec`; the only constructor is `exec_for`, which knows
+    /// the two sibling programs
+    #[test]
+    fn an_exec_is_made_by_exec_for_only() {
+        let src = include_str!("open.rs");
+        let code = &src[..src.find("#[cfg(test)]\nmod tests {").unwrap()];
+        assert!(!code.contains("pub program") && !code.contains("pub args"), "the fields of Exec are private");
+        assert_eq!(
+            code.matches("Exec {").count() - code.matches("impl Exec {").count() - code.matches("struct Exec {").count(),
+            3,
+            "literals only in exec_for"
+        );
+        assert!(!code.contains("pub fn new") && !code.contains("impl From"));
     }
 
     #[test]

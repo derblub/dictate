@@ -373,6 +373,9 @@ check "log: no transcript, final text or clipboard content" bash -c "! grep -h -
 check "paste-last: the text never reaches a file of dictate-ui" bash -c "! find '$XDG_STATE_HOME/dictate' '$XDG_CACHE_HOME' '$NESTED_RT/dictate' -type f -print0 2>/dev/null | xargs -0 -r grep -l -e 'Grüße' -e 'Zweite Zeile'"
 # Diagnose (W4): Bericht, Pseudonyme im Klartext, Platzhalter samt Wert, Symptom, pstore-Abbild
 check "log: no report, plain values, symptom or pstore dump" bash -c "! grep -h -e 'diagmarker' -e 'geheimhost' -e 'erika.musterfrau' -e 'musterfrau' -e 'bootet' -e 'nicht check' -e 'Kernel panic' -e 'nvidia_isr' -e 'REDACTED' -e 'host-1' -e 'user-1 ' '$D'/ui*.log"
+# Review of PR 110: the palette's requests came on the palette's socket (the panel and the overlay's `pal_chosen`), none on the
+# daemon's: a fallback to the daemon would count in the shared log of the mock as if nothing had happened
+check "palette: its requests came on dictate-palette.sock, none on the daemon's" bash -c "grep -q 'socket=palette cmd=pal_resolve' '$MOCK_LOG' && grep -q 'socket=palette cmd=pal_chosen' '$MOCK_LOG' && ! grep -q 'socket=control cmd=pal_' '$MOCK_LOG'"
 # Befehlspalette (W5): Eingaben, Anzeige der Kandidaten und Fenstertitel tragen `palmarker` (Absichten wie `reboot` stehen
 # zu Recht im Log), dazu die getippten Wörter als Eingabe
 check "log: no palette input, candidate or window title" bash -c "! grep -h -e 'palmarker' -e 'fakeapp' -e 'from-palette' -e 'Fenster der Palette' '$D'/ui*.log"

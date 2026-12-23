@@ -61,6 +61,8 @@ pub struct Programs {
     dirs: Vec<PathBuf>,
     /// Shell des Users (`SHELL`) für „Projekt öffnen“ ohne `palette.project_command`; `None` = `sh` im Suchpfad
     shell: Option<PathBuf>,
+    /// Nur Programme in den Ordnern (Testlauf mit `--fake-programs`): auch ein absoluter Pfad muss in einem von ihnen liegen
+    confined: bool,
 }
 
 fn is_executable(p: &Path) -> bool {
@@ -94,7 +96,13 @@ impl Programs {
                 out.push(d);
             }
         }
-        Programs { dirs: out, shell: None }
+        Programs { dirs: out, shell: None, confined: false }
+    }
+
+    /// Nur Programme aus den Ordnern: ein absoluter Pfad außerhalb von ihnen gilt nicht (Testläufe mit Fake-Programmen
+    /// starten so nie ein echtes Programm, das ein Test oder eine Eingabe mit seinem Pfad nennt)
+    pub fn confined(self) -> Programs {
+        Programs { confined: true, ..self }
     }
 
     /// Absoluter Pfad eines ausführbaren Programms: ein Name im Suchpfad oder ein absoluter Pfad; ein relativer Pfad
@@ -105,7 +113,10 @@ impl Programs {
         }
         if name.contains('/') {
             let p = Path::new(name);
-            return (p.is_absolute() && is_executable(p)).then(|| Exe(p.to_path_buf()));
+            let inside = !self.confined || self.dirs.iter().any(|d| p.starts_with(d));
+            // `starts_with` compares whole components, but `..` would climb out of the folder again
+            let plain = !p.components().any(|c| matches!(c, std::path::Component::ParentDir));
+            return (p.is_absolute() && inside && plain && is_executable(p)).then(|| Exe(p.to_path_buf()));
         }
         self.dirs.iter().map(|d| d.join(name)).find(|p| is_executable(p)).map(Exe)
     }
@@ -193,6 +204,24 @@ mod tests {
         assert!(p.find("to\0ol").is_none());
         assert!(p.find("../tool").is_none());
         assert!(p.find("dir/../tool").is_none(), "a relative path with a slash never counts");
+    }
+
+    /// Review of PR 110: with `--fake-programs` an absolute path counts only inside the given folders, and `..` does not
+    /// climb out of them
+    #[test]
+    fn a_confined_search_path_accepts_absolute_paths_only_inside_its_folders() {
+        let t = fakes("kit-programs-confined");
+        let other = fakes("kit-programs-confined-other");
+        let open = Programs::with_dirs([t.to_path_buf()]);
+        let shut = Programs::with_dirs([t.to_path_buf()]).confined();
+        let outside = other.join("tool").to_string_lossy().into_owned();
+        assert!(open.find(&outside).is_some(), "the session accepts an absolute path anywhere");
+        assert!(shut.find(&outside).is_none(), "a confined one does not");
+        assert_eq!(shut.find(&t.join("tool").to_string_lossy()).unwrap().path(), t.join("tool"));
+        assert_eq!(shut.find("tool").unwrap().path(), t.join("tool"));
+        let climbing = format!("{}/dir/../../{}/tool", t.to_string_lossy(), other.to_string_lossy().rsplit('/').next().unwrap());
+        assert!(shut.find(&climbing).is_none(), "{climbing}");
+        assert_ne!(open, shut);
     }
 
     #[test]

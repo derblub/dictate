@@ -69,7 +69,11 @@ All notable changes to this project are documented here. The format follows
   packages next to `dictate-palette`; `niri/dictate-binds.kdl` has the new key (copy the file again, `dictate-ui palette`
   still works for the transition release). Details: the voice of the hold-to-talk shortcut reaches the palette only once its
   window is verified, a cleared history stays cleared when the daemon moves an old one, and a relative
-  `DICTATE_PALETTE_SOCKET` is refused.
+  `DICTATE_PALETTE_SOCKET` is refused. A command that waits when the window is refused or the session ends does not run;
+  hiding the window for a command frees the dictation and the text output at once (the shortcut then opens the next
+  window); a shortcut that stops a running recording is never refused while the palette opens; the window's inputs are
+  not recalled across openings (each opening is a new program); `DICTATE_PALETTE_SOCKET` must be set for the overlay as
+  well as for the daemon when you run an instance of your own.
 
 - Building from source: `dictate-ui`, `dictate-hotkey` and `dictate-settings` are packages of their own in the workspace
   (under `crates/`), and the Cargo features `gui` and `ui` are gone. `cargo build --release` still builds all four

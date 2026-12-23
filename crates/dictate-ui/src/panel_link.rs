@@ -245,8 +245,13 @@ struct Session {
 }
 
 impl Session {
-    /// What a session of this kind frees when it ends: the text output and, for the palette, its recording
+    /// What a session of this kind frees when it ends: the text output and, for the palette, its recording. A palette that
+    /// said `leaving` freed both then (its window is gone, the session only waits for the result of a command): ending it
+    /// frees nothing a second time, or a dictation that began meanwhile would be cancelled and its output blocked again
     fn released(&self) -> Vec<Effect> {
+        if self.leaving {
+            return vec![];
+        }
         let mut out = vec![Effect::Output { blocked: false }];
         if self.kind == Kind::Palette {
             out.push(Effect::VoiceCancel);
@@ -286,6 +291,11 @@ impl PanelLink {
     /// ([`dictate_socket::panel::Event`]) to it (review of 10c-1, N1)
     pub fn takes_voice(&self) -> bool {
         self.cur.as_ref().is_some_and(|s| s.kind == Kind::Palette && !s.leaving && s.shown == Shown::Done)
+    }
+
+    /// Is the open session a palette whose panel said `leaving` (its window is gone, it waits for a command)?
+    pub fn palette_leaving(&self) -> bool {
+        self.cur.as_ref().is_some_and(|s| s.kind == Kind::Palette && s.leaving)
     }
 
     /// Is a palette session open whose window is not verified yet (and not leaving)? A recording that starts now belongs
@@ -335,9 +345,12 @@ impl PanelLink {
                 vec![Effect::StartShown { id, pid: s.pid }]
             }
             Request::Leaving if s.leaving => error("the panel is leaving already"),
+            // The window is gone (hidden for a command, or closing): the recording of the palette ends and the text
+            // output is free again, whatever the session still waits for (the result of a command may take seconds; a
+            // dictation that starts meanwhile goes to the focused window). Review of PR 110, finding 2
             Request::Leaving => {
                 s.leaving = true;
-                vec![Effect::VoiceCancel, Effect::Reply { id, reply: Reply::Ok }]
+                vec![Effect::VoiceCancel, Effect::Output { blocked: false }, Effect::Reply { id, reply: Reply::Ok }]
             }
             Request::VoiceCancel => vec![Effect::VoiceCancel, Effect::Reply { id, reply: Reply::Ok }],
             // a window that was never verified (`shown`) has nothing to say to the user or to hand over
@@ -735,6 +748,34 @@ mod palette_tests {
         assert!(l.shown_done(9, Ok(())).is_empty());
     }
 
+    /// Review of PR 110, finding 2: a palette whose window is hidden for a command says `leaving`. That frees the recording
+    /// and the text output at once, and the session that waits for the result of the command frees nothing a second time:
+    /// a dictation that began meanwhile is neither cancelled by the late `close` nor blocked again
+    #[test]
+    fn a_hidden_palette_frees_the_dictation_and_its_end_frees_nothing_twice() {
+        let mut l = shown();
+        assert!(!l.palette_leaving());
+        assert_eq!(names(&l.request(1, Request::Leaving)), ["voice cancel", "output blocked false", "reply 1 ok"]);
+        assert!(l.palette_leaving() && !l.takes_voice() && !l.palette_pending());
+        // the late end: the session closes, nothing is cancelled or blocked
+        assert_eq!(names(&l.request(1, Request::Close)), ["reply 1 ok", "end 1"]);
+        for end in [0, 1, 2, 3] {
+            let mut l = shown();
+            l.request(1, Request::Leaving);
+            let effects = match end {
+                0 => l.gone(1, false),
+                1 => l.lock(),
+                2 => l.own_panel_asked().1,
+                _ => l.request(1, Request::Handoff(handoff())),
+            };
+            let all = names(&effects);
+            assert!(!all.iter().any(|e| e.starts_with("output") || e == "voice cancel"), "end {end}: {all:?}");
+        }
+        // a session that never said `leaving` frees both when it ends
+        let mut l = shown();
+        assert!(names(&l.gone(1, false)).contains(&"voice cancel".to_string()));
+    }
+
     /// Voice events are pushed while the palette's panel is open and not leaving; every way out cancels the recording
     #[test]
     fn the_recording_of_the_palette_stops_on_leaving_and_on_every_way_out() {
@@ -742,7 +783,7 @@ mod palette_tests {
         assert!(l.takes_voice());
         assert_eq!(names(&l.request(1, Request::VoiceCancel)), ["voice cancel", "reply 1 ok"]);
         assert!(l.takes_voice(), "a cancelled recording does not end the session");
-        assert_eq!(names(&l.request(1, Request::Leaving)), ["voice cancel", "reply 1 ok"]);
+        assert_eq!(names(&l.request(1, Request::Leaving)), ["voice cancel", "output blocked false", "reply 1 ok"]);
         assert!(!l.takes_voice(), "no voice event once the panel is leaving");
         assert_eq!(names(&l.request(1, Request::Leaving)), ["reply 1 error the panel is leaving already"]);
         // a leaving panel still asks for its notice and hands over

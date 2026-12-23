@@ -57,7 +57,10 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         };
         let e = dictate_palette::open::replace_process(&run);
-        eprintln!("dictate-palette: cannot start {}: {e}; install dictate-ui and dictate-palette-panel next to dictate-palette", run.program.to_string_lossy());
+        eprintln!(
+            "dictate-palette: cannot start {}: {e}; install dictate-ui and dictate-palette-panel next to dictate-palette",
+            run.program().to_string_lossy()
+        );
         return ExitCode::FAILURE;
     }
     let mut socket: Option<PathBuf> = None;

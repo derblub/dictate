@@ -262,6 +262,11 @@ impl Sessions {
         self.link.takes_voice()
     }
 
+    /// Is the open session a palette whose window is gone (it only waits for the result of a command)?
+    pub fn palette_leaving(&self) -> bool {
+        self.link.palette_leaving()
+    }
+
     /// Is a palette session open whose window is not verified yet? Then no recording starts (N1 of the review of 10c-1)
     pub fn palette_pending(&self) -> bool {
         self.link.palette_pending()

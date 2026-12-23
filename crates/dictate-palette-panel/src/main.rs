@@ -71,6 +71,7 @@ use panel::PanelUi;
 use serde_json::Value;
 use std::io::Read;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use tracing::{debug, info};
@@ -119,6 +120,12 @@ fn socket_path() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_absolute()).map(|p| p.join("dictate/ui.sock")))
 }
 
+/// The reason of an ended session as the log may carry it: one of the fixed names of the overlay and of this end, anything
+/// else (the text of a refusal, or of a program that is not the overlay) is `other`, never copied (review of PR 110)
+fn logged_reason(why: &str) -> &'static str {
+    ["locked", "another_panel", "idle", "no_window", "hangup", "broken", "done"].into_iter().find(|r| *r == why).unwrap_or("other")
+}
+
 fn reason(e: LinkErr) -> String {
     match e {
         LinkErr::Refused(msg) => msg,
@@ -159,6 +166,70 @@ fn deliver(link: &mut Link, outcome: Outcome, cand: &Candidate, ctx: &ExecCtx, p
     kind
 }
 
+/// What the worker asks of the overlay's session (a fake in the tests)
+trait Overlay {
+    fn shown(&mut self) -> Result<(), LinkErr>;
+    fn leaving(&mut self) -> Result<(), LinkErr>;
+    fn voice_cancel(&mut self) -> Result<(), LinkErr>;
+}
+
+impl Overlay for Link {
+    fn shown(&mut self) -> Result<(), LinkErr> {
+        Link::shown(self)
+    }
+    fn leaving(&mut self) -> Result<(), LinkErr> {
+        Link::leaving(self)
+    }
+    fn voice_cancel(&mut self) -> Result<(), LinkErr> {
+        Link::voice_cancel(self)
+    }
+}
+
+/// What the overlay's session lost for good: it ended, or this end hung up after a request without a reply. A refusal
+/// ("the panel is leaving already") leaves it as it was
+fn session_lost(e: &LinkErr) -> bool {
+    !matches!(e, LinkErr::Refused(_))
+}
+
+/// Runs one command (`run` number, candidate, context, the window before) and says what became of it
+type RunCommand<'a, L> = dyn FnMut(&mut L, u64, Box<Candidate>, ExecCtx, Option<String>) -> &'static str + 'a;
+
+/// The kind of an `Executed` for a command that was queued and not run
+const NOT_RUN: &str = "not run, the session is gone";
+
+/// The commands of the window, in the order of the user, against the overlay's session. A command runs only while the
+/// overlay has verified the window (`shown` was answered) and the session is still there: a refused check, an answer
+/// that never came, a session that the overlay ended (`ended`, set by the reader thread of the link) or a request that
+/// found it lost revokes it, and every command that is queued then or later is dropped without running anything, not
+/// even `pal_chosen` (review of PR 110, finding 1). `run` runs one command and says what became of it
+fn serve<L: Overlay>(link: &mut L, jobs: &mpsc::Receiver<Job>, ended: &AtomicBool, tx: &async_channel::Sender<Msg>, run: &mut RunCommand<L>) {
+    let (mut verified, mut revoked, mut left) = (false, false, false);
+    for job in jobs {
+        match job {
+            Job::Shown => match link.shown() {
+                Ok(()) => verified = true,
+                Err(e) => {
+                    revoked = true;
+                    let _ = tx.send_blocking(Msg::Closed(reason(e)));
+                }
+            },
+            // once is enough: the second `leaving` is refused as already said
+            Job::Leaving if left => {}
+            Job::Leaving => {
+                left = true;
+                revoked |= link.leaving().as_ref().is_err_and(session_lost);
+            }
+            Job::VoiceCancel => revoked |= link.voice_cancel().as_ref().is_err_and(session_lost),
+            Job::Execute { run: n, cand, ctx, prior_app } => {
+                let intent = cand.intent.name();
+                let kind = if verified && !revoked && !ended.load(Ordering::SeqCst) { run(link, n, cand, ctx, prior_app) } else { NOT_RUN };
+                let _ = tx.send_blocking(Msg::Executed { run: n, intent, kind });
+            }
+            Job::Close => break,
+        }
+    }
+}
+
 fn worker(
     secret: SecretText,
     programs: Programs,
@@ -170,12 +241,14 @@ fn worker(
         let _ = tx.send_blocking(Msg::Closed("no socket of the overlay".into()));
         return;
     };
-    let (closed, events) = (tx.clone(), tx.clone());
+    let ended = std::sync::Arc::new(AtomicBool::new(false));
+    let (closed, events, gone) = (tx.clone(), tx.clone(), ended.clone());
     let link = Link::launched_as(
         &sock,
         KIND_PALETTE,
         secret,
         move |why| {
+            gone.store(true, Ordering::SeqCst);
             let _ = closed.try_send(Msg::Closed(why.to_string()));
         },
         // N7: only hand the event to the main loop; the reader thread of the link must not wait for the window
@@ -195,35 +268,18 @@ fn worker(
     if tx.send_blocking(Msg::Ready(meta, interrupt)).is_err() {
         return;
     }
-    for job in jobs {
-        match job {
-            Job::Shown => {
-                if let Err(e) = link.shown() {
-                    let _ = tx.send_blocking(Msg::Closed(reason(e)));
-                }
-            }
-            Job::Leaving => {
-                let _ = link.leaving();
-            }
-            Job::VoiceCancel => {
-                let _ = link.voice_cancel();
-            }
-            Job::Execute { run, cand, ctx, prior_app } => {
-                let intent = cand.intent.name();
-                let mut accepted = || {
-                    let _ = tx.send_blocking(Msg::Accepted { run });
-                    pal::chosen(&ep, intent, &cand.target_id);
-                };
-                let outcome = match NiriHost::session() {
-                    Ok(mut host) => pal_exec::execute(&cand, &ctx, &programs, &mut host, &mut accepted),
-                    Err(_) => Outcome::Failed("niri is not reachable".into()),
-                };
-                let kind = deliver(&mut link, outcome, &cand, &ctx, prior_app);
-                let _ = tx.send_blocking(Msg::Executed { run, intent, kind });
-            }
-            Job::Close => break,
-        }
-    }
+    let sender = tx.clone();
+    serve(&mut link, &jobs, &ended, &tx, &mut |link, run, cand, ctx, prior_app| {
+        let mut accepted = || {
+            let _ = sender.send_blocking(Msg::Accepted { run });
+            pal::chosen(&ep, cand.intent.name(), &cand.target_id);
+        };
+        let outcome = match NiriHost::session() {
+            Ok(mut host) => pal_exec::execute(&cand, &ctx, &programs, &mut host, &mut accepted),
+            Err(_) => Outcome::Failed("niri is not reachable".into()),
+        };
+        deliver(link, outcome, &cand, &ctx, prior_app)
+    });
     link.close();
 }
 
@@ -296,7 +352,7 @@ async fn events(
                 pal.open(now)
             }
             Msg::Closed(why) => {
-                info!("palette: session ended ({})", if why.len() <= 24 { why.as_str() } else { "other" });
+                info!("palette: session ended ({})", logged_reason(&why));
                 interrupt = None;
                 pal.close()
             }
@@ -358,8 +414,9 @@ async fn events(
                     ui.hide();
                     // the context (window titles) is overwritten; the focus stays for a following `Execute`
                     ctx = None;
-                    // also a recording that was claimed and has not begun (the automaton does not know it yet)
-                    out.push(Job::VoiceCancel);
+                    // the overlay frees the dictation and the text output now, not when the command is done (it may take
+                    // seconds): `leaving` also cancels a recording that was claimed and has not begun (review of PR 110, 2)
+                    out.push(Job::Leaving);
                 }
                 E::Render => ui.render_pal(&pal, Instant::now()),
                 E::Highlight => ui.highlight_pal(&pal),
@@ -461,7 +518,7 @@ fn programs_of(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Pro
         return Err(format!("--fake-programs: {} is not a directory", dir.display()));
     }
     info!("palette programs only from {} (test mode)", dir.display());
-    Ok(Programs::with_dirs([dir]))
+    Ok(Programs::with_dirs([dir]).confined())
 }
 
 fn main() {
@@ -536,7 +593,7 @@ mod tests {
         assert_eq!(programs_of(args(&[])).unwrap(), Programs::session());
         let dir = TestDir::new("panel-fake-programs");
         let d = dir.path().to_str().unwrap();
-        assert_eq!(programs_of(args(&["--fake-programs", d])).unwrap(), Programs::with_dirs([dir.path().to_path_buf()]));
+        assert_eq!(programs_of(args(&["--fake-programs", d])).unwrap(), Programs::with_dirs([dir.path().to_path_buf()]).confined());
         for bad in [
             vec!["--fake-programs"],
             vec!["--fake-programs", "relative"],
@@ -547,6 +604,152 @@ mod tests {
         ] {
             assert!(programs_of(args(&bad)).is_err(), "{bad:?}");
         }
+    }
+
+    /// Review of PR 110: the log names only the fixed reasons; the words of a refusal or of another program never get in
+    #[test]
+    fn the_log_names_only_fixed_reasons() {
+        for r in ["locked", "another_panel", "idle", "no_window", "hangup", "broken", "done"] {
+            assert_eq!(logged_reason(r), r);
+        }
+        for foreign in ["", "Open the file secret.txt", "locked ", "x".repeat(10).as_str()] {
+            assert_eq!(logged_reason(foreign), "other");
+        }
+    }
+
+    /// The overlay's session of the tests: what it answers to `shown`, and what it was asked
+    struct Fake {
+        shown: Result<(), LinkErr>,
+        leaving: Result<(), LinkErr>,
+        asked: Vec<&'static str>,
+    }
+
+    impl Fake {
+        fn new() -> Fake {
+            Fake { shown: Ok(()), leaving: Ok(()), asked: vec![] }
+        }
+    }
+
+    impl Overlay for Fake {
+        fn shown(&mut self) -> Result<(), LinkErr> {
+            self.asked.push("shown");
+            clone_of(&self.shown)
+        }
+        fn leaving(&mut self) -> Result<(), LinkErr> {
+            self.asked.push("leaving");
+            clone_of(&self.leaving)
+        }
+        fn voice_cancel(&mut self) -> Result<(), LinkErr> {
+            self.asked.push("voice_cancel");
+            Ok(())
+        }
+    }
+
+    fn clone_of(r: &Result<(), LinkErr>) -> Result<(), LinkErr> {
+        match r {
+            Ok(()) => Ok(()),
+            Err(LinkErr::Refused(m)) => Err(LinkErr::Refused(m.clone())),
+            Err(LinkErr::Closed(m)) => Err(LinkErr::Closed(m.clone())),
+            Err(_) => Err(LinkErr::NotRunning),
+        }
+    }
+
+    fn execute(run: u64) -> Job {
+        let cand = Candidate::from_value(&serde_json::json!({
+            "intent": {"intent": "view_workspace", "workspace": 3},
+            "target": {"kind": "workspace", "id": 77},
+            "display": "d",
+            "detail": null,
+            "score": 1.0,
+            "class": "run",
+            "target_id": "t"
+        }))
+        .unwrap();
+        Job::Execute { run, cand: Box::new(cand), ctx: ExecCtx { prior_focus: None, prefs: Default::default(), confirmed: false }, prior_app: None }
+    }
+
+    /// What `serve` ran, and what it told the main loop (`Closed` reasons and the `kind` of each `Executed`)
+    fn served(link: &mut Fake, ended: bool, jobs: Vec<Job>) -> (Vec<u64>, Vec<String>) {
+        let (job_tx, job_rx) = mpsc::channel();
+        for j in jobs {
+            job_tx.send(j).unwrap();
+        }
+        job_tx.send(Job::Close).unwrap();
+        let (tx, rx) = async_channel::unbounded();
+        let mut ran = vec![];
+        serve(link, &job_rx, &AtomicBool::new(ended), &tx, &mut |_, n, _, _, _| {
+            ran.push(n);
+            "done"
+        });
+        let mut told = vec![];
+        while let Ok(m) = rx.try_recv() {
+            match m {
+                Msg::Closed(why) => told.push(format!("closed {why}")),
+                Msg::Executed { run, kind, .. } => told.push(format!("executed {run} {kind}")),
+                _ => told.push("other".into()),
+            }
+        }
+        (ran, told)
+    }
+
+    /// Review of PR 110, finding 1: a command that waits in the queue never runs when the overlay refused the window, when
+    /// the check never was answered, when the session was lost before the answer to `leaving`, or when it ended; each
+    /// is still reported as done to the main loop (so the panel can end), and none of them reaches `pal_chosen` (that
+    /// happens only inside `run`)
+    #[test]
+    fn a_queued_command_is_dropped_when_the_window_was_refused_or_the_session_is_gone() {
+        // verified: runs
+        let mut l = Fake::new();
+        let (ran, told) = served(&mut l, false, vec![Job::Shown, execute(1)]);
+        assert_eq!((ran, told), (vec![1], vec!["executed 1 done".to_string()]));
+        // the overlay refuses the window: the command typed during the check is dropped
+        let mut l = Fake::new();
+        l.shown = Err(LinkErr::Refused("The panel window does not have the focus".into()));
+        let (ran, told) = served(&mut l, false, vec![Job::Shown, execute(1), execute(2)]);
+        assert!(ran.is_empty(), "{ran:?}");
+        assert_eq!(told[0], "closed The panel window does not have the focus");
+        assert_eq!(&told[1..], [format!("executed 1 {NOT_RUN}"), format!("executed 2 {NOT_RUN}")]);
+        // a command that was queued before any answer to `shown` (the check never ran): nothing runs
+        let (ran, told) = served(&mut Fake::new(), false, vec![execute(1)]);
+        assert!(ran.is_empty() && told == [format!("executed 1 {NOT_RUN}")]);
+        // the lock (or any end) before the answer to `leaving`: the screenshot that waits behind it does not start
+        let mut l = Fake::new();
+        l.leaving = Err(LinkErr::Closed("locked".into()));
+        let (ran, _) = served(&mut l, false, vec![Job::Shown, Job::Leaving, execute(1)]);
+        assert!(ran.is_empty(), "{ran:?}");
+        // a refusal of `leaving` ("already leaving") is no revocation
+        let mut l = Fake::new();
+        l.leaving = Err(LinkErr::Refused("the panel is leaving already".into()));
+        let (ran, _) = served(&mut l, false, vec![Job::Shown, Job::Leaving, execute(1)]);
+        assert_eq!(ran, [1]);
+        // the overlay ended the session (the reader thread of the link says so): nothing runs
+        let (ran, told) = served(&mut Fake::new(), true, vec![Job::Shown, execute(1)]);
+        assert!(ran.is_empty() && told == [format!("executed 1 {NOT_RUN}")]);
+        // once revoked, always revoked: a later command does not run either
+        let mut l = Fake::new();
+        l.leaving = Err(LinkErr::Closed("hangup".into()));
+        let (ran, _) = served(&mut l, false, vec![Job::Shown, Job::Leaving, execute(1), execute(2)]);
+        assert!(ran.is_empty());
+    }
+
+    /// Review of PR 110, finding 2: the overlay hears `leaving` once, however often the window goes (hidden for a
+    /// command, then the focus is lost)
+    #[test]
+    fn the_overlay_hears_leaving_once() {
+        let mut l = Fake::new();
+        served(&mut l, false, vec![Job::Shown, Job::Leaving, Job::Leaving, Job::VoiceCancel]);
+        assert_eq!(l.asked, ["shown", "leaving", "voice_cancel"]);
+    }
+
+    /// Review of PR 110, finding 2: hiding the window for a command says `leaving` (the dictation and the text output are
+    /// free at once), not only `voice_cancel`
+    #[test]
+    fn hiding_the_window_says_leaving_not_only_voice_cancel() {
+        let src = include_str!("main.rs");
+        let src = &src[..src.find("#[cfg(test)]\nmod tests {").unwrap()];
+        let hide = &src[src.find("E::Hide => {").unwrap()..];
+        let hide = &hide[..hide.find("E::Render").unwrap()];
+        assert!(hide.contains("Job::Leaving") && !hide.contains("Job::VoiceCancel"), "{hide}");
     }
 
     /// Review of 10c-1, N1: the panel tells the overlay that it is leaving whenever its window loses the focus or is

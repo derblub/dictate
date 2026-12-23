@@ -541,7 +541,10 @@ The palette runs in a separate program, `dictate-palette`, which starts on first
 its own state folder `~/.local/state/dictate-palette` and starts no program; the window of the palette (`dictate-palette-panel`, started by the overlay) runs what you pick. The key for the AI path is read by this program alone. Without it the palette says that `dictate-palette` is not
 installed, not enabled or not running, and names the command that fixes it. A daemon started with `--config FILE`
 reaches it only through an instance of its own, as for [text actions](#text-actions-on-the-selection):
-`dictate-palette serve --config FILE --socket PATH` and `DICTATE_PALETTE_SOCKET=PATH` for the daemon. The counts for
+`dictate-palette serve --config FILE --socket PATH` and `DICTATE_PALETTE_SOCKET=PATH` for the daemon. The window of the
+palette asks the service directly, not through the daemon, so the same absolute `DICTATE_PALETTE_SOCKET=PATH` must be in
+the environment of the overlay (`dictate-ui run`) as well: the window inherits it from there. Without it the window reaches
+the standard instance and its configuration, which may use another AI provider. The counts for
 frequent picks that an older version kept in `~/.local/state/dictate/frecency.json` move to the new folder once, when
 the daemon starts: the file is only read when it has the shape of the counts, and the old copy is emptied afterwards.
 If the new folder has counts already, they win and nothing is merged.
@@ -582,7 +585,7 @@ shot, then the panel closes.
 
 | In the panel | Effect |
 |---|---|
-| `↑`/`↓`, `Tab`/`Shift+Tab` | move the selection (`↑` in the first row recalls earlier inputs, 50, kept in memory only) |
+| `↑`/`↓`, `Tab`/`Shift+Tab` | move the selection (`↑` in the first row recalls earlier inputs of the same window; they are not kept from one opening to the next, because each opening is a new program) |
 | `Enter` / `Ctrl+Enter` | run or ask the AI / always ask the AI |
 | hold `Mod+E` | speak; the text replaces the input line, `Enter` runs it (never automatically). `Mod+Shift+E` hands-free, `Mod+Ctrl+E` cancel |
 | `Esc`, ✕ | cancel a confirmation, recording or AI request, otherwise close |
@@ -933,7 +936,7 @@ Environment variables:
 | `DICTATE_UI_SOCKET` | path of the overlay's control socket (the hotkey commands and the panel session of the text actions) instead of `$XDG_RUNTIME_DIR/dictate/ui.sock` |
 | `DICTATE_TEXT_SOCKET` | for the daemon: the socket of an own `dictate-text` instead of `$XDG_RUNTIME_DIR/dictate-text.sock` (see [AI post-processing](#ai-post-processing)) |
 | `DICTATE_ACTIONS_SOCKET` | for the daemon and overlay: the socket of an own `dictate-actions` instead of `$XDG_RUNTIME_DIR/dictate-actions.sock` (see [Text actions](#text-actions-on-the-selection)) |
-| `DICTATE_PALETTE_SOCKET` | for the daemon: the socket of an own `dictate-palette` instead of `$XDG_RUNTIME_DIR/dictate-palette.sock` (see [Command palette](#command-palette)) |
+| `DICTATE_PALETTE_SOCKET` | for the daemon and the overlay (the window of the palette inherits it): the absolute socket path of an own `dictate-palette` instead of `$XDG_RUNTIME_DIR/dictate-palette.sock`; a relative path is refused (see [Command palette](#command-palette)) |
 | `DICTATE_SETTINGS_LOCK` | path of the settings window's lock file (one window at a time) instead of `$XDG_RUNTIME_DIR/dictate/settings.lock` |
 
 The sockets lie only in `$XDG_RUNTIME_DIR` (or where these variables say); without it the daemon, the overlay and the
