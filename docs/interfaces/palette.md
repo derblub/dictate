@@ -164,7 +164,7 @@ user also sees `Command palette is not ready yet`.
 **Commands after a revocation.** The panel runs a command only after `shown` was answered, and every side effect of the command
 (a niri action, a program start, a short run) is refused as `The command palette was closed` once the session is gone: the
 overlay ended it, a refused window check, or any refusal of `leaving` or `voice_cancel`. This holds for the step after a wait
-(the `pal_chosen` of a logout, the reading of the volume) as well as for commands that wait in the queue. The connect to niri is bounded (one deadline for connect, write and read) and watches the revocation: a revocation
+(the `pal_chosen` of a logout, the reading of the volume) as well as for commands that wait in the queue. The connect to niri is bounded (one deadline for connect, write and the read of the reply) and watches the revocation, and so does the wait for the reply: a revocation
 that arrives while the connect waits sends nothing, and the write checks it before every slice. Actions that niri has
 taken already are not taken back. A real loss of the focus or a close request before any command was chosen hangs up at once;
 with a command in flight the window hides on purpose and the result is still delivered.
@@ -172,7 +172,7 @@ with a command in flight the window hides on purpose and the result is still del
 **Dictation while a screenshot starts.** The window of a screen or area screenshot reports `leaving` as soon as it turns
 transparent, so the voice mapping and the output block are free at once, but the transparent window keeps the focus until
 niri has taken the shot (a frame, then up to two seconds). A dictation whose output falls into that moment is refused by the
-`app_id` of the focused window (both panel programs share it), never typed into the panel; the user sees `a dictate panel has
+`app_id` of the focused window (the overlay's own panel, the text actions panel and the palette panel share it), never typed into the panel; the user sees `a dictate panel has
 the focus, text not written. Paste last pastes it`, and the text stays in the memory of `paste-last`. The output is not retried
 after the focus has moved on.
 

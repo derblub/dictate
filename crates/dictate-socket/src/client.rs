@@ -48,8 +48,6 @@ use std::time::{Duration, Instant};
 
 /// Longest reply line that is read (an answer of a provider is far shorter).
 pub const MAX_REPLY: usize = 4 << 20;
-/// Longest wait for the program to take a request line.
-pub const WRITE: Duration = Duration::from_secs(5);
 
 /// Where the socket of a tool is.
 #[derive(Debug, Clone, PartialEq, Eq)]

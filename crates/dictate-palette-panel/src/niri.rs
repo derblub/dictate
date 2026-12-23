@@ -51,7 +51,8 @@ use crate::pal_exec::{ColumnDisplay, NiriOp};
 use dictate_gtk_kit::panel::Placement;
 use dictate_gtk_kit::programs::Launch;
 use niri_ipc::{Action, Request, Response, WorkspaceReferenceArg};
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -73,13 +74,19 @@ pub struct Focus {
 pub const REVOKED: &str = "The command palette was closed";
 
 /// Eine Anfrage, eine Antwort. Fehler ohne Inhalte der Antwort (serde zitiert sonst Werte, etwa Fenstertitel). Eine
-/// Frist für das Ganze: Verbinden (ein volles Warteschlangen-Limit von niri hält den Aufrufer nicht), Schreiben und Lesen.
-/// Ist `revoked` gesetzt, geht nichts mehr hinaus: nicht beim Verbinden, nicht vor dem ersten und nicht zwischen zwei
-/// Teilstücken des Schreibens (review of PR 110, second re-check, finding 1). Was niri schon angenommen hat, wird nicht
-/// zurückgeholt
+/// Frist für das Ganze: Verbinden (ein volles Warteschlangen-Limit von niri hält den Aufrufer nicht), Schreiben und Lesen
+/// der Antwort. Ist `revoked` gesetzt, geht nichts mehr hinaus (nicht beim Verbinden, nicht vor dem ersten und nicht
+/// zwischen zwei Teilstücken des Schreibens) und das Warten auf die Antwort endet sofort (review of PR 110, finding 1 and
+/// third round). Was niri schon angenommen hat, wird nicht zurückgeholt
 fn ask(path: &Path, req: &Request, max: u64, revoked: Option<&AtomicBool>) -> Result<Response, String> {
+    ask_by(path, req, max, revoked, Instant::now() + TIMEOUT)
+}
+
+/// How long one read of the reply may block: the longest time a revocation can go unnoticed while niri is silent
+const READ_SLICE: Duration = Duration::from_millis(50);
+
+fn ask_by(path: &Path, req: &Request, max: u64, revoked: Option<&AtomicBool>, deadline: Instant) -> Result<Response, String> {
     use dictate_socket::client::{connect_until, write_until, ClientErr};
-    let deadline = Instant::now() + TIMEOUT;
     let stop = |e: ClientErr| match e {
         ClientErr::Cancelled => REVOKED.to_string(),
         ClientErr::NoAnswer => format!("{}: no answer in time", path.display()),
@@ -87,14 +94,57 @@ fn ask(path: &Path, req: &Request, max: u64, revoked: Option<&AtomicBool>) -> Re
         _ => format!("{}: cannot connect", path.display()),
     };
     let mut s = connect_until(path, dictate_socket::own_uid(), deadline, revoked).map_err(stop)?;
-    s.set_read_timeout(Some(TIMEOUT)).map_err(|e| e.to_string())?;
     let mut line = serde_json::to_string(req).map_err(|e| e.to_string())?;
     line.push('\n');
     write_until(&mut s, line.as_bytes(), deadline, revoked).map_err(stop)?;
-    let mut line = String::new();
-    BufReader::new((&s).take(max)).read_line(&mut line).map_err(|e| format!("read: {e}"))?;
-    let reply: niri_ipc::Reply = serde_json::from_str(line.trim()).map_err(|e| format!("unexpected reply ({:?} at line {})", e.classify(), e.line()))?;
+    let reply = read_line_until(&mut s, max, deadline, revoked).map_err(|e| match e {
+        ReadEnd::Revoked => REVOKED.to_string(),
+        ReadEnd::Late => format!("{}: no answer in time", path.display()),
+        ReadEnd::Io(e) => format!("read: {e}"),
+    })?;
+    let reply: niri_ipc::Reply = serde_json::from_slice(&reply).map_err(|e| format!("unexpected reply ({:?} at line {})", e.classify(), e.line()))?;
     reply.map_err(|_| "niri answered with an error".to_string())
+}
+
+enum ReadEnd {
+    Revoked,
+    Late,
+    Io(std::io::Error),
+}
+
+/// One reply line of at most `max` bytes, read in slices so that the deadline and a revocation end the wait whatever
+/// niri does (a peer that accepts and never answers, or trickles bytes)
+fn read_line_until(s: &mut UnixStream, max: u64, deadline: Instant, revoked: Option<&AtomicBool>) -> Result<Vec<u8>, ReadEnd> {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 16 * 1024];
+    loop {
+        if revoked.is_some_and(|r| r.load(std::sync::atomic::Ordering::SeqCst)) {
+            return Err(ReadEnd::Revoked);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(ReadEnd::Late);
+        }
+        s.set_read_timeout(Some(READ_SLICE.min(left))).map_err(ReadEnd::Io)?;
+        match s.read(&mut chunk) {
+            // the end of the connection: what came is the line (a reply without newline fails to parse)
+            Ok(0) => return Ok(buf),
+            Ok(n) => {
+                if let Some(end) = chunk[..n].iter().position(|b| *b == b'\n') {
+                    buf.extend_from_slice(&chunk[..end]);
+                    buf.truncate(usize::try_from(max).unwrap_or(usize::MAX));
+                    return Ok(buf);
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.len() as u64 >= max {
+                    buf.truncate(usize::try_from(max).unwrap_or(usize::MAX));
+                    return Ok(buf);
+                }
+            }
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => {}
+            Err(e) => return Err(ReadEnd::Io(e)),
+        }
+    }
 }
 
 pub fn focused_at(path: &Path) -> Result<Option<Focus>, String> {
@@ -263,7 +313,7 @@ pub fn spawn_at(path: &Path, launch: Launch, revoked: Option<&AtomicBool>) -> Re
 mod tests {
     use super::*;
     use crate::test_dir::{TestDir, TestPath};
-    use std::io::Write;
+    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
 
     /// Ein falsches niri im Temp-Ordner (nie das echte `$NIRI_SOCKET`): beantwortet eine Anfrage mit `reply`
@@ -336,6 +386,59 @@ mod tests {
         assert!(r.is_err(), "the action reported success after the revocation");
         assert_eq!(bytes, 0, "niri received an action after the revocation");
         drop(held);
+    }
+
+    /// A peer that accepts and never answers: the read ends at the one deadline of the call, and a revocation ends it at once.
+    /// The fake has a time limit of its own, so the test cannot hang
+    #[test]
+    fn a_silent_niri_ends_at_the_deadline_and_at_a_revocation() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Instant;
+        let silent = |tag: &str| {
+            let dir = TestDir::new(tag);
+            let path = dir.join("niri.sock");
+            let l = UnixListener::bind(&path).unwrap();
+            l.set_nonblocking(true).unwrap();
+            let t = std::thread::spawn(move || {
+                // takes the one connection, reads the request, then says nothing for at most three seconds
+                let limit = Instant::now() + Duration::from_secs(3);
+                let mut conn = loop {
+                    match l.accept() {
+                        Ok((c, _)) => break c,
+                        Err(_) if Instant::now() < limit => std::thread::sleep(Duration::from_millis(5)),
+                        Err(_) => return,
+                    }
+                };
+                conn.set_nonblocking(false).unwrap();
+                conn.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut buf = [0u8; 256];
+                let _ = Read::read(&mut conn, &mut buf);
+                // the caller hangs up when it gives up: that ends the wait, the limit is the safety net
+                let _ = Read::read(&mut conn, &mut buf);
+            });
+            (TestPath { path, _dir: dir }, t)
+        };
+        // the deadline
+        let (p, t) = silent("niri-silent-deadline");
+        let started = Instant::now();
+        let r = ask_by(&p, &Request::Windows, MAX_REPLY, None, Instant::now() + Duration::from_millis(300));
+        assert!(r.as_ref().is_err_and(|e| e.contains("no answer in time")), "{r:?}");
+        assert!(started.elapsed() < Duration::from_millis(1200), "{:?}", started.elapsed());
+        t.join().unwrap();
+        // a revocation while niri is silent: the wait ends within a slice, long before a deadline of ten seconds
+        let (p, t) = silent("niri-silent-revoked");
+        let revoked = std::sync::Arc::new(AtomicBool::new(false));
+        let flag = revoked.clone();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            flag.store(true, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        let r = ask_by(&p, &Request::Action(Action::Quit { skip_confirmation: true }), MAX_REPLY, Some(&revoked), Instant::now() + Duration::from_secs(10));
+        canceller.join().unwrap();
+        assert_eq!(r.err().as_deref(), Some(REVOKED));
+        assert!(started.elapsed() < Duration::from_millis(1200), "{:?}", started.elapsed());
+        t.join().unwrap();
     }
 
     /// The same end for a revocation that is set before the call: nothing connects, nothing is sent

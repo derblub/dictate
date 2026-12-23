@@ -504,33 +504,29 @@ fn handle_msg(this: &Shared, msg: Msg) {
             // daemon (a slow first start, a recording that is still finalizing), and no time window or event tells reliably
             // that it is done; the `stop` goes behind it in the same queue, never starts anything and takes a waiting start
             // back. No polling and no latch is left that could stop or start anything later
-            let gate = match c {
-                UiCmd::Hold | UiCmd::Toggle => {
-                    let a = this.borrow();
-                    palette_gate(palette_not_ready(&a), a.state, a.hold.polling() || a.hold.latched())
-                }
-                _ => Gate::Allow,
-            };
-            if gate == Gate::StopAndSay {
-                info!("palette: recording not started, the window is not verified yet");
-                notice(this, "Command palette is not ready yet".into(), NoticeKind::Info);
-            }
-            let outs = {
+            let (say, outs) = {
                 let mut a = this.borrow_mut();
+                let a = &mut *a;
                 match c {
-                    UiCmd::Hold | UiCmd::Toggle if gate != Gate::Allow => a.hold.stop_only(),
-                    UiCmd::Hold => a.hold.press(Instant::now()),
-                    UiCmd::Toggle => a.hold.toggle(),
+                    UiCmd::Hold | UiCmd::Toggle => {
+                        let not_ready = palette_not_ready(a);
+                        recording_shortcut(c == UiCmd::Toggle, not_ready, a.state, &mut a.hold, Instant::now())
+                    }
                     UiCmd::Cancel => {
                         a.clear_notice();
                         a.cancel_output();
                         // eine Aufnahme der Palette: ihr `final` verwerfen (`cancel` schickt `hold.cancel` ohnehin)
                         a.voice.cancel();
-                        a.hold.cancel()
+                        (false, a.hold.cancel())
                     }
                     UiCmd::Actions | UiCmd::Diagnose | UiCmd::Palette | UiCmd::PasteLast => unreachable!("handled above"),
                 }
             };
+            // the notice never replaces the effects: the stop goes out in every case (review of PR 110, third round)
+            if say {
+                info!("palette: recording not started, the window is not verified yet");
+                notice(this, "Command palette is not ready yet".into(), NoticeKind::Info);
+            }
             apply(this, outs);
             if c == UiCmd::Cancel {
                 // the recording view of the palette's panel goes (its list returns)
@@ -1087,6 +1083,19 @@ fn palette_gate(palette_not_ready: bool, state: State, holding: bool) -> Gate {
         // idle, finalizing (the recording is gone, a toggle would be a new start) or failed: a start from before the
         // palette may still be queued (`pending_start` at the daemon); the stop takes it back
         Gate::StopAndSay
+    }
+}
+
+/// The hold-to-talk or toggle shortcut as one decision: the effects for the hold state and whether the user is told that
+/// the palette is not ready. While the palette is on its way the effects are those of [`Hold::stop_only`] in every state
+/// of the daemon, never a start; without a palette on its way they are those of the plain shortcut. The caller applies
+/// the effects whatever it says to the user
+fn recording_shortcut(toggle: bool, palette_not_ready: bool, state: State, hold: &mut Hold, now: Instant) -> (bool, Vec<Out>) {
+    match palette_gate(palette_not_ready, state, hold.polling() || hold.latched()) {
+        Gate::Allow if toggle => (false, hold.toggle()),
+        Gate::Allow => (false, hold.press(now)),
+        Gate::Stop => (false, hold.stop_only()),
+        Gate::StopAndSay => (true, hold.stop_only()),
     }
 }
 
@@ -1815,9 +1824,14 @@ mod tests {
         // review of PR 110, finding 3: the decision is made before the hold state changes and a stop goes out as `stop`;
         // no time window or event decides whether an earlier start is done
         let dispatch = body("handle_msg");
-        let gate = dispatch.find("palette_gate(").expect("the gate is in the dispatch");
-        assert!(gate < dispatch.find("a.hold.press(").unwrap() && gate < dispatch.find("a.hold.toggle()").unwrap());
-        assert!(dispatch.contains("a.hold.stop_only()") && dispatch.contains("Command palette is not ready yet"));
+        // the whole decision is one function; the dispatch applies its effects whatever it says to the user: no `return`
+        // between the notice and `apply` (review of PR 110, third round, L1: that `return` was the original bug)
+        let call = dispatch.find("recording_shortcut(").expect("the decision is made by `recording_shortcut`");
+        assert!(call < dispatch.find("Command palette is not ready yet").unwrap());
+        let notice_at = dispatch.find("Command palette is not ready yet").unwrap();
+        let apply_at = notice_at + dispatch[notice_at..].find("apply(this, outs)").expect("the effects are applied after the notice");
+        assert!(!dispatch[notice_at..apply_at].contains("return"), "nothing may return between the notice and the effects");
+        assert!(!dispatch.contains("a.hold.press(") && !dispatch.contains("a.hold.toggle()"), "the hold state changes only in the decision");
         assert!(!body("apply").contains("palette_pending"), "apply decides nothing about the palette");
         assert!(body("palette_not_ready").contains("sessions.palette_pending()") && body("palette_not_ready").contains("Kind::Palette"));
         let src_all = include_str!("app.rs");
@@ -1876,6 +1890,36 @@ mod tests {
             late.extend(h.reset());
             assert!(late.iter().all(|o| !matches!(o, Out::Keys(true) | Out::Daemon(DaemonCmd::Start | DaemonCmd::Toggle))), "{state:?}: {late:?}");
             assert!(!h.polling() && !h.latched());
+        }
+    }
+
+    /// Review of PR 110, third round, L1: the decision as the dispatch applies it. While the palette is on its way, every
+    /// shortcut of the recording yields the `stop` and never a start, in every state, held or not, and says so exactly when
+    /// nothing is known to run; without a palette on its way the shortcut is the plain one
+    #[test]
+    fn the_recording_shortcut_yields_a_stop_and_never_a_start_while_the_palette_opens() {
+        use super::recording_shortcut as shortcut;
+        use crate::ui::hold::{DaemonCmd, Hold, Out};
+        let now = std::time::Instant::now();
+        let cmds = |outs: &[Out]| -> Vec<DaemonCmd> { outs.iter().filter_map(|o| if let Out::Daemon(c) = o { Some(*c) } else { None }).collect() };
+        for toggle in [false, true] {
+            for state in [State::Idle, State::Loading, State::Listening, State::Finalizing, State::Error] {
+                for held in [false, true] {
+                    let mut h = Hold::new();
+                    if held {
+                        h.press(now);
+                    }
+                    let (say, outs) = shortcut(toggle, true, state, &mut h, now);
+                    assert_eq!(cmds(&outs), [DaemonCmd::Stop], "toggle {toggle}, {state:?}, held {held}: {outs:?}");
+                    assert!(!outs.iter().any(|o| matches!(o, Out::Keys(true))), "no polling starts");
+                    let nothing_known = !held && matches!(state, State::Idle | State::Finalizing | State::Error);
+                    assert_eq!(say, nothing_known, "toggle {toggle}, {state:?}, held {held}");
+                }
+            }
+            // no palette on its way: the plain shortcut, a start
+            let mut h = Hold::new();
+            let (say, outs) = shortcut(toggle, false, State::Idle, &mut h, now);
+            assert!(!say && cmds(&outs) == [if toggle { DaemonCmd::Toggle } else { DaemonCmd::Start }], "{outs:?}");
         }
     }
 
