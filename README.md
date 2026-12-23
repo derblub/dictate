@@ -172,7 +172,7 @@ the architecture before building, for example `CMAKE_CUDA_ARCHITECTURES=86` for 
 ### From source
 
 ```bash
-scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey, dictate-settings, dictate-text, dictate-actions, dictate-actions-panel, dictate-palette and dictate-palette-panel to ~/.cargo/bin
+scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey, dictate-settings, dictate-text, dictate-actions, dictate-actions-panel, dictate-palette, dictate-palette-panel and dictate-diagnose to ~/.cargo/bin
 
 cp systemd/dictate.service systemd/dictate-ui.service ~/.config/systemd/user/
 systemctl --user enable --now dictate.service dictate-ui.service
@@ -185,6 +185,9 @@ systemctl --user enable --now dictate-actions.socket
 # for the command palette (see there):
 cp systemd/dictate-palette.socket systemd/dictate-palette.service ~/.config/systemd/user/
 systemctl --user enable --now dictate-palette.socket
+# only for the Linux diagnosis (see there):
+cp systemd/dictate-diagnose.socket systemd/dictate-diagnose.service ~/.config/systemd/user/
+systemctl --user enable --now dictate-diagnose.socket
 
 cp niri/dictate-binds.kdl ~/.config/niri/
 # then add to ~/.config/niri/config.kdl:  include "dictate-binds.kdl"
@@ -222,8 +225,9 @@ Both units are sandboxed with systemd's hardening options as far as dictate work
 (`dictate-ui.service`) sees the system and the home directory read-only, has no network and may write only its own
 state, cache and runtime directory; windows it opens for you (the settings window, programs from the command palette)
 are started by niri, outside that sandbox. The daemon (`dictate.service`) gets the options that need no namespace
-(system call filter, no new privileges, no writable and executable memory); the file system options are left out there
-because the programs of the Linux diagnosis run as its children and would report the sandbox instead of the system.
+(system call filter, no new privileges, no writable and executable memory), and so does `dictate-diagnose.service`: the
+file system options are left out there because the programs of the Linux diagnosis run as its children and would report the
+sandbox instead of the system.
 [docs/systemd-hardening.md](docs/systemd-hardening.md) lists every option, what was measured and how to loosen a unit
 with a drop-in if your setup needs it.
 
@@ -615,6 +619,13 @@ log)? Plus failed units, Docker containers, network and heat. `Mod+Shift+I` open
 the intent `diagnose` ("why did it crash", "diagnose docker", "diagnose unit cups") and opens the panel with the
 profile preselected.
 
+It runs in a separate program, `dictate-diagnose`, which starts on first use through its socket unit
+(`systemctl --user enable --now dictate-diagnose.socket`; from source, copy `systemd/dictate-diagnose.socket` and
+`systemd/dictate-diagnose.service` to `~/.config/systemd/user/` first). Without it the panel says that `dictate-diagnose` is
+not installed, not enabled or not running, and names the command that fixes it. A daemon started with `--config FILE` reaches
+it only through an instance of its own: `dictate-diagnose serve --config FILE --socket PATH` and
+`DICTATE_DIAGNOSE_SOCKET=PATH` for the daemon.
+
 **A catalog instead of commands.** Neither the model nor you type a command. A *probe* is a fixed entry in the catalog
 (33 probes: boot, units, Docker, network, resources, heat) with an argument template, typed parameters, a size limit
 and a deadline; collecting and the checks the AI proposes use the same catalog. Names of units, containers and boots
@@ -679,9 +690,10 @@ Privacy:
 - **Pseudonyms** (`diagnose.pseudonymize`, on by default): users, host names, IP and MAC addresses, SSIDs, e-mail
   addresses, the machine ID and personal paths under `/home` are replaced per session by placeholders (`user-1`,
   `host-2`, `ip-3` …); equal values get equal placeholders. The mapping lives only in memory.
-- **Nothing stored:** report, probe output and answers live only in the daemon's memory (a session lasts at most 30
-  minutes; closing the panel and locking the screen delete it) and never appear in a log. The only file of the
-  diagnosis is `~/.local/state/dictate/diagnose.json` (0600) with the identifier of the last boot checked for the hint.
+- **Nothing stored:** report, probe output and answers live only in the memory of `dictate-diagnose` (a session lasts at most 30
+  minutes; closing the panel and locking the screen delete it, but if the daemon is down or restarting at that moment, it
+  stays for the rest of the 30 minutes) and never appear in a log. The only file of the
+  diagnosis is `~/.local/state/dictate-diagnose/diagnose.json` (0600) with the identifier of the last boot checked for the hint.
 - **Docker** is accessed only through the local socket, with an empty Docker configuration of its own and only with
   reading commands.
 
@@ -937,6 +949,7 @@ Environment variables:
 | `DICTATE_TEXT_SOCKET` | for the daemon: the socket of an own `dictate-text` instead of `$XDG_RUNTIME_DIR/dictate-text.sock` (see [AI post-processing](#ai-post-processing)) |
 | `DICTATE_ACTIONS_SOCKET` | for the daemon and overlay: the socket of an own `dictate-actions` instead of `$XDG_RUNTIME_DIR/dictate-actions.sock` (see [Text actions](#text-actions-on-the-selection)) |
 | `DICTATE_PALETTE_SOCKET` | for the daemon and the overlay (the window of the palette inherits it): the absolute socket path of an own `dictate-palette` instead of `$XDG_RUNTIME_DIR/dictate-palette.sock`; a relative path is refused (see [Command palette](#command-palette)) |
+| `DICTATE_DIAGNOSE_SOCKET` | for the daemon: the absolute socket path of an own `dictate-diagnose` instead of `$XDG_RUNTIME_DIR/dictate-diagnose.sock` (see [Linux diagnosis](#linux-diagnosis)) |
 | `DICTATE_SETTINGS_LOCK` | path of the settings window's lock file (one window at a time) instead of `$XDG_RUNTIME_DIR/dictate/settings.lock` |
 
 The sockets lie only in `$XDG_RUNTIME_DIR` (or where these variables say); without it the daemon, the overlay and the
@@ -1004,8 +1017,8 @@ exits with code 2 and prints short instructions for preparing a folder — recor
 
 ## Troubleshooting
 
-Start with the logs: `journalctl --user -u dictate -u dictate-ui` (and `-u dictate-text -u dictate-actions -u dictate-palette` for AI
-post-processing, text actions and the command palette). They never contain dictated text, at any log level.
+Start with the logs: `journalctl --user -u dictate -u dictate-ui` (and `-u dictate-text -u dictate-actions -u dictate-palette -u dictate-diagnose` for AI
+post-processing, text actions, the command palette and the diagnosis). They never contain dictated text, at any log level.
 For more detail set `DICTATE_DEBUG=1` for the daemon (for example with `systemctl --user edit dictate.service`): its log
 then adds timings, character and word counts and engine details, still without the text itself. `DICTATE_LOG` (for
 example `DICTATE_LOG=dictate_ui=debug,dictate_gtk_panel=debug` for the overlay; the panel window logs under
@@ -1085,7 +1098,8 @@ package and version you run (`dictate --version`).
   turn it on. With the history off, nothing is saved and no file is created; once it is on, entries are deleted after 7
   days (see [History](#history)).
 - Locking the screen closes open panels, aborts a running output and discards selection and diagnosis data held in
-  memory.
+  memory. The daemon passes this on to the programs that hold them; if it is down or restarting at that moment, the data
+  expires by itself: a selection five minutes after its last use, a diagnosis 30 minutes after its collection.
 - The systemd units are sandboxed (see [Installation](#from-source) and
   [docs/systemd-hardening.md](docs/systemd-hardening.md)): the overlay cannot write outside its own directories and
   has no network; both services run with a system call filter and cannot gain privileges.
@@ -1115,9 +1129,11 @@ leaving about 120 MB of CUDA context and about 0.2 % CPU from the CUDA driver th
   `dictate-palette` (the command palette) are small programs that start on demand through their socket units. For
   AI post-processing, text actions and the palette they alone read the API key file and reach the AI provider, in a
   sandbox that can write only its own state folder (the palette) or nothing (the others); the daemon forwards requests to
-  them over their sockets and never sends text as an argument, environment variable or file. Until the diagnosis moves
-  into a program of its own, the daemon still reads the key and calls the provider for it (see
-  [docs/systemd-hardening.md](docs/systemd-hardening.md)).
+  them over their sockets and never sends text as an argument, environment variable or file.
+- `dictate-diagnose` (the Linux diagnosis) starts on demand in the same way. It runs the read-only probes as its children,
+  so it has the wider unit of the daemon instead of that sandbox (see
+  [docs/systemd-hardening.md](docs/systemd-hardening.md)); it reads the key file and calls the provider only for a report
+  you have confirmed.
 
 ## Development
 

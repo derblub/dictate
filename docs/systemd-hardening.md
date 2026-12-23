@@ -11,6 +11,7 @@ works under them. This page says which options are in, which are out and why, an
 | `dictate-text.service` (new in phase 1, block 8, 2026-12-18) | – | 1.2 OK |
 | `dictate-actions.service` (new in phase 1, block 9, 2026-12-19) | – | 1.2 OK |
 | `dictate-palette.service` (new in phase 1, block 10b-1, 2026-12-21) | – | 1.2 OK |
+| `dictate-diagnose.service` (new in phase 1, block 11a, 2026-12-23) | – | 5.9 MEDIUM |
 
 The installed units before the change scored 9.4 when asked from the running user manager; the offline figure is the
 one that can be repeated on the unit files alone.
@@ -119,16 +120,41 @@ AUR packages install the program `dictate-palette` and no unit, as for `dictate-
 only `dictate.service` and `dictate-ui.service` so far); the user copies the two units from the repository as the README says
 (nothing installs or enables a unit by itself).
 
-Dictation (`dictate.service`) keeps its network for now: the diagnosis still calls the provider from the daemon until its
-own block (11); the palette's questions have been asked by `dictate-palette` since block 10b-2.
+**`dictate-diagnose.service`** (with `dictate-diagnose.socket`, phase 1, block 11a) runs the Linux diagnosis. It is **not**
+hardened like the three programs above, on purpose: its probes (`systemctl`, `journalctl`, `ss`, `findmnt`, `docker`, …) are its
+children and must see the real system, and every option that needs a mount or user namespace makes some of them report the
+sandbox instead ([Left out, and why](#left-out-and-why); measured on the daemon's unit, where the probes ran before). So it
+carries exactly the options of `dictate.service`, in the same order, and three lines of its own:
+
+- `LimitCORE=0`: no core dump, the memory holds reports and, during a call, the API key.
+- `StateDirectory=dictate-diagnose` with `StateDirectoryMode=0700`: the folder of `diagnose.json` (the id of the boot last
+  checked for the hint). A folder of its own for the reasons given for the palette. The option changes no view of the system
+  in a user manager; it only creates the folder.
+
+`tests/systemd_units.rs` pins this equality and that no option of the namespace kind is in either unit. The program has no
+right that the daemon of dictation did not have when it ran the probes. **It has, in one process, the network, the API key
+file, a writable home directory, the session and system bus and, for a member of the group `docker`, the Docker socket (which
+equals root).** The unit does not limit that; the limits are in the program: the socket serves only the owner's uid, a request names
+only profiles and probes of the catalogue, one place starts processes from fixed argv templates without a shell, and only
+`diag_send` of a preview that was shown calls the provider (`docs/interfaces/diagnose.md`). Compared with before, the
+dictation daemon no longer runs probes, holds no report and reads no key. No `TasksMax` or `MemoryMax`: they would count the
+probes as well, and a `docker` or `journalctl` that hits the limit would be reported as a failure of the system.
+
+Measured on 2026-12-23 with `tests/systemd/programs.py`: every program of the catalogue answers under `dictate-diagnose.service` as
+without a unit, and so it does under `dictate.service`, where the probes ran before. The daemon tests of the diagnosis (the
+same test binary) pass under the options of both units (`tests/systemd/under-unit.py dictate -- <daemon_diagnose binary>` and
+`under-unit.py dictate-diagnose -- …`).
+
+Dictation (`dictate.service`) keeps its network and its options for now: it still links the provider client until block 11b, and
+file system options for the daemon need a measurement of their own ([Open](#open)).
 
 ## Left out, and why
 
 | Option | Unit | Why it is out |
 |---|---|---|
-| `ProtectSystem`, `ProtectHome`, `PrivateTmp`, `ProtectKernelTunables`, `ProtectKernelModules`, `ProtectKernelLogs`, `ProtectControlGroups` | daemon | They break the Linux diagnosis. Its programs run as children of the daemon and inherit the mount namespace: `findmnt` reported a network share as `ro,nosuid` that is mounted `rw`, and listed it twice; `lsblk` showed `/var/tmp` as an extra mount point of the root partition. A diagnosis that reports the sandbox instead of the system is wrong. |
-| `PrivateUsers`, and with it `ProtectClock`, `ProtectHostname`, `CapabilityBoundingSet=` | daemon | In a user manager each of these puts the service into a user namespace (measured one by one; `CapabilityBoundingSet=` alone fails with 218/CAPABILITIES). From inside it `ss -Htulpn` no longer names the user's own processes behind a listening port, because `/proc/<pid>/fd` of a process outside the namespace is not readable. |
-| `SystemCallFilter=~@privileged @resources` without exceptions | daemon | `ip -j addr` and `ip -j route` ended with 1 and no output, `ping` with 255: both call `capset`, `ping` also `setuid`. And no probe started at all: 8 of the 19 tests in `tests/daemon_diagnose.rs` failed under the filter, because the daemon lowers each probe's priority with `setpriority` and `ioprio_set` first. With these four calls allowed again the programs answer as without the filter and the tests pass. |
+| `ProtectSystem`, `ProtectHome`, `PrivateTmp`, `ProtectKernelTunables`, `ProtectKernelModules`, `ProtectKernelLogs`, `ProtectControlGroups` | diagnosis (until block 11a: daemon) | They break the Linux diagnosis. Its programs run as children of the daemon and inherit the mount namespace: `findmnt` reported a network share as `ro,nosuid` that is mounted `rw`, and listed it twice; `lsblk` showed `/var/tmp` as an extra mount point of the root partition. A diagnosis that reports the sandbox instead of the system is wrong. |
+| `PrivateUsers`, and with it `ProtectClock`, `ProtectHostname`, `CapabilityBoundingSet=` | diagnosis (until block 11a: daemon) | In a user manager each of these puts the service into a user namespace (measured one by one; `CapabilityBoundingSet=` alone fails with 218/CAPABILITIES). From inside it `ss -Htulpn` no longer names the user's own processes behind a listening port, because `/proc/<pid>/fd` of a process outside the namespace is not readable. |
+| `SystemCallFilter=~@privileged @resources` without exceptions | diagnosis (until block 11a: daemon) | `ip -j addr` and `ip -j route` ended with 1 and no output, `ping` with 255: both call `capset`, `ping` also `setuid`. And no probe started at all: 8 of the 19 tests in `tests/daemon_diagnose.rs` failed under the filter, because the daemon lowers each probe's priority with `setpriority` and `ioprio_set` first. With these four calls allowed again the programs answer as without the filter and the tests pass. |
 | `MemoryDenyWriteExecute` | overlay | The NVIDIA OpenGL driver maps parts of `libnvidia-glcore` and `libGLX_nvidia` writable and executable: two such mappings in the overlay, also when it ran under the unit in the live session. In the windowless driver check the driver fell back and still drew under the option, but nothing shows that for the overlay's own path (GTK on Wayland), so the option stays out. The daemon has no such mapping (CUDA compiles for the GPU, not for the CPU) and keeps the option. |
 | `PrivateDevices` | both | It hides the NVIDIA device nodes and `/dev/input`: tried on the overlay unit, `probe.py` reports `/dev/nvidiactl` and the key state as broken. |
 | `PrivateNetwork`, `IPAddressDeny` | both | The daemon needs the network. For the overlay `RestrictAddressFamilies=AF_UNIX` already removes it. `IPAddressDeny=any` has no effect in a user manager: tried on the daemon unit, a TCP connection to 127.0.0.1 still went through. |
@@ -137,7 +163,7 @@ own block (11); the palette's questions have been asked by `dictate-palette` sin
 | `ProtectHome=tmpfs` or `yes` | overlay | The overlay reads the GTK settings, fonts and the color file from the home directory. Read-only is enough to stop writes. |
 | `MemoryMax`, `TasksMax` | both | Not security options (no effect on the exposure level). The daemon's memory follows the speech model the user picks and is several times higher without a GPU; a limit that fits one setup ends dictation on another. Peaks measured here: 546 MB for the daemon test below, 970 MB for the installed daemon over two days, 81 to 88 MB for the overlay. |
 
-The daemon therefore keeps write access to the home directory. See [Open](#open) for the way out.
+The diagnosis therefore keeps write access to the home directory, and so does the daemon for now. See [Open](#open).
 
 ## Method
 
@@ -150,7 +176,8 @@ what is installed:
   fails. Probes only open devices and connect to sockets, never read input devices and never touch the session's
   Wayland or niri socket.
 - `programs.py` runs every program dictate starts as a child, once without and once under the unit that starts it:
-  one command line per program of the diagnosis catalog under the daemon's options, and read-only forms of the
+  one command line per program of the diagnosis catalog under the options of `dictate-diagnose.service` (until block 11a
+  under the daemon's), and read-only forms of the
   overlay's short commands (`pactl`, `playerctl`, `systemctl`, `loginctl`, `noctalia msg`, logind's `CanReboot` for
   the polkit decision) under the overlay's. Exit status, standard error and output must match once digits are masked
   and lines sorted; a command whose text differs runs a third time without hardening to tell a change of the system
@@ -289,11 +316,14 @@ Add a drop-in with `systemctl --user edit dictate-ui.service`; nothing in the un
 
 ## Open
 
-- **File system options for the daemon.** The daemon keeps write access to the home directory because the diagnosis
-  starts its programs as children, which must see the real system. The way out is to start those programs outside the
-  daemon's sandbox (as transient units of the user manager, for example) and then give `dictate.service` the options
-  the overlay has. That changes how the diagnosis starts, limits and stops programs, which is security-reviewed code
-  (the catalog is the only gate, nothing runs through a shell), so it needs a design and a security review of its own.
+- **File system options for the daemon.** The daemon kept write access to the home directory because the diagnosis started
+  its programs as children, which must see the real system. Since block 11a they are children of `dictate-diagnose`, so
+  nothing in the daemon stands against the options the overlay has any more; what it writes (the configuration, the history,
+  models), Pulse and the GPU have to be measured under them first.
+- **File system options for `dictate-diagnose.service`.** They need the probes outside the sandbox of the program (as
+  transient units of the user manager, for example). That changes how the diagnosis starts, limits and stops programs, which
+  is security-reviewed code (the catalog is the only gate, nothing runs through a shell), so it needs a design and a security
+  review of its own.
 - **`MemoryDenyWriteExecute` for the overlay**, once it is shown that GTK draws with the NVIDIA driver's fallback.
 - **Live use under the installed units** (hold to speak, text output into applications, panels, and pausing a real
   media player) after the units are installed on the author's machine.

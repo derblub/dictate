@@ -45,9 +45,9 @@ mod mock_http;
 use characterisation_common::*;
 use daemon_common::*;
 use dictate::config::Config;
-use dictate::diagnose::probes::{Clock, PingTargetCfg, ProbeContext, ProbePaths};
-use dictate::diagnose::service::DiagDeps;
-use dictate::diagnose::{CollectLock, Identity, ProbeEnv};
+use dictate_diagnose::probes::{Clock, PingTargetCfg, ProbeContext, ProbePaths};
+use dictate_diagnose::service::DiagDeps;
+use dictate_diagnose::{CollectLock, Identity, ProbeEnv};
 use dictate_palette::sources::DesktopEnv;
 use mock_http::{ollama_ndjson, split, Mock, Resp};
 use serde_json::{json, Value};
@@ -403,15 +403,16 @@ impl DiagFx {
             }),
             identity: Arc::new(|_| Identity { user: "alice".into(), home: "/home/alice".into(), hostname: "box".into(), ..Default::default() }),
             lock: Box::leak(Box::new(CollectLock::new())),
-            ttl: dictate::diagnose::service::SESSION_TTL,
+            ttl: dictate_diagnose::service::SESSION_TTL,
             state: Some(self.dir.join("state/diagnose.json")),
+            first_id: 0,
         }
     }
 
     fn start(&self, cfg: Config) -> Harness {
         let ctl = Arc::new(Ctl::default());
         *ctl.diag.lock().unwrap() = Some(self.deps());
-        Harness::start_with(cfg, ctl)
+        Harness::start_diagnose(cfg, ctl)
     }
 }
 

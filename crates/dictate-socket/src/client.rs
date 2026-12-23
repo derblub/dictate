@@ -244,22 +244,50 @@ pub fn connect_until(sock: &Path, own_uid: u32, deadline: Instant, cancel: Optio
 /// How long [`connect_until`] waits between two attempts at a socket whose queue is full
 const CONNECT_STEP: Duration = Duration::from_millis(10);
 
+/// The one shape of the lines that a request may get before its reply. The caller names it for each request, so a program
+/// cannot answer a request that streams text with progress, or the other way round.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Intermediate {
+    /// `{"delta":"…"}`: a piece of a streamed answer (`act_run`)
+    Delta,
+    /// `{"progress":{…}}`: how far the probes are (`diag_collect`, `diag_check`)
+    Progress,
+}
+
+impl Intermediate {
+    /// The line for the client, written anew with exactly the one key, whatever spacing the program used; `None` for a
+    /// value of any other shape. `v` is wiped.
+    fn line_of(self, mut v: Value) -> Option<String> {
+        let fits = match self {
+            Intermediate::Delta => v["delta"].is_string(),
+            Intermediate::Progress => v["progress"].is_object(),
+        };
+        let line = (fits && v.as_object().is_some_and(|m| m.len() == 1)).then(|| v.to_string());
+        crate::panel::wipe_value(&mut v);
+        line
+    }
+
+    /// The error for a line of another shape (it never quotes the line).
+    fn unexpected(self) -> &'static str {
+        match self {
+            Intermediate::Delta => "the program sent a line that is neither a delta nor a reply",
+            Intermediate::Progress => "the program sent a line that is neither progress nor a reply",
+        }
+    }
+}
+
+/// Where the lines before the reply go: their shape, and the receiver, which returns `false` when the client is gone.
+pub type Relay<'a> = (Intermediate, &'a mut dyn FnMut(&str) -> bool);
+
 /// Sends one request line to the program at `sock` (a process of the user `own_uid`, checked before anything is sent) and
-/// returns its whole reply object, `ok` true or false with all its fields. With `relay`, the `delta` lines of a streamed
-/// answer before the reply (objects whose only key is `delta`, with a string) go to `relay` one by one as they come, in
-/// the form `{"delta":"…"}`; any other line without `ok` is an error, so the program cannot put lines of another shape
-/// (such as events) into the stream of a client. When `relay` returns `false` (the client is gone), the connection is
+/// returns its whole reply object, `ok` true or false with all its fields. With `relay`, the lines before the reply that
+/// have the named shape ([`Intermediate`]) go to the receiver one by one as they come; any other line without `ok` is an
+/// error, so the program cannot put lines of another shape (such as events) into the stream of a client. When the receiver
+/// returns `false` (the client is gone), the connection is
 /// closed and the program cancels its call. Without `relay`, the first line is the reply. A reply that says the program
 /// reads another configuration file is [`ClientErr::OtherConfig`]. Waits at most `wait` for the reply and gives up at once
 /// when `cancel` is set. The lines read are wiped after use.
-pub fn exchange_as(
-    sock: &Path,
-    req: &Value,
-    wait: Duration,
-    cancel: Option<&AtomicBool>,
-    own_uid: u32,
-    relay: Option<&mut dyn FnMut(&str) -> bool>,
-) -> Result<Value, ClientErr> {
+pub fn exchange_as(sock: &Path, req: &Value, wait: Duration, cancel: Option<&AtomicBool>, own_uid: u32, relay: Option<Relay<'_>>) -> Result<Value, ClientErr> {
     // one deadline for the whole exchange: connect, write and read (review of PR 110, finding 6)
     let deadline = Instant::now() + wait;
     let stream = connect_until(sock, own_uid, deadline, cancel)?;
@@ -302,13 +330,7 @@ pub fn record_chosen(ep: &Endpoint, intent: &str, target_id: &str) -> Result<(),
 
 /// [`exchange_as`] on a connection that [`connect`] made (the caller may keep a clone of it to hang up from another
 /// thread: a reply that never comes then ends with `Other("the connection closed without an answer")`).
-pub fn exchange_on(
-    stream: UnixStream,
-    req: &Value,
-    wait: Duration,
-    cancel: Option<&AtomicBool>,
-    relay: Option<&mut dyn FnMut(&str) -> bool>,
-) -> Result<Value, ClientErr> {
+pub fn exchange_on(stream: UnixStream, req: &Value, wait: Duration, cancel: Option<&AtomicBool>, relay: Option<Relay<'_>>) -> Result<Value, ClientErr> {
     exchange_by(stream, req, Instant::now() + wait, cancel, relay)
 }
 
@@ -346,7 +368,7 @@ pub fn exchange_by(
     req: &Value,
     deadline: Instant,
     cancel: Option<&AtomicBool>,
-    mut relay: Option<&mut dyn FnMut(&str) -> bool>,
+    mut relay: Option<Relay<'_>>,
 ) -> Result<Value, ClientErr> {
     // the one copy of the request line, sized exactly, wiped when it drops (every way out of this function)
     let line = RequestLine::new(req);
@@ -364,14 +386,11 @@ pub fn exchange_by(
         };
         let intermediate = v.is_object() && v.get("ok").is_none();
         match relay.as_mut() {
-            Some(relay) if intermediate => {
+            Some((kind, relay)) if intermediate => {
                 dictate_guard::wipe_bytes(&mut raw);
-                let Some(mut delta) = delta_of(v) else {
-                    return Err(ClientErr::Other("the program sent a line that is neither a delta nor a reply".into()));
+                let Some(mut text) = kind.line_of(v) else {
+                    return Err(ClientErr::Other(kind.unexpected().into()));
                 };
-                // written anew: exactly the one key, whatever spacing the program used
-                let mut text = serde_json::json!({ "delta": delta }).to_string();
-                dictate_guard::wipe(&mut delta);
                 let alive = relay(&text);
                 dictate_guard::wipe(&mut text);
                 if !alive {
@@ -445,21 +464,6 @@ fn request_line_len(req: &Value) -> usize {
     let mut n = Count(0);
     let _ = serde_json::to_writer(&mut n, req);
     n.0 + 1
-}
-
-/// The text of a `delta` line: an object whose only key is `delta`, with a string. Anything else gives `None` (and is
-/// wiped as far as it holds text in `delta`).
-fn delta_of(v: Value) -> Option<String> {
-    let Value::Object(mut m) = v else { return None };
-    let d = m.remove("delta");
-    match d {
-        Some(Value::String(t)) if m.is_empty() => Some(t),
-        Some(Value::String(mut t)) => {
-            dictate_guard::wipe(&mut t);
-            None
-        }
-        _ => None,
-    }
 }
 
 /// The reply lines of one request: one deadline for all of them; polls in short steps so that a cancel takes effect at
@@ -553,6 +557,27 @@ mod tests {
             req
         });
         (sock, guard, t)
+    }
+
+    /// Only the one key of the named shape passes, written anew; everything else is nothing.
+    #[test]
+    fn a_line_before_the_reply_has_exactly_the_named_shape() {
+        use Intermediate::{Delta, Progress};
+        let steps = json!({"progress": {"n": 1, "of": 3, "label": "Memory \"x\""}});
+        assert_eq!(Delta.line_of(json!({"delta": "a\"b"})).as_deref(), Some(r#"{"delta":"a\"b"}"#));
+        assert_eq!(serde_json::from_str::<Value>(&Progress.line_of(steps.clone()).unwrap()).unwrap(), steps);
+        for bad in [json!({}), json!({"event": "state"}), json!({"delta": 5}), json!({"progress": 5}), json!({"progress": "geheim"}), json!([1]), json!(null)] {
+            assert_eq!((Delta.line_of(bad.clone()), Progress.line_of(bad.clone())), (None, None), "{bad}");
+        }
+        for (kind, bad) in [
+            (Delta, steps),
+            (Progress, json!({"delta": "a"})),
+            (Delta, json!({"delta": "a", "event": "final"})),
+            (Progress, json!({"progress": {}, "event": "final"})),
+        ] {
+            assert_eq!(kind.line_of(bad.clone()), None, "{kind:?} {bad}");
+            assert!(!kind.unexpected().contains("geheim"));
+        }
     }
 
     fn os(s: &str) -> Option<OsString> {
@@ -753,7 +778,7 @@ mod tests {
             relayed += 1;
             true
         };
-        let r = exchange_as(&sock, &json!({"cmd": "act_run"}), Duration::from_secs(20), None, crate::own_uid(), Some(&mut relay));
+        let r = exchange_as(&sock, &json!({"cmd": "act_run"}), Duration::from_secs(20), None, crate::own_uid(), Some((Intermediate::Delta, &mut relay)));
         assert_eq!(r, Ok(json!({"ok": true})));
         assert_eq!(relayed, n);
         t.join().unwrap();

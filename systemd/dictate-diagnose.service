@@ -1,0 +1,50 @@
+# dictate-diagnose as a systemd user unit: read-only probes from a fixed catalogue, the report, and the AI explanation of a
+# report the user has seen and confirmed. Started by dictate-diagnose.socket. Which options were measured and why each one is
+# in or out: docs/systemd-hardening.md in the repository,
+# https://github.com/derblub/dictate/blob/main/docs/systemd-hardening.md
+
+[Unit]
+Description=dictate - Linux diagnosis (dictate-diagnose)
+Requires=dictate-diagnose.socket
+After=dictate-diagnose.socket
+
+[Service]
+Type=simple
+ExecStart=%h/.cargo/bin/dictate-diagnose serve
+Restart=on-failure
+RestartSec=2
+
+# Hardening: the options of dictate.service, where the probes ran before, and not those of dictate-palette.service. The probes
+# (systemctl, journalctl, ss, findmnt, docker, ...) are children of this program and must see the real system. In a user
+# manager every file system option (ProtectSystem, ProtectHome, PrivateTmp, ProtectKernel*, ...) and ProtectClock,
+# ProtectHostname and CapabilityBoundingSet put the service into a mount or user namespace of its own; in there findmnt and
+# lsblk report mount options and mount points that are not the system's, and ss no longer names the user's own processes. So
+# these options do not limit which files the program can read or write; what a probe may run is limited by the catalogue in
+# the program alone (no shell, no free command).
+NoNewPrivileges=yes
+UMask=0077
+LockPersonality=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+# AF_NETLINK: ip and ss. AF_INET and AF_INET6: ping, name lookups and the AI provider
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+KeyringMode=private
+RestrictRealtime=yes
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+# Calls the probes need although they are in the two groups above: every probe starts with a low CPU and I/O priority
+# (setpriority, ioprio_set) and is not started if that fails, and ip and ping drop their capabilities and their user ID when
+# they start (capset, setuid) and end if they may not.
+SystemCallFilter=capset setuid setpriority ioprio_set
+SystemCallErrorNumber=EPERM
+MemoryDenyWriteExecute=yes
+# No core dump: the memory holds reports and, during a call, the API key.
+LimitCORE=0
+# Holds diagnose.json, the boot of the last hint. A folder of its own (0700), not that of the daemon. Besides it the program
+# creates only the empty Docker client folder %t/dictate/diag-docker-config.
+StateDirectory=dictate-diagnose
+StateDirectoryMode=0700
+
+[Install]
+Also=dictate-diagnose.socket

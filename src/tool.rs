@@ -25,9 +25,10 @@
 // Program grant you additional permission to convey the resulting work.
 
 //! Dictation's side of the interface to its separate programs (phase 1 of `PLAN-phase-1-core-split.md`, section 2.4):
-//! `dictate-text` since block 8 ([`crate::text_tool`]), `dictate-actions` since block 9 ([`crate::actions_tool`]). One
+//! `dictate-text` since block 8 ([`crate::text_tool`]), `dictate-actions` since block 9 ([`crate::actions_tool`]),
+//! `dictate-palette` since block 10 ([`crate::palette_tool`]), `dictate-diagnose` since block 11 ([`crate::diagnose_tool`]). One
 //! request goes over the socket of the program and its reply comes back; intermediate lines before the reply (the
-//! `delta` lines of a streamed answer) can be relayed line by line. Request lines are built with `serde_json`; no type of
+//! `delta` lines of a streamed answer, the `progress` lines of the diagnosis) can be relayed line by line. Request lines are built with `serde_json`; no type of
 //! a program is linked.
 //!
 //! Three failures are told apart (plan section 2.4): the socket path is missing (not installed or not enabled), the
@@ -44,6 +45,7 @@
 //! it does anything, when it reads another one.
 
 use dictate_ai::CancelFlag;
+pub use dictate_socket::client::{Intermediate, Relay};
 use serde_json::Value;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -166,7 +168,7 @@ impl Target {
     }
 
     /// [`exchange`] with the socket, or the failure without sending anything.
-    pub fn exchange(&self, req: &Value, wait: Duration, cancel: Option<&CancelFlag>, relay: Option<&mut dyn FnMut(&str) -> bool>) -> Result<Value, Failure> {
+    pub fn exchange(&self, req: &Value, wait: Duration, cancel: Option<&CancelFlag>, relay: Option<Relay<'_>>) -> Result<Value, Failure> {
         self.with_socket(req, |sock, req| exchange_as(sock, req, wait, cancel, crate::protocol::peer::own_uid(), relay))
     }
 
@@ -181,7 +183,7 @@ impl Target {
         value: Value,
         wait: Duration,
         cancel: Option<&CancelFlag>,
-        relay: Option<&mut dyn FnMut(&str) -> bool>,
+        relay: Option<Relay<'_>>,
         then: impl FnOnce(&Value),
     ) -> Result<Value, Failure> {
         let owned = Wiped::new(value, then);
@@ -275,14 +277,7 @@ pub fn request_as(sock: &Path, req: &Value, wait: Duration, cancel: Option<&Canc
 /// the overlay and the palette panel use as well (review of block 10c-1, S2: one bounded exchange for every client; a
 /// reply line is read up to 4 MiB). A reply that says the program reads another configuration file is
 /// [`Failure::OtherConfig`].
-pub fn exchange_as(
-    sock: &Path,
-    req: &Value,
-    wait: Duration,
-    cancel: Option<&CancelFlag>,
-    own_uid: u32,
-    relay: Option<&mut dyn FnMut(&str) -> bool>,
-) -> Result<Value, Failure> {
+pub fn exchange_as(sock: &Path, req: &Value, wait: Duration, cancel: Option<&CancelFlag>, own_uid: u32, relay: Option<Relay<'_>>) -> Result<Value, Failure> {
     dictate_socket::client::exchange_as(sock, req, wait, cancel.map(|c| &**c), own_uid, relay).map_err(Failure::from)
 }
 
@@ -362,7 +357,7 @@ mod tests {
             got.push(l.to_string());
             true
         };
-        let r = exchange_as(&sock, &json!({"cmd": "act_run"}), Duration::from_secs(5), None, own_uid(), Some(&mut relay));
+        let r = exchange_as(&sock, &json!({"cmd": "act_run"}), Duration::from_secs(5), None, own_uid(), Some((Intermediate::Delta, &mut relay)));
         t.join().unwrap();
         (r, got)
     }
@@ -545,7 +540,8 @@ mod tests {
     fn the_callers_request_is_wiped_on_the_path_of_its_own_socket() {
         let (sock, _dir, t) = program("owned-socket", vec![r#"{"ok":true,"text":"fine"}"#.into()]);
         let mut after = None;
-        let r = Target::Socket(sock).exchange_owned(secret_request(), Duration::from_secs(5), None, Some(&mut |_| true), |v| after = Some(v.clone()));
+        let r = Target::Socket(sock)
+            .exchange_owned(secret_request(), Duration::from_secs(5), None, Some((Intermediate::Delta, &mut |_| true)), |v| after = Some(v.clone()));
         let received = t.join().unwrap();
         assert_eq!(r.unwrap()["text"], "fine");
         // the program got the request itself, unchanged and without `config`
@@ -560,7 +556,7 @@ mod tests {
         let (sock, _dir, t) = program("owned-session", vec![r#"{"ok":true,"text":"fine"}"#.into()]);
         let target = Target::Session { sock, config: PathBuf::from("/tmp/dictate-config.toml") };
         let mut after = None;
-        let r = target.exchange_owned(secret_request(), Duration::from_secs(5), None, Some(&mut |_| true), |v| after = Some(v.clone()));
+        let r = target.exchange_owned(secret_request(), Duration::from_secs(5), None, Some((Intermediate::Delta, &mut |_| true)), |v| after = Some(v.clone()));
         let received: Value = serde_json::from_str(t.join().unwrap().trim()).unwrap();
         assert!(r.is_ok());
         assert_eq!(received["config"], "/tmp/dictate-config.toml");
@@ -578,7 +574,8 @@ mod tests {
         std::fs::DirBuilder::new().mode(0o700).create(&dir.0).unwrap();
         for target in [Target::Socket(dir.0.join("none.sock")), Target::Session { sock: dir.0.join("none.sock"), config: config.clone() }] {
             let mut after = None;
-            let r = target.exchange_owned(secret_request(), Duration::from_secs(5), None, Some(&mut |_| true), |v| after = Some(v.clone()));
+            let r =
+                target.exchange_owned(secret_request(), Duration::from_secs(5), None, Some((Intermediate::Delta, &mut |_| true)), |v| after = Some(v.clone()));
             assert_eq!(r, Err(Failure::Missing));
             assert_owned_wiped(&after.expect("then ran"));
         }
@@ -586,7 +583,8 @@ mod tests {
             let (sock, _dir, t) = program("owned-refused", vec![r#"{"ok":false,"error":"nope"}"#.into()]);
             let target = if session { Target::Session { sock, config: config.clone() } } else { Target::Socket(sock) };
             let mut after = None;
-            let r = target.exchange_owned(secret_request(), Duration::from_secs(5), None, Some(&mut |_| true), |v| after = Some(v.clone()));
+            let r =
+                target.exchange_owned(secret_request(), Duration::from_secs(5), None, Some((Intermediate::Delta, &mut |_| true)), |v| after = Some(v.clone()));
             t.join().unwrap();
             // `exchange` hands an answer of the program over as it is; the caller reads `ok`
             assert_eq!(r, Ok(json!({"ok": false, "error": "nope"})));
@@ -594,7 +592,8 @@ mod tests {
         }
         // a target without a program: nothing is sent, the value is still wiped
         let mut after = None;
-        let r = Target::Off(Failure::Missing).exchange_owned(secret_request(), Duration::from_secs(5), None, Some(&mut |_| true), |v| after = Some(v.clone()));
+        let r = Target::Off(Failure::Missing)
+            .exchange_owned(secret_request(), Duration::from_secs(5), None, Some((Intermediate::Delta, &mut |_| true)), |v| after = Some(v.clone()));
         assert_eq!(r, Err(Failure::Missing));
         assert_owned_wiped(&after.expect("then ran"));
         // a panic in the relay
@@ -604,10 +603,13 @@ mod tests {
             let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
             let seen_by_then = seen.clone();
             let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ =
-                    target.exchange_owned(secret_request(), Duration::from_secs(5), None, Some(&mut |_| panic!("the relay of a caller panicked")), move |v| {
-                        *seen_by_then.lock().unwrap() = Some(v.clone())
-                    });
+                let _ = target.exchange_owned(
+                    secret_request(),
+                    Duration::from_secs(5),
+                    None,
+                    Some((Intermediate::Delta, &mut |_| panic!("the relay of a caller panicked"))),
+                    move |v| *seen_by_then.lock().unwrap() = Some(v.clone()),
+                );
             }));
             let _ = t.join();
             assert!(unwound.is_err());

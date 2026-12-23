@@ -45,14 +45,13 @@
 //! - Befehlspalette (`pal_*`): seit Block 10b-2 ein eigenes Programm, `dictate-palette` (phase 1); der Daemon leitet die
 //!   Anfragen wie die der Textaktionen auf dem Verbindungs-Thread weiter und zieht beim Start einmal eine alte
 //!   `frecency.json` in den Ordner der Palette (`frecency_migration`).
-//! - Diagnose (`diag_*`, `diagnose::service::Diagnose`): Sammeln und Prüfen auf dem Verbindungs-Thread (bis zu 15 s,
-//!   Fortschritt als Zwischenzeilen, Abbruch beim Auflegen); der Kern liefert nur die Einstellungen. Ein eigener
-//!   Ablauf-Thread löscht die Sitzung nach höchstens 30 min.
+//! - Diagnose (`diag_*`): seit Block 11a ein eigenes Programm, `dictate-diagnose` (phase 1); der Daemon leitet die Anfragen
+//!   auf dem Verbindungs-Thread weiter, den Fortschritt als Zwischenzeilen, und legt auf, wenn der Client auflegt. Er
+//!   startet keine Probe und hält keinen Bericht.
 //! - Signal-Thread (nur im echten Betrieb): SIGTERM/SIGINT → `Msg::Quit`.
 
 use crate::audio::{AudioSource, Capture, Level, LevelMeter, PulseSource};
 use crate::config::{reload_kind, Config, OverlayCfg, ReloadKind, SCHEMA};
-use crate::diagnose::service::{CollectRequest, DiagDeps, Diagnose};
 use crate::engine::Engine;
 use crate::pipeline::ai::CancelFlag;
 use crate::pipeline::history::{History, Policy};
@@ -60,8 +59,8 @@ use crate::pipeline::Typed;
 use crate::preroll::{Standing, StandingEvent};
 use crate::protocol::{self, Cmd, Event, Reply, Request, State};
 use crate::stream::{Partial, Streamer};
+use crate::tool::{Intermediate, Relay};
 use dictate_core::session::SessionId;
-use dictate_guard::SecretText;
 use dictate_socket::watch::Watch;
 use live::{EngineSlot, Feed};
 
@@ -222,7 +221,7 @@ impl Session for RealSession {
 
 /// Where the daemon reaches its separate programs (phase 1, blocks 8 to 10): `dictate-text` for the AI rewriting and the
 /// forwarded `ai_models` and `ai_test`, `dictate-actions` for the forwarded `act_*` requests, `dictate-palette` for the
-/// forwarded `pal_*` requests. The real entry points take
+/// forwarded `pal_*` requests, `dictate-diagnose` for the forwarded `diag_*` requests (block 11a). The real entry points take
 /// [`Tools::of`] the configuration file, read once at start; tests pass sockets of their own, as `DICTATE_TEXT_SOCKET` and
 /// `DICTATE_ACTIONS_SOCKET` do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,12 +229,18 @@ pub struct Tools {
     pub text: crate::tool::Target,
     pub actions: crate::tool::Target,
     pub palette: crate::tool::Target,
+    pub diagnose: crate::tool::Target,
 }
 
 impl Tools {
     /// The targets of a daemon that read its configuration from `config`, from the environment of this process.
     pub fn of(config: Option<&Path>) -> Tools {
-        Tools { text: crate::text_tool::target(config), actions: crate::actions_tool::TOOL.target(config), palette: crate::palette_tool::TOOL.target(config) }
+        Tools {
+            text: crate::text_tool::target(config),
+            actions: crate::actions_tool::TOOL.target(config),
+            palette: crate::palette_tool::TOOL.target(config),
+            diagnose: crate::diagnose_tool::TOOL.target(config),
+        }
     }
 }
 
@@ -245,8 +250,6 @@ pub struct Deps {
     pub audio: Arc<dyn AudioSource>,
     /// Verlaufsdatei (`history.jsonl`)
     pub history: PathBuf,
-    /// Diagnose: Kontext der Proben, Identität, Sperre der Sammlungen, Lebensdauer der Sitzung (Tests: Fixtures)
-    pub diagnose: DiagDeps,
     /// The uid a client must run as (re-check of block 8), fixed at start: the uid of this process; a connection of
     /// another uid gets only [`protocol::peer::REFUSED`]. Tests pass another uid to see the refusal.
     pub client_uid: u32,
@@ -259,7 +262,6 @@ impl Deps {
             backend: Arc::new(RealBackend { allow_fallback }),
             audio: Arc::new(PulseSource::default()),
             history: crate::pipeline::history::default_path(),
-            diagnose: DiagDeps::system(),
             client_uid: protocol::peer::own_uid(),
         }
     }
@@ -461,10 +463,6 @@ enum Msg {
     EngineFailed(String),
     /// KI-Einstellungen für `ai_models`/`ai_test` (die Verbindung ruft selbst, damit der Kern nicht wartet)
     AiCfg(Sender<crate::config::AiCfg>),
-    /// Ganze Konfiguration für die Diagnose (bis zu ihrem Block 11); wie bei `AiCfg` ruft die Verbindung selbst. Until
-    /// block 9 the text actions read it too, and until block 10b-2 the palette's AI path; both read the file now
-    /// (`dictate-actions`, `dictate-palette`)
-    Cfg(Sender<Box<Config>>),
     Quit,
 }
 
@@ -2422,9 +2420,6 @@ impl Core {
             Msg::AiCfg(tx) => {
                 let _ = tx.send(self.desired().ai.clone());
             }
-            Msg::Cfg(tx) => {
-                let _ = tx.send(Box::new(self.desired().clone()));
-            }
             Msg::WindowCapture { toggle, focus, reply } => {
                 debug!(target: "dictate_capture", stage = "daemon_dispatch");
                 let focus_pending = self.recording.is_none();
@@ -2831,7 +2826,6 @@ fn execute(
     owner: Option<u64>,
     core: &Sender<Msg>,
     audio: &dyn AudioSource,
-    diag: &Diagnose,
     tools: &Tools,
     lines: &dyn Fn() -> Option<LineOut>,
     peer: &dyn Fn() -> Option<UnixStream>,
@@ -2873,7 +2867,9 @@ fn execute(
         req @ (Request::PalResolve { .. } | Request::PalAsk { .. } | Request::PalChosen { .. } | Request::PalSourcesRefresh | Request::PalFrecencyClear) => {
             forward_palette(&tools.palette, &req, peer, |_| {})
         }
-        Request::DiagPlan { .. }
+        // Forwarded to dictate-diagnose (phase 1, block 11a; transition release, plan section 2.4), with the `progress`
+        // lines of a collection; the daemon starts no probe and sees no more of a report than the line it passes on
+        req @ (Request::DiagPlan { .. }
         | Request::DiagUnits
         | Request::DiagCollect { .. }
         | Request::DiagPreview { .. }
@@ -2882,7 +2878,7 @@ fn execute(
         | Request::DiagCopy { .. }
         | Request::DiagCancel { .. }
         | Request::DiagClear
-        | Request::DiagBootHint => diag_request(req, core, diag, lines, peer),
+        | Request::DiagBootHint) => forward_diagnose(&tools.diagnose, &req, lines, peer, |_| {}),
         Request::Subscribe => Reply::err("already subscribed"),
         Request::WindowCapture { .. } => Reply::err("window capture needs its own connection"),
         req => {
@@ -2899,64 +2895,7 @@ fn execute(
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Diagnose (`diag_*`): laufen auf dem Verbindungs-Thread; Berichte, Ausgaben und Parameter nie ins Log (nur Zahlen,
-// siehe `diagnose::service`)
-
-/// Führt eine Anfrage der Diagnose aus. Sammeln und Prüfen schreiben Fortschritt über `lines` vor der Antwort und
-/// brechen ab, wenn der Client auflegt ([`Watch`]).
-fn diag_request(req: Request, core: &Sender<Msg>, diag: &Diagnose, lines: &dyn Fn() -> Option<LineOut>, peer: &dyn Fn() -> Option<UnixStream>) -> Reply {
-    match req {
-        Request::DiagCancel { id } => return diag.cancel(&id),
-        Request::DiagClear => return diag.clear(),
-        _ => {}
-    }
-    let cfg = match full_cfg(core) {
-        Ok(c) => c,
-        Err(r) => return r,
-    };
-    // Abbruch: Auflegen des Clients, `diag_cancel`, eine neue Sammlung oder das Ende der Sitzung
-    let watched = || {
-        let cancel: CancelFlag = Arc::new(AtomicBool::new(false));
-        let watch = peer().and_then(|s| Watch::start(Some(s), cancel.clone(), None));
-        (cancel, watch)
-    };
-    let mut out: LineOut = lines().unwrap_or_else(|| Box::new(|_: &str| Ok(())));
-    match req {
-        Request::DiagPlan { profile, unit, container } => diag.plan(&cfg, profile.as_deref(), unit.as_deref(), container.as_deref()),
-        Request::DiagUnits => {
-            let (cancel, _watch) = watched();
-            diag.units(&cfg, &cancel)
-        }
-        Request::DiagCollect { profile, unit, container, skip } => {
-            let (cancel, _watch) = watched();
-            diag.collect(&cfg, &CollectRequest { profile, unit, container, skip }, cancel, &mut out)
-        }
-        Request::DiagPreview { id, deselected, symptom } => diag.preview(&cfg, &id, deselected.as_deref(), symptom.as_ref().map(SecretText::as_str)),
-        Request::DiagCheck { id, checks, network } => {
-            let (cancel, _watch) = watched();
-            diag.check(&cfg, &id, &checks, network, cancel, &mut out)
-        }
-        Request::DiagSend { id, preview } => {
-            let (cancel, _watch) = watched();
-            diag.send(&cfg, &id, preview, cancel)
-        }
-        Request::DiagCopy { id } => diag.copy(&cfg, &id),
-        Request::DiagBootHint => {
-            let (cancel, _watch) = watched();
-            diag.boot_hint(&cfg, &cancel)
-        }
-        _ => Reply::err("internal: wrong handler"),
-    }
-}
-
-/// Ganze Konfiguration vom Kern (Diagnose).
-fn full_cfg(core: &Sender<Msg>) -> Result<Box<Config>, Reply> {
-    let (tx, rx) = mpsc::channel();
-    if core.send(Msg::Cfg(tx)).is_err() {
-        return Err(Reply::err("daemon is shutting down"));
-    }
-    rx.recv().map_err(|_| Reply::err("daemon is shutting down"))
-}
+// Forwards to the separate programs
 
 /// Schreibt eine Zeile (ohne `\n`) auf die Verbindung einer Anfrage, vor deren Antwort
 type LineOut = Box<dyn FnMut(&str) -> std::io::Result<()> + Send>;
@@ -2995,7 +2934,7 @@ fn forward_actions(
 ) -> Reply {
     let wait = if matches!(req, Request::ActRun { .. }) { crate::actions_tool::RUN_WAIT } else { crate::actions_tool::WAIT };
     let Some(value) = crate::actions_tool::request_value(req) else { return Reply::err("internal: the request has no JSON form") };
-    forward_value(&crate::actions_tool::TOOL, target, value, wait, Some(lines), peer, then)
+    forward_value(&crate::actions_tool::TOOL, target, value, wait, Some((Intermediate::Delta, lines)), peer, then)
 }
 
 /// Sends a forwarded `pal_*` request to `dictate-palette` and answers with its reply unchanged. A missing, refused or
@@ -3007,8 +2946,25 @@ fn forward_palette(target: &crate::tool::Target, req: &Request, peer: &dyn Fn() 
     forward_value(&crate::palette_tool::TOOL, target, value, crate::palette_tool::wait_for(req), None, peer, then)
 }
 
-/// The one forward of the programs (`lines`: the writer of the intermediate `delta` lines, for the programs that stream; the
-/// palette never does, so it has none, review of 10b-2, N3): `value` is handed over and wiped when the call ends on every path
+/// Sends a forwarded `diag_*` request to `dictate-diagnose` and answers with its reply unchanged; the `progress` lines before
+/// the reply of `diag_collect` and `diag_check` go to the client as they come. A missing, refused or silent program gives the
+/// fixed text of [`crate::diagnose_tool`]. If the client hangs up meanwhile (a panel closed during a collection), the
+/// connection to the program is closed and the program ends its probes. Requests and reports are wiped after use, and nothing
+/// of them is logged.
+fn forward_diagnose(
+    target: &crate::tool::Target,
+    req: &Request,
+    lines: &dyn Fn() -> Option<LineOut>,
+    peer: &dyn Fn() -> Option<UnixStream>,
+    then: impl FnOnce(&Value),
+) -> Reply {
+    use crate::diagnose_tool as tool;
+    let Some(value) = tool::request_value(req) else { return Reply::err("internal: the request has no JSON form") };
+    forward_value(&tool::TOOL, target, value, tool::wait_for(req), tool::lines_of(req).map(|kind| (kind, lines)), peer, then)
+}
+
+/// The one forward of the programs (`lines`: the shape of the intermediate lines and their writer, for the requests that have
+/// some; the palette never does, so it has none, review of 10b-2, N3): `value` is handed over and wiped when the call ends on every path
 /// ([`crate::tool::Target::exchange_owned`]). `then` sees the wiped value afterwards (the tests look at it; the callers in
 /// `execute` pass nothing).
 fn forward_value(
@@ -3016,16 +2972,19 @@ fn forward_value(
     target: &crate::tool::Target,
     value: Value,
     wait: Duration,
-    lines: Option<&dyn Fn() -> Option<LineOut>>,
+    lines: Option<(Intermediate, &dyn Fn() -> Option<LineOut>)>,
     peer: &dyn Fn() -> Option<UnixStream>,
     then: impl FnOnce(&Value),
 ) -> Reply {
     let cancel: CancelFlag = Arc::new(AtomicBool::new(false));
     let _watch = peer().and_then(|s| Watch::start(Some(s), cancel.clone(), None));
-    let mut out = lines.and_then(|l| l());
+    let mut out = lines.and_then(|(_, open)| open());
     let mut relay = |l: &str| out.as_mut().is_none_or(|o| o(l).is_ok());
     // Without `lines` there is no relay: an intermediate line is the reply (and no reply: `ok` is missing, so `ok: false`)
-    let relay: Option<&mut dyn FnMut(&str) -> bool> = if lines.is_some() { Some(&mut relay) } else { None };
+    let relay: Option<Relay<'_>> = match lines {
+        Some((kind, _)) => Some((kind, &mut relay)),
+        None => None,
+    };
     match target.exchange_owned(value, wait, Some(&cancel), relay, then) {
         Ok(reply) => tool_reply(reply),
         Err(e) => Reply::err(tool.message(&e)),
@@ -3068,7 +3027,7 @@ fn window_capture(toggle: bool, reader: &mut BufReader<UnixStream>, out: &mut Un
 }
 
 #[allow(clippy::too_many_arguments)]
-fn handle_conn(stream: UnixStream, core: Sender<Msg>, ids: Arc<AtomicU64>, audio: Arc<dyn AudioSource>, diag: Diagnose, tools: Arc<Tools>) {
+fn handle_conn(stream: UnixStream, core: Sender<Msg>, ids: Arc<AtomicU64>, audio: Arc<dyn AudioSource>, tools: Arc<Tools>) {
     let Ok(mut out) = stream.try_clone() else { return };
     let _ = out.set_write_timeout(Some(Duration::from_secs(2)));
     let mut reader = BufReader::new(stream);
@@ -3099,7 +3058,7 @@ fn handle_conn(stream: UnixStream, core: Sender<Msg>, ids: Arc<AtomicU64>, audio
                 return;
             }
             Ok(Request::Subscribe) => {
-                subscribe(reader, out, core, ids.fetch_add(1, Ordering::Relaxed), audio, diag, tools);
+                subscribe(reader, out, core, ids.fetch_add(1, Ordering::Relaxed), audio, tools);
                 return;
             }
             Ok(req) => {
@@ -3108,7 +3067,7 @@ fn handle_conn(stream: UnixStream, core: Sender<Msg>, ids: Arc<AtomicU64>, audio
                     Some(Box::new(move |l: &str| write_line(&mut s, l)))
                 };
                 let peer = || out.try_clone().ok();
-                execute(req, None, &core, audio.as_ref(), &diag, &tools, &lines, &peer)
+                execute(req, None, &core, audio.as_ref(), &tools, &lines, &peer)
             }
         };
         let mut text = reply.to_line();
@@ -3124,7 +3083,7 @@ fn handle_conn(stream: UnixStream, core: Sender<Msg>, ids: Arc<AtomicU64>, audio
 /// weiter beantwortet (die Antwortzeile steht zwischen den Events). `meter` gehört dieser Verbindung: schließt
 /// sie, endet die Pegelmessung.
 #[allow(clippy::too_many_arguments)]
-fn subscribe(mut reader: BufReader<UnixStream>, out: UnixStream, core: Sender<Msg>, id: u64, audio: Arc<dyn AudioSource>, diag: Diagnose, tools: Arc<Tools>) {
+fn subscribe(mut reader: BufReader<UnixStream>, out: UnixStream, core: Sender<Msg>, id: u64, audio: Arc<dyn AudioSource>, tools: Arc<Tools>) {
     let (stx, srx) = mpsc::sync_channel::<Arc<str>>(256);
     if core.send(Msg::Subscribe(id, stx)).is_err() {
         return;
@@ -3182,7 +3141,7 @@ fn subscribe(mut reader: BufReader<UnixStream>, out: UnixStream, core: Sender<Ms
                     }))
                 };
                 let peer = || out.lock().ok()?.try_clone().ok();
-                execute(req, Some(id), &core, audio.as_ref(), &diag, &tools, &lines, &peer)
+                execute(req, Some(id), &core, audio.as_ref(), &tools, &lines, &peer)
             }
         };
         let Ok(mut o) = out.lock() else { break };
@@ -3301,13 +3260,6 @@ fn serve(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps: Deps, tim
             tracing::warn!("palette: old frecency file not moved: {e:#}");
         }
     }
-    // Diagnose: Sitzung im Speicher, der Ablauf-Thread endet mit `diag_sweeper`
-    // Der Hinweis nach einem unsauberen Boot-Ende merkt sich den Boot in `diagnose.json` neben dem Verlauf (State-Ordner)
-    let mut diag_deps = deps.diagnose.clone();
-    if diag_deps.state.is_none() {
-        diag_deps.state = Some(deps.history.with_file_name("diagnose.json"));
-    }
-    let (diag, diag_sweeper) = Diagnose::start(diag_deps)?;
     let stopping = Arc::new(AtomicBool::new(false));
     let acceptor = {
         let (stopping, core_tx) = (stopping.clone(), tx.clone());
@@ -3330,8 +3282,8 @@ fn serve(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps: Deps, tim
                     warn!("refused a connection of another user");
                     continue;
                 }
-                let (core_tx, ids, audio, diag, tools) = (core_tx.clone(), ids.clone(), audio.clone(), diag.clone(), tools.clone());
-                let _ = std::thread::Builder::new().name("dictate-conn".into()).spawn(move || handle_conn(conn, core_tx, ids, audio, diag, tools));
+                let (core_tx, ids, audio, tools) = (core_tx.clone(), ids.clone(), audio.clone(), tools.clone());
+                let _ = std::thread::Builder::new().name("dictate-conn".into()).spawn(move || handle_conn(conn, core_tx, ids, audio, tools));
             }
         })?
     };
@@ -3403,8 +3355,6 @@ fn serve(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps: Deps, tim
     stopping.store(true, Ordering::Relaxed);
     let _ = UnixStream::connect(sock);
     let _ = acceptor.join();
-    // Markierung löschen, Ablauf-Thread beenden
-    drop(diag_sweeper);
     let _ = std::fs::remove_file(sock);
     let _ = std::fs::remove_file(&lock_path);
     drop(lock);
@@ -3418,7 +3368,7 @@ mod tests {
     /// Review of 10a, N1 (block 10b-2): every caller that forwards a request wipes its own `Value` on both target paths and
     /// on every way out, and a test reads the value after the call.
     mod forwards {
-        use super::super::{forward_actions, forward_palette, LineOut};
+        use super::super::{forward_actions, forward_diagnose, forward_palette, LineOut};
         use crate::protocol::{Request, SessionEnv, Source};
         use crate::tool::{Failure, Target};
         use dictate_guard::SecretText;
@@ -3574,6 +3524,81 @@ mod tests {
                 assert_eq!(after.lock().unwrap().clone().expect("then ran"), json!({"cmd": "", "text": "", "app": "", "source": ""}), "session path {session}");
             }
         }
+
+        /// The diagnosis (block 11a): the user's own words, names of units and containers and the checks are wiped on both
+        /// target paths, with a reply and without a program.
+        #[test]
+        fn the_diagnosis_forward_wipes_its_request_on_both_target_paths() {
+            let s = |t: &str| Some(t.to_string());
+            let requests = [
+                (
+                    Request::DiagCollect { profile: "unit".into(), unit: s("geheim.service"), container: s("geheim"), skip: vec![1] },
+                    json!({"cmd": "", "profile": "", "unit": "", "container": "", "skip": [1]}),
+                ),
+                (
+                    Request::DiagPreview { id: "3".into(), deselected: Some(vec!["S2".into()]), symptom: Some(SecretText::new("geheim worte".into())) },
+                    json!({"cmd": "", "id": "", "deselected": [""], "symptom": ""}),
+                ),
+                (
+                    Request::DiagCheck { id: "3".into(), checks: vec![json!({"probe": "unit_status", "unit": "geheim"})], network: false },
+                    json!({"cmd": "", "id": "", "checks": [{"probe": "", "unit": ""}], "network": false}),
+                ),
+                (Request::DiagSend { id: "3".into(), preview: 2 }, json!({"cmd": "", "id": "", "preview": 2})),
+            ];
+            for (i, (req, wiped)) in requests.into_iter().enumerate() {
+                for (session, running) in [(false, true), (true, true), (false, false), (true, false)] {
+                    let (sock, _dir, t) = program(&format!("diag-{i}-{session}-{running}"), r#"{"ok":true}"#);
+                    let sock = if running { sock } else { sock.with_file_name("none.sock") };
+                    let target = if session { Target::Session { sock, config: PathBuf::from("/tmp/dictate-config.toml") } } else { Target::Socket(sock) };
+                    let after = Arc::new(Mutex::new(None));
+                    let seen = after.clone();
+                    let r = forward_diagnose(&target, &req, &no_lines, &no_peer, move |v| *seen.lock().unwrap() = Some(v.clone()));
+                    if running {
+                        let received: Value = serde_json::from_str(t.join().unwrap().trim()).unwrap();
+                        assert!(r.ok && received.get("config").is_some() == session, "{i} {session}: {r:?}");
+                    } else {
+                        assert_eq!(r.error.as_deref(), Some(crate::diagnose_tool::MISSING));
+                    }
+                    assert_eq!(after.lock().unwrap().clone().expect("then ran"), wiped, "request {i}, session {session}, running {running}");
+                }
+            }
+        }
+
+        /// Only `progress` lines reach the client of a collection, and only for the two requests that have some; a line of
+        /// another shape ends the request with an error and is not passed on.
+        #[test]
+        fn the_diagnosis_forward_relays_progress_and_nothing_else() {
+            let collect = Request::DiagCollect { profile: "now".into(), unit: None, container: None, skip: vec![] };
+            let run = |tag: &str, req: &Request, reply: &'static str| {
+                let (sock, _dir, t) = program(tag, reply);
+                let got = Arc::new(Mutex::new(Vec::<String>::new()));
+                let lines = || -> Option<LineOut> {
+                    let got = got.clone();
+                    Some(Box::new(move |l: &str| {
+                        got.lock().unwrap().push(l.to_string());
+                        Ok(())
+                    }))
+                };
+                let r = forward_diagnose(&Target::Socket(sock), req, &lines, &no_peer, |_| {});
+                t.join().unwrap();
+                let got = got.lock().unwrap().clone();
+                (r, got)
+            };
+            let (r, got) = run("prog-ok", &collect, "{ \"progress\" : {\"n\":1} }\n{\"ok\":true,\"id\":\"1\"}");
+            assert!(r.ok && r.extra["id"] == "1", "{r:?}");
+            assert_eq!(got, [r#"{"progress":{"n":1}}"#]);
+            for (tag, bad) in [
+                ("prog-delta", "{\"delta\":\"geheim\"}\n{\"ok\":true}"),
+                ("prog-event", "{\"event\":\"final\",\"text\":\"geheim\"}\n{\"ok\":true}"),
+                ("prog-more", "{\"progress\":{},\"event\":\"geheim\"}\n{\"ok\":true}"),
+            ] {
+                let (r, got) = run(tag, &collect, bad);
+                assert!(!r.ok && got.is_empty(), "{tag}: {r:?} {got:?}");
+                assert_eq!(r.error.as_deref(), Some("dictate-diagnose: the program sent a line that is neither progress nor a reply"));
+            }
+            let (r, got) = run("prog-none", &Request::DiagClear, "{\"progress\":{\"n\":1}}\n{\"ok\":true}");
+            assert!(!r.ok && got.is_empty(), "{r:?} {got:?}");
+        }
     }
 
     #[cfg(feature = "onnx")]
@@ -3597,13 +3622,7 @@ mod tests {
         let dir = crate::test_dir::TestDir::new("mock-upgrade");
         // Let the daemon create its private socket directory regardless of the test runner's umask.
         let sock = dir.join("run/control.sock");
-        let deps = Deps {
-            backend: Arc::new(Mock),
-            audio: Arc::new(Mock),
-            history: dir.join("history.jsonl"),
-            diagnose: DiagDeps::unavailable(),
-            client_uid: protocol::peer::own_uid(),
-        };
+        let deps = Deps { backend: Arc::new(Mock), audio: Arc::new(Mock), history: dir.join("history.jsonl"), client_uid: protocol::peer::own_uid() };
         let path = sock.clone();
         let daemon = std::thread::spawn(move || run_at(Config::default(), &path, deps, true));
         let deadline = Instant::now() + Duration::from_secs(5);

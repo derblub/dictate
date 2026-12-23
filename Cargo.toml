@@ -10,8 +10,8 @@ description = "Local live dictation for niri on Wayland (whisper.cpp, CUDA)"
 # `cargo build`, `cargo test` and `cargo clippy` at the root cover every member, as before the split covered every file.
 [workspace]
 resolver = "2"
-members = [".", "crates/dictate-actions", "crates/dictate-actions-panel", "crates/dictate-ai", "crates/dictate-ai-config", "crates/dictate-config", "crates/dictate-core", "crates/dictate-egui-kit", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-gtk-kit", "crates/dictate-gtk-panel", "crates/dictate-guard", "crates/dictate-hotkey", "crates/dictate-models", "crates/dictate-model-download", "crates/dictate-net", "crates/dictate-palette", "crates/dictate-palette-panel", "crates/dictate-protocol", "crates/dictate-settings", "crates/dictate-socket", "crates/dictate-text", "crates/dictate-ui"]
-default-members = [".", "crates/dictate-actions", "crates/dictate-actions-panel", "crates/dictate-ai", "crates/dictate-ai-config", "crates/dictate-config", "crates/dictate-core", "crates/dictate-egui-kit", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-gtk-kit", "crates/dictate-gtk-panel", "crates/dictate-guard", "crates/dictate-hotkey", "crates/dictate-models", "crates/dictate-model-download", "crates/dictate-net", "crates/dictate-palette", "crates/dictate-palette-panel", "crates/dictate-protocol", "crates/dictate-settings", "crates/dictate-socket", "crates/dictate-text", "crates/dictate-ui"]
+members = [".", "crates/dictate-actions", "crates/dictate-actions-panel", "crates/dictate-ai", "crates/dictate-ai-config", "crates/dictate-config", "crates/dictate-core", "crates/dictate-diagnose", "crates/dictate-egui-kit", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-gtk-kit", "crates/dictate-gtk-panel", "crates/dictate-guard", "crates/dictate-hotkey", "crates/dictate-models", "crates/dictate-model-download", "crates/dictate-net", "crates/dictate-palette", "crates/dictate-palette-panel", "crates/dictate-protocol", "crates/dictate-settings", "crates/dictate-socket", "crates/dictate-text", "crates/dictate-ui"]
+default-members = [".", "crates/dictate-actions", "crates/dictate-actions-panel", "crates/dictate-ai", "crates/dictate-ai-config", "crates/dictate-config", "crates/dictate-core", "crates/dictate-diagnose", "crates/dictate-egui-kit", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-gtk-kit", "crates/dictate-gtk-panel", "crates/dictate-guard", "crates/dictate-hotkey", "crates/dictate-models", "crates/dictate-model-download", "crates/dictate-net", "crates/dictate-palette", "crates/dictate-palette-panel", "crates/dictate-protocol", "crates/dictate-settings", "crates/dictate-socket", "crates/dictate-text", "crates/dictate-ui"]
 
 [workspace.package]
 version = "0.4.0"
@@ -83,6 +83,9 @@ dictate-palette-panel = { path = "crates/dictate-palette-panel" }
 # `dictate-palette` (phase 1, block 10b-1): the agreement test of its configuration reader with `dictate-config`; the
 # backend tests run it in-process from block 10b-2 on
 dictate-palette = { path = "crates/dictate-palette" }
+# `dictate-diagnose` (phase 1, block 11a) in-process with probes against fixtures, reached over its socket; and the agreement
+# of its configuration reader with `dictate-config`
+dictate-diagnose = { path = "crates/dictate-diagnose" }
 # writes the section [ai] for that program in the test harness
 toml = "1.2"
 

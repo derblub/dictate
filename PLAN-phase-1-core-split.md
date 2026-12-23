@@ -1554,6 +1554,72 @@ use the documented diagnosis request before the diagnosis leaves.
 - **Review:** security review (rights, child processes, Docker).
 - **Risk:** largest move (22,834 lines plus 5,300 lines of panel); moves first, behaviour changes only in the
   unit; split into backend and panel before starting if the preflight file count passes 80.
+- **Preflight (23.12.2026, on `main` `bad0d8c`): split into `11a` and `11b`.** The block touches far more than 80 files:
+  - backend 44 files, 27,730 lines (`src/diagnose/**`, `tests/diagnose/*`, `tests/{daemon_diagnose,diagnose_ai_http,
+    palette_diagnose_agreement}.rs`, `tests/fixtures/characterisation/tools-diag-replies.json`); panel 9 files, 6,046 lines
+    (`crates/dictate-ui/src/{boot_hint,diag_notes,diag_panel,diag_panel_tests}.rs`, `bin/dictate-ui/{diag,diag_view}.rs`,
+    `tests/wayland/{diagnose,diag-shots}.sh`, `tests/gui/diagnose.sh`): 53 files are the diagnosis itself;
+  - 115 more tracked files name it (upper bound, comments and plans included). Of these about 45 change in `11a` (daemon, tool
+    client, test harness and every test that builds `Deps`, units, scripts, packaging, documents) and about 35 in `11b`
+    (overlay, `dictate-socket::panel`, palette panel, mock, Wayland scripts, KDL, scripts, packaging, documents).
+  - The three acceptance points above land in exactly one part each: *diagnosis tests green against the new program* and
+    *same results outside the dictation namespace* in `11a`; *no `dictate-net` or `rustls` in `dictate`* in `11b`.
+  - **Conflict to decide before `11b`:** with the feature `onnx` the root crate links `dictate-model-download`, and through it
+    `dictate-net` and `rustls`, for the fp32 encoder download of the daemon (`src/daemon/encoder.rs`, PR #103). The third
+    acceptance point cannot hold until that download leaves the daemon. The settings window already calls the same function
+    (`dictate_model_download::upgrade`), so moving it there is one way; the other is to limit the rule to the default features.
+    The first keeps the goal of block 13 (`dictate.service` without network), the second does not.
+  - **11a: backend, socket, service and forwarding** (~2 sessions; about 2,600 changed lines without the renames, above the
+    bound of 2,400 for one pull request because the ten requests, the cut in the daemon and the unit only work together; high
+    risk, Opus):
+    - *Goal:* the binary `dictate-diagnose` with `diagnose/**`, `dictate-diagnose.sock` and its units. The daemon forwards the
+      ten `diag_*` requests (`diag_plan`, `diag_units`, `diag_collect`, `diag_preview`, `diag_check`, `diag_send`, `diag_copy`,
+      `diag_boot_hint`, `diag_cancel`, `diag_clear`) and holds no diagnosis state. The overlay is unchanged.
+    - *Order:* untangle in place (own reader of `[diagnose]` and `[ai]`, no `crate::config`, `crate::protocol` or
+      `crate::pipeline` left), then `git mv` with path edits only, then server, forward and cut, then the units.
+    - *Files:* `crates/dictate-diagnose/**`, `src/{daemon,tool,diagnose_tool,lib}.rs`, `crates/dictate-socket/src/client.rs`,
+      `systemd/dictate-diagnose.{socket,service}`, `docs/interfaces/diagnose.{md,jsonl}`, `tests/{daemon_diagnose,
+      diagnose_ai_http,diagnose_config_agreement,palette_diagnose_agreement,characterisation_tools,systemd_units}.rs`,
+      `tests/daemon_common/mod.rs` and the tests that build `Deps`, `tests/systemd/{unit,programs}.py`, `scripts/{deps-policy.txt,
+      check.sh,install.sh,module-xref.py}`, both PKGBUILDs, the agent documents, `CHANGELOG.md`.
+    - *The unit is not the palette's:* the probes are children of this process and must see the real system, so it takes no option
+      that needs a namespace. It carries the options of `dictate.service` and drops what dictation alone needs;
+      `tests/systemd_units.rs` pins the two against each other. The process has the network, the key file, a writable home and
+      the session bus at once, as the daemon has today: the main point of the security review.
+    - *Progress lines:* the forward passes `{"progress":{…}}` lines only for `diag_collect` and `diag_check`; every other
+      request keeps the strict rule of `delta` lines.
+    - *State:* `diagnose.json` (last hinted boot) gets a folder of its own; no migration, the cost is one repeated hint.
+    - *Acceptance:* diagnosis tests green against the new program, directly and through the daemon, with
+      `tools-diag-replies.json` unchanged; the probes report the same results under the units of `dictate` and
+      `dictate-diagnose` (`tests/systemd/{under-unit,unit}.py`); tests for the limits that stay: the catalogue as the only limit
+      of what runs, Docker over the local socket with an empty `DOCKER_CONFIG`, nothing sent without the preview number that was
+      shown, the uid check of the socket, private files.
+    - *Check:* `scripts/check.sh --only fmt,xref,deps,licenses,clippy,unit` and every systemd test of `docs/agents/systemd.md`.
+    - *Review:* security review (Opus) on the pull request.
+    - **Status of 11a (23.12.2026): PR #111.** Code complete.
+      - `src/diagnose/**` lives in `crates/dictate-diagnose` (moved with path edits only); `dictate-diagnose serve` runs
+        `server.rs` on `dictate-socket` (uid check, 16 connections, 64 KiB lines counted without the daemon's `config` field,
+        hang-up cancel through `Watch`, the configuration read for every request). The daemon forwards the ten `diag_*` requests
+        through `src/diagnose_tool.rs` (`Tools.diagnose`) and has no probe, report or session.
+      - The unit has the options of `dictate.service`, pinned as a literal list, plus `LimitCORE=0` and a state folder of its own.
+      - Session ids start at the time of the program's start, so an id of an earlier run names no session.
+      - Mutation probes (reverted): the uid check of `dictate-socket` accepting everyone fails 1 test of the crate, the check of
+        the characters of a unit or container name switched off fails 19.
+      - *Left to 11b:* a `diag_clear` that the daemon cannot forward is not repeated (the panel talks to the program itself
+        there); the options of `dictate.service` that only the probes needed can go once they are measured.
+  - **11b: panel, `dictate-diagnose open`, cutover and the rules "from block 11"** (~2 sessions; high risk, Opus):
+    - *Goal:* the diagnosis panel and the boot hint leave `dictate-ui` (a panel crate on `dictate-gtk-panel::Shell`, a `ui.sock`
+      session of its own kind); `dictate-diagnose open` and `open --from-overlay`; the key in `niri/dictate-binds.kdl`; the
+      palette's `diag_plan` and the overlay's `diag_boot_hint` go to `dictate-diagnose.sock`; the forward stays for one
+      transition like those of blocks 8 to 10.
+    - *Files:* the nine panel files above, `crates/dictate-ui/src/bin/dictate-ui/{app,panel,lock,overlay,main}.rs`,
+      `crates/dictate-ui/src/panel_link.rs`, `crates/dictate-socket/src/panel.rs`, `crates/dictate-palette-panel/src/pal_exec.rs`,
+      `src/{lib,text_tool,tool}.rs`, `src/pipeline/ai.rs`, `src/daemon/encoder.rs`, `tests/ai_http.rs`, `tests/wayland/*`,
+      `scripts/deps-policy.txt`, `scripts/install.sh`, both PKGBUILDs.
+    - *Acceptance:* `deps` shows no `dictate-net` or `rustls` in `dictate` (after the decision above: also the re-export
+      `pipeline::ai`, `dictate::http`, `dictate_ai::call_timeout_ms` and `AiCfg` in `src/text_tool.rs`, `CancelFlag`);
+      `tests/wayland/diagnose.sh` green against the panel program, directly and with `DICTATE_UI_UNDER_UNIT=1`.
+    - *Check:* `scripts/check.sh --only fmt,xref,deps,licenses,clippy,unit,wayland` and the systemd tests.
 
 ### Block 12: Configuration split and migration
 
@@ -1639,7 +1705,8 @@ use the documented diagnosis request before the diagnosis leaves.
 
 14 blocks, nominally 14 sessions. Blocks 2, 11, 12 and 13 carry their own split rule, and in practice block 9 split
 into 7 pull requests (6 to 8 sessions including review) and block 10 splits into 5 pull requests (`10a` through `10c-2`,
-4.5 to 6.5 implementation sessions plus 1 to 2 sessions for security review and follow-ups). With block 10 as the
+4.5 to 6.5 implementation sessions plus 1 to 2 sessions for security review and follow-ups). Block 11 splits into 2
+(`11a` backend, `11b` panel; about 4 sessions plus the reviews). With block 10 as the
 seventh security-relevant block (Opus security reviews planned after `10b-2`, `10c-1` and `10c-2`, alongside 8, 9, 11,
 12, 13 and the security part of 3), the original 18 to 23
 session estimate grows accordingly for the split tool blocks (blocks 9 and 10 together account for ~12 to 16 sessions

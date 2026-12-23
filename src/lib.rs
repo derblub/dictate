@@ -35,7 +35,8 @@ pub use dictate_config as config;
 pub mod core_options;
 pub mod daemon;
 pub mod decode;
-pub mod diagnose;
+/// Dictation's side of `dictate-diagnose`, the program of the Linux diagnosis (phase 1, block 11): the forward of `diag_*`.
+pub mod diagnose_tool;
 pub mod engine;
 pub mod filter;
 pub mod frecency_migration;
@@ -48,7 +49,6 @@ pub mod palette_tool;
 pub use dictate_guard::panic_report;
 pub mod pipeline;
 pub mod preroll;
-pub mod private_file;
 /// Kept at the crate root for existing callers; the module lives under `audio` (it implements `audio::AudioSource`).
 pub use audio::pulse_capture;
 /// The wire types of the dictation socket live in the leaf crate `dictate-protocol` (phase 1, block 7); the old path stays.

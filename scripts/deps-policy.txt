@@ -822,3 +822,35 @@ dictate-palette  deny  dictate-palette-panel
 # review of block 10b-1, F7). `cargo tree` cannot see a process start, so the source rule does.
 dictate-palette  deny-src  Command::new
 dictate-palette  deny-src  process::Command
+
+# --- dictate-diagnose: the Linux diagnosis as a program of its own (from block 11a). The same limits as `dictate-palette`: the
+# shared leaf crates (`dictate-ai`, `dictate-guard`, `dictate-socket`) and never dictation, its internals, the configuration
+# or the wire types of dictation, another tool, a UI or compositor library or a window program; it reads the configuration
+# file itself. It is the one tool that starts programs (the probes), so there is no source rule against a process start
+# here: the test `processes_start_in_one_place_from_the_fixed_programs` of the crate allows exactly one place.
+dictate-diagnose  deny  dictate
+dictate-diagnose  deny  dictate-core
+dictate-diagnose  deny  dictate-engines
+dictate-diagnose  deny  dictate-finish
+dictate-diagnose  deny  dictate-protocol
+dictate-diagnose  deny  dictate-config
+dictate-diagnose  deny  dictate-models
+dictate-diagnose  deny  dictate-ui
+dictate-diagnose  deny  dictate-settings
+dictate-diagnose  deny  dictate-hotkey
+dictate-diagnose  deny  dictate-text
+dictate-diagnose  deny  dictate-actions
+dictate-diagnose  deny  dictate-palette
+dictate-diagnose  deny  whisper-rs*
+dictate-diagnose  deny  ort
+dictate-diagnose  deny  libpulse*
+dictate-diagnose  deny  gtk4*
+dictate-diagnose  deny  niri-ipc
+dictate-diagnose  deny  wayland-*
+dictate-diagnose  deny  eframe
+dictate-diagnose  deny  egui
+dictate-diagnose  deny  dictate-gtk-panel
+dictate-diagnose  deny  dictate-actions-panel
+dictate-diagnose  deny  dictate-palette-panel
+# The overlay reaches the diagnosis only over a socket.
+dictate-ui  deny  dictate-diagnose

@@ -33,11 +33,12 @@
 mod daemon_common;
 mod mock_http;
 
-use dictate::config::{AiCfg, DiagnoseCfg, PingTargetEntry, INPUT_GUARD};
-use dictate::diagnose::ai::{answer_schema, ask_diagnosis, DiagAiError, DiagRequest, Outcome, SectionLines, MAX_TOKENS, SCHEMA_NAME, TOOL_NAME};
-use dictate::diagnose::catalog_text;
-use dictate::diagnose::Profile;
+use dictate::config::{AiCfg, INPUT_GUARD};
 use dictate::pipeline::ai::{AiError, CancelFlag};
+use dictate_diagnose::ai::{answer_schema, ask_diagnosis, DiagAiError, DiagRequest, Outcome, SectionLines, MAX_TOKENS, SCHEMA_NAME, TOOL_NAME};
+use dictate_diagnose::catalog_text;
+use dictate_diagnose::config::{DiagnoseCfg, PingTargetEntry};
+use dictate_diagnose::Profile;
 use mock_http::*;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};

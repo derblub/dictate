@@ -340,7 +340,6 @@ fn start_with_failing_sources() -> FailingHarness {
         backend: Arc::new(MockBackend(ctl.clone())),
         audio: Arc::new(FailingSources(MockAudio(ctl))),
         history: dir.join("state/dictate/history.jsonl"),
-        diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
         client_uid: dictate::protocol::peer::own_uid(),
     };
     let s2 = sock.clone();

@@ -140,7 +140,6 @@ impl Daemon {
             backend: Arc::new(MockBackend(ctl)),
             audio: Arc::new(FixtureAudio { pcm: Arc::new(fixture_pcm()), fail, open_recordings: open_recordings.clone(), sent: sent.clone() }),
             history: dir.join("state/dictate/history.jsonl"),
-            diagnose: dictate::diagnose::service::DiagDeps::unavailable(),
             client_uid: dictate::protocol::peer::own_uid(),
         };
         let s2 = sock.clone();

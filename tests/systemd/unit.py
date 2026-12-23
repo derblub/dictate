@@ -20,7 +20,7 @@ import re
 import subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-UNITS = ("dictate", "dictate-ui", "dictate-text", "dictate-actions", "dictate-palette")
+UNITS = ("dictate", "dictate-ui", "dictate-text", "dictate-actions", "dictate-palette", "dictate-diagnose")
 # [Service]-Zeilen, die keine Härtung sind (Start, Neustart, Umgebung des echten Dienstes)
 NOT_HARDENING = {"Type", "ExecStart", "Restart", "RestartSec", "Environment"}
 DIRECTORY = re.compile(r"^(Runtime|State|Cache|Configuration|Logs)Directory$")
@@ -86,7 +86,7 @@ def service_options(unit, drop=(), dirs=None):
         if DIRECTORY.match(key):
             if dirs is None:
                 continue
-            assert value in ("dictate", "dictate-palette"), f"{key}={value}"
+            assert value in ("dictate", "dictate-palette", "dictate-diagnose"), f"{key}={value}"
             value = dirs
         elif key.endswith(("DirectoryMode", "DirectoryPreserve")):
             if dirs is None:
