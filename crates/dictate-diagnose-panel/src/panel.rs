@@ -24,17 +24,18 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! The window of the diagnosis panel (the shared shell with its field). The text actions and the command palette each have
-//! their own instance of the shell in their own program (`dictate-actions-panel`, `dictate-palette-panel`).
+//! The window of the diagnosis panel (the shared shell with its field), as the text actions and the command palette have
+//! theirs in their own programs (`dictate-actions-panel`, `dictate-palette-panel`).
 //! The niri calls of the height fit go through [`NiriSizer`] (`niri.rs`).
 //!
 //! Text des Felds und der Antwort nie loggen.
 
-use crate::link::Msg;
+use crate::niri::NiriSizer;
+use crate::Msg;
 use dictate_gtk_kit::palette::Palette;
 use dictate_gtk_kit::panel::{Item, Scroll};
-pub(crate) use dictate_gtk_panel::{chip, clickable, field_has_focus, hbox, label, markup, vbox, Source, UiEv, APP_ID, NO_HYPHENS};
-use dictate_gtk_panel::{Placement, Shell, WindowSizer};
+use dictate_gtk_panel::Shell;
+pub(crate) use dictate_gtk_panel::{chip, clickable, field_has_focus, hbox, label, markup, vbox, Source, UiEv, NO_HYPHENS};
 use dictate_guard::SecretText;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
@@ -53,30 +54,9 @@ impl From<UiEv> for Msg {
     }
 }
 
-/// The niri calls of the height fit (`niri.rs`, Entscheidung 13: only on the own window)
-pub(crate) struct NiriSizer;
-
-impl WindowSizer for NiriSizer {
-    fn own_window(&self, app_id: &str) -> Result<Option<u64>, String> {
-        crate::niri::own_window(app_id)
-    }
-
-    fn set_window_height(&self, id: u64, height: i32) -> Result<(), String> {
-        crate::niri::set_window_height(id, height)
-    }
-
-    fn placement(&self, id: u64, app_id: &str) -> Result<Option<Placement>, String> {
-        crate::niri::placement(id, app_id)
-    }
-
-    fn move_window_by(&self, id: u64, dy: f64) -> Result<(), String> {
-        crate::niri::move_window_by(id, dy)
-    }
-}
-
 pub struct PanelUi {
     /// The shared window. Private and without `DerefMut`: outside this file nobody gets a `&mut Shell`, so `show`,
-    /// `hide`, `begin`, `begin_keeping` and `update_palette` run only through the methods below, with their resets
+    /// `hide`, `begin` and `begin_keeping` run only through the methods below, with their resets
     shell: Shell<Msg>,
     /// Eingabefeld „What is wrong?“ der Diagnose: fester Platz zwischen Kopf und Scrollbereich, außerhalb jedes
     /// Neuaufbaus (behält Fokus und Cursor), nur in der Vorschau sichtbar (`diag_view.rs`)
@@ -139,12 +119,6 @@ impl PanelUi {
         field.add_controller(focus);
         shell.add_entry(&field_box, &field, field_key, true);
         PanelUi { shell, field_box, field, field_changed, report: None }
-    }
-
-    pub fn update_palette(&mut self, p: Palette) {
-        // der Bericht trägt Farben im Markup: beim nächsten Zeichnen neu
-        self.report = None;
-        self.shell.update_palette(p);
     }
 
     pub fn show(&mut self, source: Source) {

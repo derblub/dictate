@@ -172,7 +172,7 @@ the architecture before building, for example `CMAKE_CUDA_ARCHITECTURES=86` for 
 ### From source
 
 ```bash
-scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey, dictate-settings, dictate-text, dictate-actions, dictate-actions-panel, dictate-palette, dictate-palette-panel and dictate-diagnose to ~/.cargo/bin
+scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey, dictate-settings, dictate-text, dictate-actions, dictate-actions-panel, dictate-palette, dictate-palette-panel, dictate-diagnose and dictate-diagnose-panel to ~/.cargo/bin
 
 cp systemd/dictate.service systemd/dictate-ui.service ~/.config/systemd/user/
 systemctl --user enable --now dictate.service dictate-ui.service
@@ -622,9 +622,10 @@ profile preselected.
 It runs in a separate program, `dictate-diagnose`, which starts on first use through its socket unit
 (`systemctl --user enable --now dictate-diagnose.socket`; from source, copy `systemd/dictate-diagnose.socket` and
 `systemd/dictate-diagnose.service` to `~/.config/systemd/user/` first). Without it the panel says that `dictate-diagnose` is
-not installed, not enabled or not running, and names the command that fixes it. A daemon started with `--config FILE` reaches
-it only through an instance of its own: `dictate-diagnose serve --config FILE --socket PATH` and
-`DICTATE_DIAGNOSE_SOCKET=PATH` for the daemon.
+not installed, not enabled or not running, and names the command that fixes it. The panel, a program of its own
+(`dictate-diagnose-panel`, started by the overlay), talks to it directly and needs no running daemon. Another configuration
+file than the default one needs an instance of its own: `dictate-diagnose serve --config FILE --socket PATH` and
+`DICTATE_DIAGNOSE_SOCKET=PATH` for `dictate-ui` (and for a daemon started with `--config FILE`).
 
 **A catalog instead of commands.** Neither the model nor you type a command. A *probe* is a fixed entry in the catalog
 (33 probes: boot, units, Docker, network, resources, heat) with an argument template, typed parameters, a size limit
@@ -691,8 +692,8 @@ Privacy:
   addresses, the machine ID and personal paths under `/home` are replaced per session by placeholders (`user-1`,
   `host-2`, `ip-3` …); equal values get equal placeholders. The mapping lives only in memory.
 - **Nothing stored:** report, probe output and answers live only in the memory of `dictate-diagnose` (a session lasts at most 30
-  minutes; closing the panel and locking the screen delete it, but if the daemon is down or restarting at that moment, it
-  stays for the rest of the 30 minutes) and never appear in a log. The only file of the
+  minutes, time in suspend included; closing the panel, locking the screen and stopping `dictate.service` delete it, and the
+  panel and the overlay repeat the deletion until it is confirmed) and never appear in a log. The only file of the
   diagnosis is `~/.local/state/dictate-diagnose/diagnose.json` (0600) with the identifier of the last boot checked for the hint.
 - **Docker** is accessed only through the local socket, with an empty Docker configuration of its own and only with
   reading commands.
@@ -932,7 +933,7 @@ background with `opacity`, default 0.8; `false`: opaque).
 | `dictate bench MODEL` | benchmarks a model on your own recordings (`--list` shows catalog models), see [below](#benchmarking-models) |
 | `dictate-ui run` | the overlay and the panels (the user service `dictate-ui.service`, Wayland session only) |
 | `dictate-ui hold`, `toggle`, `cancel` | what `Mod+E`, `Mod+Shift+E` and `Mod+Ctrl+E` do; `cancel` also works without a running `dictate-ui` and goes straight to the daemon |
-| `dictate-actions open` (also `dictate-ui actions`), `dictate-ui diagnose`, `dictate-palette open` (also `dictate-ui palette`) | open or close the text actions panel, the diagnosis and the command palette |
+| `dictate-actions open` (also `dictate-ui actions`), `dictate-diagnose open` (also `dictate-ui diagnose`), `dictate-palette open` (also `dictate-ui palette`) | open or close the text actions panel, the diagnosis and the command palette |
 | `dictate-ui paste-last` | pastes the last dictation again (`Mod+Alt+E`, see [Output](#output)) |
 | `dictate-hotkey hold`, `toggle` | the lightweight client (no GTK) that the recording shortcuts in `dictate-binds.kdl` start |
 | `dictate-settings [--page NAME]` | the settings window, optionally on one page: `general`, `audio`, `model`, `recognition`, `overlay`, `voice`, `vocabulary`, `profiles`, `ai`, `actions`, `palette`, `diagnose`, `history` or `about` |
@@ -949,7 +950,7 @@ Environment variables:
 | `DICTATE_TEXT_SOCKET` | for the daemon: the socket of an own `dictate-text` instead of `$XDG_RUNTIME_DIR/dictate-text.sock` (see [AI post-processing](#ai-post-processing)) |
 | `DICTATE_ACTIONS_SOCKET` | for the daemon and overlay: the socket of an own `dictate-actions` instead of `$XDG_RUNTIME_DIR/dictate-actions.sock` (see [Text actions](#text-actions-on-the-selection)) |
 | `DICTATE_PALETTE_SOCKET` | for the daemon and the overlay (the window of the palette inherits it): the absolute socket path of an own `dictate-palette` instead of `$XDG_RUNTIME_DIR/dictate-palette.sock`; a relative path is refused (see [Command palette](#command-palette)) |
-| `DICTATE_DIAGNOSE_SOCKET` | for the daemon: the absolute socket path of an own `dictate-diagnose` instead of `$XDG_RUNTIME_DIR/dictate-diagnose.sock` (see [Linux diagnosis](#linux-diagnosis)) |
+| `DICTATE_DIAGNOSE_SOCKET` | for the overlay (the window of the diagnosis inherits it) and the daemon: the absolute socket path of an own `dictate-diagnose` instead of `$XDG_RUNTIME_DIR/dictate-diagnose.sock` (see [Linux diagnosis](#linux-diagnosis)) |
 | `DICTATE_SETTINGS_LOCK` | path of the settings window's lock file (one window at a time) instead of `$XDG_RUNTIME_DIR/dictate/settings.lock` |
 
 The sockets lie only in `$XDG_RUNTIME_DIR` (or where these variables say); without it the daemon, the overlay and the
@@ -1098,8 +1099,8 @@ package and version you run (`dictate --version`).
   turn it on. With the history off, nothing is saved and no file is created; once it is on, entries are deleted after 7
   days (see [History](#history)).
 - Locking the screen closes open panels, aborts a running output and discards selection and diagnosis data held in
-  memory. The daemon passes this on to the programs that hold them; if it is down or restarting at that moment, the data
-  expires by itself: a selection five minutes after its last use, a diagnosis 30 minutes after its collection.
+  memory. The overlay tells the programs that hold them. The deletion of a diagnosis is repeated until it is confirmed. A
+  selection that cannot be deleted at that moment (its program does not answer) expires five minutes after its last use.
 - The systemd units are sandboxed (see [Installation](#from-source) and
   [docs/systemd-hardening.md](docs/systemd-hardening.md)): the overlay cannot write outside its own directories and
   has no network; both services run with a system call filter and cannot gain privileges.
@@ -1120,8 +1121,9 @@ leaving about 120 MB of CUDA context and about 0.2 % CPU from the CUDA driver th
   next release it can keep up to two engines loaded for [profiles with their own model](#model-per-profile).
 - `dictate-ui` (user service, Wayland session only; GTK 4 and gtk4-layer-shell, links neither Whisper nor CUDA) draws
   the overlay as a layer surface without focus that lets clicks through, detects holding the key from the keyboards'
-  key state, writes the text and hosts diagnosis and the command palette.
+  key state, writes the text and starts the windows of the text actions, the command palette and the diagnosis, one at a time.
 - `dictate-actions-panel` shows previews and results. The overlay reads the selection and handles Copy and Replace.
+- `dictate-palette-panel` and `dictate-diagnose-panel` are the windows of the command palette and the diagnosis.
 - `dictate-hotkey` is the small client (no GTK) that the recording shortcuts start; `dictate-ui hold`, `toggle` and the
   other subcommands talk to the running `dictate-ui` the same way.
 - `dictate-settings` is the settings window (egui); it also talks to the daemon only through the socket.

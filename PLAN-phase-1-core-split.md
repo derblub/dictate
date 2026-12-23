@@ -1620,6 +1620,19 @@ use the documented diagnosis request before the diagnosis leaves.
       `pipeline::ai`, `dictate::http`, `dictate_ai::call_timeout_ms` and `AiCfg` in `src/text_tool.rs`, `CancelFlag`);
       `tests/wayland/diagnose.sh` green against the panel program, directly and with `DICTATE_UI_UNDER_UNIT=1`.
     - *Check:* `scripts/check.sh --only fmt,xref,deps,licenses,clippy,unit,wayland` and the systemd tests.
+    - **Status of 11b (23.12.2026):** code complete, pull request open.
+      - `dictate-diagnose-panel` is the window (moved with path edits only, then cut loose): a session of the kind `diagnose` on
+        `ui.sock` (`shown`, `alive`, `copy`, `chosen`, `close`), the calls straight to `dictate-diagnose.sock`. The overlay keeps
+        the display of the boot hint, asks for it directly, and has no window of its own any more.
+      - From the security review of PR #111: panel and overlay repeat `diag_clear` until it is confirmed; the program takes
+        `diag_clear` and `diag_cancel` beyond its 16 connections and with another `config`; the session time counts suspend;
+        `PartOf=dictate.service`; `LimitCORE=0` for dictation too and `RLIMIT_CORE` 0 when started by hand; `TasksMax=512` and
+        `MemoryMax=1G` after a measurement.
+      - The palette sends no `diag_plan` (its handoff goes through the overlay), so nothing had to move there.
+      - *The conflict:* `dictate` links no `dictate-ai` in any feature set and no `dictate-net` or rustls without `onnx`
+        (`scripts/deps-policy.txt`). With `onnx` the upgrade of the Parakeet encoder in the daemon stays, unchanged for the user.
+        Proposal: a small download helper of its own, started by its unit, so that the daemon keeps the behaviour and loses the
+        network; needed at the latest for block 13. Moving it to the settings window alone would end the automatic upgrade.
 
 ### Block 12: Configuration split and migration
 

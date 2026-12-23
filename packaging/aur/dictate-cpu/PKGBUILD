@@ -109,6 +109,10 @@ package() {
   if [[ -d crates/dictate-diagnose ]]; then
     install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-diagnose
   fi
+  # Its window is a program of its own since block 11b (`dictate-diagnose open` starts it).
+  if [[ -d crates/dictate-diagnose-panel ]]; then
+    install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-diagnose-panel
+  fi
 
   # The unit files in the repository start the binaries from ~/.cargo/bin (cargo install)
   local unit

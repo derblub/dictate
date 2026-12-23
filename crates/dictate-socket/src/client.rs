@@ -162,6 +162,9 @@ pub enum ClientErr {
     Other(String),
 }
 
+/// The text of [`ClientErr::Other`] when the program closed the connection before its reply (it ended, or was restarted)
+pub const NO_REPLY: &str = "the connection closed without an answer";
+
 /// Connects to `sock` and checks that the process behind it runs as `own_uid`, before anything is sent. Waits as long as
 /// the system does when the queue of the socket is full; [`connect_until`] has a deadline
 pub fn connect(sock: &Path, own_uid: u32) -> Result<UnixStream, ClientErr> {
@@ -502,7 +505,7 @@ impl Lines {
             }
             let _ = self.stream.set_read_timeout(Some(left.min(Duration::from_millis(50))));
             match self.stream.read(&mut chunk) {
-                Ok(0) => break Err(ClientErr::Other("the connection closed without an answer".into())),
+                Ok(0) => break Err(ClientErr::Other(NO_REPLY.into())),
                 Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {}
                 Err(e) => break Err(ClientErr::Other(e.to_string())),

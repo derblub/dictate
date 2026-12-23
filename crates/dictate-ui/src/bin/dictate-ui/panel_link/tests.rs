@@ -54,7 +54,7 @@ fn issue_ticket(slot: &TicketSlot, pid: u32, secret: &str, until: Instant) {
 
 fn issue_ticket_of(slot: &TicketSlot, kind: Kind, pid: u32, secret: &str, until: Instant) {
     // the meta of the reply as the overlay completes it (a palette's reply has no `source`, review of 10c-1, N8)
-    let mut start = crate::launch::Start { kind, source: Source::Selection, question: SecretText::default(), meta: serde_json::json!({}) };
+    let mut start = crate::launch::Start { kind, source: Source::Selection, question: SecretText::default(), meta: serde_json::json!({}).into() };
     crate::app::complete_meta(&mut start, false);
     *slot.lock().unwrap() = Some(crate::launch::Ticket::for_test(pid, SecretText::new(secret.into()), until, start));
 }
@@ -106,7 +106,7 @@ fn main_thread_pushing(
             let effects = match m {
                 Msg::Link(m) => {
                     let mut guard = ticket.lock().unwrap();
-                    s.admit(&mut guard, m, false, false).1
+                    s.admit(&mut guard, m, false).1
                 }
                 Msg::Quit => s.lock(),
                 Msg::OverlayClick => s.own_panel_asked().1,
@@ -137,7 +137,6 @@ fn main_thread_pushing(
                         let _ = tx.send_blocking(Msg::Link(LinkMsg::CopyDone { id, res, chars: 0 }));
                     }
                     Effect::Replace { text, window } => rec.push(format!("replace {window} {}", text.as_str())),
-                    Effect::CloseOwn => rec.push("close own".into()),
                     Effect::StartShown { id, pid } => {
                         let res = shown_task(pid, &|app, p| Ok(app == dictate_gtk_panel::APP_ID && p == focused_pid.load(Ordering::SeqCst)));
                         let _ = tx.send_blocking(Msg::Link(LinkMsg::ShownDone { id, res }));
@@ -436,7 +435,8 @@ fn a_hang_up_of_the_palette_cancels_its_recording_and_an_actions_session_gets_no
     let a = open_admitted(&path, &ticket, |_| {}).unwrap();
     push.send(PanelEvent::VoiceFinal { text: SecretText::new("geheim".into()) }).unwrap();
     std::thread::sleep(Duration::from_millis(200));
-    drop(a);
+    // answered, so the session has ended before the next one asks (a bare hang-up may arrive behind it)
+    a.close();
     let mut link = open_palette(&path, &ticket, |_| {}, move |_| *rec.lock().unwrap() += 1).unwrap();
     link.shown().unwrap();
     assert_eq!(*events.lock().unwrap(), 0, "the text of the event went nowhere");
@@ -466,8 +466,12 @@ fn the_question_of_a_handoff_is_wiped_when_the_session_ends() {
     for end in ["lock", "close", "hang-up"] {
         let mut s = Sessions::default();
         let (otx, _orx) = mpsc::channel();
-        let start =
-            crate::launch::Start { kind: Kind::Actions, source: Source::Question, question: SecretText::new("secret q".into()), meta: serde_json::json!({}) };
+        let start = crate::launch::Start {
+            kind: Kind::Actions,
+            source: Source::Question,
+            question: SecretText::new("secret q".into()),
+            meta: serde_json::json!({}).into(),
+        };
         let mut slot = Some(crate::launch::Ticket::for_test(10, SecretText::new(TEST_SECRET.into()), Instant::now() + crate::launch::WAIT, start));
         let open = LinkMsg::Open {
             id: 1,
@@ -476,12 +480,12 @@ fn the_question_of_a_handoff_is_wiped_when_the_session_ends() {
             secret: SecretText::new(TEST_SECRET.into()),
             out: Writer { tx: otx, queued: Arc::default() },
         };
-        assert_eq!(s.admit(&mut slot, open, false, false).0, Some(1));
+        assert_eq!(s.admit(&mut slot, open, false).0, Some(1));
         assert_eq!(s.start.question.as_str(), "secret q");
         match end {
             "lock" => drop(s.lock()),
-            "close" => drop(s.handle(LinkMsg::Req { id: 1, req: Request::Close }, false, false)),
-            _ => drop(s.handle(LinkMsg::Gone { id: 1, idle: false }, false, false)),
+            "close" => drop(s.handle(LinkMsg::Req { id: 1, req: Request::Close }, false)),
+            _ => drop(s.handle(LinkMsg::Gone { id: 1, idle: false }, false)),
         }
         assert!(s.start.question.as_str().is_empty(), "{end}: the question is wiped");
     }
@@ -885,7 +889,7 @@ fn a_failed_read_preserves_the_question_for_a_retry() {
         kind: Kind::Actions,
         source: Source::Question,
         question: SecretText::new("what is a monad?".into()),
-        meta: serde_json::json!({"source": "question", "handoff": true, "lock_off": false}),
+        meta: serde_json::json!({"source": "question", "handoff": true, "lock_off": false}).into(),
     };
     *ticket.lock().unwrap() =
         Some(crate::launch::Ticket::for_test(std::process::id(), SecretText::new(TEST_SECRET.into()), Instant::now() + crate::launch::WAIT, start));
@@ -905,8 +909,12 @@ fn a_failed_read_preserves_the_question_for_a_retry() {
     // unit check: ReadDone(Ok) wipes start.question while ReadDone(Err) preserves it
     let mut s = Sessions::default();
     let (otx, _orx) = mpsc::channel();
-    let start =
-        crate::launch::Start { kind: Kind::Actions, source: Source::Question, question: SecretText::new("secret q".into()), meta: serde_json::json!({}) };
+    let start = crate::launch::Start {
+        kind: Kind::Actions,
+        source: Source::Question,
+        question: SecretText::new("secret q".into()),
+        meta: serde_json::json!({}).into(),
+    };
     let mut slot = Some(crate::launch::Ticket::for_test(10, SecretText::new(TEST_SECRET.into()), Instant::now() + crate::launch::WAIT, start));
     let (opened, _) = s.admit(
         &mut slot,
@@ -918,13 +926,12 @@ fn a_failed_read_preserves_the_question_for_a_retry() {
             out: Writer { tx: otx, queued: Arc::default() },
         },
         false,
-        false,
     );
     assert_eq!(opened, Some(1));
-    s.handle(LinkMsg::Req { id: 1, req: Request::Read }, false, false);
-    s.handle(LinkMsg::ReadDone { id: 1, res: Err("not focused".into()) }, false, false);
+    s.handle(LinkMsg::Req { id: 1, req: Request::Read }, false);
+    s.handle(LinkMsg::ReadDone { id: 1, res: Err("not focused".into()) }, false);
     assert_eq!(s.start.question.as_str(), "secret q", "failed read must keep the question");
-    s.handle(LinkMsg::Req { id: 1, req: Request::Read }, false, false);
-    s.handle(LinkMsg::ReadDone { id: 1, res: Ok(SecretText::new("secret q".into())) }, false, false);
+    s.handle(LinkMsg::Req { id: 1, req: Request::Read }, false);
+    s.handle(LinkMsg::ReadDone { id: 1, res: Ok(SecretText::new("secret q".into())) }, false);
     assert!(s.start.question.as_str().is_empty(), "successful read must wipe the question");
 }

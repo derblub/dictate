@@ -92,6 +92,9 @@ use tracing::{info, warn};
 
 /// Höchste Lebensdauer einer Sitzung ab dem Sammeln (`PLAN-diagnose.md`, Aufgabe 7).
 pub const SESSION_TTL: Duration = Duration::from_secs(30 * 60);
+/// The longest nap of the expiry thread while a session exists: its wait does not run while the machine sleeps, so after a
+/// resume an expired session is gone at the latest after this time (and at once for every request).
+pub const SWEEP_EVERY: Duration = Duration::from_secs(15);
 /// So lange wartet `diag_collect` auf die Sperre, wenn es gerade einen Vorgang der ersetzten Sitzung abgebrochen hat
 /// (Ende der laufenden Probe in unter 200 ms plus Überlauf des Ausführers).
 pub const REPLACE_WAIT: Duration = Duration::from_secs(2);
@@ -109,6 +112,8 @@ pub const BUSY_REPORT: &str = "The report cannot change while it is being sent o
 
 /// Baut den Kontext der Proben aus der Config (Produktion: das echte System; Tests: Fixture-Ordner mit Fakes).
 pub type ContextFactory = Arc<dyn Fn(&DiagnoseCfg) -> Result<ProbeContext, String> + Send + Sync>;
+/// A clock of the session's life: the time since some fixed point.
+pub type Clock = Arc<dyn Fn() -> Duration + Send + Sync>;
 /// Liefert die Identität für das Pseudonymisieren (Produktion: [`system_identity`]; Tests: erfunden).
 pub type IdentityFactory = Arc<dyn Fn(&DiagnoseCfg) -> Identity + Send + Sync>;
 
@@ -128,6 +133,9 @@ pub struct DiagDeps {
     /// forward of dictation does not notice a restart of this program, and its old id must not name the session of somebody
     /// else, whose report it never showed. Tests start at 0.
     pub first_id: u64,
+    /// The clock of the session's life: production [`dictate_socket::clock::boottime`], which counts the time in suspend too; tests
+    /// may give one they can move.
+    pub clock: Clock,
 }
 
 impl DiagDeps {
@@ -151,6 +159,7 @@ impl DiagDeps {
             ttl: SESSION_TTL,
             state: None,
             first_id: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64),
+            clock: Arc::new(dictate_socket::clock::boottime),
         }
     }
 
@@ -163,6 +172,7 @@ impl DiagDeps {
             ttl: SESSION_TTL,
             state: None,
             first_id: 0,
+            clock: Arc::new(dictate_socket::clock::boottime),
         }
     }
 }
@@ -224,7 +234,8 @@ struct Op {
 
 struct Entry {
     id: u64,
-    created: Instant,
+    /// Time of the collection on the clock that also runs while the machine sleeps ([`dictate_socket::clock`])
+    created: Duration,
     /// `None`, solange das erste Sammeln läuft
     session: Option<Session>,
     op: Option<Op>,
@@ -261,7 +272,7 @@ struct State {
 
 impl State {
     /// Löscht eine abgelaufene Sitzung (bricht ihren Vorgang ab). `true`, wenn etwas gelöscht wurde.
-    fn expire(&mut self, now: Instant) -> bool {
+    fn expire(&mut self, now: Duration) -> bool {
         if self.entry.as_ref().is_some_and(|e| now >= e.created + self.ttl) {
             self.clear();
             return true;
@@ -279,12 +290,12 @@ impl State {
         }
     }
 
-    fn deadline(&self) -> Option<Instant> {
+    fn deadline(&self) -> Option<Duration> {
         self.entry.as_ref().map(|e| e.created + self.ttl)
     }
 
     /// Die Sitzung mit dieser Id (nach dem Ablauf).
-    fn get(&mut self, id: u64, now: Instant) -> Option<&mut Entry> {
+    fn get(&mut self, id: u64, now: Duration) -> Option<&mut Entry> {
         self.expire(now);
         self.entry.as_mut().filter(|e| e.id == id)
     }
@@ -299,6 +310,7 @@ struct Shared {
     state: Mutex<State>,
     changed: Condvar,
     stop: AtomicBool,
+    clock: Clock,
     /// Hält Lesen, Entscheiden und Merken des Boot-Hinweises zusammen (zwei Anfragen zugleich melden einen Boot nur einmal)
     boot_hint: Mutex<()>,
 }
@@ -335,13 +347,13 @@ fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
 fn sweep(shared: &Shared) {
     let mut g = lock(&shared.state);
     while !shared.stop.load(Ordering::SeqCst) {
-        let now = Instant::now();
+        let now = (shared.clock)();
         if g.expire(now) {
             info!("diag session expired");
         }
         g = match g.deadline() {
             None => shared.changed.wait(g).unwrap_or_else(|e| e.into_inner()),
-            Some(d) => shared.changed.wait_timeout(g, d.saturating_duration_since(now)).unwrap_or_else(|e| e.into_inner()).0,
+            Some(d) => shared.changed.wait_timeout(g, d.saturating_sub(now).min(SWEEP_EVERY)).unwrap_or_else(|e| e.into_inner()).0,
         };
     }
 }
@@ -379,6 +391,7 @@ impl Diagnose {
             state: Mutex::new(State { entry: None, next_id: deps.first_id, next_seq: 0, ttl: deps.ttl }),
             changed: Condvar::new(),
             stop: AtomicBool::new(false),
+            clock: deps.clock.clone(),
             boot_hint: Mutex::new(()),
         });
         let s2 = shared.clone();
@@ -386,9 +399,9 @@ impl Diagnose {
         Ok((Diagnose { shared: shared.clone(), deps }, DiagSweeper { shared, handle: Some(handle) }))
     }
 
-    fn with<T>(&self, f: impl FnOnce(&mut State, Instant) -> T) -> T {
+    fn with<T>(&self, f: impl FnOnce(&mut State, Duration) -> T) -> T {
         let mut g = lock(&self.shared.state);
-        let r = f(&mut g, Instant::now());
+        let r = f(&mut g, (self.shared.clock)());
         drop(g);
         self.shared.changed.notify_all();
         r
@@ -898,9 +911,14 @@ impl Diagnose {
         Reply::data(json!({}))
     }
 
-    /// `diag_clear`: Sitzung löschen (bricht einen laufenden Vorgang ab).
-    pub fn clear(&self) -> Reply {
-        if self.with(|s, _| s.clear()) {
+    /// `diag_clear`: Sitzung löschen (bricht einen laufenden Vorgang ab). With `id` only the session of that number: a clear
+    /// that was repeated and comes late never deletes the session of a panel that was opened since.
+    pub fn clear(&self, id: Option<&str>) -> Reply {
+        let done = self.with(|s, _| {
+            let mine = id.is_none_or(|id| s.entry.as_ref().is_some_and(|e| parse_id(id) == Some(e.id)));
+            mine && s.clear()
+        });
+        if done {
             info!("diag session cleared");
         }
         Reply::data(json!({}))
@@ -977,7 +995,7 @@ fn counts_json<'a>(pairs: impl Iterator<Item = (&'a str, usize)>) -> Value {
 }
 
 /// Die Vorschau als Antwort (siehe Protokoll in `PLAN-diagnose.md`).
-fn preview_json(e: &Entry, target: &Target, cfg: &Config, ttl: Duration, now: Instant) -> Value {
+fn preview_json(e: &Entry, target: &Target, cfg: &Config, ttl: Duration, now: Duration) -> Value {
     let session = e.session.as_ref().expect("Vorschau nur mit Bericht");
     let report = session.report();
     let (mut redactions, mut placeholders) = (0usize, 0usize);
@@ -997,7 +1015,7 @@ fn preview_json(e: &Entry, target: &Target, cfg: &Config, ttl: Duration, now: In
             })
         })
         .collect();
-    let expires = (e.created + ttl).saturating_duration_since(now).as_secs();
+    let expires = (e.created + ttl).saturating_sub(now).as_secs();
     // das Symptom steht im Kopf des Textes; hier nur noch einmal für die Markierung im Panel, mit seinen Zählungen
     let symptom = report.symptom.as_ref().map(|v| {
         redactions += v.redactions.iter().map(|r| r.count).sum::<usize>();
@@ -1110,7 +1128,7 @@ mod tests {
         let off = Config::default();
         assert_eq!(d.plan(&off, None, None, None).error.unwrap(), DISABLED);
         assert_eq!(d.send(&off, "1", 1, Arc::new(AtomicBool::new(false))).error.unwrap(), DISABLED);
-        assert!(d.cancel("1").ok && d.clear().ok);
+        assert!(d.cancel("1").ok && d.clear(None).ok);
     }
 
     #[test]

@@ -460,8 +460,11 @@ fn back_from_items_forgets_the_choice() {
 
 #[test]
 fn errors_have_guidance_and_a_way_back() {
-    let e = diag_error(DAEMON_DOWN, Some(View::Profiles), false);
-    assert_eq!(e.retry, Some("Try again"));
+    for (down, how) in [(MISSING, "enable --now"), (NOT_RUNNING, "restart"), (CLOSED, "restart")] {
+        let e = diag_error(down, Some(View::Profiles), false);
+        assert_eq!((e.title.as_str(), e.retry), (down, Some("Try again")));
+        assert!(e.body.is_some_and(|b| b.contains(how) && b.contains("dictate-diagnose.socket")));
+    }
     let e = diag_error("Diagnosis is off (Settings › Diagnose)", Some(View::Items), false);
     assert!(e.neutral && e.back.is_none() && e.retry.is_none());
     let e = diag_error("Unknown or expired diagnosis, collect again", Some(View::Preview), true);
@@ -484,7 +487,7 @@ fn errors_have_guidance_and_a_way_back() {
     let mut p = DiagPanel::new();
     let t0 = Instant::now();
     let (seq, _) = last_call(&p.toggle(t0));
-    let out = p.reply(p.gen(), seq, Err(CallErr::DaemonDown), t0);
+    let out = p.reply(p.gen(), seq, Err(CallErr::Failed(NOT_RUNNING.into())), t0);
     assert!(out.contains(&Effect::Show));
     assert_eq!(p.view, View::Error);
     assert_eq!(p.active.as_deref(), Some("retry"));
@@ -504,7 +507,7 @@ fn close_hangs_up_cancels_clears_and_wipes_and_late_replies_are_dropped() {
     let out = p.close();
     assert_eq!(out[0], Effect::Hangup { seq: check });
     let c: Vec<Call> = calls(&out).into_iter().map(|(_, c)| c).collect();
-    assert_eq!(c, [Call::Cancel { id: "7".into() }, Call::Clear]);
+    assert_eq!(c, [Call::Cancel { id: "7".into() }, Call::Clear { id: Some("7".into()) }]);
     assert_eq!(out.last(), Some(&Effect::Hide));
     assert_eq!(p.view, View::Closed);
     assert!(p.answer.is_none() && p.preview.is_none() && p.id.is_none() && p.field.text.is_empty());
@@ -515,6 +518,23 @@ fn close_hangs_up_cancels_clears_and_wipes_and_late_replies_are_dropped() {
     let (seq, _) = last_call(&out);
     assert!(p.reply(gen, seq, Ok(&mut profiles_json()), t).is_empty());
     assert_eq!(p.view, View::Loading);
+}
+
+/// The clear names a session only when the panel is sure of its number: a collection that was hung up may have left one whose
+/// number never came, and a clear of the old number would leave that report in memory
+#[test]
+fn a_clear_after_a_collection_without_an_answer_names_no_session() {
+    let clear_of = |out: &[Effect]| match calls(out).last().map(|c| c.1.clone()) {
+        Some(Call::Clear { id }) => id,
+        other => panic!("{other:?}"),
+    };
+    let mut p = DiagPanel::new();
+    let t = answered(&mut p, Instant::now());
+    p.id_unsure = true;
+    assert_eq!(clear_of(&p.close()), None);
+    assert!(!p.id_unsure, "the next opening starts anew");
+    answered(&mut p, t);
+    assert_eq!(clear_of(&p.close()).as_deref(), Some("7"));
 }
 
 #[test]
@@ -541,7 +561,7 @@ fn the_panel_closes_when_the_daemon_session_expires_even_while_in_use() {
     }
     let out = p.tick(end);
     assert!(out.contains(&Effect::Hide));
-    assert!(calls(&out).iter().any(|(_, c)| *c == Call::Clear));
+    assert!(calls(&out).iter().any(|(_, c)| matches!(c, Call::Clear { .. })));
     assert!(p.answer.is_none() && p.preview.is_none());
     assert_eq!(p.next_deadline(), None);
 }
@@ -694,11 +714,35 @@ fn parse_answer_takes_texts_and_keeps_only_known_sections() {
 fn call_names_timeouts_and_requests() {
     assert_eq!(Call::Collect { profile: "now".into(), unit: None, container: None, skip: vec![] }.timeout(), COLLECT_TIMEOUT);
     assert_eq!(Call::Send { id: "1".into(), preview: 1 }.timeout(), SEND_TIMEOUT);
-    assert_eq!(Call::Clear.timeout(), CALL_TIMEOUT);
+    assert_eq!(Call::Copy { id: "1".into() }.timeout(), CALL_TIMEOUT);
+    assert_eq!(Call::Clear { id: None }.timeout(), END_TIMEOUT);
     assert_eq!(Call::Plan { profile: Some("now".into()), unit: None, container: None }.name(), "plan_profile");
     let r = Call::Preview { id: "3".into(), deselected: None, symptom: Some(SecretText::new("Wifi".into())) }.request();
-    assert_eq!(r.to_line(), r#"{"cmd":"diag_preview","id":"3","symptom":"Wifi"}"#);
-    assert!(!format!("{r:?}").contains("Wifi"), "symptom never in Debug");
+    assert_eq!(r, json!({"cmd": "diag_preview", "id": "3", "symptom": "Wifi"}));
+    // the ten requests of `docs/interfaces/diagnose.md` that a panel sends, field by field (nothing that is not set)
+    let some = |s: &str| Some(s.to_string());
+    for (call, want) in [
+        (Call::Plan { profile: None, unit: None, container: None }, json!({"cmd": "diag_plan"})),
+        (Call::Plan { profile: some("unit"), unit: some("cups"), container: None }, json!({"cmd": "diag_plan", "profile": "unit", "unit": "cups"})),
+        (Call::Units, json!({"cmd": "diag_units"})),
+        (Call::Collect { profile: "now".into(), unit: None, container: None, skip: vec![] }, json!({"cmd": "diag_collect", "profile": "now"})),
+        (
+            Call::Collect { profile: "docker".into(), unit: None, container: some("web"), skip: vec![1, 3] },
+            json!({"cmd": "diag_collect", "profile": "docker", "container": "web", "skip": [1, 3]}),
+        ),
+        (Call::Preview { id: "3".into(), deselected: Some(vec!["S2".into()]), symptom: None }, json!({"cmd": "diag_preview", "id": "3", "deselected": ["S2"]})),
+        (
+            Call::Check { id: "3".into(), checks: vec![json!({"probe": "mem"})], network: true },
+            json!({"cmd": "diag_check", "id": "3", "checks": [{"probe": "mem"}], "network": true}),
+        ),
+        (Call::Send { id: "3".into(), preview: 2 }, json!({"cmd": "diag_send", "id": "3", "preview": 2})),
+        (Call::Copy { id: "3".into() }, json!({"cmd": "diag_copy", "id": "3"})),
+        (Call::Cancel { id: "3".into() }, json!({"cmd": "diag_cancel", "id": "3"})),
+        (Call::Clear { id: None }, json!({"cmd": "diag_clear"})),
+        (Call::Clear { id: some("3") }, json!({"cmd": "diag_clear", "id": "3"})),
+    ] {
+        assert_eq!(call.request(), want);
+    }
     assert_eq!(CallErr::from_reply(&json!({"ok": false, "cancelled": true})), CallErr::Cancelled);
     assert_eq!(CallErr::Failed("unit foo".into()).kind(), "refused");
 }
@@ -775,7 +819,7 @@ fn back_and_close_hang_up_a_running_unit_search() {
     let (units, _) = last_call(&out);
     let out = p.close();
     assert_eq!(out.first(), Some(&Effect::Hangup { seq: units }), "{out:?}");
-    assert_eq!(calls(&out).last().map(|c| c.1.clone()), Some(Call::Clear));
+    assert_eq!(calls(&out).last().map(|c| c.1.clone()), Some(Call::Clear { id: None }));
     assert_eq!(p.stats.hangups, 2);
     assert!(!p.is_open());
 }

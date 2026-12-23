@@ -200,7 +200,7 @@ impl Sessions {
 
     /// Admit a `panel_open` against the pending launch ticket before changing session state, then handle `m`.
     /// Returns the opened session id (so the caller can arm its window deadline) and the remaining effects.
-    pub fn admit(&mut self, ticket: &mut Option<crate::launch::Ticket>, m: LinkMsg, own_open: bool, locked: bool) -> (Option<u64>, Vec<Effect>) {
+    pub fn admit(&mut self, ticket: &mut Option<crate::launch::Ticket>, m: LinkMsg, locked: bool) -> (Option<u64>, Vec<Effect>) {
         let mut opened = None;
         if let LinkMsg::Open { id, pid, secret, out, kind } = &m {
             let Some(start) = crate::launch::redeem(ticket, *pid, secret, kind) else {
@@ -214,13 +214,12 @@ impl Sessions {
             }
             opened = Some(*id);
         }
-        let effects = self.handle(m, own_open, locked);
+        let effects = self.handle(m, locked);
         (opened.filter(|&id| self.link.current() == Some(id)), effects)
     }
 
-    /// A message of the session threads. `own_open`: the overlay shows or opens a panel itself; `locked`: the desktop is
-    /// locked
-    pub fn handle(&mut self, m: LinkMsg, own_open: bool, locked: bool) -> Vec<Effect> {
+    /// A message of the session threads. `locked`: the desktop is locked
+    pub fn handle(&mut self, m: LinkMsg, locked: bool) -> Vec<Effect> {
         let effects = match m {
             LinkMsg::Seen(id) => {
                 self.link.seen(id);
@@ -229,7 +228,7 @@ impl Sessions {
             LinkMsg::Open { id, pid, kind, out, .. } => {
                 info!("panel session {id}: open asked");
                 self.writers.insert(id, out);
-                self.link.open(id, pid, &kind, own_open, locked)
+                self.link.open(id, pid, &kind, locked)
             }
             LinkMsg::Req { id, req } => {
                 debug!("panel session {id}: {}", req.name());

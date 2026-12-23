@@ -99,6 +99,7 @@ impl Dir {
             ttl: crate::service::SESSION_TTL,
             state: Some(self.state()),
             first_id: 0,
+            clock: Arc::new(dictate_socket::clock::boottime),
         };
         Options::new(self.config(text), deps)
     }
@@ -351,6 +352,76 @@ fn a_broken_configuration_ends_a_session_but_starts_nothing() {
     }
 }
 
+/// Security review of PR 111: the two requests that only end work are accepted whatever configuration file is named, and
+/// every other one is still refused.
+#[test]
+fn clear_and_cancel_do_not_depend_on_the_named_configuration_file() {
+    let dir = Dir::new();
+    let s = dir.server(ON);
+    let copy = json!({"cmd": "diag_copy", "id": "1"});
+    let other = "/nonexistent/config.toml";
+    assert_eq!(ask(&s, &json!({"cmd": "diag_collect", "profile": "now"}))["id"], "1");
+    assert_eq!(ask(&s, &json!({"cmd": "diag_copy", "id": "1", "config": other}))["other_config"], true);
+    assert_eq!(ask(&s, &json!({"cmd": "diag_cancel", "id": "1", "config": other})), json!({"ok": true}));
+    assert_eq!(ask(&s, &copy)["ok"], true, "diag_cancel keeps the report");
+    assert_eq!(ask(&s, &json!({"cmd": "diag_clear", "config": other})), json!({"ok": true}));
+    assert_eq!(ask(&s, &copy)["error"], crate::service::UNKNOWN_SESSION);
+}
+
+/// A clear that names a session deletes only that one: a repeated clear of a closed panel that comes late never takes the
+/// report of the panel opened since.
+#[test]
+fn a_clear_with_a_number_deletes_only_that_session() {
+    let dir = Dir::new();
+    let s = dir.server(ON);
+    assert_eq!(ask(&s, &json!({"cmd": "diag_collect", "profile": "now"}))["id"], "1");
+    assert_eq!(ask(&s, &json!({"cmd": "diag_collect", "profile": "now"}))["id"], "2");
+    let copy = json!({"cmd": "diag_copy", "id": "2"});
+    for id in ["1", "3", "x"] {
+        assert_eq!(ask(&s, &json!({"cmd": "diag_clear", "id": id})), json!({"ok": true}));
+        assert_eq!(ask(&s, &copy)["ok"], true, "clear of {id}");
+    }
+    assert_eq!(ask(&s, &json!({"cmd": "diag_clear", "id": "2"})), json!({"ok": true}));
+    assert_eq!(ask(&s, &copy)["error"], crate::service::UNKNOWN_SESSION);
+}
+
+/// Security review of PR 111: with all connections taken a clear still deletes the report; every other request hears that
+/// the program is busy, and nothing starts.
+#[test]
+fn clear_and_cancel_are_served_when_all_connections_are_taken() {
+    let dir = Dir::new();
+    let server = Running::start(&dir.0.join("dictate-diagnose.sock"), dir.options(ON)).unwrap();
+    let mut open: Vec<BufReader<UnixStream>> =
+        (0..dictate_socket::server::MAX_CONNECTIONS).map(|_| BufReader::new(UnixStream::connect(server.path()).unwrap())).collect();
+    assert_eq!(exchange(&mut open[0], &json!({"cmd": "diag_collect", "profile": "now"})).1["id"], "1");
+    let extra = |req: Value| exchange(&mut BufReader::new(UnixStream::connect(server.path()).unwrap()), &req).1;
+    for req in [json!({"cmd": "diag_copy", "id": "1"}), json!({"cmd": "diag_plan"}), json!({"cmd": "diag_collect", "profile": "now"})] {
+        assert_eq!(extra(req), json!({"ok": false, "error": BUSY}));
+    }
+    assert_eq!(extra(json!({"cmd": "diag_cancel", "id": "1"})), json!({"ok": true}));
+    assert_eq!(exchange(&mut open[1], &json!({"cmd": "diag_copy", "id": "1"})).1["ok"], true, "the report is still there");
+    assert_eq!(extra(json!({"cmd": "diag_clear", "config": "/nonexistent"})), json!({"ok": true}));
+    assert_eq!(exchange(&mut open[1], &json!({"cmd": "diag_copy", "id": "1"})).1["error"], crate::service::UNKNOWN_SESSION);
+}
+
+/// Security review of PR 111: the 30 minutes run on while the machine sleeps. The clock jumps by eight hours between two
+/// moments, as `CLOCK_BOOTTIME` does over a suspend; the expiry thread deletes the report without any request.
+#[test]
+fn the_time_in_suspend_counts_for_the_life_of_a_session() {
+    let dir = Dir::new();
+    let slept = Arc::new(AtomicUsize::new(0));
+    let mut opts = dir.options(ON);
+    let s2 = slept.clone();
+    opts.deps.clock = Arc::new(move || dictate_socket::clock::boottime() + Duration::from_secs(s2.load(Ordering::SeqCst) as u64));
+    let s = Server::new(opts).unwrap();
+    assert_eq!(ask(&s, &json!({"cmd": "diag_collect", "profile": "now"}))["id"], "1");
+    slept.store(29 * 60, Ordering::SeqCst);
+    let left = ask(&s, &json!({"cmd": "diag_preview", "id": "1"}))["expires_in_s"].as_u64().unwrap();
+    assert!((50..=60).contains(&left), "{left}");
+    slept.store(8 * 3600, Ordering::SeqCst);
+    assert_eq!(ask(&s, &json!({"cmd": "diag_copy", "id": "1"}))["error"], crate::service::UNKNOWN_SESSION);
+}
+
 /// Two runs of the program never give the same id: a panel that did not notice the restart gets "unknown session" and not
 /// the report of another client.
 #[test]
@@ -459,7 +530,7 @@ fn no_command_path_or_option_of_a_request_reaches_a_child() {
     assert!(std::fs::read_to_string(&ran).unwrap_or_default().contains("systemctl"), "the fakes do not record that they ran");
 }
 
-/// The program starts processes in exactly one place, from the fixed list of programs, and no source names a shell. A
+/// The program starts child processes in exactly one place, from the fixed list of programs, and no source names a shell. A
 /// second place, or a program that is named elsewhere, fails here.
 #[test]
 fn processes_start_in_one_place_from_the_fixed_programs() {
@@ -503,5 +574,14 @@ fn processes_start_in_one_place_from_the_fixed_programs() {
             }
         }
     }
-    assert_eq!(starts, ["run.rs: let mut cmd = std::process::Command::new(env.program_path(argv.program));"]);
+    starts.sort();
+    // `open` replaces this process with one of the two sibling programs of a fixed name (`open.rs`, no child); a probe is
+    // the one child
+    assert_eq!(
+        starts,
+        [
+            "open.rs: unsafe { libc::execv(program.as_ptr(), argv.as_ptr()) };",
+            "run.rs: let mut cmd = std::process::Command::new(env.program_path(argv.program));"
+        ]
+    );
 }

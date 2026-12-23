@@ -559,14 +559,16 @@ key escape
 nested_wait 5 panel_down
 settle
 touch "$D/diag_off"
-c0=$(count 'pal_chosen diagnose') h0=$(ui_has 'palette: diagnose handed over to the diagnosis panel')
+c0=$(count 'pal_chosen diagnose') h0=$(ui_has 'palette: diagnose handed over to the diagnosis panel') e0=$(renders Error)
 pal_open || bad "palette (diagnose off): open"
 pal_type diagunit || bad "palette (diagnose off): type"
 key return
 nested_wait 5 more_ui 'palette: diagnose handed over to the diagnosis panel' "$h0" || bad "palette (diagnose off): handed over"
+# the panel is a program of its own since block 11b: wait for the drawn notice, then for a `pal_chosen` that must not come
+check "palette (diagnose off): the panel shows it" nested_wait 5 more_renders Error "$e0"
+check "palette (diagnose off): the panel is up" panel_up
 sleep 0.8
 check "palette (diagnose off): no pal_chosen" test "$(count 'pal_chosen diagnose')" -eq "$c0"
-check "palette (diagnose off): the panel shows it" panel_up
 rm -f "$D/diag_off"
 key escape
 nested_wait 5 panel_down

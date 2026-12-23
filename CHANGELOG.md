@@ -94,6 +94,20 @@ All notable changes to this project are documented here. The format follows
   update. A daemon started with `--config FILE` reaches it only through an instance of its own:
   `dictate-diagnose serve --config FILE --socket PATH`, and `DICTATE_DIAGNOSE_SOCKET=PATH` for the daemon.
 
+- The window of the Linux diagnosis is a program of its own, `dictate-diagnose-panel`: `Mod+Shift+I` now runs
+  `dictate-diagnose open`, which asks the overlay, and the overlay starts the window (with a ticket, as for the text actions and
+  the palette). The window and the hint after an unclean shutdown ask `dictate-diagnose` directly, so the diagnosis no longer
+  needs a running daemon. The new binary is installed by `scripts/install.sh` and the AUR packages;
+  `niri/dictate-binds.kdl` has the new key (copy the file again, `dictate-ui diagnose` still works for the transition release).
+  If you run an instance of your own, `DICTATE_DIAGNOSE_SOCKET` must now be set for the overlay as well.
+- A diagnosis report leaves the memory for certain: the window and the overlay repeat the deletion until `dictate-diagnose`
+  confirms it (before, a daemon that was down when the screen locked left the report for the rest of its 30 minutes), the
+  program accepts it even when it is busy or reads another configuration file, stopping or restarting `dictate.service` ends
+  the program (`PartOf=`; copy `systemd/dictate-diagnose.service` again), and the 30 minutes include time in suspend.
+- `dictate` and `dictate-diagnose` write no core dumps any more, as units (`LimitCORE=0`, copy `systemd/dictate.service`
+  again) and when started by hand.
+- The daemon no longer contains the client of the AI providers, and without the feature `onnx` no network code at all.
+
 - Building from source: `dictate-ui`, `dictate-hotkey` and `dictate-settings` are packages of their own in the workspace
   (under `crates/`), and the Cargo features `gui` and `ui` are gone. `cargo build --release` still builds all four
   programs, and the binary names and the units are the same. `scripts/install.sh` installs all four with one feature set (`--cuda`

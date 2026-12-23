@@ -45,3 +45,15 @@ fn the_scripts_that_open_the_palette_clear_the_socket_of_the_caller_and_need_bot
         assert!(text.contains("dictate-palette.sock"), "{name} does not wait for the socket of the mock palette");
     }
 }
+
+/// Block 11b: the same for the diagnosis. Its panel and the overlay ask `dictate-diagnose.sock` directly, and the overlay deletes
+/// a report as soon as it starts: with a `DICTATE_DIAGNOSE_SOCKET` of the caller it would do so in the program of the session
+#[test]
+fn the_scripts_that_open_the_diagnosis_clear_the_socket_of_the_caller_and_need_both_programs() {
+    for (name, text) in SCRIPTS {
+        assert!(text.lines().any(|l| l.trim_start().starts_with("unset ") && l.split_whitespace().any(|w| w == "DICTATE_DIAGNOSE_SOCKET")), "{name}");
+        assert!(text.contains("dictate-diagnose-panel"), "{name} does not require dictate-diagnose-panel");
+        assert!(text.contains("dictate-diagnose ") || text.contains("dictate-diagnose &&"), "{name} does not require dictate-diagnose");
+        assert!(text.contains("dictate-diagnose.sock"), "{name} does not wait for the socket of the mock diagnosis");
+    }
+}

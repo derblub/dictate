@@ -55,8 +55,7 @@ use dictate_ui::selection;
 mod app;
 mod chosen;
 mod clip;
-mod diag;
-mod diag_view;
+mod diagnose;
 mod launch;
 mod link;
 mod lock;
@@ -64,7 +63,6 @@ mod mpris;
 mod niri;
 mod output;
 mod overlay;
-mod panel;
 mod panel_link;
 mod primary;
 #[cfg(test)]

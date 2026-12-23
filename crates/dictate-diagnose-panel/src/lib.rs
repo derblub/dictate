@@ -24,7 +24,14 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! KI-Nachbearbeitung (Schritt 4 der Pipeline): the provider client moved to the crate `dictate-ai` (phase 1, block 8 of
-//! `PLAN-phase-1-core-split.md`); this path stays until block 11, when the last AI caller has left the daemon.
+//! The parts of the diagnosis panel that need neither GTK nor niri (block 11b): the automaton of the window
+//! ([`diag_panel`]) and the notes of an answer with their placeholders ([`diag_notes`]). They moved here from
+//! `dictate-ui`, so that the overlay no longer holds a report. The binary `dictate-diagnose-panel` (`main.rs`) is the
+//! window, the client of `dictate-diagnose.sock` and of the overlay's panel session on `ui.sock` (`kind = "diagnose"`).
+//!
+//! The crate links no network, no configuration of dictation and no AI crate (`scripts/deps-policy.txt`).
 
-pub use dictate_ai::client::*;
+pub use dictate_gtk_kit::{gate, markdown, panel};
+
+pub mod diag_notes;
+pub mod diag_panel;

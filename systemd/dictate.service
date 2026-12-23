@@ -35,6 +35,8 @@ SystemCallFilter=~@privileged @resources
 SystemCallFilter=capset setuid setpriority ioprio_set
 SystemCallErrorNumber=EPERM
 MemoryDenyWriteExecute=yes
+# No core dump: the memory holds audio and dictated text and, during a call, the API key.
+LimitCORE=0
 
 [Install]
 WantedBy=default.target

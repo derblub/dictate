@@ -30,7 +30,7 @@
 //! panel's client are in `dictate_socket::panel`, the contract in `docs/interfaces/actions.md`.
 //!
 //! Rules (decisions (3) and (4) of 18.12.2026, decision 2 of 9c-2b):
-//! - One session at a time, and only while no panel of the overlay is open and the desktop is not locked. A new
+//! - One session at a time, and only while the desktop is not locked. A new
 //!   `panel_open` while a session is open is refused without closing the open session (the overlay toggles via its
 //!   shortcut handler before issuing a launch ticket).
 //! - The session is its connection: requests of another connection never reach the automaton (the server refuses them
@@ -47,11 +47,14 @@
 //!   at, so neither kind can reach the arms of the other. Every way out of a palette session cancels the recording of the
 //!   palette ([`Effect::VoiceCancel`]), and the overlay pushes voice events only while [`PanelLink::takes_voice`].
 //!
+//! - A third kind since block 11b, `diagnose`: `shown` as the palette, then `copy` (the report) and `chosen` (the deferred
+//!   `pal_chosen` after a handoff), both only from a verified window. It never reads the selection and never types.
+//!
 //! Texts are [`SecretText`] and never logged.
 
 use dictate_guard::SecretText;
 use dictate_socket::panel::{
-    valid_history_entry, Closed, HandoffKind, Request, DIAG_PROFILES, HISTORY_MAX, KIND_ACTIONS, KIND_PALETTE, NOT_ALLOWED, TEXT_ACTIONS,
+    valid_history_entry, Closed, HandoffKind, Request, DIAG_PROFILES, HISTORY_MAX, KIND_ACTIONS, KIND_DIAGNOSE, KIND_PALETTE, NOT_ALLOWED, TEXT_ACTIONS,
 };
 
 /// The kind of a panel session
@@ -61,6 +64,8 @@ pub enum Kind {
     Actions,
     /// The command palette's panel: no text, notices, handoffs and the recording of the palette
     Palette,
+    /// The panel of the Linux diagnosis: Copy of the report, nothing else of the text
+    Diagnose,
 }
 
 impl Kind {
@@ -69,6 +74,7 @@ impl Kind {
         match wire {
             KIND_ACTIONS => Some(Kind::Actions),
             KIND_PALETTE => Some(Kind::Palette),
+            KIND_DIAGNOSE => Some(Kind::Diagnose),
             _ => None,
         }
     }
@@ -78,6 +84,7 @@ impl Kind {
         match self {
             Kind::Actions => KIND_ACTIONS,
             Kind::Palette => KIND_PALETTE,
+            Kind::Diagnose => KIND_DIAGNOSE,
         }
     }
 }
@@ -179,8 +186,6 @@ pub enum Effect {
     Output {
         blocked: bool,
     },
-    /// Close the panel that the overlay shows itself, or cancel its opening (one panel at a time)
-    CloseOwn,
     Chosen,
     Settings,
     /// Check that the focused window is the panel window of process `pid`, then read the selection; the result goes to
@@ -242,7 +247,7 @@ struct Session {
     copying: bool,
     replaced: bool,
     seen: bool,
-    /// Palette: the window was shown and verified
+    /// Palette and diagnosis: the window was shown and verified
     shown: Shown,
     /// Palette: the panel is leaving, no voice event is pushed any more
     leaving: bool,
@@ -251,6 +256,17 @@ struct Session {
 }
 
 impl Session {
+    /// Has the session done what `copy`, `replace` and `chosen` need? The text actions read the selection, the diagnosis has
+    /// a verified window (it reads nothing here). The palette may send none of the three
+    fn ready(&self) -> Result<(), &'static str> {
+        match self.kind {
+            Kind::Diagnose if self.shown != Shown::Done => Err("the window was not shown"),
+            Kind::Diagnose => Ok(()),
+            Kind::Actions | Kind::Palette if self.read != Read::Done => Err("nothing was read in this session"),
+            Kind::Actions | Kind::Palette => Ok(()),
+        }
+    }
+
     /// What a session of this kind frees when it ends: the text output and, for the palette, its recording. A palette that
     /// said `leaving` freed both then (its window is gone, the session only waits for the result of a command): ending it
     /// frees nothing a second time, or a dictation that began meanwhile would be cancelled and its output blocked again
@@ -329,7 +345,7 @@ impl PanelLink {
     /// ticket carries its kind and `redeem` refuses any other first, with `no panel session`); the refusal here is defence in
     /// depth, and its test is the only way to reach it (review of 10c-1, N4). `own_open`: the overlay shows a panel itself or is
     /// opening one; `locked`: the desktop is locked
-    pub fn open(&mut self, id: u64, pid: u32, kind: &str, own_open: bool, locked: bool) -> Vec<Effect> {
+    pub fn open(&mut self, id: u64, pid: u32, kind: &str, locked: bool) -> Vec<Effect> {
         let Some(kind) = Kind::of(kind) else {
             return vec![Effect::Refuse { id, error: "unknown panel kind".into() }];
         };
@@ -338,9 +354,6 @@ impl PanelLink {
         }
         if self.cur.is_some() {
             return vec![Effect::Refuse { id, error: "a panel is open already".into() }];
-        }
-        if own_open {
-            return vec![Effect::CloseOwn, Effect::Refuse { id, error: "a panel was open; it was closed".into() }];
         }
         self.cur =
             Some(Session { id, pid, kind, read: Read::No, copying: false, replaced: false, seen: false, shown: Shown::No, leaving: false, remembered: false });
@@ -358,7 +371,13 @@ impl PanelLink {
         if !req.allowed_for(s.kind.wire()) {
             return error(NOT_ALLOWED);
         }
+        if matches!(req, Request::Chosen | Request::Replace { .. } | Request::Copy { .. }) {
+            if let Err(e) = s.ready() {
+                return error(e);
+            }
+        }
         match req {
+            Request::Alive => vec![Effect::Reply { id, reply: Reply::Ok }],
             Request::Open { .. } => error("the session is open already"),
             Request::Shown if s.shown != Shown::No => error("the window was shown already"),
             Request::Shown => {
@@ -402,7 +421,6 @@ impl PanelLink {
                 out.extend([Effect::Reply { id, reply: Reply::Ok }, Effect::End { id }, Effect::Handoff(handover)]);
                 out
             }
-            Request::Chosen if s.read != Read::Done => error("nothing was read in this session"),
             Request::Chosen => vec![Effect::Chosen, Effect::Reply { id, reply: Reply::Ok }],
             Request::Settings => vec![Effect::Settings, Effect::Reply { id, reply: Reply::Ok }],
             Request::Read if s.read != Read::No => error("the text was read already"),
@@ -410,7 +428,6 @@ impl PanelLink {
                 s.read = Read::Reading;
                 vec![Effect::StartRead { id, pid: s.pid }]
             }
-            Request::Replace { .. } | Request::Copy { .. } if s.read != Read::Done => error("nothing was read in this session"),
             Request::Replace { .. } if s.replaced => error("replaced already"),
             Request::Replace { window, text } => {
                 s.replaced = true;
@@ -443,7 +460,9 @@ impl PanelLink {
             Ok(()) => {
                 s.shown = Shown::Done;
                 s.seen = true;
-                vec![Effect::Reply { id, reply: Reply::History(self.history.clone()) }]
+                // only the palette has a history, and only it gets it
+                let reply = if s.kind == Kind::Palette { Reply::History(self.history.clone()) } else { Reply::Ok };
+                vec![Effect::Reply { id, reply }]
             }
             Err(e) => {
                 s.shown = Shown::No;
@@ -550,7 +569,6 @@ mod tests {
                 Effect::Close { id, reason } => format!("close {id} {}", reason.as_str()),
                 Effect::End { id } => format!("end {id}"),
                 Effect::Output { blocked } => format!("output blocked {blocked}"),
-                Effect::CloseOwn => "close own".into(),
                 Effect::StartRead { id, pid } => format!("start read {id} {pid}"),
                 Effect::StartCopy { id, text } => format!("start copy {id} {}", text.as_str()),
                 Effect::Chosen => "chosen".into(),
@@ -566,7 +584,7 @@ mod tests {
 
     fn opened() -> PanelLink {
         let mut l = PanelLink::new();
-        assert_eq!(names(&l.open(1, 100, KIND_ACTIONS, false, false)), ["output blocked true", "reply 1 opened 1"]);
+        assert_eq!(names(&l.open(1, 100, KIND_ACTIONS, false)), ["output blocked true", "reply 1 opened 1"]);
         l
     }
 
@@ -615,12 +633,8 @@ mod tests {
     fn one_panel_at_a_time() {
         // a second panel_open while a session is open is refused without closing the open session
         let mut l = opened();
-        assert_eq!(names(&l.open(2, 200, KIND_ACTIONS, false, false)), ["refuse 2 a panel is open already"]);
+        assert_eq!(names(&l.open(2, 200, KIND_ACTIONS, false)), ["refuse 2 a panel is open already"]);
         assert_eq!(l.current(), Some(1));
-        // a panel of the overlay is open: it closes, nothing opens
-        let mut l = PanelLink::new();
-        assert_eq!(names(&l.open(3, 300, KIND_ACTIONS, true, false)), ["close own", "refuse 3 a panel was open; it was closed"]);
-        assert!(!l.is_open());
         // a panel of the overlay is asked for while a session is open: the session closes, the overlay opens nothing
         let mut l = opened();
         let (was_open, out) = l.own_panel_asked();
@@ -644,7 +658,7 @@ mod tests {
         assert_eq!(names(&l.lock()), ["close 1 locked", "output blocked false"]);
         assert!(l.read_done(1, Ok(text("late"))).is_empty(), "a read that ends after the lock goes nowhere");
         assert!(l.lock().is_empty());
-        assert_eq!(names(&l.open(2, 200, KIND_ACTIONS, false, true)), ["refuse 2 the session is locked"]);
+        assert_eq!(names(&l.open(2, 200, KIND_ACTIONS, true)), ["refuse 2 the session is locked"]);
         assert!(!l.is_open());
     }
 
@@ -654,7 +668,7 @@ mod tests {
         assert_eq!(names(&l.gone(1, false)), ["output blocked false"]);
         let mut l = opened();
         assert_eq!(names(&l.gone(1, true)), ["output blocked false", "close 1 idle"]);
-        assert_eq!(names(&PanelLink::new().open(1, 1, "other", false, false)), ["refuse 1 unknown panel kind"]);
+        assert_eq!(names(&PanelLink::new().open(1, 1, "other", false)), ["refuse 1 unknown panel kind"]);
     }
 }
 
@@ -689,6 +703,7 @@ mod palette_tests {
                 Effect::Notice { text, error } => format!("notice {} {}", if *error { "error" } else { "info" }, text.as_str()),
                 Effect::VoiceCancel => "voice cancel".into(),
                 Effect::Handoff(h) => format!("handoff {}", h.intent),
+                Effect::StartCopy { id, text } => format!("start copy {id} {}", text.as_str()),
                 other => format!("{other:?}"),
             })
             .collect()
@@ -701,7 +716,7 @@ mod palette_tests {
     /// An open palette session whose window was shown and verified
     fn shown() -> PanelLink {
         let mut l = PanelLink::new();
-        assert_eq!(names(&l.open(1, 100, KIND_PALETTE, false, false)), ["output blocked true", "reply 1 opened 1"]);
+        assert_eq!(names(&l.open(1, 100, KIND_PALETTE, false)), ["output blocked true", "reply 1 opened 1"]);
         assert_eq!(names(&l.request(1, Request::Shown)), ["start shown 1 100"]);
         assert_eq!(names(&l.shown_done(1, Ok(()))), ["reply 1 history "]);
         l
@@ -723,7 +738,7 @@ mod palette_tests {
             || [Request::Chosen, Request::Settings, Request::Read, Request::Replace { window: 1, text: text("x") }, Request::Copy { text: text("x") }];
         // the text actions: nothing of the palette, and nothing changes
         let mut l = PanelLink::new();
-        l.open(1, 100, KIND_ACTIONS, false, false);
+        l.open(1, 100, KIND_ACTIONS, false);
         for r in palette_only() {
             let name = r.name();
             assert_eq!(names(&l.request(1, r)), [format!("reply 1 error {NOT_ALLOWED}")], "{name}");
@@ -741,13 +756,54 @@ mod palette_tests {
         assert!(l.takes_voice());
     }
 
+    /// The diagnosis: nothing before its window is verified, then copies of the report, the key and signs of life, and never a
+    /// text, a typed key, a notice, a handoff, the recording or the history
+    #[test]
+    fn a_diagnosis_session_copies_only_after_its_window_is_verified() {
+        let mut l = PanelLink::new();
+        assert_eq!(names(&l.open(1, 100, KIND_DIAGNOSE, false)), ["output blocked true", "reply 1 opened 1"]);
+        assert_eq!(l.kind(), Some(Kind::Diagnose));
+        for r in [Request::Copy { text: text("x") }, Request::Chosen] {
+            let name = r.name();
+            let out = names(&l.request(1, r));
+            assert!(matches!(out.as_slice(), [e] if e.starts_with("reply 1 error ")), "{name}: {out:?}");
+        }
+        assert_eq!(names(&l.request(1, Request::Shown)), ["start shown 1 100"]);
+        assert_eq!(names(&l.shown_done(1, Ok(()))), ["reply 1 ok"], "and it gets no history");
+        for r in [
+            Request::Settings,
+            Request::Read,
+            Request::Replace { window: 1, text: text("x") },
+            Request::Leaving { input: None },
+            Request::VoiceCancel,
+            Request::Notice { text: text("x"), error: false },
+            Request::Handoff(handoff()),
+        ] {
+            let name = r.name();
+            assert_eq!(names(&l.request(1, r)), [format!("reply 1 error {NOT_ALLOWED}")], "{name}");
+        }
+        assert!(!l.takes_voice());
+        assert_eq!(names(&l.request(1, Request::Alive)), ["reply 1 ok"]);
+        for _ in 0..2 {
+            assert_eq!(names(&l.request(1, Request::Copy { text: text("a") })), ["start copy 1 a"]);
+            assert_eq!(names(&l.copy_done(1, Ok(()))), ["reply 1 ok"]);
+        }
+        assert_eq!(names(&l.lock()), ["close 1 locked", "output blocked false"]);
+        // a sign of life belongs to the diagnosis alone
+        for kind in [KIND_ACTIONS, KIND_PALETTE] {
+            let mut l = PanelLink::new();
+            l.open(1, 100, kind, false);
+            assert_eq!(names(&l.request(1, Request::Alive)), [format!("reply 1 error {NOT_ALLOWED}")], "{kind}");
+        }
+    }
+
     /// Review of 10c-1, N1: the recording of the palette is routed to a session only after its window is verified; before
     /// that no recording starts for nobody, and a leaving panel is neither pending nor taking
     #[test]
     fn voice_goes_to_a_palette_session_only_after_its_window_is_verified() {
         let mut l = PanelLink::new();
         assert!(!l.takes_voice() && !l.palette_pending(), "no session");
-        l.open(1, 100, KIND_PALETTE, false, false);
+        l.open(1, 100, KIND_PALETTE, false);
         assert!(!l.takes_voice(), "opened, not shown");
         assert!(l.palette_pending());
         l.request(1, Request::Shown);
@@ -761,14 +817,14 @@ mod palette_tests {
         assert!(!l.takes_voice() && !l.palette_pending(), "leaving: nothing is pushed, nothing waits");
         // the text actions never take a recording and are never pending for one
         let mut a = PanelLink::new();
-        a.open(1, 100, KIND_ACTIONS, false, false);
+        a.open(1, 100, KIND_ACTIONS, false);
         assert!(!a.takes_voice() && !a.palette_pending());
     }
 
     #[test]
     fn shown_verifies_the_window_and_may_be_asked_again_after_a_failure() {
         let mut l = PanelLink::new();
-        l.open(1, 100, KIND_PALETTE, false, false);
+        l.open(1, 100, KIND_PALETTE, false);
         // a notice and a handoff come only from a verified window
         assert_eq!(names(&l.request(1, Request::Notice { text: text("x"), error: false })), ["reply 1 error the window was not shown"]);
         assert_eq!(names(&l.request(1, Request::Handoff(handoff()))), ["reply 1 error the window was not shown"]);
@@ -777,7 +833,7 @@ mod palette_tests {
         assert_eq!(names(&l.request(1, Request::Shown)), ["reply 1 error the window was shown already"], "one check at a time");
         // not seen yet: the opening deadline ends the session with `no_window`
         let mut other = PanelLink::new();
-        other.open(2, 100, KIND_PALETTE, false, false);
+        other.open(2, 100, KIND_PALETTE, false);
         assert_eq!(names(&other.deadline(2)), ["close 2 no_window", "output blocked false", "voice cancel"]);
         // the check fails: the panel may ask again
         assert_eq!(names(&l.shown_done(1, Err("The panel window does not have the focus".into()))), ["reply 1 error The panel window does not have the focus"]);
@@ -825,7 +881,7 @@ mod palette_tests {
     fn the_inputs_of_the_windows_are_kept_for_the_next_one() {
         let leave = |l: &mut PanelLink, id: u64, input: Option<&str>| l.request(id, Request::Leaving { input: input.map(text) });
         let open = |l: &mut PanelLink, id: u64| {
-            l.open(id, 100, KIND_PALETTE, false, false);
+            l.open(id, 100, KIND_PALETTE, false);
             l.request(id, Request::Shown);
             names(&l.shown_done(id, Ok(())))
         };
@@ -851,13 +907,13 @@ mod palette_tests {
         assert_eq!(open(&mut l, 4), ["reply 4 history screenshot|open firefox"]);
         l.request(4, Request::Close);
         // no input from a window that was never verified, nor from a text actions session
-        l.open(5, 100, KIND_PALETTE, false, false);
+        l.open(5, 100, KIND_PALETTE, false);
         leave(&mut l, 5, Some("unverified"));
         l.gone(5, false);
         assert!(!open(&mut l, 6)[0].contains("unverified"));
         l.request(6, Request::Close);
         let mut a = PanelLink::new();
-        a.open(1, 100, "actions", false, false);
+        a.open(1, 100, "actions", false);
         assert_eq!(names(&a.request(1, Request::Leaving { input: Some(text("x")) })), ["reply 1 error this request is not allowed in this kind of session"]);
     }
 
@@ -867,20 +923,20 @@ mod palette_tests {
     fn the_history_keeps_the_newest_fifty() {
         let mut l = PanelLink::new();
         for n in 0..51 {
-            l.open(n + 1, 100, KIND_PALETTE, false, false);
+            l.open(n + 1, 100, KIND_PALETTE, false);
             l.request(n + 1, Request::Shown);
             l.shown_done(n + 1, Ok(()));
             l.request(n + 1, Request::Leaving { input: Some(text(&format!("input {n}"))) });
             l.request(n + 1, Request::Close);
         }
-        l.open(99, 100, KIND_PALETTE, false, false);
+        l.open(99, 100, KIND_PALETTE, false);
         l.request(99, Request::Shown);
         let reply = names(&l.shown_done(99, Ok(())));
         let items: Vec<&str> = reply[0].strip_prefix("reply 99 history ").unwrap().split('|').collect();
         assert_eq!((items.len(), items[0], items[49]), (50, "input 1", "input 50"));
         l.request(99, Request::Leaving { input: Some(text(&"x".repeat(1001))) });
         l.request(99, Request::Close);
-        l.open(100, 100, KIND_PALETTE, false, false);
+        l.open(100, 100, KIND_PALETTE, false);
         l.request(100, Request::Shown);
         assert_eq!(names(&l.shown_done(100, Ok(())))[0].matches('|').count(), 49, "the long input was not kept");
         // the history is private memory: no file, no log
@@ -917,7 +973,7 @@ mod palette_tests {
         assert_eq!(names(&l.own_panel_asked().1), ["close 1 another_panel", "output blocked false", "voice cancel"]);
         // an actions session cancels no recording of the palette
         let mut l = PanelLink::new();
-        l.open(1, 100, KIND_ACTIONS, false, false);
+        l.open(1, 100, KIND_ACTIONS, false);
         assert_eq!(names(&l.gone(1, false)), ["output blocked false"]);
     }
 
@@ -971,18 +1027,18 @@ mod palette_tests {
         assert_eq!(names(&l.request(1, Request::Close)), ["refuse 1 no panel session"]);
         assert!(l.gone(1, false).is_empty(), "the hang-up that follows the end changes nothing");
         // a new session may open at once
-        assert_eq!(names(&l.open(2, 200, KIND_PALETTE, false, false)), ["output blocked true", "reply 2 opened 2"]);
+        assert_eq!(names(&l.open(2, 200, KIND_PALETTE, false)), ["output blocked true", "reply 2 opened 2"]);
     }
 }
 
 #[test]
 fn only_a_verified_window_survives_the_deadline() {
     let mut l = PanelLink::new();
-    l.open(1, 2, KIND_ACTIONS, false, false);
+    l.open(1, 2, KIND_ACTIONS, false);
     l.request(1, Request::Read);
     l.seen(7);
     assert!(matches!(l.deadline(1).as_slice(), [Effect::Close { reason: Closed::NoWindow, .. }, Effect::Output { blocked: false }]));
-    l.open(2, 2, KIND_ACTIONS, false, false);
+    l.open(2, 2, KIND_ACTIONS, false);
     l.seen(2);
     assert!(l.deadline(2).is_empty());
     assert_eq!(l.current(), Some(2));

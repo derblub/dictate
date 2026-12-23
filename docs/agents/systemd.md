@@ -6,7 +6,8 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben. Details: [syste
 
 The action panel is the deliberate exception to the child-window rule below. It needs no network and no writable
 home. The overlay supplies a launch secret through stdin to the adjacent `dictate-actions open --from-overlay`
-which replaces itself with `dictate-actions-panel`. Settings still opens through niri. Exercise this exception with
+which replaces itself with `dictate-actions-panel`. The panels of the palette (block 10c-2) and of the
+diagnosis (block 11b: `dictate-diagnose open --from-overlay`, `dictate-diagnose-panel`) are launched the same way. Settings still opens through niri. Exercise this exception with
 `DICTATE_UI_UNDER_UNIT=1 tests/wayland/run.sh` in the isolated harness.
 
 ## Fallen
@@ -51,7 +52,7 @@ which replaces itself with `dictate-actions-panel`. Settings still opens through
   und `/run/dbus/system_bus_socket`: nur so zeigt die Probe, dass `InaccessiblePaths` wirkt (mit `DICTATE_PROBE_RUNTIME` wäre
   `systemd/private` in beiden Läufen „nicht da“); das ist die eine bewusste Ausnahme von „System- und Session-Bus privat“.
   (9) `dictate-diagnose.service` (Phase 1, Block 11a) hat bewusst **nicht** die Härtung der drei Programme, sondern genau die
-  Optionen von `dictate.service` plus `LimitCORE=0` und einen eigenen Zustandsordner; `tests/systemd_units.rs`
+  Optionen von `dictate.service` (seit Block 11b samt `LimitCORE=0`), dazu `PartOf=dictate.service` und einen eigenen Zustandsordner; `tests/systemd_units.rs`
   hält das fest. Jede andere Abweichung ändert die Rechte der Proben und braucht `programs.py` vorher und nachher. Das echte
   Programm nie im Test mit `diag_collect`, `diag_units` oder `diag_boot_hint` ansprechen (es läse das echte System): unter der
   Unit laufen die Test-Binaries mit Fixtures.

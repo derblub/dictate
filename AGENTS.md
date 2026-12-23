@@ -15,7 +15,7 @@ Doku deutsch, sichtbare Texte des Tools und `README.md` nur Englisch.
   CLIPBOARD (Ausnahmen in [privacy-ai-diagnose](docs/agents/privacy-ai-diagnose.md)), und senden nie ohne Vorschau.
 - **Keine Shell, keine freien Befehle:** nur argv, nie `sh -c`, nie `sudo`; der Katalog der Diagnose ist die einzige
   Schranke, ändernde Aktionen gibt es nicht. Docker nur über den lokalen Socket mit eigenem leerem `DOCKER_CONFIG`.
-- **Netz:** alle Aufrufe über `dictate-net` (`crates/dictate-net`, im Hauptpaket `dictate::http`); nie „Zertifikat ignorieren“. Vor jedem Modus- und Aktions-Prompt steht `INPUT_GUARD`
+- **Netz:** alle Aufrufe über `dictate-net` (`crates/dictate-net`); nie „Zertifikat ignorieren“. Vor jedem Modus- und Aktions-Prompt steht `INPUT_GUARD`
   (einzige Ausnahme: `ask` mit `ASK_FRAME`); an Anthropic kein `temperature`.
 - **Geheimnisse:** Schlüssel nie ausgeben oder loggen; `~/.config/dictate/config.toml` nie selbst ändern. Das Repo ist
   öffentlich: keine Geheimnisse, fremden Namen oder Geschäftliches.

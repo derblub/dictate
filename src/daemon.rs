@@ -53,12 +53,12 @@
 use crate::audio::{AudioSource, Capture, Level, LevelMeter, PulseSource};
 use crate::config::{reload_kind, Config, OverlayCfg, ReloadKind, SCHEMA};
 use crate::engine::Engine;
-use crate::pipeline::ai::CancelFlag;
 use crate::pipeline::history::{History, Policy};
 use crate::pipeline::Typed;
 use crate::preroll::{Standing, StandingEvent};
 use crate::protocol::{self, Cmd, Event, Reply, Request, State};
 use crate::stream::{Partial, Streamer};
+use crate::tool::CancelFlag;
 use crate::tool::{Intermediate, Relay};
 use dictate_core::session::SessionId;
 use dictate_socket::watch::Watch;

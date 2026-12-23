@@ -26,7 +26,8 @@
 
 //! Automat des Diagnose-Panels (Port der Logik des früheren Awesome-Moduls `diagnose.lua`, PLAN-wayland.md 6e Punkt 1;
 //! Zeilennummern der Vorlage unter „Stand W4“ dort): rein, ohne GTK und ohne Uhr. Jede Eingabe trägt `now`, jede Folge
-//! ist ein [`Effect`], den der Hauptthread von `dictate-ui` ausführt (Fenster zeigen, `diag_*` an den Daemon, Auflegen).
+//! ist ein [`Effect`], den der Hauptthread des Programms ausführt (Fenster zeigen, `diag_*` an `dictate-diagnose`, Auflegen).
+//! „Daemon“ in den Kommentaren hier meint das Diagnoseprogramm `dictate-diagnose` (seit Block 11).
 //!
 //! Ansichten `Loading → Profiles → Items → Progress → Preview → Send → Answer` und `Error` wie in Lua. `gen` steigt bei
 //! jedem Öffnen und Schließen, jeder Aufruf trägt dazu eine eigene Nummer (`seq`): eine Antwort mit älterem `gen` oder
@@ -47,10 +48,9 @@
 //! `item:4`, `check:2`, `ev:1:2`), Abschnitte ihre Kennung `S<n>`.
 
 use crate::gate::Gate;
-use dictate_gtk_kit::panel::{plural, CallErr, Item, ItemKind, Mods, Scroll, DAEMON_DOWN, SHOW_DELAY, UNKNOWN_SESSION_MARK};
+use dictate_gtk_kit::panel::{plural, CallErr, Item, ItemKind, Mods, Scroll, SHOW_DELAY, UNKNOWN_SESSION_MARK};
 use dictate_guard::{wipe, SecretText};
-use dictate_protocol::Request;
-use serde_json::Value;
+use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -61,6 +61,14 @@ pub const PREFIXES: [&str; 8] = ["user", "host", "ip", "mac", "ssid", "path", "e
 pub const COLLECT_TIMEOUT: Duration = Duration::from_secs(40);
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(330);
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(15);
+/// One attempt of `diag_cancel` and `diag_clear` (they only take a lock in the program): short, because the clear is repeated
+/// until it is confirmed and must not wait behind a cancel that gets no answer
+pub const END_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// What the panel says when the program cannot be reached; [`diag_error`] adds what to do
+pub const MISSING: &str = "dictate-diagnose is not installed or not enabled";
+pub const NOT_RUNNING: &str = "dictate-diagnose is not running";
+pub const CLOSED: &str = "dictate-diagnose ended during the request";
 /// Höchstlänge des Symptoms, falls die Vorschau keine nennt (`report::MAX_SYMPTOM_CHARS` im Daemon)
 pub const MAX_SYMPTOM_CHARS: usize = 300;
 /// Lebensdauer der Sitzung, wenn der Daemon `expires_in_s` nicht nennt (wie `diagnose::service::SESSION_TTL`)
@@ -117,7 +125,10 @@ pub enum Call {
     Cancel {
         id: String,
     },
-    Clear,
+    /// `id`: only this session (`diag_clear`); `None`: whatever session there is
+    Clear {
+        id: Option<String>,
+    },
 }
 
 impl Call {
@@ -133,7 +144,7 @@ impl Call {
             Call::Send { .. } => "send",
             Call::Copy { .. } => "copy",
             Call::Cancel { .. } => "cancel",
-            Call::Clear => "clear",
+            Call::Clear { .. } => "clear",
         }
     }
 
@@ -141,23 +152,73 @@ impl Call {
         match self {
             Call::Units | Call::Collect { .. } | Call::Check { .. } => COLLECT_TIMEOUT,
             Call::Send { .. } => SEND_TIMEOUT,
+            Call::Cancel { .. } | Call::Clear { .. } => END_TIMEOUT,
             _ => CALL_TIMEOUT,
         }
     }
 
-    /// Die Anfrage an den Daemon (`Copy` wird `diag_copy`; die Zwischenablage setzt das Binary)
-    pub fn request(&self) -> Request {
-        match self.clone() {
-            Call::Plan { profile, unit, container } => Request::DiagPlan { profile, unit, container },
-            Call::Units => Request::DiagUnits,
-            Call::Collect { profile, unit, container, skip } => Request::DiagCollect { profile, unit, container, skip },
-            Call::Preview { id, deselected, symptom } => Request::DiagPreview { id, deselected, symptom },
-            Call::Check { id, checks, network } => Request::DiagCheck { id, checks, network },
-            Call::Send { id, preview } => Request::DiagSend { id, preview },
-            Call::Copy { id } => Request::DiagCopy { id },
-            Call::Cancel { id } => Request::DiagCancel { id },
-            Call::Clear => Request::DiagClear,
+    /// The request as the program reads it (`docs/interfaces/diagnose.md`); `Copy` is `diag_copy` (the program fills the
+    /// clipboard through the overlay). The caller wipes the value: it may carry the symptom and names
+    pub fn request(&self) -> Value {
+        fn put(m: &mut Map<String, Value>, key: &str, v: &Option<String>) {
+            if let Some(v) = v {
+                m.insert(key.into(), json!(v));
+            }
         }
+        let mut m = Map::new();
+        let cmd = match self {
+            Call::Plan { profile, unit, container } => {
+                put(&mut m, "profile", profile);
+                put(&mut m, "unit", unit);
+                put(&mut m, "container", container);
+                "diag_plan"
+            }
+            Call::Units => "diag_units",
+            Call::Collect { profile, unit, container, skip } => {
+                m.insert("profile".into(), json!(profile));
+                put(&mut m, "unit", unit);
+                put(&mut m, "container", container);
+                if !skip.is_empty() {
+                    m.insert("skip".into(), json!(skip));
+                }
+                "diag_collect"
+            }
+            Call::Preview { id, deselected, symptom } => {
+                m.insert("id".into(), json!(id));
+                if let Some(d) = deselected {
+                    m.insert("deselected".into(), json!(d));
+                }
+                if let Some(s) = symptom {
+                    m.insert("symptom".into(), json!(s.as_str()));
+                }
+                "diag_preview"
+            }
+            Call::Check { id, checks, network } => {
+                m.insert("id".into(), json!(id));
+                m.insert("checks".into(), json!(checks));
+                m.insert("network".into(), json!(network));
+                "diag_check"
+            }
+            Call::Send { id, preview } => {
+                m.insert("id".into(), json!(id));
+                m.insert("preview".into(), json!(preview));
+                "diag_send"
+            }
+            Call::Copy { id } => {
+                m.insert("id".into(), json!(id));
+                "diag_copy"
+            }
+            Call::Cancel { id } => {
+                m.insert("id".into(), json!(id));
+                "diag_cancel"
+            }
+            Call::Clear { id } => {
+                put(&mut m, "id", id);
+                "diag_clear"
+            }
+        };
+        m.insert("cmd".into(), json!(cmd));
+        Value::Object(m)
     }
 }
 
@@ -782,8 +843,11 @@ pub struct DiagErr {
 
 pub fn diag_error(msg: &str, back: Option<View>, copy: bool) -> DiagErr {
     let mut e = DiagErr { title: msg.to_string(), body: None, neutral: false, back, retry: None, copy, expired: false };
-    if msg == DAEMON_DOWN {
-        e.body = Some("Start it with systemctl --user start dictate, then try again.".into());
+    if msg == MISSING {
+        e.body = Some("Install its units as the README says, then run systemctl --user enable --now dictate-diagnose.socket and try again.".into());
+        e.retry = Some("Try again");
+    } else if msg == NOT_RUNNING || msg == CLOSED {
+        e.body = Some("Run systemctl --user restart dictate-diagnose.socket, then try again.".into());
         e.retry = Some("Try again");
     } else if msg.starts_with("Diagnosis is off") {
         e.body = Some("Turn it on in Settings › Diagnose, then press Mod+Shift+I again.".into());
@@ -866,6 +930,8 @@ pub struct DiagPanel {
     items_active: Option<String>,
     /// Kennung der Diagnose im Daemon
     pub id: Option<String>,
+    /// A collection was asked for since `id` came: the program may hold a session with another number
+    id_unsure: bool,
     pub progress: Option<ProgressInfo>,
     pub check_round: bool,
     pub preview: Option<PreviewInfo>,
@@ -936,6 +1002,7 @@ impl DiagPanel {
             plan_loading: false,
             items_active: None,
             id: None,
+            id_unsure: false,
             progress: None,
             check_round: false,
             preview: None,
@@ -1016,7 +1083,10 @@ impl DiagPanel {
         if let Some(id) = self.id.clone() {
             out.push(self.call(Call::Cancel { id }, Pending::Fire));
         }
-        out.push(self.call(Call::Clear, Pending::Fire));
+        // the number only if it certainly names the last collection: a collection that was hung up may have left a session
+        // whose number never came
+        let id = self.id.clone().filter(|_| !self.id_unsure);
+        out.push(self.call(Call::Clear { id }, Pending::Fire));
         // Antworten dieser Öffnung zählen ab jetzt nicht mehr
         self.gen += 1;
         let was_visible = self.visible;
@@ -1258,6 +1328,7 @@ impl DiagPanel {
         // neue Sitzung: ihre Frist kommt mit der Vorschau
         self.expires_at = None;
         let call = Call::Collect { profile: self.profile.clone().unwrap_or_default(), unit: self.unit.clone(), container: self.container.clone(), skip };
+        self.id_unsure = true;
         self.stats.collects += 1;
         if let Some(a) = &mut self.answer {
             a.wipe();
@@ -1320,6 +1391,7 @@ impl DiagPanel {
         }
         if !pv.id.is_empty() {
             self.id = Some(pv.id.clone());
+            self.id_unsure = false;
         } else {
             pv.id = self.id.clone().unwrap_or_default();
         }
@@ -1654,7 +1726,7 @@ impl DiagPanel {
                     }
                     out
                 }
-                Ok(_) => self.show_error(&CallErr::Failed("Unexpected answer from dictate".into()), None, false, now),
+                Ok(_) => self.show_error(&CallErr::Failed("Unexpected answer from dictate-diagnose".into()), None, false, now),
                 Err(e) => self.show_error(&e, None, false, now),
             },
             Pending::Units { profile } => {
@@ -1709,7 +1781,7 @@ impl DiagPanel {
                         out.push(Effect::Render);
                         out
                     }
-                    Ok(_) => self.show_error(&CallErr::Failed("Unexpected answer from dictate".into()), Some(View::Profiles), false, now),
+                    Ok(_) => self.show_error(&CallErr::Failed("Unexpected answer from dictate-diagnose".into()), Some(View::Profiles), false, now),
                     Err(e) => self.show_error(&e, Some(View::Profiles), false, now),
                 }
             }
@@ -1746,7 +1818,7 @@ impl DiagPanel {
                         }
                         out
                     }
-                    Ok(_) => self.show_error(&CallErr::Failed("Unexpected answer from dictate".into()), Some(View::Profiles), false, now),
+                    Ok(_) => self.show_error(&CallErr::Failed("Unexpected answer from dictate-diagnose".into()), Some(View::Profiles), false, now),
                     Err(e) => self.show_error(&e, Some(View::Profiles), false, now),
                 }
             }
@@ -1770,7 +1842,7 @@ impl DiagPanel {
                     }
                 };
                 let Some(pv) = pv else {
-                    return self.show_error(&CallErr::Failed("Unexpected answer from dictate".into()), Some(View::Items), false, now);
+                    return self.show_error(&CallErr::Failed("Unexpected answer from dictate-diagnose".into()), Some(View::Items), false, now);
                 };
                 self.evidence = None;
                 self.scroll_to = None;
@@ -1821,7 +1893,7 @@ impl DiagPanel {
                             }
                             self.render_only()
                         }
-                        None => self.show_error(&CallErr::Failed("Unexpected answer from dictate".into()), Some(View::Preview), false, now),
+                        None => self.show_error(&CallErr::Failed("Unexpected answer from dictate-diagnose".into()), Some(View::Preview), false, now),
                     },
                     Err(e) if symptom.is_some() => {
                         // das Symptom wurde nicht übernommen: Meldung in der Vorschau, das Feld zeigt wieder den alten Stand

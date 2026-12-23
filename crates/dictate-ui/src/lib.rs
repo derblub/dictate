@@ -44,8 +44,6 @@ pub use dictate_gtk_kit::{fsutil, gate, markdown, palette, wave};
 pub use dictate_protocol::ctl;
 
 pub mod boot_hint;
-pub mod diag_notes;
-pub mod diag_panel;
 pub mod fake_keys;
 pub mod hold;
 pub mod keymap;

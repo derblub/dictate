@@ -223,9 +223,10 @@ def handle(conn, name="control"):
             conn.sendall(b'{"ok":false,"error":"expected the actions socket"}\n')
             return
         log(cmd)
-        if str(cmd).startswith("pal_"):
+        if str(cmd).startswith(("pal_", "diag_")):
             # on which socket the request came (review of PR 110): the palette's panel asks `dictate-palette.sock` only, and
-            # a request of the palette on the daemon's socket would be a fallback that the shared log does not show
+            # a request of the palette on the daemon's socket would be a fallback that the shared log does not show; the same
+            # for the diagnosis and `dictate-diagnose.sock` (block 11b)
             log(f"socket={name} cmd={cmd}")
         window_capture = cmd in ("window_start", "window_toggle")
         if window_capture:
@@ -768,8 +769,9 @@ def listen(path, name="control"):
 def main():
     runtime = os.path.dirname(os.path.dirname(sock_path))
     # the programs of the session on their own sockets: the text actions (block 9) and, since block 10c-2, the palette,
-    # which its panel asks directly (`pal_resolve`, `pal_ask`, `pal_chosen`); the same handler serves them all
-    for name in ("dictate-actions.sock", "dictate-palette.sock"):
+    # which its panel asks directly (`pal_resolve`, `pal_ask`, `pal_chosen`), and the diagnosis (block 11b: its panel, the boot
+    # hint and the `diag_clear` of the overlay); the same handler serves them all
+    for name in ("dictate-actions.sock", "dictate-palette.sock", "dictate-diagnose.sock"):
         threading.Thread(target=listen, args=(os.path.join(runtime, name), name.removeprefix("dictate-").removesuffix(".sock")), daemon=True).start()
     listen(sock_path)
 

@@ -37,11 +37,14 @@ Aus der früheren `CLAUDE.md` (Abschnitt „Arbeitsweise mit Agenten“ und Fall
   `panel_visible` (Hauptthread setzt es bei `Show`/`Hide`) sperrt jede Ausgabe ins Panel, auch je Zeichen, unabhängig
   von niri. Jedes neue Modul in `crates/dictate-ui/src/bin/dictate-ui/` gehört in die Liste von `sources_stay_apart` (`primary.rs`).
   Markdown aus KI-Antworten: Schachtelung höchstens 8, Suchen gemerkt (`Finder`), Test mit langen Markenketten.
-- **dictate-ui, Regeln aus der Durchsicht W4:** Das Feld „What is wrong?“ nur mit `grab_focus_without_selecting`
+- **Diagnose-Panel, Regeln aus der Durchsicht W4 (seit Block 11b im Programm `crates/dictate-diagnose-panel`, nicht mehr in `dictate-ui`):** Das Panel
+  startet kein Programm, liest keine Datei, weder Markierung noch Zwischenablage (Test `the_sources_start_no_program_and_read_no_selection`,
+  `deny-src` in `scripts/deps-policy.txt`); Copy geht über das Overlay. Beim Schließen löscht es den Bericht direkt bei `dictate-diagnose` und
+  wiederholt das bis zur Bestätigung; das Overlay tut dasselbe bei Sitzungsende, Sperre und Start (`diagnose.rs`, `Clearer`). Das Feld „What is wrong?“ nur mit `grab_focus_without_selecting`
   fokussieren (sonst markiert GTK den Inhalt und bietet das ungefilterte Symptom als PRIMARY an; Prüfung über
-  `nested-clip watch-primary`), `InputHints::PRIVATE`. Das Diagnose-Panel schließt mit Ablauf der Daemon-Sitzung
+  `nested-clip watch-primary`), `InputHints::PRIVATE`. Das Diagnose-Panel schließt mit Ablauf der Sitzung von `dictate-diagnose`
   (`expires_in_s`, auch bei aktiver Nutzung) und löscht Bericht und Antwort, sobald ein Aufruf die Sitzung als
-  unbekannt meldet (`CallErr::unknown_session`, etwa nach Neustart des Daemons).
+  unbekannt meldet (`CallErr::unknown_session`, etwa nach Neustart des Programms).
   Klickziele im Panel erst berechnen, wenn es liegt und ruht (`panel_settled` in `tests/wayland/actions.sh`: das
   Hochschieben läuft im Resizer-Thread). Neue Zeilen oder längere Texte auf einer Seite des Einstellungsfensters
   prüft der Schritt `gui`; seit W6 Block B kommen die Klickziele dort aus dem Lage-Log, nicht aus festen Zahlen.

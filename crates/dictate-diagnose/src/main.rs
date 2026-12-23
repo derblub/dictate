@@ -26,7 +26,10 @@
 
 //! `dictate-diagnose`: the Linux diagnosis as a program of its own (phase 1, block 11). See the library's documentation.
 //!
+//!     dictate-diagnose open
 //!     dictate-diagnose [serve] [--socket PATH] [--config PATH]
+//!
+//! `open` is the shortcut: it asks the overlay to show the panel ([`dictate_diagnose::open`]).
 //!
 //! With socket activation it serves the socket systemd passes; otherwise it binds `--socket` (default
 //! `$XDG_RUNTIME_DIR/dictate-diagnose.sock`, or `DICTATE_DIAGNOSE_SOCKET`; without either it exits with an error).
@@ -41,11 +44,29 @@ use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-const USAGE: &str = "usage: dictate-diagnose [serve] [--socket PATH] [--config PATH]\n\
-Linux diagnosis for dictate: read-only probes from a fixed catalogue. Started by dictate-diagnose.socket; dictation talks to it over its socket.";
+const USAGE: &str = "usage: dictate-diagnose open | [serve] [--socket PATH] [--config PATH]\n\
+Linux diagnosis for dictate: read-only probes from a fixed catalogue. Started by dictate-diagnose.socket; the overlay and dictation talk to it over its socket.\n\
+`open` is the shortcut: it asks the overlay to show the diagnosis.";
 
 fn main() -> ExitCode {
+    dictate_socket::no_core_dump();
     dictate_guard::panic_report::install();
+    // As `dictate-palette open`: the shortcut goes through the overlay, and the overlay launches the panel as
+    // `open --from-overlay` with a private stdin pipe; the exec keeps the process id
+    let argv: Vec<_> = std::env::args_os().skip(1).collect();
+    if argv.first().is_some_and(|a| a == "open") {
+        let Ok(exe) = std::env::current_exe() else { return ExitCode::FAILURE };
+        let Some(run) = dictate_diagnose::open::exec_for(&argv, &exe) else {
+            eprintln!("dictate-diagnose: unknown argument for open\n{USAGE}");
+            return ExitCode::from(2);
+        };
+        let e = dictate_diagnose::open::replace_process(&run);
+        eprintln!(
+            "dictate-diagnose: cannot start {}: {e}; install dictate-ui and dictate-diagnose-panel next to dictate-diagnose",
+            run.program().to_string_lossy()
+        );
+        return ExitCode::FAILURE;
+    }
     let mut socket: Option<PathBuf> = None;
     let mut config = dictate_diagnose::default_config_path();
     let mut args = std::env::args_os().skip(1);

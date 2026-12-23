@@ -10,8 +10,8 @@ description = "Local live dictation for niri on Wayland (whisper.cpp, CUDA)"
 # `cargo build`, `cargo test` and `cargo clippy` at the root cover every member, as before the split covered every file.
 [workspace]
 resolver = "2"
-members = [".", "crates/dictate-actions", "crates/dictate-actions-panel", "crates/dictate-ai", "crates/dictate-ai-config", "crates/dictate-config", "crates/dictate-core", "crates/dictate-diagnose", "crates/dictate-egui-kit", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-gtk-kit", "crates/dictate-gtk-panel", "crates/dictate-guard", "crates/dictate-hotkey", "crates/dictate-models", "crates/dictate-model-download", "crates/dictate-net", "crates/dictate-palette", "crates/dictate-palette-panel", "crates/dictate-protocol", "crates/dictate-settings", "crates/dictate-socket", "crates/dictate-text", "crates/dictate-ui"]
-default-members = [".", "crates/dictate-actions", "crates/dictate-actions-panel", "crates/dictate-ai", "crates/dictate-ai-config", "crates/dictate-config", "crates/dictate-core", "crates/dictate-diagnose", "crates/dictate-egui-kit", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-gtk-kit", "crates/dictate-gtk-panel", "crates/dictate-guard", "crates/dictate-hotkey", "crates/dictate-models", "crates/dictate-model-download", "crates/dictate-net", "crates/dictate-palette", "crates/dictate-palette-panel", "crates/dictate-protocol", "crates/dictate-settings", "crates/dictate-socket", "crates/dictate-text", "crates/dictate-ui"]
+members = [".", "crates/dictate-actions", "crates/dictate-actions-panel", "crates/dictate-ai", "crates/dictate-ai-config", "crates/dictate-config", "crates/dictate-core", "crates/dictate-diagnose", "crates/dictate-diagnose-panel", "crates/dictate-egui-kit", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-gtk-kit", "crates/dictate-gtk-panel", "crates/dictate-guard", "crates/dictate-hotkey", "crates/dictate-models", "crates/dictate-model-download", "crates/dictate-net", "crates/dictate-palette", "crates/dictate-palette-panel", "crates/dictate-protocol", "crates/dictate-settings", "crates/dictate-socket", "crates/dictate-text", "crates/dictate-ui"]
+default-members = [".", "crates/dictate-actions", "crates/dictate-actions-panel", "crates/dictate-ai", "crates/dictate-ai-config", "crates/dictate-config", "crates/dictate-core", "crates/dictate-diagnose", "crates/dictate-diagnose-panel", "crates/dictate-egui-kit", "crates/dictate-engines", "crates/dictate-finish", "crates/dictate-gtk-kit", "crates/dictate-gtk-panel", "crates/dictate-guard", "crates/dictate-hotkey", "crates/dictate-models", "crates/dictate-model-download", "crates/dictate-net", "crates/dictate-palette", "crates/dictate-palette-panel", "crates/dictate-protocol", "crates/dictate-settings", "crates/dictate-socket", "crates/dictate-text", "crates/dictate-ui"]
 
 [workspace.package]
 version = "0.4.0"
@@ -36,7 +36,6 @@ cuda = ["dictate-engines/cuda", "dictate-models/cuda"]
 onnx = ["dep:dictate-model-download", "dictate-engines/onnx", "dictate-models/onnx"]
 
 [dependencies]
-dictate-ai = { path = "crates/dictate-ai" }
 dictate-config = { path = "crates/dictate-config" }
 dictate-core = { path = "crates/dictate-core" }
 dictate-engines = { path = "crates/dictate-engines" }
@@ -44,7 +43,6 @@ dictate-finish = { path = "crates/dictate-finish" }
 dictate-guard = { path = "crates/dictate-guard" }
 dictate-models = { path = "crates/dictate-models" }
 dictate-model-download = { path = "crates/dictate-model-download", optional = true }
-dictate-net = { path = "crates/dictate-net" }
 dictate-protocol = { path = "crates/dictate-protocol" }
 # the hang-up watch of the tools (`dictate_socket::watch`), shared with `dictate-text` and `dictate-actions` (phase 1, block 9c,
 # review N4 of PR #92); the peer checks come through `dictate_protocol::peer`
@@ -60,12 +58,14 @@ dirs = "7"
 libpulse-binding = "2"
 libpulse-simple-binding = "2"
 signal-hook = "0.4"
-url = "2"
 libc = "0.2"
 symphonia = { version = "0.6", default-features = false, features = ["wav", "pcm", "flac", "mp3", "ogg", "vorbis", "isomp4", "aac", "mkv"] }
 rubato = "5"
 
 [dev-dependencies]
+# The provider client for the tests against the HTTP mock (`tests/*_http.rs`); the service itself links neither it nor
+# `dictate-net` (phase 1, block 11b; the feature `onnx` still brings the latter through `dictate-model-download`)
+dictate-ai = { path = "crates/dictate-ai" }
 # The tests that need both sides of a wire format or a front-end type read them from the overlay's library (its parts
 # without GTK: `tests/palette_ui_mirror.rs`, `tests/daemon_actions.rs`, `tests/daemon_palette.rs`)
 dictate-ui = { path = "crates/dictate-ui" }

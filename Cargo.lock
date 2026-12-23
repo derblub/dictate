@@ -736,7 +736,6 @@ dependencies = [
  "dictate-guard",
  "dictate-model-download",
  "dictate-models",
- "dictate-net",
  "dictate-palette",
  "dictate-palette-panel",
  "dictate-protocol",
@@ -756,7 +755,6 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
- "url",
 ]
 
 [[package]]
@@ -849,6 +847,22 @@ dependencies = [
  "serde",
  "serde_json",
  "toml",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "dictate-diagnose-panel"
+version = "0.4.0"
+dependencies = [
+ "async-channel",
+ "dictate-gtk-kit",
+ "dictate-gtk-panel",
+ "dictate-guard",
+ "dictate-socket",
+ "gtk4",
+ "niri-ipc",
+ "serde_json",
  "tracing",
  "tracing-subscriber",
 ]

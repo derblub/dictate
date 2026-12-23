@@ -33,7 +33,7 @@ mod daemon_common;
 mod mock_http;
 
 use dictate::config::{AiCfg, INPUT_GUARD};
-use dictate::pipeline::ai::{AiError, CancelFlag};
+use dictate_ai::{AiError, CancelFlag};
 use dictate_palette::ai::{ask_intent, flat_schema, tools, AskError, NO_MATCH, SCHEMA_NAME};
 use dictate_palette::catalog;
 use dictate_palette::config::PaletteCfg;

@@ -36,7 +36,6 @@
 //! Der Verlauf ([`history`]) wird erst im Kern geschrieben, wenn das `final`-Event wirklich mit Text rausgeht
 //! (ein `cancel` während `finalizing` verwirft das Ergebnis noch).
 
-pub mod ai;
 pub mod history;
 pub mod profile;
 pub mod vocabulary;
@@ -45,6 +44,7 @@ pub use dictate_finish::commands;
 pub use dictate_finish::{grapheme_count, Output, Rewrite, Typed, KEEP, UNDO_MAX_KEYS, UNDO_WINDOW};
 
 use crate::config::Config;
+use crate::tool::CancelFlag;
 #[cfg(test)]
 use std::time::{Duration, Instant};
 
@@ -53,7 +53,7 @@ use std::time::{Duration, Instant};
 /// KI-Aufruf ab. Kein Text kommt in ein Log, auch nicht mit `DICTATE_DEBUG`. The AI step goes to
 /// [`crate::text_tool::target`] without a configuration file: only to an instance named by `DICTATE_TEXT_SOCKET`, never
 /// to the program of the session (review of block 8, N7); [`process_with`] takes another target.
-pub fn process(cfg: &Config, raw: &str, app: Option<&str>, last_typed: Option<&Typed>, cancel: Option<&ai::CancelFlag>) -> Output {
+pub fn process(cfg: &Config, raw: &str, app: Option<&str>, last_typed: Option<&Typed>, cancel: Option<&CancelFlag>) -> Output {
     process_with(cfg, raw, app, last_typed, cancel, &crate::text_tool::target(None))
 }
 
@@ -65,7 +65,7 @@ pub fn process_with(
     raw: &str,
     app: Option<&str>,
     last_typed: Option<&Typed>,
-    cancel: Option<&ai::CancelFlag>,
+    cancel: Option<&CancelFlag>,
     text: &crate::text_tool::Target,
 ) -> Output {
     let opts = dictate_finish::FinishOptions {

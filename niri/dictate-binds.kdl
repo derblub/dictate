@@ -5,7 +5,7 @@
 // gültig (gemessen in W0). Nur `spawn` mit Argumentliste, nie `spawn-sh` (Sicherheitsregel 4). `repeat=false`: ein
 // gehaltenes Mod+E löst nur einmal aus; das Loslassen erkennt dictate-ui selbst (Tastenzustand, nur EVIOCGKEY).
 // Mod+Space bleibt bei niri (Spalte als Tabs); die Befehlspalette hat Mod+Alt+Space (W5, Vorlage E1; seit Block 10c-2 `dictate-palette open`, das Kürzel geht über das Overlay). Mod+I öffnet und
-// schließt das Panel der Textaktionen (W3), Mod+Shift+I das der Diagnose (W4); alle drei teilen sich das Fenster
+// schließt das Panel der Textaktionen (W3), Mod+Shift+I das der Diagnose (W4; seit Block 11b `dictate-diagnose open`, ebenfalls über das Overlay); alle drei teilen sich das Fenster
 // `dictate-panel`, ein Panel zur Zeit (ein anderes Kürzel schließt das offene).
 
 binds {
@@ -14,7 +14,7 @@ binds {
     Mod+Ctrl+E repeat=false hotkey-overlay-title="dictate: cancel" { spawn "dictate-ui" "cancel"; }
     Mod+Ctrl+Shift+E repeat=false hotkey-overlay-title="dictate: settings" { spawn "dictate-settings"; }
     Mod+I repeat=false hotkey-overlay-title="dictate: text actions on the selection" { spawn "dictate-actions" "open"; }
-    Mod+Shift+I repeat=false hotkey-overlay-title="dictate: diagnose this computer" { spawn "dictate-ui" "diagnose"; }
+    Mod+Shift+I repeat=false hotkey-overlay-title="dictate: diagnose this computer" { spawn "dictate-diagnose" "open"; }
     Mod+Alt+E repeat=false hotkey-overlay-title="dictate: paste the last dictation again" { spawn "dictate-ui" "paste-last"; }
     Mod+Alt+Space repeat=false hotkey-overlay-title="dictate: command palette" { spawn "dictate-palette" "open"; }
 }

@@ -821,10 +821,10 @@ fn wait_mods_with(wl: &mut Wl, open_keys: &OpenKeys, stopped: &dyn Fn() -> bool,
 /// Would the text go into a panel of dictate itself? Letters typed there are action keys (`e` sends to the AI), so the
 /// output refuses in two independent ways: the panel flag of the overlay (a session with a visible window; it is freed at
 /// `leaving`, although the window may still hold the focus for a moment, as in a screenshot transition: review of PR 110,
-/// second re-check) and the `app_id` of the focused window, which the panels of dictate share (the overlay's own panel, the text
-/// actions panel and the palette panel). The refused text stays in the memory of `paste-last`
+/// second re-check) and the `app_id` of the focused window, which the panels of dictate share (the text actions, the palette and the
+/// diagnosis). The refused text stays in the memory of `paste-last`
 fn writes_into_own_panel(focused_app_id: Option<&str>, panel_flag: bool) -> bool {
-    focused_app_id == Some(crate::panel::APP_ID) || panel_flag
+    focused_app_id == Some(dictate_gtk_panel::APP_ID) || panel_flag
 }
 
 #[cfg(test)]
@@ -846,13 +846,13 @@ mod tests {
     /// transparent window of the palette still has the focus (screen and area screenshots wait for a frame and for the
     /// compositor). A dictation whose output falls into that moment is refused by the `app_id` of the focused window, not
     /// typed into the panel; with another focus it is written, and with the flag set it is refused whatever the focus says.
-    /// The three users of the panel (the overlay, the text actions panel, the palette panel) share the `app_id`
+    /// The three panels (text actions, palette, diagnosis) share the `app_id`
     #[test]
     fn a_text_in_the_screenshot_transition_is_refused_by_the_focus_and_never_typed_into_the_panel() {
-        let panel = crate::panel::APP_ID;
-        // the palette panel program names its window with the very constant of the overlay
+        let panel = dictate_gtk_panel::APP_ID;
+        // the palette panel program names its window with the very constant compared here
         let src = include_str!("../../../../dictate-palette-panel/src/main.rs");
-        assert!(src.contains("use dictate_gtk_panel::{UiEv, APP_ID};") && panel == dictate_gtk_panel::APP_ID);
+        assert!(src.contains("use dictate_gtk_panel::{UiEv, APP_ID};"));
         // the window has the focus, the flag is already free (after `leaving`)
         assert!(writes_into_own_panel(Some(panel), false));
         // the window with the flag still set, and the flag alone while niri does not answer

@@ -54,8 +54,8 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
   (argv-Vorlage als Daten, typisierte Parameter, Grenze, Frist, Begründung „Read-only, weil …“ am Enum; die Tests prüfen
   verbotene Wörter und eine Erlaubnisliste je Programm). Nie `sh -c`, nie `sudo`; Unit, Container, Boot und Ping-Ziel nur
   nach lokaler Auflösung gegen die echten Listen, nie ein Text des Modells als argv-Element. Ändernde Aktionen gibt es nicht.
-  Seit Block 11a läuft alles in `dictate-diagnose` (eigener Socket, `docs/interfaces/diagnose.md`); der Daemon leitet nur
-  weiter. Prozesse startet nur `run.rs`, eine zweite Stelle fällt in `processes_start_in_one_place_from_the_fixed_programs` auf.
+  Seit Block 11a läuft alles in `dictate-diagnose` (eigener Socket, `docs/interfaces/diagnose.md`); der Daemon leitet nur noch
+  für alte Clients weiter, Panel und Overlay fragen seit Block 11b direkt. Prozesse startet nur `run.rs`, eine zweite Stelle fällt in `processes_start_in_one_place_from_the_fixed_programs` auf.
 - **`secrets::redact` hat den Modus `Log`** (`Strictness`), `scan` der Textaktionen bleibt unverändert (`Selection`). Das
   Netz vor dem Senden ist `secrets::residue` (was `redact` noch fände), nicht `scan`: `scan` meldete Zeilen wie
   `systemctl show` und sperrte jeden Bericht. Wer `secrets.rs` ändert, hält die Tests der Textaktionen und den
@@ -68,7 +68,7 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
   0500) und `DOCKER_HOST=unix:///var/run/docker.sock`; die Gruppe `docker` ist root-gleich, darum nur lesende Befehle mit
   fester Vorlage (nie `Env`, `Labels`, `exec`).
 - **Ein HTTP-Stack:** alle Netzaufrufe (KI gestreamt und am Stück, `/models`, `AiTest`, Modell-Downloads) laufen über
-  `crates/dictate-net` (eigenes HTTP/1.1, im Hauptpaket als `dictate::http`; rustls *ring* + webpki-roots, `httparse`, Socket-Fristen 50 ms, abbrechbarer
+  `crates/dictate-net` (eigenes HTTP/1.1; das Hauptpaket hat es seit Block 11b nur noch mit dem Feature `onnx`, über `dictate-model-download`; rustls *ring* + webpki-roots, `httparse`, Socket-Fristen 50 ms, abbrechbarer
   Connect mit Happy Eyeballs, DNS im Hilfsthread). Kein ureq mehr: ureq 2 kann Gesamtfrist, Leerlauf und sofortigen
   Abbruch nicht zugleich (Begründung im Modulkopf und `PLAN-actions.md`, Aufgabe 7). Nach jedem Socket-Aufruf
   `Limits` prüfen; KI folgt nie Weiterleitungen, nur Downloads über `get_following_https` (nur https, ohne

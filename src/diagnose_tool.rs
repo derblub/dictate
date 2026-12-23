@@ -73,8 +73,8 @@ pub const TOOL: Tool = Tool {
 /// Time on top of the longest work of the program before dictation stops waiting for it.
 pub const GRACE: Duration = Duration::from_secs(2);
 
-/// How long dictation waits for the reply to a request that runs probes: longer than the panel of the overlay waits (40 s,
-/// `COLLECT_TIMEOUT` in `crates/dictate-ui/src/diag_panel.rs`), so the panel's own deadline ends first and cancels the work.
+/// How long dictation waits for the reply to a request that runs probes: longer than a panel waits (40 s,
+/// `COLLECT_TIMEOUT` in `crates/dictate-diagnose-panel/src/diag_panel.rs`), so the panel's own deadline ends first and cancels the work.
 /// `tests/daemon_diagnose.rs` compares the three waits with those of the panel.
 pub const PROBE_WAIT: Duration = Duration::from_secs(40 + GRACE.as_secs());
 
