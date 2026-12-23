@@ -205,6 +205,12 @@ pub fn exchange_as(
     exchange_on(stream, req, wait, cancel, relay)
 }
 
+/// Hangs up a connection of [`connect`] from another thread (both directions): the program sees the end of the line and
+/// cancels its call, and a blocked read of the owner ends. For the programs whose sources may not name `std::net`
+pub fn hang_up(stream: &UnixStream) -> std::io::Result<()> {
+    stream.shutdown(std::net::Shutdown::Both)
+}
+
 /// Deadline of `pal_chosen` (only the frequency; a failure changes nothing about what the user did)
 pub const CHOSEN_WAIT: Duration = Duration::from_secs(2);
 

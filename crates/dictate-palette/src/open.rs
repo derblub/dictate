@@ -45,6 +45,29 @@ pub struct Exec {
     pub args: Vec<OsString>,
 }
 
+/// Replaces this process with `run` (`execv`: the process id stays, nothing is started next to it, and the environment and
+/// the open descriptors, among them the ticket pipe on stdin, go to the new program). Returns only the error of a failed
+/// exec. `execv` and not `Command`: the service links no way to start a child program, and the policy of the crate says so
+/// (`deny-src Command::new`, review of block 10b-1, F7)
+pub fn replace_process(run: &Exec) -> std::io::Error {
+    use std::os::unix::ffi::OsStrExt;
+    let cstr = |s: &std::ffi::OsStr| std::ffi::CString::new(s.as_bytes());
+    let Ok(program) = cstr(&run.program) else { return std::io::Error::from(std::io::ErrorKind::InvalidInput) };
+    let mut owned = vec![program.clone()];
+    for a in &run.args {
+        match cstr(a) {
+            Ok(c) => owned.push(c),
+            Err(_) => return std::io::Error::from(std::io::ErrorKind::InvalidInput),
+        }
+    }
+    let mut argv: Vec<*const libc::c_char> = owned.iter().map(|c| c.as_ptr()).collect();
+    argv.push(std::ptr::null());
+    // SAFETY: `program` and every entry of `argv` are NUL-terminated strings that live until the call returns (`owned`), and
+    // `argv` ends with a null pointer; `execv` only returns on an error
+    unsafe { libc::execv(program.as_ptr(), argv.as_ptr()) };
+    std::io::Error::last_os_error()
+}
+
 /// What `open …` runs, next to the executable `exe`; `None` for any other form (the arguments of the server, or a typo)
 pub fn exec_for(argv: &[OsString], exe: &Path) -> Option<Exec> {
     let a: Vec<&str> = argv.iter().map(|a| a.to_str()).collect::<Option<_>>()?;
@@ -105,5 +128,15 @@ mod tests {
         // an argument that is not UTF-8 is no form of these
         use std::os::unix::ffi::OsStringExt;
         assert_eq!(exec_for(&[OsString::from("open"), OsString::from_vec(vec![0xff])], exe), None);
+    }
+
+    /// A failed exec comes back as an error and replaces nothing (the program says what is missing); an argument with a
+    /// NUL byte is refused before anything runs
+    #[test]
+    fn a_missing_program_or_a_bad_argument_comes_back_as_an_error() {
+        let missing = Exec { program: "/nonexistent/dictate-palette-panel".into(), args: vec![] };
+        assert_eq!(replace_process(&missing).kind(), std::io::ErrorKind::NotFound);
+        let bad = Exec { program: "/bin/true".into(), args: vec![OsString::from("a\0b")] };
+        assert_eq!(replace_process(&bad).kind(), std::io::ErrorKind::InvalidInput);
     }
 }

@@ -414,15 +414,15 @@ pub struct ExecCtx {
     /// Das Fenster, das vor dem Öffnen fokussiert war (nie das Panel)
     pub prior_focus: Option<u64>,
     /// Was der Daemon aus `[palette]` mitschickt (Suchadresse, Terminal, Befehl im Projekt)
-    pub prefs: ExecPrefs,
+    pub prefs: ExecOptions,
     /// Der User hat eine Bestätigung gegeben (zweites Return)
     pub confirmed: bool,
 }
 
-/// Spiegel von `palette::service::ExecPrefs`: steht in jeder Antwort auf `pal_resolve` und `pal_ask` neben den
+/// Spiegel von `palette::service::ExecOptions`: steht in jeder Antwort auf `pal_resolve` und `pal_ask` neben den
 /// Kandidaten (Schlüssel `web_search_url`, `terminal`, `project_command`, `clipboard_command`, `emoji_command`)
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ExecPrefs {
+pub struct ExecOptions {
     /// Vorlage der Suchmaschine (`palette.web_search_url`)
     pub web_search_url: String,
     /// `palette.terminal`: argv bis vor den Befehl; leer = automatisch ([`TERMINALS`])
@@ -435,7 +435,7 @@ pub struct ExecPrefs {
     pub emoji_command: Vec<String>,
 }
 
-impl ExecPrefs {
+impl ExecOptions {
     /// Übernimmt die Felder einer Antwort, die da und gültig geformt sind (Text bzw. Liste aus Texten); andere bleiben
     pub fn update(&mut self, reply: &serde_json::Value) {
         if let Some(u) = reply["web_search_url"].as_str() {

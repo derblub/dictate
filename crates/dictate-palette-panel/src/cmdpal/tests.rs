@@ -790,7 +790,7 @@ fn the_daemon_settings_travel_with_the_run_and_reset_on_close() {
     a["clipboard_command"] = json!(["copyq", "toggle"]);
     a["emoji_command"] = json!(["bemoji"]);
     t.resolved("firefox", a);
-    let want = ExecPrefs {
+    let want = ExecOptions {
         web_search_url: "https://search.example/?q={query}".into(),
         terminal: vec!["kitty".into()],
         project_command: vec!["claude".into(), "--continue".into()],
@@ -800,7 +800,7 @@ fn the_daemon_settings_travel_with_the_run_and_reset_on_close() {
     assert_eq!(prefs_of(&t.key("Return")), Some(want.clone()));
     // neu geöffnet: nichts vom vorigen Mal, bis der Daemon antwortet
     t.p.open(t.now);
-    assert_eq!(t.p.prefs, ExecPrefs::default());
+    assert_eq!(t.p.prefs, ExecOptions::default());
 
     // Antwort der KI ebenso; eine falsch geformte Liste ändert nichts
     let mut t = T::open();

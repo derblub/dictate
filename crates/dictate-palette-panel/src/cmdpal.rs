@@ -58,7 +58,7 @@
 //! Eingabe, Kandidaten (Fenstertitel, Programme) und Antworten nie loggen; beim Schließen werden sie überschrieben.
 
 use dictate_gtk_kit::gate::{Gate, IDLE};
-use crate::pal_exec::{Candidate, Class, ExecPrefs};
+use crate::pal_exec::{Candidate, Class, ExecOptions};
 use dictate_gtk_kit::panel::{CallErr, Mods};
 use dictate_guard::wipe;
 use serde_json::Value;
@@ -172,7 +172,7 @@ pub enum Effect {
     Execute {
         cand: Box<Candidate>,
         confirmed: bool,
-        prefs: ExecPrefs,
+        prefs: ExecOptions,
         via: Via,
         run: u64,
         late: bool,
@@ -202,7 +202,7 @@ pub struct Counters {
 struct Run {
     cand: Candidate,
     confirmed: bool,
-    prefs: ExecPrefs,
+    prefs: ExecOptions,
     via: Via,
     /// Eingabe für den Verlauf (gemerkt erst beim Ausführen)
     input: String,
@@ -266,7 +266,7 @@ pub struct CmdPal {
     hist_idx: Option<usize>,
     hist_draft: Option<String>,
     /// Aus der letzten Antwort des Daemons (Suchadresse, Terminal, Befehl im Projekt)
-    prefs: ExecPrefs,
+    prefs: ExecOptions,
     gate: Gate,
     /// Abgang läuft (Panel offen, aber unsichtbar)
     leave: Option<Leave>,
@@ -399,7 +399,7 @@ impl CmdPal {
         self.voice = None;
         self.hist_idx = None;
         self.hist_draft = None;
-        self.prefs = ExecPrefs::default();
+        self.prefs = ExecOptions::default();
     }
 
     // --- Anfragen -----------------------------------------------------------------------------------------------

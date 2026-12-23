@@ -78,6 +78,8 @@ dictate-text = { path = "crates/dictate-text" }
 # reader; reached only over its socket, as dictation does
 dictate-actions = { path = "crates/dictate-actions" }
 dictate-actions-panel = { path = "crates/dictate-actions-panel" }
+# `tests/palette_ui_mirror.rs`: the executor and the context builder of the palette's panel (block 10c-2) against the program's own types
+dictate-palette-panel = { path = "crates/dictate-palette-panel" }
 # `dictate-palette` (phase 1, block 10b-1): the agreement test of its configuration reader with `dictate-config`; the
 # backend tests run it in-process from block 10b-2 on
 dictate-palette = { path = "crates/dictate-palette" }

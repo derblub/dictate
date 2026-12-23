@@ -51,14 +51,13 @@ fn main() -> ExitCode {
     // panel as `open --from-overlay` with a private stdin pipe: the exec keeps the process id (`dictate_palette::open`).
     let argv: Vec<_> = std::env::args_os().skip(1).collect();
     if argv.first().is_some_and(|a| a == "open") {
-        use std::os::unix::process::CommandExt;
         let Ok(exe) = std::env::current_exe() else { return ExitCode::FAILURE };
         let Some(run) = dictate_palette::open::exec_for(&argv, &exe) else {
             eprintln!("dictate-palette: unknown argument for open\n{USAGE}");
             return ExitCode::from(2);
         };
-        let _ = std::process::Command::new(run.program).args(run.args).exec();
-        eprintln!("dictate-palette: install dictate-ui and dictate-palette-panel next to dictate-palette");
+        let e = dictate_palette::open::replace_process(&run);
+        eprintln!("dictate-palette: cannot start {}: {e}; install dictate-ui and dictate-palette-panel next to dictate-palette", run.program.to_string_lossy());
         return ExitCode::FAILURE;
     }
     let mut socket: Option<PathBuf> = None;

@@ -24,9 +24,9 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Spiegeltests zwischen Palette und `dictate-ui` (PLAN-wayland.md 6g, Block B; seit Block 10b-2 ein Test des Hauptpakets): `dictate-ui` bindet nur `ui` ein und
-//! kennt `palette` nicht, darum stehen Drahtformat und Grenzen dort ein zweites Mal (`ui::pal_exec`,
-//! `ui::pal_context`). Diese Tests liegen im Hauptpaket (sie brauchen beide Seiten) und halten die Spiegel
+//! Spiegeltests zwischen Palette und `dictate-palette-panel` (PLAN-wayland.md 6g, Block B; seit Block 10b-2 ein Test des Hauptpakets; seit
+//! Block 10c-2 liegen Ausführer und Kontext im Panel-Programm): das Panel kennt `palette` nicht, darum stehen Drahtformat und
+//! Grenzen dort ein zweites Mal (`pal_exec`, `pal_context`). Diese Tests liegen im Hauptpaket (sie brauchen beide Seiten) und halten die Spiegel
 //! gleich: jede Absicht und jedes Ziel, das der Daemon schreibt, liest der Ausführer mit demselben Namen; Pflicht zur
 //! Bestätigung wie im Katalog; gleiche Grenzen; jeder gebaute Kontext besteht `Context::from_json`, auch im
 //! schlimmsten Fall, und passt mit Eingabe und Umgebung in eine Zeile von `pal_resolve`.
@@ -36,8 +36,8 @@ mod test_dir;
 use dictate_palette::catalog::{Class, CATALOG};
 use dictate_palette::intent::{self, ColumnDisplay, DiagProfile, MediaKey, ScreenshotMode, SettingsPage, Widget, WindowToggle};
 use dictate_palette::resolve::{self, Candidate, Context, Target};
-use dictate_ui::pal_context::{self as ui_ctx, NiriWindow, NiriWorkspace, Own};
-use dictate_ui::pal_exec as ui;
+use dictate_palette_panel::pal_context::{self as ui_ctx, NiriWindow, NiriWorkspace, Own};
+use dictate_palette_panel::pal_exec as ui;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -100,6 +100,11 @@ fn every_intent_the_daemon_writes_reads_the_same_in_the_ui() {
     }
     assert_eq!(ui::SETTINGS_PAGES, SettingsPage::NAMES);
     assert_eq!(ui::DIAG_PROFILES, DiagProfile::NAMES);
+    // the handoff check of the overlay and the panel (`HandoffKind::check`) uses these two sets: the built-in text actions of
+    // the configuration, and the profiles of the diagnosis (review of 10c-1, N2)
+    let builtin: Vec<&str> = dictate::config::actions::BUILTIN.iter().map(|b| b.name).collect();
+    assert_eq!(dictate_socket::panel::TEXT_ACTIONS.to_vec(), builtin);
+    assert_eq!(dictate_socket::panel::DIAG_PROFILES, DiagProfile::NAMES);
 }
 
 #[test]

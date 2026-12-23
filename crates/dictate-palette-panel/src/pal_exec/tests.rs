@@ -188,8 +188,8 @@ fn failed(r: &Run, part: &str) {
     assert_eq!(r.chosen, 0);
 }
 
-fn search_prefs() -> ExecPrefs {
-    ExecPrefs { web_search_url: "https://duckduckgo.com/?q={query}".into(), ..ExecPrefs::default() }
+fn search_prefs() -> ExecOptions {
+    ExecOptions { web_search_url: "https://duckduckgo.com/?q={query}".into(), ..ExecOptions::default() }
 }
 
 fn ok(r: &Run) {
@@ -411,7 +411,7 @@ fn launch_app_starts_the_resolved_program() {
         (vec!["kitty".to_string()], vec![exe(&dir, "kitty")]),
         (vec![exe(&dir, "kitty"), "--single-instance".into()], vec![exe(&dir, "kitty"), "--single-instance".into()]),
     ] {
-        let ctx = ExecCtx { confirmed: true, prefs: ExecPrefs { terminal, ..ExecPrefs::default() }, ..ExecCtx::default() };
+        let ctx = ExecCtx { confirmed: true, prefs: ExecOptions { terminal, ..ExecOptions::default() }, ..ExecCtx::default() };
         let mut h = Rec::new();
         ok(&exec_with(
             &cand(json!({"intent": "launch_app", "query": "x"}), json!({"kind": "app", "id": "f", "argv": ["firefox", "a"], "terminal": true}), "run"),
@@ -472,7 +472,7 @@ fn launch_app_refuses_what_it_cannot_check() {
     // ein eingetragenes Terminal, das fehlt, nennt seinen Namen (kein stiller Rückfall auf ein anderes)
     let mut h = Rec::new();
     let ctx =
-        ExecCtx { confirmed: true, prefs: ExecPrefs { terminal: vec!["missing-term".into(), "-e".into()], ..ExecPrefs::default() }, ..ExecCtx::default() };
+        ExecCtx { confirmed: true, prefs: ExecOptions { terminal: vec!["missing-term".into(), "-e".into()], ..ExecOptions::default() }, ..ExecCtx::default() };
     failed(
         &exec_with(
             &cand(json!({"intent": "launch_app", "query": "x"}), json!({"kind": "app", "id": "f", "argv": ["firefox"], "terminal": true}), "run"),
@@ -525,7 +525,7 @@ fn a_terminal_path_with_equals_cannot_start_in_a_folder() {
     // env läse `a=b` nach `--` als Zuweisung: ein solches Terminal startet ohne Ordner, mit Ordner nie
     let dir = bin_dir();
     let programs = Programs::with_dirs([dir.clone()]);
-    let ctx = ExecCtx { confirmed: true, prefs: ExecPrefs { terminal: vec!["a=b".into()], ..ExecPrefs::default() }, ..ExecCtx::default() };
+    let ctx = ExecCtx { confirmed: true, prefs: ExecOptions { terminal: vec!["a=b".into()], ..ExecOptions::default() }, ..ExecCtx::default() };
     let tmp = std::env::temp_dir().to_string_lossy().into_owned();
     let mut h = Rec::new();
     failed(
@@ -542,7 +542,7 @@ fn a_terminal_path_with_equals_cannot_start_in_a_folder() {
     ));
     assert_eq!(h.spawned, vec![vec![exe(&dir, "a=b"), exe(&dir, "firefox")]]);
     // als Befehl im Terminal ist `a=b` nur ein argv-Element des Terminals: erlaubt
-    let ctx = ExecCtx { confirmed: true, prefs: ExecPrefs { project_command: vec!["a=b".into()], ..ExecPrefs::default() }, ..ExecCtx::default() };
+    let ctx = ExecCtx { confirmed: true, prefs: ExecOptions { project_command: vec!["a=b".into()], ..ExecOptions::default() }, ..ExecCtx::default() };
     let mut h = Rec::new();
     ok(&exec_with(&cand(json!({"intent": "open_project", "query": "p"}), json!({"kind": "project", "path": tmp}), "run"), &ctx, &programs, &mut h));
     assert_eq!(h.spawned[0].last(), Some(&exe(&dir, "a=b")));
@@ -574,11 +574,11 @@ fn projects_folders_urls_and_searches() {
         assert_eq!(h.spawned, vec![in_project(&[want])], "{shell}");
     }
     // mit `palette.project_command`: dieser Befehl, aufgelöst zu einem absoluten Pfad, mit seinen Argumenten
-    let with_cmd = ExecCtx { prefs: ExecPrefs { project_command: vec!["claude".into(), "--continue".into()], ..search_prefs() }, ..ctx.clone() };
+    let with_cmd = ExecCtx { prefs: ExecOptions { project_command: vec!["claude".into(), "--continue".into()], ..search_prefs() }, ..ctx.clone() };
     let mut h = Rec::new();
     ok(&exec_with(&cand(json!({"intent": "open_project", "query": "p"}), json!({"kind": "project", "path": tmp}), "run"), &with_cmd, &programs, &mut h));
     assert_eq!(h.spawned, vec![in_project(&[exe(&dir, "claude"), "--continue".into()])]);
-    let missing = ExecCtx { prefs: ExecPrefs { project_command: vec!["missing".into()], ..search_prefs() }, ..ctx.clone() };
+    let missing = ExecCtx { prefs: ExecOptions { project_command: vec!["missing".into()], ..search_prefs() }, ..ctx.clone() };
     let mut h = Rec::new();
     failed(
         &exec_with(&cand(json!({"intent": "open_project", "query": "p"}), json!({"kind": "project", "path": tmp}), "run"), &missing, &programs, &mut h),
@@ -717,7 +717,7 @@ fn widgets_and_settings() {
     assert_eq!(s, vec![vec![exe(&dir, "rofi"), "-modi".into(), "emoji".into(), "-show".into(), "emoji".into()]]);
     // eingestellte Befehle (`palette.clipboard_command`, `palette.emoji_command`): über niri, nie als Kurzläufer
     let set = ExecCtx {
-        prefs: ExecPrefs { clipboard_command: vec!["copyq".into(), "toggle".into()], emoji_command: vec!["bemoji".into()], ..ExecPrefs::default() },
+        prefs: ExecOptions { clipboard_command: vec!["copyq".into(), "toggle".into()], emoji_command: vec!["bemoji".into()], ..ExecOptions::default() },
         ..ctx.clone()
     };
     for (widget, argv) in [("clipboard_history", vec![exe(&dir, "copyq"), "toggle".into()]), ("emoji", vec![exe(&dir, "bemoji")])] {
@@ -727,11 +727,11 @@ fn widgets_and_settings() {
         assert!(h.ran.is_empty() && h.ops.is_empty(), "{widget}");
     }
     // ein absoluter Pfad gilt ohne Suchpfad; ein fehlendes Programm wird nicht gestartet
-    let abs = ExecCtx { prefs: ExecPrefs { emoji_command: vec![exe(&dir, "bemoji"), "-t".into()], ..ExecPrefs::default() }, ..ctx.clone() };
+    let abs = ExecCtx { prefs: ExecOptions { emoji_command: vec![exe(&dir, "bemoji"), "-t".into()], ..ExecOptions::default() }, ..ctx.clone() };
     let mut h = Rec::new();
     ok(&exec_with(&cand(json!({"intent": "show_widget", "widget": "emoji"}), none(), "run"), &abs, &Programs::with_dirs([]), &mut h));
     assert_eq!(h.spawned, vec![vec![exe(&dir, "bemoji"), "-t".into()]]);
-    let missing = ExecCtx { prefs: ExecPrefs { clipboard_command: vec!["missing".into()], ..ExecPrefs::default() }, ..ctx.clone() };
+    let missing = ExecCtx { prefs: ExecOptions { clipboard_command: vec!["missing".into()], ..ExecOptions::default() }, ..ctx.clone() };
     let mut h = Rec::new();
     let r = exec_with(&cand(json!({"intent": "show_widget", "widget": "clipboard_history"}), none(), "run"), &missing, &programs, &mut h);
     failed(&r, "Program not found: missing");

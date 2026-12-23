@@ -197,7 +197,7 @@ impl Track {
         match &l.current {
             Some((s, sock)) if *s == seq => {
                 // without a clone: the connection is just opening; `exec` sees `current_hung` afterwards and hangs up itself
-                if let Some(Err(e)) = sock.as_ref().map(|s| s.shutdown(std::net::Shutdown::Both)) {
+                if let Some(Err(e)) = sock.as_ref().map(|s| client::hang_up(s)) {
                     debug!("palette: hangup: {e}");
                 }
                 l.current_hung = true;

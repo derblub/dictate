@@ -24,38 +24,14 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Directories of the tests of the overlay program under the temporary directory, removed by the tests themselves
+//! Directories of the tests of the palette panel under the temporary directory, removed by the tests themselves
 //! (phase 1, block 9c): the guards [`TestDir`] and [`TestPath`] of `tests/test_dir` for a directory of one test, and
 //! [`remove_at_exit`] for a directory that a `static` shares between the tests of the program, which no guard can hold.
-//! Neither runs when the test program is killed by a signal or aborts.
-
-use std::path::PathBuf;
-use std::sync::Mutex;
+//! Neither runs when the test program is killed by a signal or aborts. The sources of the panel name no file I/O
+//! (`deny-src std::fs`), so the helpers live in the shared module.
 
 #[path = "../../../tests/test_dir/mod.rs"]
 mod shared;
-// the library uses only `TestDir`, the binary `TestPath` as well
+// the library uses only `TestDir`, the binary `TestPath` and `remove_at_exit` as well
 #[allow(unused_imports)]
-pub use shared::{TestDir, TestPath};
-
-static AT_EXIT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-
-/// Removes `dir` when the test program ends. A `static` is never dropped, so `atexit` takes the place of a guard: the
-/// test harness ends through `exit` also when tests failed.
-pub fn remove_at_exit(dir: PathBuf) {
-    let mut dirs = AT_EXIT.lock().unwrap_or_else(|e| e.into_inner());
-    if dirs.is_empty() {
-        // SAFETY: registers a function without arguments that only removes directories; it never unwinds (`remove`
-        // ignores every error and does not block on the lock)
-        unsafe { libc::atexit(remove) };
-    }
-    dirs.push(dir);
-}
-
-extern "C" fn remove() {
-    if let Ok(dirs) = AT_EXIT.try_lock() {
-        for d in dirs.iter() {
-            let _ = std::fs::remove_dir_all(d);
-        }
-    }
-}
+pub use shared::{remove_at_exit, TestDir, TestPath};
