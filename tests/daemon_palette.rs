@@ -231,6 +231,14 @@ fn state_file(h: &P) -> PathBuf {
     h.dir.join("state/dictate-palette/frecency.json")
 }
 
+/// A cleared history is a document without entries (N9): deleting the file would let a later migration bring the
+/// old copy back
+fn assert_history_cleared(h: &P) {
+    let text = std::fs::read_to_string(state_file(h)).expect("a cleared history is an empty document, not a missing file");
+    let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(doc["entries"].as_object().is_some_and(|e| e.is_empty()), "the history still has entries: {doc}");
+}
+
 /// Eine Datei im Zustandsordner des Daemons (`history.jsonl`, die alte Häufigkeit, die Farbdatei)
 fn old_file(h: &P, name: &str) -> PathBuf {
     h.dir.join("state/dictate").join(name)
@@ -404,7 +412,7 @@ fn when_the_palette_has_its_file_already_it_wins_and_the_old_copy_is_emptied(via
     assert_eq!(ids(&resolve(&h, "terminal", None, None, None))[0], "launch_app:terminal-aaa.desktop", "es gilt die Datei der Palette");
     // die Palette fasst den Ordner des Daemons nie an: ein Löschen betrifft nur ihre Datei, und nichts kommt zurück
     assert_eq!(h.req(r#"{"cmd":"pal_frecency_clear"}"#)["ok"], true);
-    assert!(!state_file(&h).exists());
+    assert_history_cleared(&h);
     drop(h);
 
     // der Fall des Absturzes mitten in der Übernahme: beide Dateien gleichen Inhalts; der nächste Start leert die alte
@@ -476,10 +484,10 @@ fn frecency_off_records_nothing_and_clear_deletes_the_file(via: Via) {
     resolve(&h, "alpha", None, None, None);
     assert_eq!(chosen(&h, "launch_app", "alpha.desktop")["recorded"], true);
     assert!(state_file(&h).exists());
-    // Löschen: Datei weg, Reihenfolge wieder neutral
+    // Löschen: leeres Dokument, Reihenfolge wieder neutral
     let r = h.req(r#"{"cmd":"pal_frecency_clear"}"#);
     assert_eq!(r["ok"], true, "{r}");
-    assert!(!state_file(&h).exists());
+    assert_history_cleared(&h);
     // ein zweites Löschen ohne Datei ist kein Fehler
     assert_eq!(h.req(r#"{"cmd":"pal_frecency_clear"}"#)["ok"], true);
 }
