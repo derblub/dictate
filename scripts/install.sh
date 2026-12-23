@@ -84,3 +84,11 @@ run crates/dictate-text no
 run crates/dictate-actions no
 run crates/dictate-actions-panel no
 run crates/dictate-palette no
+
+if ((!dry_run)); then
+    cat <<'NOTICE'
+install.sh: done.
+After an update, restart dictate.service once before the first use of the new command palette: the daemon then moves the
+counts of frequent picks to the palette's own folder (see CHANGELOG.md). Units of the programs are copied as the README says.
+NOTICE
+fi

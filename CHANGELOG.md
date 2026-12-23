@@ -52,6 +52,16 @@ All notable changes to this project are documented here. The format follows
   file as before. A daemon started with `--config FILE` reaches it only through an instance of its own:
   `dictate-palette serve --config FILE --socket PATH`, and `DICTATE_PALETTE_SOCKET=PATH` for the daemon.
 
+- The overlay can now serve the command palette's own window as a separate program (a panel session of kind `palette` on
+  its control socket `ui.sock`, with a ticket for the launch, the focus check of the window, the voice events of the
+  palette's recording, notices and the handoff to the text actions or the diagnosis). Nothing is switched yet: the
+  shortcut still opens the built-in palette, and the separate window comes with the next block. The palette program also
+  reads its counts again before it writes one, so counts that the daemon moved meanwhile are kept, and it removes
+  leftover temporary files of its history (older than a minute) when it starts and when the history is cleared. **After
+  updating, restart `dictate.service` once before the first use of the new palette** (`systemctl --user restart
+  dictate.service`): the palette can now be used without the daemon, and only the daemon moves the counts from
+  `~/.local/state/dictate/frecency.json`.
+
 - Building from source: `dictate-ui`, `dictate-hotkey` and `dictate-settings` are packages of their own in the workspace
   (under `crates/`), and the Cargo features `gui` and `ui` are gone. `cargo build --release` still builds all four
   programs, and the binary names and the units are the same. `scripts/install.sh` installs all four with one feature set (`--cuda`

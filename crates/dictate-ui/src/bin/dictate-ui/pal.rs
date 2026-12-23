@@ -78,6 +78,24 @@ pub struct Origin {
     pub window: Option<u64>,
     pub app_id: Option<String>,
     pub target_id: String,
+    /// `pal_chosen` later goes straight to `dictate-palette` (the handoff came from a palette panel on `ui.sock`, which does
+    /// not depend on the daemon), not through the daemon's forward (the built-in palette)
+    pub direct: bool,
+}
+
+/// The socket of `dictate-palette` that the deferred `pal_chosen` of a handoff from a palette panel uses:
+/// `DICTATE_PALETTE_SOCKET`, else `$XDG_RUNTIME_DIR/dictate-palette.sock` (the same place as the program itself and the
+/// daemon; never a shared directory). `None` without either
+pub fn palette_socket() -> Option<PathBuf> {
+    palette_socket_from(std::env::var_os("DICTATE_PALETTE_SOCKET"), std::env::var_os("XDG_RUNTIME_DIR"))
+}
+
+/// [`palette_socket`] from the values of the two variables
+pub fn palette_socket_from(own: Option<std::ffi::OsString>, runtime_dir: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    if let Some(p) = own.filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    runtime_dir.map(PathBuf::from).filter(|d| d.is_absolute()).map(|d| d.join("dictate-palette.sock"))
 }
 
 /// Nachrichten an den Hauptthread
@@ -367,8 +385,12 @@ impl PalIo {
                 Ok(mut host) => pal_exec::execute(&cand, &ctx, &programs, &mut host, &mut accepted),
                 Err(_) => Outcome::Failed("niri is not reachable".into()),
             };
-            let origin =
-                matches!(outcome, Outcome::Handoff(_)).then(|| Origin { window: ctx.prior_focus, app_id: prior_app, target_id: cand.target_id.clone() });
+            let origin = matches!(outcome, Outcome::Handoff(_)).then(|| Origin {
+                window: ctx.prior_focus,
+                app_id: prior_app,
+                target_id: cand.target_id.clone(),
+                direct: false,
+            });
             let _ = tx.send_blocking(Msg::Pal(PalMsg::Executed { run, intent, outcome, origin }));
         });
         if let Err(e) = spawned {
@@ -384,8 +406,13 @@ impl PalIo {
 
     /// `pal_chosen` nach einer Übergabe, sobald das Ziel-Panel Erfolg meldet (Lesart L34), in einem Hilfsthread (der
     /// Hauptthread wartet nie auf den Daemon)
-    pub fn chosen_later(&self, intent: &'static str, target_id: String) {
-        let sock = self.sock.clone();
+    pub fn chosen_later(&self, intent: &'static str, target_id: String, direct: bool) {
+        // a handoff from a palette panel records straight at `dictate-palette` (uid-checked by `Conn`); without the socket
+        // the count is skipped, which changes nothing else
+        let Some(sock) = (if direct { palette_socket() } else { Some(self.sock.clone()) }) else {
+            info!("palette: pal_chosen {intent}: no socket of dictate-palette");
+            return;
+        };
         if let Err(e) = std::thread::Builder::new().name("pal-chosen".into()).spawn(move || chosen(&sock, intent, &target_id)) {
             warn!("palette: cannot start a thread: {e}");
         }
@@ -421,9 +448,23 @@ fn chosen(sock: &Path, intent: &'static str, target_id: &str) {
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+    use std::ffi::OsString;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::os::unix::net::UnixListener;
     use std::sync::mpsc;
+
+    /// The socket of `dictate-palette` for the deferred `pal_chosen` of a handoff from a palette panel: the override, else the
+    /// private runtime folder, never a shared one
+    #[test]
+    fn the_palette_socket_is_the_override_or_in_the_runtime_folder() {
+        let (own, run) = (Some(OsString::from("/x/own.sock")), Some(OsString::from("/run/user/1000")));
+        assert_eq!(palette_socket_from(own.clone(), None), Some(PathBuf::from("/x/own.sock")));
+        assert_eq!(palette_socket_from(own, run.clone()), Some(PathBuf::from("/x/own.sock")));
+        assert_eq!(palette_socket_from(None, run.clone()), Some(PathBuf::from("/run/user/1000/dictate-palette.sock")));
+        assert_eq!(palette_socket_from(Some(OsString::new()), run), Some(PathBuf::from("/run/user/1000/dictate-palette.sock")));
+        assert_eq!(palette_socket_from(None, None), None, "no private place: no socket, never /tmp");
+        assert_eq!(palette_socket_from(None, Some(OsString::from("relative"))), None);
+    }
 
     /// Fake-Daemon: liest die Zeile, meldet Befehl und Eingabe; Eingabe `hang` wartet, bis der Client auflegt, `slow`
     /// antwortet nie (Frist), `off` wie die ausgeschaltete Palette

@@ -3,9 +3,10 @@
 `dictate-palette` is the separate program behind the command palette (phase 1, block 10b of
 `PLAN-phase-1-core-split.md`): it resolves what the user typed against the windows, workspaces, applications, projects
 and settings of the session, asks a model when the local resolving finds nothing, and counts what the user chose
-(frecency). In this release only the daemon of dictation talks to its socket: the overlay and the settings window still
-send the five requests to the dictation socket, which forwards them; the overlay's panel session and with it direct use of the
-program's socket come with block 10c. The example lines are in [palette.jsonl](palette.jsonl),
+(frecency). In this release only the daemon of dictation (and, after a handoff from the palette's own window, the overlay's
+`pal_chosen`) talks to its socket: the overlay and the settings window still send the five requests to the dictation
+socket, which forwards them. The overlay serves the palette window's session on `ui.sock` ([below](#the-panel-session-on-uisock));
+the window itself, and with it direct use of the program's socket for the other requests, come with block 10c-2. The example lines are in [palette.jsonl](palette.jsonl),
 and both sides test against them: `crates/dictate-palette/src/server/tests.rs` runs every example against the program
 (and a mock provider for the AI path), `tests/daemon_palette.rs` runs the same examples through dictation's forward.
 
@@ -117,7 +118,9 @@ see it: `InaccessiblePaths=-%S/dictate`).
   acts on the same inode that was read.
 - The daemon only creates files in the palette's folder (`create_new`, mode 0600), and makes the folder itself with mode
   0700 if it is missing. It never reads, parses, changes the mode of or follows anything there, and removes only the
-  temporary name it created itself (after the hard link). "The target exists" means that the hard link to the target failed
+  temporary name it created itself (after the hard link). The palette program, never the daemon, removes the leftovers of
+  its own writer there: regular files named `.frecency.json.tmp-<digits>-<digits>` that are older than a minute, when it
+  opens the counts and when they are cleared (a link, a folder or any other name is left alone). "The target exists" means that the hard link to the target failed
   with `AlreadyExists` (a taken temporary name is no target: the next name is tried, and if all are taken the migration fails
   and the old copy stays), never a check of the path beforehand.
 - Order: create the target, fsync the folder (a failure ends the migration with the old copy whole), then empty the old copy; a crash between the two leaves both, and the next
@@ -125,3 +128,38 @@ see it: `InaccessiblePaths=-%S/dictate`).
   before the move are kept, the old ones are dropped. A recognised old copy is emptied anyway; the old `frecency.json`
   is removed, the colour file `palette.json` is only emptied, never removed.
 - A failure is a warning in the log and never stops the daemon.
+
+## The panel session on `ui.sock`
+
+The palette's window is a separate program (block 10c-2) that runs on the overlay's control socket `ui.sock` as a panel
+session of kind `palette`; the session, the ticket, the sockets and the rules of one panel at a time are those of the text
+actions ([actions.md](actions.md#the-panel-session-on-uisock)). The differences:
+
+- The overlay launches `dictate-palette open --from-overlay` (with `--fake-programs DIR` when the overlay runs with it) and gives
+  the program a ticket of kind `palette` on its stdin. A ticket opens only the kind of session it was issued for: with an
+  actions ticket `panel_open` of kind `palette` gets `no panel session`, and the other way round.
+- One check decides which requests a kind may send, before anything else is looked at. `palette` may send `panel_open`,
+  `shown`, `leaving`, `voice_cancel`, `notice`, `handoff` and `close`; it can never `read`, `replace` or `copy` (the palette
+  has no text of the user's) and has no `chosen` and no `settings`. `actions` may send none of the palette's requests. A
+  request that the kind may not send gets `this request is not allowed in this kind of session`; nothing changes.
+- The palette does not read the selection, so the focus check that the text actions get with `read` is the palette's `shown`.
+
+| Request | Fields | Reply |
+|---|---|---|
+| `shown` | none; sent after the window is presented | nothing. The overlay checks over niri (up to three seconds) that the focused window is the panel window of the session's process; otherwise `The panel window does not have the focus` and the panel may ask again. A session whose window is not verified within ten seconds of the launch is closed with `no_window` |
+| `leaving` | none | nothing. The panel is vanishing: the overlay stops pushing voice events and cancels the palette's recording |
+| `voice_cancel` | none | nothing. Cancels the palette's recording (Esc while recording) |
+| `notice` | `text` (at most 300 characters, no control character), optional `error` | nothing. The overlay shows the text as a notice. Needs a shown window |
+| `handoff` | `handoff` (`ask`, `text_action`, `explain_clipboard`, `diagnose`), `target_id` (for the deferred `pal_chosen`), optional `window` and `app` (the window that had the focus before the palette opened), and `question` (`ask`), `action` (`text_action`, one of the built-in actions), `profile`, `unit`, `container` (`diagnose`, the profile one of the diagnosis profiles) | nothing. Needs a shown window. The palette session ends in the same step (the connection is closed after the reply, and the recording is cancelled) and the overlay opens the other panel at once, the text actions through the same ticketed launch or the diagnosis panel. When that panel reports success, the overlay sends `pal_chosen` for `target_id` straight to this program's socket (`DICTATE_PALETTE_SOCKET`, else `$XDG_RUNTIME_DIR/dictate-palette.sock`, the uid of the other end checked). It is forgotten when that panel closes without success, and on lock |
+
+- Voice. While the session is open and the panel is not leaving, the palette takes the recording of the user's hold-to-talk
+  shortcut. The overlay pushes these event lines (no reply, at any time between replies; a client must not take one for
+  the reply of a request): `{"event":"voice_state","state":"loading"|"listening"|"finalizing"|"idle"}`,
+  `{"event":"voice_partial","stable":…,"tail":…}`, `{"event":"voice_level","level":0..1}` and `{"event":"voice_final","text":…}`
+  (the text is empty if the recording was cancelled; it replaces the input line and never runs anything). The queue of
+  events is bounded: the running text and the level are dropped while the panel does not read. Every way out of the
+  session (`close`, hang-up, idle, lock, another panel, the opening deadline, a handoff) and `leaving` cancel the recording
+  and discard its final text. The texts are wiped after they are written, and never logged.
+- The examples with `"socket": "ui.sock"` in [palette.jsonl](palette.jsonl) are run against the overlay's server by the
+  tests of `dictate-ui` (`panel_link/tests.rs`); the tests of the program and of dictation's forward skip them. A step
+  `{"push": EVENT}` makes the overlay push `EVENT` and expects exactly that line.

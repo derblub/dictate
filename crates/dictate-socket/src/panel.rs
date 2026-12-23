@@ -49,8 +49,19 @@ use std::time::Duration;
 pub const OPEN: &str = "panel_open";
 /// The error of a session request on a connection that is not a session
 pub const NO_SESSION: &str = "no panel session";
-/// The panel kind of the text actions (the only one so far)
+/// The panel kind of the text actions
 pub const KIND_ACTIONS: &str = "actions";
+/// The panel kind of the command palette (block 10c-1): no selection, no clipboard, no typing. It tells the overlay that
+/// its window is shown ([`Request::Shown`]), that it is leaving, which notice to show and where to hand over; the overlay
+/// pushes the voice events of the palette's recording ([`Event`]) to it. Which request each kind may send:
+/// [`Request::allowed_for`]
+pub const KIND_PALETTE: &str = "palette";
+/// The error of a request that the kind of the session may not send
+pub const NOT_ALLOWED: &str = "this request is not allowed in this kind of session";
+/// Longest text of a [`Request::Notice`] (characters)
+pub const MAX_NOTICE_CHARS: usize = 300;
+/// Longest `target_id` and longest name or search term of a [`Request::Handoff`] (bytes; a path has at most 4096)
+pub const MAX_HANDOFF_BYTES: usize = 4096;
 /// Longest wait of a panel for a reply. The slowest reply is `read` (`dictate-ui`, `panel_link.rs`): the window check
 /// asks niri until 3 s have passed, and a question that starts just before that may take 2 x 1.5 s more; the text
 /// output then gets 10 s to start, and the read itself takes up to 2 s (the timeout of the selection). That is 18.1 s,
@@ -88,6 +99,135 @@ pub enum Request {
     },
     /// End the session
     Close,
+    /// Palette only: the window is shown; the overlay checks that the focused window is the panel window of the
+    /// session's process (up to 3 s) and then counts the window as verified within the opening deadline
+    Shown,
+    /// Palette only: the panel is leaving (invisible, taking nothing any more): the overlay stops pushing voice events
+    /// and cancels a recording of the palette
+    Leaving,
+    /// Palette only: cancel a recording of the palette (Esc while recording)
+    VoiceCancel,
+    /// Palette only: show `text` as a notice of the overlay (`error`: in the colour of an error)
+    Notice {
+        text: SecretText,
+        error: bool,
+    },
+    /// Palette only: another panel takes over; the palette session ends in the same step
+    Handoff(Handoff),
+}
+
+/// Which panel takes over from the palette ([`Request::Handoff`]); the names are the intents of the palette, fixed
+#[derive(Debug)]
+pub enum HandoffKind {
+    /// `ask`: the text actions panel with the question as its text
+    Ask { question: SecretText },
+    /// `text_action`: the text actions panel on the selection, with `action` preselected
+    TextAction { action: String },
+    /// `explain_clipboard`: the text actions panel on the clipboard
+    ExplainClipboard,
+    /// `diagnose`: the diagnosis panel with a preset. `unit` and `container` are search terms and never logged
+    Diagnose { profile: Option<String>, unit: Option<SecretText>, container: Option<SecretText> },
+}
+
+impl HandoffKind {
+    /// The intent of the palette that hands over (also the key of the deferred `pal_chosen`)
+    pub fn intent(&self) -> &'static str {
+        match self {
+            HandoffKind::Ask { .. } => "ask",
+            HandoffKind::TextAction { .. } => "text_action",
+            HandoffKind::ExplainClipboard => "explain_clipboard",
+            HandoffKind::Diagnose { .. } => "diagnose",
+        }
+    }
+}
+
+/// A handoff of the palette. `Debug` shows no text and no id
+#[derive(Debug)]
+pub struct Handoff {
+    pub kind: HandoffKind,
+    /// The niri id of the window that had the focus before the palette opened
+    pub window: Option<u64>,
+    /// Its `app_id`
+    pub app: Option<String>,
+    /// The id of the chosen target for the deferred `pal_chosen`
+    pub target_id: SecretText,
+}
+
+/// A word of the wire: a short name of letters, digits, `_` and `-`
+fn is_word(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// A text of the wire: not empty, within [`MAX_HANDOFF_BYTES`], no control character
+fn is_text(s: &str) -> bool {
+    !s.is_empty() && s.len() <= MAX_HANDOFF_BYTES && !s.chars().any(char::is_control)
+}
+
+/// Takes the string `key` out of `o` (moved, not copied: it is wiped with its owner); anything else under `key` is wiped
+fn take_secret(o: &mut serde_json::Map<String, Value>, key: &str) -> Option<SecretText> {
+    match o.remove(key) {
+        Some(Value::String(s)) => Some(SecretText::new(s)),
+        Some(mut other) => {
+            wipe_value(&mut other);
+            None
+        }
+        None => None,
+    }
+}
+
+impl Handoff {
+    /// Reads the fields of `{"cmd":"handoff",…}` out of `o`; the error names no content
+    fn parse(o: &mut serde_json::Map<String, Value>) -> Result<Handoff, String> {
+        let what = o.get("handoff").and_then(Value::as_str).map(str::to_string);
+        let target_id = take_secret(o, "target_id").filter(|t| is_text(t.as_str())).ok_or("handoff needs a valid target_id")?;
+        let window = match o.get("window") {
+            None | Some(Value::Null) => None,
+            Some(w) => Some(w.as_u64().ok_or("handoff window is not a number")?),
+        };
+        let app = match o.get("app") {
+            None | Some(Value::Null) => None,
+            Some(a) => Some(a.as_str().filter(|a| is_text(a)).ok_or("handoff app is not valid")?.to_string()),
+        };
+        let kind = match what.as_deref() {
+            Some("ask") => {
+                HandoffKind::Ask { question: take_secret(o, "question").filter(|q| q.as_str().len() <= MAX_HANDOFF_BYTES).ok_or("handoff needs a question")? }
+            }
+            Some("text_action") => {
+                HandoffKind::TextAction { action: o.get("action").and_then(Value::as_str).filter(|a| is_word(a)).ok_or("handoff needs an action")?.to_string() }
+            }
+            Some("explain_clipboard") => HandoffKind::ExplainClipboard,
+            Some("diagnose") => {
+                let profile = match o.get("profile") {
+                    None | Some(Value::Null) => None,
+                    Some(p) => Some(p.as_str().filter(|p| is_word(p)).ok_or("handoff profile is not valid")?.to_string()),
+                };
+                let mut term = |key: &str| take_secret(o, key).filter(|t| t.as_str().len() <= MAX_HANDOFF_BYTES && !t.as_str().chars().any(char::is_control));
+                HandoffKind::Diagnose { profile, unit: term("unit"), container: term("container") }
+            }
+            _ => return Err("unknown handoff".to_string()),
+        };
+        Ok(Handoff { kind, window, app, target_id })
+    }
+
+    fn to_value(&self) -> Value {
+        let mut v = json!({"cmd": "handoff", "handoff": self.kind.intent(), "window": self.window, "app": self.app, "target_id": self.target_id.as_str()});
+        let o = v.as_object_mut().expect("an object");
+        match &self.kind {
+            HandoffKind::Ask { question } => {
+                o.insert("question".into(), question.as_str().into());
+            }
+            HandoffKind::TextAction { action } => {
+                o.insert("action".into(), action.as_str().into());
+            }
+            HandoffKind::ExplainClipboard => {}
+            HandoffKind::Diagnose { profile, unit, container } => {
+                o.insert("profile".into(), json!(profile));
+                o.insert("unit".into(), json!(unit.as_ref().map(SecretText::as_str)));
+                o.insert("container".into(), json!(container.as_ref().map(SecretText::as_str)));
+            }
+        }
+        v
+    }
 }
 
 impl Request {
@@ -101,6 +241,27 @@ impl Request {
             Request::Replace { .. } => "replace",
             Request::Copy { .. } => "copy",
             Request::Close => "close",
+            Request::Shown => "shown",
+            Request::Leaving => "leaving",
+            Request::VoiceCancel => "voice_cancel",
+            Request::Notice { .. } => "notice",
+            Request::Handoff(_) => "handoff",
+        }
+    }
+
+    /// May a session of `kind` send this request? The text actions never send a request of the palette, and the palette
+    /// never reads, replaces or copies, and has no `chosen` and no `settings` (the deferred `pal_chosen` of a handoff is the
+    /// overlay's). `panel_open` and `close` are the same for both. An unknown kind may send nothing.
+    pub fn allowed_for(&self, kind: &str) -> bool {
+        let (open_or_close, actions, palette) = (
+            matches!(self, Request::Open { .. } | Request::Close),
+            matches!(self, Request::Chosen | Request::Settings | Request::Read | Request::Replace { .. } | Request::Copy { .. }),
+            matches!(self, Request::Shown | Request::Leaving | Request::VoiceCancel | Request::Notice { .. } | Request::Handoff(_)),
+        );
+        match kind {
+            KIND_ACTIONS => open_or_close || actions,
+            KIND_PALETTE => open_or_close || palette,
+            _ => false,
         }
     }
 
@@ -111,6 +272,9 @@ impl Request {
             Request::Chosen | Request::Settings | Request::Read | Request::Close => json!({"cmd": self.name()}),
             Request::Replace { window, text } => json!({"cmd": "replace", "window": window, "text": text.as_str()}),
             Request::Copy { text } => json!({"cmd": "copy", "text": text.as_str()}),
+            Request::Shown | Request::Leaving | Request::VoiceCancel => json!({"cmd": self.name()}),
+            Request::Notice { text, error } => json!({"cmd": "notice", "text": text.as_str(), "error": error}),
+            Request::Handoff(h) => h.to_value(),
         };
         let mut line = v.to_string();
         line.push('\n');
@@ -130,7 +294,8 @@ impl Request {
             }
             None => None,
         };
-        let r = match (v["cmd"].as_str(), text) {
+        let cmd = v["cmd"].as_str().unwrap_or_default().to_string();
+        let r = match (Some(cmd.as_str()), text) {
             (Some(OPEN), _) => Ok(Request::Open {
                 kind: v["kind"].as_str().unwrap_or_default().to_string(),
                 secret: SecretText::new(v["secret"].as_str().unwrap_or_default().into()),
@@ -139,6 +304,22 @@ impl Request {
             (Some("settings"), _) => Ok(Request::Settings),
             (Some("read"), _) => Ok(Request::Read),
             (Some("close"), _) => Ok(Request::Close),
+            (Some("shown"), _) => Ok(Request::Shown),
+            (Some("leaving"), _) => Ok(Request::Leaving),
+            (Some("voice_cancel"), _) => Ok(Request::VoiceCancel),
+            (Some("notice"), Some(text)) => {
+                // the shape is checked here, so that no later stage sees a text it must not show
+                if text.as_str().chars().count() > MAX_NOTICE_CHARS || text.as_str().chars().any(char::is_control) {
+                    Err("the notice is not valid".to_string())
+                } else {
+                    Ok(Request::Notice { text, error: v["error"].as_bool().unwrap_or(false) })
+                }
+            }
+            (Some("notice"), None) => Err("the request needs text".to_string()),
+            (Some("handoff"), _) => match v.as_object_mut() {
+                Some(o) => Handoff::parse(o).map(Request::Handoff),
+                None => Err("unknown request".to_string()),
+            },
             (Some("replace"), Some(text)) => match v["window"].as_u64() {
                 Some(window) => Ok(Request::Replace { window, text }),
                 None => Err("replace needs window".to_string()),
@@ -177,6 +358,94 @@ impl Closed {
     /// The event line of this reason
     pub fn event(self) -> Value {
         json!({"event": "closed", "reason": self.as_str()})
+    }
+}
+
+/// The state of the palette's recording as the overlay tells it ([`Event::VoiceState`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoiceState {
+    /// The model loads
+    Loading,
+    /// The microphone listens
+    Listening,
+    /// The recording ended, the final text follows
+    Finalizing,
+    /// The recording ended without a final text
+    Idle,
+}
+
+impl VoiceState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            VoiceState::Loading => "loading",
+            VoiceState::Listening => "listening",
+            VoiceState::Finalizing => "finalizing",
+            VoiceState::Idle => "idle",
+        }
+    }
+
+    fn parse(s: &str) -> Option<VoiceState> {
+        [VoiceState::Loading, VoiceState::Listening, VoiceState::Finalizing, VoiceState::Idle].into_iter().find(|v| v.as_str() == s)
+    }
+}
+
+/// An event that the overlay pushes to a palette session while the palette takes the recording (no reply, no request
+/// before it). `Debug` shows no text. Texts cross only this socket and are wiped after writing and after use.
+#[derive(Debug, PartialEq)]
+pub enum Event {
+    VoiceState(VoiceState),
+    /// The running text of the recording: the stable part and the tail that may still change
+    VoicePartial {
+        stable: SecretText,
+        tail: SecretText,
+    },
+    /// The level, 0 to 1
+    VoiceLevel(f32),
+    /// The final text of the recording; empty if it was cancelled. It replaces the input line and never runs
+    VoiceFinal {
+        text: SecretText,
+    },
+}
+
+impl Event {
+    /// The name of the event (the value of `event`)
+    pub fn name(&self) -> &'static str {
+        match self {
+            Event::VoiceState(_) => "voice_state",
+            Event::VoicePartial { .. } => "voice_partial",
+            Event::VoiceLevel(_) => "voice_level",
+            Event::VoiceFinal { .. } => "voice_final",
+        }
+    }
+
+    /// The event as a JSON object; the caller wipes it after writing ([`wipe_value`])
+    pub fn to_value(&self) -> Value {
+        match self {
+            Event::VoiceState(s) => json!({"event": self.name(), "state": s.as_str()}),
+            Event::VoicePartial { stable, tail } => json!({"event": self.name(), "stable": stable.as_str(), "tail": tail.as_str()}),
+            Event::VoiceLevel(l) => json!({"event": self.name(), "level": l}),
+            Event::VoiceFinal { text } => json!({"event": self.name(), "text": text.as_str()}),
+        }
+    }
+
+    /// Reads a pushed event (`v["event"]` is not `closed`); `None` for an unknown or malformed one. The strings are moved
+    /// out of `v`, not copied; the caller wipes the rest ([`wipe_value`])
+    pub fn parse(v: &mut Value) -> Option<Event> {
+        let text = |v: &mut Value, key: &str| match v.as_object_mut().and_then(|o| o.remove(key)) {
+            Some(Value::String(s)) => Some(SecretText::new(s)),
+            Some(mut other) => {
+                wipe_value(&mut other);
+                None
+            }
+            None => None,
+        };
+        match v["event"].as_str()? {
+            "voice_state" => v["state"].as_str().and_then(VoiceState::parse).map(Event::VoiceState),
+            "voice_partial" => Some(Event::VoicePartial { stable: text(v, "stable")?, tail: text(v, "tail")? }),
+            "voice_level" => v["level"].as_f64().map(|l| Event::VoiceLevel((l as f32).clamp(0.0, 1.0))),
+            "voice_final" => Some(Event::VoiceFinal { text: text(v, "text")? }),
+            _ => None,
+        }
     }
 }
 
@@ -265,11 +534,24 @@ impl Link {
 
     /// [`Link::open`] to an overlay that runs as `uid` only (tests pass another uid)
     pub fn open_as(path: &Path, kind: &str, uid: u32, on_closed: impl Fn(&str) + Send + 'static) -> Result<Link, LinkErr> {
-        Self::open_waiting(path, kind, uid, REPLY_WAIT, SecretText::default(), on_closed)
+        Self::open_waiting(path, kind, uid, REPLY_WAIT, SecretText::default(), on_closed, |_| {})
     }
 
     pub fn launched(path: &Path, secret: SecretText, on_closed: impl Fn(&str) + Send + 'static) -> Result<Link, LinkErr> {
-        Self::open_waiting(path, KIND_ACTIONS, crate::own_uid(), REPLY_WAIT, secret, on_closed)
+        Self::open_waiting(path, KIND_ACTIONS, crate::own_uid(), REPLY_WAIT, secret, on_closed, |_| {})
+    }
+
+    /// A panel that the overlay launched, of `kind`: `secret` is the ticket from its stdin. `on_event` runs on the reader
+    /// thread for each event that the overlay pushes ([`Event`]); it takes the event, which it must wipe after use (a
+    /// `SecretText` wipes itself when dropped). An event is never taken for the reply of a request
+    pub fn launched_as(
+        path: &Path,
+        kind: &str,
+        secret: SecretText,
+        on_closed: impl Fn(&str) + Send + 'static,
+        on_event: impl Fn(Event) + Send + 'static,
+    ) -> Result<Link, LinkErr> {
+        Self::open_waiting(path, kind, crate::own_uid(), REPLY_WAIT, secret, on_closed, on_event)
     }
 
     /// [`Link::open_as`] with the wait for a reply as a parameter (the tests use a short one)
@@ -280,6 +562,7 @@ impl Link {
         reply_wait: Duration,
         secret: SecretText,
         on_closed: impl Fn(&str) + Send + 'static,
+        on_event: impl Fn(Event) + Send + 'static,
     ) -> Result<Link, LinkErr> {
         let stream = match UnixStream::connect(path) {
             Ok(s) => s,
@@ -300,7 +583,16 @@ impl Link {
                         None => serde_json::from_slice(&line).ok(),
                     };
                     dictate_guard::wipe_bytes(&mut line);
-                    let Some(v) = v else { continue };
+                    let Some(mut v) = v else { continue };
+                    // a pushed event is no reply: it never reaches `replies`, so it cannot become the reply of a request
+                    // that is waiting; its texts are moved into the event, and what is left is wiped
+                    if v["event"].is_string() && v["event"] != "closed" {
+                        if let Some(event) = Event::parse(&mut v) {
+                            on_event(event);
+                        }
+                        wipe_value(&mut v);
+                        continue;
+                    }
                     if v["event"] == "closed" {
                         let reason = v["reason"].as_str().unwrap_or("closed").to_string();
                         on_closed(&reason);
@@ -405,6 +697,31 @@ impl Link {
         self.request(&Request::Copy { text }).map(|mut v| wipe_value(&mut v))
     }
 
+    /// Palette: the window is shown (the overlay checks its focus before it answers)
+    pub fn shown(&mut self) -> Result<(), LinkErr> {
+        self.request(&Request::Shown).map(|mut v| wipe_value(&mut v))
+    }
+
+    /// Palette: the panel is leaving, the overlay stops pushing voice events
+    pub fn leaving(&mut self) -> Result<(), LinkErr> {
+        self.request(&Request::Leaving).map(|mut v| wipe_value(&mut v))
+    }
+
+    /// Palette: cancel the recording of the palette
+    pub fn voice_cancel(&mut self) -> Result<(), LinkErr> {
+        self.request(&Request::VoiceCancel).map(|mut v| wipe_value(&mut v))
+    }
+
+    /// Palette: show `text` as a notice of the overlay
+    pub fn notice(&mut self, text: SecretText, error: bool) -> Result<(), LinkErr> {
+        self.request(&Request::Notice { text, error }).map(|mut v| wipe_value(&mut v))
+    }
+
+    /// Palette: hand over to another panel; the session ends with the reply
+    pub fn handoff(&mut self, handoff: Handoff) -> Result<(), LinkErr> {
+        self.request(&Request::Handoff(handoff)).map(|mut v| wipe_value(&mut v))
+    }
+
     /// Ends the session (the overlay frees "one panel at a time" and the text output)
     pub fn close(mut self) {
         let _ = self.request(&Request::Close);
@@ -461,6 +778,102 @@ mod tests {
             assert_eq!(Request::parse(line.as_bytes()).unwrap_err(), err);
         }
         assert_eq!(Closed::Locked.event(), json!({"event": "closed", "reason": "locked"}));
+    }
+
+    /// Block 10c-1: the requests of the palette session round-trip, name no content in `Debug` and in their errors, and each
+    /// kind of session may send exactly its own
+    #[test]
+    fn palette_requests_roundtrip_and_each_kind_may_send_only_its_own() {
+        let handoffs = [
+            HandoffKind::Ask { question: SecretText::new("geheim".into()) },
+            HandoffKind::TextAction { action: "translate".into() },
+            HandoffKind::ExplainClipboard,
+            HandoffKind::Diagnose { profile: Some("unit".into()), unit: Some(SecretText::new("geheim.service".into())), container: None },
+        ];
+        let mut reqs = vec![Request::Shown, Request::Leaving, Request::VoiceCancel, Request::Notice { text: SecretText::new("geheim".into()), error: true }];
+        reqs.extend(
+            handoffs
+                .into_iter()
+                .map(|kind| Request::Handoff(Handoff { kind, window: Some(7), app: Some("firefox".into()), target_id: SecretText::new("geheim-id".into()) })),
+        );
+        for r in &reqs {
+            let line = r.to_line();
+            let back = Request::parse(line.as_bytes()).unwrap_or_else(|e| panic!("{}: {e}", r.name()));
+            assert_eq!(back.name(), r.name());
+            assert!(!format!("{back:?}").contains("geheim"), "Debug shows no text: {back:?}");
+            assert!(back.allowed_for(KIND_PALETTE) && !back.allowed_for(KIND_ACTIONS), "{}", back.name());
+        }
+        match Request::parse(reqs[7].to_line().as_bytes()).unwrap() {
+            Request::Handoff(h) => {
+                assert_eq!((h.window, h.app.as_deref(), h.target_id.as_str(), h.kind.intent()), (Some(7), Some("firefox"), "geheim-id", "diagnose"));
+                match h.kind {
+                    HandoffKind::Diagnose { profile, unit, container } => {
+                        assert_eq!(
+                            (profile.as_deref(), unit.as_ref().map(SecretText::as_str), container.is_none()),
+                            (Some("unit"), Some("geheim.service"), true)
+                        );
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+            other => panic!("{other:?}"),
+        }
+        // the requests of the text actions are not the palette's, and `panel_open` and `close` are both
+        let actions = [
+            Request::Chosen,
+            Request::Settings,
+            Request::Read,
+            Request::Replace { window: 1, text: SecretText::new("x".into()) },
+            Request::Copy { text: SecretText::new("x".into()) },
+        ];
+        for r in &actions {
+            assert!(r.allowed_for(KIND_ACTIONS) && !r.allowed_for(KIND_PALETTE) && !r.allowed_for("other"), "{}", r.name());
+        }
+        for r in [Request::Close, Request::Open { kind: KIND_PALETTE.into(), secret: SecretText::default() }] {
+            assert!(r.allowed_for(KIND_ACTIONS) && r.allowed_for(KIND_PALETTE) && !r.allowed_for("other"), "{}", r.name());
+        }
+        // errors name no content
+        let long = "ä".repeat(MAX_NOTICE_CHARS + 1);
+        for (line, err) in [
+            (r#"{"cmd":"notice"}"#.to_string(), "the request needs text"),
+            (r#"{"cmd":"notice","text":"geheim\u0007"}"#.to_string(), "the notice is not valid"),
+            (format!(r#"{{"cmd":"notice","text":"{long}"}}"#), "the notice is not valid"),
+            (r#"{"cmd":"handoff","handoff":"geheim","target_id":"x"}"#.to_string(), "unknown handoff"),
+            (r#"{"cmd":"handoff","handoff":"ask","question":"geheim"}"#.to_string(), "handoff needs a valid target_id"),
+            (r#"{"cmd":"handoff","handoff":"ask","target_id":"x"}"#.to_string(), "handoff needs a question"),
+            (r#"{"cmd":"handoff","handoff":"ask","target_id":"x\u0007","question":"geheim"}"#.to_string(), "handoff needs a valid target_id"),
+            (r#"{"cmd":"handoff","handoff":"text_action","target_id":"x","action":"geheim action"}"#.to_string(), "handoff needs an action"),
+            (r#"{"cmd":"handoff","handoff":"explain_clipboard","target_id":"x","window":"geheim"}"#.to_string(), "handoff window is not a number"),
+            (r#"{"cmd":"handoff","handoff":"diagnose","target_id":"x","profile":"geheim profile"}"#.to_string(), "handoff profile is not valid"),
+        ] {
+            assert_eq!(Request::parse(line.as_bytes()).unwrap_err(), err, "{line}");
+        }
+    }
+
+    #[test]
+    fn events_roundtrip_name_no_content_and_ignore_the_unknown() {
+        let events = [
+            Event::VoiceState(VoiceState::Listening),
+            Event::VoicePartial { stable: SecretText::new("geheim".into()), tail: SecretText::new("geheim2".into()) },
+            Event::VoiceLevel(0.25),
+            Event::VoiceFinal { text: SecretText::new("geheim".into()) },
+        ];
+        for e in events {
+            assert!(!format!("{e:?}").contains("geheim"), "Debug shows no text");
+            let mut v = e.to_value();
+            assert_eq!(Event::parse(&mut v), Some(e));
+        }
+        assert_eq!(Event::parse(&mut json!({"event": "voice_level", "level": 7.0})), Some(Event::VoiceLevel(1.0)), "clamped");
+        for mut v in [
+            json!({"event": "other"}),
+            json!({"event": "voice_state", "state": "geheim"}),
+            json!({"event": "voice_partial", "stable": "x"}),
+            json!({"event": "voice_final", "text": 3}),
+            json!({"event": 1}),
+            json!({"ok": true}),
+        ] {
+            assert_eq!(Event::parse(&mut v), None, "{v}");
+        }
     }
 
     #[test]
@@ -522,7 +935,7 @@ mod tests {
             let rec = log.clone();
             (log, move |reason: &str| rec.lock().unwrap().push(reason.to_string()))
         };
-        let mut link = Link::open_waiting(&path, KIND_ACTIONS, crate::own_uid(), Duration::from_millis(300), SecretText::default(), on_closed).unwrap();
+        let mut link = Link::open_waiting(&path, KIND_ACTIONS, crate::own_uid(), Duration::from_millis(300), SecretText::default(), on_closed, |_| {}).unwrap();
         assert!(matches!(link.read().unwrap_err(), LinkErr::Broken(_)));
         late_tx.send(()).unwrap();
         // the reader thread reports the end of the connection to the panel
@@ -555,6 +968,47 @@ mod tests {
         assert_eq!(link.session(), 1);
         drop(link);
         assert_eq!(server.join().unwrap(), 0, "the server read the end of the connection, within its 10 s");
+    }
+
+    /// Block 10c-1: an event that the overlay pushes while a request waits is no reply. It reaches `on_event`, the request
+    /// gets its own reply, and an unknown event or one of the wrong shape is dropped.
+    #[test]
+    fn a_pushed_event_is_never_the_reply_of_a_request() {
+        let d = dir("event");
+        let path = d.join("ui.sock");
+        let l = UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            let mut r = accepted(&l);
+            // pushed before any request
+            writeln!(r.get_ref(), r#"{{"event":"voice_state","state":"listening"}}"#).unwrap();
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            assert!(line.contains("\"shown\""), "{line}");
+            // events, an unknown one and a broken one come before the reply of the request
+            writeln!(r.get_ref(), r#"{{"event":"voice_partial","stable":"ein","tail":"zwei"}}"#).unwrap();
+            writeln!(r.get_ref(), r#"{{"event":"nothing"}}"#).unwrap();
+            writeln!(r.get_ref(), r#"{{"event":"voice_level"}}"#).unwrap();
+            writeln!(r.get_ref(), r#"{{"event":"voice_final","text":"fertig"}}"#).unwrap();
+            writeln!(r.get_ref(), r#"{{"ok":true,"marker":"reply"}}"#).unwrap();
+            line.clear();
+            r.read_line(&mut line).unwrap()
+        });
+        let events: Arc<Mutex<Vec<Event>>> = Arc::default();
+        let rec = events.clone();
+        let mut link = Link::launched_as(&path, KIND_PALETTE, SecretText::default(), |_| {}, move |e| rec.lock().unwrap().push(e)).unwrap();
+        // the reply is the reply, whatever came before it
+        link.shown().unwrap();
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![
+                Event::VoiceState(VoiceState::Listening),
+                Event::VoicePartial { stable: SecretText::new("ein".into()), tail: SecretText::new("zwei".into()) },
+                Event::VoiceFinal { text: SecretText::new("fertig".into()) },
+            ],
+            "the events in order, the unknown and the broken one dropped"
+        );
+        drop(link);
+        assert_eq!(server.join().unwrap(), 0, "the server saw the hang-up");
     }
 
     /// Review of block 9c-2b-1, S5: the panel's own check of the uid. A server of another uid gets nothing, not even the
@@ -599,7 +1053,7 @@ mod tests {
             let rec = log.clone();
             (log, move |reason: &str| rec.lock().unwrap().push(reason.to_string()))
         };
-        let mut link = Link::open_waiting(&path, KIND_ACTIONS, crate::own_uid(), Duration::from_secs(10), SecretText::default(), on_closed).unwrap();
+        let mut link = Link::open_waiting(&path, KIND_ACTIONS, crate::own_uid(), Duration::from_secs(10), SecretText::default(), on_closed, |_| {}).unwrap();
         let interrupt = link.interrupt_handle().unwrap();
         let started = std::time::Instant::now();
         let reader = std::thread::spawn(move || link.read());

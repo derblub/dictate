@@ -256,10 +256,18 @@ mod tests {
             for (i, _) in c.match_indices("Command::new(") {
                 let arg = c[i + "Command::new(".len()..].trim_start();
                 if !arg.starts_with('"') {
-                    if name == "launch.rs" && arg.starts_with("exe)") {
-                        assert!(c.contains("let exe = std::env::current_exe()?.with_file_name(\"dictate-actions\");"));
-                        assert!(arg.starts_with("exe).args([\"open\", \"--from-overlay\"])"));
+                    if name == "launch.rs" && arg.starts_with("exe);") {
+                        // the one start of a panel program (block 10c-1: the text actions or the palette): a name that
+                        // `program` returns for a kind, next to the overlay, with these arguments and no others
+                        assert!(c.contains("let exe = std::env::current_exe()?.with_file_name(program(start.kind));"));
+                        assert!(c.contains("command.args([\"open\", \"--from-overlay\"]);"));
+                        assert!(c.contains("command.arg(\"--fake-programs\").arg(dir);"));
                         assert_eq!(c.matches("Command::new(").count(), 1);
+                        assert_eq!(c.matches("command.arg").count(), 2, "no other argument");
+                        let program = &c[c.find("fn program(").expect("fn program")..];
+                        let program = &program[..program.find("\n}").expect("end of program")];
+                        assert_eq!(program.matches('"').count(), 4, "program names only the two fixed programs: {program}");
+                        assert!(program.contains("\"dictate-actions\"") && program.contains("\"dictate-palette\""));
                         continue;
                     }
                     assert!(arg.starts_with("exe.path())"), "{name}: Command::new only with a fixed program name or a resolved Exe");

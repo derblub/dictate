@@ -43,7 +43,8 @@
 //! `palette.json`, dem Namen der Farbdatei von Noctalia). Die Palette sieht diesen Ordner nicht
 //! (`InaccessiblePaths=-%S/dictate`) und fasst ihn nie an; der Daemon zieht eine alte Häufigkeit beim Start einmal herüber
 //! und leert die alte Datei (`frecency_migration` im Hauptpaket, Bedingungen und Tests dort). Beginnt die Palette vor dem
-//! Daemon, beginnt sie mit leerer Häufigkeit.
+//! Daemon, beginnt sie mit leerer Häufigkeit; hat der Daemon die Datei inzwischen angelegt, lädt der nächste Schreibvorgang
+//! sie zuerst (siehe „Reload before writing“ unten).
 //!
 //! **Bewertung** ([`Frecency::score`]): `Zähler × Gewicht(Alter der letzten Nutzung)`. Gewicht: jünger als 4 Stunden ×4,
 //! jünger als 1 Tag ×2, jünger als 1 Woche ×1, älter ×0,5 (wie `zoxide`, nur milder im Alter). Der Zähler wächst mit
@@ -58,6 +59,18 @@
 //! nicht mehr kennt). Das Format bleibt Version 1, damit eine ältere Fassung die Datei weiter liest; geschrieben wird
 //! die abgebildete Liste beim nächsten [`Frecency::record`].
 //!
+//! **Reload before writing** (review of 10b-2, open point 3): the palette can start before the daemon has migrated the old
+//! counts, so the file may change under a running store (the daemon links the migrated file into place). The store keeps the
+//! [`Stamp`] (`dev`, `ino`, `len`, `mtime`) of what it last loaded or wrote; [`Frecency::record`] takes the `lstat` of the file
+//! under the `io` lock first and, if it differs, reloads the file and applies the increment to the reloaded map. Both counts
+//! are kept. The scores of a long-running store follow at the next [`Frecency::record`] (or the next start).
+//!
+//! **Leftover temporary files:** a crash inside the atomic write leaves `.frecency.json.tmp-<pid>-<n>` (0600, with target
+//! ids) next to the file. [`Frecency::open`] and [`Frecency::clear`] unlink such names in the folder of the file, never
+//! anything else: only a name of exactly that shape, only a regular file (`lstat`, so a link is left alone and never
+//! followed), only one older than [`STALE_TEMP_AGE`] (a younger one may be a write in progress). Only the palette does this;
+//! the daemon never removes anything there. A disabled store ([`FrecencySettings::enabled`] `= false`) touches nothing at open.
+//!
 //! **Aus** ([`FrecencySettings::enabled`] `= false`): nichts wird gelesen, gezählt oder geschrieben, [`Frecency::score`]
 //! ist 0. Vorhandene Daten bleiben dabei unberührt (löschen nur über [`Frecency::clear`]).
 
@@ -67,8 +80,10 @@ use anyhow::{bail, Context, Result};
 use dictate_socket::private_file::write_atomic;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, SystemTime};
 
 /// Vorgabe für die Obergrenze der Einträge.
 pub const DEFAULT_MAX_ENTRIES: usize = 500;
@@ -144,17 +159,51 @@ pub struct Frecency {
     settings: FrecencySettings,
     entries: Mutex<HashMap<String, Entry>>,
     /// Ordnet die Schreibvorgänge (eine Wahl nach der anderen, der Stand der Datei ist immer der neueste), ohne die
-    /// Abfragen der Bewertung (`entries`) während des `fsync` warten zu lassen.
-    io: Mutex<()>,
+    /// Abfragen der Bewertung (`entries`) während des `fsync` warten zu lassen. Hält auch den [`Stamp`] der Datei, den
+    /// dieser Speicher zuletzt geladen oder geschrieben hat (`None` im Stamp = die Datei fehlte).
+    io: Mutex<Option<Stamp>>,
 }
+
+/// Identity of the file as the store last saw it: device, inode, length and modification time (seconds and nanoseconds).
+/// `None` means that the file did not exist. A different stamp means that someone else replaced or changed the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime: (i64, i64),
+}
+
+impl Stamp {
+    fn of(m: &std::fs::Metadata) -> Stamp {
+        Stamp { dev: m.dev(), ino: m.ino(), len: m.len(), mtime: (m.mtime(), m.mtime_nsec()) }
+    }
+}
+
+/// `lstat` of the file: a link is a stamp of its own and never followed. `Ok(None)` = missing.
+fn lstat_stamp(path: &Path) -> std::io::Result<Option<Stamp>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) => Ok(Some(Stamp::of(&m))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// A leftover temporary file younger than this may belong to a write in progress and stays.
+pub const STALE_TEMP_AGE: Duration = Duration::from_secs(60);
 
 impl Frecency {
     /// Öffnet die Datei unter `path` (liest sie, wenn `settings.enabled`). Fehlt sie, beginnt die Liste leer; ist sie
     /// kaputt, ebenfalls, mit Warnung.
     pub fn open(path: PathBuf, mut settings: FrecencySettings) -> Frecency {
         settings.max_entries = settings.max_entries.max(1);
-        let entries = if settings.enabled { load(&path, settings.max_entries) } else { HashMap::new() };
-        Frecency { path, settings, entries: Mutex::new(entries), io: Mutex::new(()) }
+        let (entries, stamp) = if settings.enabled {
+            remove_stale_temp_files(&path, SystemTime::now());
+            load_stamped(&path, settings.max_entries)
+        } else {
+            (HashMap::new(), None)
+        };
+        Frecency { path, settings, entries: Mutex::new(entries), io: Mutex::new(stamp) }
     }
 
     /// Wie [`Frecency::open`] mit dem Standardpfad ([`default_path`]).
@@ -213,7 +262,18 @@ impl Frecency {
         if target.is_empty() || target.len() > MAX_TARGET_BYTES || target.chars().any(char::is_control) {
             bail!("invalid target id for {intent}");
         }
-        let _io = self.io.lock().unwrap_or_else(|e| e.into_inner());
+        let mut seen = self.io.lock().unwrap_or_else(|e| e.into_inner());
+        // The file may have been replaced since this store last saw it (the daemon links the migrated counts into place):
+        // take what is there first, so that the increment lands on it and nothing of it is lost.
+        match lstat_stamp(&self.path) {
+            Ok(now_stamp) if now_stamp != *seen => {
+                let (fresh, stamp) = load_stamped(&self.path, self.settings.max_entries);
+                *self.lock() = fresh;
+                *seen = stamp;
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!("palette: cannot look at {}: {e}; writing without a reload", self.path.display()),
+        }
         let snapshot = {
             let mut entries = self.lock();
             let e = entries.entry(key(intent, target)).or_insert(Entry { count: 0, last: now });
@@ -222,20 +282,31 @@ impl Frecency {
             evict(&mut entries, self.settings.max_entries);
             entries.clone()
         };
-        save(&self.path, &snapshot)
+        save(&self.path, &snapshot)?;
+        // The file is ours now; a failed `lstat` makes the next record reload, which is harmless.
+        *seen = lstat_stamp(&self.path).ok().flatten();
+        Ok(())
     }
 
     /// Löscht alle Einträge im Speicher und die Datei. Eine alte Häufigkeit im Ordner des Daemons (`dictate`) fasst die
     /// Palette nicht an: sie sieht den Ordner nicht (`InaccessiblePaths=-%S/dictate`); der Daemon räumt sie beim Start ab
     /// (`frecency_migration` im Hauptpaket).
+    ///
+    /// Also unlinks the leftover temporary files of the writer ([`STALE_TEMP_AGE`], see the module documentation), so that a
+    /// user who cleared the history has no target ids left on disk.
     pub fn clear(&self) -> Result<()> {
-        let _io = self.io.lock().unwrap_or_else(|e| e.into_inner());
+        let mut seen = self.io.lock().unwrap_or_else(|e| e.into_inner());
         self.lock().clear();
-        match std::fs::remove_file(&self.path) {
+        remove_stale_temp_files(&self.path, SystemTime::now());
+        let result = match std::fs::remove_file(&self.path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e).with_context(|| format!("removing {}", self.path.display())),
+        };
+        if result.is_ok() {
+            *seen = None;
         }
+        result
     }
 }
 
@@ -268,17 +339,23 @@ fn migrate(k: &str) -> Option<String> {
     (catalog::spec(intent).is_some() && !RETIRED.contains(&k.as_str())).then_some(k)
 }
 
-/// Liest die Datei; fehlt sie → leer, kaputt → leer mit Warnung.
-fn load(path: &Path, max: usize) -> HashMap<String, Entry> {
-    let text = match read_limited(path) {
-        Ok(Some(t)) => t,
-        Ok(None) => return HashMap::new(),
+/// Like [`load`], with the [`Stamp`] of the file that was read (taken from the open descriptor, so it describes exactly the
+/// bytes that were parsed). A missing file gives `None`; one that cannot be read keeps the stamp of its `lstat`, so that the
+/// next record does not read it again and again.
+fn load_stamped(path: &Path, max: usize) -> (HashMap<String, Entry>, Option<Stamp>) {
+    match read_limited(path) {
+        Ok((Some(text), stamp)) => (parse(&text, path, max), stamp),
+        Ok((None, _)) => (HashMap::new(), None),
         Err(e) => {
             tracing::warn!("palette: cannot read {}: {e}; starting with an empty history", path.display());
-            return HashMap::new();
+            (HashMap::new(), lstat_stamp(path).ok().flatten())
         }
-    };
-    match serde_json::from_str::<Doc>(&text) {
+    }
+}
+
+/// Parses the text of the file; broken → empty with a warning.
+fn parse(text: &str, path: &Path, max: usize) -> HashMap<String, Entry> {
+    match serde_json::from_str::<Doc>(text) {
         Ok(doc) if doc.version == FILE_VERSION => {
             let mut entries: HashMap<String, Entry> = HashMap::with_capacity(doc.entries.len());
             for (k, e) in doc.entries.into_iter().filter(|(k, _)| valid_key(k)) {
@@ -321,20 +398,67 @@ fn valid_key(k: &str) -> bool {
     }
 }
 
-/// Liest höchstens [`MAX_FILE_BYTES`]; `Ok(None)`, wenn die Datei fehlt.
-fn read_limited(path: &Path) -> Result<Option<String>> {
+/// Liest höchstens [`MAX_FILE_BYTES`]; `Ok((None, None))`, wenn die Datei fehlt. Der [`Stamp`] stammt vom geöffneten
+/// Deskriptor (`fstat`), beschreibt also genau die gelesenen Bytes.
+fn read_limited(path: &Path) -> Result<(Option<String>, Option<Stamp>)> {
     use std::io::Read;
     let f = match std::fs::File::open(path) {
         Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((None, None)),
         Err(e) => return Err(e.into()),
     };
+    let stamp = Stamp::of(&f.metadata()?);
     let mut bytes = Vec::new();
     f.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
         bail!("file is larger than {MAX_FILE_BYTES} bytes");
     }
-    Ok(Some(String::from_utf8(bytes)?))
+    Ok((Some(String::from_utf8(bytes)?), Some(stamp)))
+}
+
+/// Whether `name` is exactly a temporary name of the atomic writer for the file `file_name`:
+/// `.<file_name>.tmp-<pid>-<counter>` with decimal digits only (see `dictate_socket::private_file`).
+fn is_writer_temp_name(name: &str, file_name: &str) -> bool {
+    let Some(rest) = name.strip_prefix('.').and_then(|r| r.strip_prefix(file_name)).and_then(|r| r.strip_prefix(".tmp-")) else {
+        return false;
+    };
+    let Some((pid, n)) = rest.split_once('-') else { return false };
+    let digits = |s: &str| !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit());
+    digits(pid) && digits(n)
+}
+
+/// Unlinks the leftover temporary files of the writer next to `path` that are older than [`STALE_TEMP_AGE`] at `now`.
+///
+/// Only names of the exact shape of the writer, only regular files by `lstat` (a link, a folder or a pipe is left alone;
+/// `unlink` never follows a link, and nothing is opened or read). Errors are counted, never explained with a name, and never
+/// stop the caller: a store must open and clear even if the folder is odd.
+fn remove_stale_temp_files(path: &Path, now: SystemTime) -> usize {
+    let (Some(dir), Some(file_name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else { return 0 };
+    let Ok(read) = std::fs::read_dir(dir) else { return 0 };
+    let mut removed = 0;
+    let mut failed = 0;
+    for entry in read.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str().filter(|n| is_writer_temp_name(n, file_name)) else { continue };
+        let leftover = dir.join(name);
+        let Ok(meta) = std::fs::symlink_metadata(&leftover) else { continue };
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        let old_enough = meta.modified().ok().and_then(|m| now.duration_since(m).ok()).is_some_and(|age| age >= STALE_TEMP_AGE);
+        if !old_enough {
+            continue;
+        }
+        match std::fs::remove_file(&leftover) {
+            Ok(()) => removed += 1,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => failed += 1,
+        }
+    }
+    if removed > 0 || failed > 0 {
+        tracing::info!("palette: removed {removed} leftover temporary file(s) of the history, {failed} could not be removed");
+    }
+    removed
 }
 
 fn save(path: &Path, entries: &HashMap<String, Entry>) -> Result<()> {
@@ -705,6 +829,172 @@ mod tests {
         // danach geht es weiter
         f.record("launch_app", "b.desktop", NOW).unwrap();
         assert_eq!(open(&t).len(), 1);
+    }
+
+    fn doc_text(entries: &[(&str, u32, i64)]) -> String {
+        let map: BTreeMap<String, Entry> = entries.iter().map(|(k, count, last)| (k.to_string(), Entry { count: *count, last: *last })).collect();
+        serde_json::to_string(&Doc { version: 1, entries: map }).unwrap()
+    }
+
+    /// Sets the modification time of a file to `age` before now.
+    fn age_file(path: &Path, age: Duration) {
+        let f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        f.set_modified(SystemTime::now() - age).unwrap();
+    }
+
+    /// Review of 10b-2, open point 3: the store opened while the file was missing; the daemon then links the migrated
+    /// counts into place. The next `record` must keep both the migrated counts and the new one.
+    #[test]
+    fn record_reloads_a_file_that_appeared_after_open() {
+        let t = TempDir::new("frec-reload-new");
+        let f = open(&t);
+        assert!(f.is_empty());
+        // what the daemon's migration does: create the target in the palette folder (hard link of a finished temp file)
+        let target = f.path().to_path_buf();
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        dictate_socket::private_file::write_new(&target, doc_text(&[("launch_app:old.desktop", 7, NOW - 100)]).as_bytes()).unwrap();
+        f.record("launch_app", "new.desktop", NOW).unwrap();
+        assert_eq!(f.score("launch_app", "old.desktop", NOW - 100), 28.0, "the migrated count is kept");
+        assert_eq!(f.score("launch_app", "new.desktop", NOW), 4.0);
+        let again = Frecency::open(target, FrecencySettings::default());
+        assert_eq!(again.len(), 2, "both are on disk");
+        assert_eq!(again.score("launch_app", "old.desktop", NOW - 100), 28.0);
+    }
+
+    /// The same for a file that another writer replaced or changed while the store was running, and for one that was
+    /// removed (a clear by another instance): the store follows the file, it does not write its old snapshot over it.
+    #[test]
+    fn record_follows_a_file_that_was_replaced_changed_or_removed() {
+        let t = TempDir::new("frec-reload-change");
+        let f = open(&t);
+        f.record("launch_app", "mine.desktop", NOW).unwrap();
+        let path = f.path().to_path_buf();
+        // replaced by a file with a new inode and a different content
+        let other = path.with_file_name("other-writer");
+        std::fs::write(&other, doc_text(&[("launch_app:theirs.desktop", 3, NOW - 50)])).unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        f.record("launch_app", "mine.desktop", NOW + 1).unwrap();
+        let on_disk = Frecency::open(path.clone(), FrecencySettings::default());
+        assert_eq!(on_disk.score("launch_app", "theirs.desktop", NOW - 50), 12.0, "their entry survives");
+        assert_eq!(on_disk.score("launch_app", "mine.desktop", NOW + 1), 4.0, "mine starts again from their file: one pick");
+        // the same inode, changed in place (another length)
+        std::fs::write(&path, doc_text(&[("launch_app:theirs.desktop", 3, NOW - 50), ("launch_app:more.desktop", 2, NOW - 40)])).unwrap();
+        f.record("launch_app", "mine.desktop", NOW + 2).unwrap();
+        let on_disk = Frecency::open(path.clone(), FrecencySettings::default());
+        assert_eq!(on_disk.len(), 3);
+        assert_eq!(on_disk.score("launch_app", "more.desktop", NOW - 40), 8.0);
+        // removed: nothing of the old snapshot comes back except the new pick
+        std::fs::remove_file(&path).unwrap();
+        f.record("launch_app", "last.desktop", NOW + 3).unwrap();
+        let on_disk = Frecency::open(path, FrecencySettings::default());
+        assert_eq!(on_disk.len(), 1);
+        assert_eq!(on_disk.score("launch_app", "last.desktop", NOW + 3), 4.0);
+    }
+
+    /// An unchanged file is not read again: counts that a failed write left in memory stay and are written with the next pick.
+    #[test]
+    fn record_does_not_reload_an_unchanged_file() {
+        // as root 0500 does not hold
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let t = TempDir::new("frec-reload-same");
+        let f = open(&t);
+        f.record("launch_app", "a.desktop", NOW).unwrap();
+        let dir = f.path().parent().unwrap().to_path_buf();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        assert!(f.record("launch_app", "b.desktop", NOW + 1).is_err());
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        f.record("launch_app", "c.desktop", NOW + 2).unwrap();
+        let on_disk = Frecency::open(f.path().to_path_buf(), FrecencySettings::default());
+        assert_eq!(on_disk.len(), 3, "the pick of the failed write is written with the next one");
+    }
+
+    /// Review of 10b-2, N2: leftover temporary files of the writer are removed at open and on clear, but only those of
+    /// the exact shape, only regular files, only old ones, and nothing a link points to is touched.
+    #[test]
+    fn leftover_temporary_files_are_removed_at_open_and_on_clear() {
+        let t = TempDir::new("frec-leftover");
+        let dir = t.mkdir("state/dictate-palette");
+        let path = dir.join("frecency.json");
+        let old = Duration::from_secs(120);
+        let leftover = |name: &str, age: Duration| {
+            let p = dir.join(name);
+            std::fs::write(&p, "{\"launch_app:secret-project\":1}").unwrap();
+            age_file(&p, age);
+            p
+        };
+        let stale = [leftover(".frecency.json.tmp-1234-0", old), leftover(".frecency.json.tmp-99999999-17", old)];
+        let fresh = leftover(".frecency.json.tmp-1234-1", Duration::from_secs(5));
+        // names that are not the writer's: stay, however old
+        let foreign = [
+            leftover(".frecency.json.tmp-", old),
+            leftover(".frecency.json.tmp-1234", old),
+            leftover(".frecency.json.tmp-12x4-1", old),
+            leftover(".frecency.json.tmp-1234-1-2", old),
+            leftover("frecency.json.tmp-1234-1", old),
+            leftover(".frecency.json.bak", old),
+            leftover(".other.json.tmp-1234-1", old),
+            leftover("notes.txt", old),
+        ];
+        // a link with the shape of a leftover points to a file that must stay and must stay untouched
+        let outside = t.write("outside/precious.txt", "keep me");
+        age_file(&outside, old); // as old as a leftover: only the link check keeps the link
+        let link = dir.join(".frecency.json.tmp-1234-2");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        // a folder with the shape stays, with what is in it
+        let folder = t.mkdir("state/dictate-palette/.frecency.json.tmp-1234-3");
+        std::fs::write(folder.join("inner"), "x").unwrap();
+
+        let assert_untouched = |when: &str| {
+            for p in &foreign {
+                assert!(p.exists(), "{} was removed {when}", p.display());
+            }
+            assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep me", "{when}");
+            assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "{when}");
+            assert!(folder.join("inner").exists(), "{when}");
+        };
+
+        let f = Frecency::open(path.clone(), FrecencySettings::default());
+        for p in &stale {
+            assert!(!p.exists(), "{} is still there after open", p.display());
+        }
+        assert!(fresh.exists(), "a fresh one may be a write in progress");
+        assert_untouched("at open");
+
+        // a leftover that appears later is removed on clear, a fresh one still stays
+        let later = leftover(".frecency.json.tmp-4321-9", old);
+        f.record("launch_app", "a.desktop", NOW).unwrap();
+        f.clear().unwrap();
+        assert!(!later.exists(), "gone after clear");
+        assert!(!path.exists());
+        assert!(fresh.exists(), "a fresh one stays on clear too");
+        assert_untouched("on clear");
+    }
+
+    /// A disabled store touches nothing at open; an explicit clear still cleans.
+    #[test]
+    fn a_disabled_store_leaves_leftovers_alone_at_open() {
+        let t = TempDir::new("frec-leftover-off");
+        let dir = t.mkdir("state/dictate-palette");
+        let p = dir.join(".frecency.json.tmp-1234-0");
+        std::fs::write(&p, "x").unwrap();
+        age_file(&p, Duration::from_secs(120));
+        let f = Frecency::open(dir.join("frecency.json"), FrecencySettings { enabled: false, ..FrecencySettings::default() });
+        assert!(p.exists());
+        f.clear().unwrap();
+        assert!(!p.exists());
+    }
+
+    #[test]
+    fn writer_temp_names_are_recognised_exactly() {
+        assert!(is_writer_temp_name(".frecency.json.tmp-1-0", "frecency.json"));
+        assert!(!is_writer_temp_name(".frecency.json.tmp-1-0", "other.json"));
+        assert!(!is_writer_temp_name(".frecency.json.tmp-1-", "frecency.json"));
+        assert!(!is_writer_temp_name(".frecency.json.tmp--1", "frecency.json"));
+        assert!(!is_writer_temp_name(".frecency.json.tmp-1_-1", "frecency.json"));
+        assert!(!is_writer_temp_name(".frecency.json.tmp-1-1/..", "frecency.json"));
+        assert!(!is_writer_temp_name("..frecency.json.tmp-1-1", "frecency.json"));
     }
 
     #[test]

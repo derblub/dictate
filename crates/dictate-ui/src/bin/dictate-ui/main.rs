@@ -162,7 +162,7 @@ fn main() -> ExitCode {
                     return ExitCode::from(1);
                 }
             };
-            match app::run(fake_keys, boot_hint_ms.unwrap_or_default(), programs) {
+            match app::run(fake_keys, boot_hint_ms.unwrap_or_default(), programs, fake_programs) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     tracing::error!("{e}");

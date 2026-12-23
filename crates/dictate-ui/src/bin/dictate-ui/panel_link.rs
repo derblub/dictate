@@ -40,12 +40,12 @@ use crate::output::{OutTx, Still};
 use crate::ui::panel_link::{Effect, PanelLink, Reply};
 use dictate_guard::{wipe, wipe_bytes, SecretText};
 use dictate_protocol::Source;
-use dictate_socket::panel::{self as wire, Closed, Request};
+use dictate_socket::panel::{self as wire, Closed, Event, Request};
 use dictate_socket::server::{err, write_line, Lines, Next};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -93,32 +93,69 @@ pub enum LinkMsg {
         id: u64,
         res: Result<(), String>,
     },
+    /// Result of the focus check of a palette session's `shown`
+    ShownDone {
+        id: u64,
+        res: Result<(), String>,
+    },
 }
 
 enum Out {
     Line(Value),
+    /// A pushed event (counted in [`Writer`]`::queued`)
+    Event(Value),
     Close(Closed),
     End,
 }
 
+impl Drop for Out {
+    /// Whatever way a message ends (written, left in the queue of a writer that stopped, handed back by a failed send), its
+    /// texts are overwritten
+    fn drop(&mut self) {
+        if let Out::Line(v) | Out::Event(v) = self {
+            wire::wipe_value(v);
+        }
+    }
+}
+
+/// How many pushed events may wait for the socket at most before the running text and the level are dropped. A panel that
+/// reads slowly gets the newest state when it catches up (the state and the final text are never dropped, they are few)
+const MAX_QUEUED_EVENTS: usize = 32;
+
 /// The writing end of a session connection; dropping the last one also hangs up
 #[derive(Clone)]
-pub struct Writer(mpsc::Sender<Out>);
+pub struct Writer {
+    tx: mpsc::Sender<Out>,
+    /// Pushed events in the queue that the writer thread has not written yet
+    queued: Arc<AtomicUsize>,
+}
 
 impl Writer {
-    /// Write one reply (wiped after writing)
+    /// Write one reply (wiped after writing, also if it cannot be written)
     pub fn reply(&self, v: Value) {
-        let _ = self.0.send(Out::Line(v));
+        let _ = self.tx.send(Out::Line(v));
+    }
+
+    /// Push an event of the palette's recording (wiped after writing, never logged). The running text and the level are
+    /// dropped while [`MAX_QUEUED_EVENTS`] wait, so that a panel that does not read cannot make the queue grow without a
+    /// bound
+    pub fn event(&self, event: &Event) {
+        let droppable = matches!(event, Event::VoicePartial { .. } | Event::VoiceLevel(_));
+        if droppable && self.queued.load(Ordering::SeqCst) >= MAX_QUEUED_EVENTS {
+            return;
+        }
+        self.queued.fetch_add(1, Ordering::SeqCst);
+        let _ = self.tx.send(Out::Event(event.to_value()));
     }
 
     /// Send the event `closed` and hang up
     pub fn close(&self, reason: Closed) {
-        let _ = self.0.send(Out::Close(reason));
+        let _ = self.tx.send(Out::Close(reason));
     }
 
     /// Hang up after the replies before
     pub fn end(&self) {
-        let _ = self.0.send(Out::End);
+        let _ = self.tx.send(Out::End);
     }
 }
 
@@ -160,8 +197,8 @@ impl Sessions {
     /// Returns the opened session id (so the caller can arm its window deadline) and the remaining effects.
     pub fn admit(&mut self, ticket: &mut Option<crate::launch::Ticket>, m: LinkMsg, own_open: bool, locked: bool) -> (Option<u64>, Vec<Effect>) {
         let mut opened = None;
-        if let LinkMsg::Open { id, pid, secret, out, .. } = &m {
-            let Some(start) = crate::launch::redeem(ticket, *pid, secret) else {
+        if let LinkMsg::Open { id, pid, secret, out, kind } = &m {
+            let Some(start) = crate::launch::redeem(ticket, *pid, secret, kind) else {
                 info!("panel session {id}: refused: {}", wire::NO_SESSION);
                 out.reply(err(wire::NO_SESSION));
                 out.end();
@@ -210,8 +247,25 @@ impl Sessions {
                 effects
             }
             LinkMsg::CopyDone { id, res, .. } => self.link.copy_done(id, res),
+            LinkMsg::ShownDone { id, res } => self.link.shown_done(id, res),
         };
         self.route(effects)
+    }
+
+    /// Does an open palette session take the recording of the palette (its panel is not leaving)?
+    pub fn takes_voice(&self) -> bool {
+        self.link.takes_voice()
+    }
+
+    /// Push an event of the palette's recording to the open palette session. Nothing is sent without one, or once its panel
+    /// is leaving, and the text is wiped when `event` is dropped. Never logged
+    pub fn push(&self, event: Event) {
+        if !self.link.takes_voice() {
+            return;
+        }
+        if let Some(w) = self.link.current().and_then(|id| self.writers.get(&id)) {
+            w.event(&event);
+        }
     }
 
     /// The desktop was locked: the session ends with `closed` `locked`
@@ -313,8 +367,9 @@ pub fn accept(stream: UnixStream, line: &mut String, tx: &async_channel::Sender<
     let (Ok(read), Ok(write)) = (stream.try_clone(), stream.try_clone()) else { return };
     let id = NEXT.fetch_add(1, Ordering::Relaxed) + 1;
     let (otx, orx) = mpsc::channel();
-    let out = Writer(otx);
-    if let Err(e) = std::thread::Builder::new().name("panel-out".into()).spawn(move || writer(write, orx)) {
+    let out = Writer { tx: otx, queued: Arc::default() };
+    let queued = out.queued.clone();
+    if let Err(e) = std::thread::Builder::new().name("panel-out".into()).spawn(move || writer(write, orx, queued)) {
         warn!("panel session: cannot start a thread: {e}");
         return;
     }
@@ -330,14 +385,19 @@ pub fn accept(stream: UnixStream, line: &mut String, tx: &async_channel::Sender<
     drop(stream);
 }
 
-fn writer(stream: UnixStream, rx: mpsc::Receiver<Out>) {
+fn writer(stream: UnixStream, rx: mpsc::Receiver<Out>, queued: Arc<AtomicUsize>) {
     let _ = stream.set_write_timeout(Some(WRITE));
-    for o in rx {
-        match o {
-            Out::Line(mut v) => {
-                let r = write_line(&stream, &v);
-                wire::wipe_value(&mut v);
-                if r.is_err() {
+    // each message is wiped when it is dropped at the end of its turn (`Out::drop`), also those that stay in the queue
+    while let Ok(o) = rx.recv() {
+        match &o {
+            Out::Line(v) => {
+                if write_line(&stream, v).is_err() {
+                    break;
+                }
+            }
+            Out::Event(v) => {
+                queued.fetch_sub(1, Ordering::SeqCst);
+                if write_line(&stream, v).is_err() {
                     break;
                 }
             }
@@ -412,6 +472,9 @@ const READ_WORST_CASE: Duration = Duration::from_millis(
         + OUTPUT_WAIT.as_millis() as u64
         + crate::selection::TIMEOUT.as_millis() as u64,
 );
+/// Longest time of `shown` (the window check only): never longer than `read`, which does the same check first
+const SHOWN_WORST_CASE: Duration =
+    Duration::from_millis(FOCUS_WAIT.as_millis() as u64 + 2 * crate::niri::TIMEOUT.as_millis() as u64 + FOCUS_EVERY.as_millis() as u64);
 /// What the panel waits for a reply beyond [`READ_WORST_CASE`]: the Wayland round trip of the output thread and the
 /// scheduling of the threads, which no timeout limits
 const RESERVE: Duration = Duration::from_secs(5);
@@ -420,6 +483,8 @@ const _: () = assert!(
     wire::REPLY_WAIT.as_millis() >= READ_WORST_CASE.as_millis() + RESERVE.as_millis(),
     "REPLY_WAIT of the panel is shorter than the slowest reply of the overlay"
 );
+const _: () =
+    assert!(wire::REPLY_WAIT.as_millis() >= SHOWN_WORST_CASE.as_millis() + RESERVE.as_millis(), "REPLY_WAIT of the panel is shorter than the reply of `shown`");
 
 /// Window check, then the selection, for session `id` (`read` reads PRIMARY); nothing is read once `id` is no longer
 /// the open session (`current`), checked right before the read
@@ -464,6 +529,25 @@ pub fn read_task(
 ) -> Result<SecretText, String> {
     let still = still_of(id, current);
     read_for(id, pid, current, &|pid| focus_is(dictate_gtk_panel::APP_ID, pid), &|| read_primary(still.clone()))
+}
+
+/// What the helper thread of a palette session's `shown` does: the same window check as the read of the text actions
+/// (`focus_is` gets the `app_id` of the panel and the process); a seam for the tests
+pub fn shown_task(pid: u32, focus_is: &dyn Fn(&str, u32) -> Result<bool, String>) -> Result<(), String> {
+    check_window(pid, &|pid| focus_is(dictate_gtk_panel::APP_ID, pid))
+}
+
+/// [`Effect::StartShown`]: the window check in a helper thread (it asks niri for up to [`FOCUS_WAIT`])
+pub fn start_shown(id: u64, pid: u32, tx: async_channel::Sender<Msg>) {
+    let spawned = std::thread::Builder::new().name("panel-shown".into()).spawn(move || {
+        let t = Instant::now();
+        let res = shown_task(pid, &crate::niri::focus_is);
+        info!("panel session {id}: window {} after {} ms", if res.is_ok() { "shown" } else { "not verified" }, t.elapsed().as_millis());
+        let _ = tx.send_blocking(Msg::Link(LinkMsg::ShownDone { id, res }));
+    });
+    if let Err(e) = spawned {
+        warn!("panel session: cannot start a thread: {e}");
+    }
 }
 
 /// What the copy helper thread does (see [`read_task`])
