@@ -1,0 +1,19 @@
+# Copyright (C) 2026 Daniel Kurdoghlian
+# Pushing Pixels, Vienna <https://pushingpixels.at>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "dictate-config-files"
+description = "The configuration files of dictate as a set: which file holds which key, reading old and new files as one document, private locked writing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# owner-only files written atomically (`private_file`)
+dictate-socket = { path = "../dictate-socket" }
+# `O_NOFOLLOW` for the lock file
+libc = "0.2"
+toml = "1.2"
+toml_edit = "0.25"

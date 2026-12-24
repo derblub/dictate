@@ -728,6 +728,7 @@ dependencies = [
  "dictate-actions-panel",
  "dictate-ai",
  "dictate-config",
+ "dictate-config-files",
  "dictate-core",
  "dictate-diagnose",
  "dictate-engines",
@@ -761,6 +762,7 @@ name = "dictate-actions"
 version = "0.4.0"
 dependencies = [
  "dictate-ai",
+ "dictate-config-files",
  "dictate-guard",
  "dictate-socket",
  "dirs",
@@ -792,9 +794,12 @@ name = "dictate-ai"
 version = "0.4.0"
 dependencies = [
  "dictate-ai-config",
+ "dictate-config-files",
  "dictate-net",
  "dirs",
  "serde_json",
+ "toml",
+ "toml_edit",
  "tracing",
  "unicode-segmentation",
 ]
@@ -814,6 +819,7 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "dictate-ai-config",
+ "dictate-config-files",
  "dictate-finish",
  "dictate-models",
  "dictate-protocol",
@@ -824,6 +830,16 @@ dependencies = [
  "toml",
  "toml_edit",
  "url",
+]
+
+[[package]]
+name = "dictate-config-files"
+version = "0.4.0"
+dependencies = [
+ "dictate-socket",
+ "libc",
+ "toml",
+ "toml_edit",
 ]
 
 [[package]]
@@ -839,6 +855,7 @@ name = "dictate-diagnose"
 version = "0.4.0"
 dependencies = [
  "dictate-ai",
+ "dictate-config-files",
  "dictate-guard",
  "dictate-socket",
  "dirs",
@@ -976,6 +993,7 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "dictate-ai",
+ "dictate-config-files",
  "dictate-guard",
  "dictate-socket",
  "dirs",
@@ -1055,6 +1073,7 @@ name = "dictate-text"
 version = "0.4.0"
 dependencies = [
  "dictate-ai",
+ "dictate-config-files",
  "dictate-guard",
  "dictate-socket",
  "dirs",

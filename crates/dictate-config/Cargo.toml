@@ -12,6 +12,8 @@ publish = false
 
 [dependencies]
 dictate-ai-config = { path = "../dictate-ai-config" }
+# which file holds which key: `dictate.toml` and the shared `ai.toml` next to the old `config.toml` (block 12)
+dictate-config-files = { path = "../dictate-config-files" }
 dictate-finish = { path = "../dictate-finish" }
 dictate-models = { path = "../dictate-models" }
 dictate-protocol = { path = "../dictate-protocol" }

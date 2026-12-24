@@ -806,7 +806,7 @@ impl App {
 
 /// Startseite ohne `--page`: `Model`, solange das konfigurierte Modell oder Silero-VAD fehlen.
 pub fn default_start_page(config_path: &std::path::Path) -> Page {
-    let cfg = if config_path.exists() { crate::config::Config::load(Some(config_path)).unwrap_or_default() } else { crate::config::Config::default() };
+    let cfg = crate::config::Config::load_or_default(config_path).unwrap_or_default();
     if models::configured_paths_present(&cfg.model_path(), &cfg.vad_model_path()) {
         Page::General
     } else {

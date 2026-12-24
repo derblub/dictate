@@ -33,7 +33,7 @@
 //!
 //! - [`server`]: the socket (mode 0600, only connections of the owner's uid) and the five `pal_*` requests.
 //! - [`config`]: the sections of the configuration file of dictation that the palette reads, read-only and again for
-//!   every request (plan section 2.4, until block 12).
+//!   every request (which file holds which key: `docs/interfaces/configuration.md`).
 //! - [`service`]: the state behind the requests (sources, frecency, the offered candidates); [`catalog`], [`intent`],
 //!   [`resolve`], [`sources`], [`widgets`] and [`ai`] are the intents, their validation, the local resolver, the programs,
 //!   projects and counts, the detection of the built-in widgets and the AI path.

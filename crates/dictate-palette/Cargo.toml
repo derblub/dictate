@@ -23,6 +23,8 @@ path = "src/main.rs"
 [dependencies]
 # the provider client and, through it, the reader of [ai] (dictate-ai-config)
 dictate-ai = { path = "../dictate-ai" }
+# which file holds which key: the new files next to the old `config.toml` (block 12)
+dictate-config-files = { path = "../dictate-config-files" }
 # the secret filter, SecretText and wipe, the panic hook without content
 dictate-guard = { path = "../dictate-guard" }
 # the shared socket server of the tools (used from block 10b-2): private directory, uid check, limits, socket activation

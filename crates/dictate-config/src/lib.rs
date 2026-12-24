@@ -26,6 +26,9 @@
 
 //! Konfiguration aus `~/.config/dictate/config.toml`. Alle Schlüssel sind optional.
 //!
+//! Since phase 1, block 12 the settings may also stand in the new files next to it (`dictate.toml`, `ai.toml`, one file per
+//! tool): [`ConfigSet`] says which file holds which key. The path of `config.toml` keeps naming the configuration.
+//!
 //! Die TOML-Datei ist die einzige Quelle der Wahrheit. Gelesen wird über einen JSON-Wertebaum (so tragen
 //! Fehlermeldungen den Feldpfad, z. B. `ai.timeout_ms`), geschrieben über `toml_edit` (Kommentare des Users bleiben
 //! erhalten, es landen nur Schlüssel in der Datei, die vom Default abweichen oder schon dort stehen).
@@ -43,6 +46,9 @@ use toml_edit::{DocumentMut, Item, Table};
 #[cfg(test)]
 #[path = "../../../tests/test_dir/mod.rs"]
 mod test_dir;
+
+pub use dictate_config_files::ConfigSet;
+use dictate_config_files::{File, Reader, SCHEMA_VERSION, SECTIONS};
 
 /// Version des Konfigurationsschemas (`get_config` meldet sie).
 pub const SCHEMA: u32 = 2;
@@ -875,16 +881,38 @@ impl Config {
         dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("dictate/config.toml")
     }
 
-    /// Lädt die Datei; fehlt sie, gelten die Defaults. `path = None` nimmt den Standardpfad.
+    /// Lädt die Datei; fehlt sie, gelten die Defaults. `path = None` nimmt den Standardpfad. The new files next to it take
+    /// the place of their sections ([`ConfigSet`]); the file of a tool is not read here, its section has the defaults then.
     pub fn load(path: Option<&Path>) -> Result<Config> {
-        let explicit = path.is_some();
         let p = path.map(Path::to_path_buf).unwrap_or_else(Config::default_path);
-        match std::fs::read_to_string(&p) {
-            Ok(s) => Config::from_toml(&s).with_context(|| format!("parsing {}", p.display())),
-            // Fehlt eine ausdrücklich angegebene Datei, ist das ein Fehler
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicit => Ok(Config::default()),
-            Err(e) => Err(e).with_context(|| format!("reading {}", p.display())),
+        // Fehlt eine ausdrücklich angegebene Datei, ist das ein Fehler
+        if path.is_some() && !ConfigSet::of(&p).has(File::Dictate) {
+            std::fs::metadata(&p).with_context(|| format!("reading {}", p.display()))?;
         }
+        Config::load_or_default(&p)
+    }
+
+    /// [`Config::load`] for a file that may be missing: then the defaults apply.
+    pub fn load_or_default(path: &Path) -> Result<Config> {
+        Config::from_set(&ConfigSet::of(path), None)
+    }
+
+    /// The configuration of `set`, with `text` in the place of the file of dictation if there is one.
+    fn from_set(set: &ConfigSet, text: Option<&str>) -> Result<Config> {
+        if text.is_none() && !SECTIONS.iter().chain([&File::Dictate]).any(|f| set.has(*f)) {
+            // nobody has new files: read the old one as ever, with the same messages
+            return match std::fs::read_to_string(set.base()) {
+                Ok(s) => Config::from_toml(&s).with_context(|| format!("parsing {}", set.base().display())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+                Err(e) => Err(e).with_context(|| format!("reading {}", set.base().display())),
+            };
+        }
+        let own = set.has(File::Dictate).then_some(File::Dictate);
+        let composed = set.compose_with(Reader::Dictation, text.map(|t| (own, t))).map_err(anyhow::Error::msg)?;
+        Config::from_table(composed.doc).map_err(|e| {
+            let home = e.downcast_ref::<ConfigError>().map_or_else(|| set.dictation_file(), |c| set.home_of(&c.field));
+            e.context(format!("parsing {}", home.display()))
+        })
     }
 
     /// TOML lesen und prüfen. Fehler tragen den Feldpfad (`ConfigError` im anyhow-Fehler).
@@ -895,7 +923,10 @@ impl Config {
     /// (so schrieb sie das Einstellungsfenster bis Oktober 2026), liest sich daher gleich; Einträge, die wortgleich
     /// der heutigen Vorgabe sind, entfallen beim nächsten Speichern.
     pub fn from_toml(s: &str) -> Result<Config> {
-        let v: toml::Value = toml::from_str(s)?;
+        Config::from_table(toml::from_str(s)?)
+    }
+
+    fn from_table(v: toml::Table) -> Result<Config> {
         let mut json = serde_json::to_value(v).context("converting TOML")?;
         expand_modes(&mut json)?;
         Ok(Config::from_value(json)?)
@@ -1223,6 +1254,12 @@ impl Config {
     /// Kommentare und Reihenfolge bleiben, geschrieben werden nur Schlüssel, die vom Default abweichen oder
     /// schon in `existing` stehen.
     pub fn render_toml(&self, existing: &str) -> Result<String> {
+        self.render(existing, false, &[])
+    }
+
+    /// [`Config::render_toml`] in the shape of `dictate.toml` (`own_file`) or of the old file. The old file keeps the sections
+    /// of `moved` as they are: their settings stand in files of their own.
+    fn render(&self, existing: &str, own_file: bool, moved: &[File]) -> Result<String> {
         let mut doc: DocumentMut = existing.parse().context("parsing existing config")?;
         let mut new = toml_edit::ser::to_document(self).context("serializing config")?;
         normalize(new.as_table_mut());
@@ -1236,6 +1273,12 @@ impl Config {
             if let Some(t) = dflt.get_mut(section).and_then(Value::as_object_mut) {
                 t.remove(key);
             }
+        }
+
+        if own_file {
+            self.shape_of_dictate_toml(&mut new, &mut dflt);
+        } else {
+            self.keep_moved_sections(&doc, &mut new, moved);
         }
 
         // Alter Modus als Text in `overlay.transparency` (X11, bis W7): entfernen, damit die Datei danach nur eine
@@ -1265,6 +1308,85 @@ impl Config {
         Ok(doc.to_string())
     }
 
+    /// The settings `new` and the defaults `dflt` in the shape of `dictate.toml`: no section of a tool, the list of terminals
+    /// under `typing`, and the version.
+    fn shape_of_dictate_toml(&self, new: &mut DocumentMut, dflt: &mut Value) {
+        let default_terminals = dflt["actions"]["terminal_classes"].take();
+        for section in SECTIONS.iter().filter_map(|f| f.section()) {
+            new.remove(section);
+            dflt.as_object_mut().map(|d| d.remove(section));
+        }
+        if let Some(Item::Table(features)) = new.get_mut("features") {
+            features.remove("actions");
+        }
+        if let Some(Item::Table(typing)) = new.get_mut("typing") {
+            typing.insert("terminal_classes", self.terminals_item());
+        }
+        dflt["typing"]["terminal_classes"] = default_terminals;
+        new.insert("schema_version", toml_edit::value(SCHEMA_VERSION));
+    }
+
+    /// Puts the sections of `moved` into `new` as they stand in the old file `doc`, so that writing leaves them alone. The
+    /// list of terminals belongs to dictation and stays a setting of the old file.
+    fn keep_moved_sections(&self, doc: &DocumentMut, new: &mut DocumentMut, moved: &[File]) {
+        for f in moved {
+            let Some(section) = f.section() else { continue };
+            match doc.get(section) {
+                Some(old) => new.insert(section, old.clone()),
+                None => new.remove(section),
+            };
+            if *f == File::Actions {
+                let old_switch = doc.get("features").and_then(|t| t.get("actions")).cloned();
+                if let Some(Item::Table(features)) = new.get_mut("features") {
+                    features.insert("actions", old_switch.unwrap_or_else(|| toml_edit::value(FeaturesCfg::default().actions)));
+                }
+                if let Item::Table(actions) = new.entry(section).or_insert_with(toml_edit::table) {
+                    actions.insert("terminal_classes", self.terminals_item());
+                }
+            }
+        }
+    }
+
+    fn terminals_item(&self) -> Item {
+        toml_edit::value(self.actions.terminal_classes.iter().collect::<toml_edit::Array>())
+    }
+
+    /// The tools whose settings dictation does not write: those with a file of their own, and all of them once dictation
+    /// has `dictate.toml` (the old file is not written any more).
+    fn not_ours(set: &ConfigSet) -> Vec<File> {
+        SECTIONS.into_iter().filter(|f| set.has(File::Dictate) || set.has(*f)).collect()
+    }
+
+    /// `self` with the settings of `files` taken from `from`; the list of terminals always stays that of `self`.
+    fn with_tools_of(mut self, from: &Config, files: &[File]) -> Config {
+        for f in files {
+            match f {
+                File::Ai => self.ai = from.ai.clone(),
+                File::Palette => self.palette = from.palette.clone(),
+                File::Diagnose => self.diagnose = from.diagnose.clone(),
+                File::Actions => {
+                    self.actions = ActionsCfg { terminal_classes: self.actions.terminal_classes, ..from.actions.clone() };
+                    self.features.actions = from.features.actions;
+                }
+                File::Dictate | File::Text => {}
+            }
+        }
+        self
+    }
+
+    /// Refuses a change of settings that dictation does not write to the configuration at `path`, naming the file that
+    /// holds them, so no change is lost without a word. `current` is the configuration in effect.
+    pub fn check_ours(&self, current: &Config, path: &Path) -> Result<(), ConfigError> {
+        let set = ConfigSet::of(path);
+        for f in Config::not_ours(&set) {
+            if self.clone().with_tools_of(current, &[f]) != *self {
+                let section = f.section().unwrap_or_default();
+                return err(section, format!("these settings are in {}, change them there", set.home_of(section).display()));
+            }
+        }
+        Ok(())
+    }
+
     /// Dateiform von `[ai.modes]` und `[actions.prompts]` in der serialisierten Konfiguration `doc`: nur Einträge,
     /// die von der eingebauten Vorgabe abweichen (wortgleich zählt als Vorgabe), dazu `ai.removed_modes` mit den
     /// entfernten eingebauten Modi. Leere Tabellen entfallen.
@@ -1292,20 +1414,33 @@ impl Config {
         }
     }
 
-    /// Schreibt die Konfiguration atomar (temp + rename, Modus 0600) und erhält Kommentare der bestehenden Datei.
+    /// Schreibt die Konfiguration atomar (temp + rename, Modus 0600) und erhält Kommentare der bestehenden Datei. Once
+    /// `dictate.toml` exists, only that file is written; the settings of the tools are never written to it.
     pub fn save(&self, path: &Path) -> Result<()> {
-        let existing = match std::fs::read_to_string(path) {
-            Ok(s) => s,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        let set = ConfigSet::of(path);
+        let own_file = set.has(File::Dictate);
+        // before the content is read, so that the daemon and a settings window without a daemon lose nothing
+        let lock = own_file.then(|| set.lock(File::Dictate)).transpose().map_err(anyhow::Error::msg)?;
+        let existing = if own_file {
+            set.read(File::Dictate).map_err(anyhow::Error::msg)?.unwrap_or_default()
+        } else {
+            match std::fs::read_to_string(path) {
+                Ok(s) => s,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+            }
         };
-        let text = self.render_toml(&existing)?;
+        let not_ours = Config::not_ours(&set);
+        let text = self.render(&existing, own_file, &not_ours)?;
         // Rundlauf: was wir schreiben, muss sich wieder zur selben Konfiguration lesen lassen
-        let back = Config::from_toml(&text).context("the rendered config does not parse back, nothing written")?;
-        if &back != self {
+        let back = Config::from_set(&set, Some(&text)).context("the rendered config does not parse back, nothing written")?;
+        if &back.with_tools_of(self, &not_ours) != self {
             anyhow::bail!("the rendered config differs from the settings after parsing, nothing written");
         }
-        write_atomic(path, text.as_bytes())
+        match lock {
+            Some(lock) => set.write(File::Dictate, &text, &lock).map_err(anyhow::Error::msg),
+            None => write_atomic(path, text.as_bytes()),
+        }
     }
 }
 

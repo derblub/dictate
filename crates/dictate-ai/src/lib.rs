@@ -35,6 +35,10 @@
 //! `dictate-ai-config` and so no network crate (`scripts/deps-policy.txt`).
 
 pub mod client;
+pub mod file;
+#[cfg(test)]
+#[path = "../../../tests/test_dir/mod.rs"]
+mod test_dir;
 
 pub use client::*;
 pub use dictate_ai_config::*;

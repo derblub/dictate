@@ -44,7 +44,7 @@ pub fn config_path() -> PathBuf {
 /// Liest die TOML (fehlt sie, gelten die Defaults) als `Settings`. Eine fehlende Datei fällt nicht auf den
 /// Standardpfad zurück (sonst läse ein Test oder `--config` die echte Konfiguration).
 pub fn load(path: &Path) -> Result<Settings, String> {
-    let cfg = if path.exists() { crate::config::Config::load(Some(path)).map_err(|e| format!("{e:#}"))? } else { crate::config::Config::default() };
+    let cfg = crate::config::Config::load_or_default(path).map_err(|e| format!("{e:#}"))?;
     Settings::from_value(cfg.to_json())
 }
 
@@ -53,9 +53,10 @@ pub fn load(path: &Path) -> Result<Settings, String> {
 pub fn save(path: &Path, s: &Settings) -> Result<(), FieldError> {
     use crate::config::Config;
     // Fehlt die Datei, gelten die Defaults; eine unlesbare Datei ist keine bekannte Konfiguration
-    let current = if path.exists() { Config::load(Some(path)).ok() } else { Some(Config::default()) };
+    let current = Config::load_or_default(path).ok();
     let cfg = Config::from_value(s.to_value())
         .and_then(|c| c.validate_save(current.as_ref()).map(|()| c))
+        .and_then(|c| current.as_ref().map_or(Ok(()), |old| c.check_ours(old, path)).map(|()| c))
         .map_err(|e| FieldError { field: (!e.field.is_empty()).then_some(e.field), msg: e.msg })?;
     cfg.save(path).map_err(|e| FieldError { field: None, msg: format!("{e:#}") })
 }

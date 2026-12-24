@@ -59,11 +59,11 @@ file the program reads.
 
 ## Configuration
 
-Until block 12 the program reads the section `[ai]` of the configuration file of dictation
-(`~/.config/dictate/config.toml`, or `dictate-text serve --config PATH`), read-only, again for every request: provider,
-endpoint, model, `api_key_file`, `timeout_ms`, the modes and their models, the form of address. It reads the file form
+The program reads `ai.toml` and the model of `text.toml`, or, as long as there is no `ai.toml`, the section `[ai]` of
+`~/.config/dictate/config.toml` ([configuration.md](configuration.md); another set with `dictate-text serve --config
+PATH`). It reads them read-only, again for every request: provider, endpoint, model, `api_key_file`, `timeout_ms`, the modes and their models, the form of address. It reads the file form
 of the modes with the same function as dictation (`dictate_ai::expand_modes`) and applies the same checks
-(`AiCfg::check`). The settings window writes the file through the daemon as before, so the section has one writer. The
+(`AiCfg::check`). The settings window writes `config.toml` through the daemon as before, so the section has one writer. The
 key is read from `api_key_file` for each call, by this program only, and goes only to the provider.
 
 Errors about the configuration name the file and the field. They may quote a mode name or a value of the file, but
