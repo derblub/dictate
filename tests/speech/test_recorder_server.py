@@ -676,9 +676,23 @@ OTHER_ENTRIES = {
 }
 
 
+class Terminal(io.StringIO):
+    '''What the script prints, and whether it has said that it waits for the person.'''
+
+    def __init__(self):
+        super().__init__()
+        self.waiting = threading.Event()
+
+    def write(self, text):
+        n = super().write(text)
+        if "Waiting up to" in text:
+            self.waiting.set()
+        return n
+
+
 class StartStopTest(unittest.TestCase):
-    '''start/stop/check against fakes. The script itself only reads the serve config and never calls sudo; a timer
-    plays the person who runs the printed command.'''
+    '''start/stop/check against fakes. The script itself only reads the serve config and never calls sudo; a thread
+    plays the person who runs the printed command, as soon as the script waits for it.'''
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -701,17 +715,17 @@ class StartStopTest(unittest.TestCase):
             patcher = mock.patch.object(rs, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        self.out = io.StringIO()
+        self.out = Terminal()
         for stream in ("stdout", "stderr"):
             patcher = mock.patch.object(sys, stream, self.out)
             patcher.start()
             self.addCleanup(patcher.stop)
-        self.timers = []
+        self.people = []
 
     def tearDown(self):
-        for timer in self.timers:
-            timer.cancel()
-            timer.join(5)
+        self.out.waiting.set()  # nobody waits for a script that has ended
+        for person in self.people:
+            person.join(20)
         pid = self.state().get("unit_pid")
         if pid:
             try:
@@ -733,14 +747,22 @@ class StartStopTest(unittest.TestCase):
         reading = [["serve", "status", "--json"], ["status", "--json"], ["ip"]]
         return [c for c in self.calls("tailscale") if c not in reading]
 
-    def person_runs(self, *args, after=0.5):
-        '''The person at the terminal runs the printed command (without sudo: the fake needs no root).'''
-        timer = threading.Timer(after, lambda: subprocess.run([str(self.bin / "tailscale"), *args], check=True))
-        self.timers.append(timer)
-        timer.start()
+    def person_runs(self, *commands):
+        '''The person at the terminal runs the commands one after the other (without sudo: the fake needs no root), once the
+        script has printed that it waits: not after some time, which a slow machine may need to get that far.'''
+        self.out.waiting.clear()
 
-    def publish(self, target=None, after=0.5):
-        self.person_runs("serve", "--bg", "--yes", "--https=8447", target or f"unix:{self.socket_path}", after=after)
+        def act():
+            self.out.waiting.wait()
+            for args in commands:
+                subprocess.run([str(self.bin / "tailscale"), *args], check=True)
+
+        person = threading.Thread(target=act, daemon=True)
+        self.people.append(person)
+        person.start()
+
+    def publish_command(self, target=None):
+        return ["serve", "--bg", "--yes", "--https=8447", target or f"unix:{self.socket_path}"]
 
     def get_sentences(self):
         conn = UnixConnection(self.socket_path)
@@ -751,7 +773,7 @@ class StartStopTest(unittest.TestCase):
             conn.close()
 
     def start_and_publish(self):
-        self.publish()
+        self.person_runs(self.publish_command())
         self.assertEqual(rs.command_start(self.kit, LOGIN, PEER, self.socket_path, wait_seconds=10), 0, self.out.getvalue())
 
     def test_the_script_never_calls_sudo_or_changes_the_serve_config(self):
@@ -872,7 +894,7 @@ class StartStopTest(unittest.TestCase):
         self.assertEqual(self.changing_calls(), [])
 
     def test_an_entry_to_another_backend_is_reported(self):
-        self.publish(target="http://127.0.0.1:9999")
+        self.person_runs(self.publish_command("http://127.0.0.1:9999"))
         self.assertEqual(rs.command_start(self.kit, LOGIN, PEER, self.socket_path, wait_seconds=10), 1)
         self.assertIn("wrong: :8447 does not proxy", self.out.getvalue())
 
@@ -882,8 +904,7 @@ class StartStopTest(unittest.TestCase):
         slow = mock.patch.object(rs, "resolve_peer", side_effect=lambda peer: (time.sleep(0.8), resolve(peer))[1])
         slow.start()
         self.addCleanup(slow.stop)
-        self.person_runs("serve", "--yes", "--https=9001", "off", after=0.2)
-        self.publish(after=0.6)
+        self.person_runs(["serve", "--yes", "--https=9001", "off"], self.publish_command())
         self.assertEqual(rs.command_start(self.kit, LOGIN, PEER, self.socket_path, wait_seconds=10), 1)
         self.assertIn("warning: the serve config changed beyond :8447", self.out.getvalue())
 
@@ -911,7 +932,7 @@ class StartStopTest(unittest.TestCase):
     def test_stop_stops_the_unit_prints_the_command_and_waits_until_the_entry_is_gone(self):
         self.start_and_publish()
         self.out.truncate(0)
-        self.person_runs("serve", "--yes", "--https=8447", "off")
+        self.person_runs(["serve", "--yes", "--https=8447", "off"])
         self.assertEqual(rs.command_stop(self.socket_path, wait_seconds=10), 0, self.out.getvalue())
         out = self.out.getvalue()
         self.assertIn("    sudo tailscale serve --yes --https=8447 off\n", out)
