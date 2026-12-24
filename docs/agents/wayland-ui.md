@@ -6,10 +6,21 @@ Aus der früheren `CLAUDE.md` (Abschnitt „Arbeitsweise mit Agenten“ und Fall
 
 - **Textausgabe unter Wayland** (`dictate-ui`, W2): Reihenfolge Eingabemethode (T3) → Einfügen (nicht in Terminals,
   nicht bei unbekannter `app_id`) → eigene virtuelle Tastatur (T2). Zeichen von T2 nur auf den Codes in
-  `ui::keymap::CHAR_CODES` (Chromium deutet z. B. Code 14 als Rücktaste), jede Taste in einem `flush` gedrückt und
+  `ui::keymap::CHAR_CODES` (Chromium deutet z. B. Code 14 als Rücktaste; der Code von V trägt nie ein anderes Zeichen, weil
+  ein Programm unter XWayland eine Taste mit der Belegung liest, die beim Verarbeiten gilt, Block 11c), jede Taste in einem `flush` gedrückt und
   losgelassen (niri lässt beim Zerstören nicht los). Trägt die Zwischenablage `x-kde-passwordManagerHint: secret`,
   wird getippt und nur der Hinweis gelesen. Eingabemethode nur für die Dauer einer Ausgabe (eine dauerhafte legte
   fcitx5/ibus lahm); niri schickt ihr `activate` erst nach einer Rundreise. Inhalte und Text nie loggen.
+  **Ein Text, ein Weg** (Block 11c, `ui::output::route`, `tests/wayland/order.sh`): Text über T3 und Tasten von T2 haben keine
+  gemeinsame Reihenfolge, und kein `done` und kein `surrounding_text` belegt, dass das Feld eine Taste verarbeitet hat. Ein Text
+  geht darum nie über beide: Umbrüche gehen im Commit mit (T3), mit Rücktasten dahinter wird alles getippt. Keine neue
+  Wartefrist einbauen, die das umgeht. Ein Commit nur aus `\n` wird in Chromium zum Enter-Druck (sendet im Chat): einzelne
+  Umbrüche bleiben Shift+Return (`one_commit`, `commits`). Ausnahme Firefox (`loses_line_breaks`): Quill verliert dort die
+  Umbrüche eines Commits, darum einfügen. Gemessen, Tabelle in `PLAN-phase-1-core-split.md`, Block 11c.
+  **Einfügen** (`clip.rs`): das Protokoll sagt nicht, wer abholt (Feld oder Verlauf). Den alten Inhalt nie nach Ablauf einer
+  Frist zurücklegen, nur nach einer Abholung (`back_at`); sonst fügt ein beschäftigtes Feld ihn ein. Ein Feld, das beim Start
+  der Ausgabe länger als `IM_SETTLE` hängt, meldet keine Eingabemethode und bekommt den Text eingefügt.
+  „niri antwortet nicht“ (`niri::NoAnswer`) ist nicht „kein Fenster“.
 
 - **dictate-ui und GTK/niri:** einen abgelaufenen glib-Zeitgeber (`timeout_add_local_once`, Rückgabe `Break`) nie mit
   `SourceId::remove` entfernen (Panic): im Rückruf das gemerkte `SourceId` nur vergessen. `glib::set_prgname` vor

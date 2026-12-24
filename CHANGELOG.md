@@ -13,6 +13,28 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A line break no longer lands behind the line that follows it. Text through the field's input method and keys of the virtual
+  keyboard have no common order, so a busy program could swap them, however quickly niri answered. A text with line breaks
+  now takes one way as a whole. Fields with an input method get it in one piece, line breaks included, so the clipboard stays
+  untouched and no Enter key is sent. The one exception is Firefox (and browsers built on it): some editors on web pages lose
+  the line breaks there, so such a text is pasted, or typed with `typing.output = "type"`. Text that follows backspaces or
+  typed text within five seconds in the same window is typed as well, so that it cannot overtake them. If niri stops answering
+  during an output, it stops at the next check of the focus with a notice that says so.
+- Pasting never inserts what was in the clipboard before. If a window was busy while a clipboard history read along (such as
+  cliphist with `wl-paste --watch`), or hung for more than five seconds, the old content was back too early: the window
+  inserted that instead of the dictated text. Now the old content comes back only after the text has been fetched, a few
+  seconds later if something else reads the clipboard. If no window fetches the text, it stays in the clipboard until it is
+  pasted, and the notice says so.
+- A program under XWayland that hung during a paste could read the late `Ctrl+V` as another shortcut, because it uses the
+  keyboard map of the next typed text. No typed text puts a character on the key of `V` any more.
+- While `dictate.service` crashes in a loop, the Linux diagnosis keeps running (`RestartMode=direct`, systemd 254 or newer;
+  copy `systemd/dictate.service` again). Stopping or restarting dictation by hand still ends it and deletes its report.
+- If a program of the text actions, the palette or the diagnosis is missing next to `dictate-ui`, the notice names it and
+  says how to install it, also for the windows (`dictate-diagnose-panel` and the others). One case stays silent: niri starts
+  `dictate-diagnose` for `Mod+Shift+I` itself and reports no error if it is missing.
+- The AUR packages now also contain `dictate-text`, the units of the four tools (`dictate-text`, `dictate-actions`,
+  `dictate-palette`, `dictate-diagnose`) and, after its move to a package of its own, `dictate-hotkey` again; the notes of the
+  package name the sockets to enable.
 - While the command palette's window opens, the hold-to-talk and toggle shortcuts now always send a plain `stop`
   behind an earlier start (no three-second window), so a start that still waits at the daemon is taken back. A
   revocation of the palette session during the connect to niri sends no action, and the general socket client checks
@@ -51,9 +73,8 @@ All notable changes to this project are documented here. The format follows
   copy its units as the README says (`systemd/dictate-palette.socket` and `systemd/dictate-palette.service` to
   `~/.config/systemd/user/`), then run `systemctl --user daemon-reload` and
   `systemctl --user enable --now dictate-palette.socket`; restart `dictate.service` once after the update, so that the
-  daemon moves the counts. The AUR packages install the program `dictate-palette` but not yet its units (the packages ship
-  none of the programs' units until block 13 of the split plan), so copy the two files from the repository
-  (or the source archive) as above. The counts of frequent picks move from `~/.local/state/dictate/frecency.json` to
+  daemon moves the counts. The AUR packages install the program and its units.
+  The counts of frequent picks move from `~/.local/state/dictate/frecency.json` to
   `~/.local/state/dictate-palette/frecency.json`: the daemon moves them once when it starts and empties the old file. If
   the new file exists already (the palette wrote counts before the daemon moved the old ones), the new file wins and
   the old counts are dropped, nothing is merged. `dictate-palette` reads the same `[palette]` and `[ai]` sections and key
@@ -88,7 +109,7 @@ All notable changes to this project are documented here. The format follows
   with a notice that it moved, and the hint after an unclean shutdown stays silent. Install it with `scripts/install.sh` and
   copy its units as the README says (`systemd/dictate-diagnose.socket` and `systemd/dictate-diagnose.service` to
   `~/.config/systemd/user/`), then run `systemctl --user daemon-reload` and
-  `systemctl --user enable --now dictate-diagnose.socket`. The AUR packages install the program but not yet its units. It
+  `systemctl --user enable --now dictate-diagnose.socket`. The AUR packages install the program and its units. It
   remembers the last boot checked for the hint in `~/.local/state/dictate-diagnose/diagnose.json`; the old
   `~/.local/state/dictate/diagnose.json` is not read any more and can be deleted, so the hint can appear once more after the
   update. A daemon started with `--config FILE` reaches it only through an instance of its own:

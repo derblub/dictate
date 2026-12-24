@@ -90,12 +90,16 @@ package() {
 
   install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate target/release/dictate-ui target/release/dictate-settings
   # The currently pinned release predates the new recording binding client.
-  if [[ -f src/bin/dictate-hotkey.rs ]]; then
+  if [[ -f src/bin/dictate-hotkey.rs || -d crates/dictate-hotkey ]]; then
     install -Dm755 target/release/dictate-hotkey "$pkgdir/usr/bin/dictate-hotkey"
   fi
   # The currently pinned release predates the split text-actions programs.
   if [[ -d crates/dictate-actions && -d crates/dictate-actions-panel ]]; then
     install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-actions target/release/dictate-actions-panel
+  fi
+  # AI rewriting of dictated text is a program of its own since block 8 of the core split.
+  if [[ -d crates/dictate-text ]]; then
+    install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-text
   fi
   # The command palette is a program of its own since block 10b-2 of the core split.
   if [[ -f crates/dictate-palette/src/server.rs ]]; then
@@ -114,11 +118,17 @@ package() {
     install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-diagnose-panel
   fi
 
-  # The unit files in the repository start the binaries from ~/.cargo/bin (cargo install)
-  local unit
-  for unit in dictate.service dictate-ui.service; do
+  # The unit files in the repository start the binaries from ~/.cargo/bin (cargo install). The currently pinned release
+  # predates the units of the four tools; nothing enables them, the user does (dictate.install names the sockets).
+  local unit tool units=(dictate.service dictate-ui.service)
+  for tool in text actions palette diagnose; do
+    if [[ -f systemd/dictate-$tool.socket ]]; then
+      units+=("dictate-$tool.socket" "dictate-$tool.service")
+    fi
+  done
+  for unit in "${units[@]}"; do
     sed 's|%h/\.cargo/bin/|/usr/bin/|' "systemd/$unit" | install -Dm644 /dev/stdin "$pkgdir/usr/lib/systemd/user/$unit"
-    if ! grep -q '^ExecStart=/usr/bin/' "$pkgdir/usr/lib/systemd/user/$unit"; then
+    if [[ $unit == *.service ]] && ! grep -q '^ExecStart=/usr/bin/' "$pkgdir/usr/lib/systemd/user/$unit"; then
       echo "ExecStart in $unit does not point to /usr/bin" >&2
       return 1
     fi

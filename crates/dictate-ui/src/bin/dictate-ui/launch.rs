@@ -111,9 +111,59 @@ fn program(kind: Kind) -> &'static str {
     }
 }
 
+/// The program `program(kind)` turns into: the window
+fn window(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Actions => "dictate-actions-panel",
+        Kind::Palette => "dictate-palette-panel",
+        Kind::Diagnose => "dictate-diagnose-panel",
+    }
+}
+
+/// Which of the two programs of a panel are not in `dir`, the folder of the overlay (every installation puts them there)
+fn missing(kind: Kind, dir: &std::path::Path) -> Vec<&'static str> {
+    use std::os::unix::fs::PermissionsExt;
+    let there = |name: &str| std::fs::metadata(dir.join(name)).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    [program(kind), window(kind)].into_iter().filter(|name| !there(name)).collect()
+}
+
+/// Why a panel was not launched
+#[derive(Debug)]
+pub enum LaunchError {
+    /// Programs that are not installed next to the overlay (block 11c): without this check a missing window program only showed
+    /// as a panel that "ended before it opened", with the reason in the journal
+    Missing(Vec<&'static str>),
+    Io(std::io::Error),
+}
+
+impl From<std::io::Error> for LaunchError {
+    fn from(e: std::io::Error) -> Self {
+        LaunchError::Io(e)
+    }
+}
+
+impl LaunchError {
+    /// The notice for the user; `panel` is what the panel is called
+    pub fn notice(&self, panel: &str) -> String {
+        match self {
+            LaunchError::Missing(names) => format!(
+                "Cannot open the {panel}: {} {} not installed. Run scripts/install.sh, or reinstall the package",
+                names.join(" and "),
+                if names.len() == 1 { "is" } else { "are" }
+            ),
+            LaunchError::Io(_) => format!("Cannot open the {panel}. The reason is in the log: journalctl --user -u dictate-ui"),
+        }
+    }
+}
+
 /// Launch the panel of `start.kind`. `fake_programs` (the overlay's `--fake-programs`) goes to the palette's program
 /// only, which resolves the programs of its commands there; the text actions run no program of the user's
-pub fn launch(start: Start, fake_programs: Option<&std::path::Path>, tx: async_channel::Sender<Msg>) -> std::io::Result<Ticket> {
+pub fn launch(start: Start, fake_programs: Option<&std::path::Path>, tx: async_channel::Sender<Msg>) -> Result<Ticket, LaunchError> {
+    let exe = std::env::current_exe()?.with_file_name(program(start.kind));
+    let missing = missing(start.kind, exe.parent().unwrap_or(std::path::Path::new("/")));
+    if !missing.is_empty() {
+        return Err(LaunchError::Missing(missing));
+    }
     let mut random = vec![0u8; 32];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
     let mut code = String::with_capacity(64);
@@ -123,7 +173,6 @@ pub fn launch(start: Start, fake_programs: Option<&std::path::Path>, tx: async_c
     }
     wipe_bytes(&mut random);
     let secret = SecretText::new(code);
-    let exe = std::env::current_exe()?.with_file_name(program(start.kind));
     let mut command = Command::new(exe);
     command.args(["open", "--from-overlay"]);
     if let (Kind::Palette, Some(dir)) = (start.kind, fake_programs) {
@@ -174,4 +223,26 @@ fn a_ticket_belongs_to_one_kind_of_session() {
     assert_eq!(redeem(&mut diagnose, 42, &key, "diagnose").map(|s| s.kind), Some(Kind::Diagnose));
     assert!(redeem(&mut ticket(Kind::Palette), 42, &key, "diagnose").is_none());
     assert_eq!(program(Kind::Diagnose), "dictate-diagnose");
+}
+
+/// Block 11c: each missing program is named, with the way to install it
+#[test]
+fn a_missing_program_is_named_with_the_way_to_install_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = crate::test_dir::TestDir::new("launch-missing");
+    let install = |name: &str, mode: u32| {
+        std::fs::write(dir.join(name), b"").unwrap();
+        std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    assert_eq!(missing(Kind::Diagnose, &dir), ["dictate-diagnose", "dictate-diagnose-panel"]);
+    install("dictate-diagnose", 0o755);
+    assert_eq!(missing(Kind::Diagnose, &dir), ["dictate-diagnose-panel"]);
+    install("dictate-diagnose-panel", 0o644);
+    assert_eq!(missing(Kind::Diagnose, &dir), ["dictate-diagnose-panel"], "not a program");
+    install("dictate-diagnose-panel", 0o755);
+    assert!(missing(Kind::Diagnose, &dir).is_empty());
+    assert_eq!(missing(Kind::Palette, &dir).len() + missing(Kind::Actions, &dir).len(), 4);
+    let text = LaunchError::Missing(vec!["dictate-diagnose-panel"]).notice("diagnosis");
+    assert_eq!(text, "Cannot open the diagnosis: dictate-diagnose-panel is not installed. Run scripts/install.sh, or reinstall the package");
+    assert!(LaunchError::Missing(vec!["a", "b"]).notice("diagnosis").contains("a and b are not installed"));
 }

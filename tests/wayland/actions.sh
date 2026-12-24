@@ -13,7 +13,6 @@ OLD='Alter Text zum Ersetzen'
 REPLACED='Ersetzter Text aus dem Panel'
 PANEL=dictate-panel
 
-cp "$UI_LOG" "$D/ui-output.log"
 echo '{"typing": {"output": "paste"}, "actions": {"terminal_classes": ["Alacritty", "XTerm", "xterm", "dictate-test-term"]}}' >"$D/config.json"
 start_ui || bad "actions: start dictate-ui"
 nested_wait 5 grep -q 'connected to the daemon' "$UI_LOG" || bad "actions: ui connects to the daemon"

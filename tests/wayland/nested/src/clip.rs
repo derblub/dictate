@@ -35,6 +35,8 @@
 //!                         und `cancelled`, endet bei `cancelled` oder EOF auf stdin
 //! `clip watch greedy|respect`  Stellvertreter eines Verlaufs: meldet jede neue Auswahl mit ihren Typen und holt den
 //!                         Text sofort ab (`greedy`) bzw. nur ohne `x-kde-passwordManagerHint: secret` (`respect`)
+//! `clip watch again`      reads like `greedy` and once more `CLIP_DELAY_MS` later, like a history whose helper program starts
+//!                         slowly or reads twice
 //! `clip watch-primary`    meldet jede Änderung von PRIMARY (`primary #N: TYPEN` bzw. `primary #N empty`), liest nie
 //!                         einen Inhalt; gezählt wird die Zahl der Meldungen (Prüfung: das Feld der Diagnose bietet
 //!                         beim Fokus nichts an, W4). Die Typen kamen im Test leer an; geprüft wird nur die Zahl
@@ -290,6 +292,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         Some("watch") => {
             let respect = args.get(1).map(String::as_str) == Some("respect");
+            let again = args.get(1).map(String::as_str) == Some("again");
             let mut seen = 0;
             loop {
                 ctx.queue.blocking_dispatch(&mut ctx.state).map_err(|e| e.to_string())?;
@@ -315,6 +318,12 @@ fn run(args: &[String]) -> Result<(), String> {
                 if let Some(t) = types.iter().find(|t| t.starts_with("text/plain")) {
                     let d = ctx.receive(&offer, t)?;
                     say(&format!("stored {t} ({} bytes)", d.len()));
+                    if again {
+                        let ms = std::env::var("CLIP_DELAY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
+                        std::thread::sleep(std::time::Duration::from_millis(ms));
+                        let d = ctx.receive(&offer, t)?;
+                        say(&format!("stored again {t} ({} bytes)", d.len()));
+                    }
                 }
             }
         }
@@ -332,7 +341,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 }
             }
         }
-        _ => return Err("usage: clip types|get MIME|save DIR|offer DIR|watch greedy|respect|watch-primary".into()),
+        _ => return Err("usage: clip types|get MIME|save DIR|offer DIR|watch greedy|respect|again|watch-primary".into()),
     }
     Ok(())
 }
