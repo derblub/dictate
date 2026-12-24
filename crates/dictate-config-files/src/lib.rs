@@ -214,8 +214,10 @@ impl ConfigSet {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Table::new()),
             Err(e) => return Err(format!("reading {}: {e}", self.base.display())),
         };
-        let doc = parse(&text).map_err(|e| self.at(&self.base, &e))?;
-        if doc.contains_key(SCHEMA_KEY) {
+        // the message as it always was for this file, without the line
+        let doc: Table = toml::from_str(&text).map_err(|e: toml::de::Error| self.at(&self.base, &format!("not a valid TOML file ({})", e.message().trim())))?;
+        let named_directly = File::ALL.iter().any(|f| self.base.file_name().is_some_and(|n| n == f.name()));
+        if named_directly && doc.contains_key(SCHEMA_KEY) {
             let e = format!("{SCHEMA_KEY}: this is a file of the new layout; name the {OLD_NAME} of its folder instead (the file itself may be missing)");
             return Err(self.at(&self.base, &e));
         }

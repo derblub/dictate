@@ -331,3 +331,15 @@ fn two_processes_lose_no_change() {
     left.sort();
     assert_eq!(left, ["ai.toml", "ai.toml.lock", OLD_NAME], "no temporary file is left");
 }
+
+/// While nobody has new files, the old one gives the messages it always gave.
+#[test]
+fn the_old_file_alone_reads_as_before() {
+    let (_d, s) = set("old-messages", Some("PRIVATE = = 1\n"));
+    let e = s.compose(Reader::Text).unwrap_err();
+    let said = "PRIVATE = = 1\n".parse::<Table>().unwrap_err().message().trim().to_string();
+    assert_eq!(e, format!("{}: not a valid TOML file ({said})", s.base().display()));
+    // a key that the tools never looked at
+    std::fs::write(s.base(), "schema_version = 2\n[ai]\nmodel = \"m\"\n").unwrap();
+    assert_eq!(s.compose(Reader::Text).unwrap().doc["ai"]["model"].as_str(), Some("m"));
+}
