@@ -483,6 +483,38 @@ fn an_old_address_with_a_query_blocks_only_itself() {
     assert_eq!((c.max_gain_db, c.ai.endpoint.as_str()), (8, "https://llm.example/v1?key=PRIVATE"));
 }
 
+/// The same for a key in the place of a model, wherever a model can stand: an old one stops nothing else, a new one is refused.
+#[test]
+fn an_old_key_in_the_place_of_a_model_blocks_only_itself() {
+    let (old, new) = (concat!("sk", "-ant-PRIVATE-0123456789abcdef"), concat!("sk", "-ant-PRIVATE-fedcba9876543210"));
+    let dir = temp_dir();
+    let base = dir.join("cfg/config.toml");
+    std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+    let text = format!(
+        "[features]\nai = true\nactions = true\n[ai]\nprovider = \"openai\"\nmodel = \"{old}\"\nendpoint = \"https://llm.example/v1\"\n\
+         [ai.mode_models]\nclean = \"{old}\"\n[actions]\nmodel = \"{old}\"\n[palette]\nenabled = true\nmodel = \"{old}\"\n[diagnose]\nenabled = true\nmodel = \"{old}\"\n"
+    );
+    std::fs::write(&base, text).unwrap();
+    let h = Harness::start_at(&base);
+    let r = h.req(r#"{"cmd":"set_config","config":{"max_gain_db":8}}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    let config = h.req(r#"{"cmd":"get_config"}"#)["config"].clone();
+    for (section, field) in
+        [("ai", "ai.model"), ("ai", "ai.mode_models.clean"), ("actions", "actions.model"), ("palette", "palette.model"), ("diagnose", "diagnose.model")]
+    {
+        let mut changed = config[section].clone();
+        match field {
+            "ai.mode_models.clean" => changed["mode_models"]["clean"] = new.into(),
+            _ => changed["model"] = new.into(),
+        }
+        let r = h.req(&serde_json::json!({"cmd": "set_config", "config": {section: changed}}).to_string());
+        let e = r["error"].as_str().unwrap_or_default();
+        assert!(r["ok"] == false && r["field"] == field && e.contains("looks like an API key") && !e.contains("PRIVATE"), "{field}: {r}");
+    }
+    let c = Config::load(Some(&base)).unwrap();
+    assert_eq!((c.max_gain_db, c.ai.model.as_str(), c.actions.model.as_str()), (8, old, old));
+}
+
 /// The old `config.toml` is no substitute for a `dictate.toml` that the running daemon had read and that is gone.
 #[test]
 fn a_running_daemon_does_not_fall_back_from_a_vanished_dictate_file() {

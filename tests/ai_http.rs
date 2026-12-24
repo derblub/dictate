@@ -990,6 +990,9 @@ mod ask_tests {
             AiCfg { preset: "anthropic".into(), provider: "anthropic".into(), endpoint: String::new(), model: "qwen2.5:7b-instruct".into(), ..c.clone() };
         assert!(e(&wrong, None, "x", &opts(5)).contains("is not a Claude model"));
         assert!(rewrite(&wrong, "clean", "x").unwrap_err().to_string().contains("is not a Claude model"));
+        // nor does a key that stands in the place of the model
+        let key = e(&c, Some(concat!("sk", "-ant-PRIVATE")), "x", &opts(5));
+        assert!(key.contains("looks like an API key") && !key.contains("PRIVATE"), "{key}");
         assert!(m.requests().is_empty());
     }
 
