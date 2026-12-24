@@ -797,8 +797,7 @@ impl Diagnose {
                 let d = &o.diagnosis;
                 let tokens = |t: Option<u64>| t.map_or_else(|| "?".to_string(), |n| n.to_string());
                 info!(
-                    "diag send: model {}, round {answers}, {} findings, {} checks, dropped {} findings, {} evidence, {} checks ({} invalid, {} target, {} extra), tokens {} in {} out in {} ms",
-                    o.model,
+                    "diag send: round {answers}, {} findings, {} checks, dropped {} findings, {} evidence, {} checks ({} invalid, {} target, {} extra), tokens {} in {} out in {} ms",
                     d.findings.len(),
                     d.checks.len(),
                     d.dropped.findings,

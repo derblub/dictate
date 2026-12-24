@@ -85,6 +85,16 @@ pub fn builtin_mode(name: &str) -> Option<&'static str> {
     BUILTIN_MODES.iter().find(|(n, _)| *n == name).map(|(_, p)| *p)
 }
 
+/// The mode `name` as a log may name it. The name of a mode of the user is text from the configuration and may be anything,
+/// also an API key pasted in the wrong place.
+pub fn mode_for_log(name: &str) -> &str {
+    if builtin_mode(name).is_some() {
+        name
+    } else {
+        "(own mode)"
+    }
+}
+
 /// Built-in prompts that were replaced by a newer default (mode, old text). A config file that froze one of them
 /// word for word, as the settings window once did, is not a change made by the user: it loads as the current default.
 const SUPERSEDED_MODE_PROMPTS: [(&str, &str); 2] = [

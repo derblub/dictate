@@ -81,8 +81,8 @@
   },
   {
     "reply": {
-      "error": "no_such_key: unknown field `no_such_key`, expected one of `model`, `vad_model`, `language`, `region`, `source`, `max_gain_db`, `threads`, `step_ms`, `commit_silence_ms`, `max_phrase_ms`, `idle_unload_s`, `final_beam_size`, `max_listen_s`, `initial_prompt`, `command_prompt`, `blocklist`, `support_url`, `features`, `overlay`, `typing`, `history`, `vocabulary`, `profiles`, `ai`, `actions`, `palette`, `diagnose`",
-      "field": "no_such_key",
+      "error": "unknown setting, expected one of `model`, `vad_model`, `language`, `region`, `source`, `max_gain_db`, `threads`, `step_ms`, `commit_silence_ms`, `max_phrase_ms`, `idle_unload_s`, `final_beam_size`, `max_listen_s`, `initial_prompt`, `command_prompt`, `blocklist`, `support_url`, `features`, `overlay`, `typing`, `history`, `vocabulary`, `profiles`, `ai`, `actions`, `palette`, `diagnose`",
+      "field": "",
       "ok": false
     },
     "request": {

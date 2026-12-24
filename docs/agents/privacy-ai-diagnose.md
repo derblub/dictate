@@ -20,8 +20,12 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
   [configuration.md](../interfaces/configuration.md)). Gelesen und geschrieben wird nur über `dictate-config-files`
   (`ConfigSet`), `ai.toml` nur über `dictate_ai::file::update`: Sperre, neu lesen, prüfen, 0600, atomar, nie durch einen
   Link. Fehlertexte nennen Datei, Zeile und Feld, nie einen Text aus der Datei
-  (ein falsch eingefügter Schlüssel stünde sonst in Antwort und Journal): Zahlen dürfen darin stehen, Namen von Schlüsseln
-  und Modi nur über `dictate_ai_config::shown_name`, Fehler von serde nur über `serde_message`.
+  (ein falsch eingefügter Schlüssel stünde sonst in Antwort und Journal): Zahlen dürfen darin stehen, Namen von Modi nur über
+  `dictate_ai_config::shown_name` (am Feld `shown_mode`), Fehler von serde nur über `refused`. Eine unbekannte Einstellung wird
+  nie genannt, nur Abschnitt, Zeile und der wahrscheinlich gemeinte Name (`unknown_key`). Die Werkzeuge lesen ihre Abschnitte
+  über `dictate_ai_config::section` und melden wortgleich mit dem Diktat (`tests/*_config_agreement.rs`).
+- Dasselbe gilt für das Log auf jeder Stufe: kein Modellname der KI, kein Name eines eigenen Modus (`mode_for_log`), kein
+  Projektordner, kein Pfad aus `api_key_file`. Ausnahme ist das Diktat mit Sprachmodell und Mikrofon (aus einer Liste gewählt).
 
 - **Diktat nie loggen** (auch nicht mit `DICTATE_DEBUG`): weder Rohtext noch korrigierten oder eingefügten Text, weder
   Zwischenstände noch Antworten der KI-Korrektur; im Log nur Zeichen- und Wortzahlen, Zeiten, Engine, Fensterklasse.

@@ -332,14 +332,52 @@ fn two_processes_lose_no_change() {
     assert_eq!(left, ["ai.toml", "ai.toml.lock", OLD_NAME], "no temporary file is left");
 }
 
-/// While nobody has new files, the old one gives the messages it always gave.
+/// While nobody has new files, the old one is read as ever; a line that is no TOML is named by its number.
 #[test]
 fn the_old_file_alone_reads_as_before() {
     let (_d, s) = set("old-messages", Some("PRIVATE = = 1\n"));
     let e = s.compose(Reader::Text).unwrap_err();
     let said = "PRIVATE = = 1\n".parse::<Table>().unwrap_err().message().trim().to_string();
-    assert_eq!(e, format!("{}: not a valid TOML file ({said})", s.base().display()));
+    assert_eq!(e, format!("{}: not a valid TOML file (line 1: {said})", s.base().display()));
     // a key that the tools never looked at
     std::fs::write(s.base(), "schema_version = 2\n[ai]\nmodel = \"m\"\n").unwrap();
     assert_eq!(s.compose(Reader::Text).unwrap().doc["ai"]["model"].as_str(), Some("m"));
+}
+
+/// The line of a key in the file it stands in, whatever its place in the old shape.
+#[test]
+fn the_line_of_a_key_is_the_one_in_its_own_file() {
+    let (_dir, s) = set("lines", Some(OLD));
+    let line = |s: &ConfigSet, reader: Reader, path: &[&str]| s.compose(reader).unwrap().line_of(path);
+    let old = |key: &str| OLD.lines().position(|l| l.starts_with(key)).map(|i| i + 1);
+    let paths: [(&[&str], &str); 7] = [
+        (&["threads"], "threads"),
+        (&["ai", "modes", "mine"], "mine"),
+        (&["actions", "terminal_classes"], "terminal_classes"),
+        (&["features", "actions"], "actions"),
+        (&["typing"], "[typing]"),
+        (&["diagnose", "ping_targets", "0", "address"], "address"),
+        (&["palette", "enabled"], "enabled"),
+    ];
+    for (path, key) in paths {
+        assert!(old(key).is_some() && line(&s, Reader::Dictation, path) == old(key), "{path:?}");
+    }
+    for path in [&["nothing"][..], &["ai", "nothing"], &["threads", "0"], &["diagnose", "ping_targets", "1"], &["diagnose", "ping_targets", "x"], &[]] {
+        assert_eq!(line(&s, Reader::Dictation, path), None, "{path:?}");
+    }
+
+    put(&s, File::Ai, "schema_version = 2\n\n[modes]\nmine = \"x\"\n");
+    put(&s, File::Actions, "schema_version = 2\nenabled = true\n[ai]\nmodel = \"m\"\n");
+    assert_eq!(line(&s, Reader::Actions, &["ai", "modes", "mine"]), Some(4));
+    assert_eq!(line(&s, Reader::Actions, &["features", "actions"]), Some(2));
+    assert_eq!(line(&s, Reader::Actions, &["actions", "model"]), Some(4));
+    assert_eq!(line(&s, Reader::Actions, &["actions", "terminal_classes", "0"]), old("terminal_classes"));
+    put(&s, File::Dictate, "schema_version = 2\n\n[typing]\nterminal_classes = [\n  \"foot\",\n  \"kitty\",\n]\n");
+    assert_eq!(line(&s, Reader::Actions, &["actions", "terminal_classes", "1"]), Some(6));
+    assert_eq!(line(&s, Reader::Dictation, &["typing"]), Some(3));
+    // a file that this reader does not read has no line
+    assert_eq!(line(&s, Reader::Dictation, &["actions", "model"]), None);
+    assert!(!format!("{:?}", ConfigSet::of(s.base()).compose(Reader::Actions).unwrap().texts).contains("kitty"));
+    // Windows line ends and a byte order mark
+    assert_eq!(line_of("\u{feff}a = 1\r\n\r\nb.c = 2\r\n", &["b", "c"]), Some(3));
 }

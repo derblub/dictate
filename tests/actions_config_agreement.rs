@@ -58,11 +58,9 @@ fn same(toml: &str) {
             }
         }
         (Err(d), Err(a)) => {
-            // the program names the field of a failed check as dictation does; for a value of the wrong type only the
-            // section (dictation names the field)
-            let field = d.downcast_ref::<dictate::config::ConfigError>().map(|e| e.field.clone()).unwrap_or_default();
-            let section = field.split(['.', '[']).next().unwrap_or_default().to_string();
-            assert!(a.starts_with(&format!("{field}: ")) || (!section.is_empty() && a.starts_with(&section)), "{toml}: dictation {d:#}, program {a}");
+            // the program names the field, or the line of an unknown setting, in the words of dictation
+            let e = d.downcast_ref::<dictate::config::ConfigError>().unwrap_or_else(|| panic!("{toml}: dictation refused it with {d:#}"));
+            assert_eq!(a, e.to_string(), "{toml}");
         }
         (d, a) => panic!("{toml}: dictation {:?}, program {:?}", d.map(|_| ()), a.map(|_| ())),
     }

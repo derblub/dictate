@@ -43,7 +43,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             .map(|k| app.err(k))
             .collect();
     // Fehler je Modus-Modell (`ai.mode_models.<name>`), vor dem veränderlichen Zugriff auf die Einstellungen
-    let mode_model_errs: Vec<Option<String>> = app.edited.ai.modes.iter().map(|(n, _)| app.err(&format!("ai.mode_models.{n}"))).collect();
+    let mode_model_errs: Vec<Option<String>> = app.edited.ai.modes.iter().map(|(n, _)| app.err(&app.edited.ai.mode_model_field(n))).collect();
     let models = app.ai_models.clone();
     let mut refresh = false;
     // Das Preset wirkt auch auf `actions.model` und vergleicht mit dem gespeicherten Stand: nach der Seite anwenden

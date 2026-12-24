@@ -612,23 +612,24 @@ fn read_key(path: &str) -> Result<String, AiError> {
         None => path.into(),
     };
     let full: std::path::PathBuf = full;
-    // the key itself in place of the path of its file must not end up in a message
-    let shown = match path.starts_with('/') || path.starts_with("~/") {
-        true => full.display().to_string(),
-        false => "(ai.api_key_file: must be a path that starts with / or ~/)".into(),
+    // never the path itself: it may be the key, and a key can begin with a slash like a path
+    const FILE: &str = "the file named in ai.api_key_file";
+    let unreadable = |e: std::io::Error| {
+        let hint = if e.kind() == std::io::ErrorKind::PermissionDenied { "" } else { "; the setting takes the path of the file with the key, not the key" };
+        AiError::other(format!("cannot read {FILE}: {e}{hint}"))
     };
-    let meta = std::fs::metadata(&full).map_err(|e| AiError::other(format!("cannot read API key file {shown}: {e}")))?;
+    let meta = std::fs::metadata(&full).map_err(unreadable)?;
     if !meta.is_file() {
-        return Err(AiError::other(format!("API key file {shown} is not a regular file")));
+        return Err(AiError::other(format!("{FILE} is not a regular file")));
     }
     let mode = meta.permissions().mode() & 0o777;
     if mode & 0o077 != 0 {
-        return Err(AiError::other(format!("API key file {shown} is accessible by others (mode {mode:04o}), run chmod 600")));
+        return Err(AiError::other(format!("{FILE} is accessible by others (mode {mode:04o}), run chmod 600 on it")));
     }
-    let key = std::fs::read_to_string(&full).map_err(|e| AiError::other(format!("cannot read API key file {shown}: {e}")))?;
+    let key = std::fs::read_to_string(&full).map_err(unreadable)?;
     let key = key.trim().to_string();
     if key.is_empty() {
-        return Err(AiError::other(format!("API key file {shown} is empty")));
+        return Err(AiError::other(format!("{FILE} is empty")));
     }
     Ok(key)
 }
@@ -1037,7 +1038,7 @@ fn rewrite_impl(cfg: &AiCfg, model: &str, mode: &str, text: &str, cancel: Option
     // Ein Zeilenumbruch am Ende (Sprachbefehl „neue Zeile“) bleibt erhalten
     let trailing = text.len() - text.trim_end_matches('\n').len();
     out.push_str(&"\n".repeat(trailing));
-    tracing::debug!("ai {mode}: {} -> {} chars", text.chars().count(), out.chars().count());
+    tracing::debug!("ai {}: {} -> {} chars", dictate_ai_config::mode_for_log(mode), text.chars().count(), out.chars().count());
     Ok(out)
 }
 
@@ -1384,11 +1385,11 @@ fn call_anthropic(req: &ChatReq, send: &dyn Fn(Value) -> Result<Raw, AiError>) -
         match send(anthropic_body(req, t, caps)) {
             Ok(v) => {
                 if t != first {
-                    tracing::info!("ai: model {model} needs thinking setting {t:?}");
+                    tracing::info!("ai: the model needs thinking setting {t:?}");
                     learn(model, t);
                 }
                 if caps != first_caps {
-                    tracing::info!("ai: model {model} needs tool setting {caps:?}");
+                    tracing::info!("ai: the model needs tool setting {caps:?}");
                     if let Ok(mut m) = learned_tool_caps().lock() {
                         m.insert(model.trim().to_string(), caps);
                     }
@@ -1422,7 +1423,7 @@ fn call_openai(req: &ChatReq, send: &dyn Fn(Value) -> Result<Raw, AiError>) -> R
         match send(openai_body(req, param)) {
             Ok(v) => {
                 if param != first {
-                    tracing::info!("ai: model {} needs {}", req.model, param.field());
+                    tracing::info!("ai: the model needs {}", param.field());
                     if let Ok(mut m) = learned_token_param().lock() {
                         m.insert(req.model.trim().to_string(), param);
                     }
@@ -1735,13 +1736,12 @@ mod tests {
     /// The key itself in the place of the path of its file: the message says what is wrong and does not repeat it.
     #[test]
     fn a_key_in_place_of_its_file_is_not_repeated() {
-        for pasted in [concat!("sk", "-KEYMARKER0123456789abcdefghijklmnop"), "KEYMARKER/0123456789+abcdefghijklmnop=="] {
+        for pasted in [concat!("sk", "-KEYMARKER0123456789abcdefghijklmnop"), "KEYMARKER/0123456789+abcdefghijklmnop==", "/KEYMARKER+0/x==", "~/KEYMARKER"] {
             let e = read_key(pasted).unwrap_err();
             let all = format!("{e} | {e:?} | {} | {}", e.event_message(), e.client_text());
-            assert!(!all.contains("KEYMARKER") && all.contains("ai.api_key_file"), "{all}");
+            assert!(!all.contains("KEYMARKER") && all.contains("ai.api_key_file: No such file") && all.contains("not the key"), "{all}");
         }
-        // a path is named, so a user finds the file
-        assert!(read_key("/nonexistent/key").unwrap_err().to_string().contains("/nonexistent/key"));
+        assert_eq!(read_key("/").unwrap_err().to_string(), "the file named in ai.api_key_file is not a regular file");
     }
 
     #[test]

@@ -28,37 +28,36 @@
 //! model override of `text.toml` ([`dictate_config_files::ConfigSet`], block 12). The file form of the modes (`[ai.modes]`
 //! as changes to the built-in modes, `ai.removed_modes`, superseded built-in prompts) is read by the same function as in `dictate-config`
 //! ([`dictate_ai::expand_modes`]), and the same checks apply ([`dictate_ai::AiCfg::check`]), so both programs see the
-//! same modes; [`dictate_ai::ai_from_value`] does both and is shared with `dictate-actions`. The other sections of the
+//! same modes; [`dictate_ai::ai_section`] does both and is shared with `dictate-actions`. The other sections of the
 //! file are not read.
 
-use dictate_ai::AiCfg;
+use dictate_ai::{AiCfg, LineOf};
 use dictate_config_files::{ConfigSet, Reader};
 use std::path::Path;
 
 /// Reads the AI settings of the set that `path` names. Without a file or a section the defaults apply, as in the daemon.
 /// The model of `text.toml` takes the place of the default model; a model of a mode (`mode_models`) still wins. Errors name
-/// the file and the field or the line and repeat nothing that stands in the file ([`dictate_ai::ai_from_value`]).
+/// the file and the field or the line and repeat nothing that stands in the file ([`dictate_ai::ai_section`]).
 pub fn load(path: &Path) -> Result<AiCfg, String> {
     let set = ConfigSet::of(path);
     let c = set.compose(Reader::Text)?;
-    let mut ai = from_table(&c.doc).map_err(|e| format!("{}: {e}", set.home_of(&e).display()))?;
+    let mut ai = from_table(&c.doc, &|key| c.line_of(key)).map_err(|e| format!("{}: {e}", set.home_of(&e).display()))?;
     if !c.text_model.trim().is_empty() {
         ai.model = c.text_model;
     }
     Ok(ai)
 }
 
-/// [`load`] on the text of a file: the section `[ai]` through [`dictate_ai::ai_from_value`], the one reader of the
+/// [`load`] on the text of a file: the section `[ai]` through [`dictate_ai::ai_section`], the one reader of the
 /// section for the separate programs (phase 1, block 9).
 pub fn from_toml(text: &str) -> Result<AiCfg, String> {
-    // `message()` instead of `Display`: the latter quotes the line of the file
-    let doc: toml::Table = toml::from_str(text).map_err(|e| format!("not a valid TOML file ({})", e.message().trim()))?;
-    from_table(&doc)
+    from_table(&dictate_config_files::parse(text)?, &|key| dictate_config_files::line_of(text, key))
 }
 
-fn from_table(doc: &toml::Table) -> Result<AiCfg, String> {
+/// `line_of`: the line of a key in the file that `doc` comes from.
+fn from_table(doc: &toml::Table, line_of: LineOf) -> Result<AiCfg, String> {
     let section = doc.get("ai").map(serde_json::to_value).transpose().map_err(|e| format!("ai: {e}"))?;
-    dictate_ai::ai_from_value(section)
+    dictate_ai::ai_section(section, line_of)
 }
 
 #[cfg(test)]
@@ -87,11 +86,11 @@ mod tests {
         let e = from_toml("[ai]\ntimeout_ms = 5\n").unwrap_err();
         assert!(e.starts_with("ai.timeout_ms: "), "{e}");
         let e = from_toml("[ai]\nsecret_value_xyz = 1\n").unwrap_err();
-        assert!(e.starts_with("ai: unknown field"), "{e}");
+        assert!(e.starts_with("ai: unknown setting (line 2), expected one of ") && !e.contains("secret_value"), "{e}");
         let e = from_toml("[ai\nkey = \"value_in_file\"").unwrap_err();
         assert!(!e.contains("value_in_file"), "{e}");
         let e = from_toml("[ai]\ntimeout_ms = \"value_in_file\"\n").unwrap_err();
-        assert!(e.starts_with("ai: a key has a value of the wrong type"), "{e}");
+        assert_eq!(e, "ai.timeout_ms: invalid type: string, expected u64");
         let e = from_toml("[ai]\nmodes = { clean = 1 }\n").unwrap_err();
         assert!(!e.contains("clean = 1"), "{e}");
     }

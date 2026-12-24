@@ -1085,7 +1085,7 @@ fn reports_and_probe_output_never_reach_the_log(via: Via) {
     h.wait_until("Log", || String::from_utf8_lossy(&LOG.lock().unwrap()).contains("diag copy"));
     let log = String::from_utf8_lossy(&LOG.lock().unwrap()).to_string();
     assert!(log.contains("diag probe kernel_info: ok") && log.contains("diag collect last_crash: round 1"), "der Mitschnitt funktioniert nicht: {log}");
-    assert!(log.contains("diag send: model mock-model, round 1, 1 findings, 2 checks, dropped 0 findings, 0 evidence, 1 checks"), "{log}");
+    assert!(log.contains("diag send: round 1, 1 findings, 2 checks, dropped 0 findings, 0 evidence, 1 checks"), "{log}");
     assert!(log.contains("tokens 10 in 5 out"), "{log}");
     for marker in [
         "markerversion",

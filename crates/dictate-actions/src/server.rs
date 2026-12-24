@@ -496,6 +496,14 @@ fn ask_streamed(
     (r, writer.join().unwrap_or_default())
 }
 
+/// The name of an action for the log: an AI mode of the user has a name from the configuration (`mode_for_log`).
+fn for_log(action: &str) -> String {
+    match action.strip_prefix("mode:") {
+        Some(mode) => format!("mode:{}", dictate_ai::mode_for_log(mode)),
+        None => action.to_string(),
+    }
+}
+
 /// `act_run`: an action on the kept session. Checks switch, target and block against the settings of the moment, calls
 /// the AI (modes through `rewrite_as`, else `ask`) and keeps the result for `act_result`. If the client hangs up during
 /// the call, it is cancelled.
@@ -583,7 +591,7 @@ fn act_run(id: &str, action: &str, a: &Actions, peer: &dyn Fn() -> Option<UnixSt
             let result = ActResult { action: act.name.clone(), output: act.output, text: text.clone(), truncated };
             if !a.store.finish_run(id, ticket.seq, Some(result)) {
                 // cancelled, replaced or cleared meanwhile
-                info!("act run {}: cancelled after {ms} ms", act.name);
+                info!("act run {}: cancelled after {ms} ms", for_log(&act.name));
                 return cancelled();
             }
             let mut reply = data(json!({"text": text.as_str(), "output": act.output.as_str(), "truncated": truncated}));
@@ -604,8 +612,8 @@ fn act_run(id: &str, action: &str, a: &Actions, peer: &dyn Fn() -> Option<UnixSt
                 }
             }
             info!(
-                "act run {} with {model}: {} -> {chars} chars{} in {ms} ms{streamed}{marked}",
-                act.name,
+                "act run {}: {} -> {chars} chars{} in {ms} ms{streamed}{marked}",
+                for_log(&act.name),
                 ticket.chars,
                 if truncated { " (truncated)" } else { "" }
             );
@@ -613,12 +621,12 @@ fn act_run(id: &str, action: &str, a: &Actions, peer: &dyn Fn() -> Option<UnixSt
         }
         Err(AiError::Cancelled) => {
             a.store.finish_run(id, ticket.seq, None);
-            info!("act run {}: cancelled after {ms} ms", act.name);
+            info!("act run {}: cancelled after {ms} ms", for_log(&act.name));
             cancelled()
         }
         Err(e) => {
             a.store.finish_run(id, ticket.seq, None);
-            info!("act run {} with {model}: failed after {ms} ms", act.name);
+            info!("act run {}: failed after {ms} ms", for_log(&act.name));
             err(match e {
                 AiError::Timeout(t) => format!("AI timeout after {} s", t.div_ceil(1000)),
                 // never server text to the panel (as `pal_ask`): another endpoint could otherwise write anything into it

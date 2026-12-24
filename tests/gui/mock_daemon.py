@@ -280,7 +280,8 @@ def validate(c):
             return f"actions.terminal_classes[{i}]: must not be empty", f"actions.terminal_classes[{i}]"
     for name, text in sorted(a.get("prompts", {}).items()):
         if name not in ACTION_NAMES:
-            return f"actions.prompts: unknown action \"{name}\" (known: {', '.join(ACTION_NAMES)})", "actions.prompts"
+            known = ", ".join(f"`{n}`" for n in ACTION_NAMES)
+            return f"actions.prompts: unknown action, expected one of {known}", "actions.prompts"
         if not text.strip():
             return f"actions.prompts.{name}: must not be empty", f"actions.prompts.{name}"
     bad = validate_palette(c) or validate_diagnose(c)

@@ -34,7 +34,12 @@ All notable changes to this project are documented here. The format follows
 - An API key pasted in the wrong place of the configuration is no longer repeated in a message. A broken `config.toml` made the
   answer to a reload and the journal show the whole line, a wrong value was quoted, and so was the content of
   `ai.api_key_file` when it was the key instead of the path of its file. The messages now name the field or the number of the
-  line, and a model, preset or mode that does not fit is no longer repeated.
+  line, and a model, preset or mode that does not fit is no longer repeated. The log no longer names the AI model, an own
+  mode or a project folder either: a key pasted in the field of the model stood there with every text action and every
+  question to the palette. Such a key still goes to the configured server as the name of the model, so replace it there.
+- A mistyped setting is easier to find: the message names its section, its line and the setting that was probably meant.
+  `dictate-text`, `dictate-actions`, `dictate-palette` and `dictate-diagnose` now name the line and the field in
+  `config.toml` as dictation does.
 - The package `dictate-cpu` builds again: the features `gui` and `ui` no longer exist, the recipe asked for them.
 - While `dictate.service` crashes in a loop, the Linux diagnosis keeps running (`RestartMode=direct`, systemd 254 or newer;
   copy `systemd/dictate.service` again). Stopping or restarting dictation by hand still ends it and deletes its report.

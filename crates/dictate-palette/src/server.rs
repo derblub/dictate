@@ -340,7 +340,6 @@ fn pal_ask(input: SecretText, context: Option<SecretText>, env: SessionEnv, cfg:
     drop(context);
     let cancel: CancelFlag = Arc::new(AtomicBool::new(false));
     let _watch = Watch::start(peer(), cancel.clone(), None);
-    let model = cfg.palette.model_for(&cfg.ai).to_string();
     let started = Instant::now();
     let asked = ask_intent(&cfg.ai, &cfg.palette, input.as_str(), &cancel);
     let ms = started.elapsed().as_millis();
@@ -352,13 +351,13 @@ fn pal_ask(input: SecretText, context: Option<SecretText>, env: SessionEnv, cfg:
     drop(input);
     match resolved {
         Ok((intent, Ok(candidates))) => {
-            info!("pal ask with {model}: {} -> {} candidates in {ms} ms", intent.name(), candidates.len());
+            info!("pal ask: {} -> {} candidates in {ms} ms", intent.name(), candidates.len());
             let mut v = json!({"intent": intent, "candidates": candidates});
             prepared.prefs.add_to(&mut v);
             data(v)
         }
         Ok((intent, Err(e))) => {
-            info!("pal ask with {model}: {} without target in {ms} ms", intent.name());
+            info!("pal ask: {} without target in {ms} ms", intent.name());
             err(e.to_string())
         }
         Err(AskError::Ai(dictate_ai::AiError::Cancelled)) => {
@@ -379,7 +378,7 @@ fn pal_ask(input: SecretText, context: Option<SecretText>, env: SessionEnv, cfg:
                 AskError::Empty | AskError::TooLong(_) => "bad input",
                 AskError::Blocked(_) => "blocked",
             };
-            info!("pal ask with {model}: {kind} after {ms} ms");
+            info!("pal ask: {kind} after {ms} ms");
             err(e.to_string())
         }
     }

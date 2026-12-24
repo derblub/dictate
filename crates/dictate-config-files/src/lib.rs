@@ -137,6 +137,24 @@ pub struct Composed {
     /// `[ai] model` of `text.toml`; empty = no override (only for [`Reader::Text`])
     pub text_model: String,
     present: Vec<File>,
+    texts: Texts,
+}
+
+/// The files as they were read (`None`: the old one), for [`Composed::line_of`]. They hold what the document leaves out,
+/// comments and broken values, so they are never printed; two sets are equal when their documents are.
+#[derive(Clone, Default)]
+struct Texts(Vec<(Option<File>, String)>);
+
+impl std::fmt::Debug for Texts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "({} files)", self.0.len())
+    }
+}
+
+impl PartialEq for Texts {
+    fn eq(&self, _: &Texts) -> bool {
+        true
+    }
 }
 
 impl Composed {
@@ -144,6 +162,62 @@ impl Composed {
     pub fn has(&self, file: File) -> bool {
         self.present.contains(&file)
     }
+
+    /// The line of the key at `path` of [`Composed::doc`] (an entry of a list by its number) in the file it comes from.
+    pub fn line_of(&self, path: &[&str]) -> Option<usize> {
+        let (file, there) = place(path, &|f| self.has(f));
+        let (_, text) = self.texts.0.iter().find(|(f, _)| *f == file)?;
+        line_of(text, &there)
+    }
+}
+
+/// Where the key at `path` of the old shape stands when the files `has` exist: the file (`None`: the old one) and its path
+/// there. The counterpart of [`to_old_shape`].
+fn place<'a>(path: &[&'a str], has: &dyn Fn(File) -> bool) -> (Option<File>, Vec<&'a str>) {
+    let old = |file: Option<File>| (file, path.to_vec());
+    let dictation = has(File::Dictate).then_some(File::Dictate);
+    match path {
+        ["features", "actions"] if has(File::Actions) => (Some(File::Actions), vec!["enabled"]),
+        ["features", "actions"] => old(None),
+        // its own home, whatever its place in the old shape
+        ["actions", rest @ ..] if rest.first() == Some(&"terminal_classes") => match dictation {
+            Some(f) => (Some(f), ["typing"].into_iter().chain(rest.iter().copied()).collect()),
+            None => old(None),
+        },
+        [section, rest @ ..] => match SECTIONS.into_iter().find(|f| f.section() == Some(section)) {
+            Some(f) if !has(f) => old(None),
+            Some(f) if f != File::Ai && rest == ["model"] => (Some(f), vec!["ai", "model"]),
+            Some(f) => (Some(f), rest.to_vec()),
+            None => old(dictation),
+        },
+        [] => old(dictation),
+    }
+}
+
+/// The line of the key at `path` (an entry of a list by its number) in the TOML file `text`.
+pub fn line_of(text: &str, path: &[&str]) -> Option<usize> {
+    use toml::de::{DeTable, DeValue};
+    let doc = DeTable::parse(text).ok()?;
+    let (first, rest) = path.split_first()?;
+    let entry = |t: &DeTable, key: &str| t.iter().find(|(k, _)| k.get_ref().as_ref() == key).map(|(k, _)| k.span().start);
+    let mut start = entry(doc.get_ref(), first)?;
+    let mut value = doc.get_ref().get(*first)?;
+    for step in rest {
+        (start, value) = match value.get_ref() {
+            DeValue::Table(t) => (entry(t, step)?, t.get(*step)?),
+            DeValue::Array(a) => {
+                let v = a.get(step.parse::<usize>().ok()?)?;
+                (v.span().start, v)
+            }
+            _ => return None,
+        };
+    }
+    line_at(text, start)
+}
+
+/// The number of the line that holds the byte `at`.
+fn line_at(text: &str, at: usize) -> Option<usize> {
+    text.get(..at).map(|before| before.matches('\n').count() + 1)
 }
 
 /// Where the configuration of one installation is.
@@ -184,19 +258,12 @@ impl ConfigSet {
         self.path(File::Dictate).filter(|_| self.has(File::Dictate)).unwrap_or_else(|| self.base.clone())
     }
 
-    /// The file that holds the key `field` (`actions.timeout_ms`), for messages.
+    /// The file that holds the key `field` (`actions.timeout_ms`), for messages. What follows a colon does not count.
     pub fn home_of(&self, field: &str) -> PathBuf {
-        if field.starts_with("actions.terminal_classes") {
-            // its own home, whatever its place in the old shape
-            return self.dictation_file();
-        }
-        let root = field.split(['.', '[', ':']).next().unwrap_or_default();
-        match SECTIONS.into_iter().find(|f| f.section() == Some(root)) {
-            Some(f) if self.has(f) => self.path(f).unwrap_or_else(|| self.base.clone()),
-            Some(_) => self.base.clone(),
-            None if field.starts_with("features.actions") && self.has(File::Actions) => self.base.with_file_name(File::Actions.name()),
-            None => self.dictation_file(),
-        }
+        let field = field.split(':').next().unwrap_or_default();
+        let path: Vec<&str> = field.split(['.', '[']).collect();
+        let (file, _) = place(&path, &|f| self.has(f));
+        file.and_then(|f| self.path(f)).unwrap_or_else(|| self.base.clone())
     }
 
     /// The text of a new file, `None` if it is missing.
@@ -207,21 +274,20 @@ impl ConfigSet {
         }
     }
 
-    /// The old file as a table, or `text` in its place.
-    fn read_old(&self, text: Option<&str>) -> Result<Table, String> {
+    /// The old file as a table and its text, or `text` in its place.
+    fn read_old(&self, text: Option<&str>) -> Result<(Table, String), String> {
         let text = match text.map_or_else(|| std::fs::read_to_string(&self.base), |t| Ok(t.to_string())) {
             Ok(t) => t,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Table::new()),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok((Table::new(), String::new())),
             Err(e) => return Err(format!("reading {}: {e}", self.base.display())),
         };
-        // the message as it always was for this file, without the line
-        let doc: Table = toml::from_str(&text).map_err(|e: toml::de::Error| self.at(&self.base, &format!("not a valid TOML file ({})", e.message().trim())))?;
+        let doc = parse(&text).map_err(|e| self.at(&self.base, &e))?;
         let named_directly = File::ALL.iter().any(|f| self.base.file_name().is_some_and(|n| n == f.name()));
         if named_directly && doc.contains_key(SCHEMA_KEY) {
             let e = format!("{SCHEMA_KEY}: this is a file of the new layout; name the {OLD_NAME} of its folder instead (the file itself may be missing)");
             return Err(self.at(&self.base, &e));
         }
-        Ok(doc)
+        Ok((doc, text))
     }
 
     fn at(&self, path: &Path, e: &str) -> String {
@@ -239,6 +305,7 @@ impl ConfigSet {
         let text_of = |f: Option<File>| replaced.filter(|(r, _)| *r == f).map(|(_, text)| text);
         let present: Vec<File> = File::ALL.into_iter().filter(|f| self.has(*f) || text_of(Some(*f)).is_some()).collect();
         let has = |f: File| present.contains(&f);
+        let texts = std::cell::RefCell::new(Vec::new());
         let new = |f: File| -> Result<Option<Table>, String> {
             if !has(f) || !reader.reads().contains(&f) {
                 return Ok(None);
@@ -248,12 +315,19 @@ impl ConfigSet {
                 None => self.read(f)?.unwrap_or_default(),
             };
             let path = self.path(f).unwrap_or_default();
-            parse(&text).and_then(|t| to_old_shape(f, t)).map(Some).map_err(|e| self.at(&path, &e))
+            let table = parse(&text).and_then(|t| to_old_shape(f, t)).map_err(|e| self.at(&path, &e))?;
+            texts.borrow_mut().push((Some(f), text));
+            Ok(Some(table))
         };
-        let mut old = if reader.falls_back().iter().all(|f| has(*f)) { Table::new() } else { self.read_old(text_of(None))? };
+        let mut old = Table::new();
+        if !reader.falls_back().iter().all(|f| has(*f)) {
+            let (table, text) = self.read_old(text_of(None))?;
+            old = table;
+            texts.borrow_mut().push((None, text));
+        }
         let mut out = Composed { present: present.clone(), ..Composed::default() };
         if present.is_empty() {
-            out.doc = old;
+            (out.doc, out.texts) = (old, Texts(texts.take()));
             return Ok(out);
         }
 
@@ -288,13 +362,13 @@ impl ConfigSet {
         if let Some(t) = new(File::Text)? {
             out.text_model = t.get("model").and_then(Value::as_str).unwrap_or_default().to_string();
         }
-        out.doc = doc;
+        (out.doc, out.texts) = (doc, Texts(texts.take()));
         Ok(out)
     }
 
     /// The values that `file` would start with: its keys in the old file, in the new shape. Comments stay in the old file.
     pub fn seed(&self, file: File) -> Result<Table, String> {
-        let mut old = self.read_old(None)?;
+        let (mut old, _) = self.read_old(None)?;
         let mut out = Table::new();
         out.insert(SCHEMA_KEY.into(), Value::Integer(SCHEMA_VERSION));
         let switch = take_in(&mut old, "features", "actions");
@@ -328,7 +402,7 @@ impl ConfigSet {
 /// `message()` instead of `Display`: the latter quotes the line of the file. The number of the line is enough to find it.
 pub fn parse(text: &str) -> Result<Table, String> {
     toml::from_str(text).map_err(|e: toml::de::Error| {
-        let line = e.span().and_then(|s| text.get(..s.start)).map(|before| format!("line {}: ", before.matches('\n').count() + 1));
+        let line = e.span().and_then(|s| line_at(text, s.start)).map(|n| format!("line {n}: "));
         format!("not a valid TOML file ({}{})", line.unwrap_or_default(), e.message().trim())
     })
 }

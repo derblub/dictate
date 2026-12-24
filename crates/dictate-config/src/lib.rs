@@ -55,7 +55,7 @@ pub const SCHEMA: u32 = 2;
 
 /// Fehler beim Lesen oder Prüfen der Konfiguration, mit Feldpfad (`ai.timeout_ms`, `profiles[0].name`; leer = Datei).
 /// Neither part repeats what the file says: an API key pasted in the wrong place would otherwise end up in a reply and in
-/// the journal. A number may stand in the message, a name only as `shown_name` gives it.
+/// the journal. A number may stand in the message, the name of a mode only as `shown_name` gives it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConfigError {
     pub field: String,
@@ -76,23 +76,6 @@ impl std::error::Error for ConfigError {}
 
 fn err<T>(field: impl Into<String>, msg: impl Into<String>) -> Result<T, ConfigError> {
     Err(ConfigError { field: field.into(), msg: msg.into() })
-}
-
-/// The path of a field for a message, every name in it as [`shown_name`] gives it.
-fn shown_path(path: &serde_path_to_error::Path) -> String {
-    use serde_path_to_error::Segment;
-    let mut out = String::new();
-    for segment in path {
-        match segment {
-            Segment::Seq { index } => out.push_str(&format!("[{index}]")),
-            Segment::Map { key } | Segment::Enum { variant: key } => {
-                out.push_str(if out.is_empty() { "" } else { "." });
-                out.push_str(shown_name(key));
-            }
-            Segment::Unknown => out.push_str(if out.is_empty() { "?" } else { ".?" }),
-        }
-    }
-    out
 }
 
 /// Hauptschalter je Feature.
@@ -187,13 +170,13 @@ pub use dictate_finish::{ProfileCfg, Region};
 // The AI configuration, the provider presets and the fixed prompts live in the leaf crate `dictate-ai-config` (phase 1,
 // block 3c, split from `dictate-ai` in block 8: this crate must not link the provider client and its network crates); the
 // old paths stay.
-use dictate_ai_config::shown_name;
 pub use dictate_ai_config::{
     ai_preset, builtin_mode, call_timeout_ms, formality_line, is_superseded_mode_prompt, length_budget_note, parse_endpoint, refine_max_chars,
     refine_target_chars, with_guard, with_length_budget, AiCfg, AiPreset, Endpoint, ADDRESS_AUTO, AI_PRESETS, ANTHROPIC_DEFAULT_MODEL, ASK_FRAME,
     BUDGET_STATED_PERCENT, BUILTIN_MODES, FORMALITY, INPUT_GUARD, OLLAMA_DEFAULT_MODEL, PROMPT_CLEAN, PROMPT_EMAIL, PROMPT_REFINE, PROMPT_TO_DE, PROMPT_TO_EN,
     REFINE_GROWTH, REFINE_HARD_PERCENT, REFINE_MODE,
 };
+use dictate_ai_config::{refused, unknown_key, LineOf, Step};
 
 // The catalogue of the built-in text actions, the default prompts of `actions.prompts` and the bounds of `[actions]` live in
 // `dictate-ai-config` (phase 1, block 9), so the program `dictate-actions` reads them without linking this crate; the old
@@ -928,11 +911,11 @@ impl Config {
             };
         }
         let own = set.has(File::Dictate).then_some(File::Dictate);
-        let composed = set.compose_with(Reader::Dictation, text.map(|t| (own, t))).map_err(anyhow::Error::msg)?;
+        let mut composed = set.compose_with(Reader::Dictation, text.map(|t| (own, t))).map_err(anyhow::Error::msg)?;
         // the window of a tool may remove a mode that a profile still names: dictation goes on, and an AI call with that mode
         // answers that it is unknown
         let elsewhere = composed.has(File::Ai);
-        Config::from_table(composed.doc, &|_| elsewhere).map_err(|e| {
+        Config::from_table(std::mem::take(&mut composed.doc), &|_| elsewhere, &|key| composed.line_of(key)).map_err(|e| {
             let home = e.downcast_ref::<ConfigError>().map_or_else(|| set.dictation_file(), |c| set.home_of(&c.field));
             e.context(format!("parsing {}", home.display()))
         })
@@ -946,14 +929,15 @@ impl Config {
     /// (so schrieb sie das Einstellungsfenster bis Oktober 2026), liest sich daher gleich; Einträge, die wortgleich
     /// der heutigen Vorgabe sind, entfallen beim nächsten Speichern.
     pub fn from_toml(s: &str) -> Result<Config> {
-        Config::from_table(dictate_config_files::parse(s).map_err(anyhow::Error::msg)?, &|_| false)
+        Config::from_table(dictate_config_files::parse(s).map_err(anyhow::Error::msg)?, &|_| false, &|key| dictate_config_files::line_of(s, key))
     }
 
-    /// `unknown_mode_ok`: whether this profile may name a mode that `[ai.modes]` does not have.
-    fn from_table(v: toml::Table, unknown_mode_ok: &dyn Fn(&ProfileCfg) -> bool) -> Result<Config> {
+    /// `unknown_mode_ok`: whether this profile may name a mode that `[ai.modes]` does not have. `line_of`: the line of a key in
+    /// the file that `v` comes from.
+    fn from_table(v: toml::Table, unknown_mode_ok: &dyn Fn(&ProfileCfg) -> bool, line_of: LineOf) -> Result<Config> {
         let mut json = serde_json::to_value(v).context("converting TOML")?;
         expand_modes(&mut json)?;
-        Ok(Config::from_value_in(json, unknown_mode_ok)?)
+        Ok(Config::from_value_in(json, unknown_mode_ok, line_of)?)
     }
 
     /// Aus einem JSON-Wertebaum (`get_config`/`set_config`, TOML-Zwischenform nach [`expand_modes`]); fehlende
@@ -961,18 +945,24 @@ impl Config {
     /// `typing.trailing_space`. `ai.modes` ist hier die vollständige Liste der Modi; fehlende eingebaute Aktions-
     /// Prompts werden mit der Vorgabe ergänzt (Aktionen lassen sich nicht entfernen).
     pub fn from_value(v: Value) -> Result<Config, ConfigError> {
-        Config::from_value_in(v, &|_| false)
+        Config::from_value_in(v, &|_| false, &|_| None)
     }
 
-    fn from_value_in(mut v: Value, unknown_mode_ok: &dyn Fn(&ProfileCfg) -> bool) -> Result<Config, ConfigError> {
+    fn from_value_in(mut v: Value, unknown_mode_ok: &dyn Fn(&ProfileCfg) -> bool, line_of: LineOf) -> Result<Config, ConfigError> {
         migrate_alias(&mut v);
         normalize_region(&mut v);
         fill_action_prompts(&mut v);
         let c: Config = serde_path_to_error::deserialize(v).map_err(|e| {
-            // bei unbekannten Schlüsseln steht der Schlüssel selbst schon im Pfad
-            ConfigError { field: shown_path(e.path()), msg: dictate_ai_config::serde_message(&e.inner().to_string()) }
+            use serde_path_to_error::Segment;
+            let steps = e.path().iter().map(|s| match s {
+                Segment::Seq { index } => Step::Index(*index),
+                Segment::Map { key } | Segment::Enum { variant: key } => Step::Name(key),
+                Segment::Unknown => Step::Unknown,
+            });
+            let e = refused(&steps.collect::<Vec<_>>(), &e.inner().to_string(), line_of);
+            ConfigError { field: e.field, msg: e.msg }
         })?;
-        c.validate_in(unknown_mode_ok)?;
+        c.validate_in(unknown_mode_ok, line_of)?;
         Ok(c)
     }
 
@@ -983,10 +973,10 @@ impl Config {
 
     /// Prüft Wertebereiche und Querverweise; der Fehler nennt den Feldpfad.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        self.validate_in(&|_| false)
+        self.validate_in(&|_| false, &|_| None)
     }
 
-    fn validate_in(&self, unknown_mode_ok: &dyn Fn(&ProfileCfg) -> bool) -> Result<(), ConfigError> {
+    fn validate_in(&self, unknown_mode_ok: &dyn Fn(&ProfileCfg) -> bool, line_of: LineOf) -> Result<(), ConfigError> {
         fn range<T: PartialOrd + fmt::Display>(field: &str, v: T, lo: T, hi: T) -> Result<(), ConfigError> {
             if v < lo || v > hi {
                 return err(field, format!("must be between {lo} and {hi}, got {v}"));
@@ -1085,7 +1075,7 @@ impl Config {
         for (name, text) in &a.prompts {
             if !ACTION_PROMPTS.iter().any(|(n, _)| n == name) {
                 let known: Vec<&str> = ACTION_PROMPTS.iter().map(|(n, _)| *n).collect();
-                return err("actions.prompts", format!("unknown action \"{}\" (known: {})", shown_name(name), known.join(", ")));
+                return err("actions.prompts", unknown_key("action", name, &known, line_of(&["actions", "prompts", name])));
             }
             if text.trim().is_empty() {
                 return err(format!("actions.prompts.{name}"), "must not be empty");
@@ -1205,7 +1195,7 @@ impl Config {
         }
         for (name, model) in &ai.mode_models {
             if let Err(m) = ai.check_model(model) {
-                return err(format!("ai.mode_models.{}", shown_name(name)), m);
+                return err(ai.mode_model_field(name), m);
             }
         }
         if let Err(m) = ai.check_model(&self.actions.model) {
@@ -1254,7 +1244,7 @@ impl Config {
     /// that a profile names and a model that a tool uses may be missing there. That blocks only a change of these settings.
     pub fn from_request(v: Value, current: Option<&Config>, path: Option<&Path>) -> Result<Config, ConfigError> {
         let known = current.filter(|_| path.is_some_and(|p| ConfigSet::of(p).has(File::Ai)));
-        let c = Config::from_value_in(v, &|p| known.is_some_and(|k| k.profiles.iter().any(|old| old.name == p.name && old.ai_mode == p.ai_mode)))?;
+        let c = Config::from_value_in(v, &|p| known.is_some_and(|k| k.profiles.iter().any(|old| old.name == p.name && old.ai_mode == p.ai_mode)), &|_| None)?;
         if known.is_some_and(|k| k.ai_choices() == c.ai_choices()) {
             c.validate_speech_models(current)?;
         } else {
@@ -1837,6 +1827,29 @@ mod tests {
     use crate::test_dir::{TestDir, TestPath};
     use std::os::unix::fs::PermissionsExt;
 
+    /// The path of a wrong value names every setting; only the names a user chooses may be hidden (`shown_name`). A new
+    /// setting with a long name needs its exception there.
+    #[test]
+    fn every_setting_is_shown_by_its_name() {
+        fn walk(v: &Value, seen: &mut usize) {
+            match v {
+                Value::Object(m) => m.iter().for_each(|(k, v)| {
+                    assert_eq!(dictate_ai_config::shown_name(k), k);
+                    *seen += 1;
+                    walk(v, seen);
+                }),
+                Value::Array(a) => a.iter().for_each(|v| walk(v, seen)),
+                _ => {}
+            }
+        }
+        let mut c = Config::default();
+        c.profiles.push(ProfileCfg::default());
+        c.diagnose.ping_targets.push(PingTargetEntry { name: "nas".into(), address: "nas.lan".into() });
+        let mut seen = 0;
+        walk(&c.to_json(), &mut seen);
+        assert!(seen > 80, "{seen}");
+    }
+
     #[test]
     fn default_paths_match_the_model_catalogue() {
         use dictate_models::{find, parakeet_int8_path};
@@ -1892,13 +1905,12 @@ mod tests {
     }
 
     #[test]
-    fn unknown_key_is_rejected_with_path() {
-        assert!(Config::from_toml("thraeds = 8").is_err());
-        let e = Config::from_toml("[ai]\nmodell = \"x\"").unwrap_err();
-        let ce = e.downcast_ref::<ConfigError>().unwrap();
-        assert_eq!(ce.field, "ai.modell");
-        let e = Config::from_toml("[overlay]\nbogus = 1").unwrap_err();
-        assert_eq!(e.downcast_ref::<ConfigError>().unwrap().field, "overlay.bogus");
+    fn unknown_key_is_rejected_with_its_section_and_line() {
+        let e = |t: &str| Config::from_toml(t).unwrap_err().downcast::<ConfigError>().unwrap();
+        assert_eq!(e("thraeds = 8"), ConfigError { field: "".into(), msg: "unknown setting (line 1), did you mean `threads`?".into() });
+        assert_eq!(e("[ai]\nmodell = \"x\""), ConfigError { field: "ai".into(), msg: "unknown setting (line 2), did you mean `model`?".into() });
+        let e = e("[overlay]\nbogus = 1");
+        assert!(e.field == "overlay" && e.msg.starts_with("unknown setting (line 2), expected one of `position`, "), "{e}");
     }
 
     #[test]

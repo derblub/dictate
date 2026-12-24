@@ -173,9 +173,9 @@ fn is_git_marker(git: &Path) -> bool {
 /// Sucht die Projekte (siehe Modulkopf). Fehlende oder unlesbare Ordner werden übergangen.
 pub fn scan_projects(cfg: &ProjectScanConfig) -> ProjectScan {
     let mut scan = Scan { cfg, projects: Vec::new(), seen: HashSet::new(), fingerprint: Fingerprint::default(), dirs: 0, truncated: false };
-    for root in &cfg.roots {
+    for (i, root) in cfg.roots.iter().enumerate() {
         if !root.is_absolute() {
-            tracing::warn!("palette: project root {} is not absolute, skipped", root.display());
+            tracing::warn!("palette: project root {} of the list is not absolute, skipped", i + 1);
             continue;
         }
         scan.visit(root, 0, None);
