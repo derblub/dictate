@@ -113,8 +113,9 @@ Dictation and the program must read the same file, or the text could go to a pro
 and the test are missing.
 
 - It edits `ai.toml`, which all tools share, and the model of `text.toml` ([configuration.md](configuration.md)).
-- It reaches no provider and never opens the key file. About the key it says whether the file is there, private and not
-  empty. The model list and the test are `ai_models` and `ai_test` on the socket above (with `config`, as dictation sends it) and
-  use the saved settings.
+- It reaches no provider itself and never opens the key file. About the key it says whether the file is there, private and not
+  empty, not whether the key in it is right. The model list and the test are `ai_models` and `ai_test` on the socket above (with `config`, as dictation sends it) and
+  use the saved settings. The window asks for the list when it opens and after every save of `ai.toml`, so `dictate-text` then sends
+  the key to the saved provider.
 - `reload` goes to dictation only if the window edits the file of the session or `DICTATE_SOCKET` names a daemon.
 - One window at a time (lock `$XDG_RUNTIME_DIR/dictate/dictate-text-settings.lock`). Its `app_id` is `dictate-text-settings`.

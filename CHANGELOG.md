@@ -53,6 +53,12 @@ All notable changes to this project are documented here. The format follows
   was open before. AI can always be switched off there, also while a chosen model does not fit the provider.
 - Saving in the settings window while `dictate` runs no longer overwrites a `config.toml` that was changed by hand and not
   reloaded: the change stays and takes effect, and a file with a mistake is left alone with a message that names it.
+- An API key typed or pasted into the field "API key file" of a settings window is shown as dots, is not saved and leaves the field
+  when you click Apply. An address of an AI server with `?` or `#` is refused, it can carry a key and never worked.
+- The error text of an AI server in the settings window hides the key and the model also when the server quotes them encoded,
+  wrapped into lines or cut off. A message about a wrong value no longer repeats a word of the vocabulary, only its line.
+- A deleted `config.toml` no longer puts the defaults into a running `dictate` with the next reload.
+- "Apply" can be read while there is nothing to save, in both themes, and a crash of a settings window leaves no core dump.
 - The package `dictate-cpu` builds again: the features `gui` and `ui` no longer exist, the recipe asked for them.
 - While `dictate.service` crashes in a loop, the Linux diagnosis keeps running (`RestartMode=direct`, systemd 254 or newer;
   copy `systemd/dictate.service` again). Stopping or restarting dictation by hand still ends it and deletes its report.
