@@ -133,11 +133,11 @@ fn a_value_that_the_program_refuses_is_shown_at_its_field() {
 fn the_page_shows_the_server_and_no_key() {
     let (_dir, mut w) = window(
         "server",
-        "[ai]\npreset = \"custom\"\nprovider = \"openai\"\nmodel = \"m\"\napi_key_file = \"sk-PRIVATE-1\"\nendpoint = \"https://ai.example/v1?key=sk-PRIVATE-2\"\n",
+        "[ai]\npreset = \"custom\"\nprovider = \"openai\"\nmodel = \"sk-PRIVATE-3\"\napi_key_file = \"sk-PRIVATE-1\"\nendpoint = \"https://ai.example/v1?key=sk-PRIVATE-2\"\n",
     );
     let page = w.drawn();
     assert!(page.contains("ai.example") && page.contains("Cloud") && page.contains("is sent to this provider"), "{page}");
-    assert!(!page.contains("PRIVATE"), "{page}");
+    assert!(page.contains("(not shown, it looks like an API key)") && !page.contains("PRIVATE"), "{page}");
 }
 
 #[test]

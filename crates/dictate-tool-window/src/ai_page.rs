@@ -27,9 +27,9 @@
 //! The AI page that the settings windows of the tools share (decision D6), and the model of the tool itself.
 
 use crate::form::default_prompt;
-use crate::parts::{at, guard_note, hint, model_field, note, problem, WIDE};
+use crate::parts::{at, guard_note, hint, model_field, note, problem, shown_model, WIDE};
 use crate::window::{Requests, State};
-use dictate_ai_config::{ai_preset, hides_key, is_key_path, shown_mode, AI_PRESETS};
+use dictate_ai_config::{ai_preset, contains_key, hides_key, is_key_path, shown_mode, AI_PRESETS};
 use dictate_egui_kit::{layout_log, theme::*, widgets::*};
 use egui::{FontFamily, Id, Ui};
 use std::os::unix::fs::MetadataExt;
@@ -171,6 +171,9 @@ pub fn key_state(path: &str) -> Option<String> {
     if path.is_empty() {
         return None;
     }
+    if contains_key(path) {
+        return Some("This contains what looks like an API key. Enter only the path of the file.".into());
+    }
     if !is_key_path(path) {
         return Some("This is not a path. Enter the path of the file, not the key.".into());
     }
@@ -213,7 +216,7 @@ fn modes(s: &mut State, ui: &mut Ui) {
         problem(ui, &e);
     }
     let cfg = s.form.cfg();
-    let main = if cfg.effective_model().is_empty() { "not set" } else { cfg.effective_model() };
+    let main = shown_model(cfg.effective_model(), "not set");
     let (mut remove, mut rename) = (None, None);
     for i in 0..s.form.modes.len() {
         hairline(ui);

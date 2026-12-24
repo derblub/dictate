@@ -34,7 +34,7 @@ use dictate_egui_kit::{layout_log, theme::*, widgets::*};
 use dictate_guard::secrets;
 use dictate_tool_config::actions::{ActionsCfg, Config};
 use dictate_tool_window::own::{flat, nested, Own, Page, Values};
-use dictate_tool_window::parts::{at, bullets, guard_note, hint, key_row, note, problem, WIDE};
+use dictate_tool_window::parts::{at, bullets, guard_note, hint, key_row, note, problem, shown_model, WIDE};
 use egui::{FontFamily, Ui};
 
 #[derive(Default)]
@@ -126,8 +126,7 @@ fn server(ui: &mut Ui, page: &mut Page, a: &mut ActionsCfg) {
         "The selected text is sent to this provider. Before each request the panel shows the host, the model, the length and the first lines. Picking an action confirms.",
         "A local server. The selected text stays on this computer.",
     );
-    let shared = page.ai.effective_model();
-    let shared = if shared.is_empty() { "not set yet" } else { shared };
+    let shared = shown_model(page.ai.effective_model(), "not set yet");
     page.model(ui, &format!("Empty uses the model of the AI settings ({shared}). AI modes with their own model keep it."));
     field(ui, "Timeout", Some("The whole answer must arrive within this time."), page.err("actions.timeout_ms").as_deref(), |ui, e| {
         let r = at(ui, "timeout_ms", |ui| number(ui, &mut a.timeout_ms, 1000, ACTIONS_MAX_TIMEOUT_MS, " ms", e));

@@ -425,10 +425,12 @@ impl App {
                 self.net.request(Tag::AiModels, json!({"cmd":"ai_models"}));
             }
         }
-        let merged = self.loaded.then(|| crate::config::merge_changes(&self.saved.to_value(), &self.edited.to_value(), s.to_value()));
-        // what the user has changed and not saved yet stays, everything else follows the daemon
-        self.edited = merged.and_then(|v| Settings::from_value(v).ok()).unwrap_or_else(|| s.clone());
-        self.saved = s;
+        if self.loaded {
+            // what the user has changed and not saved yet stays, everything else follows the daemon
+            Settings::take_over(&mut self.saved, &mut self.edited, s);
+        } else {
+            (self.saved, self.edited) = (s.clone(), s);
+        }
         self.loaded = true;
     }
 
@@ -452,7 +454,7 @@ impl App {
     /// Opens the settings window of `tool` for the files that this window shows.
     pub fn open_tool(&mut self, tool: Tool) {
         let (tx, ctx) = (self.net.sender(), self.ctx.clone());
-        self.tool_windows[tool as usize].open(&self.config_path, move |ok| {
+        self.tool_windows[tool as usize].open(&self.config_path, &self.net.sock, move |ok| {
             if tx.send(Msg::ToolWindowClosed(tool, ok)).is_ok() {
                 ctx.request_repaint();
             }
@@ -600,6 +602,8 @@ impl App {
         self.edited = self.saved.clone();
         self.errors.clear();
         self.status = Status::None;
+        // a section with changes did not follow what has been saved elsewhere meanwhile
+        self.refresh();
     }
 
     fn fail(&mut self, msg: String, field: Option<String>) {
@@ -1227,9 +1231,53 @@ mod tests {
         now.typing.delay_ms = 9;
         now.language = "en".into();
         app.on_reply(Tag::GetConfig, Ok(json!({"ok": true, "config": now.to_value()})));
-        assert_eq!((app.edited.typing.delay_ms, app.edited.language.as_str(), app.edited.threads), (9, "en", 5));
-        assert_eq!(app.edited.changes(&app.saved).keys().collect::<Vec<_>>(), ["typing"]);
+        assert_eq!((app.edited.language.as_str(), app.edited.threads), ("en", 5));
+        // the section with the change waits: its request names what the change started from, so the daemon keeps the 9
+        let r = app.edited.request(&app.saved);
+        assert_eq!(r["config"].as_object().unwrap().keys().collect::<Vec<_>>(), ["typing"]);
+        assert_eq!(r["config"]["typing"]["delay_ms"], r["base"]["typing"]["delay_ms"]);
+        assert_eq!(crate::config::merge_changes(&r["base"], &r["config"], now.to_value())["typing"]["delay_ms"], 9);
         assert_ne!(app.edited.typing.trailing_space, app.saved.typing.trailing_space);
+    }
+
+    /// A look at the files while rows are being filled in: a row without a name, a second one with the same name and the order
+    /// of new rows stay as they are, whether nothing has changed, another section or the same one.
+    #[test]
+    fn a_look_at_the_files_keeps_rows_that_are_being_filled_in() {
+        let dir = TestDir::new("dictate-unfinished-rows");
+        let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::Vocabulary);
+        app.config_path = dir.join("config.toml");
+        let file = |language: &str, terms: &str| {
+            let text = format!("language = \"{language}\"\n[vocabulary]\nterms = [{terms}]\nreplacements = {{ m = \"1\" }}\n");
+            std::fs::write(dir.join("config.toml"), text).unwrap();
+        };
+        file("it", "");
+        app.on_connected(false);
+        for (from, to) in [("z", "2"), ("m", "3"), ("", "4"), ("a", "5")] {
+            app.edited.vocabulary.replacements.push((from.into(), to.into()));
+        }
+        let rows = app.edited.vocabulary.replacements.clone();
+        app.refresh();
+        assert_eq!(app.edited.vocabulary.replacements, rows, "nothing has changed");
+        file("en", "");
+        app.refresh();
+        assert_eq!((app.edited.language.as_str(), &app.edited.vocabulary.replacements), ("en", &rows), "another section has changed");
+        file("en", "\"theirs\"");
+        app.refresh();
+        assert_eq!(app.edited.vocabulary.replacements, rows, "the same section has changed");
+
+        // saving keeps what the other one has written in the same section, and so does a revert
+        app.edited.vocabulary.replacements.retain(|(from, _)| from == "a" || from == "z");
+        app.apply();
+        assert!(matches!(app.status, Status::Ok(_)), "{:?}", app.status);
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!((&app.saved.vocabulary.terms, &app.saved.vocabulary.replacements), (&vec!["theirs".into()], &vec![pair("a", "5"), pair("z", "2")]));
+        app.edited.vocabulary.terms.push("mine".into());
+        file("en", "\"later\"");
+        app.refresh();
+        assert_eq!(app.edited.vocabulary.terms, ["theirs", "mine"]);
+        app.revert();
+        assert_eq!((&app.edited.vocabulary.terms, app.dirty()), (&vec!["later".into()], false), "the file as it is now");
     }
 
     /// The text that `page` draws.
@@ -1258,12 +1306,14 @@ mod tests {
         let dir = TestDir::new("dictate-key-place");
         let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::Ai);
         app.config_path = dir.join("config.toml");
-        let ai = "[features]\nai = true\n[ai]\npreset = \"custom\"\nprovider = \"openai\"\nmodel = \"m\"\n";
-        std::fs::write(&app.config_path, format!("{ai}api_key_file = \"sk-PRIVATE-1\"\nendpoint = \"https://ai.example/v1?key=sk-PRIVATE-2\"\n")).unwrap();
+        let ai = "[features]\nai = true\n[ai]\npreset = \"custom\"\nprovider = \"openai\"\n";
+        // the model as well: an older version saved a key there
+        let wrong = "api_key_file = \"sk-PRIVATE-1\"\nendpoint = \"https://ai.example/v1?key=sk-PRIVATE-2\"\nmodel = \"sk-PRIVATE-3\"\n";
+        std::fs::write(&app.config_path, format!("{ai}{wrong}[palette]\nenabled = true\n[diagnose]\nenabled = true\n")).unwrap();
         app.on_connected(false);
         for page in [pages::ai::show, pages::diagnose::show] {
             let page = drawn(&mut app, page);
-            assert!(page.contains("ai.example") && !page.contains("PRIVATE"), "{page}");
+            assert!(page.contains("ai.example") && page.contains("looks like an API key") && !page.contains("PRIVATE"), "{page}");
         }
         assert!(app.err("ai").is_none() && matches!(app.status, Status::None));
     }

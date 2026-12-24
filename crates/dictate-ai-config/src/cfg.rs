@@ -77,14 +77,48 @@ pub struct AiCfg {
     pub off: Option<String>,
 }
 
-/// Whether `s` can be the path of a key file, by the rule of the client that reads it (`/…` or `~/…`). Empty is allowed: no key.
+/// How the API keys of the providers begin, and from which length on a part of the rest is taken for a piece of a key (see
+/// [`contains_key`]). `sk-` is OpenAI, OpenRouter and DeepSeek. Mistral has no prefix.
+const KEY_PREFIXES: [(&str, usize); 6] = [("sk-ant-", 10), ("sk-", 16), ("AIza", 10), ("gsk_", 16), ("xai-", 16), ("hf_", 30)];
+
+/// Whether an API key with a known prefix stands anywhere in `s`, also right behind other text: a key pasted without selecting the
+/// old content first. A name that only begins like a key (`sk-ant-backup-2026.txt`, `task-<uuid>`) is none: a key has a long part
+/// between `-` and `_` that is neither a word nor a word with a number or a date.
+pub fn contains_key(s: &str) -> bool {
+    let random = |part: &str, min: usize| {
+        let number = part.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+        let name = number.len() <= 14 && number.bytes().all(|c| c.is_ascii_digit());
+        part.len() >= min && (!name || part.len() >= 30)
+    };
+    KEY_PREFIXES.iter().any(|&(prefix, min)| {
+        s.match_indices(prefix).any(|(at, _)| {
+            let rest = &s[at + prefix.len()..];
+            let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))).unwrap_or(rest.len());
+            // "/mnt/disk-0123456789abcdef": in a word that ends in "sk", only small and capital letters together make it a key
+            let up_to_sk = s[..at + 2].to_ascii_lowercase();
+            let word = prefix.starts_with("sk-") && ["task", "mask", "flask", "desk", "disk", "risk", "kiosk"].iter().any(|w| up_to_sk.ends_with(w));
+            rest[..end].split(['-', '_']).any(|part| {
+                let both = part.bytes().any(|c| c.is_ascii_lowercase()) && part.bytes().any(|c| c.is_ascii_uppercase());
+                random(part, min) && (!word || both)
+            })
+        })
+    })
+}
+
+/// Whether the name of a model is an API key. No model begins with `sk-`, so there the beginning is enough.
+pub fn is_key_model(s: &str) -> bool {
+    ["sk-", "gsk_", "AIza"].iter().any(|p| s.trim().starts_with(p)) || contains_key(s)
+}
+
+/// Whether `s` can be the path of a key file, by the rule of the client that reads it (`/…` or `~/…`), and holds no key itself
+/// ([`contains_key`]). Empty is allowed: no key.
 pub fn is_key_path(s: &str) -> bool {
     let s = s.trim();
-    s.is_empty() || s.starts_with('/') || s.starts_with("~/")
+    s.is_empty() || (s.starts_with('/') || s.starts_with("~/")) && !contains_key(s)
 }
 
 /// Whether a window shows the content `s` of the field for the key file as dots: everything but a path and the beginning of one,
-/// since it may be the key itself. A key that begins with a slash cannot be told from a path.
+/// since it may be the key itself. Behind a slash only a key with a known prefix can be told from a path.
 pub fn hides_key(s: &str) -> bool {
     !is_key_path(s) && s.trim() != "~"
 }
@@ -265,12 +299,15 @@ impl AiCfg {
     /// Warnung am Feld, `Ok(None)` = nichts einzuwenden. Sicher ist nur die Claude-Familie: die Anthropic-API bietet
     /// nur `claude-…`, und die anderen Cloud-Presets bieten kein `claude-…` (OpenRouter nennt es
     /// `anthropic/claude-…`). Eigene Server (Custom, lokal, Anthropic-Protokoll über einen Proxy) können Modelle
-    /// beliebig benennen, dort nur eine Warnung. The message does not repeat the name: a key pasted into the field of the
+    /// beliebig benennen, dort nur eine Warnung. An API key is refused for every server. The message does not repeat the name: a key pasted into the field of the
     /// model must not end up in a reply or a log.
     pub fn check_model(&self, model: &str) -> Result<Option<String>, String> {
         let m = model.trim().to_ascii_lowercase();
         if m.is_empty() {
             return Ok(None);
+        }
+        if is_key_model(model) {
+            return Err("looks like an API key, not like the name of a model. The key belongs in a file, and \"API key file\" takes the path of it".into());
         }
         let (protocol, base) = self.resolved();
         let official = parse_endpoint(&base).is_ok_and(|e| e.host == "api.anthropic.com");

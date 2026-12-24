@@ -29,7 +29,7 @@
 //! Every field sits in a scope with a fixed id ([`at`]), so a line that appears above a field (an error, a notice) never
 //! takes the focus away from what the user is typing in.
 
-use dictate_ai_config::INPUT_GUARD;
+use dictate_ai_config::{is_key_model, INPUT_GUARD};
 use dictate_egui_kit::{layout_log, theme::*, widgets::*};
 use egui::{FontFamily, Id, Ui, UiBuilder};
 
@@ -50,6 +50,16 @@ pub fn problem(ui: &mut Ui, msg: &str) {
 
 pub fn hint(ui: &mut Ui, msg: &str) {
     ui.add(egui::Label::new(small(msg)).wrap());
+}
+
+/// The model of the AI settings in a text of a page, `empty` when there is none. A key that an older version has saved in its place
+/// is not shown.
+pub fn shown_model<'a>(model: &'a str, empty: &'a str) -> &'a str {
+    match model.trim() {
+        "" => empty,
+        m if is_key_model(m) => "not shown, it looks like an API key",
+        m => m,
+    }
 }
 
 /// Text field for a model, next to it the list of the provider and, with `refresh`, the button that asks for it again.

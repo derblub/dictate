@@ -71,7 +71,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     layout_log::note(ui, || "ai.cloud".into(), &r);
                 }
             });
-            let model = ai.effective_model();
+            let model = ai.shown_model();
             field(ui, "Model", None, None, |ui, _| {
                 ui.add(Label::new(if model.is_empty() { secondary("Not set yet") } else { body(model) }).wrap());
             });
