@@ -1190,6 +1190,7 @@ impl Config {
             return Ok(());
         }
         let ai = &self.ai;
+        ai.check_address().or_else(|m| err("ai.endpoint", m))?;
         if ai.effective_model().is_empty() {
             return err("ai.model", format!("is required: {} has no default model, enter the name of one of its models", ai.server_name()));
         }
@@ -1612,7 +1613,7 @@ fn fill_action_prompts(v: &mut Value) {
 /// bedeuten sie dasselbe wie fehlend (bei `ai.modes` und `actions.prompts` stehen in der Datei ohnehin nur
 /// Abweichungen, siehe [`Config::keep_only_overrides`]) und entfallen.
 fn is_map_path(path: &str) -> bool {
-    matches!(path, "ai.modes" | "ai.mode_models" | "vocabulary.replacements" | "actions.prompts")
+    dictate_ai_config::names_are_free(path)
 }
 
 /// TOML-Teilbaum als JSON, für den semantischen Vergleich (unabhängig von Formatierung und Kommentaren).
@@ -1881,6 +1882,16 @@ mod tests {
         }
     }
 
+    /// An address with a query never worked. It is refused when somebody saves it, but a file that has one still loads: dictation
+    /// goes on without AI.
+    #[test]
+    fn an_address_with_a_query_loads_and_is_not_saved() {
+        let text = |ai: bool| format!("[features]\nai = {ai}\n[ai]\nprovider = \"openai\"\nmodel = \"m\"\nendpoint = \"https://llm.example/v1?key=PRIVATE\"\n");
+        let e = Config::from_toml(&text(true)).unwrap().validate_new().unwrap_err();
+        assert!(e.field == "ai.endpoint" && !e.msg.contains("PRIVATE"), "{e}");
+        assert!(Config::from_toml(&text(false)).unwrap().validate_new().is_ok());
+    }
+
     /// The path of a wrong value names every setting; only the names a user chooses may be hidden (`shown_name`). A new
     /// setting with a long name needs its exception there.
     #[test]
@@ -1902,6 +1913,37 @@ mod tests {
         let mut seen = 0;
         walk(&c.to_json(), &mut seen);
         assert!(seen > 80, "{seen}");
+    }
+
+    /// A table that takes a name nobody knows has free names. A new one belongs in `names_are_free`, or a message shows what the
+    /// user has written there.
+    #[test]
+    fn every_table_with_free_names_is_known() {
+        fn tables(v: &Value, at: &str, out: &mut Vec<String>) {
+            if let Value::Object(m) = v {
+                out.push(at.to_string());
+                m.iter().for_each(|(k, v)| tables(v, &format!("{at}/{k}"), out));
+            }
+            if let Value::Array(a) = v {
+                a.iter().enumerate().for_each(|(i, v)| tables(v, &format!("{at}/{i}"), out));
+            }
+        }
+        let mut c = Config::default();
+        c.profiles.push(ProfileCfg { name: "mail".into(), ..ProfileCfg::default() });
+        c.diagnose.ping_targets.push(PingTargetEntry { name: "nas".into(), address: "nas.lan".into() });
+        let (whole, mut all) = (c.to_json(), Vec::new());
+        tables(&whole, "", &mut all);
+        let mut free = Vec::new();
+        for at in &all {
+            let mut v = whole.clone();
+            v.pointer_mut(at).unwrap()["zz-term"] = 5.into();
+            let e = Config::from_value(v).unwrap_err().to_string();
+            assert!(!e.contains("zz-term") || e.starts_with("ai.mode"), "{at}: {e}");
+            if !e.contains("unknown setting") {
+                free.push(at.trim_start_matches('/').replace('/', "."));
+            }
+        }
+        assert!(all.len() > 12 && free.len() == 4 && free.iter().all(|t| dictate_ai_config::names_are_free(t)), "{free:?} of {all:?}");
     }
 
     #[test]

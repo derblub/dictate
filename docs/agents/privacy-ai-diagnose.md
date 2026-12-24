@@ -28,6 +28,9 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
   Abschnitt `[ai]`: Wer die Konfiguration liest, übernimmt `Composed::ai_off` nach `AiCfg::off`, und `dictate_ai` lehnt damit
   jeden Aufruf ab. Ein neuer Leser muss das auch tun. Das Diktat verliert dabei den Vorgabemodus und fragt gar nicht erst: Es
   meldet den Grund darum selbst, beim Laden und beim ersten Diktat. Er nennt nur Auswege, die funktionieren.
+- Namen, die der Nutzer selbst wählt (`names_are_free`), zeigt eine Meldung nur bei Modi und eingebauten Aktionen, sonst Tabelle und
+  Zeile. Eine neue Tabelle dieser Art gehört dort hinein (Test `every_table_with_free_names_is_known`).
+- Ein Feld für den Pfad der Schlüsseldatei zeigt Punkte, sobald der Inhalt kein Pfad ist (`hides_key`).
 - Dasselbe gilt für das Log auf jeder Stufe: kein Modellname der KI, kein Name eines eigenen Modus (`mode_for_log`), kein
   Projektordner, kein Pfad aus `api_key_file`. Ausnahme ist das Diktat mit Sprachmodell und Mikrofon (aus einer Liste gewählt).
 - Den Fehlertext eines KI-Servers zeigt nur das Einstellungsfenster (`ai_test`, `ai_models`): ohne den gesendeten Schlüssel und

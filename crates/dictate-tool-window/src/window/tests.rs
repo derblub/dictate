@@ -167,11 +167,128 @@ fn the_key_state_never_needs_the_content() {
         key_state(file.to_str().unwrap()).unwrap()
     };
     std::fs::write(&file, "PRIVATE").unwrap();
-    assert_eq!((state(0o600), state(0o000)), ("A key is set.".to_string(), "A key is set.".to_string()));
+    // not "a key is set": the content is not known, it may be a line break
+    assert_eq!((state(0o600), state(0o000)), ("The file is there and private.".to_string(), "This file cannot be read.".to_string()));
     assert!(state(0o644).contains("chmod 600"));
     std::fs::write(&file, "").unwrap();
     assert!(state(0o600).starts_with("No key is set"));
     assert!(key_state(dir.join("gone").to_str().unwrap()).unwrap().starts_with("No key is set"));
     assert!(!key_state("sk-PRIVATE").unwrap().contains("PRIVATE"));
     assert_eq!(key_state(" "), None);
+}
+
+/// Everything that the page writes on the screen, in a window that is high enough to show all of it.
+fn drawn(s: &mut State) -> String {
+    fn collect(shape: &egui::Shape, out: &mut String) {
+        match shape {
+            egui::Shape::Text(t) => *out += &format!("{}\n", t.galley.text()),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+            _ => {}
+        }
+    }
+    let ctx = egui::Context::default();
+    let _theme = theme::Live::start(&ctx);
+    let mut out = String::new();
+    for _ in 0..2 {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(860.0, 6000.0))), ..Default::default() };
+        let full = ctx.run_ui(input, |ui| ai_page::show(s, ui, &mut Requests::default()));
+        out.clear();
+        full.shapes.iter().for_each(|c| collect(&c.shape, &mut out));
+    }
+    out
+}
+
+/// The obvious mistake: the key itself goes into the field of its file. It is dots from the first character on that begins no
+/// path, and a refused save takes it out of the field.
+#[test]
+fn a_key_typed_in_place_of_its_file_is_never_readable() {
+    let ai = "preset = \"openai\"\nprovider = \"openai\"\nmodel = \"m\"\napi_key_file = \"/run/openai\"\n";
+    let (dir, mut s) = state("typed-key", ai);
+    assert!(drawn(&mut s).contains("/run/openai"));
+    for path in ["~", "~/.config/zz", " /run/zz"] {
+        s.form.api_key_file = path.into();
+        assert!(drawn(&mut s).lines().any(|l| l == path), "{path:?}");
+    }
+    for typed in ["sk-PRIVATE", " sk-PRIVATE", "PRIVATE/x", "~PRIVATE"] {
+        s.form.api_key_file = typed.into();
+        let page = drawn(&mut s);
+        assert!(!page.contains("PRIVATE") && page.contains("•••"), "{typed:?}");
+        assert!(s.save().is_empty() && s.err("ai.api_key_file").is_some());
+        assert_eq!(s.form.api_key_file, "/run/openai", "the saved path is back");
+        assert!(!s.dirty() && !format!("{:?}", s.status).contains("PRIVATE") && !drawn(&mut s).contains("PRIVATE"));
+    }
+    // the saved file belongs to the saved provider, so it does not come back for another one
+    let saved = s.base.clone();
+    s.form.choose_preset("anthropic", &saved);
+    s.form.api_key_file = "sk-PRIVATE".into();
+    assert!(s.save().is_empty() && s.form.api_key_file.is_empty());
+    assert!(!std::fs::read_to_string(dir.join("ai.toml")).unwrap().contains("PRIVATE"));
+}
+
+/// An `ai.toml` made by hand has no mark, so the programs go back to the old section when it is gone. An open window has seen the
+/// file: it says so, and it never puts the old provider in the place of what it shows.
+#[test]
+fn a_file_that_the_window_has_seen_never_turns_into_the_old_section() {
+    for link in [false, true] {
+        let ai = "preset = \"openai\"\nprovider = \"openai\"\nmodel = \"m\"\napi_key_file = \"/run/openai\"\n";
+        let (dir, mut s) = state(&format!("seen-{link}"), ai);
+        std::fs::write(dir.join("config.toml"), "[ai]\npreset = \"anthropic\"\nprovider = \"anthropic\"\napi_key_file = \"/run/old\"\n").unwrap();
+        s.read();
+        assert!(s.notice().is_none() && !s.dirty());
+        s.form.timeout_ms = 9000;
+        std::fs::remove_file(dir.join("ai.toml")).unwrap();
+        if link {
+            std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("ai.toml.lock")).unwrap();
+        }
+        // saved before the watch has fired: the user hears of it before anything is written
+        assert!(s.save().is_empty() && !dir.join("ai.toml").exists());
+        for _ in 0..2 {
+            let notice = s.notice().unwrap();
+            assert!(notice.contains("ai.toml is ") && notice.contains("Apply writes what this window shows") && !notice.contains("defaults"), "{notice}");
+            assert_eq!((s.form.preset.as_str(), s.form.api_key_file.as_str(), s.form.timeout_ms), ("openai", "/run/openai", 9000));
+            assert!(s.conflicts.is_empty() && s.can_save());
+            s.read();
+        }
+        if link {
+            assert!(s.save().is_empty());
+            assert!(matches!(&s.status, Status::Err(m) if m.contains("ai.toml.lock") && m.contains("Delete it")), "{:?}", s.status);
+            std::fs::remove_file(dir.join("ai.toml.lock")).unwrap();
+        }
+        assert_eq!(s.save(), [File::Ai]);
+        let text = std::fs::read_to_string(dir.join("ai.toml")).unwrap();
+        assert!(text.contains("/run/openai") && text.contains("9000") && !text.contains("anthropic") && !text.contains("/run/old"), "{text}");
+        assert!(s.notice().is_none() && !s.dirty() && s.base.preset == "openai");
+    }
+}
+
+/// A window that opens when `ai.toml` is already lost has nothing to show but the defaults, and says that they are that.
+#[test]
+fn defaults_in_place_of_lost_settings_are_named() {
+    let (dir, mut s) = state("lost-at-opening", "");
+    s.form.timeout_ms = 5000;
+    assert_eq!(s.save(), [File::Ai]);
+    std::fs::remove_file(dir.join("ai.toml")).unwrap();
+    s.read();
+    assert!(!s.notice().unwrap().contains("defaults"));
+    let mut new = State::new(TOOL, s.set.clone());
+    for _ in 0..2 {
+        assert!(new.notice().unwrap().contains("These are the defaults, not your former settings."), "{:?}", new.notice());
+        new.read();
+    }
+}
+
+/// An address can carry a key behind the question mark. It would never work, because the path of the request comes after it.
+#[test]
+fn an_address_with_a_query_is_not_saved() {
+    let (dir, mut s) = state("query", "");
+    s.form.choose_preset("custom", &Form::default());
+    (s.form.provider, s.form.model) = ("openai".into(), "m".into());
+    for bad in ["https://llm.example/v1?key=PRIVATE", "https://llm.example/v1#PRIVATE"] {
+        s.form.endpoint = bad.into();
+        assert!(s.save().is_empty() && s.err("ai.endpoint").is_some_and(|e| !e.contains("PRIVATE")), "{:?}", s.status);
+        assert!(!dir.join("ai.toml").exists());
+        assert!(!s.form.summary(&Unit::Server).contains("PRIVATE"), "{}", s.form.summary(&Unit::Server));
+    }
+    s.form.endpoint = "https://llm.example/v1".into();
+    assert_eq!(s.save(), [File::Ai]);
 }

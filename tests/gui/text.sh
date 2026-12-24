@@ -154,5 +154,22 @@ if open_window; then
     check "no key in the log or in a new file" '! grep -rq PRIVATE "$GUI_LOG" "$NESTED_DIR"/*.log* "$NESTED_DIR/text-mock.jsonl" && [[ $(grep -rl PRIVATE "$CONF") == "$CONF/config.toml" ]]'
 fi
 gui_stop
+
+# 6. The key typed into the field, with a file that names another one: dots at once, and gone after the refused save
+rm -f "$AI" "$AI.lock"
+printf '[ai]\npreset = "anthropic"\nprovider = "anthropic"\napi_key_file = "~/no-such-key"\n' >"$CONF/config.toml"
+if open_window; then
+    check "no core dump of the window" '[[ $(awk "/^Max core file size/ { print \$5, \$6 }" "/proc/$GUI_PID/limits") == "0 0" ]]'
+    gclick_id ai.api_key_file
+    gkey ctrl+a
+    gtype sk-ant-typedmark-0123456789 # nkeys has no capital letters
+    gshot "$LOGS/text-key-typed.png"
+    gkey ctrl+s
+    sleep 0.5
+    check "a typed key stops the save" '[[ ! -e $AI && $(gui_spot status.error) == *visible ]]'
+    gshot "$LOGS/text-key-typed-refused.png"
+    check "a typed key is in no log and in no file" '! grep -rq typedmark "$GUI_LOG" "$NESTED_DIR"/*.log* "$CONF"'
+fi
+gui_stop
 echo "== $fail check(s) failed, screenshots: $LOGS/text-*.png =="
 [ "$fail" -eq 0 ]

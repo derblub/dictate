@@ -121,9 +121,15 @@ impl Theme {
         with_alpha(self.text, 128)
     }
 
+    /// Fill and text of a primary button that is switched off: without the accent, but the label can still be read. The light
+    /// palette has less contrast, so its label is the text and not the softer tone.
+    pub fn disabled_button(&self) -> (Color32, Color32) {
+        (self.raised, if self.dark { self.soft } else { self.text })
+    }
+
     /// Jede Paarung von Text und Fläche, die die Widgets zeichnen, mit der tatsächlich gemischten Fläche (Akzent mit
     /// Deckkraft über ihrem Grund). Ausgenommen: abgeschaltete Bedienelemente (Deckkraft 0,3 bzw. egui
-    /// `disabled_alpha`), die bewusst zurücktreten. Wer ein Widget mit neuer Paarung baut, trägt sie hier ein.
+    /// `disabled_alpha`), die bewusst zurücktreten; der Hauptknopf nicht ([`Theme::disabled_button`]). Wer ein Widget mit neuer Paarung baut, trägt sie hier ein.
     #[cfg(test)]
     pub fn text_pairs(&self) -> Vec<(&'static str, Color32, Color32)> {
         let over = |bg: Color32, a: u8| blend(bg, self.accent, a);
@@ -543,6 +549,27 @@ mod tests {
         assert!(below.is_empty(), "unter 4,5:1 bei Tokyo Night dunkel: {below:?}");
         for (what, fg, bg) in theme(LIGHT).text_pairs() {
             println!("M5 Tokyo Night light (only measured): {what} {:.2}", contrast(fg, bg));
+        }
+    }
+
+    /// A button that is switched off steps back, but its label can be read, in both themes; and it is no enabled one.
+    #[test]
+    fn a_disabled_button_can_be_read() {
+        for json in [DARK, LIGHT] {
+            let t = theme(json);
+            let (fill, label) = t.disabled_button();
+            // premultiplied colours: what they add to the ground below
+            let mixed = |bg: Color32, c: Color32| {
+                let rest = 1.0 - f32::from(c.a()) / 255.0;
+                let ch = |b: u8, f: u8| (f32::from(b) * rest + f32::from(f)).round().min(255.0) as u8;
+                Color32::from_rgb(ch(bg.r(), c.r()), ch(bg.g(), c.g()), ch(bg.b(), c.b()))
+            };
+            let ground = mixed(t.surface, fill);
+            let r = contrast(mixed(ground, label), ground);
+            // the light palette is taken as it is: no less than the button that is switched on
+            let least = if t.dark { 4.5 } else { contrast(t.on_accent, t.accent) };
+            assert!(r >= least, "{} theme: {r:.2} of {least:.2}", if t.dark { "dark" } else { "light" });
+            assert!(contrast(ground, t.accent) > 2.0, "it looks like an enabled one");
         }
     }
 

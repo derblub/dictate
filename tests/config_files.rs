@@ -504,3 +504,49 @@ fn a_running_daemon_does_not_fall_back_from_a_vanished_dictate_file() {
         assert_eq!(Config::load(Some(&base)).unwrap().threads, 3);
     }
 }
+
+/// `config.toml` alone is gone while the daemon runs, or a link that leads nowhere: a `reload`, which the window of a tool sends
+/// after every save, does not take the defaults over without a word. A save writes the settings in effect.
+#[test]
+fn a_reload_without_the_file_does_not_take_the_defaults() {
+    let dir = temp_dir();
+    let base = dir.join("cfg/config.toml");
+    rich().save(&base).unwrap();
+    let h = Harness::start_at(&base);
+    let config = || h.req(r#"{"cmd":"get_config"}"#)["config"].clone();
+    let before = config();
+    for link in [false, true] {
+        std::fs::remove_file(&base).unwrap();
+        if link {
+            std::os::unix::fs::symlink(dir.join("nowhere"), &base).unwrap();
+        }
+        let r = h.req(r#"{"cmd":"reload"}"#);
+        assert!(r["ok"] == false && r["error"].as_str().unwrap().contains("config.toml is gone"), "link {link}: {r}");
+        assert_eq!(config(), before);
+        if link {
+            std::fs::remove_file(&base).unwrap();
+        }
+        assert_eq!(h.req(r#"{"cmd":"set_config","config":{"threads":3}}"#)["ok"], true);
+        assert_eq!(h.req(r#"{"cmd":"reload"}"#)["ok"], true);
+        assert_eq!(config(), before);
+    }
+    // new files in its place are no loss
+    for file in [File::Dictate, File::Ai] {
+        split(&ConfigSet::of(&base), file);
+    }
+    std::fs::remove_file(&base).unwrap();
+    let r = h.req(r#"{"cmd":"reload"}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(config()["threads"], 3);
+    // and a daemon that started without any file has lost none
+    let none = dir.join("none/config.toml");
+    std::fs::create_dir_all(none.parent().unwrap()).unwrap();
+    std::fs::write(&none, "").unwrap();
+    let h = {
+        let cfg = Config::load(Some(&none)).unwrap();
+        std::fs::remove_file(&none).unwrap();
+        let ctl = daemon_common::Ctl { config_path: std::sync::Mutex::new(Some(none.clone())), ..Default::default() };
+        Harness::start_with_file_ctl(cfg, std::sync::Arc::new(ctl))
+    };
+    assert_eq!(h.req(r#"{"cmd":"reload"}"#)["ok"], true);
+}

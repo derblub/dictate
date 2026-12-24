@@ -29,7 +29,7 @@
 //! A [`Form`] is compared by [`Unit`], the smallest part that makes sense on its own. The server, its key file and its model
 //! are one unit: merged field by field, the key of one provider could end up at the address of another.
 
-use dictate_ai_config::{ai_preset, builtin_mode, shown_name, AiCfg, FieldError, BUILTIN_MODES};
+use dictate_ai_config::{ai_preset, builtin_mode, is_key_path, shown_name, AiCfg, FieldError, BUILTIN_MODES};
 use std::collections::BTreeSet;
 
 /// A mode as one row of the page. Its own model travels with it, also when the mode gets another name.
@@ -86,12 +86,6 @@ impl Unit {
             Unit::OwnModel => "Own model".into(),
         }
     }
-}
-
-/// Whether `s` can be the path of a key file, by the rule of the client that reads it (`/…` or `~/…`). Empty is allowed: no key.
-pub fn is_key_path(s: &str) -> bool {
-    let s = s.trim();
-    s.is_empty() || s.starts_with('/') || s.starts_with("~/")
 }
 
 fn err<T>(field: impl Into<String>, msg: impl Into<String>) -> Result<T, FieldError> {
@@ -281,6 +275,7 @@ impl Form {
         cfg.check()?;
         let server = changes.contains(&Unit::Server);
         if server {
+            cfg.check_address().or_else(|m| err("ai.endpoint", m))?;
             if cfg.effective_model().is_empty() {
                 return err("ai.model", format!("is required: {} has no default model, enter the name of one of its models", cfg.server_name()));
             }
@@ -305,7 +300,9 @@ impl Form {
                 let cfg = self.cfg();
                 let key = if self.key_hidden || !is_key_path(&self.api_key_file) { "not a path".into() } else { or(&self.api_key_file, "none") };
                 let name = ai_preset(&self.preset).map_or("Custom", |p| p.name);
-                format!("{name}, {}, model {}, key file {key}", cfg.resolved().1, or(cfg.effective_model(), "not set"))
+                let address = cfg.resolved().1;
+                let address = address.split(['?', '#']).next().unwrap_or_default();
+                format!("{name}, {address}, model {}, key file {key}", or(cfg.effective_model(), "not set"))
             }
             Unit::Timeout => format!("{} ms", self.timeout_ms),
             Unit::DefaultMode => or(&self.default_mode, "None"),

@@ -39,6 +39,8 @@ const TOOL: Tool = Tool {
 };
 
 fn main() -> ExitCode {
+    // a prompt, a test text or a key typed in the wrong field
+    dictate_socket::no_core_dump();
     dictate_guard::panic_report::install();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match run(TOOL, &args) {

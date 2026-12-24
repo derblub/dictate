@@ -78,6 +78,8 @@ fn icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result<()> {
+    // prompts, the history, or a key typed in the wrong field
+    dictate_socket::no_core_dump();
     dictate_guard::panic_report::install();
     let lock = match single_instance() {
         Ok(l) => l,

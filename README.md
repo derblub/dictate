@@ -503,7 +503,7 @@ an answer longer than twice that counts as executed rather than rewritten, and t
 gets at least 20 s instead of `ai.timeout_ms`.
 
 - `ai.endpoint` empty means the preset's base URL; a configured endpoint is never replaced. With an API key, only
-  `https://` (or loopback) is accepted, and no credentials in the URL.
+  `https://` (or loopback) is accepted, and no credentials and no `?` or `#` in the URL.
 - `ai.model` empty means the provider's default and follows a change of preset: Anthropic `claude-haiku-5-5`, Ollama
   `qwen2.5:7b-instruct`. OpenAI-compatible presets have none; there a model is required as soon as AI or text actions
   are on. On saving, every model must fit the server (the Anthropic API only `claude-…`, other cloud presets no

@@ -72,6 +72,9 @@ impl ConfigSet {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
         let lock = self.lock_path(file).unwrap_or_default();
         let failed = |e: std::io::Error| format!("locking {}: {e}", lock.display());
+        if std::fs::symlink_metadata(&lock).is_ok_and(|m| !m.is_file()) {
+            return Err(format!("{} is a link or no regular file. Delete it, a program makes a new one", lock.display()));
+        }
         let f = OpenOptions::new()
             .write(true)
             .create(true)
@@ -101,16 +104,22 @@ impl ConfigSet {
         !self.has(file) && self.was_written(file)
     }
 
-    /// Whether the lock file of `file` has the mark [`WRITTEN`].
+    /// Whether the lock file of `file` has the mark [`WRITTEN`]. Only an empty regular file or none says that nothing was
+    /// written yet. Anything else in its place, such as the link of a dotfile manager, counts as the mark: rather no AI and a
+    /// message than an old section that sends to the wrong server.
     pub(crate) fn was_written(&self, file: File) -> bool {
-        self.lock_path(file).is_some_and(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && m.len() > 0))
+        self.lock_path(file).is_some_and(|p| match std::fs::symlink_metadata(p) {
+            Ok(m) => !m.is_file() || m.len() > 0,
+            Err(e) => !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
+        })
     }
 
-    /// What a user reads about a lost `ai.toml`, with the ways out that work: no program writes AI settings while it is lost.
+    /// What a user reads about a lost `ai.toml`, with the ways out that work. Dictation and its window write no AI settings while
+    /// it is lost, the window of `dictate-text` does.
     pub fn why_no_ai(&self) -> String {
         let shown = |p: Option<PathBuf>| p.unwrap_or_default().display().to_string();
         format!(
-            "AI is off: {} is missing. Put it back, or delete {} too to use the section [ai] of {OLD_NAME}",
+            "AI is off: {} is missing. Put it back, save the AI settings in `dictate-text settings`, or delete {} too to use the section [ai] of {OLD_NAME}",
             shown(self.path(File::Ai)),
             shown(self.lock_path(File::Ai))
         )

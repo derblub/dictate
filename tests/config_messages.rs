@@ -627,6 +627,50 @@ fn every_program_names_the_line_or_the_field_in_the_old_file() {
     }
 }
 
+/// The user chooses the names in these tables: a mode is named as before, any other entry by its table and its line. What stands
+/// there is a personal word, or a short key that looks like a name.
+#[test]
+fn a_wrong_value_under_a_name_of_the_user_names_the_line() {
+    let dir = daemon_common::temp_dir();
+    let base = dir.path().join("config.toml");
+    let set = ConfigSet::of(&base);
+    for name in ["0123456789abcdef", "Frau Example"] {
+        for (table, file, own, shown) in [
+            ("vocabulary.replacements", File::Dictate, "vocabulary.replacements", false),
+            ("actions.prompts", File::Actions, "prompts", false),
+            ("ai.modes", File::Ai, "modes", true),
+            ("ai.mode_models", File::Ai, "mode_models", true),
+        ] {
+            for value in ["1", "[]", "{ a = 1 }"] {
+                for new in [false, true] {
+                    std::fs::write(&base, format!("[{table}]\n\"{name}\" = {value}\n")).unwrap();
+                    if new {
+                        std::fs::write(&base, "").unwrap();
+                        std::fs::write(set.path(file).unwrap(), format!("schema_version = 2\n[{own}]\n\"{name}\" = {value}\n")).unwrap();
+                    }
+                    let all = messages(&base);
+                    let _ = std::fs::remove_file(set.path(file).unwrap());
+                    assert!(!all.is_empty(), "{table}, {new}");
+                    let place = if shown {
+                        format!("{table}.{name}: invalid type: ")
+                    } else {
+                        format!("{table}: the entry in line {}: invalid type: ", 2 + usize::from(new))
+                    };
+                    for (who, e) in all {
+                        assert!(e.contains(&place) && (shown || !e.contains(name)), "{who}: {e}");
+                    }
+                }
+            }
+        }
+        // not even a line that is no TOML, or one that is there twice
+        for line in [format!("\"{name}\" = "), format!("\"{name}\" = \"a\"\n\"{name}\" = \"b\""), format!("{name} = {name}")] {
+            std::fs::write(&base, format!("[vocabulary.replacements]\n{line}\n")).unwrap();
+            let all = messages(&base);
+            assert!(all.len() == 5 && all.iter().all(|(_, e)| !e.contains(name) && e.contains("(line ")), "{all:?}");
+        }
+    }
+}
+
 /// A key that no program knows: its section, its line and the setting that was meant, never the name as it stands in the file.
 #[test]
 fn an_unknown_setting_is_named_by_its_section_and_line() {

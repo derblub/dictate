@@ -30,8 +30,8 @@
 //! the window has seen, so a change by somebody else is never overwritten without a word. Errors name the file and the
 //! field and quote no value.
 
-use crate::form::{is_key_path, Form, Unit};
-use dictate_ai_config::{ai_section, builtin_mode, AiCfg, LineOf};
+use crate::form::{Form, Unit};
+use dictate_ai_config::{ai_section, builtin_mode, is_key_path, AiCfg, LineOf};
 use dictate_config_files::{ConfigSet, File, Reader};
 use std::collections::BTreeSet;
 use toml::Table;
@@ -104,30 +104,45 @@ pub enum SaveError {
     Other(String),
 }
 
+/// What the window knows about `ai.toml`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Known {
+    /// Not there yet: the settings come from the old file, or are the defaults
+    Missing,
+    There,
+    /// It was there and is gone, and the user has been told
+    Lost,
+}
+
 /// Saves what differs between `base`, the state of the files that the window has seen, and `mine`. Returns the files that
 /// were written, also when the second one fails after the first.
 ///
-/// `lost`: the window has told the user that `ai.toml` is gone, so all of `mine` goes into a new one. A loss that the user does
-/// not know of yet is a conflict: somebody may have deleted the file on purpose.
-pub fn save(set: &ConfigSet, own: File, base: &Form, mine: &Form, lost: bool) -> (Vec<File>, Result<(), SaveError>) {
+/// With [`Known::Lost`] all of `mine` goes into a new `ai.toml`, and nothing out of the old section. A loss that the user does not
+/// know of yet is a conflict: somebody may have deleted the file on purpose.
+pub fn save(set: &ConfigSet, own: File, base: &Form, mine: &Form, known: Known) -> (Vec<File>, Result<(), SaveError>) {
     let mut written = Vec::new();
     // a new file starts with the defaults
-    let base = if lost { &Form::new(&AiCfg::default(), &base.own_model) } else { base };
-    let result = save_into(set, own, base, mine, lost, &mut written);
+    let base = if known == Known::Lost { &Form::new(&AiCfg::default(), &base.own_model) } else { base };
+    let result = save_into(set, own, base, mine, known, &mut written);
     (written, result)
 }
 
-fn save_into(set: &ConfigSet, own: File, base: &Form, mine: &Form, lost: bool, written: &mut Vec<File>) -> Result<(), SaveError> {
+fn save_into(set: &ConfigSet, own: File, base: &Form, mine: &Form, known: Known, written: &mut Vec<File>) -> Result<(), SaveError> {
     mine.check(base).map_err(|e| SaveError::Field(e.field, e.msg))?;
     let mut changes = mine.changes(base);
     let own_changed = changes.remove(&Unit::OwnModel);
-    if !changes.is_empty() || lost {
+    if !changes.is_empty() || known == Known::Lost {
         let mut stop = None;
         let change = |doc: &mut DocumentMut| {
             // under the lock, so nobody deletes or creates it unseen in between
-            if !lost && set.lost(File::Ai) {
+            let gone = !set.has(File::Ai);
+            if known != Known::Lost && (set.lost(File::Ai) || known == Known::There && gone) {
                 stop = Some(SaveError::Conflict);
                 return Err(String::new());
+            }
+            if known == Known::Lost && gone {
+                // without the mark of a program `doc` holds the old section
+                *doc = DocumentMut::new();
             }
             write_ai(doc, base, mine, &mut stop)
         };

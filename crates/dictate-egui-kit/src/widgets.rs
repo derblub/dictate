@@ -90,9 +90,15 @@ pub fn text_edit_hint(ui: &mut Ui, val: &mut String, hint: &str, error: bool, wi
 
 /// Wie [`mono_edit`], bei leerem Feld mit grauem Platzhalter `hint`.
 pub fn mono_edit_hint(ui: &mut Ui, val: &mut String, hint: &str, error: bool, width: f32) -> Response {
+    secret_edit_hint(ui, val, hint, false, error, width)
+}
+
+/// [`mono_edit_hint`] that shows dots while `hidden`. The field keeps its id, so the focus and the cursor stay when that changes.
+pub fn secret_edit_hint(ui: &mut Ui, val: &mut String, hint: &str, hidden: bool, error: bool, width: f32) -> Response {
     error_scope(ui, error, |ui| {
         ui.add(
             egui::TextEdit::singleline(val)
+                .password(hidden)
                 .font(TextStyle::Monospace)
                 .hint_text(RichText::new(hint).color(th().soft))
                 .desired_width(width)
@@ -251,6 +257,7 @@ enum Kind {
 
 fn button(ui: &mut Ui, label: &str, kind: Kind, enabled: bool) -> Response {
     let color = match kind {
+        Kind::Primary if !enabled => th().disabled_button().1,
         Kind::Primary => th().on_accent,
         Kind::Secondary => th().text,
     };
@@ -265,7 +272,7 @@ fn button(ui: &mut Ui, label: &str, kind: Kind, enabled: bool) -> Response {
     match kind {
         // Gefüllter Knopf wie bei Material 3 ohne Glühen und Schatten; Hover als Zustandsschicht `on_primary` 8 %
         Kind::Primary => {
-            p.rect_filled(rect, CONTROL, th().accent.gamma_multiply(fade));
+            p.rect_filled(rect, CONTROL, if enabled { th().accent } else { th().disabled_button().0 });
             if enabled && resp.hovered() {
                 p.rect_filled(rect, CONTROL, with_alpha(th().on_accent, STATE_LAYER));
             }
@@ -275,7 +282,7 @@ fn button(ui: &mut Ui, label: &str, kind: Kind, enabled: bool) -> Response {
             p.rect_stroke(rect, CONTROL, Stroke::new(1.0, c.gamma_multiply(fade)), StrokeKind::Inside);
         }
     }
-    p.galley(rect.center() - galley.size() / 2.0, galley, color.gamma_multiply(fade));
+    p.galley(rect.center() - galley.size() / 2.0, galley, if kind == Kind::Primary { color } else { color.gamma_multiply(fade) });
     if enabled {
         if let Kind::Primary = kind {
             if resp.has_focus() {

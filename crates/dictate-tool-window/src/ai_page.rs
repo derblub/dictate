@@ -29,9 +29,9 @@
 //! Every field sits in a scope with a fixed id ([`at`]), so a line that appears above a field (an error, a notice) never
 //! takes the focus away from what the user is typing in.
 
-use crate::form::{default_prompt, is_key_path};
+use crate::form::default_prompt;
 use crate::window::{Requests, State};
-use dictate_ai_config::{ai_preset, shown_mode, AI_PRESETS, INPUT_GUARD};
+use dictate_ai_config::{ai_preset, hides_key, is_key_path, shown_mode, AI_PRESETS, INPUT_GUARD};
 use dictate_egui_kit::{layout_log, theme::*, widgets::*};
 use egui::{FontFamily, Id, Ui, UiBuilder};
 use std::os::unix::fs::MetadataExt;
@@ -167,7 +167,8 @@ fn key_file(s: &mut State, ui: &mut Ui) {
     let about = "File with the API key, mode 600. The key itself is never stored in the settings and never shown.";
     field(ui, "API key file", Some(about), s.err("ai.api_key_file").as_deref(), |ui, e| {
         let placeholder = if s.form.key_hidden { "Not shown: what is saved is not a path" } else { "~/.config/…" };
-        let r = at(ui, "ai.api_key_file", |ui| mono_edit_hint(ui, &mut s.form.api_key_file, placeholder, e, WIDE));
+        let hidden = hides_key(&s.form.api_key_file);
+        let r = at(ui, "ai.api_key_file", |ui| secret_edit_hint(ui, &mut s.form.api_key_file, placeholder, hidden, e, WIDE));
         note(ui, "ai.api_key_file", &r);
         if r.changed() {
             s.form.key_hidden = false;
@@ -202,7 +203,9 @@ pub fn key_state(path: &str) -> Option<String> {
         Ok(m) if !m.is_file() => "This is not a regular file.".into(),
         Ok(m) if m.len() == 0 => "No key is set: the file is empty.".into(),
         Ok(m) if m.mode() & 0o077 != 0 => format!("Others can access this file (mode {:03o}), so the key is not used. Run chmod 600.", m.mode() & 0o777),
-        Ok(_) => "A key is set.".into(),
+        Ok(m) if m.uid() != dictate_socket::own_uid() || m.mode() & 0o400 == 0 => "This file cannot be read.".into(),
+        // what is in it is not known
+        Ok(_) => "The file is there and private.".into(),
     })
 }
 

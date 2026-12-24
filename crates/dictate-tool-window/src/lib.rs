@@ -76,7 +76,10 @@ fn single_instance(tool: &Tool) -> Result<std::fs::File, String> {
         .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
         .open(&path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    f.try_lock().map_err(|_| "the window is already open".to_string())?;
+    f.try_lock().map_err(|e| match e {
+        std::fs::TryLockError::WouldBlock => "the window is already open, perhaps with another --config; there is one at a time".to_string(),
+        std::fs::TryLockError::Error(e) => format!("{}: {e}", path.display()),
+    })?;
     let _ = f.set_len(0).and_then(|()| writeln!(f, "{}", std::process::id()));
     Ok(f)
 }

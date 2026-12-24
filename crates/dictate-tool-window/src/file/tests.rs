@@ -62,7 +62,7 @@ fn the_first_save_takes_the_old_settings_along() {
     let (base, mut mine) = open(&set);
     assert_eq!(listing(&dir), ["config.toml"], "reading creates nothing");
     mine.timeout_ms = 9000;
-    let (written, r) = save(&set, File::Text, &base, &mine, false);
+    let (written, r) = save(&set, File::Text, &base, &mine, Known::Missing);
     assert_eq!((written, r), (vec![File::Ai], Ok(())));
     assert_eq!(std::fs::read_to_string(set.base()).unwrap(), OLD);
     assert_eq!(listing(&dir), ["ai.toml", "ai.toml.lock", "config.toml"]);
@@ -81,7 +81,7 @@ fn modes_are_written_as_changes_to_the_built_in_ones() {
     let step = |change: &dyn Fn(&mut Form)| {
         let (base, mut mine) = open(&set);
         change(&mut mine);
-        assert_eq!(save(&set, File::Text, &base, &mine, false).1, Ok(()));
+        assert_eq!(save(&set, File::Text, &base, &mine, Known::Missing).1, Ok(()));
         assert_eq!(open(&set).0.cfg(), mine.cfg());
         assert_eq!(Config::load_or_default(set.base()).unwrap().ai, mine.cfg());
         std::fs::read_to_string(dir.join("ai.toml")).unwrap()
@@ -118,7 +118,7 @@ fn saving_keeps_comments_and_unrelated_keys() {
     let (base, mut mine) = open(&set);
     mine.timeout_ms = 9000;
     mine.add_mode("more", "x", "");
-    save(&set, File::Text, &base, &mine, false).1.unwrap();
+    save(&set, File::Text, &base, &mine, Known::Missing).1.unwrap();
     let text = std::fs::read_to_string(dir.join("ai.toml")).unwrap();
     let want = "schema_version = 2\n# why\ntimeout_ms = 9000 # slow line\nformality = \"formal\"\n[modes] # own\nmine = \"Do it.\" # mine\nmore = \"x\"\n";
     assert_eq!(text, want);
@@ -133,12 +133,12 @@ fn a_change_behind_the_back_of_the_window_is_never_overwritten() {
     let theirs = "schema_version = 2\ntimeout_ms = 6000\nformality = \"formal\"\n";
     put_file(&set, File::Ai, theirs);
     mine.timeout_ms = 9000;
-    assert_eq!(save(&set, File::Text, &base, &mine, false), (vec![], Err(SaveError::Conflict)));
+    assert_eq!(save(&set, File::Text, &base, &mine, Known::Missing), (vec![], Err(SaveError::Conflict)));
     assert_eq!(std::fs::read_to_string(dir.join("ai.toml")).unwrap(), theirs);
     // another setting than the one that changed: both stay
     let mut mine = base.clone();
     mine.default_mode = "clean".into();
-    save(&set, File::Text, &base, &mine, false).1.unwrap();
+    save(&set, File::Text, &base, &mine, Known::Missing).1.unwrap();
     let now = open(&set).0;
     assert_eq!((now.timeout_ms, now.formality.as_str(), now.default_mode.as_str()), (6000, "formal", "clean"));
 }
@@ -150,7 +150,7 @@ fn the_sum_of_two_changes_is_checked_too() {
     let (base, mut mine) = open(&set);
     mine.default_mode = "email".into();
     put_file(&set, File::Ai, "schema_version = 2\nremoved_modes = [\"email\"]\n");
-    let (written, r) = save(&set, File::Text, &base, &mine, false);
+    let (written, r) = save(&set, File::Text, &base, &mine, Known::Missing);
     assert!(written.is_empty() && matches!(&r, Err(SaveError::Field(f, _)) if f == "ai.default_mode"), "{r:?}");
 }
 
@@ -159,7 +159,7 @@ fn the_own_model_goes_to_the_file_of_the_tool_only() {
     let (dir, set) = set("own", OLD);
     let (base, mut mine) = open(&set);
     mine.own_model = "claude-opus-5-5".into();
-    assert_eq!(save(&set, File::Text, &base, &mine, false), (vec![File::Text], Ok(())));
+    assert_eq!(save(&set, File::Text, &base, &mine, Known::Missing), (vec![File::Text], Ok(())));
     assert!(!dir.join("ai.toml").exists());
     let text = std::fs::read_to_string(dir.join("text.toml")).unwrap();
     assert!(text.contains("model = \"claude-opus-5-5\"") && !text.contains("key") && !text.contains("provider"), "{text}");
@@ -169,9 +169,9 @@ fn the_own_model_goes_to_the_file_of_the_tool_only() {
     let (base, mut mine) = open(&set);
     put_file(&set, File::Text, "schema_version = 2\n[ai]\nmodel = \"claude-sonnet-5-5\"\n");
     mine.own_model.clear();
-    assert_eq!(save(&set, File::Text, &base, &mine, false).1, Err(SaveError::Conflict));
+    assert_eq!(save(&set, File::Text, &base, &mine, Known::Missing).1, Err(SaveError::Conflict));
     mine.own_model = "claude-sonnet-5-5".into();
-    assert_eq!(save(&set, File::Text, &base, &mine, false).1, Ok(()));
+    assert_eq!(save(&set, File::Text, &base, &mine, Known::Missing).1, Ok(()));
 }
 
 fn of_tool(program: &'static str, model: &str, file: &str) -> Other {
@@ -200,7 +200,7 @@ fn a_key_never_gets_into_the_new_file() {
             Ok(d) => {
                 let mut mine = d.form.clone();
                 mine.timeout_ms = 9000;
-                format!("{:?} {:?}", d.form, save(&set, File::Text, &d.form, &mine, false).1.unwrap_err())
+                format!("{:?} {:?}", d.form, save(&set, File::Text, &d.form, &mine, Known::Missing).1.unwrap_err())
             }
         };
         assert!(!said.contains("PRIVATE"), "{said}");
@@ -218,14 +218,14 @@ fn a_file_with_a_mistake_or_a_link_is_not_written() {
     mine.timeout_ms = 9000;
     put_file(&set, File::Ai, "schema_version = 2\ntimeout_ms = \n");
     assert!(load(&set, File::Text).unwrap_err().contains("line 2"));
-    assert!(matches!(save(&set, File::Text, &base, &mine, false).1, Err(SaveError::Other(_))));
+    assert!(matches!(save(&set, File::Text, &base, &mine, Known::Missing).1, Err(SaveError::Other(_))));
     put_file(&set, File::Ai, "schema_version = 2\n\ntimeout = 1\n");
     let said = "ai: unknown setting (line 3), did you mean `timeout_ms`?";
     assert!(load(&set, File::Text).unwrap_err().ends_with(said));
-    assert!(matches!(save(&set, File::Text, &base, &mine, false).1, Err(SaveError::Other(m)) if m.ends_with(said)));
+    assert!(matches!(save(&set, File::Text, &base, &mine, Known::Missing).1, Err(SaveError::Other(m)) if m.ends_with(said)));
     std::fs::rename(dir.join("ai.toml"), dir.join("elsewhere")).unwrap();
     std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("ai.toml")).unwrap();
-    assert!(matches!(save(&set, File::Text, &base, &mine, false).1, Err(SaveError::Other(m)) if m.contains("link")));
+    assert!(matches!(save(&set, File::Text, &base, &mine, Known::Missing).1, Err(SaveError::Other(m)) if m.contains("link")));
 }
 
 /// Somebody deletes `ai.toml` while `config.toml` still holds the old provider: nothing brings that back, and a new file is written
@@ -236,22 +236,22 @@ fn a_lost_file_never_brings_the_old_provider_back() {
     let (base, mut mine) = open(&set);
     mine.choose_preset("openai", &base);
     mine.model = "m".into();
-    save(&set, File::Text, &base, &mine, false).1.unwrap();
+    save(&set, File::Text, &base, &mine, Known::Missing).1.unwrap();
     let base = load(&set, File::Text).unwrap().form;
     std::fs::remove_file(dir.join("ai.toml")).unwrap();
     let disk = load(&set, File::Text).unwrap();
     assert!(disk.lost.is_some() && disk.form.preset.is_empty() && disk.form.provider == "ollama");
     let mut mine = base.clone();
     mine.timeout_ms = 9000;
-    assert_eq!(save(&set, File::Text, &base, &mine, false), (vec![], Err(SaveError::Conflict)));
+    assert_eq!(save(&set, File::Text, &base, &mine, Known::Missing), (vec![], Err(SaveError::Conflict)));
     assert!(!dir.join("ai.toml").exists());
-    assert_eq!(save(&set, File::Text, &base, &mine, true), (vec![File::Ai], Ok(())));
+    assert_eq!(save(&set, File::Text, &base, &mine, Known::Lost), (vec![File::Ai], Ok(())));
     let now = load(&set, File::Text).unwrap();
     assert!(now.lost.is_none() && now.form.changes(&mine).is_empty());
     // in the meantime another program has written the file: its settings are not replaced
     let mut other = mine.clone();
     other.timeout_ms = 7000;
-    assert_eq!(save(&set, File::Text, &base, &other, true), (vec![], Err(SaveError::Conflict)));
+    assert_eq!(save(&set, File::Text, &base, &other, Known::Lost), (vec![], Err(SaveError::Conflict)));
 }
 
 /// Many windows at once: each adds a mode, none is lost.
@@ -265,7 +265,7 @@ fn windows_that_save_at_once_lose_nothing() {
             s.spawn(move || {
                 let mut mine = base.clone();
                 mine.add_mode(&format!("w{i}"), "x", "");
-                save(set, File::Text, base, &mine, false).1.unwrap();
+                save(set, File::Text, base, &mine, Known::Missing).1.unwrap();
             });
         }
     });

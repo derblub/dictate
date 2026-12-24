@@ -52,8 +52,8 @@ mod section;
 #[cfg(test)]
 mod tests;
 
-pub use cfg::{builtin_mode, call_timeout_ms, is_superseded_mode_prompt, mode_for_log, AiCfg, BUILTIN_MODES};
-pub use file::{expand_modes, refused, shown_mode, shown_name, unknown_key, FieldError, LineOf, Step};
+pub use cfg::{builtin_mode, call_timeout_ms, hides_key, is_key_path, is_superseded_mode_prompt, mode_for_log, AiCfg, BUILTIN_MODES};
+pub use file::{expand_modes, names_are_free, refused, shown_mode, shown_name, unknown_key, FieldError, LineOf, Step};
 pub use preset::{ai_preset, parse_endpoint, AiPreset, Endpoint, AI_PRESETS, ANTHROPIC_DEFAULT_MODEL, OLLAMA_DEFAULT_MODEL};
 pub use prompts::{
     formality_line, length_budget_note, refine_max_chars, refine_target_chars, replace_tokens, with_guard, with_length_budget, ADDRESS_AUTO, ASK_FRAME,

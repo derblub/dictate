@@ -509,9 +509,26 @@ impl App {
         }
     }
 
+    /// What was typed for the key file and is no path may be the key: it goes nowhere and leaves the field. The saved path comes
+    /// back, unless it belongs to another server. A value that is saved already stops nothing.
+    fn refuse_typed_key(&mut self) -> bool {
+        let (ai, saved) = (&mut self.edited.ai, &self.saved.ai);
+        if ai.api_key_file == saved.api_key_file || dictate_ai_config::is_key_path(&ai.api_key_file) {
+            return false;
+        }
+        let same_server = ai.preset == saved.preset && ai.provider == saved.provider && ai.endpoint.trim() == saved.endpoint.trim();
+        ai.api_key_file = if same_server { saved.api_key_file.clone() } else { String::new() };
+        let msg = "API key file: must be the path of a file, starting with / or ~/, not the key itself";
+        self.fail(msg.into(), Some("ai.api_key_file".into()));
+        true
+    }
+
     pub fn apply(&mut self) {
         self.errors.clear();
         self.status = Status::None;
+        if self.refuse_typed_key() {
+            return;
+        }
         if self.online {
             self.applying = true;
             self.sent = Some(self.edited.clone());
@@ -1154,6 +1171,57 @@ mod tests {
         assert_eq!((app.edited.typing.delay_ms, app.edited.language.as_str(), app.edited.threads), (9, "en", 5));
         assert_eq!(app.edited.changes(&app.saved).keys().collect::<Vec<_>>(), ["typing"]);
         assert_ne!(app.edited.typing.trailing_space, app.saved.typing.trailing_space);
+    }
+
+    /// The key itself in the field of its file is dots, and it goes neither to the daemon nor into the file.
+    #[test]
+    fn a_key_typed_in_place_of_its_file_is_never_readable() {
+        fn collect(shape: &egui::Shape, out: &mut String) {
+            match shape {
+                egui::Shape::Text(t) => *out += &format!("{}\n", t.galley.text()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+                _ => {}
+            }
+        }
+        let dir = TestDir::new("dictate-typed-key");
+        let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::Ai);
+        app.config_path = dir.join("config.toml");
+        let old = "[features]\nai = true\n[ai]\npreset = \"openai\"\nprovider = \"openai\"\nmodel = \"m\"\napi_key_file = \"/run/openai\"\n";
+        std::fs::write(&app.config_path, old).unwrap();
+        app.on_connected(false);
+        let drawn = |app: &mut App| {
+            let mut out = String::new();
+            for _ in 0..2 {
+                let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(860.0, 6000.0));
+                let full = app.ctx.clone().run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| pages::ai::show(app, ui));
+                out.clear();
+                full.shapes.iter().for_each(|c| collect(&c.shape, &mut out));
+            }
+            out
+        };
+        assert!(drawn(&mut app).contains("/run/openai"));
+        app.edited.ai.api_key_file = "sk-PRIVATE".into();
+        let page = drawn(&mut app);
+        assert!(!page.contains("PRIVATE") && page.contains("•••"));
+        app.apply();
+        assert!(matches!(&app.status, Status::Err(m) if !m.contains("PRIVATE")) && app.err("ai.api_key_file").is_some());
+        assert_eq!(app.edited.ai.api_key_file, "/run/openai", "the saved path is back");
+        assert_eq!(std::fs::read_to_string(&app.config_path).unwrap(), old);
+        // also with a daemon, and for another provider the saved file does not come back
+        app.online = true;
+        app.edited.choose_ai_preset("anthropic", &app.saved.clone());
+        app.edited.ai.api_key_file = "sk-PRIVATE".into();
+        app.apply();
+        assert!(!app.applying && app.edited.ai.api_key_file.is_empty());
+        // a key that is in the file already is dots too, and stops no other change
+        app.online = false;
+        std::fs::write(&app.config_path, old.replace("/run/openai", "sk-PRIVATE")).unwrap();
+        (app.loaded, app.online) = (false, false);
+        app.on_connected(false);
+        assert!(!drawn(&mut app).contains("PRIVATE"));
+        app.edited.threads = 2;
+        app.apply();
+        assert!(matches!(app.status, Status::Ok(_)), "{:?}", app.err("ai.api_key_file"));
     }
 
     /// A lost `ai.toml` is no mistake that stops the window, but it says why the AI does nothing: with the text of the daemon,

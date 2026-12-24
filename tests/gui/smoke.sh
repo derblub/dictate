@@ -19,6 +19,10 @@ for p in general audio model recognition overlay voice vocabulary profiles ai ac
   if gui_start -- "$BIN" --page "$p"; then
     gshot "$LOGS/gui-$p.png"
     kill -0 "$GUI_PID" 2>/dev/null || { echo "FAIL  $p: GUI exited"; fail=$((fail + 1)); }
+    if [ "$p" = general ] && [ "$(awk '/^Max core file size/ { print $5, $6 }' "/proc/$GUI_PID/limits")" != "0 0" ]; then
+      echo "FAIL  $p: a crash could leave a core dump"
+      fail=$((fail + 1))
+    fi
     if [ "$p" = audio ] && ! grep -q '"cmd": "meter", "on": true' "$MOCK_LOG" 2>/dev/null; then
       echo "FAIL  $p: meter not switched on at the mock"
       fail=$((fail + 1))

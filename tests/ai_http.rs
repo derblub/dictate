@@ -730,10 +730,16 @@ fn error_body_respects_cancel() {
 
 #[test]
 fn connection_errors_name_only_the_host() {
-    let e = rewrite(&cfg("ollama", "http://127.0.0.1:1/secret/path?token=abc"), "clean", "hello").unwrap_err().to_string();
-    assert!(e.starts_with("cannot reach server 127.0.0.1"), "{e}");
-    for leak in ["secret", "token", "abc", "/path", "http://"] {
-        assert!(!e.contains(leak), "{leak} leaked: {e}");
+    // an address with a query is refused before any connection, and that text does not name it either
+    for (endpoint, start) in [
+        ("http://127.0.0.1:1/secret/path", "cannot reach server 127.0.0.1"),
+        ("http://127.0.0.1:1/secret/path?token=abc", "ai.endpoint must not contain ? or #"),
+    ] {
+        let e = rewrite(&cfg("ollama", endpoint), "clean", "hello").unwrap_err().to_string();
+        assert!(e.starts_with(start), "{e}");
+        for leak in ["secret", "token", "abc", "/path", "http://"] {
+            assert!(!e.contains(leak), "{leak} leaked: {e}");
+        }
     }
 }
 
