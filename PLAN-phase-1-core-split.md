@@ -1727,7 +1727,7 @@ Two pull requests: fixes (this section's first list), then the download of the P
   | Part | Content | Lines, about |
   |---|---|---:|
   | 12a | File set and its rules, readers of the new files in all programs, `ai.toml` with the locked writer, `dictate.toml` in the daemon | 1,400 |
-  | 12b-1 | Dictation and `dictate-settings` get along with an `ai.toml` that another program changes | 400 |
+  | 12b-1 | Dictation and `dictate-settings` get along with files that somebody else changes | 500 |
   | 12b-2 | Frame of the tool windows, shared AI page, `dictate-text settings`; the AI page leaves `dictate-settings` | 1,500 |
   | 12c | `dictate-actions settings`, `dictate-palette settings`, `dictate-diagnose settings`; their pages leave (about 1,200 lines only move) | 2,500 |
   | 12d | `dictate config migrate` (`--preview`, `--apply`, `--rollback`), preview and apply button in the settings window | 1,500 |
@@ -1772,11 +1772,20 @@ Two pull requests: fixes (this section's first list), then the download of the P
   Profiles says so), and a model of a tool that the new server does not offer blocks only a change of the AI settings, not the
   saving of others; a mode or model chosen anew is checked as before. `dictate-settings` sends and saves only the sections
   its user changed, so an open window never puts back an older state. With the old file alone nothing of this applies.
+  From the review of 12a: `set_config` reads `dictate.toml` again under its lock and writes only the changed fields, so a change
+  by hand without a `reload` stays (`Config::save_changes`), and a refused change names the new file, also while it is missing.
 - **For 12b-2:** `features.ai` ("dictation uses AI") is a key of dictation, so its switch stays in `dictate-settings` when the AI
   page leaves, with a button that opens `dictate-text settings`. The frame and the shared AI page go into a crate of their own
   and not into `dictate-egui-kit`: `dictate-settings` links the kit, and from 12e on it must link no AI crate. The window
   reaches no provider and reads no key file: model list and test go to `dictate-text.sock`. A path of a key file that is no path (a
   pasted key) is refused without being quoted. A change of the server names the tools whose own model it does not offer.
+- **Must be done in 12d, before the migration is delivered (finding 1 of the review of 12a):** a folder with `dictate.toml`
+  counts as migrated. If `ai.toml` is missing there, every program says so clearly and AI stays off: never the old section
+  `[ai]`, and never a cloud provider without a word. Today `compose` decides file by file, so a deleted `ai.toml` brings back
+  the provider of the old file, which may be a cloud one. With a test for all five programs. The migration therefore writes
+  `dictate.toml` last, and the rule for the other three files is decided there too. The guide to the migration says what
+  happens with links (stow, home-manager): `dictate.toml` as a link is read but not written, `config.toml` was written through
+  the link.
 - **For 12c:** `features.actions` moves to `actions.toml`, so `dictate-settings` must not send it inside `features` any more.
 
 ### Block 13: Unit hardening and packaging

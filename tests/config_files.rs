@@ -243,3 +243,57 @@ fn an_unknown_mode_in_the_old_file_is_still_an_error() {
     let e = format!("{:#}", Config::load(Some(&base)).unwrap_err());
     assert!(e.contains("profiles[0].ai_mode: unknown mode"), "{e}");
 }
+
+/// Somebody edits `dictate.toml` by hand and does not reload: the next `set_config` keeps the edit, also in the same section,
+/// and the daemon takes it over.
+#[test]
+fn a_change_by_hand_survives_the_next_set_config() {
+    let h = Harness::start_with_file(rich());
+    let base = PathBuf::from(h.req(r#"{"cmd":"get_config"}"#)["path"].as_str().unwrap());
+    rich().save(&base).unwrap();
+    let set = ConfigSet::of(&base);
+    File::ALL.into_iter().for_each(|f| split(&set, f));
+    assert_eq!(h.req(r#"{"cmd":"reload"}"#)["ok"], true);
+    let own = set.path(File::Dictate).unwrap();
+    let edit = |from: &str, to: &str| {
+        let text = std::fs::read_to_string(&own).unwrap();
+        assert!(text.contains(from), "{text}");
+        std::fs::write(&own, text.replacen(from, to, 1)).unwrap();
+    };
+    let config = || h.req(r#"{"cmd":"get_config"}"#)["config"].clone();
+
+    let mut typing = config()["typing"].clone();
+    assert_eq!(typing["delay_ms"], 7);
+    edit("delay_ms = 7", "delay = 9");
+    // a mistake in the file: nothing is written, and the answer names the file, not a field that the user has just changed
+    let r = h.req(r#"{"cmd":"set_config","config":{"threads":6}}"#);
+    assert!(r["ok"] == false && r["field"].is_null() && r["error"].as_str().unwrap().contains("dictate.toml"), "{r}");
+    edit("delay = 9", "delay_ms = 9 # by hand");
+    typing["trailing_space"] = (!typing["trailing_space"].as_bool().unwrap()).into();
+    let r = h.req(&serde_json::json!({"cmd": "set_config", "config": {"typing": typing, "threads": 6}}).to_string());
+    assert_eq!(r["ok"], true, "{r}");
+    let text = std::fs::read_to_string(&own).unwrap();
+    assert!(text.contains("delay_ms = 9 # by hand") && text.contains("threads = 6"), "{text}");
+    let now = config();
+    assert_eq!((&now["typing"]["delay_ms"], &now["threads"], &now["typing"]["trailing_space"]), (&9.into(), &6.into(), &typing["trailing_space"]));
+    assert_eq!(serde_json::to_value(Config::load(Some(&base)).unwrap()).unwrap()["typing"], now["typing"]);
+}
+
+/// Without `ai.toml` next to `dictate.toml` a change of the AI settings names the file they belong in, not the old one.
+#[test]
+fn a_refused_change_never_points_to_the_old_file() {
+    let h = Harness::start_with_file(rich());
+    let base = PathBuf::from(h.req(r#"{"cmd":"get_config"}"#)["path"].as_str().unwrap());
+    rich().save(&base).unwrap();
+    split(&ConfigSet::of(&base), File::Dictate);
+    assert_eq!(h.req(r#"{"cmd":"reload"}"#)["ok"], true);
+    for (patch, file) in [(r#"{"palette":{"project_depth":1}}"#, "palette.toml"), (r#"{"diagnose":{"rounds":5}}"#, "diagnose.toml")] {
+        let r = h.req(&format!(r#"{{"cmd":"set_config","config":{patch}}}"#));
+        let e = r["error"].as_str().unwrap();
+        assert!(e.contains(file) && e.contains("does not exist yet") && !e.contains("config.toml"), "{e}");
+    }
+    let mut ai = h.req(r#"{"cmd":"get_config"}"#)["config"]["ai"].clone();
+    ai["timeout_ms"] = 4321.into();
+    let r = h.req(&serde_json::json!({"cmd": "set_config", "config": {"ai": ai}}).to_string());
+    assert!(r["error"].as_str().unwrap().contains("ai.toml"), "{r}");
+}

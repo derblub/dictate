@@ -48,7 +48,7 @@ use toml_edit::{DocumentMut, Item, Table};
 mod test_dir;
 
 pub use dictate_config_files::ConfigSet;
-use dictate_config_files::{File, Reader, SCHEMA_VERSION, SECTIONS};
+use dictate_config_files::{File, Lock, Reader, SCHEMA_VERSION, SECTIONS};
 
 /// Version des Konfigurationsschemas (`get_config` meldet sie).
 pub const SCHEMA: u32 = 2;
@@ -1439,7 +1439,12 @@ impl Config {
         for f in Config::not_ours(&set) {
             if self.clone().with_tools_of(current, &[f]) != *self {
                 let section = f.section().unwrap_or_default();
-                return err(section, format!("these settings are in {}, change them there", set.home_of(section).display()));
+                let home = set.path(f).unwrap_or_default();
+                return match set.has(f) {
+                    true => err(section, format!("these settings are in {}, change them there", home.display())),
+                    // not the old file: dictation does not write it any more
+                    false => err(section, format!("these settings belong in {}, which does not exist yet", home.display())),
+                };
             }
         }
         Ok(())
@@ -1472,13 +1477,37 @@ impl Config {
         }
     }
 
+    /// Saves `self`, made from `before`, the settings that the program had in effect, and returns what holds from then on. Once
+    /// `dictate.toml` exists, it is read again under its lock and only the fields that differ from `before` change: what
+    /// somebody has edited by hand meanwhile stays and takes effect with it. A list counts as one field. With the old file
+    /// alone the settings are written as they are, as before.
+    pub fn save_changes(self, before: &Config, path: &Path) -> Result<Config> {
+        let set = ConfigSet::of(path);
+        if !set.has(File::Dictate) {
+            self.save(path)?;
+            return Ok(self);
+        }
+        let lock = set.lock(File::Dictate).map_err(anyhow::Error::msg)?;
+        // without the field of a `ConfigError`: the mistake is in the file, not in what the user has just changed
+        let now = Config::from_set(&set, None).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        let merged = merge_changes(&before.to_json(), &self.to_json(), now.to_json());
+        let new = Config::from_request(merged, Some(&now), Some(path))?;
+        new.save_locked(path, &set, Some(lock))?;
+        Ok(new)
+    }
+
     /// Schreibt die Konfiguration atomar (temp + rename, Modus 0600) und erhält Kommentare der bestehenden Datei. Once
     /// `dictate.toml` exists, only that file is written; the settings of the tools are never written to it.
     pub fn save(&self, path: &Path) -> Result<()> {
         let set = ConfigSet::of(path);
-        let own_file = set.has(File::Dictate);
-        // before the content is read, so that the daemon and a settings window without a daemon lose nothing
-        let lock = own_file.then(|| set.lock(File::Dictate)).transpose().map_err(anyhow::Error::msg)?;
+        // before the content is read, so that no two writers mix their files
+        let lock = set.has(File::Dictate).then(|| set.lock(File::Dictate)).transpose().map_err(anyhow::Error::msg)?;
+        self.save_locked(path, &set, lock)
+    }
+
+    /// `lock`: the one of `dictate.toml`, `None` as long as the old file is the one to write.
+    fn save_locked(&self, path: &Path, set: &ConfigSet, lock: Option<Lock>) -> Result<()> {
+        let own_file = lock.is_some();
         let existing = if own_file {
             set.read(File::Dictate).map_err(anyhow::Error::msg)?.unwrap_or_default()
         } else {
@@ -1488,10 +1517,10 @@ impl Config {
                 Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
             }
         };
-        let not_ours = Config::not_ours(&set);
+        let not_ours = Config::not_ours(set);
         let text = self.render(&existing, own_file, &not_ours)?;
         // Rundlauf: was wir schreiben, muss sich wieder zur selben Konfiguration lesen lassen
-        let back = Config::from_set(&set, Some(&text)).context("the rendered config does not parse back, nothing written")?;
+        let back = Config::from_set(set, Some(&text)).context("the rendered config does not parse back, nothing written")?;
         if &back.with_tools_of(self, &not_ours) != self {
             anyhow::bail!("the rendered config differs from the settings after parsing, nothing written");
         }
@@ -1523,6 +1552,21 @@ fn normalize(t: &mut Table) {
             _ => {}
         }
     }
+}
+
+/// The changes from `before` to `wanted`, carried over to `now`: a field that is the same in both stays as it is in `now`.
+/// Everything but an object counts as one field.
+pub fn merge_changes(before: &Value, wanted: &Value, now: Value) -> Value {
+    let (Value::Object(old), Value::Object(new), Value::Object(mut out)) = (before, wanted, now) else { return wanted.clone() };
+    out.retain(|k, _| new.contains_key(k) || !old.contains_key(k));
+    for (k, v) in new.iter().filter(|(k, v)| old.get(*k) != Some(v)) {
+        let v = match (old.get(k), out.remove(k)) {
+            (Some(before), Some(now)) => merge_changes(before, v, now),
+            _ => v.clone(),
+        };
+        out.insert(k.clone(), v);
+    }
+    Value::Object(out)
 }
 
 /// Alter Schlüssel `trailing_space` → `typing.trailing_space` (der neue Schlüssel gewinnt, wenn beide dastehen).

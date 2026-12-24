@@ -28,7 +28,6 @@
 //! atomares Ersetzen und Modus 0600 kommen aus `config.rs` (dieselbe Logik wie im Daemon).
 
 use super::dto::Settings;
-use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 /// Fehler mit optionalem Feldpfad (`ai.timeout_ms`).
@@ -50,22 +49,23 @@ pub fn load(path: &Path) -> Result<Settings, String> {
 }
 
 /// Prüft mit der Validierung aus `config.rs` (gegenüber der bisher gespeicherten Datei, siehe
-/// `Config::from_request`) und schreibt die Datei. Only the sections that differ from `saved` are taken from `s`.
-pub fn save(path: &Path, saved: &Settings, s: &Settings) -> Result<(), FieldError> {
-    use crate::config::Config;
+/// `Config::from_request`) und schreibt die Datei. Only the fields that differ from `saved` are taken from `s`. Returns the
+/// settings that the file holds then.
+pub fn save(path: &Path, saved: &Settings, s: &Settings) -> Result<Settings, FieldError> {
+    use crate::config::{merge_changes, Config};
     // Fehlt die Datei, gelten die Defaults; eine unlesbare Datei ist keine bekannte Konfiguration
     let current = Config::load_or_default(path).ok();
     // what this window did not change is taken from the file as it is now
-    let wanted = match current.as_ref().map(Config::to_json) {
-        Some(Value::Object(mut now)) => {
-            now.extend(s.changes(saved));
-            Value::Object(now)
-        }
-        _ => s.to_value(),
-    };
+    let wanted = current.as_ref().map_or_else(|| s.to_value(), |now| merge_changes(&saved.to_value(), &s.to_value(), now.to_json()));
     let cfg =
         Config::from_request(wanted, current.as_ref(), Some(path)).map_err(|e| FieldError { field: (!e.field.is_empty()).then_some(e.field), msg: e.msg })?;
-    cfg.save(path).map_err(|e| FieldError { field: None, msg: format!("{e:#}") })
+    let other = |msg| FieldError { field: None, msg };
+    let cfg = match current {
+        Some(current) => cfg.save_changes(&current, path),
+        None => cfg.save(path).map(|()| cfg),
+    }
+    .map_err(|e| other(format!("{e:#}")))?;
+    Settings::from_value(cfg.to_json()).map_err(|e| other(e.to_string()))
 }
 
 #[cfg(test)]
@@ -81,11 +81,10 @@ mod tests {
 
     /// [`super::save`] for a window that loaded the file as it is now.
     fn save(path: &Path, s: &Settings) -> Result<(), FieldError> {
-        super::save(path, &load(path).unwrap_or_default(), s)
+        super::save(path, &load(path).unwrap_or_default(), s).map(drop)
     }
 
-    /// Another program changed the file after this window had loaded it: only the section that the user changed here is
-    /// written, and the settings in `ai.toml` neither come back old nor block saving.
+    /// Another program changed the file after this window had loaded it: only what the user changed here is written, and the settings in `ai.toml` neither come back old nor block saving.
     #[test]
     fn saving_puts_back_nothing_that_changed_meanwhile() {
         let p = tmp("meanwhile");
@@ -106,6 +105,26 @@ mod tests {
         s.ai.model = "other".into();
         let e = super::save(&p, &now, &s).unwrap_err();
         assert!(e.field.as_deref() == Some("ai") && e.msg.contains("ai.toml"), "{e:?}");
+    }
+
+    /// Without a daemon, too, a change of `dictate.toml` by hand stays, also in the section that the user changes here.
+    #[test]
+    fn saving_keeps_a_change_by_hand_in_the_same_section() {
+        let p = tmp("by-hand");
+        for own in ["config.toml", "dictate.toml"] {
+            let file = p.with_file_name(own);
+            let version = if own == "config.toml" { "" } else { "schema_version = 2\n" };
+            std::fs::write(&file, format!("{version}[typing]\ndelay_ms = 5\n")).unwrap();
+            let loaded = load(&p).unwrap();
+            let text = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(&file, text.replace("delay_ms = 5", "delay_ms = 9 # by hand")).unwrap();
+            let mut s = loaded.clone();
+            s.typing.trailing_space = !s.typing.trailing_space;
+            let now = super::save(&p, &loaded, &s).unwrap();
+            assert_eq!((now.typing.delay_ms, now.typing.trailing_space), (9, s.typing.trailing_space), "{own}");
+            assert_eq!(load(&p).unwrap(), now);
+            assert!(std::fs::read_to_string(&file).unwrap().contains("delay_ms = 9 # by hand"), "{own}");
+        }
     }
 
     #[test]
