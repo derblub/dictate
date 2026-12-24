@@ -110,15 +110,16 @@ fn views(text: &str) -> Vec<Vec<Char>> {
     let mut all = vec![text.char_indices().map(|(i, c)| Char { c, start: i, end: i + c.len_utf8() }).collect::<Vec<_>>()];
     let mut from = 0;
     for _ in 0..2 {
-        for i in from..all.len() {
+        let known = all.len();
+        for i in from..known {
             for decoder in [percent as Decoder, html, backslash] {
                 let view = decoded(&all[i], decoder);
                 if !all.contains(&view) {
                     all.push(view);
                 }
             }
-            from = i + 1;
         }
+        from = known;
     }
     all
 }
