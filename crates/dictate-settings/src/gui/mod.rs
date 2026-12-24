@@ -911,7 +911,11 @@ impl eframe::App for App {
         if let Some(why) = self.ai_notice().map(str::to_string) {
             Panel::top("ai_off").show_separator_line(false).frame(Frame::new().fill(th().raised).inner_margin(Margin::symmetric(48, 12))).show(ui, |ui| {
                 ui.horizontal_top(|ui| {
-                    pixel(ui, 8.0, th().error);
+                    // next to the first line
+                    ui.vertical(|ui| {
+                        ui.add_space(6.0);
+                        pixel(ui, 8.0, th().error);
+                    });
                     let text = ui.add(egui::Label::new(body(why)).wrap());
                     layout_log::note(ui, || "ai_off".into(), &text);
                 });
