@@ -46,6 +46,8 @@ All notable changes to this project are documented here. The format follows
   deleted while the window was open, it writes all settings it shows and not only the last change.
 - A change of the configuration file by hand that the daemon has reloaded is no longer undone by a settings window that
   was open before. AI can always be switched off there, also while a chosen model does not fit the provider.
+- Saving in the settings window while `dictate` runs no longer overwrites a `config.toml` that was changed by hand and not
+  reloaded: the change stays and takes effect, and a file with a mistake is left alone with a message that names it.
 - The package `dictate-cpu` builds again: the features `gui` and `ui` no longer exist, the recipe asked for them.
 - While `dictate.service` crashes in a loop, the Linux diagnosis keeps running (`RestartMode=direct`, systemd 254 or newer;
   copy `systemd/dictate.service` again). Stopping or restarting dictation by hand still ends it and deletes its report.

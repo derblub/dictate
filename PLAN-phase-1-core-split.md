@@ -1799,7 +1799,8 @@ Two pull requests: fixes (this section's first list), then the download of the P
   settings. `ConfigSet::lost` reads it, `compose` then leaves out the section `[ai]` and says why (`Composed::ai_off`), and
   `dictate_ai` refuses every call. Test for all programs: `a_lost_ai_file_turns_the_ai_off`.
 - **Must be done in 12d, before the migration is delivered:** the mark is written for every file but read only for `ai.toml`;
-  the rule for the others is decided there. The migration writes through `ConfigSet::write`, so it sets the marks, and
+  the rule for the others is decided there. For `dictate.toml` that is the restart: a running dictation refuses to read or save
+  while the file it had read is gone, but one that starts then uses the old `config.toml` without a word. The migration writes through `ConfigSet::write`, so it sets the marks, and
   its rollback has to empty the lock files (under the lock, not delete them), or AI stays off after it. The migration writes
   `dictate.toml` last. The guide to the migration says what
   happens with links (stow, home-manager): `dictate.toml` as a link is read but not written, `config.toml` was written through
