@@ -73,7 +73,12 @@ impl ConfigSet {
         let lock = self.lock_path(file).unwrap_or_default();
         let failed = |e: std::io::Error| format!("locking {}: {e}", lock.display());
         if std::fs::symlink_metadata(&lock).is_ok_and(|m| !m.is_file()) {
-            return Err(format!("{} is a link or no regular file. Delete it, a program makes a new one", lock.display()));
+            // the lock file is the mark as well
+            let then = match file == File::Ai && self.lost(file) {
+                true => format!(". Until the next save the old section [ai] of {OLD_NAME} with its provider holds again"),
+                false => String::new(),
+            };
+            return Err(format!("{} is a link or no regular file. Delete it, a program makes a new one{then}", lock.display()));
         }
         let f = OpenOptions::new()
             .write(true)

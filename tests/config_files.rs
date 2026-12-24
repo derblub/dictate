@@ -465,6 +465,24 @@ fn a_running_daemon_saves_over_no_mistake_and_no_change_by_hand() {
     assert_eq!((c.typing.delay_ms, c.max_gain_db, c.threads, c.profiles.len()), (9, 8, 3, 1));
 }
 
+/// An address with a query, saved by an older version, stops nobody from changing something else.
+#[test]
+fn an_old_address_with_a_query_blocks_only_itself() {
+    let dir = temp_dir();
+    let base = dir.join("cfg/config.toml");
+    std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+    std::fs::write(&base, "[features]\nai = true\n[ai]\nprovider = \"openai\"\nmodel = \"m\"\nendpoint = \"https://llm.example/v1?key=PRIVATE\"\n").unwrap();
+    let h = Harness::start_at(&base);
+    let r = h.req(r#"{"cmd":"set_config","config":{"max_gain_db":8}}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    let mut ai = h.req(r#"{"cmd":"get_config"}"#)["config"]["ai"].clone();
+    ai["endpoint"] = "https://llm.example/v2?key=PRIVATE".into();
+    let r = h.req(&serde_json::json!({"cmd": "set_config", "config": {"ai": ai}}).to_string());
+    assert!(r["ok"] == false && r["field"] == "ai.endpoint" && !r["error"].as_str().unwrap().contains("PRIVATE"), "{r}");
+    let c = Config::load(Some(&base)).unwrap();
+    assert_eq!((c.max_gain_db, c.ai.endpoint.as_str()), (8, "https://llm.example/v1?key=PRIVATE"));
+}
+
 /// The old `config.toml` is no substitute for a `dictate.toml` that the running daemon had read and that is gone.
 #[test]
 fn a_running_daemon_does_not_fall_back_from_a_vanished_dictate_file() {

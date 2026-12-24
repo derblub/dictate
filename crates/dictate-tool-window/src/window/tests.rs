@@ -225,6 +225,150 @@ fn a_key_typed_in_place_of_its_file_is_never_readable() {
     assert!(!std::fs::read_to_string(dir.join("ai.toml")).unwrap().contains("PRIVATE"));
 }
 
+/// The page in a window that gets real input. It keeps what each frame gives out: what it draws, what goes to the clipboard and to
+/// the PRIMARY selection, and what assistive programs hear.
+struct Window {
+    ctx: egui::Context,
+    _theme: theme::Live,
+    time: f64,
+    frame: String,
+    commands: Vec<egui::OutputCommand>,
+}
+
+impl Window {
+    fn open(s: &mut State) -> Window {
+        let ctx = egui::Context::default();
+        let _theme = theme::Live::start(&ctx);
+        ctx.enable_accesskit();
+        let mut w = Window { ctx, _theme, time: 0.0, frame: String::new(), commands: vec![] };
+        w.frame(s, vec![]);
+        w.frame(s, vec![]);
+        w
+    }
+
+    fn frame(&mut self, s: &mut State, events: Vec<egui::Event>) {
+        fn collect(shape: &egui::Shape, field: &mut Option<Rect>, out: &mut String) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    *out += &format!("{}\n", t.galley.text());
+                    if t.galley.text() == "API key file" {
+                        *field = Some(t.visual_bounding_rect());
+                    }
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, field, out)),
+                _ => {}
+            }
+        }
+        self.time += 1.5; // what stays that long is a step for undo
+        let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(860.0, 6000.0)));
+        let input = egui::RawInput { screen_rect, time: Some(self.time), events, focused: true, ..Default::default() };
+        let full = self.ctx.clone().run_ui(input, |ui| ai_page::show(s, ui, &mut Requests::default()));
+        let mut label = None;
+        self.frame.clear();
+        full.shapes.iter().for_each(|c| collect(&c.shape, &mut label, &mut self.frame));
+        self.frame += &format!("{:?}\n{:?}\n", full.platform_output.events, full.platform_output.accesskit_update);
+        self.commands = full.platform_output.commands;
+        self.ctx.data_mut(|d| d.insert_temp(egui::Id::NULL, label.unwrap()));
+    }
+
+    /// Clicks into the field of the key file, which is below its label.
+    fn click(&mut self, s: &mut State) {
+        let label: Rect = self.ctx.data(|d| d.get_temp(egui::Id::NULL)).unwrap();
+        let pos = pos2(label.left() + 100.0, label.bottom() + 25.0);
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        self.frame(s, vec![egui::Event::PointerMoved(pos), button(true)]);
+        self.frame(s, vec![button(false)]);
+    }
+
+    fn sent(&self) -> String {
+        format!("{:?}", self.commands)
+    }
+}
+
+fn key(key: egui::Key) -> egui::Event {
+    egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }
+}
+
+fn ctrl(key: egui::Key) -> egui::Event {
+    egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::CTRL | egui::Modifiers::COMMAND }
+}
+
+/// The first frame counts as well: the field knows what it holds only after the input. And the key goes neither to the clipboard
+/// nor to PRIMARY, from which the text actions read, also not on the way over undo.
+#[test]
+fn no_frame_and_no_selection_gives_a_typed_key_away() {
+    use egui::{Event, Key};
+    let paste = || Event::Paste("sk-PRIVATE".into());
+    let undo = || ctrl(Key::Z);
+    let redo = || ctrl(Key::Y);
+    let all = || ctrl(Key::A);
+    // each inner list is the input of one frame
+    let ways: Vec<(&str, Vec<Vec<Event>>)> = vec![
+        ("paste over a path", vec![vec![all()], vec![paste()], vec![]]),
+        ("cut and undo", vec![vec![all()], vec![paste()], vec![all()], vec![Event::Copy], vec![Event::Cut], vec![undo()], vec![], vec![redo()], vec![undo()]]),
+        ("all in one frame", vec![vec![all(), paste(), all(), Event::Copy, Event::Cut], vec![undo()], vec![]]),
+        ("paste, select and undo in one frame", vec![vec![all(), paste(), all()], vec![], vec![undo()], vec![redo()], vec![]]),
+        // a path until its first character goes
+        ("without the slash", vec![vec![all()], vec![Event::Paste("/sk-PRIVATE".into())], vec![key(Key::Home)], vec![key(Key::Delete)], vec![]]),
+    ];
+    let mut given = vec![];
+    for (way, frames) in ways {
+        for old in ["/run/openai", ""] {
+            let ai = format!("preset = \"openai\"\nprovider = \"openai\"\nmodel = \"m\"\napi_key_file = \"{old}\"\n");
+            let (_dir, mut s) = state(&format!("frames-{}-{}", way.len(), old.len()), &ai);
+            let mut w = Window::open(&mut s);
+            w.click(&mut s);
+            let mut arrived = false;
+            for (i, events) in frames.iter().enumerate() {
+                w.frame(&mut s, events.clone());
+                arrived |= s.form.api_key_file == "sk-PRIVATE";
+                let path = s.form.api_key_file.starts_with('/');
+                for (what, text) in [("shows", &w.frame), ("sends", &w.sent())] {
+                    if text.contains("PRIVATE") && !path {
+                        given.push(format!("{way}, {old:?}: frame {i} {what} it"));
+                    }
+                }
+            }
+            assert!(arrived || way == "all in one frame", "{way}, {old:?}: the input has not arrived");
+        }
+    }
+    assert!(given.is_empty(), "{given:#?}");
+}
+
+/// After the refused save the saved path is back. Undo does not bring the key back.
+#[test]
+fn undo_after_the_refused_save_does_not_bring_the_key_back() {
+    let (_dir, mut s) = state("undo", "preset = \"openai\"\nprovider = \"openai\"\nmodel = \"m\"\napi_key_file = \"/run/openai\"\n");
+    let mut w = Window::open(&mut s);
+    w.click(&mut s);
+    w.frame(&mut s, vec![ctrl(egui::Key::A)]);
+    w.frame(&mut s, vec![egui::Event::Paste("sk-PRIVATE".into())]);
+    w.frame(&mut s, vec![]);
+    assert_eq!(s.form.api_key_file, "sk-PRIVATE");
+    assert!(s.save().is_empty());
+    for key in [Some(egui::Key::Z), Some(egui::Key::Z), Some(egui::Key::A), Some(egui::Key::Y), None] {
+        w.frame(&mut s, key.map(ctrl).into_iter().collect());
+        assert_eq!(s.form.api_key_file, "/run/openai", "{key:?}");
+        assert!(!w.frame.contains("PRIVATE") && !w.sent().contains("PRIVATE"), "{key:?}: {} {}", w.frame, w.sent());
+    }
+}
+
+/// A path is no secret: it can be read, copied, cut, brought back, and selected for PRIMARY.
+#[test]
+fn a_path_in_the_field_of_the_key_file_can_be_copied() {
+    let (_dir, mut s) = state("copy-path", "preset = \"openai\"\nprovider = \"openai\"\nmodel = \"m\"\napi_key_file = \"/run/openai\"\n");
+    let mut w = Window::open(&mut s);
+    w.click(&mut s);
+    w.frame(&mut s, vec![ctrl(egui::Key::A)]);
+    assert!(w.frame.contains("/run/openai") && w.sent().contains("TextSelectionSettled(\"/run/openai\")"), "{}", w.sent());
+    w.frame(&mut s, vec![egui::Event::Copy]);
+    assert!(w.sent().contains("CopyText(\"/run/openai\")"), "{}", w.sent());
+    w.frame(&mut s, vec![egui::Event::Cut]);
+    assert!(w.sent().contains("CopyText(\"/run/openai\")") && s.form.api_key_file.is_empty());
+    w.frame(&mut s, vec![ctrl(egui::Key::Z)]);
+    assert_eq!(s.form.api_key_file, "/run/openai");
+}
+
 /// An `ai.toml` made by hand has no mark, so the programs go back to the old section when it is gone. An open window has seen the
 /// file: it says so, and it never puts the old provider in the place of what it shows.
 #[test]
@@ -275,6 +419,28 @@ fn defaults_in_place_of_lost_settings_are_named() {
         assert!(new.notice().unwrap().contains("These are the defaults, not your former settings."), "{:?}", new.notice());
         new.read();
     }
+}
+
+/// The way out of a linked lock file takes the mark away, and the programs use the old section until the next save. A window that
+/// has shown the loss does not turn to that section: Apply would write the old provider.
+#[test]
+fn a_window_that_has_shown_the_loss_stays_with_it() {
+    let (dir, mut first) = state("lost-link", "");
+    std::fs::write(dir.join("config.toml"), "[ai]\npreset = \"openai\"\nprovider = \"openai\"\nmodel = \"m\"\napi_key_file = \"/run/old\"\n").unwrap();
+    first.form.timeout_ms = 5000;
+    assert_eq!(first.save(), [File::Ai]);
+    std::fs::remove_file(dir.join("ai.toml")).unwrap();
+    std::fs::remove_file(dir.join("ai.toml.lock")).unwrap();
+    std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("ai.toml.lock")).unwrap();
+    let mut s = State::new(TOOL, first.set.clone());
+    assert!(s.notice().is_some() && s.form.api_key_file.is_empty());
+    assert!(s.save().is_empty());
+    assert!(matches!(&s.status, Status::Err(m) if m.contains("the old section [ai] of config.toml with its provider holds again")), "{:?}", s.status);
+    std::fs::remove_file(dir.join("ai.toml.lock")).unwrap();
+    s.read();
+    let notice = s.notice().unwrap();
+    assert!(notice.contains("use the section [ai] of config.toml instead") && notice.contains("These are the defaults"), "{notice}");
+    assert!(s.form.api_key_file.is_empty() && s.form.preset != "openai" && s.can_save());
 }
 
 /// An address can carry a key behind the question mark. It would never work, because the path of the request comes after it.

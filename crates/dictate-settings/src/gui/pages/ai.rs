@@ -84,8 +84,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         });
         if ai.provider != "ollama" {
             field(ui, "API key file", Some("File with the API key, mode 600. The key itself is never stored in the config."), errs[3].as_deref(), |ui, e| {
-                let hidden = hides_key(&ai.api_key_file);
-                secret_edit_hint(ui, &mut ai.api_key_file, "", hidden, e, 520.0);
+                secret_edit_hint(ui, &mut ai.api_key_file, "", hides_key, e, 520.0);
             });
         }
         if ai.is_cloud() {
