@@ -305,6 +305,32 @@ fn an_older_window_does_not_undo_a_change_by_hand() {
     assert_eq!(h.req(r#"{"cmd":"get_config"}"#)["config"]["typing"], typing);
 }
 
+/// The window of the text actions has saved `actions.toml`, and dictation has not been told. The settings window saves a switch of
+/// dictation and the terminals: they are in the same sections as settings of the text actions, which it sends as it has read them.
+#[test]
+fn the_terminals_and_the_switches_are_saved_next_to_the_file_of_the_actions() {
+    let h = Harness::start_with_file(rich());
+    let base = PathBuf::from(h.req(r#"{"cmd":"get_config"}"#)["path"].as_str().unwrap());
+    rich().save(&base).unwrap();
+    assert_eq!(h.req(r#"{"cmd":"reload"}"#)["ok"], true);
+    let shown = h.req(r#"{"cmd":"get_config"}"#)["config"].clone();
+    let own = "schema_version = 2\nenabled = false\nmax_chars = 900\n";
+    std::fs::write(ConfigSet::of(&base).path(File::Actions).unwrap(), own).unwrap();
+    let mut wanted = shown.clone();
+    wanted["features"]["history"] = false.into();
+    wanted["actions"]["terminal_classes"] = serde_json::json!(["kitty"]);
+    let sections = |v: &serde_json::Value| serde_json::json!({"features": v["features"], "actions": v["actions"]});
+    let r = h.req(&serde_json::json!({"cmd": "set_config", "config": sections(&wanted), "base": sections(&shown)}).to_string());
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(files(base.parent().unwrap())["actions.toml"], own);
+    let actions = dictate_actions::config::Config::load(&base).unwrap();
+    assert_eq!((actions.features.actions, actions.actions.max_chars, actions.actions.terminal_classes), (false, 900, vec!["kitty".to_string()]));
+    // the section of the old file stays as it was
+    let old: toml::Table = toml::from_str(&std::fs::read_to_string(&base).unwrap()).unwrap();
+    assert_eq!((&old["features"]["actions"], &old["actions"]["max_chars"]), (&true.into(), &500.into()));
+    assert_eq!(h.req(r#"{"cmd":"get_config"}"#)["config"]["features"]["history"], false);
+}
+
 /// A lost `ai.toml` neither lets dictation write AI settings into the old file nor stops the saving of its own.
 #[test]
 fn dictation_saves_next_to_a_lost_ai_file() {

@@ -26,8 +26,9 @@
 
 use super::*;
 use crate::test_dir::TestDir;
+use crate::testing::drawn;
 
-const TOOL: Tool = Tool { program: "dictate-text", program_window: "dictate-text-settings", title: "", file: File::Text, own_model_hint: "" };
+const TOOL: Tool = Tool { program: "dictate-text", program_window: "dictate-text-settings", title: "", file: File::Text, own_model_hint: "", own: None };
 
 fn state(name: &str, ai: &str) -> (TestDir, State) {
     let dir = TestDir::new(&format!("tool-state-{name}"));
@@ -175,27 +176,6 @@ fn the_key_state_never_needs_the_content() {
     assert!(key_state(dir.join("gone").to_str().unwrap()).unwrap().starts_with("No key is set"));
     assert!(!key_state("sk-PRIVATE").unwrap().contains("PRIVATE"));
     assert_eq!(key_state(" "), None);
-}
-
-/// Everything that the page writes on the screen, in a window that is high enough to show all of it.
-fn drawn(s: &mut State) -> String {
-    fn collect(shape: &egui::Shape, out: &mut String) {
-        match shape {
-            egui::Shape::Text(t) => *out += &format!("{}\n", t.galley.text()),
-            egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
-            _ => {}
-        }
-    }
-    let ctx = egui::Context::default();
-    let _theme = theme::Live::start(&ctx);
-    let mut out = String::new();
-    for _ in 0..2 {
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(860.0, 6000.0))), ..Default::default() };
-        let full = ctx.run_ui(input, |ui| ai_page::show(s, ui, &mut Requests::default()));
-        out.clear();
-        full.shapes.iter().for_each(|c| collect(&c.shape, &mut out));
-    }
-    out
 }
 
 /// The obvious mistake: the key itself goes into the field of its file. It is dots from the first character on that begins no

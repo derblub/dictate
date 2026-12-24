@@ -27,9 +27,11 @@
 //! The frame of a settings window: it reads the files, follows them while they change, saves, and shows what is unsaved and
 //! what is in conflict. The parts with a decision in them ([`State`]) work without a window.
 
-use crate::file::{self, Known, SaveError, WATCHED};
+use crate::file::{self, Known, SaveError};
 use crate::form::{Form, Unit};
 use crate::net::{Msg, Net};
+use crate::own::{Own, Page};
+use crate::parts::note;
 use crate::{ai_page, Tool};
 use dictate_ai_config::is_key_path;
 use dictate_config_files::{ConfigSet, File, OLD_NAME};
@@ -59,9 +61,18 @@ pub struct Requests {
     pub test: bool,
 }
 
+/// The page in view, for a tool that has one of its own beside the AI settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tab {
+    Own,
+    Ai,
+}
+
 /// The settings of one window: the state of the files as last seen, what the user has made of it, and where the two collide.
 pub struct State {
     pub tool: Tool,
+    pub own: Option<Box<dyn Own>>,
+    pub tab: Tab,
     pub set: ConfigSet,
     pub base: Form,
     pub form: Form,
@@ -86,8 +97,11 @@ pub struct State {
 
 impl State {
     pub fn new(tool: Tool, set: ConfigSet) -> State {
+        let own = tool.own.map(|page| page());
         let mut s = State {
             tool,
+            tab: if own.is_some() { Tab::Own } else { Tab::Ai },
+            own,
             set,
             base: Form::default(),
             form: Form::default(),
@@ -109,7 +123,7 @@ impl State {
 
     /// Reads the files again. What the user has not touched follows them, the rest stays as typed ([`Form::follow`]).
     pub fn read(&mut self) {
-        match file::load(&self.set, self.tool.file) {
+        match file::load(&self.set, self.tool.file, self.own.as_deref_mut()) {
             Err(e) => self.unreadable = Some(e),
             Ok(mut disk) => {
                 self.unreadable = None;
@@ -127,6 +141,7 @@ impl State {
                     // the defaults are no decision of anybody: they replace nothing that the window shows
                     let mut shown = self.base.clone();
                     shown.take(&disk.form, &Unit::OwnModel);
+                    shown.own = disk.form.own;
                     disk.form = shown;
                 }
                 self.others = disk.others;
@@ -154,7 +169,11 @@ impl State {
     /// Why this configuration cannot be written by a window at all.
     pub fn read_only(&self) -> Option<String> {
         let one = self.set.path(File::Ai).is_none();
-        one.then(|| format!("{} is a single file with every section. Its section [ai] is changed there, not in this window.", self.set.base().display()))
+        let sections = match self.tool.file.section() {
+            Some(s) => format!("Its sections [{s}] and [ai] are"),
+            None => "Its section [ai] is".into(),
+        };
+        one.then(|| format!("{} is a single file with every section. {sections} changed there, not in this window.", self.set.base().display()))
     }
 
     pub fn err(&self, field: &str) -> Option<String> {
@@ -180,7 +199,7 @@ impl State {
             (None, true) => Known::There,
             (None, false) => Known::Missing,
         };
-        let (written, result) = file::save(&self.set, self.tool.file, &self.base, &self.form, known);
+        let (written, result) = file::save(&self.set, self.tool.file, self.own.as_deref_mut(), &self.base, &self.form, known);
         // also after an error: one file may be written, and after a conflict this shows what has changed
         self.read();
         self.drop_typed_key();
@@ -191,7 +210,10 @@ impl State {
             Err(SaveError::Conflict) => Status::Err(format!("{saved}Not saved: the settings have changed on disk meanwhile.")),
             Err(SaveError::Other(m)) => Status::Err(format!("{saved}Not saved: {m}")),
             Err(SaveError::Field(field, m)) => {
-                let shown = format!("{saved}Not saved: {}: {m}", field.strip_prefix("ai.").unwrap_or(&field));
+                let shown = format!("{saved}Not saved: {}: {m}", field.split_once('.').map_or(field.as_str(), |(_, key)| key));
+                if self.own.is_some() {
+                    self.tab = if field.starts_with("ai.") { Tab::Ai } else { Tab::Own };
+                }
                 self.error = Some((field, m));
                 Status::Err(shown)
             }
@@ -222,6 +244,25 @@ impl State {
             self.form.take(&self.base, unit);
         }
         self.conflicts.remove(unit);
+    }
+
+    /// What a user calls `unit`.
+    pub fn label(&self, unit: &Unit) -> String {
+        match (&self.own, unit) {
+            (Some(own), Unit::Own(key)) => own.name(key),
+            _ => unit.label(),
+        }
+    }
+
+    /// The page in view.
+    pub fn page(&mut self, ui: &mut Ui, ask: &mut Requests) {
+        let Some(own) = self.own.as_mut().filter(|_| self.tab == Tab::Own) else { return ai_page::show(self, ui, ask) };
+        let (ai, form) = (self.form.cfg(), &mut self.form);
+        let mut page = Page { values: &mut form.own, model: &mut form.own_model, ai, models: &self.models, error: self.error.as_ref(), open_ai: false };
+        own.show(ui, &mut page);
+        if page.open_ai {
+            self.tab = Tab::Ai;
+        }
     }
 
     /// Forgets a conflict whose two versions have become equal by typing.
@@ -261,7 +302,7 @@ impl App {
         let theme = theme::Live::start(ctx);
         // before the first read, so that no change falls in between
         let mut paths = vec![set.base().to_path_buf()];
-        paths.extend(WATCHED.into_iter().filter_map(|f| set.path(f)));
+        paths.extend(File::ALL.into_iter().filter_map(|f| set.path(f)));
         let watches = paths
             .iter()
             .map(|p| {
@@ -285,6 +326,19 @@ impl App {
     fn page(&mut self, ui: &mut Ui) {
         logo(ui, 16.0);
         ui.add_space(24.0);
+        if let Some(own) = &self.state.own {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for (tab, label, id) in [(Tab::Own, own.label(), "tab.own"), (Tab::Ai, "AI", "tab.ai")] {
+                    let r = chip(ui, label, self.state.tab == tab);
+                    note(ui, id, &r);
+                    if r.clicked() {
+                        self.state.tab = tab;
+                    }
+                }
+            });
+            ui.add_space(24.0);
+        }
         if let Some(m) = self.state.read_only() {
             ui.add(egui::Label::new(text(m, Size::Body, FontFamily::Proportional, th().error)).wrap());
             ui.add_space(24.0);
@@ -293,7 +347,7 @@ impl App {
             return;
         }
         let mut ask = Requests::default();
-        ai_page::show(&mut self.state, ui, &mut ask);
+        self.state.page(ui, &mut ask);
         if ask.models {
             self.net.models();
         }
@@ -312,7 +366,7 @@ impl App {
         ui.add_space(12.0);
         for m in [self.state.unreadable.clone(), self.state.notice()].into_iter().flatten() {
             let r = ui.add(egui::Label::new(text(m, Size::Small, FontFamily::Proportional, th().error)).wrap());
-            layout_log::note(ui, || "notice".into(), &r);
+            note(ui, "notice", &r);
             ui.add_space(12.0);
         }
         if !self.state.conflicts.is_empty() {
@@ -320,7 +374,7 @@ impl App {
             egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
                 for (i, unit) in self.state.conflicts.clone().iter().enumerate() {
                     ui.add_space(8.0);
-                    ui.add(egui::Label::new(small(format!("{}: on disk {}", unit.label(), self.state.base.summary(unit)))).wrap());
+                    ui.add(egui::Label::new(small(format!("{}: on disk {}", self.state.label(unit), self.state.base.summary(unit)))).wrap());
                     ui.horizontal_wrapped(|ui| {
                         for (keep, label, id) in [(true, "Keep mine", "mine"), (false, "Take the one on disk", "disk")] {
                             let r = secondary_button(ui, label);
@@ -336,19 +390,19 @@ impl App {
         }
         if let Status::Err(m) = &self.state.status {
             let r = ui.add(egui::Label::new(text(m, Size::Small, FontFamily::Proportional, th().error)).wrap());
-            layout_log::note(ui, || "status.error".into(), &r);
+            note(ui, "status.error", &r);
             ui.add_space(8.0);
         }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 16.0;
             let apply = primary_button(ui, "Apply", self.state.can_save());
-            layout_log::note(ui, || "apply".into(), &apply);
+            note(ui, "apply", &apply);
             if apply.clicked() {
                 self.save();
             }
             let dirty = self.state.dirty();
             let revert = ui.add_enabled_ui(dirty, |ui| secondary_button(ui, "Revert")).inner;
-            layout_log::note(ui, || "revert".into(), &revert);
+            note(ui, "revert", &revert);
             if revert.clicked() {
                 self.state.revert();
             }
@@ -389,7 +443,8 @@ impl eframe::App for App {
         };
         ui.scope_builder(area("page", full.top() + 24.0, split), |ui| {
             ui.set_clip_rect(ui.max_rect().expand2(vec2(side, 0.0)));
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            // each page keeps its own place
+            egui::ScrollArea::vertical().id_salt(self.state.tab).auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(720.0));
                 self.page(ui);
                 self.show_focus(ui);

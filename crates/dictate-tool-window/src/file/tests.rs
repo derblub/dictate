@@ -32,6 +32,15 @@ use std::os::unix::fs::PermissionsExt;
 
 const OLD: &str = "# mine\nlanguage = \"en\"\n[ai]\nprovider = \"anthropic\"\npreset = \"anthropic\"\napi_key_file = \"~/k\"\nremoved_modes = [\"email\"]\n[ai.modes]\nmine = \"Do it.\"\n[diagnose]\nmodel = \"claude-sonnet-5-5\"\n";
 
+// for a tool without settings besides its model
+fn load(set: &ConfigSet, own: File) -> Result<Disk, String> {
+    super::load(set, own, None)
+}
+
+fn save(set: &ConfigSet, own: File, base: &Form, mine: &Form, known: Known) -> (Vec<File>, Result<(), SaveError>) {
+    super::save(set, own, None, base, mine, known)
+}
+
 fn set(name: &str, old: &str) -> (TestDir, ConfigSet) {
     let dir = TestDir::new(&format!("tool-window-{name}"));
     std::fs::write(dir.join("config.toml"), old).unwrap();

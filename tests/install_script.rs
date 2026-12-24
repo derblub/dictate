@@ -44,9 +44,9 @@ fn pick<'a>(lines: &'a [String], dir: &str) -> &'a str {
 }
 
 #[test]
-fn the_cuda_variant_installs_thirteen_packages_with_the_default_features() {
+fn the_cuda_variant_installs_fourteen_packages_with_the_default_features() {
     let lines = dry_run(&["--cuda"]);
-    assert_eq!(lines.len(), 13, "{lines:?}");
+    assert_eq!(lines.len(), 14, "{lines:?}");
     assert_eq!(dry_run(&[]), lines, "cuda is the default");
     for dir in [
         ".",
@@ -56,6 +56,7 @@ fn the_cuda_variant_installs_thirteen_packages_with_the_default_features() {
         "crates/dictate-text",
         "crates/dictate-text-settings",
         "crates/dictate-actions",
+        "crates/dictate-actions-settings",
         "crates/dictate-actions-panel",
         "crates/dictate-palette",
         "crates/dictate-palette-panel",
@@ -70,7 +71,7 @@ fn the_cuda_variant_installs_thirteen_packages_with_the_default_features() {
 #[test]
 fn the_cpu_variant_gives_the_three_readers_of_the_catalogue_the_same_features() {
     let lines = dry_run(&["--cpu"]);
-    assert_eq!(lines.len(), 13, "{lines:?}");
+    assert_eq!(lines.len(), 14, "{lines:?}");
     let features = "--no-default-features --features onnx";
     assert_eq!(pick(&lines, "."), format!("cargo install --path . --locked {features}"));
     assert_eq!(pick(&lines, "crates/dictate-settings"), format!("cargo install --path crates/dictate-settings --locked {features}"));
@@ -80,6 +81,7 @@ fn the_cpu_variant_gives_the_three_readers_of_the_catalogue_the_same_features() 
     assert_eq!(pick(&lines, "crates/dictate-text"), "cargo install --path crates/dictate-text --locked");
     assert_eq!(pick(&lines, "crates/dictate-text-settings"), "cargo install --path crates/dictate-text-settings --locked");
     assert_eq!(pick(&lines, "crates/dictate-actions"), "cargo install --path crates/dictate-actions --locked");
+    assert_eq!(pick(&lines, "crates/dictate-actions-settings"), "cargo install --path crates/dictate-actions-settings --locked");
     assert_eq!(pick(&lines, "crates/dictate-palette"), "cargo install --path crates/dictate-palette --locked");
     assert_eq!(pick(&lines, "crates/dictate-palette-panel"), "cargo install --path crates/dictate-palette-panel --locked");
     assert_eq!(pick(&lines, "crates/dictate-diagnose"), "cargo install --path crates/dictate-diagnose --locked");
@@ -89,7 +91,7 @@ fn the_cpu_variant_gives_the_three_readers_of_the_catalogue_the_same_features() 
 #[test]
 fn the_cuda_variant_with_onnx_gives_the_three_readers_of_the_catalogue_the_same_features() {
     let lines = dry_run(&["--cuda", "--onnx"]);
-    assert_eq!(lines.len(), 13, "{lines:?}");
+    assert_eq!(lines.len(), 14, "{lines:?}");
     assert_eq!(pick(&lines, "."), "cargo install --path . --locked --features onnx");
     assert_eq!(pick(&lines, "crates/dictate-settings"), "cargo install --path crates/dictate-settings --locked --features onnx");
     assert_eq!(pick(&lines, "crates/dictate-model-download"), "cargo install --path crates/dictate-model-download --locked --features onnx");

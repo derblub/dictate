@@ -203,12 +203,12 @@ fn feature_off() {
     c.features.actions = false;
     let h = Harness::start_actions(c);
     let g = grab(&h, "Hallo Welt", None);
-    assert_eq!(g, json!({"ok": false, "error": "Text actions are off (Settings › Actions)"}));
+    assert_eq!(g, json!({"ok": false, "error": "Text actions are off (Settings › Tools › Text actions)"}));
     // eingeschaltet, gegriffen, wieder aus: der Aufruf scheitert und die Markierung ist weg
     assert_eq!(h.req(r#"{"cmd":"set_config","config":{"features":{"actions":true}}}"#)["ok"], true);
     let id = id_of(&grab(&h, "Hallo Welt", None));
     assert_eq!(h.req(r#"{"cmd":"set_config","config":{"features":{"actions":false}}}"#)["ok"], true);
-    assert_eq!(run(&h, &id, "explain")["error"], "Text actions are off (Settings › Actions)");
+    assert_eq!(run(&h, &id, "explain")["error"], "Text actions are off (Settings › Tools › Text actions)");
     assert_eq!(h.req(r#"{"cmd":"set_config","config":{"features":{"actions":true}}}"#)["ok"], true);
     assert_eq!(run(&h, &id, "explain")["error"], "Unknown or expired selection, select again");
     assert!(m.requests().is_empty());
@@ -307,7 +307,10 @@ fn sizes() {
     c.actions.max_chars = 100;
     let h = Harness::start_actions(c);
     let r = grab(&h, &"a".repeat(101), None);
-    assert_eq!(r, json!({"ok": false, "error": "Selection too long: 101 characters, at most 100 (Settings › Actions)", "field": "actions.max_chars"}));
+    assert_eq!(
+        r,
+        json!({"ok": false, "error": "Selection too long: 101 characters, at most 100 (Settings › Tools › Text actions)", "field": "actions.max_chars"})
+    );
     assert_eq!(grab(&h, &"ä".repeat(100), None)["ok"], true);
 
     // Zeilen über 64 KB sind für act_grab bis 256 KB erlaubt (30000 Zeichen à 4 Byte), andere Befehle bleiben bei 64 KB
@@ -319,7 +322,7 @@ fn sizes() {
     assert!(line.len() > 64 * 1024 && line.len() < 256 * 1024);
     let g = h.req(&line);
     assert_eq!((g["ok"].clone(), g["chars"].clone()), (json!(true), json!(30_000)));
-    assert_eq!(h.req(&grab_line(&"😀".repeat(30_001), None))["error"], "Selection too long: 30001 characters, at most 30000 (Settings › Actions)");
+    assert_eq!(h.req(&grab_line(&"😀".repeat(30_001), None))["error"], "Selection too long: 30001 characters, at most 30000 (Settings › Tools › Text actions)");
     assert_eq!(h.req(&grab_line(&"a".repeat(300 * 1024), None)), json!({"ok": false, "error": "request too large"}));
     let other = json!({"cmd": "ai_test", "mode": "clean", "text": "a".repeat(70 * 1024)}).to_string();
     assert_eq!(h.req(&other), json!({"ok": false, "error": "request too large"}));
@@ -743,7 +746,7 @@ fn clipboard_is_only_sent_after_confirmation_with_limit_and_switch() {
     // Grenze `actions.max_chars`, leere Zwischenablage, leere Frage
     assert_eq!(
         pal_grab(&h, &"x".repeat(101), "clipboard"),
-        json!({"ok": false, "error": "Clipboard text too long: 101 characters, at most 100 (Settings › Actions)", "field": "actions.max_chars"})
+        json!({"ok": false, "error": "Clipboard text too long: 101 characters, at most 100 (Settings › Tools › Text actions)", "field": "actions.max_chars"})
     );
     assert_eq!(pal_grab(&h, " \n ", "clipboard"), json!({"ok": false, "error": "The clipboard is empty"}));
     assert_eq!(pal_grab(&h, "", "question"), json!({"ok": false, "error": "Nothing to ask"}));
@@ -756,7 +759,7 @@ fn clipboard_is_only_sent_after_confirmation_with_limit_and_switch() {
     assert_eq!(run(&h, &id, "explain")["error"], "Unknown or expired selection, select again");
     assert_eq!(m.requests().len(), 1);
     // die Markierung bleibt bei den Textaktionen (hier aus)
-    assert_eq!(grab(&h, "Hallo", None)["error"], "Text actions are off (Settings › Actions)");
+    assert_eq!(grab(&h, "Hallo", None)["error"], "Text actions are off (Settings › Tools › Text actions)");
 }
 
 // ---------------------------------------------------------------------------------------------------------------

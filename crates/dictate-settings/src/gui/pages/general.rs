@@ -31,24 +31,6 @@ use crate::gui::{layout_log, widgets::*, App};
 use dictate_models::Engine;
 use egui::Ui;
 
-/// Sprachen zur Auswahl (Code, englischer Name); auch für die Antwortsprache der Textaktionen.
-pub const LANGUAGES: [(&str, &str); 14] = [
-    ("de", "German"),
-    ("en", "English"),
-    ("fr", "French"),
-    ("es", "Spanish"),
-    ("it", "Italian"),
-    ("nl", "Dutch"),
-    ("pl", "Polish"),
-    ("pt", "Portuguese"),
-    ("cs", "Czech"),
-    ("sv", "Swedish"),
-    ("tr", "Turkish"),
-    ("ru", "Russian"),
-    ("uk", "Ukrainian"),
-    ("auto", "Detect automatically"),
-];
-
 /// Alle Kürzel aus `niri/dictate-binds.kdl` in derselben Reihenfolge (Lesart L47, Test `shortcuts_match_the_kdl`)
 const SHORTCUTS: [(&str, &str); 8] = [
     ("Mod+E", "Hold to speak, release to type"),

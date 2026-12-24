@@ -266,7 +266,7 @@
   },
   {
     "reply": {
-      "error": "Text actions are off (Settings › Actions)",
+      "error": "Text actions are off (Settings › Tools › Text actions)",
       "ok": false
     },
     "request": {

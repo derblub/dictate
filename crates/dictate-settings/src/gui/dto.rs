@@ -60,6 +60,7 @@ pub struct Features {
     pub history: bool,
     pub profiles: bool,
     pub ai: bool,
+    /// Read only: the switch belongs to the window of the text actions
     pub actions: bool,
     pub pause_media: bool,
     pub preroll: bool,
@@ -252,34 +253,23 @@ impl Default for Ai {
     }
 }
 
-/// Textaktionen auf der Markierung; Vorgaben aus `config::ActionsCfg` (eine Quelle).
+/// `[actions]` as dictation reads it. This window changes only the list of the terminals, which belongs to dictation; the rest is in
+/// the window of `dictate-actions` and stays here as it was read.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Actions {
-    pub model: String,
-    pub timeout_ms: u32,
-    pub max_chars: u32,
-    pub secrets: String,
-    pub language: String,
-    pub include_ai_modes: bool,
     pub terminal_classes: Vec<String>,
-    #[serde(with = "pairs")]
-    pub prompts: Vec<(String, String)>,
+    #[serde(flatten)]
+    others: Map<String, Value>,
 }
 
 impl Default for Actions {
     fn default() -> Self {
-        let d = crate::config::ActionsCfg::default();
-        Actions {
-            model: d.model,
-            timeout_ms: d.timeout_ms as u32,
-            max_chars: d.max_chars as u32,
-            secrets: d.secrets,
-            language: d.language,
-            include_ai_modes: d.include_ai_modes,
-            terminal_classes: d.terminal_classes,
-            prompts: d.prompts.into_iter().collect(),
-        }
+        // not through `Deserialize`: that takes what is missing from here
+        let cfg = crate::config::ActionsCfg::default();
+        let Ok(Value::Object(mut others)) = serde_json::to_value(&cfg) else { unreachable!("ActionsCfg is an object") };
+        others.remove("terminal_classes");
+        Actions { terminal_classes: cfg.terminal_classes, others }
     }
 }
 
@@ -424,26 +414,7 @@ impl Settings {
                 s.typing.trailing_space = t;
             }
         }
-        s.fill_builtin_prompts();
         Ok(s)
-    }
-
-    /// Ergänzt jede eingebaute Textaktion ohne Prompt um ihre Vorgabe (`actions::BUILTIN`). Der Daemon liefert alle
-    /// wirksamen Prompts; ein älterer kennt neuere Aktionen noch nicht. Ergänzt wird schon beim Laden, damit gespeicherter
-    /// und bearbeiteter Stand gleich bleiben: ergänzte die Seite Actions erst beim Zeichnen, stand gleich nach dem Öffnen
-    /// „Unsaved changes“ da (Entscheidung Daniel, 21.11.2026).
-    fn fill_builtin_prompts(&mut self) {
-        let mut added = false;
-        for b in &dictate_config::actions::BUILTIN {
-            if !self.actions.prompts.iter().any(|(k, _)| k == b.name) {
-                self.actions.prompts.push((b.name.to_string(), b.prompt.to_string()));
-                added = true;
-            }
-        }
-        // nach Namen wie beim Laden (`pairs`), sonst ergäbe ein erneutes Laden eine andere Reihenfolge
-        if added {
-            self.actions.prompts.sort_by(|a, b| a.0.cmp(&b.0));
-        }
     }
 
     pub fn to_value(&self) -> Value {
@@ -452,17 +423,25 @@ impl Settings {
 
     /// The sections (top-level keys) that differ from `saved`. Only these are saved, so this window never puts back an older
     /// value of a section that something else has changed meanwhile (`ai.toml` by the window of a tool, phase 1, block 12).
+    /// The settings of the tools belong to their windows: whatever this one holds, they stay as in `saved`.
     pub fn changes(&self, saved: &Settings) -> serde_json::Map<String, Value> {
-        let (Value::Object(mut now), Value::Object(old)) = (self.to_value(), saved.to_value()) else { unreachable!("Settings is an object") };
-        // the AI settings belong to the windows of the tools, whatever this one holds
-        now.retain(|k, v| k != "ai" && old.get(k) != Some(v));
+        let mut mine = self.clone();
+        mine.ai = saved.ai.clone();
+        mine.features.actions = saved.features.actions;
+        mine.actions.others = saved.actions.others.clone();
+        let (Value::Object(mut now), old) = (mine.to_value(), saved.to_value()) else { unreachable!("Settings is an object") };
+        now.retain(|k, v| old.get(k) != Some(v));
         now
     }
 
     /// The request that saves `self`: the changed sections, and the same ones as this window had read them (`base`), so that
-    /// the daemon keeps what something else has changed in them since.
+    /// the daemon keeps what something else has changed in them since. Whole sections, because a daemon up to 0.4.0, which
+    /// runs on after an update until it is restarted, does not know `base` and sets what is missing to its default.
     pub fn request(&self, saved: &Settings) -> Value {
-        serde_json::json!({"cmd": "set_config", "config": self.changes(saved), "base": saved.changes(self)})
+        let config = self.changes(saved);
+        let mut base = saved.to_value();
+        base.as_object_mut().expect("Settings is an object").retain(|k, _| config.contains_key(k));
+        serde_json::json!({"cmd": "set_config", "config": config, "base": base})
     }
 
     /// Namen der KI-Modi in Anzeigereihenfolge.
@@ -514,22 +493,23 @@ mod tests {
         }
     }
 
+    /// The same for the text actions, whose switch stands among the ones of dictation, but not for the list of the terminals.
+    /// Their other settings go along unchanged: a daemon that does not know `base` would set them to the defaults.
     #[test]
-    fn missing_builtin_prompts_are_filled_on_load() {
-        // wie ein älterer Daemon (und tests/gui/mock_daemon.py): `explain_code` fehlt, `explain` ist geändert
-        let v = json!({"actions": {"prompts": {"explain": "Own prompt."}}});
-        let s = Settings::from_value(v).unwrap();
-        let names: Vec<&str> = s.actions.prompts.iter().map(|(k, _)| k.as_str()).collect();
-        for b in &dictate_config::actions::BUILTIN {
-            assert!(names.contains(&b.name), "{} is filled", b.name);
+    fn of_the_text_actions_only_the_terminals_change() {
+        let saved = Settings::from_value(json!({"features": {"actions": true}, "actions": {"max_chars": 500, "terminal_classes": ["foot"]}})).unwrap();
+        let mut s = saved.clone();
+        s.features.actions = false;
+        s.actions.others.insert("max_chars".into(), 900.into());
+        assert!(s.changes(&saved).is_empty());
+        s.features.history = !saved.features.history;
+        s.actions.terminal_classes.push("kitty".into());
+        let r = s.request(&saved);
+        for (part, terminals) in [("config", json!(["foot", "kitty"])), ("base", json!(["foot"]))] {
+            assert_eq!(r[part]["actions"], json!({"max_chars": 500, "terminal_classes": terminals}), "{part}");
+            assert_eq!(r[part]["features"]["actions"], true, "{part}");
         }
-        assert_eq!(names.len(), dictate_config::actions::BUILTIN.len(), "each action once");
-        let prompt = |n: &str| s.actions.prompts.iter().find(|(k, _)| k == n).map(|(_, p)| p.clone());
-        assert_eq!(prompt("explain").as_deref(), Some("Own prompt."), "a changed prompt stays");
-        let code = dictate_config::actions::BUILTIN.iter().find(|b| b.name == "explain_code").unwrap();
-        assert_eq!(prompt("explain_code").as_deref(), Some(code.prompt));
-        // geladen = bearbeitet: ein zweites Laden desselben Stands ergibt dasselbe (kein „Unsaved changes“)
-        assert_eq!(Settings::from_value(s.to_value()).unwrap().actions.prompts, s.actions.prompts);
+        assert_ne!(r["config"]["features"]["history"], r["base"]["features"]["history"]);
     }
 
     #[test]
@@ -616,6 +596,7 @@ mod tests {
         let out = Settings::from_value(v).unwrap().to_value();
         assert_eq!(out["features"]["actions"], true);
         assert_eq!(out["actions"]["language"], "en");
+        assert_eq!(out["actions"]["terminal_classes"][0], "Alacritty");
         assert!(out.get("extra").is_none());
     }
 

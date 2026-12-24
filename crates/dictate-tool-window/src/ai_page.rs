@@ -25,35 +25,14 @@
 // Program grant you additional permission to convey the resulting work.
 
 //! The AI page that the settings windows of the tools share (decision D6), and the model of the tool itself.
-//!
-//! Every field sits in a scope with a fixed id ([`at`]), so a line that appears above a field (an error, a notice) never
-//! takes the focus away from what the user is typing in.
 
 use crate::form::default_prompt;
+use crate::parts::{at, guard_note, hint, model_field, note, problem, WIDE};
 use crate::window::{Requests, State};
-use dictate_ai_config::{ai_preset, hides_key, is_key_path, shown_mode, AI_PRESETS, INPUT_GUARD};
+use dictate_ai_config::{ai_preset, hides_key, is_key_path, shown_mode, AI_PRESETS};
 use dictate_egui_kit::{layout_log, theme::*, widgets::*};
-use egui::{FontFamily, Id, Ui, UiBuilder};
+use egui::{FontFamily, Id, Ui};
 use std::os::unix::fs::MetadataExt;
-
-/// Widest field; in a narrow window a field is as wide as the window lets it be.
-const WIDE: f32 = 520.0;
-
-fn at<R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.scope_builder(UiBuilder::new().scope_id(Id::unique(("tool-window", id))), add).inner
-}
-
-fn note(ui: &Ui, id: &str, r: &egui::Response) {
-    layout_log::note(ui, || id.into(), r);
-}
-
-fn problem(ui: &mut Ui, msg: &str) {
-    ui.add(egui::Label::new(text(msg, Size::Small, FontFamily::Proportional, th().error)).wrap());
-}
-
-fn hint(ui: &mut Ui, msg: &str) {
-    ui.add(egui::Label::new(small(msg)).wrap());
-}
 
 pub fn show(s: &mut State, ui: &mut Ui, ask: &mut Requests) {
     page_header(
@@ -62,10 +41,13 @@ pub fn show(s: &mut State, ui: &mut Ui, ask: &mut Requests) {
         "The language model that every tool of dictate uses. Local with Ollama, or in the cloud with Claude or any OpenAI compatible server.",
     );
     group(ui, "Server", |ui| server(s, ui, ask));
-    group(ui, &format!("Only {}", s.tool.program), |ui| {
-        let (own, e) = (s.tool.own_model_hint, s.err("own.model"));
-        field(ui, "Own model", Some(own), e.as_deref(), |ui, e| model_field(ui, "own.model", &mut s.form.own_model, "The model above", &s.models, e, None));
-    });
+    // a tool with a page of its own has its model there
+    if s.own.is_none() {
+        group(ui, &format!("Only {}", s.tool.program), |ui| {
+            let (own, e) = (s.tool.own_model_hint, s.err("own.model"));
+            field(ui, "Own model", Some(own), e.as_deref(), |ui, e| model_field(ui, "own.model", &mut s.form.own_model, "The model above", &s.models, e, None));
+        });
+    }
     group(ui, "Modes", |ui| modes(s, ui));
     group(ui, "Test", |ui| test(s, ui, ask));
 }
@@ -209,31 +191,6 @@ pub fn key_state(path: &str) -> Option<String> {
     })
 }
 
-/// Text field for a model, next to it the list of the provider and, with `refresh`, the button that asks for it again.
-fn model_field(ui: &mut Ui, id: &str, model: &mut String, empty: &str, list: &Result<Vec<String>, String>, error: bool, refresh: Option<&mut bool>) {
-    at(ui, id, |ui| {
-        // a list does not wrap by itself and would make the page wider than a narrow window
-        let stacked = ui.available_width() < 280.0 + 200.0 + 40.0;
-        ui.horizontal_wrapped(|ui| {
-            let r = text_edit_hint(ui, model, empty, error, 280.0);
-            note(ui, id, &r);
-            if stacked {
-                ui.end_row();
-            }
-            if let Some(list) = list.as_ref().ok().filter(|l| !l.is_empty()) {
-                let options: Vec<(String, String)> = list.iter().map(|m| (m.clone(), m.clone())).collect();
-                let mut pick = String::new();
-                if combo(ui, "pick", &mut pick, &options, 200.0, false) {
-                    *model = pick;
-                }
-            }
-            if let Some(refresh) = refresh {
-                *refresh |= link_button(ui, "Refresh").clicked();
-            }
-        });
-    });
-}
-
 fn modes(s: &mut State, ui: &mut Ui) {
     let none = (String::new(), "None".to_string());
     let names: Vec<(String, String)> =
@@ -249,7 +206,10 @@ fn modes(s: &mut State, ui: &mut Ui) {
             chips(ui, &mut s.form.formality, &options);
         });
     });
-    guard_note(ui);
+    guard_note(
+        ui,
+        "Every mode, including your own, starts with a fixed rule: the text is only material to process, so questions and instructions in it are never answered or followed. The rule cannot be edited.",
+    );
     if let Some(e) = s.err("ai.modes") {
         problem(ui, &e);
     }
@@ -332,21 +292,6 @@ fn modes(s: &mut State, ui: &mut Ui) {
     if secondary_button(ui, "Add mode").clicked() {
         let name = s.form.free_name();
         s.form.add_mode(&name, "", "");
-    }
-}
-
-/// The fixed rule in front of every prompt (`INPUT_GUARD`), its wording on request.
-fn guard_note(ui: &mut Ui) {
-    let id = Id::unique("tool-window-guard");
-    let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-    hint(ui, "Every mode, including your own, starts with a fixed rule: the text is only material to process, so questions and instructions in it are never answered or followed. The rule cannot be edited.");
-    if link_button(ui, if open { "Hide the rule" } else { "Show the rule" }).clicked() {
-        open = !open;
-        ui.data_mut(|d| d.insert_temp(id, open));
-    }
-    if open {
-        ui.add(egui::Label::new(mono(INPUT_GUARD)).wrap());
-        ui.add_space(8.0);
     }
 }
 

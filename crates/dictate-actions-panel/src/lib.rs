@@ -1002,7 +1002,7 @@ pub fn grab_error(msg: &str) -> ErrInfo {
     } else if msg == DAEMON_DOWN {
         e(msg, Some("Start it with systemctl --user start dictate, then try again."), false)
     } else if msg.starts_with("Text actions are off") {
-        e(msg, Some("Turn them on in Settings › Actions."), true)
+        e(msg, Some("Turn them on in Settings › Tools › Text actions."), true)
     } else if msg == "The clipboard is empty" {
         e(msg, Some("Copy some text, then ask the command palette to explain the clipboard."), true)
     } else if msg == "Nothing to ask" {

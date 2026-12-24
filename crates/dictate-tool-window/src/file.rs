@@ -31,8 +31,10 @@
 //! field and quote no value.
 
 use crate::form::{Form, Unit};
+use crate::own::{to_toml, Own};
 use dictate_ai_config::{ai_section, builtin_mode, is_key_path, AiCfg, LineOf};
 use dictate_config_files::{ConfigSet, File, Reader};
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use toml::Table;
 use toml_edit::{value, DocumentMut, Item, TableLike, Value};
@@ -40,9 +42,6 @@ use toml_edit::{value, DocumentMut, Item, TableLike, Value};
 /// The programs with a model of their own, and the file that holds it.
 const TOOLS: [(&str, File); 4] =
     [("dictate-text", File::Text), ("dictate-actions", File::Actions), ("dictate-palette", File::Palette), ("dictate-diagnose", File::Diagnose)];
-
-/// The files whose change concerns a window. `None` in the set: a single file with every section.
-pub const WATCHED: [File; 5] = [File::Ai, File::Text, File::Actions, File::Palette, File::Diagnose];
 
 #[derive(Clone, Debug, Default)]
 pub struct Disk {
@@ -62,14 +61,18 @@ pub struct Other {
     pub file: String,
 }
 
-/// The settings as the files hold them now.
-pub fn load(set: &ConfigSet, own: File) -> Result<Disk, String> {
+/// The settings as the files hold them now. `page`: the settings that only this tool has.
+pub fn load(set: &ConfigSet, own: File, page: Option<&mut (dyn Own + 'static)>) -> Result<Disk, String> {
     let c = set.compose(Reader::Text)?;
     let ai = section(c.doc.get("ai"), &|key| c.line_of(key)).map_err(|e| format!("{}: {e}", set.home_of("ai").display()))?;
     let own_model = own_model(set, own)?;
     // a mistake in the file of another tool is the business of that tool
     let others = TOOLS.into_iter().filter(|(_, f)| *f != own).filter_map(|(program, f)| other(set, program, f)).collect();
-    Ok(Disk { form: Form::new(&ai, &own_model), others, lost: c.ai_off })
+    let mut form = Form::new(&ai, &own_model);
+    if let Some(page) = page {
+        form.own = page.read(set, None)?;
+    }
+    Ok(Disk { form, others, lost: c.ai_off })
 }
 
 fn section(v: Option<&toml::Value>, line_of: LineOf) -> Result<AiCfg, String> {
@@ -119,18 +122,34 @@ pub enum Known {
 ///
 /// With [`Known::Lost`] all of `mine` goes into a new `ai.toml`, and nothing out of the old section. A loss that the user does not
 /// know of yet is a conflict: somebody may have deleted the file on purpose.
-pub fn save(set: &ConfigSet, own: File, base: &Form, mine: &Form, known: Known) -> (Vec<File>, Result<(), SaveError>) {
+pub fn save(set: &ConfigSet, own: File, page: Option<&mut (dyn Own + 'static)>, base: &Form, mine: &Form, known: Known) -> (Vec<File>, Result<(), SaveError>) {
     let mut written = Vec::new();
     // a new file starts with the defaults
-    let base = if known == Known::Lost { &Form::new(&AiCfg::default(), &base.own_model) } else { base };
-    let result = save_into(set, own, base, mine, known, &mut written);
+    let new = (known == Known::Lost).then(|| {
+        let mut new = Form::new(&AiCfg::default(), &base.own_model);
+        new.own = base.own.clone();
+        new
+    });
+    let base = new.as_ref().unwrap_or(base);
+    let result = save_into(set, own, page, base, mine, known, &mut written);
     (written, result)
 }
 
-fn save_into(set: &ConfigSet, own: File, base: &Form, mine: &Form, known: Known, written: &mut Vec<File>) -> Result<(), SaveError> {
+fn save_into(
+    set: &ConfigSet,
+    own: File,
+    page: Option<&mut (dyn Own + 'static)>,
+    base: &Form,
+    mine: &Form,
+    known: Known,
+    written: &mut Vec<File>,
+) -> Result<(), SaveError> {
     mine.check(base).map_err(|e| SaveError::Field(e.field, e.msg))?;
-    let mut changes = mine.changes(base);
-    let own_changed = changes.remove(&Unit::OwnModel);
+    if let Some(page) = &page {
+        // before the first file is written, so that a mistake here does not leave half of the changes saved
+        page.check(&mine.own).map_err(refused)?;
+    }
+    let (own_changes, changes): (BTreeSet<Unit>, BTreeSet<Unit>) = mine.changes(base).into_iter().partition(Unit::is_own);
     if !changes.is_empty() || known == Known::Lost {
         let mut stop = None;
         let change = |doc: &mut DocumentMut| {
@@ -150,9 +169,25 @@ fn save_into(set: &ConfigSet, own: File, base: &Form, mine: &Form, known: Known,
         finish(r, stop)?;
         written.push(File::Ai);
     }
-    if own_changed {
+    if !own_changes.is_empty() {
         let mut stop = None;
+        let defaults = page.as_ref().map(|p| p.defaults()).unwrap_or_default();
+        // what the program would read if its file held `text`
+        let page = RefCell::new(page);
+        let read = |text: &str| page.borrow_mut().as_mut().map(|p| p.read(set, Some(text))).transpose();
         let change = |doc: &mut DocumentMut| {
+            let now = read(&doc.to_string())?.unwrap_or_default();
+            for key in own_changes.iter().filter_map(|u| if let Unit::Own(key) = u { Some(key) } else { None }) {
+                let (now, base, mine) = (now.get(key), base.own.get(key), mine.own.get(key));
+                if now != base && now != mine {
+                    stop = Some(SaveError::Conflict);
+                    return Err(String::new());
+                }
+                write_own(doc, key, mine, defaults.get(key))?;
+            }
+            if !own_changes.contains(&Unit::OwnModel) {
+                return Ok(());
+            }
             let now = doc.get("ai").and_then(|ai| ai.get("model")).and_then(Item::as_str).unwrap_or_default().trim().to_string();
             if now != base.own_model.trim() && now != mine.own_model.trim() {
                 stop = Some(SaveError::Conflict);
@@ -165,7 +200,8 @@ fn save_into(set: &ConfigSet, own: File, base: &Form, mine: &Form, known: Known,
             put(ai, "model", mine.own_model.trim().into(), "".into());
             Ok(())
         };
-        let r = set.update(own, change, |text| set.compose_with(reader_of(own), Some((Some(own), text))).map(drop));
+        let check = |text: &str| set.compose_with(reader_of(own), Some((Some(own), text))).and_then(|_| read(text)).map(drop);
+        let r = set.update(own, change, check);
         finish(r, stop)?;
         written.push(own);
     }
@@ -177,6 +213,33 @@ fn finish(r: Result<(), String>, stop: Option<SaveError>) -> Result<(), SaveErro
         (_, Some(stop)) => Err(stop),
         (r, None) => r.map_err(SaveError::Other),
     }
+}
+
+/// A message of the program that begins with its field.
+fn refused(m: String) -> SaveError {
+    match m.split_once(": ") {
+        Some((field, msg)) => SaveError::Field(field.into(), msg.into()),
+        None => SaveError::Other(m),
+    }
+}
+
+/// Writes a setting of the tool. An entry of a table with its default value goes, so that a better default of a later version
+/// holds; any other default is written only over a value that is there.
+fn write_own(doc: &mut DocumentMut, key: &str, v: Option<&serde_json::Value>, default: Option<&serde_json::Value>) -> Result<(), String> {
+    let wrong = || format!("{key}: a value of the wrong type");
+    match (key.split_once('.'), v) {
+        (Some((table, name)), v) => {
+            let v = v.filter(|v| Some(*v) != default).map(|v| to_toml(v).ok_or_else(wrong)).transpose()?;
+            entry(doc, table, name, v)?;
+        }
+        (None, None) => drop(doc.remove(key)),
+        (None, Some(v)) => {
+            if doc.contains_key(key) || Some(v) != default {
+                set(doc.as_table_mut(), key, to_toml(v).ok_or_else(wrong)?);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn reader_of(file: File) -> Reader {
@@ -234,7 +297,7 @@ fn write_ai(doc: &mut DocumentMut, base: &Form, mine: &Form, stop: &mut Option<S
             Unit::DefaultMode => put(doc.as_table_mut(), "default_mode", (&cfg.default_mode).into(), d.default_mode.clone().into()),
             Unit::Formality => put(doc.as_table_mut(), "formality", (&cfg.formality).into(), d.formality.clone().into()),
             Unit::Mode(name) => write_mode(doc, name, &cfg)?,
-            Unit::OwnModel => {}
+            Unit::OwnModel | Unit::Own(_) => {}
         }
     }
     Ok(())
@@ -244,8 +307,8 @@ fn write_ai(doc: &mut DocumentMut, base: &Form, mine: &Form, stop: &mut Option<S
 /// (the reverse of `dictate_ai_config::expand_modes`).
 fn write_mode(doc: &mut DocumentMut, name: &str, cfg: &AiCfg) -> Result<(), String> {
     let prompt = cfg.modes.get(name);
-    entry(doc, "modes", name, prompt.filter(|p| Some(p.as_str()) != builtin_mode(name)))?;
-    entry(doc, "mode_models", name, cfg.mode_models.get(name))?;
+    entry(doc, "modes", name, prompt.filter(|p| Some(p.as_str()) != builtin_mode(name)).map(Value::from))?;
+    entry(doc, "mode_models", name, cfg.mode_models.get(name).map(Value::from))?;
     if builtin_mode(name).is_some() {
         if doc.get("removed_modes").is_none() {
             doc.insert("removed_modes", value(toml_edit::Array::new()));
@@ -263,7 +326,7 @@ fn write_mode(doc: &mut DocumentMut, name: &str, cfg: &AiCfg) -> Result<(), Stri
 }
 
 /// Sets `table.name`, or removes it, and with its last entry the table.
-fn entry(doc: &mut DocumentMut, table: &str, name: &str, v: Option<&String>) -> Result<(), String> {
+fn entry(doc: &mut DocumentMut, table: &str, name: &str, v: Option<Value>) -> Result<(), String> {
     if doc.get(table).is_none() {
         if v.is_none() {
             return Ok(());
@@ -272,7 +335,7 @@ fn entry(doc: &mut DocumentMut, table: &str, name: &str, v: Option<&String>) -> 
     }
     let t = doc.get_mut(table).and_then(Item::as_table_like_mut).ok_or_else(|| format!("{table}: must be a table"))?;
     match v {
-        Some(v) => set(t, name, v.into()),
+        Some(v) => set(t, name, v),
         None => drop(t.remove(name)),
     }
     if t.is_empty() {

@@ -30,6 +30,24 @@
 use crate::theme::*;
 use egui::{pos2, vec2, Color32, CornerRadius, FontFamily, Layout, Margin, Rect, Response, RichText, Sense, Stroke, StrokeKind, TextStyle, Ui, Vec2};
 
+/// The languages that a user chooses from, for dictation and for answers: code and name.
+pub const LANGUAGES: [(&str, &str); 14] = [
+    ("de", "German"),
+    ("en", "English"),
+    ("fr", "French"),
+    ("es", "Spanish"),
+    ("it", "Italian"),
+    ("nl", "Dutch"),
+    ("pl", "Polish"),
+    ("pt", "Portuguese"),
+    ("cs", "Czech"),
+    ("sv", "Swedish"),
+    ("tr", "Turkish"),
+    ("ru", "Russian"),
+    ("uk", "Ukrainian"),
+    ("auto", "Detect automatically"),
+];
+
 pub fn page_header(ui: &mut Ui, title: &str, intro: &str) {
     ui.label(text(title, Size::Title, fam_title(), th().text));
     ui.add_space(4.0);

@@ -36,6 +36,7 @@ const TOOL: Tool = Tool {
     title: "Dictate AI Settings",
     file: dictate_config_files::File::Text,
     own_model_hint: "For rewriting after a dictation, in place of the model above. Saved in text.toml; the other tools do not see it.",
+    own: None,
 };
 
 fn main() -> ExitCode {

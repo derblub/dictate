@@ -24,15 +24,47 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Starts `dictate-text settings`, the window in which the AI settings are changed. It is a program of another package that may
-//! not be installed, and `dictate-settings` links nothing of it (`scripts/deps-policy.txt`).
+//! Starts the settings window of a tool, such as `dictate-text settings`, in which the AI settings are changed. A tool is a program
+//! of another package that may not be installed, and `dictate-settings` links nothing of it (`scripts/deps-policy.txt`).
 
 use dictate_gtk_kit::programs::Programs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// `dictate-text` opens the window with this program, which stands next to it
-const WINDOW: &str = "dictate-text-settings";
+/// A tool with a settings window of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Text,
+    Actions,
+}
+
+impl Tool {
+    pub const ALL: [Tool; 2] = [Tool::Text, Tool::Actions];
+
+    /// The program; it opens the window with `<program>-settings`, which stands next to it.
+    pub fn program(self) -> &'static str {
+        match self {
+            Tool::Text => "dictate-text",
+            Tool::Actions => "dictate-actions",
+        }
+    }
+
+    /// What the window changes
+    pub fn settings(self) -> &'static str {
+        match self {
+            Tool::Text => "the AI settings",
+            Tool::Actions => "the settings of the text actions",
+        }
+    }
+
+    /// What the program is for, when it is not installed
+    fn purpose(self) -> &'static str {
+        match self {
+            Tool::Text => "It is the program that calls the language model and has the window for these settings. Dictation works without it, but without AI.",
+            Tool::Actions => "It is the program that explains, translates and rephrases selected text. Dictation works without it.",
+        }
+    }
+}
 
 /// The programs next to this one, which are of the same installation, then those in `PATH`.
 pub fn session() -> Programs {
@@ -41,42 +73,42 @@ pub fn session() -> Programs {
     Programs::with_dirs(own.into_iter().chain(std::env::split_paths(&path)))
 }
 
-/// `dictate-text`, or what the user has to install before the settings can be opened.
-fn find(programs: &Programs) -> Result<PathBuf, String> {
-    let Some(tool) = programs.find("dictate-text") else {
-        return Err("dictate-text is not installed. It is the program that calls the language model and has the window for these settings. \
-                    Dictation works without it, but without AI."
-            .into());
+/// The program of `tool`, or what the user has to install before its settings can be opened.
+fn find(programs: &Programs, tool: Tool) -> Result<PathBuf, String> {
+    let program = tool.program();
+    let Some(found) = programs.find(program) else {
+        return Err(format!("{program} is not installed. {}", tool.purpose()));
     };
     // where the program really is, as it finds the window itself
-    let real = std::fs::canonicalize(tool.path()).unwrap_or_else(|_| tool.path().to_path_buf());
-    let window = real.with_file_name(WINDOW);
+    let real = std::fs::canonicalize(found.path()).unwrap_or_else(|_| found.path().to_path_buf());
+    let window = real.with_file_name(format!("{program}-settings"));
     if programs.find(&window.to_string_lossy()).is_none() {
         let folder = window.parent().unwrap_or(Path::new("/")).display();
-        return Err(format!("{WINDOW} is missing in {folder}. It is the window of dictate-text, install it from the same version."));
+        return Err(format!("{program}-settings is missing in {folder}. It is the window of {program}, install it from the same version."));
     }
     Ok(real)
 }
 
-pub struct AiWindow {
+pub struct ToolWindow {
+    tool: Tool,
     programs: Programs,
-    /// What is missing, as last looked ([`AiWindow::look`])
+    /// What is missing, as last looked ([`ToolWindow::look`])
     missing: Option<String>,
     /// Why the last start brought no window
     failed: Option<String>,
     open: bool,
 }
 
-impl AiWindow {
-    pub fn new(programs: Programs) -> AiWindow {
-        let mut w = AiWindow { programs, missing: None, failed: None, open: false };
+impl ToolWindow {
+    pub fn new(tool: Tool, programs: Programs) -> ToolWindow {
+        let mut w = ToolWindow { tool, programs, missing: None, failed: None, open: false };
         w.look();
         w
     }
 
     /// Looks for the programs again: they may have been installed while this window is open.
     pub fn look(&mut self) {
-        self.missing = find(&self.programs).err();
+        self.missing = find(&self.programs, self.tool).err();
     }
 
     pub fn problem(&self) -> Option<&str> {
@@ -96,16 +128,16 @@ impl AiWindow {
         if self.open || self.missing.is_some() {
             return;
         }
-        let Ok(tool) = find(&self.programs) else { return };
+        let Ok(program) = find(&self.programs, self.tool) else { return };
         if !config.is_absolute() {
             // relative to the folder of the daemon, which this program does not know
-            let m = "Dictation does not name the full path of its configuration file. Open the settings with dictate-text settings --config PATH.";
-            self.failed = Some(m.into());
+            let m = "Dictation does not name the full path of its configuration file. Open the settings with";
+            self.failed = Some(format!("{m} {} settings --config PATH.", self.tool.program()));
             return;
         }
-        let child = Command::new(&tool).args(["settings", "--config"]).arg(config).stdin(Stdio::null()).stdout(Stdio::null()).spawn();
+        let child = Command::new(&program).args(["settings", "--config"]).arg(config).stdin(Stdio::null()).stdout(Stdio::null()).spawn();
         match child {
-            Err(e) => self.failed = Some(format!("Cannot start {}: {e}", tool.display())),
+            Err(e) => self.failed = Some(format!("Cannot start {}: {e}", program.display())),
             Ok(mut child) => {
                 self.open = true;
                 std::thread::spawn(move || closed(child.wait().is_ok_and(|s| s.success())));
@@ -117,7 +149,7 @@ impl AiWindow {
     pub fn closed(&mut self, ok: bool) {
         self.open = false;
         if !ok {
-            self.failed = Some("The window ended with an error. If the AI settings are open already, use that window.".into());
+            self.failed = Some(format!("The window ended with an error. If {} are open already, use that window.", self.tool.settings()));
         }
     }
 }
@@ -129,6 +161,8 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::sync::mpsc::channel;
     use std::time::Duration;
+
+    const WINDOW: &str = "dictate-text-settings";
 
     fn program(path: &Path, text: &str) {
         std::fs::write(path, text).unwrap();
@@ -142,7 +176,7 @@ mod tests {
         let (bin, real) = (dir.join("bin"), dir.join("real"));
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(&real).unwrap();
-        let mut w = AiWindow::new(Programs::with_dirs([bin.clone()]));
+        let mut w = ToolWindow::new(Tool::Text, Programs::with_dirs([bin.clone()]));
         assert!(w.problem().unwrap().starts_with("dictate-text is not installed"));
         // a link in PATH: the window stands next to the program itself
         program(&real.join("dictate-text"), "");
@@ -156,6 +190,9 @@ mod tests {
         program(&real.join(WINDOW), "");
         w.look();
         assert_eq!(w.problem(), None);
+        // the other tools are looked for by their own names
+        let other = ToolWindow::new(Tool::Actions, Programs::with_dirs([bin.clone()]));
+        assert!(other.problem().unwrap().starts_with("dictate-actions is not installed"));
     }
 
     /// The program gets the configuration of this window, one runs at a time, and one that fails is reported.
@@ -164,7 +201,7 @@ mod tests {
         let dir = TestDir::new("dictate-ai-window-open");
         program(&dir.join(WINDOW), "");
         program(&dir.join("dictate-text"), "#!/bin/sh\nprintf '%s\\n' \"$@\" >>\"$0.args\"\nwhile [ ! -e \"$0.end\" ]; do sleep 0.02; done\nexit 1\n");
-        let mut w = AiWindow::new(Programs::with_dirs([dir.to_path_buf()]));
+        let mut w = ToolWindow::new(Tool::Text, Programs::with_dirs([dir.to_path_buf()]));
         w.open(Path::new("config.toml"), |_| panic!("nothing was started"));
         assert!(w.problem().unwrap().contains("--config PATH"));
         let (tx, rx) = channel();

@@ -26,13 +26,13 @@
 
 //! Einstellungsfenster `dictate-settings` (egui/eframe).
 
-mod ai_window;
 pub mod downloads;
 pub mod dto;
 pub use dictate_models::verification as model_verification;
 pub mod net;
 pub mod pages;
 pub mod store;
+pub mod tool_window;
 // theme, fonts and widgets of the settings window are shared through `dictate-egui-kit` (phase 1, block 7)
 pub use dictate_egui_kit::{layout_log, theme, widgets};
 
@@ -46,6 +46,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 use theme::*;
+use tool_window::{Tool, ToolWindow};
 use widgets::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -59,7 +60,7 @@ pub enum Page {
     Vocabulary,
     Profiles,
     Ai,
-    Actions,
+    Tools,
     Palette,
     Diagnose,
     History,
@@ -77,12 +78,15 @@ impl Page {
         Page::Vocabulary,
         Page::Profiles,
         Page::Ai,
-        Page::Actions,
+        Page::Tools,
         Page::Palette,
         Page::Diagnose,
         Page::History,
         Page::About,
     ];
+
+    /// Names of pages whose settings have a window of their own now. The panels and the palette still ask for them.
+    const MOVED: [(&'static str, Page); 1] = [("actions", Page::Tools)];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -95,7 +99,7 @@ impl Page {
             Page::Vocabulary => "Vocabulary",
             Page::Profiles => "Profiles",
             Page::Ai => "AI",
-            Page::Actions => "Actions",
+            Page::Tools => "Tools",
             Page::Palette => "Palette",
             Page::Diagnose => "Diagnose",
             Page::History => "History",
@@ -109,7 +113,8 @@ impl Page {
     }
 
     pub fn from_arg(s: &str) -> Option<Page> {
-        Page::ALL.into_iter().find(|p| p.arg() == s)
+        let moved = Page::MOVED.into_iter().find(|(name, _)| *name == s).map(|(_, p)| p);
+        moved.or_else(|| Page::ALL.into_iter().find(|p| p.arg() == s))
     }
 }
 
@@ -291,8 +296,8 @@ pub struct App {
     /// Selbstprüfung vorhandener Katalogdateien je Katalog-ID: nur Einträge, die beim Start installiert, aber ohne
     /// Nachweis waren
     pub verify: HashMap<&'static str, Verify>,
-    /// The window of the AI settings, which is another program
-    pub ai_window: ai_window::AiWindow,
+    /// The settings windows of the tools, which are other programs, in the order of [`Tool::ALL`]
+    tool_windows: [ToolWindow; 2],
     pub profile_sel: usize,
     pub confirm_clear: bool,
     /// Seite History: Suchfeld (geht nur an den Daemon, wird nie gespeichert) und Anzeige „text“ oder „raw“
@@ -308,7 +313,7 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, sock: PathBuf, start_page: Page) -> App {
         let mut app = Self::with_context(cc.egui_ctx.clone(), sock, start_page);
-        app.ai_window = ai_window::AiWindow::new(ai_window::session());
+        app.tool_windows = Tool::ALL.map(|t| ToolWindow::new(t, tool_window::session()));
         app.net.spawn_subscriber();
         // Nur hier, nie in `with_context` (Tests): die Prüfung liest und beschreibt das echte Modellverzeichnis
         app.start_verification_in(models::CATALOG, models::models_dir());
@@ -386,7 +391,7 @@ impl App {
             downloads: HashMap::new(),
             verify: HashMap::new(),
             // tests start no program of the machine that they run on
-            ai_window: ai_window::AiWindow::new(dictate_gtk_kit::programs::Programs::with_dirs([])),
+            tool_windows: Tool::ALL.map(|t| ToolWindow::new(t, dictate_gtk_kit::programs::Programs::with_dirs([]))),
             profile_sel: 0,
             confirm_clear: false,
             history_query: String::new(),
@@ -424,7 +429,7 @@ impl App {
             if self.errors.len() != before {
                 self.status = Status::None;
             }
-            if matches!(self.page, Page::Actions | Page::Palette | Page::Diagnose) && self.online {
+            if matches!(self.page, Page::Palette | Page::Diagnose) && self.online {
                 self.net.request(Tag::AiModels, json!({"cmd":"ai_models"}));
             }
         }
@@ -448,11 +453,15 @@ impl App {
         out
     }
 
-    /// Opens the window of the AI settings for the files that this window shows.
-    pub fn open_ai_settings(&mut self) {
+    pub fn tool_window(&self, tool: Tool) -> &ToolWindow {
+        &self.tool_windows[tool as usize]
+    }
+
+    /// Opens the settings window of `tool` for the files that this window shows.
+    pub fn open_tool(&mut self, tool: Tool) {
         let (tx, ctx) = (self.net.sender(), self.ctx.clone());
-        self.ai_window.open(&self.config_path, move |ok| {
-            if tx.send(Msg::AiWindowClosed(ok)).is_ok() {
+        self.tool_windows[tool as usize].open(&self.config_path, move |ok| {
+            if tx.send(Msg::ToolWindowClosed(tool, ok)).is_ok() {
                 ctx.request_repaint();
             }
         });
@@ -460,7 +469,7 @@ impl App {
 
     /// Takes over what another window or an editor has changed meanwhile. Changes that are not saved yet stay.
     fn refresh(&mut self) {
-        self.ai_window.look();
+        self.tool_windows.iter_mut().for_each(ToolWindow::look);
         if !self.loaded || self.applying {
             return;
         }
@@ -497,7 +506,7 @@ impl App {
     /// The reason that the AI settings are missing, for a page and a user it matters to.
     fn ai_notice(&self) -> Option<&str> {
         let f = &self.edited.features;
-        self.ai_off.as_deref().filter(|_| self.page == Page::Ai || f.ai || f.actions)
+        self.ai_off.as_deref().filter(|_| matches!(self.page, Page::Ai | Page::Tools) || f.ai || f.actions)
     }
 
     fn load_offline(&mut self) {
@@ -563,7 +572,7 @@ impl App {
         }
         match self.page {
             Page::History => self.request_history(),
-            Page::Actions | Page::Palette | Page::Diagnose => self.net.request(Tag::AiModels, json!({"cmd":"ai_models"})),
+            Page::Palette | Page::Diagnose => self.net.request(Tag::AiModels, json!({"cmd":"ai_models"})),
             Page::Model | Page::Profiles => self.net.request(Tag::Models, json!({"cmd":"list_models"})),
             Page::Commands => self.net.request(Tag::Commands, json!({"cmd":"commands"})),
             _ => {}
@@ -620,8 +629,8 @@ impl App {
             Msg::Verified(id, verdict) => {
                 self.verify.insert(id, Verify::Done(verdict));
             }
-            Msg::AiWindowClosed(ok) => {
-                self.ai_window.closed(ok);
+            Msg::ToolWindowClosed(tool, ok) => {
+                self.tool_windows[tool as usize].closed(ok);
                 self.refresh();
             }
         }
@@ -1118,7 +1127,7 @@ impl App {
             Page::Vocabulary => pages::vocabulary::show(self, ui),
             Page::Profiles => pages::profiles::show(self, ui),
             Page::Ai => pages::ai::show(self, ui),
-            Page::Actions => pages::actions::show(self, ui),
+            Page::Tools => pages::tools::show(self, ui),
             Page::Palette => pages::palette::show(self, ui),
             Page::Diagnose => pages::diagnose::show(self, ui),
             Page::History => pages::history::show(self, ui),
@@ -1216,7 +1225,7 @@ mod tests {
         for p in Page::ALL {
             assert_eq!(Page::from_arg(p.label().to_lowercase().split(' ').next().unwrap()), Some(p));
         }
-        assert_eq!(Page::from_arg("actions"), Some(Page::Actions));
+        assert_eq!(Page::from_arg("actions"), Some(Page::Tools));
         // Bis W7 rief `palette_exec.lua` `dictate-settings --page palette` auf, unter niri ab W5 das Panel (Katalog: `SettingsPage::Palette`)
         assert_eq!(Page::from_arg("palette"), Some(Page::Palette));
         assert_eq!(Page::from_arg("diagnose"), Some(Page::Diagnose));
@@ -1273,7 +1282,7 @@ mod tests {
         let ai = "[features]\nai = true\n[ai]\npreset = \"custom\"\nprovider = \"openai\"\nmodel = \"m\"\n";
         std::fs::write(&app.config_path, format!("{ai}api_key_file = \"sk-PRIVATE-1\"\nendpoint = \"https://ai.example/v1?key=sk-PRIVATE-2\"\n")).unwrap();
         app.on_connected(false);
-        for page in [pages::ai::show, pages::actions::show, pages::palette::show, pages::diagnose::show] {
+        for page in [pages::ai::show, pages::palette::show, pages::diagnose::show] {
             let page = drawn(&mut app, page);
             assert!(page.contains("ai.example") && !page.contains("PRIVATE"), "{page}");
         }
@@ -1298,7 +1307,7 @@ mod tests {
 
         let ai = "schema_version = 2\nprovider = \"openai\"\npreset = \"openai\"\nmodel = \"m\"\nmodes = { mine = \"Do it.\" }\n";
         std::fs::write(dir.join("ai.toml"), ai).unwrap();
-        app.handle(Msg::AiWindowClosed(true));
+        app.handle(Msg::ToolWindowClosed(Tool::Text, true));
         assert!(app.edited.mode_names().contains(&"mine".to_string()) && drawn(&mut app, pages::ai::show).contains("api.openai.com"));
         assert!(app.edited.features.ai && app.dirty(), "the change here is still there and not saved");
         assert!(app.ai_errors().is_empty() && matches!(app.status, Status::None), "the reason of the refusal is gone");
@@ -1328,8 +1337,9 @@ mod tests {
         app.config_path = dir.join("config.toml");
         app.on_connected(false);
         assert!(drawn(&mut app, pages::ai::show).contains("dictate-text is not installed"));
-        app.open_ai_settings();
-        assert!(!app.ai_window.is_open());
+        app.open_tool(Tool::Text);
+        assert!(!app.tool_window(Tool::Text).is_open());
+        assert!(drawn(&mut app, pages::tools::show).contains("dictate-actions is not installed"));
         app.edited.features.ai = true;
         app.apply();
         assert!(store::load(&app.config_path).unwrap().features.ai, "{:?}", app.status);

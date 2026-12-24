@@ -29,6 +29,7 @@
 //! A [`Form`] is compared by [`Unit`], the smallest part that makes sense on its own. The server, its key file and its model
 //! are one unit: merged field by field, the key of one provider could end up at the address of another.
 
+use crate::own::{self, short, Values};
 use dictate_ai_config::{ai_preset, builtin_mode, is_key_path, shown_name, AiCfg, FieldError, BUILTIN_MODES};
 use std::collections::BTreeSet;
 
@@ -59,6 +60,8 @@ pub struct Form {
     pub modes: Vec<Mode>,
     /// `[ai] model` in the file of the tool itself, empty: the model of `ai.toml`
     pub own_model: String,
+    /// The other settings of the file of the tool ([`crate::own::Own`])
+    pub own: Values,
     next_row: u64,
 }
 
@@ -73,9 +76,16 @@ pub enum Unit {
     /// Prompt and model of the mode of this name; a mode that is missing counts as a value too
     Mode(String),
     OwnModel,
+    /// A setting of the tool itself, by its key
+    Own(String),
 }
 
 impl Unit {
+    /// Whether it stands in the file of the tool, not in `ai.toml`.
+    pub fn is_own(&self) -> bool {
+        matches!(self, Unit::OwnModel | Unit::Own(_))
+    }
+
     pub fn label(&self) -> String {
         match self {
             Unit::Server => "Server, key file and model".into(),
@@ -84,6 +94,7 @@ impl Unit {
             Unit::Formality => "Address in German".into(),
             Unit::Mode(name) => format!("Mode {}", shown_name(name)),
             Unit::OwnModel => "Own model".into(),
+            Unit::Own(key) => key.clone(),
         }
     }
 }
@@ -200,6 +211,7 @@ impl Form {
             Unit::DefaultMode => self.default_mode == other.default_mode,
             Unit::Formality => self.formality == other.formality,
             Unit::OwnModel => eq(&self.own_model, &other.own_model),
+            Unit::Own(key) => self.own.get(key) == other.own.get(key),
             Unit::Mode(n) => match (self.mode(n), other.mode(n)) {
                 (Some(a), Some(b)) => a.prompt == b.prompt && eq(&a.model, &b.model),
                 (a, b) => a.is_none() && b.is_none(),
@@ -218,6 +230,10 @@ impl Form {
             Unit::DefaultMode => self.default_mode = other.default_mode.clone(),
             Unit::Formality => self.formality = other.formality.clone(),
             Unit::OwnModel => self.own_model = other.own_model.clone(),
+            Unit::Own(key) => match other.own.get(key) {
+                Some(v) => drop(self.own.insert(key.clone(), v.clone())),
+                None => drop(self.own.remove(key)),
+            },
             Unit::Mode(n) => match (self.modes.iter().position(|m| m.name.trim() == n), other.mode(n)) {
                 (Some(i), Some(m)) => (self.modes[i].prompt, self.modes[i].model) = (m.prompt.clone(), m.model.clone()),
                 (Some(i), None) => drop(self.modes.remove(i)),
@@ -268,7 +284,7 @@ impl Form {
         }
         let changes = self.changes(disk);
         // the file of the tool holds no key file, so its model can be saved whatever stands there
-        if changes.iter().any(|u| *u != Unit::OwnModel) && (self.key_hidden || !is_key_path(&self.api_key_file)) {
+        if changes.iter().any(|u| !u.is_own()) && (self.key_hidden || !is_key_path(&self.api_key_file)) {
             return err("ai.api_key_file", "must be the path of a file, starting with / or ~/, not the key itself");
         }
         let cfg = self.cfg();
@@ -308,14 +324,10 @@ impl Form {
             Unit::DefaultMode => or(&self.default_mode, "None"),
             Unit::Formality => self.formality.clone(),
             Unit::OwnModel => or(&self.own_model, "the model of ai.toml"),
+            Unit::Own(key) => own::summary(self.own.get(key)),
             Unit::Mode(n) => match self.mode(n) {
                 None => "removed".into(),
-                Some(m) => {
-                    let line = m.prompt.split_whitespace().collect::<Vec<_>>().join(" ");
-                    let short: String = line.chars().take(80).collect();
-                    let dots = if short.len() < line.len() { "…" } else { "" };
-                    format!("“{short}{dots}”, model {}", or(&m.model, "as above"))
-                }
+                Some(m) => format!("{}, model {}", short(&m.prompt), or(&m.model, "as above")),
             },
         }
     }
@@ -333,7 +345,8 @@ pub fn default_prompt(name: &str) -> Option<&'static str> {
 
 fn units(forms: &[&Form]) -> BTreeSet<Unit> {
     let modes = forms.iter().flat_map(|f| &f.modes).map(|m| Unit::Mode(m.name.trim().into()));
-    [Unit::Server, Unit::Timeout, Unit::DefaultMode, Unit::Formality, Unit::OwnModel].into_iter().chain(modes).collect()
+    let own = forms.iter().flat_map(|f| f.own.keys()).map(|k| Unit::Own(k.clone()));
+    [Unit::Server, Unit::Timeout, Unit::DefaultMode, Unit::Formality, Unit::OwnModel].into_iter().chain(modes).chain(own).collect()
 }
 
 #[cfg(test)]

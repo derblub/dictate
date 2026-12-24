@@ -28,6 +28,8 @@
 //! tools and are changed in the window of `dictate-text` only (phase 1, block 12b-3, decision D6); this page shows what
 //! holds and writes none of it.
 
+use crate::gui::pages::tools::open_button;
+use crate::gui::tool_window::Tool;
 use crate::gui::{layout_log, theme::*, widgets::*, App};
 use egui::{FontFamily, Label, Ui};
 
@@ -85,18 +87,6 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         let what = "Server, API key file, model, modes and prompts are set in a window of their own. The text actions, the palette and the diagnosis use the same settings, also while the clean-up is off here.";
         ui.add(Label::new(secondary(what)).wrap());
         ui.add_space(12.0);
-        let r = secondary_button(ui, "Open the AI settings");
-        layout_log::note(ui, || "ai.open".into(), &r);
-        if r.clicked() {
-            app.open_ai_settings();
-        }
-        ui.add_space(8.0);
-        if let Some(m) = app.ai_window.problem() {
-            let r = problem(ui, m);
-            layout_log::note(ui, || "ai.open.problem".into(), &r);
-        } else if app.ai_window.is_open() {
-            let r = ui.add(Label::new(small("The window is open. What you save there appears here.")).wrap());
-            layout_log::note(ui, || "ai.open.running".into(), &r);
-        }
+        open_button(app, ui, Tool::Text, "Open the AI settings", "ai");
     });
 }
