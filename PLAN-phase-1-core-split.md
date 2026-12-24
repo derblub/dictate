@@ -1668,10 +1668,19 @@ Two pull requests: fixes (this section's first list), then the download of the P
   After the review: a try without any transfer (no network at login, less than 1 GiB would stay free) is repeated after 16
   minutes, the folder of the models is found with systemd before 256 as well, and the unchanged unit has a test.
   `AF_INET` stays in `dictate.service` until block 13 (a PulseAudio server over TCP needs it).
-- **Open, measured, not changed:** a program under XWayland reads keys with the map that is current when it gets to them. A
-  typed text with more than 47 different characters changes the map on the way, and such a program then shows wrong characters
-  (960 characters, 20 maps: wrong in 3 of 3 runs, right in a Wayland window). It concerns only typed text (terminals such as
-  xterm, `typing.output = "type"`), not pasted text.
+- **Typing under XWayland (24.12.2026):** a program under XWayland reads a key with the map that is current when it gets to it.
+  Before, every text brought a map of its own, with more than 47 different characters several. Now all ordinary text, the
+  backspaces and the `Ctrl+V` share one map with two characters per key (`ui::keymap::STANDARD`); rare characters take places
+  the text does not need, and only more than 94 different ones need a second map. Two letters of 483 and 480 characters, five
+  runs each, right before / after: GTK 0 / 10, Chromium in X11 mode 1 / 10, xterm 10 / 10 of 10 (it is fast enough when idle;
+  held while the letter is typed it was wrong before and is right now, as the GTK window, `tests/wayland/output.sh`).
+  niri sends a map only if it differs from the last one it sent, so a program started since then would read an unchanged map
+  with the one of the real keyboard; each upload therefore has a name of its own.
+  Considered and left out: holding every pasted text for five seconds in the clipboard would close one of the two remaining cases
+  (a history that reads late while the field is busy), but whoever pastes a copy by hand right after dictating would get the
+  dictated text instead.
+  What remains: two different maps for a text with rare characters and the next one, and a real key pressed while the program
+  is still behind, which brings the map of the real keyboard back.
 
 ### Block 12: Configuration split and migration
 

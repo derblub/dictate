@@ -16,17 +16,22 @@ All notable changes to this project are documented here. The format follows
 - A line break no longer lands behind the line that follows it. Text through the field's input method and keys of the virtual
   keyboard have no common order, so a busy program could swap them, however quickly niri answered. A text with line breaks
   now takes one way as a whole. Fields with an input method get it in one piece, line breaks included, so the clipboard stays
-  untouched and no Enter key is sent. The one exception is Firefox (and browsers built on it): some editors on web pages lose
+  untouched and no Enter key is sent. The one exception is Firefox (and browsers built on it, also as Flatpaks): some editors on web pages lose
   the line breaks there, so such a text is pasted, or typed with `typing.output = "type"`. Text that follows backspaces or
   typed text within five seconds in the same window is typed as well, so that it cannot overtake them. If niri stops answering
   during an output, it stops at the next check of the focus with a notice that says so.
-- Pasting never inserts what was in the clipboard before. If a window was busy while a clipboard history read along (such as
+- Pasting no longer inserts what was in the clipboard before in place of the dictated text. If a window was busy while a clipboard history read along (such as
   cliphist with `wl-paste --watch`), or hung for more than five seconds, the old content was back too early: the window
   inserted that instead of the dictated text. Now the old content comes back only after the text has been fetched, a few
   seconds later if something else reads the clipboard. If no window fetches the text, it stays in the clipboard until it is
-  pasted, and the notice says so.
+  pasted, and the notice says so. Two rare cases remain, both with a busy window: a history that reads for the first time
+  only after 0.3 seconds, or one that reads again while the window hangs for more than five seconds.
 - A program under XWayland that hung during a paste could read the late `Ctrl+V` as another shortcut, because it uses the
-  keyboard map of the next typed text. No typed text puts a character on the key of `V` any more.
+  keyboard map of the next typed text. No typed text puts another character on the key of `V` any more.
+- Typed text arrives correctly in programs under XWayland (such as xterm) that are slower than the typing. They read a key
+  with the keyboard map that is current when they get to it, and every text brought its own map, longer ones several: a letter
+  of 480 characters was often wrong. Now all ordinary text shares one map, with two characters per key as on a real keyboard.
+- The package `dictate-cpu` builds again: the features `gui` and `ui` no longer exist, the recipe asked for them.
 - While `dictate.service` crashes in a loop, the Linux diagnosis keeps running (`RestartMode=direct`, systemd 254 or newer;
   copy `systemd/dictate.service` again). Stopping or restarting dictation by hand still ends it and deletes its report.
 - If a program of the text actions, the palette or the diagnosis is missing next to `dictate-ui`, the notice names it and

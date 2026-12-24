@@ -70,19 +70,25 @@ _build_env() {
   local map="-ffile-prefix-map=$srcdir=/usr/src/debug/$pkgname"
   export CFLAGS="$CFLAGS $map"
   export CXXFLAGS="$CXXFLAGS $map"
+  # The currently pinned release still has the window and the overlay as features of the one crate; since the core split
+  # they are programs of their own and only the engine is a feature.
+  _features=onnx
+  if grep -q '^gui = ' Cargo.toml; then
+    _features=gui,ui,onnx
+  fi
 }
 
 build() {
   cd "dictate-$pkgver"
   _build_env
-  cargo build --frozen --release --no-default-features --features gui,ui,onnx
+  cargo build --frozen --release --no-default-features --features "$_features"
 }
 
 check() {
   cd "dictate-$pkgver"
   _build_env
   # Mock tests only; no test outside --ignored touches the GPU, the audio server or the running session
-  cargo test --frozen --release --no-default-features --features gui,ui,onnx
+  cargo test --frozen --release --no-default-features --features "$_features"
 }
 
 package() {

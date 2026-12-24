@@ -684,7 +684,7 @@ impl Worker {
                     if !clip::offered(wl) {
                         return CtrlV::TakenOver;
                     }
-                    if let Err(e) = kbd.set_keymap(&Keymap::paste()).and_then(|()| kbd.stroke(&Stroke::ctrl_v())).and_then(|()| wl.flush()) {
+                    if let Err(e) = kbd.set_keymap(&Keymap::standard()).and_then(|()| kbd.stroke(&Stroke::ctrl_v())).and_then(|()| wl.flush()) {
                         return CtrlV::Failed(e);
                     }
                     kbd.flushed();
@@ -705,6 +705,8 @@ impl Worker {
             }
             rest = &pieces[n_text..];
         }
+        // One map for all lines of the text if it takes their characters (`keymap`)
+        let map_of_all = Keymap::for_text(&output::sanitize(&job.text));
         for p in rest {
             if self.stopped(job.id) {
                 return Ok(Done::Stopped);
@@ -715,7 +717,10 @@ impl Worker {
             }
             match p {
                 Piece::Text(t) => {
-                    let segs = keymap::segments(t).ok_or("text has control characters")?;
+                    let segs = match &map_of_all {
+                        Some(map) => vec![(map.clone(), t.clone())],
+                        None => keymap::segments(t).ok_or("text has control characters")?,
+                    };
                     for (map, part) in segs {
                         kbd.set_keymap(&map)?;
                         for c in part.chars() {
@@ -726,8 +731,8 @@ impl Worker {
                             if self.panel_open() {
                                 return Ok(Done::Failed(PANEL_OPEN.into()));
                             }
-                            let code = map.code(c).ok_or("character not in keymap")?;
-                            self.tap(kbd, &Stroke::tap(code), cfg)?;
+                            let stroke = map.stroke(c).ok_or("character not in keymap")?;
+                            self.tap(kbd, &stroke, cfg)?;
                         }
                     }
                 }
@@ -737,7 +742,7 @@ impl Worker {
                     }
                     let stroke = if terminal { Stroke::tap(keymap::KEY_ENTER) } else { Stroke::shift_return() };
                     if kbd.map().is_none() {
-                        kbd.set_keymap(&Keymap::for_chars([]).expect("empty keymap"))?;
+                        kbd.set_keymap(&map_of_all.clone().unwrap_or_else(Keymap::standard))?;
                     }
                     for _ in 0..*n {
                         if self.stopped(job.id) {
@@ -751,7 +756,7 @@ impl Worker {
                         return Ok(Done::Failed(why.into()));
                     }
                     if kbd.map().is_none() {
-                        kbd.set_keymap(&Keymap::for_chars([]).expect("empty keymap"))?;
+                        kbd.set_keymap(&map_of_all.clone().unwrap_or_else(Keymap::standard))?;
                     }
                     self.tap(kbd, &Stroke::tap(keymap::KEY_BACKSPACE), cfg)?;
                 }

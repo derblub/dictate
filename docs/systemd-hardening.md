@@ -171,7 +171,9 @@ compiled in. It has the options of `dictate-text`, with these differences:
 
 A try that ends before anything was transferred exits with 75, and only then the unit starts the program again
 (`RestartForceExitStatus=75`, `RestartSec=16min`, one minute more than the program's own rule after a failure). `Restart=on-failure`
-would also repeat a download with a wrong checksum, 2.3 GiB every time. `tests/systemd/model_download.py` runs the unchanged unit
+would also repeat a download with a wrong checksum, 2.3 GiB every time. A crash loop of `dictate.service` starts the waiting
+unit along with every restart and can run it into its start limit (`start-limit-hit`); nothing is transferred then, and the next
+start of dictation brings it back. `tests/systemd/model_download.py` runs the unchanged unit
 with the real program and without a network in a user manager of its own.
 
 Dictation reads what the program reports from a file next to the model, `.dictate-fp32-status.json`

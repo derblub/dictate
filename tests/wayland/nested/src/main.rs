@@ -153,6 +153,7 @@ fn key(name: &str) -> Option<u32> {
         "bracketright" => 27,
         "return" => 28,
         "space" => 57,
+        "capslock" => 58,
         "up" => 103,
         "pageup" => 104,
         "left" => 105,

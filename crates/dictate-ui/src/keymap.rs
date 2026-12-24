@@ -27,34 +27,87 @@
 //! Belegung der eigenen virtuellen Tastatur (T2, `zwp_virtual_keyboard_v1`; PLAN-wayland.md 3.4, Spike S2) und die
 //! Tastenfolgen, die `dictate-ui` darüber schickt. Ohne Wayland: das Gerät selbst steht in `src/bin/dictate-ui/vkbd.rs`.
 //!
-//! **Belegung.** Wie wtype trägt jede Taste genau ein Keysym auf Ebene 1, Zeichen brauchen also nie einen
-//! Modifikator. Zeichen liegen **nur** auf den evdev-Codes [`CHAR_CODES`] (Buchstaben-, Ziffern- und Satzzeichentasten
+//! **Belegung.** Zeichen liegen **nur** auf den evdev-Codes [`CHAR_CODES`] (Buchstaben-, Ziffern- und Satzzeichentasten
 //! des Hauptblocks): Chromium deutet manche Codes nach ihrer physischen Bedeutung (gemessen: Code 14 = Rücktaste löschte
 //! das vorige Zeichen, wenn dort `:` lag); Esc, Tab, Return, Rücktaste, Ziffernblock, Navigation und Sondertasten
-//! bekommen nie ein Zeichen. Leerzeichen, Return, Rücktaste, Shift und Ctrl liegen auf ihren echten Codes
-//! ([`FIXED`]); für `Ctrl+V` liegt `v` auf dem echten Code von V ([`Keymap::paste`]). Hat ein Text mehr verschiedene
-//! Zeichen als Plätze, wird er in Abschnitte mit je eigener Belegung geteilt ([`segments`]).
+//! bekommen nie ein Zeichen. Leerzeichen, Return, Rücktaste, Shift und Ctrl liegen auf ihren echten Codes ([`FIXED`]).
 //!
-//! **The key of V carries nothing else** (block 11c): a program under XWayland reads a key with the map that is current when
-//! it gets to the key, not with the one it was pressed with. A window that hung past the deadline of a paste read the
-//! `Ctrl+V` with the map of the next typed text (measured). With another character on that key it would have been another
-//! shortcut, such as `Ctrl+W`; without one the late key does nothing.
+//! **One map for all ordinary text** (block 11c). A program under XWayland reads a key with the map that is current when it
+//! gets to the key, not with the one it was pressed with. Every change of the map while such a program is behind turns
+//! characters into others: a letter of 483 characters was right in 1 of 5 runs when each key had one character and the map
+//! was made for the text. So the map is always the same ([`STANDARD`], two characters per key, the second one with Shift):
+//! for every text, for backspaces and line breaks and for the `Ctrl+V`. Characters that are not in it replace ones that this
+//! text does not need ([`Keymap::for_text`]), all others stay where they are. Only a text with more different characters than
+//! there are places is split into parts with a map each ([`segments`]).
+//!
+//! **The key of V carries nothing but `v` and `V`**: a window that hung past the deadline of a paste reads the `Ctrl+V` with
+//! the map of the next typed text (measured). Another character on that key would make it another shortcut, such as `Ctrl+W`.
 //!
 //! **Anschläge.** Jede Taste wird in derselben Nachrichtenfolge gedrückt und losgelassen ([`Stroke`]), Modifikatoren
 //! eines Akkords umschließen ihn ganz. Zwischen zwei `flush` hält das Gerät also nie eine Taste: niri lässt beim
 //! Zerstören des Geräts und beim Prozessende nicht los (S2), das Zielprogramm wiederholte sonst die Taste.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-/// evdev-Codes, auf denen Zeichen liegen dürfen: 1–0 ß ´ (2–13), Q–Ü + (16–27), A–Ä ^ (30–41), # Y–- (43–53, ohne V: 47),
-/// <> (86)
-pub const CHAR_CODES: [u32; 47] = [
-    2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, //
-    16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, //
-    30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, //
-    43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 86,
+/// The standard map: evdev code, character without and with Shift. Letters and digits sit where a German keyboard has them, the
+/// rest is what dictated and rewritten text uses most
+const STANDARD: [(u32, char, char); 48] = [
+    (2, '1', '!'),
+    (3, '2', '"'),
+    (4, '3', '„'),
+    (5, '4', '“'),
+    (6, '5', '%'),
+    (7, '6', '&'),
+    (8, '7', '/'),
+    (9, '8', '('),
+    (10, '9', ')'),
+    (11, '0', '='),
+    (12, 'ß', '?'),
+    (13, '\'', '*'),
+    (16, 'q', 'Q'),
+    (17, 'w', 'W'),
+    (18, 'e', 'E'),
+    (19, 'r', 'R'),
+    (20, 't', 'T'),
+    (21, 'z', 'Z'),
+    (22, 'u', 'U'),
+    (23, 'i', 'I'),
+    (24, 'o', 'O'),
+    (25, 'p', 'P'),
+    (26, 'ü', 'Ü'),
+    (27, '+', '–'),
+    (30, 'a', 'A'),
+    (31, 's', 'S'),
+    (32, 'd', 'D'),
+    (33, 'f', 'F'),
+    (34, 'g', 'G'),
+    (35, 'h', 'H'),
+    (36, 'j', 'J'),
+    (37, 'k', 'K'),
+    (38, 'l', 'L'),
+    (39, 'ö', 'Ö'),
+    (40, 'ä', 'Ä'),
+    (41, '…', '€'),
+    (43, '#', '’'),
+    (44, 'y', 'Y'),
+    (45, 'x', 'X'),
+    (46, 'c', 'C'),
+    (KEY_V, 'v', 'V'),
+    (48, 'b', 'B'),
+    (49, 'n', 'N'),
+    (50, 'm', 'M'),
+    (51, ',', ';'),
+    (52, '.', ':'),
+    (53, '-', '_'),
+    (86, '@', '°'),
 ];
+
+/// Characters of [`STANDARD`] that give up their place first; then the others in the order of the table
+const SPARE: &str = "°’#*+=…&%_@€–/'";
+
+/// How many different characters a map takes for certain (without the space and `v`, `V`, whose key is never given away)
+pub const PLACES: usize = (STANDARD.len() - 1) * 2;
 
 pub const KEY_BACKSPACE: u32 = 14;
 pub const KEY_ENTER: u32 = 28;
@@ -82,66 +135,85 @@ pub fn keysym(c: char) -> String {
     }
 }
 
-/// Eine Belegung: evdev-Code → Keysym
+/// A map: evdev code → keysyms without and with Shift
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Keymap {
-    keys: BTreeMap<u32, String>,
-    chars: BTreeMap<char, u32>,
+    keys: BTreeMap<u32, (String, Option<String>)>,
+    /// Character → code, with Shift?
+    chars: BTreeMap<char, (u32, bool)>,
 }
 
 impl Keymap {
-    fn base() -> Keymap {
-        Keymap { keys: FIXED.iter().map(|&(c, s)| (c, s.to_string())).collect(), chars: BTreeMap::from([(' ', KEY_SPACE)]) }
+    /// The map for ordinary text, keys without text and the `Ctrl+V`
+    pub fn standard() -> Keymap {
+        Keymap::with(&BTreeMap::from_iter(STANDARD.iter().flat_map(|&(code, plain, shifted)| [(plain, (code, false)), (shifted, (code, true))])))
     }
 
-    /// Belegung für höchstens [`CHAR_CODES`]`.len()` verschiedene Zeichen (ohne Leerzeichen); `None`, wenn es mehr sind
-    /// oder ein Steuerzeichen dabei ist (die Ausgabe entfernt sie vorher, `output::sanitize`)
-    pub fn for_chars(chars: impl IntoIterator<Item = char>) -> Option<Keymap> {
-        let mut m = Keymap::base();
-        let mut free = CHAR_CODES.iter();
-        for c in chars {
-            if c.is_control() {
-                return None;
+    fn with(places: &BTreeMap<char, (u32, bool)>) -> Keymap {
+        let mut keys: BTreeMap<u32, (String, Option<String>)> = FIXED.iter().map(|&(c, s)| (c, (s.to_string(), None))).collect();
+        for (&c, &(code, shift)) in places {
+            let key = keys.entry(code).or_insert_with(|| ("NoSymbol".into(), None));
+            if shift {
+                key.1 = Some(keysym(c));
+            } else {
+                key.0 = keysym(c);
             }
-            if m.chars.contains_key(&c) {
-                continue;
-            }
-            let code = *free.next()?;
-            m.keys.insert(code, keysym(c));
-            m.chars.insert(c, code);
         }
-        Some(m)
+        let mut chars = places.clone();
+        chars.insert(' ', (KEY_SPACE, false));
+        Keymap { keys, chars }
     }
 
-    /// Belegung für `Ctrl+V`: `v` auf dem echten Code von V (Programme, die Kürzel nach dem Code statt nach dem Keysym
-    /// auflösen, sehen dasselbe)
-    pub fn paste() -> Keymap {
-        let mut m = Keymap::base();
-        m.keys.insert(KEY_V, "v".into());
-        m.chars.insert('v', KEY_V);
-        m
+    /// One map with every character of `text`: the standard map, in which characters it lacks take the places of ones that
+    /// `text` does not contain. `None`: too many different characters, or a control character other than a line break (the
+    /// output removes those before, `output::sanitize`; line breaks are keys of their own)
+    pub fn for_text(text: &str) -> Option<Keymap> {
+        let needed: BTreeSet<char> = text.chars().filter(|&c| c != '\n').collect();
+        if needed.iter().any(|c| c.is_control()) {
+            return None;
+        }
+        let mut map = Keymap::standard();
+        let missing: Vec<char> = needed.iter().copied().filter(|c| !map.chars.contains_key(c)).collect();
+        if missing.is_empty() {
+            return Some(map);
+        }
+        let table = STANDARD.iter().filter(|(code, ..)| *code != KEY_V).flat_map(|&(_, plain, shifted)| [plain, shifted]);
+        let mut spare = SPARE.chars().chain(table.filter(|c| !SPARE.contains(*c))).filter(|c| !needed.contains(c));
+        let mut places = std::mem::take(&mut map.chars);
+        places.remove(&' ');
+        for c in missing {
+            let place = places.remove(&spare.next()?)?;
+            places.insert(c, place);
+        }
+        Some(Keymap::with(&places))
     }
 
-    /// evdev-Code eines Zeichens dieser Belegung
-    pub fn code(&self, c: char) -> Option<u32> {
-        self.chars.get(&c).copied()
+    /// The stroke for a character of this map
+    pub fn stroke(&self, c: char) -> Option<Stroke> {
+        self.chars.get(&c).map(|&(code, shift)| if shift { Stroke::chord(KEY_LEFTSHIFT, MOD_SHIFT, code) } else { Stroke::tap(code) })
     }
 
-    /// Alle belegten Codes (für Tests und das Loslassen)
+    /// Alle belegten Codes (für Tests)
     pub fn codes(&self) -> impl Iterator<Item = u32> + '_ {
         self.keys.keys().copied()
     }
 
-    /// XKB-Text der Belegung (xkb-Keycode = evdev-Code + 8), wie ihn `zwp_virtual_keyboard_v1.keymap` erwartet
-    pub fn to_xkb(&self) -> String {
+    /// XKB-Text der Belegung (xkb-Keycode = evdev-Code + 8), wie ihn `zwp_virtual_keyboard_v1.keymap` erwartet.
+    /// `upload` has to differ for every upload and becomes part of the name: niri sends a map to the programs only if it is
+    /// not the one it sent last. A program that started since then got the map of the real keyboard and would read the keys of
+    /// an unchanged map with that one (measured, block 11c)
+    pub fn to_xkb(&self, upload: u128) -> String {
         let mut s = String::from("xkb_keymap {\nxkb_keycodes \"dictate\" {\nminimum = 8;\nmaximum = 255;\n");
         for code in self.keys.keys() {
             let _ = writeln!(s, "<K{code}> = {};", code + 8);
         }
         s += "};\nxkb_types \"dictate\" { include \"complete\" };\nxkb_compat \"dictate\" { include \"complete\" };\n";
-        s += "xkb_symbols \"dictate\" {\n";
-        for (code, sym) in &self.keys {
-            let _ = writeln!(s, "key <K{code}> {{[ {sym} ]}};");
+        let _ = writeln!(s, "xkb_symbols \"dictate_{upload}\" {{");
+        for (code, (plain, shifted)) in &self.keys {
+            let _ = match shifted {
+                Some(shifted) => writeln!(s, "key <K{code}> {{[ {plain}, {shifted} ]}};"),
+                None => writeln!(s, "key <K{code}> {{[ {plain} ]}};"),
+            };
         }
         let _ = writeln!(s, "modifier_map Shift {{ <K{KEY_LEFTSHIFT}> }};");
         let _ = writeln!(s, "modifier_map Control {{ <K{KEY_LEFTCTRL}> }};");
@@ -150,28 +222,30 @@ impl Keymap {
     }
 }
 
-/// Text in Abschnitte, deren verschiedene Zeichen in eine Belegung passen (Reihenfolge bleibt). Steuerzeichen dürfen
-/// nicht vorkommen (vorher `output::sanitize`); ein solcher Text ergibt `None`.
+/// `text` in parts with a map each (the order stays): one part unless it has more different characters than a map takes.
+/// `None`: a control character other than a line break
 pub fn segments(text: &str) -> Option<Vec<(Keymap, String)>> {
+    if text.is_empty() {
+        return Some(Vec::new());
+    }
+    if text.chars().any(|c| c.is_control() && c != '\n') {
+        return None;
+    }
+    if let Some(map) = Keymap::for_text(text) {
+        return Some(vec![(map, text.to_string())]);
+    }
     let mut out = Vec::new();
     let mut cur = String::new();
-    let mut distinct: Vec<char> = Vec::new();
+    let mut distinct = BTreeSet::new();
     for c in text.chars() {
-        if c.is_control() {
-            return None;
+        if !distinct.contains(&c) && distinct.len() == PLACES {
+            out.push((Keymap::for_text(&cur)?, std::mem::take(&mut cur)));
+            distinct.clear();
         }
-        if c != ' ' && !distinct.contains(&c) {
-            if distinct.len() == CHAR_CODES.len() {
-                out.push((Keymap::for_chars(distinct.iter().copied())?, std::mem::take(&mut cur)));
-                distinct.clear();
-            }
-            distinct.push(c);
-        }
+        distinct.insert(c);
         cur.push(c);
     }
-    if !cur.is_empty() {
-        out.push((Keymap::for_chars(distinct)?, cur));
-    }
+    out.push((Keymap::for_text(&cur)?, cur));
     Some(out)
 }
 
@@ -220,56 +294,86 @@ mod tests {
     /// Codes, die nie ein Zeichen tragen dürfen (Sonderbedeutung in Programmen, S2)
     const SPECIAL: [u32; 16] = [1, 14, 15, 28, 29, 42, 54, 55, 56, 57, 58, 96, 97, 100, 125, 126];
 
+    /// The code of the character key in a stroke and whether Shift is held
+    fn place(map: &Keymap, c: char) -> (u32, bool) {
+        let s = map.stroke(c).unwrap_or_else(|| panic!("{c:?} missing"));
+        (s.0.iter().find(|e| e.down && e.code != KEY_LEFTSHIFT).unwrap().code, s.0.len() > 2)
+    }
+
+    const ORDINARY: &str = "Sehr geehrte Frau Müller, vielen Dank für Ihre E-Mail vom 12.03.2026 („Angebot Nr. 47“): 30 % Rabatt – das passt! \
+        Größe, Übung, Ärger, Öl? Zwölf Boxkämpfer jagen Viktor quer über den großen Sylter Deich; 50 € & mehr … info@example.org/x_y #1 + 2 = 3 * 'a' \"b\" 20 °C it’s";
+
     #[test]
     fn chars_only_on_allowed_codes() {
         let text = "Grüße, Maß: äöü ÄÖÜ ß € – „ok“ :,-.;!?/()=+*#'<>|@{}[]^°§$%&_~`\\\"";
         for (map, part) in segments(text).unwrap() {
             for c in part.chars().filter(|&c| c != ' ') {
-                let code = map.code(c).unwrap();
-                assert!(CHAR_CODES.contains(&code), "{c:?} on {code}");
+                let (code, _) = place(&map, c);
                 assert!(!SPECIAL.contains(&code), "{c:?} on special code {code}");
             }
-            assert_eq!(map.code(' '), Some(KEY_SPACE));
-            // nur zugelassene oder feste Codes in der Belegung
+            assert_eq!(place(&map, ' '), (KEY_SPACE, false));
             for code in map.codes() {
-                assert!(CHAR_CODES.contains(&code) || FIXED.iter().any(|&(f, _)| f == code), "{code}");
+                assert!(STANDARD.iter().any(|&(c, ..)| c == code) || FIXED.iter().any(|&(f, _)| f == code), "{code}");
             }
         }
+        assert!(STANDARD.iter().all(|(c, ..)| !SPECIAL.contains(c)));
+        // no character twice, none lost
+        assert_eq!(Keymap::standard().chars.len(), STANDARD.len() * 2 + 1);
+        assert!(SPARE.chars().all(|c| Keymap::standard().stroke(c).is_some()));
     }
 
-    /// Block 11c: whatever is typed after a paste, a `Ctrl+V` that a program reads late never is another shortcut
+    /// Block 11c: ordinary text, keys without text and the paste share one map, whatever the text
     #[test]
-    fn only_the_paste_map_has_a_character_on_the_key_of_v() {
-        let many: String = ('a'..='z').chain('A'..='Z').chain('0'..='9').chain("äöüßÄÖÜ".chars()).collect();
-        for (map, _) in segments(&many).unwrap() {
-            assert!(map.codes().all(|c| c != KEY_V) && map.code('v') != Some(KEY_V));
+    fn ordinary_text_never_changes_the_map() {
+        let standard = Keymap::standard();
+        for text in [ORDINARY, "x", "", "Zeile\nZeile"] {
+            assert_eq!(Keymap::for_text(text).unwrap(), standard, "{text:?}");
         }
-        assert!(!CHAR_CODES.contains(&KEY_V));
-        assert_eq!(Keymap::paste().code('v'), Some(KEY_V));
+        assert_eq!(segments(ORDINARY).unwrap(), vec![(standard, ORDINARY.to_string())]);
+    }
+
+    /// Characters outside the standard map take places the text does not need; everything else stays
+    #[test]
+    fn rare_characters_move_nothing_else() {
+        let standard = Keymap::standard();
+        let map = Keymap::for_text("ls ~/x | grep [a-z] {§} \\ $HOME ° ’").unwrap();
+        for c in "ls ~/x|grep[a-z]{§}\\$HOME°’".chars() {
+            assert!(map.stroke(c).is_some(), "{c:?}");
+        }
+        let moved = standard.chars.iter().filter(|(c, place)| map.chars.get(c) != Some(place)).count();
+        assert_eq!(moved, 9, "one place for each of ~ | [ ] {{ }} § \\ $");
+    }
+
+    /// Whatever is typed after a paste, a `Ctrl+V` that a program reads late never is another shortcut
+    #[test]
+    fn the_key_of_v_carries_nothing_but_v() {
+        let foreign: String = (0..PLACES as u32).map(|i| char::from_u32(0x4e00 + i).unwrap()).collect();
+        for map in [Keymap::standard(), Keymap::for_text(&foreign).unwrap(), Keymap::for_text("ohne den Buchstaben §~|").unwrap()] {
+            assert_eq!((place(&map, 'v'), place(&map, 'V')), ((KEY_V, false), (KEY_V, true)));
+            assert_eq!(map.chars.values().filter(|(code, _)| *code == KEY_V).count(), 2);
+        }
     }
 
     #[test]
-    fn more_distinct_chars_than_slots_split_into_segments() {
-        let text: String = (0..120).map(|i| char::from_u32(0x4e00 + i).unwrap()).collect();
+    fn more_distinct_chars_than_places_split_into_segments() {
+        let foreign = |n: usize| (0..n as u32).map(|i| char::from_u32(0x4e00 + i).unwrap()).collect::<String>();
+        let text = foreign(2 * PLACES + 10);
         let segs = segments(&text).unwrap();
         assert_eq!(segs.len(), 3);
         assert_eq!(segs.iter().map(|(_, t)| t.as_str()).collect::<String>(), text);
         for (map, part) in &segs {
-            assert!(part.chars().all(|c| map.code(c).is_some()));
+            assert!(part.chars().all(|c| map.stroke(c).is_some()));
         }
         assert_eq!(segments("").unwrap(), vec![]);
-        // genau so viele verschiedene wie Plätze passen in einen Abschnitt, Leerzeichen zählen nicht
-        let full = |n: u32| (0..n).map(|i| char::from_u32(0x4e00 + i).unwrap()).collect::<String>() + "   ";
-        assert_eq!(segments(&full(CHAR_CODES.len() as u32)).unwrap().len(), 1);
-        assert_eq!(segments(&full(CHAR_CODES.len() as u32 + 1)).unwrap().len(), 2);
+        assert_eq!(segments(&(foreign(PLACES) + " vV ")).unwrap().len(), 1);
+        assert_eq!(segments(&foreign(PLACES + 1)).unwrap().len(), 2);
     }
 
     #[test]
     fn control_chars_are_refused() {
-        assert!(segments("a\nb").is_none());
         assert!(segments("a\u{1b}b").is_none());
         assert!(segments("a\u{9b}b").is_none());
-        assert!(Keymap::for_chars("\t".chars()).is_none());
+        assert!(Keymap::for_text("\t").is_none());
     }
 
     #[test]
@@ -286,22 +390,19 @@ mod tests {
 
     #[test]
     fn xkb_text_lists_every_key_once() {
-        let m = Keymap::for_chars("aä€".chars()).unwrap();
-        let x = m.to_xkb();
-        assert!(x.contains("<K2> = 10;") && x.contains("key <K2> {[ a ]};"));
-        assert!(x.contains("key <K3> {[ 0xe4 ]};") && x.contains("key <K4> {[ U20AC ]};"));
+        let x = Keymap::standard().to_xkb(7);
+        assert!(x.contains("xkb_symbols \"dictate_7\" {") && x != Keymap::standard().to_xkb(8));
+        assert!(x.contains("<K2> = 10;") && x.contains("key <K2> {[ 1, 0x21 ]};"));
+        assert!(x.contains("key <K30> {[ a, A ]};") && x.contains("key <K41> {[ U2026, U20AC ]};") && x.contains("key <K47> {[ v, V ]};"));
         assert!(x.contains("key <K14> {[ BackSpace ]};") && x.contains("key <K28> {[ Return ]};"));
         assert!(x.contains("modifier_map Shift { <K42> };") && x.contains("modifier_map Control { <K29> };"));
-        assert_eq!(x.matches("key <K").count(), 3 + FIXED.len());
-        let p = Keymap::paste();
-        assert_eq!(p.code('v'), Some(KEY_V));
-        assert!(p.to_xkb().contains("key <K47> {[ v ]};"));
+        assert_eq!(x.matches("key <K").count(), STANDARD.len() + FIXED.len());
     }
 
     /// Kein Anschlag lässt eine Taste oder einen Modifikator gedrückt
     #[test]
     fn strokes_release_everything() {
-        for s in [Stroke::tap(30), Stroke::shift_return(), Stroke::ctrl_v(), Stroke::tap(KEY_BACKSPACE)] {
+        for s in [Stroke::tap(30), Keymap::standard().stroke('A').unwrap(), Stroke::shift_return(), Stroke::ctrl_v(), Stroke::tap(KEY_BACKSPACE)] {
             let mut down = std::collections::BTreeSet::new();
             let mut mods = 0;
             for e in &s.0 {

@@ -10,6 +10,8 @@
 
 CLIP="$HERE/nested/target/debug/nested-clip"
 TEXT='Grüße, Maß: äöü ÄÖÜ ß € – „ok“ :,-.;!?'
+# An ordinary letter with 73 different characters: more than one keyboard map took before block 11c
+LETTER='Sehr geehrte Frau Müller, vielen Dank für Ihre Nachricht vom 12.03.2026! Wir haben Größe, Übung und Ärger geprüft: 30 % Rabatt, 45 Stück (Quittung Nr. 789/6), „Zwölf Boxkämpfer jagen Viktor quer über den Sylter Deich“ – passt das? Öffnen Sie bitte die Anlage; Jana, Tom, Rosa, Yvonne, Xaver und Igor lesen mit.'
 T3APP=dictate-test-text
 KBAPP=dictate-test-kbd
 
@@ -196,6 +198,17 @@ check "mods: target saw no modified q" bash -c "! grep -q '^key q ' '$NESTED_DIR
 nkeys alt+q
 nflush
 check "mods: positive control, physical Mod+Q fires the shortcut" nested_wait 3 test -e "$MARK/mod-q"
+# Caps lock on: capital letters are the second level of a key (block 11c), but the virtual keyboard has a state of its own
+before=$(text_of kb)
+nkeys capslock g
+nflush
+check "caps lock: positive control, a key pressed by hand is a capital" nested_wait 3 text_is kb "${before}G"
+d0=$(done_count)
+send_final "abc Abc 1!ä"
+wait_done "$d0"
+check "caps lock: typed text keeps its case" nested_wait 3 text_is kb "${before}Gabc Abc 1!ä"
+nkeys capslock
+nflush
 focus "$KBAPP"
 
 # --- 14. Abbruch mitten im Tippen: Warteschlange leer, keine Taste bleibt hängen --------------------------------
@@ -311,7 +324,8 @@ XDISP="$(sed 's/\x1b\[[0-9;]*m//g' "$NESTED_DIR/niri.log" | grep -oE 'listening 
 if [[ -n $XDISP && $XDISP != :0 ]]; then
     # Drawn without the GPU: under XWayland GTK took Vulkan, and once the device was lost (10 s without an event loop, longer
     # than the 5 s a paste waits), so the window read the Ctrl+V only after the clipboard was restored (block 11c)
-    DISPLAY="$XDISP" GDK_BACKEND=x11 GSK_RENDERER=cairo nested_spawn x11 python3 "$HERE/target.py" text dictate-test-x11
+    TARGET_SLOW_FILE="$D/x11-slow" DISPLAY="$XDISP" GDK_BACKEND=x11 GSK_RENDERER=cairo nested_spawn x11 python3 "$HERE/target.py" text dictate-test-x11
+    X11_PID=$NESTED_LAST_PID
     nested_wait 30 has_win dictate-test-x11 || bad "x11 text window"
     sleep 0.5
     focus dictate-test-x11
@@ -323,6 +337,27 @@ if [[ -n $XDISP && $XDISP != :0 ]]; then
     check "x11: XWayland field gets the pasted text" nested_wait 8 text_is x11 "Über X eingefügt"
     wait_done "$d0" 12
     check "x11: paste confirmed (fetch after the Ctrl+V seen)" bash -c "grep -E 'output job [0-9]+: .*keys: ' '$UI_LOG' | tail -n 1 | grep -q 'keys: Written'"
+    # Typed text (block 11c): the window hangs for 5 s and reads all the keys afterwards, with the keyboard map that is
+    # current then. A letter with more than 47 different characters and the text behind it need the same one
+    # (`Keymap::standard`). The X server started after the first typed texts, so it also shows whether niri sends it the map
+    # again (`Keymap::to_xkb`)
+    set_config '{"typing": {"output": "type", "delay_ms": 4, "keyboard_only_app_ids": ["dictate-test-kbd"]}, "actions": {"terminal_classes": ["Alacritty", "XTerm", "xterm"]}}' || bad "config reload (x11, type)"
+    focus dictate-test-x11
+    before=$(text_of x11)
+    n=$(routes keyboard)
+    d0=$(done_count)
+    echo 5000 >"$D/x11-slow"
+    kill -USR1 "$X11_PID"
+    check "x11: the window is busy before the text comes" nested_wait 3 grep -qx block "$NESTED_DIR/x11.log"
+    send_final "$LETTER"
+    wait_done "$d0" 20
+    d0=$(done_count)
+    send_final "Größe 7"
+    wait_done "$d0"
+    check "x11: it was busy until everything was typed" bash -c "! grep -qx unblock '$NESTED_DIR/x11.log'"
+    check "x11: typing takes the keyboard" wait_route keyboard "$n"
+    check "x11: a typed letter arrives exactly although the window reads it late" nested_wait 12 text_is x11 "$before${LETTER}Größe 7"
+    set_config '{"typing": {"output": "paste", "keyboard_only_app_ids": ["dictate-test-kbd"]}, "actions": {"terminal_classes": ["Alacritty", "XTerm", "xterm"]}}' || bad "config reload (x11, paste)"
     focus "$KBAPP"
 else
     bad "x11 paste skipped: no safe X display (${XDISP:-none})"
@@ -383,8 +418,9 @@ else
     bad "alacritty not installed"
 fi
 
-# --- 18b. Chromium mit T2 (Ausnahmeliste, typing.output = type): Text, der alle Zeichenplätze und einen zweiten
-# Abschnitt füllt. Chromium deutete Code 14 als Rücktaste (S2); jede Taste auf einem Sondercode verlöre hier Zeichen
+# --- 18b. Chromium mit T2 (Ausnahmeliste, typing.output = type): Text, der alle Buchstabentasten in beiden
+# Ebenen (ohne und mit Umschalttaste) benutzt. Chromium deutete Code 14 als Rücktaste (S2); jede Taste auf einem Sondercode
+# verlöre hier Zeichen
 if command -v chromium >/dev/null; then
     mkdir -p "$D/chr"
     cat >"$D/chr/page.html" <<'EOF'
@@ -426,6 +462,7 @@ XDISP="$(sed 's/\x1b\[[0-9;]*m//g' "$NESTED_DIR/niri.log" | grep -oE 'listening 
 if [[ -n $XDISP && $XDISP != :0 ]] && command -v xterm >/dev/null; then
     : >"$D/xterm.bin"
     DISPLAY="$XDISP" LC_ALL=en_US.UTF-8 nested_spawn xterm xterm -u8 -T dictate-xterm -e python3 -I "$D/rawcat.py" "$D/xterm.bin" </dev/null
+    XTERM_PID=$NESTED_LAST_PID
     nested_wait 30 has_win dictate-xterm || bad "xterm window"
     sleep 0.5
     focus dictate-xterm
@@ -437,6 +474,16 @@ zwei"
     check "xterm: route keyboard (terminal without input method)" wait_route keyboard "$n"
     check "xterm: exact UTF-8 and Return" nested_wait 8 bytes_are "$D/xterm.bin" "$(python3 -c 'import sys; print((sys.argv[1] + "\r" + "zwei").encode().decode("latin-1").encode("unicode_escape").decode(), end="")' "$TEXT")"
     wait_done "$d0"
+    : >"$D/xterm.bin"
+    d0=$(done_count)
+    # Held while the letter is typed, so it reads every key with the map that is current at the end
+    kill -STOP "$XTERM_PID"
+    send_final "$LETTER"
+    wait_done "$d0" 20
+    check "xterm: it read nothing while it was held" bash -c "[[ ! -s '$D/xterm.bin' ]]"
+    kill -CONT "$XTERM_PID"
+    printf '%s' "$LETTER" >"$D/xterm-want.bin"
+    check "xterm: a long letter arrives exactly although it is read late" nested_wait 8 cmp -s "$D/xterm.bin" "$D/xterm-want.bin"
 else
     bad "xterm skipped: no safe X display (${XDISP:-none})"
 fi
