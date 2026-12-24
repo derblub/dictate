@@ -264,7 +264,7 @@ fn links_are_never_followed_for_writing() {
         std::fs::remove_file(&p).unwrap();
     }
     symlink(&target, d.join("ai.toml.lock")).unwrap();
-    assert!(s.update(File::Ai, |d| set_key(d, "a", 1), |_| Ok(())).unwrap_err().contains("locking"));
+    assert!(s.update(File::Ai, |d| set_key(d, "a", 1), |_| Ok(())).unwrap_err().contains("ai.toml.lock is a link"));
     assert!(!target.exists() && !p.exists());
 }
 

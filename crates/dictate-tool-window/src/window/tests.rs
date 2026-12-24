@@ -264,7 +264,7 @@ fn a_file_that_the_window_has_seen_never_turns_into_the_old_section() {
 /// A window that opens when `ai.toml` is already lost has nothing to show but the defaults, and says that they are that.
 #[test]
 fn defaults_in_place_of_lost_settings_are_named() {
-    let (dir, mut s) = state("defaults", "");
+    let (dir, mut s) = state("lost-at-opening", "");
     s.form.timeout_ms = 5000;
     assert_eq!(s.save(), [File::Ai]);
     std::fs::remove_file(dir.join("ai.toml")).unwrap();

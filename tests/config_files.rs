@@ -533,7 +533,8 @@ fn a_reload_without_the_file_does_not_take_the_defaults() {
     // a new file in its place is no loss
     split(&ConfigSet::of(&base), File::Dictate);
     std::fs::remove_file(&base).unwrap();
-    assert_eq!(h.req(r#"{"cmd":"reload"}"#)["ok"], true);
+    let r = h.req(r#"{"cmd":"reload"}"#);
+    assert_eq!(r["ok"], true, "{r}");
     assert_eq!(config()["threads"], 3);
     // and a daemon that started without any file has lost none
     let none = dir.join("none/config.toml");
