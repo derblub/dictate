@@ -377,6 +377,7 @@ fn the_line_of_a_key_is_the_one_in_its_own_file() {
     assert_eq!(line(&s, Reader::Dictation, &["typing"]), Some(3));
     // a file that this reader does not read has no line
     assert_eq!(line(&s, Reader::Dictation, &["actions", "model"]), None);
+    assert!(!format!("{:?}", ConfigSet::of(s.base()).compose(Reader::Actions).unwrap().texts).contains("kitty"));
     // Windows line ends and a byte order mark
     assert_eq!(line_of("\u{feff}a = 1\r\n\r\nb.c = 2\r\n", &["b", "c"]), Some(3));
 }

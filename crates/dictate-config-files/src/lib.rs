@@ -137,8 +137,24 @@ pub struct Composed {
     /// `[ai] model` of `text.toml`; empty = no override (only for [`Reader::Text`])
     pub text_model: String,
     present: Vec<File>,
-    /// What was read (`None`: the old file), for [`Composed::line_of`]
-    texts: Vec<(Option<File>, String)>,
+    texts: Texts,
+}
+
+/// The files as they were read (`None`: the old one), for [`Composed::line_of`]. They hold what the document leaves out,
+/// comments and broken values, so they are never printed; two sets are equal when their documents are.
+#[derive(Clone, Default)]
+struct Texts(Vec<(Option<File>, String)>);
+
+impl std::fmt::Debug for Texts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "({} files)", self.0.len())
+    }
+}
+
+impl PartialEq for Texts {
+    fn eq(&self, _: &Texts) -> bool {
+        true
+    }
 }
 
 impl Composed {
@@ -150,7 +166,7 @@ impl Composed {
     /// The line of the key at `path` of [`Composed::doc`] (an entry of a list by its number) in the file it comes from.
     pub fn line_of(&self, path: &[&str]) -> Option<usize> {
         let (file, there) = place(path, &|f| self.has(f));
-        let (_, text) = self.texts.iter().find(|(f, _)| *f == file)?;
+        let (_, text) = self.texts.0.iter().find(|(f, _)| *f == file)?;
         line_of(text, &there)
     }
 }
@@ -307,13 +323,11 @@ impl ConfigSet {
         if !reader.falls_back().iter().all(|f| has(*f)) {
             let (table, text) = self.read_old(text_of(None))?;
             old = table;
-            if !text.is_empty() {
-                texts.borrow_mut().push((None, text));
-            }
+            texts.borrow_mut().push((None, text));
         }
         let mut out = Composed { present: present.clone(), ..Composed::default() };
         if present.is_empty() {
-            (out.doc, out.texts) = (old, texts.take());
+            (out.doc, out.texts) = (old, Texts(texts.take()));
             return Ok(out);
         }
 
@@ -348,7 +362,7 @@ impl ConfigSet {
         if let Some(t) = new(File::Text)? {
             out.text_model = t.get("model").and_then(Value::as_str).unwrap_or_default().to_string();
         }
-        (out.doc, out.texts) = (doc, texts.take());
+        (out.doc, out.texts) = (doc, Texts(texts.take()));
         Ok(out)
     }
 

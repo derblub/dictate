@@ -440,6 +440,39 @@ fn a_key_in_the_configuration_is_in_no_log_and_in_no_error_of_a_reply() {
         check(&format!("the model with {provider}"), Value::Table(t), "clean");
     }
 
+    // a dictation with the key in everything that is free text there: profile, mode, words and prompts
+    let mut c = daemon_common::quick_cfg();
+    c.features.ai = true;
+    c.ai.endpoint = server.url.clone();
+    c.ai.model = key.into();
+    c.ai.modes.insert(key.into(), format!("Correct it. {key}"));
+    c.ai.default_mode = key.into();
+    c.initial_prompt = key.into();
+    c.blocklist.push(key.into());
+    c.vocabulary.terms.push(key.into());
+    c.vocabulary.replacements.insert(key.into(), key.into());
+    c.profiles = vec![dictate::config::ProfileCfg { name: key.into(), match_class: vec!["kitty".into()], ai_mode: key.into(), ..Default::default() }];
+    let h = daemon_common::Harness::start(c);
+    h.wait_state("idle");
+    let mut s = h.subscribe();
+    for refusing in [true, false] {
+        refuses.store(refusing, Ordering::SeqCst);
+        let asked = server.requests().len();
+        *h.ctl.finish_text.lock().unwrap() = Some("hello world".into());
+        assert_eq!(h.req(r#"{"cmd":"start","app":"kitty"}"#)["ok"], true);
+        h.wait_state("listening");
+        h.cmd("stop");
+        let events = s.until(|e| matches!(e, dictate::protocol::Event::Final { .. }));
+        assert!(server.requests()[asked..].iter().any(|r| r.body.contains(MARK)), "the mode of the profile is in use: {events:?}");
+        for e in &events {
+            if let dictate::protocol::Event::Error { msg, .. } = e {
+                assert!(!msg.contains(MARK), "{msg}");
+            }
+        }
+        h.wait_state("idle");
+    }
+    drop(h);
+
     // the key in place of the path of its file, also one that begins like a path
     for key in [key, "/KEYMARKER+0123456789/abcdefghijklmnop==", "~/KEYMARKER+0123456789"] {
         let mut t = on.clone();
@@ -452,6 +485,7 @@ fn a_key_in_the_configuration_is_in_no_log_and_in_no_error_of_a_reply() {
     let log = String::from_utf8_lossy(&LOG.lock().unwrap()).to_string();
     // the capture is not empty: every program wrote the lines that could name something of the configuration
     for line in [
+        "final: ",
         "rewrite done",
         "act run explain",
         "act run mode:clean",
@@ -463,6 +497,8 @@ fn a_key_in_the_configuration_is_in_no_log_and_in_no_error_of_a_reply() {
     ] {
         assert!(log.contains(line), "the capture has no line with {line:?}");
     }
+    // also what was written after the last answer to a configuration
+    leaks.extend(log.lines().filter(|l| l.contains(MARK)).map(|l| format!("the whole log: {l}")));
     leaks.sort();
     leaks.dedup();
     let dump = Path::new(env!("CARGO_TARGET_TMPDIR")).join("config_messages_leaks.txt");
