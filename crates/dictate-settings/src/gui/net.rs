@@ -49,9 +49,6 @@ pub enum Tag {
     HistoryClear,
     HistoryDelete,
     Commands,
-    /// Seite Palette: `pal_frecency_clear` und `pal_sources_refresh`
-    PalClear,
-    PalRefresh,
 }
 
 pub enum Msg {

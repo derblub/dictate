@@ -273,48 +273,6 @@ impl Default for Actions {
     }
 }
 
-/// Befehlspalette (Baustein 3); Vorgaben aus `config::PaletteCfg` (eine Quelle). Jedes Feld von `[palette]` steht hier:
-/// fehlte eines, ginge es beim Speichern aus dem Fenster verloren (der Daemon setzt Fehlendes auf die Vorgabe).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Palette {
-    pub enabled: bool,
-    pub project_roots: Vec<String>,
-    pub project_depth: u32,
-    pub frecency: bool,
-    pub web_search_url: String,
-    /// Modell des KI-Pfads; leer = Modell von `ai` (bzw. Vorgabe des Servers)
-    pub model: String,
-    pub timeout_ms: u32,
-    /// argv des Terminals bis vor den Befehl; leer = automatisch
-    pub terminal: Vec<String>,
-    /// argv im Projektordner; leer = Shell
-    pub project_command: Vec<String>,
-    /// argv des Verlaufs der Zwischenablage; leer = Noctalia
-    pub clipboard_command: Vec<String>,
-    /// argv des Emoji-Wählers; leer = rofi mit rofi-emoji
-    pub emoji_command: Vec<String>,
-}
-
-impl Default for Palette {
-    fn default() -> Self {
-        let d = crate::config::PaletteCfg::default();
-        Palette {
-            enabled: d.enabled,
-            project_roots: d.project_roots,
-            project_depth: d.project_depth as u32,
-            frecency: d.frecency,
-            web_search_url: d.web_search_url,
-            model: d.model,
-            timeout_ms: d.timeout_ms as u32,
-            terminal: d.terminal,
-            project_command: d.project_command,
-            clipboard_command: d.clipboard_command,
-            emoji_command: d.emoji_command,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -345,7 +303,8 @@ pub struct Settings {
     pub profiles: Vec<Profile>,
     pub ai: Ai,
     pub actions: Actions,
-    pub palette: Palette,
+    /// `[palette]` as dictation reads it: changed in the window of `dictate-palette`, kept here as it was read
+    pub palette: Value,
     /// Diagnose (Baustein 4): der Typ der Config selbst (eine Quelle für Vorgaben, Bereiche und Prüfungen), damit jedes
     /// Feld von `[diagnose]` beim Speichern aus dem Fenster erhalten bleibt; die Seite ist `pages/diagnose.rs`
     pub diagnose: crate::config::DiagnoseCfg,
@@ -395,7 +354,7 @@ impl Default for Settings {
             profiles: Vec::new(),
             ai: Ai::default(),
             actions: Actions::default(),
-            palette: Palette::default(),
+            palette: serde_json::to_value(crate::config::PaletteCfg::default()).expect("PaletteCfg serialisierbar"),
             diagnose: crate::config::DiagnoseCfg::default(),
             trailing_space: None,
             extra: Map::new(),
@@ -427,6 +386,7 @@ impl Settings {
     pub fn changes(&self, saved: &Settings) -> serde_json::Map<String, Value> {
         let mut mine = self.clone();
         mine.ai = saved.ai.clone();
+        mine.palette = saved.palette.clone();
         mine.features.actions = saved.features.actions;
         mine.actions.others = saved.actions.others.clone();
         let (Value::Object(mut now), old) = (mine.to_value(), saved.to_value()) else { unreachable!("Settings is an object") };
@@ -482,11 +442,12 @@ mod tests {
 
     /// The AI settings belong to the windows of the tools: no request of this window names them.
     #[test]
-    fn the_ai_settings_are_never_sent() {
+    fn the_ai_settings_and_the_palette_are_never_sent() {
         let saved = Settings::default();
         let mut s = saved.clone();
         s.features.ai = true;
         s.ai.model = "other".into();
+        s.palette["project_depth"] = 1.into();
         let r = s.request(&saved);
         for part in ["config", "base"] {
             assert_eq!(r[part].as_object().unwrap().keys().collect::<Vec<_>>(), ["features"], "{part}");
@@ -601,27 +562,6 @@ mod tests {
     }
 
     #[test]
-    fn palette_defaults_mirror_the_daemon_and_the_section_survives() {
-        let from_daemon = Settings::from_value(crate::config::Config::default().to_json()).unwrap();
-        assert_eq!(Settings::default().palette, from_daemon.palette);
-        assert!(from_daemon.extra.is_empty(), "{:?}", from_daemon.extra);
-        // was das Fenster schickt, nimmt der Daemon an, und eine geänderte Einstellung bleibt erhalten
-        let cfg = crate::config::Config::from_value(Settings::default().to_value()).unwrap();
-        assert_eq!(cfg.palette, crate::config::PaletteCfg::default());
-        let v = json!({"palette": {"enabled": false, "project_roots": ["/srv/git"], "project_depth": 3}});
-        let out = Settings::from_value(v).unwrap().to_value();
-        assert_eq!(
-            out["palette"],
-            json!({
-                "enabled": false, "project_roots": ["/srv/git"], "project_depth": 3, "frecency": true,
-                "web_search_url": "https://duckduckgo.com/?q={query}", "model": "", "timeout_ms": 8000,
-                "terminal": [], "project_command": [], "clipboard_command": [], "emoji_command": []
-            })
-        );
-        assert!(out.get("extra").is_none());
-    }
-
-    #[test]
     fn diagnose_section_mirrors_the_daemon_and_survives() {
         let from_daemon = Settings::from_value(crate::config::Config::default().to_json()).unwrap();
         assert_eq!(from_daemon.diagnose, crate::config::DiagnoseCfg::default());
@@ -689,38 +629,6 @@ mod tests {
         let s = Settings { ai: claude.clone(), ..Settings::default() };
         let cfg = crate::config::Config::from_value(s.to_value()).unwrap();
         assert_eq!(cfg.diagnose.model_for(&cfg.ai), claude.diagnose_model(""));
-    }
-
-    #[test]
-    fn palette_page_fields_survive_a_round_trip_through_the_daemon_config() {
-        // jedes Feld, das die Seite „Palette“ ändert, kommt unverändert beim Daemon an und wieder zurück
-        let s = Settings {
-            palette: Palette {
-                enabled: false,
-                project_roots: vec!["~/work".into(), "/srv/git".into()],
-                project_depth: 4,
-                frecency: false,
-                web_search_url: "https://example.org/search?s={query}".into(),
-                model: "claude-sonnet-5-5".into(),
-                timeout_ms: 15_000,
-                terminal: vec!["wezterm".into(), "start".into(), "--".into()],
-                project_command: vec!["claude".into()],
-                clipboard_command: vec!["copyq".into(), "toggle".into()],
-                emoji_command: vec!["bemoji".into()],
-            },
-            ..Settings::default()
-        };
-        let cfg = crate::config::Config::from_value(s.to_value()).unwrap();
-        assert_eq!(cfg.palette.terminal, ["wezterm", "start", "--"]);
-        assert_eq!(cfg.palette.project_command, ["claude"]);
-        assert_eq!(cfg.palette.clipboard_command, ["copyq", "toggle"]);
-        assert_eq!(cfg.palette.emoji_command, ["bemoji"]);
-        assert_eq!(
-            (cfg.palette.enabled, cfg.palette.project_depth, cfg.palette.frecency, cfg.palette.model.as_str(), cfg.palette.timeout_ms),
-            (false, 4, false, "claude-sonnet-5-5", 15_000)
-        );
-        assert_eq!(cfg.palette.project_roots, ["~/work", "/srv/git"]);
-        assert_eq!(Settings::from_value(cfg.to_json()).unwrap().palette, s.palette);
     }
 
     #[test]

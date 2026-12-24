@@ -35,7 +35,6 @@ pub mod general;
 pub mod history;
 pub mod model;
 pub mod overlay;
-pub mod palette;
 pub mod profiles;
 pub mod recognition;
 pub mod tools;
