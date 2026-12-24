@@ -22,6 +22,10 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   missing file; what needs no AI goes on. The next save of AI settings starts from the defaults. The mark is the lock
   file `ai.toml.lock`, which is not empty any more once the file was written: whoever wants the old section back deletes both
   files. An `ai.toml` made by hand counts from the first save by a program on.
+- Dictation loses its default mode with `ai.toml`, so without a notice it would only stop correcting. With AI switched on it says
+  why AI is off when it reads the files (in its log, after a `reload` also as an `error` event) and once with the first
+  dictation, whose text comes as dictated. `get_config` and `reload` answer with the reason in `ai_off`, which is
+  not there otherwise. The settings window shows it on the page AI, and on every page while a correction or the text actions are on.
 - Every new file starts with `schema_version = 2`; a file without it or with another number is refused.
 - A few keys moved to another name: `actions.model`, `palette.model` and `diagnose.model` are `[ai] model` in the file of
   the tool; `features.actions` is `enabled` in `actions.toml`; `actions.terminal_classes` is `typing.terminal_classes` in
@@ -68,8 +72,12 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   `config.toml`; if `dictate.toml` is gone, it writes nothing and says so.
 - Switching a use of AI off is always possible, also while a model does not fit the server. Together with another change of the
   AI settings, everything is checked.
-- Once `dictate.toml` exists, dictation reads it again under the lock before it saves and writes only the fields that the
-  request changes (a list is one field). A change made by hand without a `reload` stays and takes effect with the save. If the
-  file has a mistake, nothing is written and the answer names it. With `config.toml` alone the settings in effect are written.
+- Dictation reads its file again before it saves, `dictate.toml` under the lock, and writes only the fields that the request
+  changes (a list is one field). A change made by hand without a `reload` stays and takes effect with the save. If the file has a
+  mistake, nothing is written and the answer names it. With `config.toml` alone it is the same, and if that file is gone, all
+  settings in effect are written.
+- If `dictate.toml` is gone after dictation has read it, a `reload` and `set_config` are refused with a message that names the
+  file, and the settings stay in effect: `config.toml` still holds the state before the new file. A restart of dictation starts
+  from the files that are there.
 - Dictation refuses a changed setting of a tool once that setting has its own file (`set_config` answers with the name of
   the file).

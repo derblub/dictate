@@ -456,6 +456,26 @@ fn a_lost_ai_file_turns_the_ai_off() {
     }
 }
 
+/// The journal says at the start of dictation why AI is off, before anybody dictates or asks.
+#[test]
+fn a_start_with_a_lost_ai_file_says_so_in_the_log() {
+    capture_logs();
+    for ai in [true, false] {
+        let dir = daemon_common::temp_dir();
+        let base = dir.path().join("config.toml");
+        std::fs::write(&base, format!("[features]\nai = {ai}\n")).unwrap();
+        let set = ConfigSet::of(&base);
+        set.update(File::Ai, |_| Ok(()), |_| Ok(())).unwrap();
+        let lost = set.path(File::Ai).unwrap();
+        std::fs::remove_file(&lost).unwrap();
+        drop(daemon_common::Harness::start_at(&base));
+        // the path is that of this test, so no other one can have written the line
+        let log = String::from_utf8_lossy(&LOG.lock().unwrap()).to_string();
+        let said = log.lines().filter(|l| l.contains("WARN") && l.contains(&format!("AI is off: {} is missing", lost.display()))).count();
+        assert_eq!(said, usize::from(ai), "AI switched on: {ai}");
+    }
+}
+
 /// The key in every place where the programs accept it, and where they do not: they work with that configuration, against a
 /// server that refuses with the name of the model and the key it got in its text and against one that answers.
 #[test]

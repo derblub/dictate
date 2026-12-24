@@ -221,9 +221,9 @@ Bestehende Befehle bleiben. Neu:
 | Befehl | Antwort |
 |---|---|
 | `{"cmd":"start","app":"Alacritty"}` | wie bisher; `app` optional, wählt das Profil (Awesome sendet `client.focus.class`) |
-| `{"cmd":"get_config"}` | `{"ok":true,"config":{…vollständige Config als JSON mit Defaults…},"path":"…","schema":2}` |
+| `{"cmd":"get_config"}` | `{"ok":true,"config":{…vollständige Config als JSON mit Defaults…},"path":"…","schema":2}`; dazu `"ai_off":"…"`, wenn die KI aus ist, weil `ai.toml` fehlt ([configuration.md](docs/interfaces/configuration.md)) |
 | `{"cmd":"set_config","config":{…}}` | validieren, atomar schreiben, neu laden; `{"ok":true,"reload":"live"\|"model"}` oder `{"ok":false,"error":"…","field":"ai.timeout_ms"}`; optional `"base":{…}`: dieselben Abschnitte, wie der Client sie gelesen hat, dann ändern sich nur die abweichenden Felder ([configuration.md](docs/interfaces/configuration.md)) |
-| `{"cmd":"reload"}` | TOML neu lesen (nach Fremdänderung) |
+| `{"cmd":"reload"}` | TOML neu lesen (nach Fremdänderung); Antwort wie bei `set_config`, dazu `ai_off` wie bei `get_config` |
 | `{"cmd":"list_sources"}` | `{"ok":true,"sources":[{"name":"…","description":"…","default":true}]}` |
 | `{"cmd":"list_models"}` | `{"ok":true,"installed":[{"file":"…","size":…}],"catalog":[{"id":"large-v3-turbo-q5_0","url":"…","sha256":"…","size":…,"note":"…"}]}` |
 | `{"cmd":"history","limit":50}` | `{"ok":true,"entries":[{"ts":"…","app":"…","raw":"…","text":"…"}]}` (leer, wenn Feature aus) |

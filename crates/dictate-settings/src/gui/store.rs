@@ -48,6 +48,11 @@ pub fn load(path: &Path) -> Result<Settings, String> {
     Settings::from_value(cfg.to_json())
 }
 
+/// Why dictation works without the AI settings, `None` when it has them or [`load`] fails.
+pub fn ai_off(path: &Path) -> Option<String> {
+    crate::config::Config::load_or_default(path).ok()?.ai.off
+}
+
 /// The file that [`load`] takes the settings of dictation from, `None` when there is none.
 pub fn source(path: &Path) -> Option<PathBuf> {
     Some(crate::config::ConfigSet::of(path).dictation_file()).filter(|p| std::fs::symlink_metadata(p).is_ok())

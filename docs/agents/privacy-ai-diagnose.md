@@ -26,7 +26,8 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
   über `dictate_ai_config::section` und melden wortgleich mit dem Diktat (`tests/*_config_agreement.rs`).
 - Fehlt eine einmal geschriebene `ai.toml` (`ConfigSet::lost`, Merkmal ist der Inhalt von `ai.toml.lock`), gilt nie der alte
   Abschnitt `[ai]`: Wer die Konfiguration liest, übernimmt `Composed::ai_off` nach `AiCfg::off`, und `dictate_ai` lehnt damit
-  jeden Aufruf ab. Ein neuer Leser muss das auch tun.
+  jeden Aufruf ab. Ein neuer Leser muss das auch tun. Das Diktat verliert dabei den Vorgabemodus und fragt gar nicht erst: Es
+  meldet den Grund darum selbst, beim Laden und beim ersten Diktat. Er nennt nur Auswege, die funktionieren.
 - Dasselbe gilt für das Log auf jeder Stufe: kein Modellname der KI, kein Name eines eigenen Modus (`mode_for_log`), kein
   Projektordner, kein Pfad aus `api_key_file`. Ausnahme ist das Diktat mit Sprachmodell und Mikrofon (aus einer Liste gewählt).
 - Den Fehlertext eines KI-Servers zeigt nur das Einstellungsfenster (`ai_test`, `ai_models`): ohne den gesendeten Schlüssel und

@@ -46,6 +46,8 @@ use std::time::{Duration, Instant};
 /// Steuerung und Zähler für die Attrappen.
 #[derive(Default)]
 pub struct Ctl {
+    /// The configuration file of a daemon with one, in place of a new one in its own directory
+    pub config_path: Mutex<Option<PathBuf>>,
     pub load_delay_ms: AtomicU64,
     pub load_fail: AtomicBool,
     pub model_missing: AtomicBool,
@@ -444,6 +446,12 @@ impl Harness {
         Harness::start_full(cfg, Arc::new(Ctl::default()), true, Timings::default())
     }
 
+    /// A daemon as it starts in the session: with the settings that stand at `base`.
+    pub fn start_at(base: &Path) -> Harness {
+        let ctl = Ctl { config_path: Mutex::new(Some(base.into())), ..Ctl::default() };
+        Harness::start_with_file_ctl(Config::load(Some(base)).unwrap(), Arc::new(ctl))
+    }
+
     /// Wie `start_with_file`, mit eigener Steuerung.
     pub fn start_with_file_ctl(cfg: Config, ctl: Arc<Ctl>) -> Harness {
         Harness::start_full(cfg, ctl, true, Timings::default())
@@ -480,7 +488,7 @@ impl Harness {
 
     fn start_tools(cfg: Config, ctl: Arc<Ctl>, with_file: bool, timings: Timings, with: With) -> Harness {
         let dir = temp_dir();
-        let cfg_path = with_file.then(|| dir.join("cfg/config.toml"));
+        let cfg_path = with_file.then(|| ctl.config_path.lock().unwrap().clone().unwrap_or_else(|| dir.join("cfg/config.toml")));
         let cp = cfg_path.clone();
         let sock = dir.join("run/control.sock");
         for (name, content) in ctl.state_files.lock().unwrap().iter() {
