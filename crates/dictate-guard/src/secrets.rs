@@ -2123,7 +2123,7 @@ pub fn rewrite_as(cfg: &AiCfg, model: &str, mode: &str, text: &str, cancel: Opti
             ("AWS example AKIAIOSFODNN7EXAMPLE".into(), &[]),
             (format!("sk-{}", "this-is-a-long-hyphenated-phrase"), &[]),
             ("risk-assessment-and-mitigation-plan".into(), &[]),
-            ("Siehe FAQ.iPhone15ProMax-Handbuch-2026.pdf und NASDAQ.Report2026Q4Final-Entwurf.xlsx".into(), &[]),
+            ("Siehe FAQ.iPhone15ProMax.Handbuch.pdf und NASDAQ.Report2026Q4Final.Entwurf.xlsx".into(), &[]),
             ("AQ.Backup20261224-final-version.tar.gz".into(), &[]),
             ("AQ.0123456789abcdef0123456789abcdef.key".into(), &[]),
             ("The new keys begin with AQ. Everything-else-stays-the-same.".into(), &[]),
