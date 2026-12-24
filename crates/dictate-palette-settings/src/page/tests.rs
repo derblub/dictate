@@ -89,6 +89,18 @@ fn the_file_holds_what_differs() {
     }
 }
 
+/// The text actions read the switch of the palette and its model for questions: they see what is saved here. The switch of the
+/// diagnosis, which the palette reads, stays where it is.
+#[test]
+fn the_text_actions_see_what_is_saved() {
+    let (dir, mut w) = window("others", OLD);
+    let actions = || dictate_tool_config::actions::Config::load(&dir.join("config.toml")).unwrap().palette;
+    assert!(actions().enabled);
+    w.set("enabled", json!(false));
+    assert!(w.save().is_ok());
+    assert!(!actions().enabled && Config::load(&dir.join("config.toml")).unwrap().diagnose.enabled);
+}
+
 /// Mistakes stand at their field while they are typed, in the words of the program. An entry that was just added is none yet.
 #[test]
 fn a_mistake_is_shown_while_it_is_typed_and_never_saved() {
