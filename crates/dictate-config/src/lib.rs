@@ -176,7 +176,7 @@ pub use dictate_ai_config::{
     BUDGET_STATED_PERCENT, BUILTIN_MODES, FORMALITY, INPUT_GUARD, OLLAMA_DEFAULT_MODEL, PROMPT_CLEAN, PROMPT_EMAIL, PROMPT_REFINE, PROMPT_TO_DE, PROMPT_TO_EN,
     REFINE_GROWTH, REFINE_HARD_PERCENT, REFINE_MODE,
 };
-use dictate_ai_config::{refused, unknown_key, LineOf, Step};
+use dictate_ai_config::{is_key_model, refused, unknown_key, LineOf, Step};
 
 // The catalogue of the built-in text actions, the default prompts of `actions.prompts` and the bounds of `[actions]` live in
 // `dictate-ai-config` (phase 1, block 9), so the program `dictate-actions` reads them without linking this crate; the old
@@ -1180,15 +1180,20 @@ impl Config {
     }
 
     /// [`Config::validate_new`] next to `current`, the settings in effect: an address of an older version that is refused today
-    /// ([`AiCfg::check_address`]) stops only a change of itself. AI does not work with it and says why.
+    /// ([`AiCfg::check_address`]) stops only a change of itself, and so does a key in the place of a model. AI does not work with
+    /// it and says why.
     fn validate_ai(&self, current: Option<&Config>) -> Result<(), ConfigError> {
+        let check_model = |model: &str, old: &dyn Fn(&Config) -> &str| match self.ai.check_model(model) {
+            Err(_) if is_key_model(model) && current.is_some_and(|c| old(c).trim() == model.trim()) => Ok(None),
+            checked => checked,
+        };
         if self.palette.enabled {
-            if let Err(m) = self.ai.check_model(&self.palette.model) {
+            if let Err(m) = check_model(&self.palette.model, &|c| &c.palette.model) {
                 return err("palette.model", m);
             }
         }
         if self.diagnose.enabled {
-            if let Err(m) = self.ai.check_model(&self.diagnose.model) {
+            if let Err(m) = check_model(&self.diagnose.model, &|c| &c.diagnose.model) {
                 return err("diagnose.model", m);
             }
         }
@@ -1202,15 +1207,15 @@ impl Config {
         if ai.effective_model().is_empty() {
             return err("ai.model", format!("is required: {} has no default model, enter the name of one of its models", ai.server_name()));
         }
-        if let Err(m) = ai.check_model(ai.effective_model()) {
+        if let Err(m) = check_model(ai.effective_model(), &|c| c.ai.effective_model()) {
             return err("ai.model", m);
         }
         for (name, model) in &ai.mode_models {
-            if let Err(m) = ai.check_model(model) {
+            if let Err(m) = check_model(model, &|c| c.ai.mode_models.get(name).map_or("", String::as_str)) {
                 return err(ai.mode_model_field(name), m);
             }
         }
-        if let Err(m) = ai.check_model(&self.actions.model) {
+        if let Err(m) = check_model(&self.actions.model, &|c| &c.actions.model) {
             return err("actions.model", m);
         }
         Ok(())

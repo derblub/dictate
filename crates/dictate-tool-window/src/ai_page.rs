@@ -31,7 +31,7 @@
 
 use crate::form::default_prompt;
 use crate::window::{Requests, State};
-use dictate_ai_config::{ai_preset, hides_key, is_key_path, shown_mode, AI_PRESETS, INPUT_GUARD};
+use dictate_ai_config::{ai_preset, contains_key, hides_key, is_key_path, shown_mode, AI_PRESETS, INPUT_GUARD};
 use dictate_egui_kit::{layout_log, theme::*, widgets::*};
 use egui::{FontFamily, Id, Ui, UiBuilder};
 use std::os::unix::fs::MetadataExt;
@@ -188,6 +188,9 @@ pub fn key_state(path: &str) -> Option<String> {
     let path = path.trim();
     if path.is_empty() {
         return None;
+    }
+    if contains_key(path) {
+        return Some("This contains what looks like an API key. Enter only the path of the file.".into());
     }
     if !is_key_path(path) {
         return Some("This is not a path. Enter the path of the file, not the key.".into());

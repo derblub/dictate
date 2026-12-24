@@ -174,6 +174,8 @@ fn the_key_state_never_needs_the_content() {
     assert!(state(0o600).starts_with("No key is set"));
     assert!(key_state(dir.join("gone").to_str().unwrap()).unwrap().starts_with("No key is set"));
     assert!(!key_state("sk-PRIVATE").unwrap().contains("PRIVATE"));
+    let behind = key_state(&format!("/run/openai{KEY}")).unwrap();
+    assert!(!behind.contains("PRIVATE") && behind.contains("looks like an API key"), "{behind}");
     assert_eq!(key_state(" "), None);
 }
 
@@ -291,6 +293,81 @@ fn key(key: egui::Key) -> egui::Event {
 
 fn ctrl(key: egui::Key) -> egui::Event {
     egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::CTRL | egui::Modifiers::COMMAND }
+}
+
+/// An invented key, long enough to be told from the name of a file.
+const KEY: &str = concat!("sk", "-ant-PRIVATE-Zz9xW8vU7tS6rQ5pO4nM3lK2");
+
+/// A key pasted without selecting the path first stands behind it. It is as hidden as one alone, also when it comes in two pieces
+/// or in the same frame as the copy, and it is not saved.
+#[test]
+fn a_key_behind_a_path_is_given_away_nowhere() {
+    use egui::{Event, Key};
+    let paste = || Event::Paste(KEY.into());
+    let write = || Event::Ime(egui::ImeEvent::Commit(KEY.into()));
+    let all = || ctrl(Key::A);
+    let ways: Vec<(&str, Vec<Vec<Event>>)> = vec![
+        ("pasted", vec![vec![paste()], vec![]]),
+        (
+            "copied and cut",
+            vec![vec![paste()], vec![all()], vec![Event::Copy], vec![Event::Cut], vec![ctrl(Key::Z)], vec![], vec![ctrl(Key::Y)], vec![ctrl(Key::Z)]],
+        ),
+        ("all in one frame", vec![vec![paste(), all(), Event::Copy, Event::Cut], vec![ctrl(Key::Z)], vec![]]),
+        ("from the input method", vec![vec![write(), all(), Event::Cut], vec![]]),
+        ("behind a space", vec![vec![Event::Text(" ".into()), paste()], vec![all()], vec![Event::Copy]]),
+        ("before the path", vec![vec![key(Key::Home)], vec![key(Key::ArrowRight)], vec![paste()], vec![all()], vec![Event::Copy]]),
+    ];
+    let mut given = vec![];
+    for (way, frames) in ways {
+        let (dir, mut s) =
+            state(&format!("behind-{}", way.len()), "preset = \"openai\"\nprovider = \"openai\"\nmodel = \"m\"\napi_key_file = \"/run/openai\"\n");
+        let mut w = Window::open(&mut s);
+        w.click(&mut s);
+        w.frame(&mut s, vec![key(Key::End)]);
+        let mut arrived = way == "all in one frame" || way == "from the input method";
+        for (i, events) in frames.into_iter().enumerate() {
+            w.frame(&mut s, events);
+            arrived |= s.form.api_key_file.contains(KEY) && s.form.api_key_file.starts_with('/') && s.form.api_key_file.contains("run/openai");
+            for (what, text) in [("shows", &w.frame), ("sends", &w.sent())] {
+                if text.contains("PRIVATE") {
+                    given.push(format!("{way}: frame {i} {what} it"));
+                }
+            }
+        }
+        assert!(arrived, "{way}: the input has not arrived");
+        s.form.api_key_file = format!("/run/openai{KEY}");
+        if !s.save().is_empty() || s.err("ai.api_key_file").is_none() || std::fs::read_to_string(dir.join("ai.toml")).unwrap().contains("PRIVATE") {
+            given.push(format!("{way}: it is saved"));
+        } else {
+            assert_eq!(s.form.api_key_file, "/run/openai", "{way}: the saved path is back");
+        }
+    }
+    assert!(given.is_empty(), "{given:#?}");
+}
+
+/// The field "Model" says at once that a key does not belong there, and no key gets into the file. No message repeats it.
+#[test]
+fn a_key_in_the_field_of_a_model_is_refused() {
+    let (dir, mut s) = state("model-key", "preset = \"openai\"\nprovider = \"openai\"\nmodel = \"m\"\n[modes]\nmine = \"Do it.\"\n");
+    let clean = s.form.clone();
+    let of_mode = clean.cfg().mode_model_field("mine");
+    for field in ["ai.model", of_mode.as_str(), "own.model"] {
+        s.form = clean.clone();
+        match field {
+            "ai.model" => s.form.model = KEY.into(),
+            "own.model" => s.form.own_model = KEY.into(),
+            _ => s.form.modes.iter_mut().find(|m| m.name == "mine").unwrap().model = KEY.into(),
+        }
+        if field != "own.model" {
+            assert!(drawn(&mut s).contains("looks like an API key"), "{field}: said while it is typed");
+        }
+        assert!(s.save().is_empty(), "{field}");
+        let e = s.err(field).unwrap_or_else(|| panic!("{field}: {:?}", s.status));
+        assert!(e.contains("looks like an API key") && !e.contains("PRIVATE") && !format!("{:?}", s.status).contains("PRIVATE"), "{field}: {e}");
+        for file in std::fs::read_dir(&dir).unwrap() {
+            assert!(!std::fs::read_to_string(file.unwrap().path()).unwrap().contains("PRIVATE"), "{field}");
+        }
+    }
 }
 
 /// The first frame counts as well: the field knows what it holds only after the input. And the key goes neither to the clipboard
