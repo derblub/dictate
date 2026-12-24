@@ -174,7 +174,7 @@ the architecture before building, for example `CMAKE_CUDA_ARCHITECTURES=86` for 
 ### From source
 
 ```bash
-scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey, dictate-settings, dictate-text, dictate-actions, dictate-actions-panel, dictate-palette, dictate-palette-panel, dictate-diagnose, dictate-diagnose-panel and dictate-model-download to ~/.cargo/bin
+scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey, dictate-settings, dictate-text, dictate-text-settings, dictate-actions, dictate-actions-panel, dictate-palette, dictate-palette-panel, dictate-diagnose, dictate-diagnose-panel and dictate-model-download to ~/.cargo/bin
 
 cp systemd/dictate.service systemd/dictate-ui.service ~/.config/systemd/user/
 systemctl --user enable --now dictate.service dictate-ui.service
@@ -476,6 +476,13 @@ to the provider; it reads the `[ai]` section of `~/.config/dictate/config.toml`,
 cannot write anywhere and cannot reach the session bus or the other sockets of the session. Without it, dictation types
 the text without AI and the overlay says that `dictate-text` is not installed, not enabled or not running, and names
 the command that fixes it.
+
+`dictate-text settings` (since the next release) opens the AI settings in a window of their own: provider, key file, model, modes and prompts. The first
+time you save there, it writes them to `~/.config/dictate/ai.toml`, and from then on every program reads them from that
+file instead of the `[ai]` section of `config.toml`, which stays as it is. The page AI of `dictate-settings` can then no
+longer change them. A model for dictated text only goes to `text.toml`. If you never save there, nothing changes. The
+window follows changes that you make in the files by hand, and asks when both sides changed the same setting. If `ai.toml` is deleted, AI is off until you save in this window again;
+the `[ai]` section of `config.toml` does not come back by itself.
 
 A daemon started with `dictate daemon --config FILE` does not send text to the `dictate-text` of the session, which
 reads the default file and could use another provider: it types the text without AI and says so. The same holds when
@@ -961,6 +968,7 @@ background with `opacity`, default 0.8; `false`: opaque).
 | `dictate-actions open` (also `dictate-ui actions`), `dictate-diagnose open` (also `dictate-ui diagnose`), `dictate-palette open` (also `dictate-ui palette`) | open or close the text actions panel, the diagnosis and the command palette |
 | `dictate-ui paste-last` | pastes the last dictation again (`Mod+Alt+E`, see [Output](#output)) |
 | `dictate-hotkey hold`, `toggle` | the lightweight client (no GTK) that the recording shortcuts in `dictate-binds.kdl` start |
+| `dictate-text settings` | the AI settings that all tools share, and the model for dictated text only (`--config FILE` for another `config.toml`), see [AI post-processing](#ai-post-processing) |
 | `dictate-settings [--page NAME]` | the settings window, optionally on one page: `general`, `audio`, `model`, `recognition`, `overlay`, `voice`, `vocabulary`, `profiles`, `ai`, `actions`, `palette`, `diagnose`, `history` or `about` |
 
 Environment variables:
@@ -1153,6 +1161,8 @@ leaving about 120 MB of CUDA context and about 0.2 % CPU from the CUDA driver th
 - `dictate-hotkey` is the small client (no GTK) that the recording shortcuts start; `dictate-ui hold`, `toggle` and the
   other subcommands talk to the running `dictate-ui` the same way.
 - `dictate-settings` is the settings window (egui); it also talks to the daemon only through the socket.
+- `dictate-text-settings` is the window that `dictate-text settings` opens (egui). It never opens the key file and
+  reaches no provider.
 - `dictate-text` (AI post-processing), `dictate-actions` (text actions and the palette's `?question`) and
   `dictate-palette` (the command palette) are small programs that start on demand through their socket units. For
   AI post-processing, text actions and the palette they alone read the API key file and reach the AI provider, in a

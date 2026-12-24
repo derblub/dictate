@@ -1081,12 +1081,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "dictate-text-settings"
+version = "0.4.0"
+dependencies = [
+ "dictate-config-files",
+ "dictate-guard",
+ "dictate-tool-window",
+]
+
+[[package]]
 name = "dictate-tool-window"
 version = "0.4.0"
 dependencies = [
  "dictate-ai-config",
  "dictate-config",
  "dictate-config-files",
+ "dictate-egui-kit",
+ "dictate-socket",
+ "dirs",
+ "eframe",
+ "egui",
+ "image",
+ "libc",
  "serde_json",
  "toml",
  "toml_edit",

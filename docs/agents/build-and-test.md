@@ -9,7 +9,7 @@ Bau und Hitze), unverändert verschoben.
 scripts/check.sh --list        # Prüfschritte: fmt xref deps recorder licenses clippy unit wayland gui speech gpu (billig zuerst)
 scripts/check.sh --only fmt,clippy,unit   # nur betroffene Schritte; ohne --only alles, Abbruch beim ersten Fehler
 cargo build --release          # Toolchain 1.95.0 über rust-toolchain.toml (eframe 0.37); Default-Toolchain 1.91 bleibt
-scripts/install.sh             # (--cpu, --cuda --onnx; --dry-run zeigt die Befehle) installiert alle zwölf Programme nach ~/.cargo/bin
+scripts/install.sh             # (--cpu, --cuda --onnx; --dry-run zeigt die Befehle) installiert alle dreizehn Programme nach ~/.cargo/bin
 sudo systemctl --user -M blub@.host restart dictate dictate-ui   # aus einer Claude-Shell geht systemctl --user nur so
 ```
 
@@ -41,6 +41,7 @@ die Schritte laufen, die ihre Änderung berührt; die volle Suite (ca. 25 min, g
 | Workspace, Kisten unter `crates/` oder Abhängigkeiten zwischen ihnen (`scripts/deps-policy.txt`, `scripts/check-deps.sh`) | `fmt,xref,deps,licenses,clippy,unit`; `deps` allein: `scripts/check.sh --only deps` oder `scripts/check-deps.sh --list` für die Regeln |
 | Abhängigkeiten (`Cargo.toml`, `Cargo.lock`, Features) oder Toolchain; Drittlizenzen (`licenses/`, `deny.toml`) | vorher `scripts/third-party-licenses.py`, dann `fmt,licenses,clippy,unit` (bei `crates/dictate-settings`, `crates/dictate-egui-kit` oder egui/eframe dazu `gui` und `--bin dictate-settings`) |
 | Einstellungsfenster (`crates/dictate-settings/src/gui/` und `crates/dictate-egui-kit/`: Seiten, Thema, Schrift, Beobachter, Logo) | `fmt,clippy,gui`, dazu `cargo test --release --bin dictate-settings` (Kontrast, Schrift, `watch.rs`, Logo, Vorschau; `gui` baut nur und klickt) |
+| Fenster der Werkzeuge (`crates/dictate-tool-window/`: Rahmen, KI-Seite, Lesen und Speichern; `crates/dictate-text-settings/`) | `fmt,deps,clippy,gui`, dazu `cargo test --release -p dictate-tool-window -p dictate-text`; allein `tests/gui/text.sh target/release/dictate-text` (gut 1 min, Host-Lock selbst nehmen) |
 | Gemeinsame Teile von Overlay und Einstellungsfenster (`crates/dictate-gtk-kit/src/{wave,palette,fsutil}.rs`) | `fmt,clippy,gui,wayland`, dazu `--bin dictate-settings`, `-p dictate-ui`, `-p dictate-gtk-kit` |
 | Teile der Panels (`crates/dictate-gtk-kit/src/{gate,markdown,panel}.rs`, Fenster `crates/dictate-gtk-panel/`) | `fmt,deps,clippy,unit,wayland` (gezielt: `cargo test --release -p dictate-gtk-kit -p dictate-gtk-panel -p dictate-ui`) |
 | Konfigurationsdateien (`crates/dictate-config-files/`, `config.rs` der Werkzeuge, `dictate-config`) | `fmt,deps,clippy,unit,gui` (gezielt: `cargo test --release -p dictate-config-files -p dictate-config -p dictate-tool-window`, `--test config_files`, `--test actions_config_agreement`, `--test palette_config_agreement`, `--test diagnose_config_agreement`) |

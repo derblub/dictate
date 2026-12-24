@@ -10,9 +10,14 @@ All notable changes to this project are documented here. The format follows
 - Development tool for recording the speech test sentences on a phone: a small Android app under
   `android/testrecorder/` and its receiver `tests/speech/recorder_server.py`, reached through `tailscale serve`
   (see `android/testrecorder/README.md`). Not part of the installed programs.
+- `dictate-text settings`: a window for the AI settings that all tools share. It saves them to `ai.toml` next to `config.toml`,
+  which stays unchanged, and only when you save there; until then everything works as before. A change made by hand while
+  the window is open is taken over, and if both sides changed the same setting, the window asks. The new program
+  `dictate-text-settings` belongs to it; for the floating window, copy `niri/dictate-binds.kdl` again.
 
 ### Fixed
 
+- Text buttons of the settings window show the keyboard focus.
 - A line break no longer lands behind the line that follows it. Text through the field's input method and keys of the virtual
   keyboard have no common order, so a busy program could swap them, however quickly niri answered. A text with line breaks
   now takes one way as a whole. Fields with an input method get it in one piece, line breaks included, so the clipboard stays

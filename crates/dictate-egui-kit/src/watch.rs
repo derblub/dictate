@@ -64,7 +64,7 @@ impl Watch {
     pub fn spawn(path: &Path, log: &'static str, wake: impl Fn() + Send + 'static) -> Watch {
         let pending = Arc::new(Mutex::new(None));
         let w = Watcher { path: path.to_path_buf(), log, pending: Arc::clone(&pending), wake: Box::new(wake) };
-        std::thread::Builder::new().name("palette-watch".into()).spawn(move || w.run()).expect("thread");
+        std::thread::Builder::new().name("file-watch".into()).spawn(move || w.run()).expect("thread");
         Watch { pending }
     }
 
@@ -94,7 +94,7 @@ impl Watcher {
 
     fn run(self) {
         let (Some(dir), Some(name)) = (self.path.parent().filter(|d| !d.as_os_str().is_empty()), self.path.file_name()) else {
-            eprintln!("{}: palette watch: {} has no folder, checking every {} s", self.log, self.path.display(), POLL.as_secs());
+            eprintln!("{}: watch: {} has no folder, checking every {} s", self.log, self.path.display(), POLL.as_secs());
             return self.poll();
         };
         let why = match Inotify::new() {
@@ -104,7 +104,7 @@ impl Watcher {
             },
             Err(e) => e,
         };
-        eprintln!("{}: palette watch: inotify unavailable ({why}), checking every {} s", self.log, POLL.as_secs());
+        eprintln!("{}: watch: inotify unavailable ({why}), checking every {} s", self.log, POLL.as_secs());
         self.poll()
     }
 

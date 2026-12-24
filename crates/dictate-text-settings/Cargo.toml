@@ -1,0 +1,16 @@
+# Copyright (C) 2026 Daniel Kurdoghlian
+# Pushing Pixels, Vienna <https://pushingpixels.at>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "dictate-text-settings"
+description = "Settings window of dictate-text (egui), opened by dictate-text settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+dictate-config-files = { path = "../dictate-config-files" }
+dictate-guard = { path = "../dictate-guard" }
+dictate-tool-window = { path = "../dictate-tool-window" }

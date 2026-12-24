@@ -34,6 +34,7 @@
 //!   `ai_test`, cancel when the client hangs up.
 //! - [`config`]: the section `[ai]` of the configuration file of dictation, read-only and again for every request, so
 //!   a change made in the settings window applies at once (which file holds which key: `docs/interfaces/configuration.md`).
+//! - [`settings`]: `dictate-text settings` opens the window `dictate-text-settings`, the only one that writes the AI settings.
 //!
 //! No text reaches a log, also not with `DICTATE_DEBUG` or `DICTATE_LOG=debug`: only sizes, kinds and fixed messages. The
 //! text of a request is wiped after use. The provider key is read by the client of `dictate-ai` from `ai.api_key_file`
@@ -41,6 +42,7 @@
 
 pub mod config;
 pub mod server;
+pub mod settings;
 
 use std::ffi::OsString;
 use std::path::PathBuf;

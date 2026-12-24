@@ -46,6 +46,10 @@ GUI_ROOT="$(cd "$GUI_HERE/../.." && pwd)"
 source "$GUI_ROOT/tests/wayland/nested/harness.sh"
 LOGS="${LOGS:-${DICTATE_TEST_ROOT:-}/logs/gui}"
 
+# The window under test: its app_id, which is also the prefix of its log lines, and the size it opens with
+GUI_APP="${GUI_APP:-dictate-settings}"
+GUI_W="${GUI_W:-1180}"
+GUI_H="${GUI_H:-860}"
 GUI_PID=""
 GUI_MOCK_PID=""
 GX=0
@@ -115,13 +119,24 @@ gui_fixtures() {
 gui_window() {
     nmsg -j windows 2>/dev/null | python3 -c 'import json, sys
 pid = int(sys.argv[1])
-w = [w for w in json.load(sys.stdin) if w.get("app_id") == "dictate-settings" and w.get("pid") == pid]
-print(json.dumps(w[0]) if w else "")' "${GUI_PID:-0}"
+w = [w for w in json.load(sys.stdin) if w.get("app_id") == sys.argv[2] and w.get("pid") == pid]
+print(json.dumps(w[0]) if w else "")' "${GUI_PID:-0}" "$GUI_APP"
 }
 gui_has_window() { [[ -n $(gui_window) ]]; }
 gui_any_window() {
     nmsg -j windows 2>/dev/null | python3 -c 'import json, sys
-sys.exit(0 if any(w.get("app_id") == "dictate-settings" for w in json.load(sys.stdin)) else 1)'
+sys.exit(0 if any(w.get("app_id") == sys.argv[1] for w in json.load(sys.stdin)) else 1)' "$GUI_APP"
+}
+
+gui_place() { # where the window is now: GX GY, and gw gh gmode of the caller
+    local geo
+    geo=$(gui_window | python3 -c 'import json, sys
+w = json.load(sys.stdin)
+l = w["layout"]
+tx, ty = l["tile_pos_in_workspace_view"]
+ox, oy = l["window_offset_in_tile"]
+print(tx + ox, ty + oy, *l["window_size"], "floating" if w["is_floating"] else "tiled")')
+    read -r GX GY gw gh gmode <<<"$geo"
 }
 
 gui_start() { # [NAME=WERT ...] -- BINARY ARGS...
@@ -137,21 +152,25 @@ gui_start() { # [NAME=WERT ...] -- BINARY ARGS...
     nested_spawn gui env "${envs[@]}" DICTATE_DEBUG=1 "$@"
     GUI_PID=$NESTED_LAST_PID
     gui_waitfor gui_has_window 15 || { echo "FAIL  window did not appear"; fail=$((fail + 1)); return 1; }
-    local geo
-    geo=$(gui_window | python3 -c 'import json, sys
-w = json.load(sys.stdin)
-l = w["layout"]
-tx, ty = l["tile_pos_in_workspace_view"]
-ox, oy = l["window_offset_in_tile"]
-print(tx + ox, ty + oy, *l["window_size"], "floating" if w["is_floating"] else "tiled")')
-    read -r GX GY gw gh gmode <<<"$geo"
-    if [[ $gw != 1180 || $gh != 860 || $gmode != floating ]]; then
-        echo "FAIL  settings window is ${gw}x${gh} $gmode, expected 1180x860 floating (the click targets need it)"
+    local gw gh gmode
+    gui_place
+    if [[ $gw != "$GUI_W" || $gh != "$GUI_H" || $gmode != floating ]]; then
+        echo "FAIL  settings window is ${gw}x${gh} $gmode, expected ${GUI_W}x$GUI_H floating (the click targets need it)"
         fail=$((fail + 1))
         return 1
     fi
     # Erstes Bild und Antworten des Mocks abwarten
     sleep 1.5
+}
+
+gui_resize() { # W H: gives the floating window under test another size (a narrow one opens no other way)
+    local id gw gh gmode
+    id=$(gui_window | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')
+    nmsg action set-window-width --id "$id" "$1" && nmsg action set-window-height --id "$id" "$2"
+    sleep 0.7
+    gui_place
+    GUI_W=$gw GUI_H=$gh
+    [[ $gw == "$1" && $gh == "$2" ]] || { echo "FAIL  the window is ${gw}x$gh, wanted $1x$2"; fail=$((fail + 1)); }
 }
 
 gui_stop() {
@@ -180,9 +199,9 @@ gclick() { # X Y relativ zum Fenster
     nclick $(gui_abs "$1" "$2")
     sleep 0.3
 }
-gscroll() { # Rasten nach unten (negativ: nach oben), mit der Maus bei 700,500 im Fenster wie früher
+gscroll() { # Rasten nach unten (negativ: nach oben), mit der Maus bei 700,500 im Fenster wie früher (schmaler: in der Mitte)
     local xy px py
-    xy=$(gui_abs 700 500)
+    xy=$(gui_abs $((GUI_W > 740 ? 700 : GUI_W / 2)) $((GUI_H > 600 ? 500 : GUI_H / 2)))
     px=$(python3 -c "print(round(${xy% *} * $NESTED_SCALE))") py=$(python3 -c "print(round(${xy#* } * $NESTED_SCALE))")
     nkeys "move:$px,$py" sleep:50 f24 sleep:50 "scroll:$1" sleep:50 f24 sleep:50 f24
     sleep 0.7
@@ -191,18 +210,18 @@ gtype() { nkeys "text:$1" sleep:50 f24 sleep:50 f24; sleep 0.2; }
 gkey() { nkeys "$1" sleep:50 f24 sleep:50 f24; sleep 0.2; }
 gshot() { # DATEI: Bild des Fensters (aus dem Bild der ganzen Ausgabe geschnitten)
     nested_shot "$NESTED_DIR/shot.png" || return 1
-    python3 - "$NESTED_DIR/shot.png" "$1" "$NESTED_SCALE" "$GX" "$GY" <<'PY'
+    python3 - "$NESTED_DIR/shot.png" "$1" "$NESTED_SCALE" "$GX" "$GY" "$GUI_W" "$GUI_H" <<'PY'
 import sys
 from PIL import Image
-src, dst, s, x, y = sys.argv[1], sys.argv[2], *map(float, sys.argv[3:])
-Image.open(src).crop((round(x * s), round(y * s), round((x + 1180) * s), round((y + 860) * s))).save(dst)
+src, dst, s, x, y, w, h = sys.argv[1], sys.argv[2], *map(float, sys.argv[3:])
+Image.open(src).crop((round(x * s), round(y * s), round((x + w) * s), round((y + h) * s))).save(dst)
 PY
 }
 
 # Lage-Log (src/gui/layout_log.rs): letzte Meldung zu ID als „x y w h visible|hidden“ oder „gone“, leer, wenn nie
 # gemeldet. Nur die Zeilen des laufenden Fensters (gui.log entsteht je gui_start neu).
 gui_spot() {
-    awk -v id="$1" '$1 == "dictate-settings:" && $2 == "layout" && $3 == id { l = ($4 == "gone") ? "gone" : $4 " " $5 " " $6 " " $7 " " $8 } END { print l }' "$GUI_LOG" 2>/dev/null
+    awk -v id="$1" -v app="$GUI_APP:" '$1 == app && $2 == "layout" && $3 == id { l = ($4 == "gone") ? "gone" : $4 " " $5 " " $6 " " $7 " " $8 } END { print l }' "$GUI_LOG" 2>/dev/null
 }
 
 gui_target() { # ID [SEKUNDEN]: wartet, bis das Element sichtbar ist und ruht; Mitte in GTX GTY, sonst Fehler

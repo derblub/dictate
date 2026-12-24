@@ -304,6 +304,7 @@ pub fn link_button(ui: &mut Ui, label: &str) -> Response {
             .stroke(Stroke::NONE)
             .min_size(vec2(0.0, 40.0)),
     );
+    focus_ring(ui, &r, r.rect, CONTROL);
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 

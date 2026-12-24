@@ -1,0 +1,405 @@
+// Copyright (C) 2026 Daniel Kurdoghlian
+// Pushing Pixels, Vienna <https://pushingpixels.at>
+//
+// This program is free software; you can redistribute it and/or modify it
+// under the terms of the GNU General Public License as published by the Free
+// Software Foundation; either version 3 of the License, or (at your option)
+// any later version.
+//
+// This program is distributed in the hope that it will be useful, but
+// WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+// or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+// for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, see <https://www.gnu.org/licenses>.
+//
+// Additional permission under GNU GPL version 3 section 7
+//
+// If you modify this Program, or any covered work, by linking or combining
+// it with NVIDIA CUDA (the libraries of the NVIDIA CUDA Toolkit, such as
+// libcudart, libcublas and libcublasLt, and the CUDA driver library libcuda
+// of the NVIDIA driver) (or a modified version of that library), containing
+// parts covered by the terms of the NVIDIA CUDA Toolkit End User License
+// Agreement or the NVIDIA Driver License Agreement, the licensors of this
+// Program grant you additional permission to convey the resulting work.
+
+//! The frame of a settings window: it reads the files, follows them while they change, saves, and shows what is unsaved and
+//! what is in conflict. The parts with a decision in them ([`State`]) work without a window.
+
+use crate::file::{self, SaveError, WATCHED};
+use crate::form::{Form, Unit};
+use crate::net::{Msg, Net};
+use crate::{ai_page, Tool};
+use dictate_config_files::{ConfigSet, File, OLD_NAME};
+use dictate_egui_kit::{layout_log, theme, theme::*, watch::Watch, widgets::*};
+use egui::{pos2, vec2, FontFamily, Id, Key, Modifiers, Rect, Ui, UiBuilder};
+use std::collections::BTreeSet;
+use std::sync::mpsc::{channel, Receiver};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Status {
+    None,
+    Ok(String),
+    Err(String),
+}
+
+#[derive(Default)]
+pub struct Test {
+    pub input: String,
+    pub output: Option<Result<String, String>>,
+    pub busy: bool,
+}
+
+/// What the page asks for in one frame.
+#[derive(Default)]
+pub struct Requests {
+    pub models: bool,
+    pub test: bool,
+}
+
+/// The settings of one window: the state of the files as last seen, what the user has made of it, and where the two collide.
+pub struct State {
+    pub tool: Tool,
+    pub set: ConfigSet,
+    pub base: Form,
+    pub form: Form,
+    pub conflicts: BTreeSet<Unit>,
+    pub others: Vec<file::Other>,
+    /// Why the files cannot be read now. What the user has typed stays, saving waits until they can.
+    pub unreadable: Option<String>,
+    /// `ai.toml` was there and is gone. The window keeps what it shows, and saving writes all of it to a new file.
+    pub lost: Option<String>,
+    loaded: bool,
+    /// Field and message of the last refused save
+    error: Option<(String, String)>,
+    pub status: Status,
+    pub models: Result<Vec<String>, String>,
+    pub test: Test,
+}
+
+impl State {
+    pub fn new(tool: Tool, set: ConfigSet) -> State {
+        let mut s = State {
+            tool,
+            set,
+            base: Form::default(),
+            form: Form::default(),
+            conflicts: BTreeSet::new(),
+            others: Vec::new(),
+            unreadable: None,
+            lost: None,
+            loaded: false,
+            error: None,
+            status: Status::None,
+            models: Err(String::new()),
+            test: Test::default(),
+        };
+        s.read();
+        s
+    }
+
+    /// Reads the files again. What the user has not touched follows them, the rest stays as typed ([`Form::follow`]).
+    pub fn read(&mut self) {
+        match file::load(&self.set, self.tool.file) {
+            Err(e) => self.unreadable = Some(e),
+            Ok(mut disk) => {
+                self.unreadable = None;
+                self.lost = disk.lost;
+                if self.lost.is_some() && self.loaded {
+                    // the defaults are no decision of anybody: they replace nothing that the window shows
+                    let mut shown = self.base.clone();
+                    shown.take(&disk.form, &Unit::OwnModel);
+                    disk.form = shown;
+                }
+                self.others = disk.others;
+                if self.loaded {
+                    self.form.follow(&self.base, &disk.form, &mut self.conflicts);
+                } else {
+                    self.form = disk.form.clone();
+                    self.loaded = true;
+                }
+                self.base = disk.form;
+            }
+        }
+        if (self.unreadable.is_some() || self.lost.is_some()) && matches!(self.status, Status::Ok(_)) {
+            self.status = Status::None; // "saved" beside the notice would contradict it
+        }
+    }
+
+    /// Why this configuration cannot be written by a window at all.
+    pub fn read_only(&self) -> Option<String> {
+        let one = self.set.path(File::Ai).is_none();
+        one.then(|| format!("{} is a single file with every section. Its section [ai] is changed there, not in this window.", self.set.base().display()))
+    }
+
+    pub fn err(&self, field: &str) -> Option<String> {
+        self.error.as_ref().filter(|(f, _)| f == field).map(|(_, m)| m.clone())
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.loaded && self.form.dirty(&self.base)
+    }
+
+    pub fn can_save(&self) -> bool {
+        (self.dirty() || self.lost.is_some()) && self.conflicts.is_empty() && self.unreadable.is_none() && self.read_only().is_none()
+    }
+
+    /// Saves and returns the files that were written.
+    pub fn save(&mut self) -> Vec<File> {
+        if !self.can_save() {
+            return Vec::new();
+        }
+        (self.error, self.status) = (None, Status::None);
+        let (written, result) = file::save(&self.set, self.tool.file, &self.base, &self.form, self.lost.is_some());
+        // also after an error: one file may be written, and after a conflict this shows what has changed
+        self.read();
+        let names: Vec<&str> = written.iter().map(|f| f.name()).collect();
+        let saved = if names.is_empty() { String::new() } else { format!("{} saved. ", names.join(" and ")) };
+        self.status = match result {
+            Ok(()) => Status::Ok(saved.trim_end().into()),
+            Err(SaveError::Conflict) => Status::Err(format!("{saved}Not saved: the settings have changed on disk meanwhile.")),
+            Err(SaveError::Other(m)) => Status::Err(format!("{saved}Not saved: {m}")),
+            Err(SaveError::Field(field, m)) => {
+                let shown = format!("{saved}Not saved: {}: {m}", field.strip_prefix("ai.").unwrap_or(&field));
+                self.error = Some((field, m));
+                Status::Err(shown)
+            }
+        };
+        written
+    }
+
+    pub fn revert(&mut self) {
+        self.form = self.base.clone();
+        self.conflicts.clear();
+        (self.error, self.status) = (None, Status::None);
+    }
+
+    /// The user chooses between the two versions of `unit`. After [`State::read`] the version of the disk is in `base`.
+    pub fn resolve(&mut self, unit: &Unit, keep_mine: bool) {
+        if !keep_mine {
+            self.form.take(&self.base, unit);
+        }
+        self.conflicts.remove(unit);
+    }
+
+    /// Forgets a conflict whose two versions have become equal by typing.
+    fn settle(&mut self) {
+        if !self.conflicts.is_empty() {
+            let changes = self.form.changes(&self.base);
+            self.conflicts.retain(|u| changes.contains(u));
+        }
+    }
+
+    pub fn take_in(&mut self, m: Msg) {
+        match m {
+            Msg::Models(r) => self.models = r,
+            Msg::Test(r) => {
+                self.test.busy = false;
+                self.test.output = Some(r);
+            }
+            Msg::Reloaded(Some(Err(m))) => self.status = Status::Err(format!("Saved, but dictation did not take it over: {m}")),
+            Msg::Reloaded(_) => {}
+        }
+    }
+}
+
+pub struct App {
+    pub state: State,
+    net: Net,
+    rx: Receiver<Msg>,
+    watches: Vec<Watch>,
+    theme: theme::Live,
+    /// Height of the bar at the bottom as drawn last; the widget with the focus and the height when it was scrolled to
+    bar_height: f32,
+    focus: (Option<Id>, f32),
+}
+
+impl App {
+    pub fn new(ctx: &egui::Context, tool: Tool, set: ConfigSet) -> App {
+        let theme = theme::Live::start(ctx);
+        // before the first read, so that no change falls in between
+        let mut paths = vec![set.base().to_path_buf()];
+        paths.extend(WATCHED.into_iter().filter_map(|f| set.path(f)));
+        let watches = paths
+            .iter()
+            .map(|p| {
+                let ctx = ctx.clone();
+                Watch::spawn(p, tool.program_window, move || ctx.request_repaint())
+            })
+            .collect();
+        let (tx, rx) = channel();
+        let net = Net { ctx: ctx.clone(), tx, set: set.clone() };
+        net.models();
+        App { state: State::new(tool, set), net, rx, watches, theme, bar_height: 80.0, focus: (None, 0.0) }
+    }
+
+    fn save(&mut self) {
+        if self.state.save().contains(&File::Ai) {
+            self.net.reload();
+            self.net.models();
+        }
+    }
+
+    fn page(&mut self, ui: &mut Ui) {
+        logo(ui, 16.0);
+        ui.add_space(24.0);
+        if let Some(m) = self.state.read_only() {
+            ui.add(egui::Label::new(text(m, Size::Body, FontFamily::Proportional, th().error)).wrap());
+            ui.add_space(24.0);
+        }
+        if !self.state.loaded {
+            return;
+        }
+        let mut ask = Requests::default();
+        ai_page::show(&mut self.state, ui, &mut ask);
+        if ask.models {
+            self.net.models();
+        }
+        if ask.test {
+            let ai = self.state.base.cfg();
+            let mode = if ai.default_mode.is_empty() { ai.modes.keys().next().cloned().unwrap_or_default() } else { ai.default_mode.clone() };
+            (self.state.test.busy, self.state.test.output) = (true, None);
+            let limit = dictate_ai_config::call_timeout_ms(&ai, &mode);
+            self.net.test(mode, self.state.test.input.clone(), limit);
+        }
+    }
+
+    /// What is wrong with the files, conflicts and buttons: always in view, wherever the user is on the page.
+    fn bar(&mut self, ui: &mut Ui) {
+        hairline(ui);
+        ui.add_space(12.0);
+        let lost = self.state.lost.as_ref().map(|m| format!("{m}. Apply writes what this window shows to a new {}.", File::Ai.name()));
+        for m in [self.state.unreadable.clone(), lost].into_iter().flatten() {
+            let r = ui.add(egui::Label::new(text(m, Size::Small, FontFamily::Proportional, th().error)).wrap());
+            layout_log::note(ui, || "notice".into(), &r);
+            ui.add_space(12.0);
+        }
+        if !self.state.conflicts.is_empty() {
+            ui.add(egui::Label::new(body("Changed on disk while you were editing. Choose for each what holds:")).wrap());
+            egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                for (i, unit) in self.state.conflicts.clone().iter().enumerate() {
+                    ui.add_space(8.0);
+                    ui.add(egui::Label::new(small(format!("{}: on disk {}", unit.label(), self.state.base.summary(unit)))).wrap());
+                    ui.horizontal_wrapped(|ui| {
+                        for (keep, label, id) in [(true, "Keep mine", "mine"), (false, "Take the one on disk", "disk")] {
+                            let r = secondary_button(ui, label);
+                            layout_log::note(ui, || format!("conflict.{i}.{id}"), &r);
+                            if r.clicked() {
+                                self.state.resolve(unit, keep);
+                            }
+                        }
+                    });
+                }
+            });
+            ui.add_space(12.0);
+        }
+        if let Status::Err(m) = &self.state.status {
+            let r = ui.add(egui::Label::new(text(m, Size::Small, FontFamily::Proportional, th().error)).wrap());
+            layout_log::note(ui, || "status.error".into(), &r);
+            ui.add_space(8.0);
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 16.0;
+            let apply = primary_button(ui, "Apply", self.state.can_save());
+            layout_log::note(ui, || "apply".into(), &apply);
+            if apply.clicked() {
+                self.save();
+            }
+            let dirty = self.state.dirty();
+            let revert = ui.add_enabled_ui(dirty, |ui| secondary_button(ui, "Revert")).inner;
+            layout_log::note(ui, || "revert".into(), &revert);
+            if revert.clicked() {
+                self.state.revert();
+            }
+            match &self.state.status {
+                Status::Ok(m) if !dirty => drop(ui.label(small(m))),
+                _ if dirty => drop(ui.label(small("Unsaved changes"))),
+                _ => {}
+            }
+        });
+    }
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        while let Ok(m) = self.rx.try_recv() {
+            self.state.take_in(m);
+        }
+        // `filter` and not `any`: every watch must be emptied
+        if self.watches.iter().filter(|w| w.take().is_some()).count() > 0 {
+            self.state.read();
+        }
+        self.theme.poll(ctx);
+    }
+
+    /// The page is drawn before the bar, so that the Tab key goes through the fields first and ends at the buttons.
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)) {
+            self.save();
+        }
+        self.state.settle();
+        let full = ui.max_rect();
+        ui.painter().rect_filled(full, 0.0, th().surface);
+        let side = if full.width() < 700.0 { 20.0 } else { 48.0 };
+        let split = full.bottom() - self.bar_height;
+        let area = |id: &str, top: f32, bottom: f32| {
+            let rect = Rect::from_min_max(pos2(full.left() + side, top), pos2(full.right() - side, bottom.max(top)));
+            UiBuilder::new().scope_id(Id::unique(("tool-window", id))).max_rect(rect)
+        };
+        ui.scope_builder(area("page", full.top() + 24.0, split), |ui| {
+            ui.set_clip_rect(ui.max_rect().expand2(vec2(side, 0.0)));
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ui.set_max_width(ui.available_width().min(720.0));
+                self.page(ui);
+                self.show_focus(ui);
+                ui.add_space(24.0);
+            });
+        });
+        let bar = ui.scope_builder(area("bar", split, full.bottom()), |ui| {
+            ui.set_max_width(ui.available_width().min(720.0));
+            self.bar(ui);
+            ui.add_space(16.0);
+        });
+        let height = bar.response.rect.height();
+        if (height - self.bar_height).abs() > 0.5 {
+            self.bar_height = height;
+            ui.ctx().request_repaint();
+        }
+        layout_log::flush();
+        self.theme.painted(ui);
+    }
+}
+
+impl App {
+    /// Scrolls the page to the widget that has just got the focus: the Tab key would otherwise walk out of sight. Also when
+    /// the bar has grown, because a conflict must not cover the field in which the user is typing.
+    fn show_focus(&mut self, ui: &Ui) {
+        let focus = ui.memory(|m| m.focused());
+        let grown = self.bar_height > self.focus.1 + 0.5;
+        if focus == self.focus.0 && !grown {
+            self.focus.1 = self.bar_height;
+            return;
+        }
+        self.focus = (focus, self.bar_height);
+        let Some(r) = focus.and_then(|id| ui.ctx().read_response(id)) else { return };
+        // a button of the bar is always in view; what is drawn there keeps its place, a hidden field of the page does not
+        let in_bar = r.interact_rect.is_positive() && r.interact_rect.center().y > ui.clip_rect().bottom();
+        if !in_bar {
+            ui.scroll_to_rect_animation(r.rect.expand(24.0), None, egui::style::ScrollAnimation::none());
+        }
+    }
+}
+
+/// The set that `--config` names, or the one of the session.
+pub fn set_from(config: Option<std::path::PathBuf>) -> Result<ConfigSet, String> {
+    let path = match config {
+        Some(p) => std::path::absolute(&p).map_err(|e| format!("{}: {e}", p.display()))?,
+        None => dictate_socket::client::default_config_path(std::env::var_os("XDG_CONFIG_HOME"), std::env::var_os("HOME"))
+            .ok_or_else(|| format!("neither XDG_CONFIG_HOME nor HOME is set; name the {OLD_NAME} with --config PATH"))?,
+    };
+    Ok(ConfigSet::of(&path))
+}
+
+#[cfg(test)]
+mod tests;
