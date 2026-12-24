@@ -72,7 +72,8 @@ pub struct State {
     /// `ai.toml` was there and is gone: what the programs do now. The window keeps what it shows, and saving writes all of it to
     /// a new file.
     pub lost: Option<String>,
-    /// The window has read `ai.toml`. When it is gone then, it is lost, also without the mark of a program ([`ConfigSet::lost`]).
+    /// The window has read `ai.toml` or has shown that it is lost. Without the file it is lost from then on, also without the mark
+    /// of a program ([`ConfigSet::lost`]).
     seen_file: bool,
     loaded: bool,
     /// What the window shows are the defaults, because the settings were lost before it opened
@@ -113,7 +114,8 @@ impl State {
             Err(e) => self.unreadable = Some(e),
             Ok(mut disk) => {
                 self.unreadable = None;
-                self.seen_file |= self.set.has(File::Ai);
+                // a loss that was shown counts too: when its mark goes, the old section is still not what the user had
+                self.seen_file |= self.set.has(File::Ai) || disk.lost.is_some();
                 let path = self.set.path(File::Ai).unwrap_or_default();
                 self.lost = if disk.lost.is_some() {
                     Some(format!("AI is off: {} is missing", path.display()))
