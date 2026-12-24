@@ -42,8 +42,8 @@ use std::io::ErrorKind;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tracing::{debug, warn};
-use wayland_client::backend::{ObjectId, WaylandError};
+use tracing::{debug, info, warn};
+use wayland_client::backend::WaylandError;
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::{wl_registry::WlRegistry, wl_seat::WlSeat};
 use wayland_client::{delegate_noop, event_created_child, Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
@@ -83,13 +83,36 @@ impl Drop for Secret {
 /// Was eine eigene Quelle anbietet: Typ → Inhalt, in der Reihenfolge des Anbietens
 pub type Items = Arc<Vec<(String, Arc<Secret>)>>;
 
-/// Eine Anfrage eines anderen Programms an eine eigene Quelle
-#[derive(Debug, Clone)]
-pub struct Send {
-    pub source: ObjectId,
-    pub mime: String,
-    pub at: Instant,
+/// Content of a clipboard that was saved before a paste: `None` = it was empty
+pub type Saved = Option<Vec<(String, Arc<Secret>)>>;
+
+/// The text of a paste is in the clipboard (`clip.rs`). Kept here because the events of its source fill it in, also while
+/// the output thread already does something else: what was in the clipboard before comes back only when nothing can fetch
+/// it by mistake any more
+pub struct Held {
+    pub src: ExtDataControlSourceV1,
+    /// What was in the clipboard before
+    pub saved: Saved,
+    pub offered: Instant,
+    /// When the `Ctrl+V` went out
+    pub sent: Option<Instant>,
+    /// Last fetch of a text type before the `Ctrl+V`: another program reads along (a clipboard history, xwayland-satellite)
+    pub before: Option<Instant>,
+    /// Last fetch of a text type after it
+    pub after: Option<Instant>,
 }
+
+impl Held {
+    /// A program fetched one type
+    fn fetched(&mut self, mime: &str, at: Instant) {
+        if TEXT_TYPES.contains(&mime) {
+            *(if self.sent.is_some() { &mut self.after } else { &mut self.before }) = Some(at);
+        }
+    }
+}
+
+/// Typen, unter denen eigener Text angeboten wird
+pub const TEXT_TYPES: [&str; 4] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "TEXT"];
 
 /// Höchstzahl gemerkter Typen eines Angebots; mehr gilt als abgeschnitten (dann wird nie eingefügt)
 const MAX_TYPES: usize = 256;
@@ -130,10 +153,8 @@ pub struct St {
     pub primary: Option<Offer>,
     pub primary_known: bool,
     pub primary_seq: u64,
-    /// Anfragen an eigene Quellen, seit dem letzten Leeren
-    pub sends: Vec<Send>,
-    /// Eigene Quellen, die `cancelled` bekamen (eine andere Auswahl gilt jetzt)
-    pub cancelled: Vec<ObjectId>,
+    /// The text of a paste is in the clipboard; `None` again when the old content is back or another program took over
+    pub held: Option<Held>,
     /// Zurückgelegte (Einfügen) oder kopierte (Copy der Textaktionen) Zwischenablage, die `dictate-ui` weiter bedient
     pub restored: Option<(ExtDataControlSourceV1, Items)>,
 }
@@ -232,7 +253,9 @@ impl Dispatch<ExtDataControlSourceV1, Items> for St {
         use ext_data_control_source_v1::Event;
         match event {
             Event::Send { mime_type, fd } => {
-                st.sends.push(Send { source: src.id(), mime: mime_type.clone(), at: Instant::now() });
+                if let Some(h) = st.held.as_mut().filter(|h| h.src == *src) {
+                    h.fetched(&mime_type, Instant::now());
+                }
                 let data = items.iter().find(|(m, _)| *m == mime_type).map(|(_, d)| d.clone());
                 debug!("clipboard: send of one type requested ({} bytes)", data.as_ref().map_or(0, |d| d.0.len()));
                 if let Some(d) = data {
@@ -254,7 +277,11 @@ impl Dispatch<ExtDataControlSourceV1, Items> for St {
                 }
             }
             Event::Cancelled => {
-                st.cancelled.push(src.id());
+                if st.held.as_ref().is_some_and(|h| h.src == *src) {
+                    // Another program took the clipboard over before the old content was back: its content stays
+                    info!("clipboard: taken over by another program before restoring, left as is");
+                    st.held = None;
+                }
                 if st.restored.as_ref().is_some_and(|(s, _)| s == src) {
                     // Ein anderes Programm hat die Zwischenablage übernommen: Gesichertes freigeben (wird überschrieben)
                     debug!("clipboard: restored content replaced by another program");

@@ -76,6 +76,8 @@ const NOTICE: Duration = Duration::from_secs(3);
 const MODEL_HINT_TEXT: &str = "No speech model installed · Click or press Mod+E to download";
 const MODEL_HINT_SHOW: Duration = Duration::from_secs(20);
 /// Hinweis, wenn das Halten nicht erkannt wurde und die Aufnahme als Schalter weiterläuft (`hold::Out::Latched`)
+/// A pasted text nobody has fetched yet (`clip.rs`): it may still arrive, and until then it is what a paste by hand inserts
+const UNCONFIRMED: &str = "has not taken the text yet. It stays in the clipboard until it is pasted";
 const LATCHED_TEXT: &str = "Key release not detected: press the dictate key again to stop";
 
 struct Notice {
@@ -555,13 +557,13 @@ fn handle_msg(this: &Shared, msg: Msg) {
                 Some(match &done {
                     Done::Written => (format!("Replaced {}", crate::ui::panel::plural(chars, "character", "characters")), NoticeKind::Info),
                     Done::Stopped => ("Replace stopped".to_string(), NoticeKind::Info),
-                    Done::Unconfirmed => ("The window did not take the text. Copy it instead.".to_string(), NoticeKind::Info),
+                    Done::Unconfirmed => (format!("The window {UNCONFIRMED}"), NoticeKind::Info),
                     Done::Failed(e) => (format!("Replace: {e}"), NoticeKind::Error),
                 })
             } else {
                 match &done {
                     Done::Written | Done::Stopped => None,
-                    Done::Unconfirmed => Some(("Dictation: the window did not take the pasted text".to_string(), NoticeKind::Info)),
+                    Done::Unconfirmed => Some((format!("Dictation: the window {UNCONFIRMED}"), NoticeKind::Info)),
                     Done::Failed(e) => Some((format!("Dictation: {e}"), NoticeKind::Error)),
                 }
             };

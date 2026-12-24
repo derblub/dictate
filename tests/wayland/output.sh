@@ -105,7 +105,7 @@ nested_wait 10 has_win "$T3APP" || bad "text window $T3APP"
 nested_wait 10 has_win "$KBAPP" || bad "text window $KBAPP"
 nmsg -j windows >"$D/windows-w2.json"
 
-# --- 11. T3: GTK-Feld mit Eingabemethode, Umlaute, langer Text in Stücken; mehrzeilig ganz über einen Weg (eingefügt) --
+# --- 11. T3: GTK-Feld mit Eingabemethode, Umlaute, langer Text in Stücken; mehrzeilig ganz über einen Weg ----------
 focus "$T3APP" || bad "focus $T3APP"
 n=$(routes input-method)
 d0=$(done_count)
@@ -122,16 +122,23 @@ send_final "$LONG"
 check "T3: 5000-byte text arrives exactly (several commits)" nested_wait 8 text_is t3 "$before$LONG"
 wait_done "$d0"
 check "T3: both through the input method" test "$(routes input-method)" -eq $((n + 2))
-# Line breaks are keys, and keys and commits have no common order (order.sh): the whole text is pasted
+# Line breaks go with the text: one way, one order, no key and no clipboard (order.sh)
 before=$(text_of t3)
-n=$(routes paste)
+n=$(routes input-method)
 d0=$(done_count)
 send_final "$TEXT
 Zweite Zeile DICTATE-PRIVACY-MARKER-7f3a"
-check "T3: a text with a line break is pasted whole" wait_route paste "$n"
+check "T3: a text with a line break goes through the input method" wait_route input-method "$n"
 check "T3: GTK field gets the exact text with a newline" nested_wait 8 text_is t3 "$before$TEXT
 Zweite Zeile DICTATE-PRIVACY-MARKER-7f3a"
 wait_done "$d0"
+LINES_LONG=$(python3 -c 'print("\n".join(f"Zeile {i} äöü" for i in range(400)), end="")')
+before=$(text_of t3)
+d0=$(done_count)
+send_final "$LINES_LONG"
+check "T3: 400 lines arrive exactly (several commits)" nested_wait 8 text_is t3 "$before$LINES_LONG"
+wait_done "$d0"
+check "T3: no Return key for the line breaks" bash -c "! grep -qE '^key .*(Return|Enter)' '$NESTED_DIR/t3.log'"
 
 # --- 12. T2 im GTK-Feld (Ausnahme keyboard_only, typing.output = type): exakte Zeichen -----------------------------
 set_config '{"typing": {"output": "type", "keyboard_only_app_ids": ["dictate-test-kbd"]}, "actions": {"terminal_classes": ["Alacritty", "XTerm", "xterm"]}}' || bad "config reload (type)"
@@ -288,6 +295,8 @@ wait_done "$d0"
 check "paste: confirmed" bash -c "grep -E 'output job [0-9]+: .*keys: Written' '$UI_LOG' | tail -n 1 | grep -q Written"
 check "paste: owner lost the selection while pasting" grep -q cancelled "$NESTED_DIR/offer.log"
 check "paste: history skipped the dictated text (hint secret)" grep -q 'skipped (secret)' "$NESTED_DIR/hist.log"
+# somebody reads along here (the greedy history), so the old content comes back a few seconds later (`clip.rs`, READER_HOLD)
+check "paste: the old clipboard is put back" nested_wait 8 grep -q 'clipboard: restored 6 types' "$UI_LOG"
 WAYLAND_DISPLAY="$NESTED_NIRI_WL" "$CLIP" save "$D/clip-out" 2>"$D/clip-save.log"
 check "paste: all 6 types restored" cmp -s "$D/clip-in/types.txt" "$D/clip-out/types.txt"
 same=1

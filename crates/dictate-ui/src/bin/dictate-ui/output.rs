@@ -34,7 +34,7 @@
 //! niri-Kürzel aus (S2, gemessen).
 //!
 //! Abbruch (Mod+Ctrl+E) über eine gemeinsame Nummer ([`Control`]): der laufende Auftrag hört nach dem aktuellen
-//! Anschlag auf; ein Einfügen nach dem `Ctrl+V` legt erst nach dem Abholen zurück (Befund 2). Beim Beenden lässt die
+//! Anschlag auf; nach dem `Ctrl+V` kommt die Zwischenablage erst nach dem Abholen zurück (Befund 2, `clip`). Beim Beenden lässt die
 //! virtuelle Tastatur alles los, bevor sie zerstört wird, und die Eingabemethode wird zerstört (Regeln 3 und 9).
 //!
 //! Ins Log nur Wege, Zahlen und Zeiten, nie Text.
@@ -69,9 +69,12 @@ const MODS_POLL: Duration = Duration::from_millis(20);
 const IM_IDLE: Duration = Duration::from_secs(10);
 /// Abstand der Versuche, nach einem Wayland-Fehler neu zu verbinden
 const RECONNECT: Duration = Duration::from_secs(2);
-/// After an output by keys (typed or pasted) the same window gets no text through the input method for this long: a busy
-/// program may still have the keys in its queue, and the text would overtake them (block 11c)
+/// After backspaces and typed text the same window gets no text through the input method for this long: a busy program may
+/// still have the keys in its queue, and the text would overtake them (block 11c). The same holds for a pasted text as long
+/// as the window has not fetched it
 const AFTER_KEYS: Duration = Duration::from_secs(5);
+/// The idle thread looks at its deadlines at least this often
+const IDLE: Duration = Duration::from_secs(1);
 /// Focus unknown to niri: how long a field may be without the input method before the output counts it as left
 const IM_GONE: Duration = Duration::from_millis(300);
 /// Replace: so lange wartet die Ausgabe, bis niri den Fokus nach dem Schließen des Panels zurückgegeben hat
@@ -436,11 +439,10 @@ impl Worker {
                 self.wl.im_disarm();
                 self.im_since = None;
             }
-            // Meldungen an die eigenen Quellen brauchen nur die laufende Ausgabe
-            self.wl.st.sends.clear();
-            self.wl.st.cancelled.clear();
+            // Old clipboard back after a paste, as soon as the window (and whoever else reads) has fetched the text
+            let due = clip::tick(&mut self.wl).map(|t| t.saturating_duration_since(Instant::now()));
             // Warten auf Wayland (Zwischenablage bedienen) oder neue Befehle
-            if let Err(e) = self.idle_wait(Duration::from_secs(1)) {
+            if let Err(e) = self.idle_wait(due.map_or(IDLE, |d| d.min(IDLE))) {
                 warn!("text output: {e}; reconnecting");
                 if !self.reconnect() {
                     return;
@@ -550,7 +552,8 @@ impl Worker {
         let pieces = output::Pieces(output::pieces(&job.text, &job.keys));
         let mix = output::mix(&pieces);
         let window = focus.as_ref().map(|f| f.id);
-        let after_keys = self.keys_sent.is_some_and(|(w, at)| at.elapsed() < AFTER_KEYS && (w == window || w.is_none() || window.is_none()));
+        let unfetched = clip::waiting(&self.wl);
+        let after_keys = self.keys_sent.is_some_and(|(w, at)| (unfetched || at.elapsed() < AFTER_KEYS) && (w == window || w.is_none() || window.is_none()));
         let mut route = output::route(&target, cfg, mix, after_keys);
         if route == Route::Paste && !mods_readable {
             route = Route::Keyboard;
@@ -580,7 +583,13 @@ impl Worker {
             Err(e) => return Done::Failed(e),
         };
         let res = self.write(job, cfg, route, terminal, Aim { window, field: im_active }, &mut kbd);
-        if route != Route::InputMethod || !pieces.iter().any(|p| matches!(p, Piece::Text(_))) {
+        let by_keys = match route {
+            // the window has fetched a text that counts as written, nothing of it is left in the queue (typed instead: `write`)
+            Route::Paste => !matches!(res, Ok(Done::Written)),
+            Route::InputMethod => !output::one_commit(&pieces, terminal),
+            Route::Keyboard => true,
+        };
+        if by_keys {
             self.keys_sent = Some((window, Instant::now()));
         }
         // Vor dem Zerstören alles loslassen (auch nach einem Fehler; `Drop` von Vkbd)
@@ -620,14 +629,17 @@ impl Worker {
         let mut result = Done::Written;
         let mut rest: &[Piece] = &pieces;
         let n_text = pieces.iter().take_while(|p| !matches!(p, Piece::BackSpace)).count();
-        if route == Route::InputMethod && terminal {
-            // Terminal mit Eingabemethode: Text samt Zeilenumbrüchen in einem Weg und am Stück ("\n" kommt als Return
-            // an, S2); nur die Rücktasten danach über die Tastatur
+        if route == Route::InputMethod && output::one_commit(&pieces, terminal) {
+            // Text samt Zeilenumbrüchen in einem Weg und am Stück (im Terminal kommt "\n" als Return an, S2)
             let text = SecretText::new(output::sanitize(&job.text));
-            for part in output::split_bytes(text.as_str(), COMMIT_BYTES) {
+            for part in output::commits(text.as_str(), COMMIT_BYTES) {
                 if self.stopped(job.id) {
                     return Ok(Done::Stopped);
                 }
+                if self.panel_open() {
+                    return Ok(Done::Failed(PANEL_OPEN.into()));
+                }
+                // Feld noch aktiv? (ein Fokuswechsel deaktiviert die Eingabemethode)
                 self.wl.pump(Instant::now())?;
                 if !self.wl.im_state().0 {
                     return Ok(Done::Failed(FOCUS_MOVED.into()));
@@ -665,6 +677,13 @@ impl Worker {
                     if ctl_v.panel_visible.load(Ordering::SeqCst) {
                         return CtrlV::Failed(PANEL_OPEN.into());
                     }
+                    // what others fetched until now does not count as the window's, and their content is never pasted
+                    if let Err(e) = wl.pump(Instant::now()) {
+                        return CtrlV::Failed(e);
+                    }
+                    if !clip::offered(wl) {
+                        return CtrlV::TakenOver;
+                    }
                     if let Err(e) = kbd.set_keymap(&Keymap::paste()).and_then(|()| kbd.stroke(&Stroke::ctrl_v())).and_then(|()| wl.flush()) {
                         return CtrlV::Failed(e);
                     }
@@ -678,7 +697,9 @@ impl Worker {
                     Outcome::Failed(e) => return Ok(Done::Failed(e)),
                     Outcome::Fallback(why) => {
                         info!("output job {}: not pasting ({why}), typing instead", job.id);
-                        return self.write(job, cfg, Route::Keyboard, terminal, aim, kbd);
+                        let typed = self.write(job, cfg, Route::Keyboard, terminal, aim, kbd);
+                        self.keys_sent = Some((aim.window, Instant::now()));
+                        return typed;
                     }
                 }
             }
@@ -693,19 +714,6 @@ impl Worker {
                 return Ok(Done::Failed(PANEL_OPEN.into()));
             }
             match p {
-                Piece::Text(t) if route == Route::InputMethod => {
-                    for part in output::split_bytes(t, COMMIT_BYTES) {
-                        if self.stopped(job.id) {
-                            return Ok(Done::Stopped);
-                        }
-                        // Feld noch aktiv? (ein Fokuswechsel deaktiviert die Eingabemethode)
-                        self.wl.pump(Instant::now())?;
-                        if !self.wl.im_state().0 {
-                            return Ok(Done::Failed(FOCUS_MOVED.into()));
-                        }
-                        self.wl.im_commit(part)?;
-                    }
-                }
                 Piece::Text(t) => {
                     let segs = keymap::segments(t).ok_or("text has control characters")?;
                     for (map, part) in segs {

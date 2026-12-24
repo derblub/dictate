@@ -1638,6 +1638,23 @@ use the documented diagnosis request before the diagnosis leaves.
 
 Two pull requests: fixes (this section's first list), then the download of the Parakeet encoder out of the daemon.
 
+- **Text with line breaks (24.12.2026, after the review):** one commit through the input method, so decision 11 ("clipboard
+  untouched") stands. Measured in a nested niri with throwaway profiles (short text, blank lines, leading and trailing break,
+  150 lines): order right, nothing submitted.
+
+  | Program | One commit with line breaks |
+  |---|---|
+  | GTK 4 text view, Qt 6.12 `QPlainTextEdit` and `QTextEdit` | exact, no key |
+  | Chromium 159: `textarea`, `contenteditable`, Quill 2.0.3, Slate 0.148, Lexical 0.54, ProseMirror 1.45, CodeMirror 6 | exact (plain `contenteditable`: same lines as after a paste), no key |
+  | Firefox 162: the same fields | exact except Quill, which joins the lines (`onetwo`); a paste is right there |
+  | single-line fields | browsers turn the break into a space, GTK and Qt keep it; nothing submitted |
+  | commit of one `\n` alone | Chromium: a press of Enter (`keypress`), so breaks alone stay Shift+Return |
+
+  Real chat programs (Slack, Discord) were not measured; Quill and Slate are the public editors they are known to build on.
+  Pasting stays for fields without an input method and for Firefox (`loses_line_breaks`).
+- **Paste path (24.12.2026):** the old clipboard comes back only after a fetch (`clip.rs`). Before: old content in the field
+  with a history that reads twice and a field busy for 1.5 s, and with a field that hangs for 7 s; both cases are in
+  `tests/wayland/order.sh`. What remains is named at the top of `clip.rs`.
 - **Fixes (24.12.2026):** a text with line breaks takes one way (`tests/wayland/order.sh`: on `main` a busy field got the
   wrong order in 5 of 5 runs, also when niri answered in time); `RestartMode=direct` in `dictate.service`; notices that
   name a missing program; the key of `V` carries no other character.
