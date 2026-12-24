@@ -279,6 +279,54 @@ fn a_change_by_hand_survives_the_next_set_config() {
     assert_eq!(serde_json::to_value(Config::load(Some(&base)).unwrap()).unwrap()["typing"], now["typing"]);
 }
 
+/// A change by hand that `reload` has taken over stays when a window saves that still shows the older state: the window sends
+/// the state it started from along with its settings.
+#[test]
+fn an_older_window_does_not_undo_a_change_by_hand() {
+    let h = Harness::start_with_file(rich());
+    let base = PathBuf::from(h.req(r#"{"cmd":"get_config"}"#)["path"].as_str().unwrap());
+    rich().save(&base).unwrap();
+    assert_eq!(h.req(r#"{"cmd":"reload"}"#)["ok"], true);
+    let shown = h.req(r#"{"cmd":"get_config"}"#)["config"].clone();
+    let text = std::fs::read_to_string(&base).unwrap();
+    std::fs::write(&base, text.replacen("delay_ms = 7", "delay_ms = 9", 1)).unwrap();
+    assert_eq!(h.req(r#"{"cmd":"reload"}"#)["ok"], true);
+    let mut typing = shown["typing"].clone();
+    typing["trailing_space"] = (!typing["trailing_space"].as_bool().unwrap()).into();
+    let request = |base: serde_json::Value| serde_json::json!({"cmd": "set_config", "config": {"typing": typing}, "base": base}).to_string();
+    let r = h.req(&request(serde_json::json!({"typing": shown["typing"]})));
+    assert_eq!(r["ok"], true, "{r}");
+    let now = h.req(r#"{"cmd":"get_config"}"#)["config"].clone();
+    assert_eq!((&now["typing"]["delay_ms"], &now["typing"]["trailing_space"]), (&9.into(), &typing["trailing_space"]));
+    assert_eq!(Config::load(Some(&base)).unwrap().typing.delay_ms, 9);
+    // a request without the older state replaces the section, as before
+    assert_eq!(h.req(&request(serde_json::Value::Null))["ok"], true);
+    assert_eq!(h.req(r#"{"cmd":"get_config"}"#)["config"]["typing"], typing);
+}
+
+/// A lost `ai.toml` neither lets dictation write AI settings into the old file nor stops the saving of its own.
+#[test]
+fn dictation_saves_next_to_a_lost_ai_file() {
+    let h = Harness::start_with_file(rich());
+    let base = PathBuf::from(h.req(r#"{"cmd":"get_config"}"#)["path"].as_str().unwrap());
+    rich().save(&base).unwrap();
+    let set = ConfigSet::of(&base);
+    set.update(File::Ai, |_| Ok(()), |_| Ok(())).unwrap();
+    std::fs::remove_file(set.path(File::Ai).unwrap()).unwrap();
+    let ai = |text: &str| toml::from_str::<toml::Table>(text).unwrap()["ai"].clone();
+    let before = ai(&std::fs::read_to_string(&base).unwrap());
+    for reload in [false, true] {
+        if reload {
+            assert_eq!(h.req(r#"{"cmd":"reload"}"#)["ok"], true);
+        }
+        let r = h.req(&serde_json::json!({"cmd": "set_config", "config": {"threads": 6 + u32::from(reload)}}).to_string());
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(ai(&std::fs::read_to_string(&base).unwrap()), before, "the old section stays as it is");
+        let r = h.req(r#"{"cmd":"set_config","config":{"ai":{"provider":"openai","model":"x"}}}"#);
+        assert!(r["ok"] == false && r["error"].as_str().unwrap().contains("ai.toml is missing"), "{r}");
+    }
+}
+
 /// Without `ai.toml` next to `dictate.toml` a change of the AI settings names the file they belong in, not the old one.
 #[test]
 fn a_refused_change_never_points_to_the_old_file() {

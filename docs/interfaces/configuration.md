@@ -17,6 +17,11 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
 
 - **One rule for every reader:** a key comes from its new file if that file exists, otherwise from its section in
   `config.toml`. Without new files everything is as before. No program creates the new files on its own.
+- **A lost `ai.toml` is no way back:** if a program has written `ai.toml` and the file is gone, no program reads the section
+  `[ai]` of `config.toml`, which may name another provider. Every call to a provider then fails with a message that names the
+  missing file; what needs no AI goes on. The next save of AI settings starts from the defaults. The mark is the lock
+  file `ai.toml.lock`, which is not empty any more once the file was written: whoever wants the old section back deletes both
+  files. An `ai.toml` made by hand counts from the first save by a program on.
 - Every new file starts with `schema_version = 2`; a file without it or with another number is refused.
 - A few keys moved to another name: `actions.model`, `palette.model` and `diagnose.model` are `[ai] model` in the file of
   the tool; `features.actions` is `enabled` in `actions.toml`; `actions.terminal_classes` is `typing.terminal_classes` in
@@ -37,7 +42,7 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
 
 ## Writing
 
-- A writer takes the lock `<file>.lock` next to the file (it stays there, empty), reads the file again under the lock,
+- A writer takes the lock `<file>.lock` next to the file (it stays there, with a short note from the first write on), reads the file again under the lock,
   changes only its own keys, checks the result as the readers do and replaces the file in one step (mode 0600). Two windows
   at once lose nothing of each other. A lock held for more than five seconds is an error, and nothing is written.
 - A file that is a symbolic link is not written.
@@ -45,8 +50,14 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   stays there as it is.
 - Dictation does not depend on what the window of a tool saves in `ai.toml`: a profile may name a mode that is gone (the text
   stays as dictated), and a model of a tool that the server does not offer blocks only a change of the AI settings.
-- `set_config` replaces only the sections that the request names; the settings window sends only those its user changed.
-  Without a daemon the window reads the file again and writes only the changed fields.
+- `set_config` replaces only the sections that the request names; the settings window sends only those its user changed. With
+  the optional object `base`, the same sections as the client had read them, only the fields that differ between the two
+  change. So a change made by hand and taken over with `reload` stays, also if an open window still shows the older state.
+- Without a daemon the window reads the file again and writes only the changed fields. If the file has a mistake, it writes
+  nothing and names the mistake. If the file is gone since the window read it, the window writes all of its settings to
+  `config.toml`; if `dictate.toml` is gone, it writes nothing and says so.
+- Switching a use of AI off is always possible, also while a model does not fit the server. Together with another change of the
+  AI settings, everything is checked.
 - Once `dictate.toml` exists, dictation reads it again under the lock before it saves and writes only the fields that the
   request changes (a list is one field). A change made by hand without a `reload` stays and takes effect with the save. If the
   file has a mistake, nothing is written and the answer names it. With `config.toml` alone the settings in effect are written.

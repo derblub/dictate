@@ -2150,7 +2150,8 @@ impl Core {
         }
     }
 
-    fn set_config(&mut self, patch: Value) -> Reply {
+    /// `known`: the sections of `patch` as the client had read them ([`Request::SetConfig`]).
+    fn set_config(&mut self, patch: Value, known: Option<Value>) -> Reply {
         // Schlüssel der obersten Ebene ersetzen die bisherigen ganz, fehlende bleiben wie sie sind
         let mut base = self.desired().to_json();
         let (Some(obj), Value::Object(p)) = (base.as_object_mut(), patch) else {
@@ -2160,6 +2161,11 @@ impl Core {
         let legacy = (!p.contains_key("typing")).then(|| p.get("trailing_space").cloned()).flatten();
         for (k, v) in p {
             if k != "trailing_space" {
+                // only what the client has changed: something else may have changed the section since it read it
+                let v = match (known.as_ref().and_then(|known| known.get(&k)), obj.remove(&k)) {
+                    (Some(before), Some(now)) => crate::config::merge_changes(before, &v, now),
+                    _ => v,
+                };
                 obj.insert(k, v);
             }
         }
@@ -2373,7 +2379,7 @@ impl Core {
                 r
             }
             Request::GetConfig => self.get_config(),
-            Request::SetConfig(v) => self.set_config(v),
+            Request::SetConfig { config, base } => self.set_config(config, base),
             Request::Reload => self.reload(),
             Request::History { limit, query } => {
                 let entries =
@@ -2810,7 +2816,7 @@ fn read_limited_line(r: &mut BufReader<UnixStream>) -> std::io::Result<Line> {
 /// `pal_ask` (bis [`MAX_PAL_RESOLVE_LINE`]) zulässig.
 fn check_size(line: &str, req: &Request) -> bool {
     line.len() <= MAX_LINE
-        || matches!(req, Request::SetConfig(_))
+        || matches!(req, Request::SetConfig { .. })
         || (matches!(req, Request::ActGrab { .. }) && line.len() <= MAX_ACT_GRAB_LINE)
         || (matches!(req, Request::PalResolve { .. } | Request::PalAsk { .. }) && line.len() <= protocol::MAX_PAL_RESOLVE_LINE)
 }

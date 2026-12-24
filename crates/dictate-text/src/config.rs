@@ -42,6 +42,7 @@ pub fn load(path: &Path) -> Result<AiCfg, String> {
     let set = ConfigSet::of(path);
     let c = set.compose(Reader::Text)?;
     let mut ai = from_table(&c.doc, &|key| c.line_of(key)).map_err(|e| format!("{}: {e}", set.home_of(&e).display()))?;
+    ai.off = c.ai_off;
     if !c.text_model.trim().is_empty() {
         ai.model = c.text_model;
     }

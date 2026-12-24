@@ -175,6 +175,7 @@ impl Config {
         let set = ConfigSet::of(path);
         let composed = set.compose(Reader::Actions)?;
         let mut c = Config::from_table(&composed.doc, &|key| composed.line_of(key)).map_err(|e| format!("{}: {e}", set.home_of(&e).display()))?;
+        c.ai.off = composed.ai_off.clone();
         if composed.has(File::Palette) {
             // the palette has a file of its own now: its two sources use the model of this program (decision D7)
             c.palette.model = c.actions.model.clone();

@@ -386,6 +386,67 @@ impl Programs {
     }
 }
 
+/// `ai.toml` was written once and is gone: every program says so, and nothing goes to the provider of the old file, which may
+/// be a cloud. What needs no AI goes on.
+#[test]
+fn a_lost_ai_file_turns_the_ai_off() {
+    let dir = daemon_common::temp_dir();
+    let no = || Arc::new(AtomicBool::new(false));
+    let (old, new) = (ai_server(no()), ai_server(no()));
+    let programs = Programs::start(dir.path());
+    let set = ConfigSet::of(&programs.base);
+    let text = format!(
+        "[features]\nai = true\nactions = true\n[palette]\nproject_roots = [\"{}\"]\n[diagnose]\nenabled = true\n[ai]\nendpoint = \"{}\"\nmodel = \"m\"\n",
+        dir.path().join("home").display(),
+        old.url
+    );
+    // the server names a program that does not exist, so this error comes after its answer
+    let answered = [r#""pal_ask" {"error":"No match for an application","ok":false}"#];
+    assert_eq!(programs.work(&text, "clean"), answered);
+    let before = old.requests().len();
+    assert!(before >= 5, "every program asks the old server: {before}");
+
+    // as the window of a tool does it: one key in the file as it is, or as it starts
+    let change = |key: &str, value: &str| {
+        set.update(
+            File::Ai,
+            |doc| {
+                let others: String = doc.to_string().lines().filter(|l| !l.starts_with(&format!("{key} ="))).map(|l| format!("{l}\n")).collect();
+                *doc = format!("{others}{key} = \"{value}\"\n").parse().unwrap();
+                Ok(())
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+    };
+    change("endpoint", &new.url);
+    let split = |f: File| std::fs::write(set.path(f).unwrap(), toml::to_string(&set.seed(f).unwrap()).unwrap()).unwrap();
+    for own_file in [false, true] {
+        if own_file {
+            split(File::Dictate);
+        }
+        assert_eq!(programs.work(&text, "clean"), answered);
+        let asked = new.requests().len();
+        assert!(asked >= 5 && old.requests().len() == before, "every program asks the new server: {asked}");
+        std::fs::remove_file(set.path(File::Ai).unwrap()).unwrap();
+        let errors = programs.work(&text, "clean");
+        assert_eq!((old.requests().len(), new.requests().len()), (before, asked), "nothing goes out");
+        for cmd in ["rewrite", "act_grab", "pal_ask", "diag_send"] {
+            let e = errors.iter().find(|e| e.starts_with(&format!("\"{cmd}\""))).unwrap_or_else(|| panic!("{cmd}: {errors:?}"));
+            assert!(e.contains("ai.toml is missing"), "{e}");
+        }
+        assert!(!errors.iter().any(|e| e.starts_with("\"diag_collect\"")), "the report needs no AI: {errors:?}");
+        let mut none = Vec::new();
+        programs.ask(2, json!({"cmd": "pal_resolve", "input": "something"}), &mut none);
+        assert_eq!(none, [""; 0], "the palette itself needs no AI");
+        assert!(Config::load(Some(&programs.base)).unwrap().ai.endpoint.is_empty(), "dictation does not see the old section either");
+        // the first change afterwards starts from nothing of the old file
+        change("endpoint", &new.url);
+        assert!(!std::fs::read_to_string(set.path(File::Ai).unwrap()).unwrap().contains(&old.url));
+        change("model", "m");
+    }
+}
+
 /// The key in every place where the programs accept it, and where they do not: they work with that configuration, against a
 /// server that refuses with the name of the model in its text and against one that answers.
 #[test]

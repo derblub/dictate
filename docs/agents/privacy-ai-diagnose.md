@@ -24,6 +24,9 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
   `dictate_ai_config::shown_name` (am Feld `shown_mode`), Fehler von serde nur über `refused`. Eine unbekannte Einstellung wird
   nie genannt, nur Abschnitt, Zeile und der wahrscheinlich gemeinte Name (`unknown_key`). Die Werkzeuge lesen ihre Abschnitte
   über `dictate_ai_config::section` und melden wortgleich mit dem Diktat (`tests/*_config_agreement.rs`).
+- Fehlt eine einmal geschriebene `ai.toml` (`ConfigSet::lost`, Merkmal ist der Inhalt von `ai.toml.lock`), gilt nie der alte
+  Abschnitt `[ai]`: Wer die Konfiguration liest, übernimmt `Composed::ai_off` nach `AiCfg::off`, und `dictate_ai` lehnt damit
+  jeden Aufruf ab. Ein neuer Leser muss das auch tun.
 - Dasselbe gilt für das Log auf jeder Stufe: kein Modellname der KI, kein Name eines eigenen Modus (`mode_for_log`), kein
   Projektordner, kein Pfad aus `api_key_file`. Ausnahme ist das Diktat mit Sprachmodell und Mikrofon (aus einer Liste gewählt).
 

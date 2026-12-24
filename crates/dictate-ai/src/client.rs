@@ -594,7 +594,14 @@ pub struct Target {
     pub base: String,
 }
 
+/// No call at all while the settings are lost ([`AiCfg::off`]).
+fn check_on(cfg: &AiCfg) -> Result<(), AiError> {
+    cfg.off.as_ref().map_or(Ok(()), |why| Err(AiError::other(why)))
+}
+
+/// The server of `cfg`. Every call to a provider starts here.
 pub fn resolve(cfg: &AiCfg) -> Result<Target, AiError> {
+    check_on(cfg)?;
     cfg.check_endpoint().map_err(|m| AiError::other(format!("ai.endpoint {m}")))?;
     let (protocol, base) = cfg.resolved();
     Ok(Target { provider: Provider::parse(&protocol)?, base })
@@ -1005,6 +1012,8 @@ pub fn rewrite_as(cfg: &AiCfg, model: &str, mode: &str, text: &str, cancel: Opti
 
 /// Gemeinsamer Teil von [`rewrite_with`] und [`rewrite_as`]; Texte kommen in keine Logzeile, nur Zeichenzahlen.
 fn rewrite_impl(cfg: &AiCfg, model: &str, mode: &str, text: &str, cancel: Option<&CancelFlag>) -> Result<String, AiError> {
+    // before the mode: with the settings the modes of the user are gone, too
+    check_on(cfg)?;
     let system = cfg.mode_prompt(mode).ok_or_else(|| AiError::other(format!("unknown mode \"{}\"", dictate_ai_config::shown_name(mode))))?;
     let shape = shape(mode);
     let len = text.chars().count().max(1);

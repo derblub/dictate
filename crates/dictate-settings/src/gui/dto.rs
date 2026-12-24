@@ -511,6 +511,12 @@ impl Settings {
         now
     }
 
+    /// The request that saves `self`: the changed sections, and the same ones as this window had read them (`base`), so that
+    /// the daemon keeps what something else has changed in them since.
+    pub fn request(&self, saved: &Settings) -> Value {
+        serde_json::json!({"cmd": "set_config", "config": self.changes(saved), "base": saved.changes(self)})
+    }
+
     /// Wählt das KI-Preset `id` (aus `config::AI_PRESETS`). Ein anderer Anbieter ist ein anderer Server: Endpoint leer
     /// (Basis des Presets), Schlüsseldatei leer (ein Schlüssel gehört zu einem Anbieter) und Modelle (`ai.model`,
     /// `ai.mode_models`, `actions.model`, `diagnose.model`, `palette.model`) nur, wenn der neue Server sie sicher anbietet (`AiCfg::serves_model`), sonst
@@ -579,6 +585,19 @@ mod tests {
         assert_eq!(out["future_key"]["a"], 1);
         assert_eq!(out["ai"]["modes"]["b"], "x");
         assert!(out.get("trailing_space").is_none());
+    }
+
+    #[test]
+    fn a_request_carries_the_sections_as_they_were_read() {
+        let saved = Settings::from_value(json!({"typing": {"delay_ms": 7}, "threads": 4})).unwrap();
+        let mut s = saved.clone();
+        (s.typing.delay_ms, s.threads) = (9, 5);
+        let r = s.request(&saved);
+        assert_eq!((&r["config"]["typing"]["delay_ms"], &r["base"]["typing"]["delay_ms"]), (&json!(9), &json!(7)));
+        assert_eq!((&r["config"]["threads"], &r["base"]["threads"]), (&json!(5), &json!(4)));
+        for part in ["config", "base"] {
+            assert_eq!(r[part].as_object().unwrap().len(), 2, "{part}: only the changed sections");
+        }
     }
 
     #[test]
