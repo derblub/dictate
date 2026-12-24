@@ -877,6 +877,11 @@ class StartStopTest(unittest.TestCase):
         self.assertIn("wrong: :8447 does not proxy", self.out.getvalue())
 
     def test_a_change_to_another_entry_while_waiting_is_reported(self):
+        # a slow machine: the start takes longer than any time a test could guess
+        resolve = rs.resolve_peer
+        slow = mock.patch.object(rs, "resolve_peer", side_effect=lambda peer: (time.sleep(0.8), resolve(peer))[1])
+        slow.start()
+        self.addCleanup(slow.stop)
         self.person_runs("serve", "--yes", "--https=9001", "off", after=0.2)
         self.publish(after=0.6)
         self.assertEqual(rs.command_start(self.kit, LOGIN, PEER, self.socket_path, wait_seconds=10), 1)

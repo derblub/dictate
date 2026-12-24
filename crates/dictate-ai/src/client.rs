@@ -2258,6 +2258,43 @@ data: {\"type\":\"message_stop\"}\n\ndata: {\"type\":\"content_block_delta\",\"d
         assert_eq!(without(&format!("model {hex}-suffix for {hex}"), &both), "model (not shown) for (not shown)");
     }
 
+    /// Servers also shorten a key at the front or on both sides. Every piece of it from eight characters on goes, in every form; the
+    /// name of a model counts only from its beginning, so that other names stay readable.
+    #[test]
+    fn no_piece_of_the_key_stays() {
+        let key = concat!("sk", "-PIECEa1B2c3D4e5F6g7H8i9J0kKlLmMnNoOpPqQ");
+        let sent = sent_values(&Provider::OpenAi.headers(Some(key)), Some(&serde_json::json!({"model": "claude-opus-5-6"})));
+        let shown = |text: &str| without(text, &sent);
+        let n = key.len();
+        for (from, to) in [(11, 31), (n - 20, n), (n - 14, n), (n - 8, n), (3, 11), (1, n)] {
+            let piece = &key[from..to];
+            assert_eq!(shown(&format!("key sk***{piece}, sorry")), "key sk***(not shown), sorry", "{from}..{to}");
+            assert_eq!(shown(&format!("...{}...", piece.to_uppercase())), "...(not shown)...");
+            let (a, b) = piece.split_at(4);
+            for form in [
+                format!("{a}\n  {b}"),
+                format!("{a}\u{200b}{b}"),
+                format!("{a}&shy;{b}"),
+                format!("{a}%0A{b}"),
+                format!("{a}\\u{:04x}{}", b.as_bytes()[0], &b[1..]),
+            ] {
+                assert_eq!(shown(&format!("<{form}>")), "<(not shown)>", "{form:?}");
+            }
+        }
+        // two pieces that overlap or touch leave nothing between them, two apart keep what is between them
+        assert_eq!(shown(&format!("{}{}", &key[5..20], &key[12..30])), "(not shown)");
+        assert_eq!(shown(&format!("{} or {}", &key[5..20], &key[12..30])), "(not shown) or (not shown)");
+        // the last four characters, which servers show on purpose, stay
+        assert_eq!(shown(&format!("...{}", &key[n - 4..])), format!("...{}", &key[n - 4..]));
+        assert_eq!(shown("no opus-5-6 here"), "no opus-5-6 here");
+        // 16 KiB of text that is hard to tell apart from a long key
+        let long = "aB3".repeat(700);
+        let text = "aB".repeat(8192);
+        let t = Instant::now();
+        without(&text, &sent_values(&Provider::OpenAi.headers(Some(&long)), None));
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    }
+
     #[test]
     fn client_text_never_carries_server_text() {
         let quoted = AiError::Http { code: 400, message: "bad input: quoted-marker".into() };

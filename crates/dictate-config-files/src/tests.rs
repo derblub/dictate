@@ -266,6 +266,14 @@ fn links_are_never_followed_for_writing() {
     symlink(&target, d.join("ai.toml.lock")).unwrap();
     assert!(s.update(File::Ai, |d| set_key(d, "a", 1), |_| Ok(())).unwrap_err().contains("ai.toml.lock is a link"));
     assert!(!target.exists() && !p.exists());
+    // the way out takes the mark away: the message says before what holds then, but only where that is so
+    let e = |file| s.update(file, |d| set_key(d, "a", 1), |_| Ok(())).unwrap_err();
+    assert!(e(File::Ai).contains("Until the next save the old section [ai] of config.toml with its provider holds again"), "{}", e(File::Ai));
+    std::fs::write(&p, "schema_version = 2\n").unwrap();
+    assert!(e(File::Ai).contains("Delete it") && !e(File::Ai).contains("[ai]"), "{}", e(File::Ai));
+    std::fs::remove_file(&p).unwrap();
+    symlink(&target, d.join("text.toml.lock")).unwrap();
+    assert!(e(File::Text).contains("Delete it") && !e(File::Text).contains("[ai]"), "{}", e(File::Text));
 }
 
 #[test]
