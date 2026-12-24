@@ -115,6 +115,33 @@ pub fn bullets(ui: &mut Ui, lines: &[&str]) {
     });
 }
 
+/// A list of texts, each with a button that removes it. `bad`: the entry has a mistake.
+pub fn list(ui: &mut Ui, id: &str, items: &mut Vec<String>, add: &str, bad: impl Fn(usize) -> bool) {
+    at(ui, id, |ui| {
+        let mut remove = None;
+        for (i, item) in items.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                // the button stays in a narrow window
+                let r = mono_edit(ui, item, bad(i), (ui.available_width() - 100.0).clamp(120.0, 400.0));
+                layout_log::note(ui, || format!("{id}[{i}]"), &r);
+                let r = link_button(ui, "Remove");
+                layout_log::note(ui, || format!("{id}[{i}].remove"), &r);
+                if r.clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            items.remove(i);
+        }
+        let r = secondary_button(ui, add);
+        layout_log::note(ui, || format!("{id}.add"), &r);
+        if r.clicked() {
+            items.push(String::new());
+        }
+    });
+}
+
 /// A row of a table of keys: the key and what it does.
 pub fn key_row(ui: &mut Ui, key: &str, what: &str) {
     hairline(ui);

@@ -30,7 +30,7 @@
 use crate::file::{self, Known, SaveError};
 use crate::form::{Form, Unit};
 use crate::net::{Msg, Net};
-use crate::own::{Own, Page};
+use crate::own::{Answers, Own, Page};
 use crate::parts::note;
 use crate::{ai_page, Tool};
 use dictate_ai_config::is_key_path;
@@ -59,6 +59,8 @@ pub struct Test {
 pub struct Requests {
     pub models: bool,
     pub test: bool,
+    /// A request to the program of the tool
+    pub call: Option<&'static str>,
 }
 
 /// The page in view, for a tool that has one of its own beside the AI settings.
@@ -94,6 +96,7 @@ pub struct State {
     pub status: Status,
     pub models: Result<Vec<String>, String>,
     pub test: Test,
+    pub answers: Answers,
 }
 
 impl State {
@@ -117,6 +120,7 @@ impl State {
             status: Status::None,
             models: Err(String::new()),
             test: Test::default(),
+            answers: Answers::new(),
         };
         s.read();
         s
@@ -260,10 +264,25 @@ impl State {
     pub fn page(&mut self, ui: &mut Ui, ask: &mut Requests) {
         let Some(own) = self.own.as_mut().filter(|_| self.tab == Tab::Own) else { return ai_page::show(self, ui, ask) };
         let (ai, form) = (self.form.cfg(), &mut self.form);
-        let mut page = Page { values: &mut form.own, model: &mut form.own_model, ai, models: &self.models, error: self.error.as_ref(), open_ai: false };
+        let mut page = Page {
+            values: &mut form.own,
+            saved: &self.base.own,
+            model: &mut form.own_model,
+            ai,
+            models: &self.models,
+            error: self.error.as_ref(),
+            open_ai: false,
+            call: None,
+            answers: &self.answers,
+        };
         own.show(ui, &mut page);
-        if page.open_ai {
+        let (open_ai, call) = (page.open_ai, page.call);
+        if open_ai {
             self.tab = Tab::Ai;
+        }
+        if let Some(cmd) = call {
+            self.answers.insert(cmd, None);
+            ask.call = call;
         }
     }
 
@@ -282,6 +301,7 @@ impl State {
                 self.test.busy = false;
                 self.test.output = Some(r);
             }
+            Msg::Called(cmd, r) => drop(self.answers.insert(cmd, Some(r))),
             Msg::Reloaded(Some(Err(m))) => self.status = Status::Err(format!("Saved, but dictation did not take it over: {m}")),
             Msg::Reloaded(_) => {}
         }
@@ -352,6 +372,9 @@ impl App {
         self.state.page(ui, &mut ask);
         if ask.models {
             self.net.models();
+        }
+        if let Some(cmd) = ask.call {
+            self.net.call(self.state.tool.program, cmd);
         }
         if ask.test {
             let ai = self.state.base.cfg();

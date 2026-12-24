@@ -242,7 +242,8 @@ impl Window {
         self.time += 1.5; // what stays that long is a step for undo
         let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(860.0, 6000.0)));
         let input = egui::RawInput { screen_rect, time: Some(self.time), events, focused: true, ..Default::default() };
-        let full = self.ctx.clone().run_ui(input, |ui| ai_page::show(s, ui, &mut Requests::default()));
+        let mut full = self.ctx.clone().run_ui(input, |ui| ai_page::show(s, ui, &mut Requests::default()));
+        full.textures_delta.clear();
         let mut label = None;
         self.frame.clear();
         full.shapes.iter().for_each(|c| collect(&c.shape, &mut label, &mut self.frame));

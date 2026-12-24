@@ -24,8 +24,8 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! What a settings window asks other programs: the model list and the test of `dictate-text`, and the daemon to read the
-//! changed file. One thread and one connection per request; the answer wakes the window. The window itself reaches no
+//! What a settings window asks other programs: the model list and the test of `dictate-text`, what a page wants of its own
+//! program, and the daemon to read the changed file. One thread and one connection per request; the answer wakes the window. The window itself reaches no
 //! provider and reads no key.
 
 use dictate_config_files::{ConfigSet, OLD_NAME};
@@ -39,6 +39,8 @@ use std::time::Duration;
 pub enum Msg {
     Models(Result<Vec<String>, String>),
     Test(Result<String, String>),
+    /// The program of the tool has answered the request of this name
+    Called(&'static str, Result<(), String>),
     /// Dictation took the saved settings over, or why not. `None`: it does not run, or runs with other files.
     Reloaded(Option<Result<(), String>>),
 }
@@ -61,15 +63,20 @@ impl Net {
     }
 
     pub fn models(&self) {
-        self.spawn(|set| Msg::Models(text_tool(set, json!({"cmd": "ai_models"}), Duration::from_secs(15)).map(|v| names(&v))));
+        self.spawn(|set| Msg::Models(tool(set, "dictate-text", json!({"cmd": "ai_models"}), Duration::from_secs(15)).map(|v| names(&v))));
     }
 
     /// `limit_ms` is the AI timeout of the mode, after which `dictate-text` answers itself.
     pub fn test(&self, mode: String, text: String, limit_ms: u64) {
         self.spawn(move |set| {
-            let r = text_tool(set, json!({"cmd": "ai_test", "mode": mode, "text": text}), Duration::from_millis(limit_ms + 2000));
+            let r = tool(set, "dictate-text", json!({"cmd": "ai_test", "mode": mode, "text": text}), Duration::from_millis(limit_ms + 2000));
             Msg::Test(r.map(|v| v["text"].as_str().unwrap_or_default().to_string()))
         });
+    }
+
+    /// A request without fields to `program`, the tool of this window.
+    pub fn call(&self, program: &'static str, cmd: &'static str) {
+        self.spawn(move |set| Msg::Called(cmd, tool(set, program, json!({ "cmd": cmd }), Duration::from_secs(10)).map(drop)));
     }
 
     pub fn reload(&self) {
@@ -92,28 +99,26 @@ fn same(a: &Path, b: &Path) -> bool {
     a == b || a.file_name() == b.file_name() && b.file_name().is_some_and(|n| n == OLD_NAME) && real(a).is_some() && real(a) == real(b)
 }
 
-fn text_tool(set: &ConfigSet, mut req: Value, wait: Duration) -> Result<Value, String> {
-    let sock = socket_for(std::env::var_os("DICTATE_TEXT_SOCKET"), std::env::var_os("XDG_RUNTIME_DIR"), "dictate-text.sock").map_err(|e| {
-        String::from(match e {
-            SocketErr::RelativeOverride => "DICTATE_TEXT_SOCKET must be an absolute path",
-            SocketErr::NoRuntimeDir => "XDG_RUNTIME_DIR is not set",
-        })
+/// Asks `program` over its socket, `dictate-text.sock` or the one that `DICTATE_TEXT_SOCKET` names.
+fn tool(set: &ConfigSet, program: &str, mut req: Value, wait: Duration) -> Result<Value, String> {
+    let variable = format!("{}_SOCKET", program.replace('-', "_").to_uppercase());
+    let sock = socket_for(std::env::var_os(&variable), std::env::var_os("XDG_RUNTIME_DIR"), &format!("{program}.sock")).map_err(|e| match e {
+        SocketErr::RelativeOverride => format!("{variable} must be an absolute path"),
+        SocketErr::NoRuntimeDir => "XDG_RUNTIME_DIR is not set".into(),
     })?;
     // the program of the session refuses when it reads other files than this window edits; one named by the variable is the
     // choice of the caller
     if let Socket::Session(_) = sock {
         req["config"] = json!(set.base());
     }
-    let v = exchange_as(sock.path(), &req, wait, None, dictate_socket::own_uid(), None).map_err(|e| {
-        String::from(match e {
-            ClientErr::Missing => "dictate-text.socket is not enabled (systemctl --user enable --now dictate-text.socket)",
-            ClientErr::NotRunning => "dictate-text does not run (systemctl --user restart dictate-text.socket)",
-            ClientErr::NoAnswer => "dictate-text did not answer in time",
-            ClientErr::OtherUser => "the socket of dictate-text belongs to another user, nothing was sent",
-            ClientErr::OtherConfig => "dictate-text reads other configuration files than this window",
-            ClientErr::Cancelled => "cancelled",
-            ClientErr::Other(m) => return m,
-        })
+    let v = exchange_as(sock.path(), &req, wait, None, dictate_socket::own_uid(), None).map_err(|e| match e {
+        ClientErr::Missing => format!("{program}.socket is not enabled (systemctl --user enable --now {program}.socket)"),
+        ClientErr::NotRunning => format!("{program} does not run (systemctl --user restart {program}.socket)"),
+        ClientErr::NoAnswer => format!("{program} did not answer in time"),
+        ClientErr::OtherUser => format!("the socket of {program} belongs to another user, nothing was sent"),
+        ClientErr::OtherConfig => format!("{program} reads other configuration files than this window"),
+        ClientErr::Cancelled => "cancelled".into(),
+        ClientErr::Other(m) => m,
     })?;
     ok(v)
 }

@@ -94,7 +94,9 @@ pub(crate) fn drawn(s: &mut State) -> String {
     let mut out = String::new();
     for _ in 0..2 {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(860.0, 6000.0))), ..Default::default() };
-        let full = ctx.run_ui(input, |ui| s.page(ui, &mut Default::default()));
+        let mut full = ctx.run_ui(input, |ui| s.page(ui, &mut Default::default()));
+        // nothing is painted here; egui insists on it in a debug build
+        full.textures_delta.clear();
         out.clear();
         full.shapes.iter().for_each(|c| collect(&c.shape, &mut out));
     }
