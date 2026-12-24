@@ -1718,6 +1718,43 @@ Two pull requests: fixes (this section's first list), then the download of the P
 - **Risk:** migration and four page moves in one block; split into 12a (migration) and 12b (settings windows) before
   starting if the preflight estimate passes 1,500 changed lines.
 - **Rules:** never touch the real `~/.config/dictate/config.toml`; tests use `--config` and temporary directories.
+- **Preflight (24.12.2026): five pull requests, about 7,800 changed lines** (the four pages alone are 1,517 lines). The command
+  comes after the windows: if a user could apply the migration earlier, the tool pages of `dictate-settings` would have no
+  file left that they may write. Until 12d nothing creates a new file, so `main` behaves as before after every merge.
+
+  | Part | Content | Lines, about |
+  |---|---|---:|
+  | 12a | File set and its rules, readers of the new files in all programs, `ai.toml` with the locked writer, `dictate.toml` in the daemon | 1,400 |
+  | 12b | Frame of the tool windows, shared AI page, `dictate-text settings`; the AI page leaves `dictate-settings` | 1,500 |
+  | 12c | `dictate-actions settings`, `dictate-palette settings`, `dictate-diagnose settings`; their pages leave (about 1,200 lines only move) | 2,500 |
+  | 12d | `dictate config migrate` (`--preview`, `--apply`, `--rollback`), preview and apply button in the settings window | 1,500 |
+  | 12e | Tool sections opaque in `dictate-config`, `dictate-ui` and `dictate-settings` deny `dictate-ai-config` (planted-edge check) | 900 |
+
+- **One rule for every reader:** the value comes from the new file if that file exists, otherwise from its section in the old
+  `config.toml`. So a user who never migrates loses nothing: a tool window saves its own new file, only when the user
+  saves, filled from the old section, and never writes the old file.
+- **File set:** the new files stand next to the file named `config.toml`. `--config FILE` with any other file name stays one
+  file with all sections. The field `config` of the requests keeps naming `config.toml`, as the name of the set.
+- **One home per key:**
+
+  | Old key | New home | Also read by |
+  |---|---|---|
+  | `ai.*` (server, key path, default model, modes, `mode_models`, `formality`, `timeout_ms`, `default_mode`) | `ai.toml`, same keys at the top level | all tools; dictation reads the mode names, `default_mode` and `timeout_ms` |
+  | `actions.*`, `palette.*`, `diagnose.*` | `actions.toml`, `palette.toml`, `diagnose.toml`, same keys at the top level | – |
+  | `actions.model`, `palette.model`, `diagnose.model` | `[ai] model` of the tool's file | – |
+  | `features.actions` | `enabled` in `actions.toml` | – |
+  | `actions.terminal_classes` | `typing.terminal_classes` in `dictate.toml` (dictation needs it without the text actions) | text actions |
+  | `language` | `dictate.toml` | text actions (answer language when their own is empty) |
+  | `palette.enabled`, `diagnose.enabled` | `palette.toml`, `diagnose.toml` | text actions, palette (D8) |
+  | everything else | `dictate.toml`, unchanged | – |
+
+  Dictation and a tool read a switch of another program only where they read it in the old file today, read-only.
+  `text.toml` holds only the model override. With `palette.toml` present the text actions answer `ask` and
+  `explain_clipboard` with their own model (D7).
+- **Windows (proposal for 12b):** the policy denies `egui`, `eframe` and `wayland-*` for the four tool programs, and no rule
+  is relaxed. So `<tool> settings` starts a window program of its own next to it, as `open` starts the panel.
+- **Unknown keys (12d):** the readers stay strict, so the migration keeps an unknown key as a comment in the file it belongs to
+  and names it in the report.
 
 ### Block 13: Unit hardening and packaging
 
