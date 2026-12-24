@@ -27,46 +27,77 @@
 //! Takes what a request sent from the configuration out of the text of a server: the API key, and the model, whose field can
 //! hold a pasted key. Servers quote in many forms: escaped for JSON, percent-encoded, as HTML, wrapped into lines, cut off.
 //! So the text is read once as it stands and once per way to undo such a form, up to two of them on top of each other, and
-//! every place found is replaced in the text itself.
+//! every place found is replaced in the text itself. Of the key every piece counts, wherever a server has cut it.
+
+use std::collections::HashMap;
 
 const HIDDEN: &str = "(not shown)";
-/// From this length on the beginning of a value counts too, and a model also inside a word: a model named `m` leaves the other
-/// words whole.
+/// From this length on a piece of the key counts, and the beginning of a model, which then also counts inside a word: a model
+/// named `m` leaves the other words whole.
 const LONG: usize = 8;
 
 /// A value that was sent.
 pub(super) struct Sent {
+    /// In lower case, as [`fold`] makes it
     chars: Vec<char>,
-    /// Counts only as a word of its own, written as it is
-    word: bool,
+    kind: Kind,
+}
+
+enum Kind {
+    /// Counts with every piece; where each of its characters stands
+    Key(HashMap<char, Vec<usize>>),
+    /// Counts from its beginning, so that the names of other models stay readable
+    Model,
+    /// A short model. It counts only as a word of its own, written as it is
+    Word,
 }
 
 impl Sent {
     pub(super) fn key(value: &str) -> Option<Sent> {
-        let chars: Vec<char> = value.chars().filter(|c| !is_filler(*c)).collect();
-        (!chars.is_empty()).then_some(Sent { chars, word: false })
+        let chars = without_fillers(value);
+        let mut places: HashMap<char, Vec<usize>> = HashMap::new();
+        for (i, c) in chars.iter().enumerate() {
+            places.entry(*c).or_default().push(i);
+        }
+        (!chars.is_empty()).then_some(Sent { chars, kind: Kind::Key(places) })
     }
 
     pub(super) fn model(value: &str) -> Option<Sent> {
-        let long = Sent::key(value)?;
-        let word = long.chars.len() < LONG;
-        Some(if word { Sent { chars: value.trim().chars().collect(), word } } else { long })
+        let chars = without_fillers(value);
+        if chars.is_empty() {
+            return None;
+        }
+        Some(if chars.len() < LONG { Sent { chars: value.trim().chars().map(fold).collect(), kind: Kind::Word } } else { Sent { chars, kind: Kind::Model } })
     }
 
-    /// Where the value ends if it, or enough of its beginning, starts at `at`: the index after its last character.
+    /// Where the value ends if enough of it starts at `at`: the index after its last character.
     fn end(&self, text: &[Char], at: usize) -> Option<usize> {
+        match &self.kind {
+            Kind::Key(places) => {
+                // what goes on from the character before is a part of the place found there
+                let goes_on = |from: usize| at > 0 && from > 0 && fold(text[at - 1].c) == self.chars[from - 1];
+                let from = places.get(&fold(text[at].c)).into_iter().flatten().copied().filter(|from| !goes_on(*from));
+                from.filter_map(|from| self.end_from(text, at, from)).max()
+            }
+            Kind::Model | Kind::Word => self.end_from(text, at, 0),
+        }
+    }
+
+    /// [`Sent::end`] for the part of the value that begins with its character `from`.
+    fn end_from(&self, text: &[Char], at: usize, from: usize) -> Option<usize> {
+        let word = matches!(self.kind, Kind::Word);
         let (mut i, mut end, mut found) = (at, at, 0);
-        while let (Some(want), Some(c)) = (self.chars.get(found), text.get(i)) {
-            if same(c.c, *want) {
+        while let (Some(want), Some(c)) = (self.chars.get(from + found), text.get(i)) {
+            if fold(c.c) == *want {
                 (found, end) = (found + 1, i + 1);
-            } else if found == 0 || self.word || !(is_filler(c.c) || is_hyphenation(text, i)) {
+            } else if found == 0 || word || !(is_filler(c.c) || is_hyphenation(text, i)) {
                 break;
             }
             i += 1;
         }
         let alone = || !(at > 0 && text[at - 1].c.is_alphanumeric() || text.get(end).is_some_and(|c| c.c.is_alphanumeric()));
-        let whole = found == self.chars.len() && (!self.word || alone());
-        (whole || !self.word && found >= LONG).then_some(end)
+        let whole = found == self.chars.len() && (!word || alone());
+        (whole || !word && found >= LONG).then_some(end)
     }
 }
 
@@ -75,11 +106,8 @@ pub(super) fn without(text: &str, sent: &[Sent]) -> String {
     let mut found: Vec<(usize, usize)> = Vec::new();
     for view in views(text) {
         for value in sent {
-            let mut at = 0;
-            while at < view.len() {
-                let end = value.end(&view, at);
-                found.extend(end.map(|end| (view[at].start, view[end - 1].end)));
-                at = end.unwrap_or(at + 1);
+            for at in 0..view.len() {
+                found.extend(value.end(&view, at).map(|end| (view[at].start, view[end - 1].end)));
             }
         }
     }
@@ -235,8 +263,13 @@ fn number(digits: &[Char], radix: u32) -> Option<u32> {
     digits.iter().try_fold(0u32, |n, d| n.checked_mul(radix)?.checked_add(d.c.to_digit(radix)?))
 }
 
-fn same(a: char, b: char) -> bool {
-    a == b || a.to_lowercase().eq(b.to_lowercase())
+/// One character for both cases, enough to compare by
+fn fold(c: char) -> char {
+    c.to_lowercase().next().unwrap_or(c)
+}
+
+fn without_fillers(value: &str) -> Vec<char> {
+    value.chars().filter(|c| !is_filler(*c)).map(fold).collect()
 }
 
 /// What stands between the characters of a value without being part of it: breaks, spaces, soft hyphens, invisible characters.

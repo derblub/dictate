@@ -24,6 +24,11 @@ focus() { awk '$2 == "focus" { f = $3 } END { print f }' "$GUI_LOG"; }
 # as an editor or another window does it: a new file under the name
 replace() { printf 'schema_version = 2\n%s\n' "$1" >"$AI.new" && mv "$AI.new" "$AI"; sleep 0.6; }
 open_window() { gui_start -- "$BIN" settings; }
+# what the nested session holds in PRIMARY and in the clipboard, one line each
+selections() {
+    local which
+    for which in --primary --no-newline; do WAYLAND_DISPLAY=$NESTED_NIRI_WL timeout 3 wl-paste --no-newline "$which" 2>/dev/null; echo; done
+}
 
 nested_spawn text-mock python3 "$GUI_HERE/mock_daemon.py" "$NESTED_RT/dictate-text.sock" "$NESTED_DIR/text-mock.jsonl" 18766
 nested_wait 5 test -S "$NESTED_RT/dictate-text.sock" || { echo "FAIL  mock of dictate-text did not start"; exit 1; }
@@ -164,10 +169,20 @@ if open_window; then
     gkey ctrl+a
     gtype sk-ant-typedmark-0123456789 # nkeys has no capital letters
     gshot "$LOGS/text-key-typed.png"
+    # cut and undo gave the key to PRIMARY, from which the text actions read; undo goes back to what stood for a second
+    gkey ctrl+a
+    sleep 1.3
+    for key in ctrl+c ctrl+x ctrl+z; do gkey "$key"; done
+    check "cut, copy and undo give a typed key to no selection" '! selections | grep -q typedmark'
+    gkey ctrl+a
+    gtype sk-ant-typedmark-0123456789
+    sleep 1.3
     gkey ctrl+s
     sleep 0.5
     check "a typed key stops the save" '[[ ! -e $AI && $(gui_spot status.error) == *visible ]]'
     gshot "$LOGS/text-key-typed-refused.png"
+    for key in ctrl+z ctrl+a ctrl+c; do gkey "$key"; done
+    check "after the refused save only the saved path can be copied" '[[ $(selections) == $'"'"'~/no-such-key\n~/no-such-key'"'"' ]]'
     check "a typed key is in no log and in no file" '! grep -rq typedmark "$GUI_LOG" "$NESTED_DIR"/*.log* "$CONF"'
 fi
 gui_stop

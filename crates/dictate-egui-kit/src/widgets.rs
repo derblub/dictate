@@ -90,21 +90,52 @@ pub fn text_edit_hint(ui: &mut Ui, val: &mut String, hint: &str, error: bool, wi
 
 /// Wie [`mono_edit`], bei leerem Feld mit grauem Platzhalter `hint`.
 pub fn mono_edit_hint(ui: &mut Ui, val: &mut String, hint: &str, error: bool, width: f32) -> Response {
-    secret_edit_hint(ui, val, hint, false, error, width)
+    error_scope(ui, error, |ui| ui.add(mono_field(val, hint, width)))
 }
 
-/// [`mono_edit_hint`] that shows dots while `hidden`. The field keeps its id, so the focus and the cursor stay when that changes.
-pub fn secret_edit_hint(ui: &mut Ui, val: &mut String, hint: &str, hidden: bool, error: bool, width: f32) -> Response {
-    error_scope(ui, error, |ui| {
-        ui.add(
-            egui::TextEdit::singleline(val)
-                .password(hidden)
-                .font(TextStyle::Monospace)
-                .hint_text(RichText::new(hint).color(th().soft))
-                .desired_width(width)
-                .margin(Margin::symmetric(16, 10)),
-        )
-    })
+fn mono_field<'t>(val: &'t mut String, hint: &str, width: f32) -> egui::TextEdit<'t> {
+    egui::TextEdit::singleline(val)
+        .font(TextStyle::Monospace)
+        .hint_text(RichText::new(hint).color(th().soft))
+        .desired_width(width)
+        .margin(Margin::symmetric(16, 10))
+}
+
+/// [`mono_edit_hint`] that shows dots while `hides` says so of its content, which may be a secret then.
+///
+/// The field takes its input while it is drawn, and [`egui::TextEdit::password`] counts from the next frame on. So the content is
+/// judged here each time the field lays it out, which it does after every single change. A frame in which it was a secret at any
+/// moment gives nothing to the clipboard, to PRIMARY or to assistive programs, and leaves nothing to undo.
+pub fn secret_edit_hint(ui: &mut Ui, val: &mut String, hint: &str, hides: fn(&str) -> bool, error: bool, width: f32) -> Response {
+    let before = hides(val);
+    let mut secret = before;
+    let sent = ui.output(|o| (o.commands.len(), o.events.len()));
+    let mut layouter = |ui: &Ui, content: &dyn egui::TextBuffer, _: f32| {
+        let hidden = hides(content.as_str());
+        secret |= hidden;
+        let shown = if hidden { dots(content.as_str()) } else { content.as_str().to_owned() };
+        // as the field does it without a layouter; the placeholder colour stands for the one of the field
+        let font = TextStyle::Monospace.resolve(ui.style());
+        let line_height = ui.fonts_mut(|f| f.row_height(&font)) + ui.spacing().extra_text_line_spacing;
+        let mut job = egui::text::LayoutJob::simple_singleline(shown, font, Color32::PLACEHOLDER);
+        job.keep_trailing_whitespace = true;
+        job.sections.iter_mut().for_each(|s| s.format.line_height = Some(line_height));
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    let mut out = error_scope(ui, error, |ui| mono_field(val, hint, width).password(before).layouter(&mut layouter).show(ui));
+    if secret || hides(val) {
+        ui.output_mut(|o| {
+            o.commands.truncate(sent.0);
+            o.events.truncate(sent.1);
+        });
+        ui.ctx().accesskit_node_builder(out.response.id, |node| node.set_value(if hides(val) { dots(val) } else { val.clone() }));
+        out.state.clear_undoer();
+    }
+    out.response.response
+}
+
+fn dots(s: &str) -> String {
+    "•".repeat(s.chars().count())
 }
 
 /// Warnung unter einem Feld: nicht blockierend, daher hellgrau statt rot.
