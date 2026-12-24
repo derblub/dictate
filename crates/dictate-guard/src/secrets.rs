@@ -1971,6 +1971,10 @@ mod tests {
             (format!("ASIA{}", rnd(16, 17).to_uppercase()), &["aws_access_key"]),
             (format!("SLACK_BOT=xoxb-{}-{}-{}", "1234567890", "9876543210", rnd(24, 18)), &["slack_token"]),
             (format!("https://maps.googleapis.com/maps/api/js?key=AIza{}", rnd(35, 19)), &["google_api_key"]),
+            // the authorization keys that Google gives out since May 2026
+            (format!("AQ.{}", rnd(50, 60)), &["google_api_key"]),
+            (format!("Mein Schlüssel ist AQ.{}_{}-{}.", rnd(20, 61), rnd(18, 62), rnd(10, 63)), &["google_api_key"]),
+            (format!("curl -H 'x-goog-api-key: AQ.{}'", rnd(50, 64)), &["google_api_key"]),
             (format!("Stripe::api_key = sk_live_{}", rnd(24, 20)), &["stripe_key"]),
             (format!("//registry.npmjs.org/:_authToken=npm_{}", rnd(36, 21)), &["api_token"]),
             (format!("HF_TOKEN hf_{}", rnd(34, 22)), &["api_token"]),
@@ -2094,6 +2098,10 @@ pub fn rewrite_as(cfg: &AiCfg, model: &str, mode: &str, text: &str, cancel: Opti
             ("AWS example AKIAIOSFODNN7EXAMPLE".into(), &[]),
             (format!("sk-{}", "this-is-a-long-hyphenated-phrase"), &[]),
             ("risk-assessment-and-mitigation-plan".into(), &[]),
+            ("Siehe FAQ.iPhone15ProMax-Handbuch-2026.pdf und NASDAQ.Report2026Q4Final-Entwurf.xlsx".into(), &[]),
+            ("AQ.Backup20261224-final-version.tar.gz".into(), &[]),
+            ("AQ.0123456789abcdef0123456789abcdef.key".into(), &[]),
+            ("The new keys begin with AQ. Everything-else-stays-the-same.".into(), &[]),
             // öffentliche Schlüssel und Zertifikate
             (format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{} daniel@blub", rnd(43, 40)), &[]),
             (format!("-----BEGIN CERTIFICATE-----\n{}\n{}\n-----END CERTIFICATE-----", rnd(64, 41), rnd(64, 42)), &[]),
