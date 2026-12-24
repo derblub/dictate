@@ -19,6 +19,7 @@ sleep 1.5
 shot i-audio-level
 gclick_id nav:profiles
 gclick_id profiles.add
+gui_reveal profiles.model
 gclick_id profiles.model
 gtype " "
 gclick_id apply # Fehler erwartet (ein Modell nur aus Leerzeichen)
