@@ -269,7 +269,7 @@ impl Form {
         let changes = self.changes(disk);
         // the file of the tool holds no key file, so its model can be saved whatever stands there
         if changes.iter().any(|u| *u != Unit::OwnModel) && (self.key_hidden || !is_key_path(&self.api_key_file)) {
-            return err("ai.api_key_file", "must be the path of a file, starting with / or ~/, not the key itself");
+            return err("ai.api_key_file", "must be only the path of a file, starting with / or ~/, without the key itself");
         }
         let cfg = self.cfg();
         cfg.check()?;
