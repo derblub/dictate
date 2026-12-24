@@ -24,7 +24,7 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! `scripts/install.sh` installs the thirteen programs with one feature set. `dictate`, `dictate-settings`
+//! `scripts/install.sh` installs the fourteen programs with one feature set. `dictate`, `dictate-settings`
 //! and `dictate-model-download` must always get the same features (they read the model catalogue that `cuda` and `onnx` shape), and `dictate-ui`, `dictate-hotkey`,
 //! `dictate-text` and `dictate-actions` get none. The test runs the script with `--dry-run`, which only prints the commands.
 
@@ -111,5 +111,5 @@ fn arguments_after_the_separator_reach_every_command() {
         Command::new("bash").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/install.sh")).args(["--dry-run", "--", "--root", "/nowhere"]).output().unwrap();
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
-    assert_eq!(text.lines().filter(|l| l.ends_with("--root /nowhere ") || l.ends_with("--root /nowhere")).count(), 13, "{text}");
+    assert_eq!(text.lines().filter(|l| l.ends_with("--root /nowhere ") || l.ends_with("--root /nowhere")).count(), 14, "{text}");
 }
