@@ -50,6 +50,9 @@ const MARK: &str = "KEYMARKER";
 /// An invented key, and one with the marks that messages use to separate a value from their own text
 const KEYS: [&str; 2] = [concat!("sk", "-KEYMARKER0123456789abcdefghijklmnop"), "KEYMARKER1`, expected \"KEYMARKER2\", expected KEYMARKER3: KEYMARKER4"];
 
+/// A key without a known beginning: as the name of a model it cannot be told from one, so it is still sent
+const SENT: &str = "KEYMARKER0123456789abcdefghijklmnop";
+
 /// Reads the set at `base` with every program: the messages of those that refuse it.
 fn messages(base: &Path) -> Vec<(&'static str, String)> {
     let dictation = Config::load(Some(base)).err().map(|e| {
@@ -529,8 +532,8 @@ fn a_key_in_the_configuration_is_in_no_log_and_in_no_error_of_a_reply() {
         t["ai"]["provider"] = Value::String(provider.into());
         t["ai"]["api_key_file"] = Value::String(key_file.display().to_string());
         t["ai"]["mode_models"].as_table_mut().unwrap().clear();
-        // the server quotes the second one with escapes, as many servers do
-        for key in KEYS {
+        // the first one is refused before anything is sent; the server quotes the last one with escapes, as many servers do
+        for key in [KEYS[0], SENT, KEYS[1]] {
             t["ai"]["model"] = Value::String(key.into());
             check(&format!("the model with {provider}"), Value::Table(t.clone()), "clean");
         }
@@ -540,7 +543,7 @@ fn a_key_in_the_configuration_is_in_no_log_and_in_no_error_of_a_reply() {
     let mut c = daemon_common::quick_cfg();
     c.features.ai = true;
     c.ai.endpoint = server.url.clone();
-    c.ai.model = key.into();
+    c.ai.model = SENT.into();
     c.ai.modes.insert(key.into(), format!("Correct it. {key}"));
     c.ai.default_mode = key.into();
     c.initial_prompt = key.into();
