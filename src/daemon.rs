@@ -2135,7 +2135,10 @@ impl Core {
         }
         #[cfg(feature = "onnx")]
         if let Some(upgrade) = &self.encoder_upgrade {
-            data["parakeet_upgrade"] = upgrade.status();
+            let status = upgrade.status();
+            if !status.is_null() {
+                data["parakeet_upgrade"] = status;
+            }
         }
         Reply::data(data)
     }

@@ -1,10 +1,12 @@
-# The dictate daemon as a systemd user unit: audio capture, speech recognition on the GPU, the pipeline and the AI
-# calls. Which options were measured and why each one is in or out: docs/systemd-hardening.md in the repository,
+# The dictate daemon as a systemd user unit: audio capture, speech recognition on the GPU and the pipeline. Which options were measured and why each one is in or out: docs/systemd-hardening.md in the repository,
 # https://github.com/derblub/dictate/blob/main/docs/systemd-hardening.md
 
 [Unit]
 Description=dictate - local live dictation daemon
 After=pipewire-pulse.service
+# Fetches the fp32 encoder of an installed Parakeet model in a process of its own. No After=: dictation starts at once, also
+# if the unit is missing, fails or takes hours.
+Wants=dictate-model-download.service
 
 [Service]
 Type=simple

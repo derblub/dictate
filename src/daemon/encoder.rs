@@ -24,141 +24,161 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Optional encoder upgrade for existing managed Parakeet installations.
+//! What the daemon knows about the fp32 encoder of an installed Parakeet model.
+//!
+//! The daemon downloads nothing and links no network code. `dictate-model-download` fetches the pair, a program with a unit of
+//! its own that starts next to `dictate.service`; this module reads its status (`dictate_models::upgrade_status`) and turns it
+//! into the line of the settings window. Dictation never waits for it: it loads int8, and a pair that arrives counts from the
+//! next start. The texts are all written here; the status file contributes a state and a number.
 
 use crate::{engine, models};
-use dictate_model_download::{Outcome, UpgradeProgress};
+use models::upgrade_status::{self, State};
 use serde_json::{json, Value};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
-};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime};
 
-enum State {
-    Waiting,
-    Deferred,
-    Checking,
-    Downloading(u64),
-    Ready,
-    Failed,
-}
+/// How long a helper may take to show up before the daemon says that there is none.
+const GRACE: Duration = Duration::from_secs(10);
+const NO_HELPER: &str =
+    "Keeping the Parakeet int8 encoder: no fp32 download is running. To get fp32 (2.3 GiB), run dictate-model-download, then restart dictate.";
 
 pub(super) struct Upgrade {
-    state: Arc<Mutex<State>>,
-    cancel: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    dir: PathBuf,
+    since: SystemTime,
+    started: Instant,
+    grace: Duration,
+    note: Option<(Sender<()>, JoinHandle<()>)>,
 }
 
 impl Upgrade {
+    /// `None` when there is nothing to report: fp32 is not wanted here, the model is not installed, or the pair is verified.
     pub fn start() -> Option<Self> {
         let root = models::models_dir();
         let model = models::find(models::PARAKEET_INT8_ID)?;
         if !model.includes_fp32() || !models::is_entry_installed_in(model, &root) {
             return None;
         }
-        Self::spawn(&root.join(model.id), move |stop, progress| {
-            match dictate_model_download::upgrade(&root, stop, |event| {
-                *progress.lock().unwrap() = match event {
-                    UpgradeProgress::Waiting => State::Waiting,
-                    UpgradeProgress::Checking => State::Checking,
-                    UpgradeProgress::Downloading(bytes) => State::Downloading(bytes),
-                }
-            }) {
-                Ok(Outcome::Ready) => State::Ready,
-                Ok(Outcome::Deferred) => State::Deferred,
-                Err(_) => State::Failed,
-            }
-        })
+        // `warn`: the daemon logs nothing below it unless DICTATE_LOG or DICTATE_DEBUG says so.
+        Self::watch(&root.join(model.id), GRACE, |note| tracing::warn!("{note}"))
     }
 
-    fn spawn(dir: &std::path::Path, verify: impl FnOnce(&AtomicBool, &Mutex<State>) -> State + Send + 'static) -> Option<Self> {
-        // Pin int8 on receipt miss before the worker can publish a replacement.
+    fn watch(dir: &Path, grace: Duration, log: impl FnOnce(&str) + Send + 'static) -> Option<Self> {
+        // Decides for the life of this process, before the helper can publish a pair in the middle of a load.
         if engine::initial_encoder(dir) {
             return None;
         }
-        let state = Arc::new(Mutex::new(State::Checking));
-        let cancel = Arc::new(AtomicBool::new(false));
-        let progress = state.clone();
-        let stop = cancel.clone();
-        let thread = std::thread::Builder::new()
-            .name("parakeet-upgrade".into())
+        let (since, folder) = (SystemTime::now(), dir.to_owned());
+        let (stop, stopped) = channel();
+        // One line in the log for a daemon that was started by hand or without the unit.
+        let note = std::thread::Builder::new()
+            .name("parakeet-note".into())
             .spawn(move || {
-                let result = verify(&stop, &progress);
-                *progress.lock().unwrap() = result;
+                if stopped.recv_timeout(grace) == Err(RecvTimeoutError::Timeout) && upgrade_status::read(&folder, since).is_none() {
+                    log(NO_HELPER);
+                }
             })
-            .map_err(|_| tracing::warn!("Could not start Parakeet upgrade, keeping int8"))
-            .ok()?;
-        Some(Self { state, cancel, thread: Some(thread) })
+            .ok()
+            .map(|thread| (stop, thread));
+        Some(Self { dir: dir.to_owned(), since, started: Instant::now(), grace, note })
     }
 
+    /// `null` while the helper may still be starting.
     pub fn status(&self) -> Value {
-        let state = self.state.lock().unwrap();
-        let (label, running) = match *state {
-            State::Waiting => ("Waiting for another Parakeet download…".into(), true),
-            State::Deferred => ("Keeping int8. The next start at least 15 minutes after the last failure can retry fp32.".into(), false),
-            State::Checking => ("Checking Parakeet fp32 encoder…".into(), true),
-            State::Downloading(bytes) => (format!("Downloading Parakeet fp32 encoder: {}% (2.3 GiB)", bytes * 100 / models::FP32_BYTES), true),
-            State::Ready => ("Parakeet fp32 encoder verified. Restart dictate to use it.".into(), false),
-            State::Failed => ("Parakeet fp32 download failed. Keeping int8. Restart after 15 minutes to retry.".into(), false),
+        let state = upgrade_status::read(&self.dir, self.since);
+        let label = match state {
+            None if self.started.elapsed() < self.grace => return Value::Null,
+            None => NO_HELPER.into(),
+            Some(State::Waiting) => "Waiting for another Parakeet download…".into(),
+            Some(State::Deferred) => "Keeping int8. The last try for fp32 failed less than 15 minutes ago. The next one follows by itself within 16 minutes, or with a later start of dictate.".into(),
+            Some(State::Checking) => "Checking Parakeet fp32 encoder…".into(),
+            Some(State::Downloading(bytes)) => format!("Downloading Parakeet fp32 encoder: {}% (2.3 GiB)", bytes * 100 / models::FP32_BYTES),
+            Some(State::Ready) => "Parakeet fp32 encoder verified. Restart dictate to use it.".into(),
+            Some(State::Failed) => "Parakeet fp32 download failed. Keeping int8. Restart after 15 minutes to retry. The reason is in the log: journalctl --user -u dictate-model-download".into(),
+            Some(State::Retrying) => "The Parakeet fp32 download could not start. Keeping int8. The next try follows by itself in 16 minutes. The reason is in the log: journalctl --user -u dictate-model-download".into(),
+            Some(State::Stopped) => "The Parakeet fp32 download was interrupted. Keeping int8. The next start of dictate goes on with it.".to_string(),
         };
-        json!({"label":label,"running":running,"deferred":matches!(*state,State::Deferred)})
+        json!({"label": label, "running": state.is_some_and(State::running), "deferred": state == Some(State::Deferred)})
     }
 }
 
 impl Drop for Upgrade {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
-        if let Some(thread) = self.thread.take() {
+        if let Some((stop, thread)) = self.note.take() {
+            drop(stop);
             let _ = thread.join();
         }
     }
 }
 
-#[test]
-fn paused_verification_never_blocks_int8_and_quit_cancels_the_reader() {
-    use models::verification::{hash_reader, HashError};
-    use std::{sync::mpsc, time::Duration};
-    struct PausedReader<'a> {
-        entered: mpsc::Sender<()>,
-        cancel: &'a AtomicBool,
-    }
-    impl std::io::Read for PausedReader<'_> {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            assert!(!self.cancel.load(Ordering::Relaxed), "read after cancellation");
-            self.entered.send(()).unwrap();
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            while !self.cancel.load(Ordering::Relaxed) {
-                assert!(std::time::Instant::now() < deadline);
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            buf[0] = 1;
-            Ok(1)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_dir::TestDir;
+    use models::upgrade_status::Reporter;
+
+    fn wait(what: &str, done: impl Fn() -> bool) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(Instant::now() < until, "{what}");
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
-    let dir = crate::test_dir::TestDir::new("paused-verification");
-    for file in models::FP32_ENCODER {
-        std::fs::File::create(dir.join(file.name)).unwrap().set_len(file.size).unwrap();
+    #[test]
+    fn a_missing_helper_is_named_once_and_never_blocks() {
+        let dir = TestDir::new("upgrade-none");
+        // Returns although the grace period has just begun, so starting waits for nothing.
+        let early = Upgrade::watch(&dir, Duration::from_secs(600), |_| panic!("too early for a note")).unwrap();
+        assert_eq!(early.status(), Value::Null, "the helper may still come");
+        drop(early);
+        let (log, lines) = channel();
+        let upgrade = Upgrade::watch(&dir, Duration::from_millis(50), move |note| log.send(note.to_string()).unwrap()).unwrap();
+        assert_eq!(lines.recv_timeout(Duration::from_secs(5)).unwrap(), NO_HELPER);
+        assert!(lines.recv().is_err(), "one line");
+        wait("the note in the settings window", || upgrade.status()["label"] == NO_HELPER);
+        assert_eq!(upgrade.status()["running"], false);
+        assert!(NO_HELPER.contains("int8") && NO_HELPER.contains("run dictate-model-download"));
     }
-    std::fs::write(dir.join(".dictate-fp32-verified.json"), b"broken").unwrap();
-    let (entered, paused) = mpsc::channel();
-    let (quit, done) = mpsc::channel();
-    let (observed, result) = mpsc::channel();
-    let upgrade = Upgrade::spawn(&dir, move |cancel, _| {
-        let result = hash_reader(PausedReader { entered, cancel }, cancel);
-        observed.send(matches!(result, Err(HashError::Cancelled))).unwrap();
-        State::Failed
-    })
-    .unwrap();
-    paused.recv_timeout(Duration::from_secs(2)).unwrap();
-    assert!(!engine::initial_encoder(&dir));
-    assert_eq!(upgrade.status()["running"], true);
-    let thread = std::thread::spawn(move || {
+
+    #[test]
+    fn a_helper_is_followed_and_the_encoder_of_this_process_stays() {
+        let dir = TestDir::new("upgrade-follow");
+        let mut helper = Reporter::open(&dir).unwrap().unwrap();
+        let (log, lines) = channel::<String>();
+        let upgrade = Upgrade::watch(&dir, Duration::from_millis(50), move |note| log.send(note.to_string()).unwrap()).unwrap();
+        assert_eq!(upgrade.status()["running"], true);
+        helper.set(State::Downloading(models::FP32_BYTES / 2));
+        let label = upgrade.status()["label"].as_str().unwrap().to_string();
+        assert!(label.contains("49%") || label.contains("50%"), "{label}");
+        assert!(lines.recv().is_err(), "a helper at work needs no note");
+        helper.set(State::Ready);
+        drop(helper);
+        let status = upgrade.status();
+        assert!(status["label"].as_str().unwrap().contains("Restart dictate"), "{status}");
+        assert_eq!(status["running"], false);
+        assert!(!engine::initial_encoder(&dir), "int8 until the restart");
+    }
+
+    #[test]
+    fn a_killed_helper_is_not_shown_as_running() {
+        let dir = TestDir::new("upgrade-killed");
+        let upgrade = Upgrade::watch(&dir, GRACE, |_| ()).unwrap();
+        let mut helper = Reporter::open(&dir).unwrap().unwrap();
+        helper.set(State::Downloading(1));
+        drop(helper);
+        let status = upgrade.status();
+        assert_eq!(status["running"], false);
+        assert!(status["label"].as_str().unwrap().contains("interrupted"), "{status}");
+    }
+
+    #[test]
+    fn quitting_does_not_wait_for_the_note() {
+        let dir = TestDir::new("upgrade-quit");
+        let upgrade = Upgrade::watch(&dir, Duration::from_secs(600), |_| panic!("no note after the end")).unwrap();
+        let begin = Instant::now();
         drop(upgrade);
-        quit.send(()).unwrap()
-    });
-    done.recv_timeout(Duration::from_secs(2)).unwrap();
-    thread.join().unwrap();
-    assert!(result.recv().unwrap());
+        assert!(begin.elapsed() < Duration::from_secs(60));
+    }
 }

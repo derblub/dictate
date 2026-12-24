@@ -52,13 +52,16 @@ fn service(name: &str) -> Vec<(String, String)> {
     out
 }
 
-/// The hardening: every `[Service]` line except how the program starts (`Type`, `ExecStart`, `Restart`, `RestartSec`, `RestartMode`), as
+/// The hardening: every `[Service]` line except how the program starts and stops (`Type`, `ExecStart`, `Restart`, `RestartSec`, `RestartMode`, the two
+/// timeouts), as
 /// `key=value` in the order of the file. The order counts: the two `SystemCallFilter` lines are an allow-list and a
 /// deny-list on top of it only in this order, and swapped they deny nothing that matters (review of block 10b-1, N1).
 fn hardening(name: &str) -> Vec<String> {
     service(name)
         .into_iter()
-        .filter(|(k, _)| !["Type", "ExecStart", "Restart", "RestartSec", "RestartMode"].contains(&k.as_str()))
+        .filter(|(k, _)| {
+            !["Type", "ExecStart", "Restart", "RestartSec", "RestartMode", "RestartForceExitStatus", "TimeoutStartSec", "TimeoutStopSec"].contains(&k.as_str())
+        })
         .map(|(k, v)| format!("{k}={v}"))
         .collect()
 }
@@ -133,7 +136,7 @@ fn the_palette_is_the_baseline_plus_its_own_state_folder() {
 #[test]
 fn no_state_folder_is_shared_and_the_palette_never_owns_the_daemons() {
     let mut owners: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-    for unit in ["dictate", "dictate-ui", "dictate-text", "dictate-actions", "dictate-palette", "dictate-diagnose"] {
+    for unit in ["dictate", "dictate-ui", "dictate-text", "dictate-actions", "dictate-palette", "dictate-diagnose", "dictate-model-download"] {
         for (k, v) in service(unit) {
             if k == "StateDirectory" {
                 for folder in v.split_whitespace() {
@@ -181,14 +184,71 @@ fn the_diagnosis_has_the_options_of_dictation_plus_its_own_folder() {
     assert_eq!(hardening("dictate-diagnose"), expected);
 }
 
+/// The `[Unit]` lines of `systemd/<name>.service`.
+fn unit_section(name: &str) -> Vec<String> {
+    let text = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("systemd/{name}.service"))).unwrap();
+    let lines = text.lines().skip_while(|l| *l != "[Unit]").skip(1).take_while(|l| !l.starts_with('['));
+    lines.filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect()
+}
+
+/// The download of the fp32 encoder (block 11c) carries the baseline with these differences: an empty home and runtime directory
+/// with one writable folder instead of a readable home, fewer tasks, and neither `ProcSubset=pid` nor `MemoryMax=`, which
+/// would tell the program that the system has too little memory for fp32.
+#[test]
+fn the_model_download_is_the_baseline_without_a_home_directory() {
+    let mut expected = baseline();
+    expected.retain(|l| !["ProcSubset=pid", "MemoryMax=256M", "InaccessiblePaths=%t", "InaccessiblePaths=-%S/dictate"].contains(&l.as_str()));
+    let at = expected.iter().position(|l| l == "ProtectHome=read-only").unwrap();
+    expected.splice(
+        at..=at,
+        [
+            "ProtectHome=tmpfs",
+            "BindReadOnlyPaths=-%h/.cargo/bin/dictate-model-download",
+            "BindPaths=-%D/dictate/models",
+            // for systemd before 256, which does not know %D
+            "BindPaths=-%h/.local/share/dictate/models",
+        ]
+        .map(String::from),
+    );
+    let at = expected.iter().position(|l| l == "TasksMax=128").unwrap();
+    expected[at] = "TasksMax=32".into();
+    assert_eq!(hardening("dictate-model-download"), expected);
+}
+
+/// `Wants=` without an order: a missing, failing or endless download never delays dictation and never takes it down.
+/// `tests/systemd/restart_loop.py` and `tests/systemd/model_download.py` show it. The program gets no argument, so nothing outside it says what to download.
+#[test]
+fn dictation_pulls_the_model_download_in_and_never_waits_for_it() {
+    let dictation = unit_section("dictate");
+    let named: Vec<&String> = dictation.iter().filter(|l| l.contains("model-download")).collect();
+    assert_eq!(named, ["Wants=dictate-model-download.service"]);
+    let deps: Vec<String> = unit_section("dictate-model-download").into_iter().filter(|l| !l.starts_with("Description=")).collect();
+    assert_eq!(deps, ["PartOf=dictate.service"]);
+    let start: Vec<String> = service("dictate-model-download").into_iter().take(6).map(|(k, v)| format!("{k}={v}")).collect();
+    // the wait is longer than the 15 minutes of `RETRY_DELAY`, and no `Restart=`: only the exit status 75 leads to a retry
+    assert_eq!(
+        start,
+        [
+            "Type=oneshot",
+            "ExecStart=%h/.cargo/bin/dictate-model-download",
+            "TimeoutStartSec=infinity",
+            "TimeoutStopSec=15",
+            "RestartForceExitStatus=75",
+            "RestartSec=16min"
+        ]
+    );
+    assert!(!service("dictate-model-download").iter().any(|(k, _)| k == "Restart"));
+    let text = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("systemd/dictate-model-download.service")).unwrap();
+    assert!(!text.contains("[Install]"), "dictate.service pulls it in, nobody enables it");
+}
+
 /// The diagnosis stops and restarts with dictation, so a report never outlives it (security review of PR 111); it does not
 /// pull dictation in, and dictation does not need it.
 #[test]
 fn the_diagnosis_is_part_of_dictation() {
-    let text = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("systemd/dictate-diagnose.service")).unwrap();
-    let unit: Vec<&str> = text.lines().skip_while(|l| *l != "[Unit]").skip(1).take_while(|l| !l.starts_with('[')).collect();
-    let deps: Vec<&&str> = unit.iter().filter(|l| ["PartOf=", "Requires=", "Wants=", "BindsTo=", "Requisite="].iter().any(|k| l.starts_with(k))).collect();
-    assert_eq!(deps, [&"Requires=dictate-diagnose.socket", &"PartOf=dictate.service"]);
+    let unit = unit_section("dictate-diagnose");
+    let deps: Vec<&String> = unit.iter().filter(|l| ["PartOf=", "Requires=", "Wants=", "BindsTo=", "Requisite="].iter().any(|k| l.starts_with(k))).collect();
+    assert_eq!(deps, ["Requires=dictate-diagnose.socket", "PartOf=dictate.service"]);
 }
 
 /// Without `RestartMode=direct` every automatic restart of a crashing daemon would end the diagnosis through `PartOf=`, just

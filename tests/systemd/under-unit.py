@@ -6,11 +6,12 @@
 
     tests/systemd/under-unit.py UNIT [--rw PATH ...] [--drop KEY ...] [--show] -- CMD ARG...
 
-UNIT ist `dictate`, `dictate-ui`, `dictate-text`, `dictate-actions`, `dictate-palette` oder `dictate-diagnose`. Der Befehl läuft mit genau der Umgebung des Aufrufers (nicht der des
+UNIT ist `dictate`, `dictate-ui`, `dictate-text`, `dictate-actions`, `dictate-palette`, `dictate-diagnose` oder `dictate-model-download`. Der Befehl läuft mit genau der Umgebung des Aufrufers (nicht der des
 User-Managers) und mit dessen stdin/stdout/stderr. Die Verzeichnis-Direktiven der Unit gelten hier nicht (sie würden
 die Ordner des laufenden Dienstes anfassen, tests/systemd/unit.py); was der Befehl schreiben muss, nennt `--rw`
 (`ReadWritePaths=`, der Pfad muss bestehen); for `dictate-palette` this stands in for its `StateDirectory=dictate-palette`
-(a throwaway folder, never `~/.local/state/dictate`). SIGTERM und SIGINT gehen an den Hauptprozess der Unit weiter; der Rückgabewert ist der des
+(a throwaway folder, never `~/.local/state/dictate`). For `dictate-model-download` a
+throwaway folder for the models comes with `--add BindPaths=FOLDER` (its home directory is empty). SIGTERM und SIGINT gehen an den Hauptprozess der Unit weiter; der Rückgabewert ist der des
 Befehls. `--show` lässt systemd-run am Ende Laufzeit, CPU-Zeit und Speicherspitze der Unit auf stderr nennen;
 `--plain` startet ohne jede Härtung (Vergleichslauf).
 
@@ -45,7 +46,7 @@ def main():
         if not a.plain:
             props.append(f"ReadWritePaths={path}")
     name = f"dictate-under-unit-{os.getpid()}"
-    child = u.transient(name, props, a.cmd, dict(os.environ), quiet=not a.show)
+    child = u.transient(name, props, a.cmd, dict(os.environ), quiet=not a.show, workdir="/" if a.unit == "dictate-model-download" and not a.plain else None)
 
     def forward(signum, _frame):
         u.systemctl("kill", "--kill-whom=main", f"--signal={signal.Signals(signum).name}", f"{name}.service", capture_output=True)

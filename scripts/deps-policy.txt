@@ -360,25 +360,23 @@ dictate  deny  dictate-actions
 dictate  deny  dictate-palette
 dictate  deny  dictate-diagnose
 dictate  deny  dictate-*-panel
-# Dictation has no network and no provider client (from block 11b): the last AI caller left the daemon. With the feature `onnx`
-# the daemon still upgrades an installed Parakeet model itself (`src/daemon/encoder.rs`, `dictate-model-download`), which
-# brings `dictate-net` and rustls; so these rules name the two feature sets without `onnx`. The rule for every set waits for
-# a decision on that download (PR of block 11b).
+# Dictation has no network and no provider client, in any feature set (AI from block 11b, the download of the fp32 encoder from
+# block 11c: `dictate-model-download` is a program with a unit of its own). `deny-src` finds the TCP and UDP types of the
+# standard library, which `cargo tree` cannot see.
 dictate  deny  dictate-ai
-dictate  deny  dictate-net  no-default
-dictate  deny  dictate-net  default
-dictate  deny  dictate-model-download  no-default
-dictate  deny  dictate-model-download  default
-dictate  deny  rustls*  no-default
-dictate  deny  rustls*  default
-dictate  deny  webpki-roots  no-default
-dictate  deny  webpki-roots  default
-dictate  deny  httparse  no-default
-dictate  deny  httparse  default
-dictate  deny  socket2  no-default
-dictate  deny  socket2  default
-dictate  deny  ring  no-default
-dictate  deny  ring  default
+dictate  deny  dictate-net
+dictate  deny  dictate-model-download
+dictate  deny  rustls*
+dictate  deny  webpki-roots
+dictate  deny  httparse
+dictate  deny  socket2
+dictate  deny  ring
+dictate  deny-src  std::net::Tcp
+dictate  deny-src  std::net::Udp
+dictate  deny-src  TcpStream
+dictate  deny-src  TcpListener
+dictate  deny-src  UdpSocket
+dictate  deny-src  ToSocketAddrs
 
 # --- dictate-models: the model catalogue and the checks of model files (from block 7). It links no other dictate crate and
 # nothing that loads, runs or downloads a model: no engine, no network, no UI, no audio server. The tree is closed (the
@@ -424,7 +422,8 @@ dictate-models  allow  quote
 dictate-models  allow  syn
 dictate-models  allow  unicode-ident
 
-# Verified transfers are shared by the two model installers. No UI, engine or audio dependencies.
+# Verified transfers of the settings window, and the program that fetches the fp32 encoder. No UI, engine or audio
+# dependencies, no configuration and no socket of dictate: the program takes no request.
 dictate-model-download  deny  dictate-engines
 dictate-model-download  deny  dictate-config
 dictate-model-download  deny  dictate-core
@@ -432,6 +431,10 @@ dictate-model-download  deny  libpulse*
 dictate-model-download  deny  gtk4*
 dictate-model-download  deny  eframe
 dictate-model-download  deny  egui
+dictate-model-download  deny  dictate-ai
+dictate-model-download  deny  dictate-guard
+dictate-model-download  deny  dictate-protocol
+dictate-model-download  deny  dictate-socket
 
 # --- dictate-protocol: the wire types of the dictation socket and their client (from block 7). It links the secret type of
 # `dictate-guard` and nothing else of dictate: no configuration, no engine, no core, no AI client, no network, no UI, no

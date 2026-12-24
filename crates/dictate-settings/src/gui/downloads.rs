@@ -150,7 +150,7 @@ fn start_source(source: DlSource, dest_dir: PathBuf, tx: Sender<Msg>, ctx: egui:
                         })
                         .map_err(|error| match error {
                             DlError::Cancelled => error,
-                            DlError::Failed(_) => fail("int8 installed. The daemon can retry fp32 on startup after 15 minutes."),
+                            DlError::Failed(_) => fail("int8 installed. A start of dictate at least 15 minutes from now can retry fp32."),
                         })
                     }),
                 },
