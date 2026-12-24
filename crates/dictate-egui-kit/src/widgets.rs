@@ -90,9 +90,15 @@ pub fn text_edit_hint(ui: &mut Ui, val: &mut String, hint: &str, error: bool, wi
 
 /// Wie [`mono_edit`], bei leerem Feld mit grauem Platzhalter `hint`.
 pub fn mono_edit_hint(ui: &mut Ui, val: &mut String, hint: &str, error: bool, width: f32) -> Response {
+    secret_edit_hint(ui, val, hint, false, error, width)
+}
+
+/// [`mono_edit_hint`] that shows dots while `hidden`. The field keeps its id, so the focus and the cursor stay when that changes.
+pub fn secret_edit_hint(ui: &mut Ui, val: &mut String, hint: &str, hidden: bool, error: bool, width: f32) -> Response {
     error_scope(ui, error, |ui| {
         ui.add(
             egui::TextEdit::singleline(val)
+                .password(hidden)
                 .font(TextStyle::Monospace)
                 .hint_text(RichText::new(hint).color(th().soft))
                 .desired_width(width)

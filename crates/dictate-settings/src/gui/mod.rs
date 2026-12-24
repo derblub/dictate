@@ -509,9 +509,26 @@ impl App {
         }
     }
 
+    /// What was typed for the key file and is no path may be the key: it goes nowhere and leaves the field. The saved path comes
+    /// back, unless it belongs to another server. A value that is saved already stops nothing.
+    fn refuse_typed_key(&mut self) -> bool {
+        let (ai, saved) = (&mut self.edited.ai, &self.saved.ai);
+        if ai.api_key_file == saved.api_key_file || dictate_ai_config::is_key_path(&ai.api_key_file) {
+            return false;
+        }
+        let same_server = ai.preset == saved.preset && ai.provider == saved.provider && ai.endpoint.trim() == saved.endpoint.trim();
+        ai.api_key_file = if same_server { saved.api_key_file.clone() } else { String::new() };
+        let msg = "API key file: must be the path of a file, starting with / or ~/, not the key itself";
+        self.fail(msg.into(), Some("ai.api_key_file".into()));
+        true
+    }
+
     pub fn apply(&mut self) {
         self.errors.clear();
         self.status = Status::None;
+        if self.refuse_typed_key() {
+            return;
+        }
         if self.online {
             self.applying = true;
             self.sent = Some(self.edited.clone());

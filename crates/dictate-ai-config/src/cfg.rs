@@ -77,6 +77,18 @@ pub struct AiCfg {
     pub off: Option<String>,
 }
 
+/// Whether `s` can be the path of a key file, by the rule of the client that reads it (`/…` or `~/…`). Empty is allowed: no key.
+pub fn is_key_path(s: &str) -> bool {
+    let s = s.trim();
+    s.is_empty() || s.starts_with('/') || s.starts_with("~/")
+}
+
+/// Whether a window shows the content `s` of the field for the key file as dots: everything but a path and the beginning of one,
+/// since it may be the key itself. A key that begins with a slash cannot be told from a path.
+pub fn hides_key(s: &str) -> bool {
+    !is_key_path(s) && s.trim() != "~"
+}
+
 /// Eingebaute KI-Modi (Name, Prompt). Die Datei speichert nur Abweichungen davon (`[ai.modes]` für geänderte und
 /// eigene Modi, `ai.removed_modes` für entfernte eingebaute), damit verbesserte Prompts bei jedem ankommen, der den
 /// Modus nicht selbst geändert hat.

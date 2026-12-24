@@ -31,6 +31,7 @@ use crate::file::{self, SaveError, WATCHED};
 use crate::form::{Form, Unit};
 use crate::net::{Msg, Net};
 use crate::{ai_page, Tool};
+use dictate_ai_config::is_key_path;
 use dictate_config_files::{ConfigSet, File, OLD_NAME};
 use dictate_egui_kit::{layout_log, theme, theme::*, watch::Watch, widgets::*};
 use egui::{pos2, vec2, FontFamily, Id, Key, Modifiers, Rect, Ui, UiBuilder};
@@ -159,6 +160,7 @@ impl State {
         let (written, result) = file::save(&self.set, self.tool.file, &self.base, &self.form, self.lost.is_some());
         // also after an error: one file may be written, and after a conflict this shows what has changed
         self.read();
+        self.drop_typed_key();
         let names: Vec<&str> = written.iter().map(|f| f.name()).collect();
         let saved = if names.is_empty() { String::new() } else { format!("{} saved. ", names.join(" and ")) };
         self.status = match result {
@@ -172,6 +174,17 @@ impl State {
             }
         };
         written
+    }
+
+    /// After a refused save: what stands in the field of the key file and is no path may be the key, so it goes. The saved path
+    /// comes back, unless it belongs to another server.
+    fn drop_typed_key(&mut self) {
+        if is_key_path(&self.form.api_key_file) {
+            return;
+        }
+        let (f, b) = (&self.form, &self.base);
+        let same_server = f.preset == b.preset && f.provider == b.provider && f.endpoint.trim() == b.endpoint.trim();
+        (self.form.api_key_file, self.form.key_hidden) = if same_server { (b.api_key_file.clone(), b.key_hidden) } else { (String::new(), false) };
     }
 
     pub fn revert(&mut self) {

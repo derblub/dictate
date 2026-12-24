@@ -30,8 +30,8 @@
 //! the window has seen, so a change by somebody else is never overwritten without a word. Errors name the file and the
 //! field and quote no value.
 
-use crate::form::{is_key_path, Form, Unit};
-use dictate_ai_config::{ai_section, builtin_mode, AiCfg, LineOf};
+use crate::form::{Form, Unit};
+use dictate_ai_config::{ai_section, builtin_mode, is_key_path, AiCfg, LineOf};
 use dictate_config_files::{ConfigSet, File, Reader};
 use std::collections::BTreeSet;
 use toml::Table;
