@@ -259,7 +259,7 @@ gui_reveal() { # ID [RUNDEN]: scrollt in Schritten von 3 Rasten, bis das Element
         [[ $s == gone ]] && break
         read -r _ y _ <<<"$s"
         # Unterhalb der Fenstermitte: nach unten scrollen, sonst nach oben
-        if python3 -c "import sys; sys.exit(0 if $y > 430 else 1)"; then gscroll 3; else gscroll -3; fi
+        if python3 -c "import sys; sys.exit(0 if $y > $GUI_H / 2 else 1)"; then gscroll 3; else gscroll -3; fi
     done
     echo "FAIL  could not scroll $id into view (last: $(gui_spot "$id"))"
     fail=$((fail + 1))
