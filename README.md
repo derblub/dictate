@@ -477,10 +477,11 @@ cannot write anywhere and cannot reach the session bus or the other sockets of t
 the text without AI and the overlay says that `dictate-text` is not installed, not enabled or not running, and names
 the command that fixes it.
 
-`dictate-text settings` (since the next release) opens the AI settings in a window of their own: provider, key file, model, modes and prompts. The first
+`dictate-text settings` (since the next release) opens the AI settings in a window of their own: provider, key file, model, modes and prompts. The
+button on Settings › AI does the same. That page has the switch for dictation (`features.ai`) and shows which server and model are in use; without
+`dictate-text` and `dictate-text-settings` it says which of the two is missing. The first
 time you save there, it writes them to `~/.config/dictate/ai.toml`, and from then on every program reads them from that
-file instead of the `[ai]` section of `config.toml`, which stays as it is. The page AI of `dictate-settings` can then no
-longer change them. A model for dictated text only goes to `text.toml`. If you never save there, nothing changes. The
+file instead of the `[ai]` section of `config.toml`, which stays as it is. A model for dictated text only goes to `text.toml`. If you never save there, nothing changes. The
 window follows changes that you make in the files by hand, and asks when both sides changed the same setting. If `ai.toml` is deleted, AI is off until you save in this window again;
 the `[ai]` section of `config.toml` does not come back by itself.
 
@@ -871,7 +872,7 @@ The settings window has one page per area:
 | Voice commands | the spoken commands and their phrases |
 | Vocabulary | terms and replacements |
 | Profiles | rules per application, including the model per profile (since the next release) |
-| AI | server, model, modes and prompts for post-processing |
+| AI | whether dictation uses AI, and the way to the [AI settings](#ai-post-processing) (server, model, modes and prompts) |
 | Actions, Palette, Diagnose | text actions, command palette and Linux diagnosis |
 | History | the list of dictations, search, retention |
 | About | who made dictate and a support link |

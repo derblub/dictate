@@ -158,7 +158,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let mut set_confirm = None;
 
     let ai = &app.edited.ai;
-    let (host, cloud, ai_model) = (ai.host(), ai.is_cloud(), ai.effective_model());
+    let (host, cloud, ai_model) = (ai.host(), ai.is_cloud(), ai.shown_model());
     let model_note = ai.model_note(&app.edited.palette.model);
     let p = &mut app.edited.palette;
 
@@ -176,7 +176,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.add(egui::Label::new(small(line)).wrap());
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            ui.label(small("Set on the AI page."));
+            ui.label(small("Set in the AI settings."));
             if link_button(ui, "Open the AI page").clicked() {
                 open_ai = true;
             }

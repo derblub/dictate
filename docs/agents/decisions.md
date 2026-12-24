@@ -22,7 +22,7 @@ Die früheren Abschnitte „Fallen“ und „Arbeitsweise mit Agenten“ sind na
 - **Modelle:** `to_de` ohne Vorbelegen (Haiku 5.5 gegen Sonnet 5.5 nach Schärfung 4 zu 3 Fehler von 66, Sonnet
   1,5-fach langsamer); Opus 5.5 mit effort low live ohne zweiten Versuch. `diagnose.model` bleibt Sonnet 5.5 (Daniel
   21.11.; Haiku 5.5 mit strict traf ebenfalls 8 von 8, spekuliert aber mehr; `diagnose-ai.md`). `palette.model` folgt
-  beim Anbieterwechsel wie die übrigen Modelle (`choose_ai_preset`). Ollama lokal nicht einrichten (Daniel 21.11.:
+  beim Anbieterwechsel nicht mehr von selbst (seit Block 12b-3): das KI-Fenster nennt die Werkzeuge, deren eigenes Modell der neue Server nicht anbietet. Ollama lokal nicht einrichten (Daniel 21.11.:
   Qualität und VRAM neben Whisper).
 - **Fehler der KI** zeigen Panels nur als Code und feste Meldung (`AiError::client_text`, auch `AiError::Stream` mitten
   im Strom), nie mit Servertext (Daniel 21.11., wie `pal_ask`).

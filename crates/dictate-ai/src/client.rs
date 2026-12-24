@@ -1349,7 +1349,7 @@ struct ChatReply {
 /// Denk-Einstellung bzw. Name der Längengrenze und Rückfall bei Absage), Antwort lesen, gestreamt oder am Stück. Eine
 /// Ablehnung durch das Modell oder einen Inhaltsfilter ist ein Fehler.
 /// Fehler ohne Modell: ohne Vorgabe des Anbieters (OpenAI-kompatible Server) muss der User eins eintragen.
-const NO_MODEL: &str = "no AI model set (enter one on the AI page)";
+const NO_MODEL: &str = "no AI model set (enter one in the AI settings, dictate-text settings)";
 
 fn chat(cfg: &AiCfg, req: &ChatReq, cancel: Option<&CancelFlag>) -> Result<ChatReply, AiError> {
     let (_, raw) = chat_raw(cfg, req, cancel)?;

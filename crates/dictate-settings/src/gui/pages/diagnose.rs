@@ -247,7 +247,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.add(egui::Label::new(small(line)).wrap());
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            ui.label(small("Server and key are set on the AI page."));
+            ui.label(small("Server and key are set in the AI settings."));
             if link_button(ui, "Open the AI page").clicked() {
                 open_ai = true;
             }
@@ -255,9 +255,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.add_space(16.0);
 
         let hint = match (default_model.as_str(), claude_server) {
-            ("", _) => "Empty uses the model of the AI page, which is not set yet.".to_string(),
+            ("", _) => "Empty uses the model of the AI settings, which is not set yet.".to_string(),
+            (m, _) if dictate_ai_config::is_key_model(m) => "Empty uses the model of the AI settings (not shown, it looks like an API key).".to_string(),
             (m, true) => format!("Empty uses {m}: the default for a Claude server, because the report is long."),
-            (m, false) => format!("Empty uses {m}, the model of the AI page."),
+            (m, false) => format!("Empty uses {m}, the model of the AI settings."),
         };
         field(ui, "Model", Some(&hint), err_model.as_deref(), |ui, e| {
             ui.horizontal(|ui| {

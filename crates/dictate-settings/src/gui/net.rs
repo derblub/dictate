@@ -48,7 +48,6 @@ pub enum Tag {
     History,
     HistoryClear,
     HistoryDelete,
-    AiTest,
     Commands,
     /// Seite Palette: `pal_frecency_clear` und `pal_sources_refresh`
     PalClear,
@@ -65,6 +64,8 @@ pub enum Msg {
     Download(super::downloads::Progress),
     /// Ergebnis der Selbstprüfung eines vorhandenen Katalogeintrags (Katalog-ID)
     Verified(&'static str, super::model_verification::Verdict),
+    /// The window of the AI settings that was started here is closed, `false`: with an error
+    AiWindowClosed(bool),
 }
 
 #[derive(Clone)]
@@ -153,9 +154,8 @@ impl Net {
     /// Befehl auf eigener Verbindung in einem Thread; die Antwort kommt als `Msg::Reply`.
     pub fn request(&self, tag: Tag, cmd: Value) {
         let (tx, ctx, sock, uid) = (self.tx.clone(), self.ctx.clone(), self.sock.clone(), self.uid);
-        let timeout = if tag == Tag::AiTest { 60 } else { 10 };
         std::thread::spawn(move || {
-            let res = roundtrip(&sock, uid, &cmd, timeout);
+            let res = roundtrip(&sock, uid, &cmd, 10);
             Self::post(&tx, &ctx, Msg::Reply { tag, res });
         });
     }

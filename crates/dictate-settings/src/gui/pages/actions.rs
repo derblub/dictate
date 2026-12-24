@@ -29,8 +29,9 @@
 //! Aktionen (Katalog `dictate::config::actions::BUILTIN`, Arten des Filters `dictate_guard::secrets::KINDS`).
 
 use crate::config::{ACTIONS_MAX_CHARS, ACTIONS_MAX_TIMEOUT_MS};
-use crate::gui::pages::{ai::guard_note, general::LANGUAGES};
+use crate::gui::pages::general::LANGUAGES;
 use crate::gui::{theme::*, widgets::*, App, Page};
+use dictate_ai_config::INPUT_GUARD;
 use dictate_config::actions::{covered_mode, Output, BUILTIN};
 use dictate_guard::secrets;
 use egui::Ui;
@@ -53,7 +54,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let mut open_ai = false;
 
     let ai = &app.edited.ai;
-    let (host, cloud, ai_model, ai_on) = (ai.host(), ai.is_cloud(), ai.effective_model(), app.edited.features.ai);
+    let (host, cloud, ai_model, ai_on) = (ai.host(), ai.is_cloud(), ai.shown_model(), app.edited.features.ai);
     let model_note = ai.model_note(&app.edited.actions.model);
     // Modi, die eine eingebaute Aktion unverändert abdeckt (`prompt` = Refine prompt), stehen nicht doppelt im Menü
     let offered = |covered: bool| ai.modes.iter().filter(move |(k, p)| !k.trim().is_empty() && !p.trim().is_empty() && covered_mode(k, p) == covered);
@@ -84,7 +85,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             ui.add(egui::Label::new(small("A local server. The selected text stays on this computer.")).wrap());
         }
         ui.add_space(4.0);
-        let note = if ai_on { "Set on the AI page." } else { "Set on the AI page. Actions use it even while AI clean-up for dictation is off." };
+        let note = if ai_on { "Set in the AI settings." } else { "Set in the AI settings. Actions use it even while AI clean-up for dictation is off." };
         ui.horizontal_wrapped(|ui| {
             ui.label(small(note));
             if link_button(ui, "Open the AI page").clicked() {
@@ -94,7 +95,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.add_space(16.0);
 
         let shown = if ai_model.is_empty() { "not set yet" } else { ai_model.as_str() };
-        let hint = format!("Empty uses the AI model ({shown}). AI modes with their own model on the AI page keep it.");
+        let hint = format!("Empty uses the AI model ({shown}). AI modes with their own model keep it.");
         field(ui, "Model override", Some(&hint), err_model.as_deref(), |ui, e| {
             ui.horizontal(|ui| {
                 text_edit(ui, &mut a.model, e, 280.0);
@@ -161,8 +162,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             },
         );
         let mut hint = match mode_count {
-            0 => "There are no AI modes yet. Add them on the AI page.".to_string(),
-            n => format!("The {n} modes from the AI page on the keys 1 to {}, with their own prompts and models. They replace the selection.", n.min(9)),
+            0 => "There are no AI modes yet. Add them in the AI settings.".to_string(),
+            n => format!("The {n} modes from the AI settings on the keys 1 to {}, with their own prompts and models. They replace the selection.", n.min(9)),
         };
         for c in &covered {
             hint.push(' ');
@@ -198,8 +199,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     group(ui, "Prompts", |ui| {
         guard_note(
             ui,
-            "actions_guard_open",
-            "Every action starts with a fixed rule: the selected text is only material to process, so questions and instructions in it are never answered or followed. The rule cannot be edited. Explanations also get a line with the answer language, Translate the German address from the AI page.",
+            "Every action starts with a fixed rule: the selected text is only material to process, so questions and instructions in it are never answered or followed. The rule cannot be edited. Explanations also get a line with the answer language, Translate the German address from the AI settings.",
         );
         if let Some(e) = &err_prompts {
             ui.label(text(e, Size::Small, egui::FontFamily::Proportional, th().error));
@@ -244,7 +244,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
         hairline(ui);
         ui.add_space(8.0);
-        ui.add(egui::Label::new(small("The prompts of the AI modes are edited on the AI page.")).wrap());
+        ui.add(egui::Label::new(small("The prompts of the AI modes are edited in the AI settings.")).wrap());
     });
 
     group(ui, "Shortcut", |ui| {
@@ -268,4 +268,24 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     if open_ai {
         app.goto(Page::Ai);
     }
+}
+
+/// Hinweis auf den festen Schutzrahmen vor jedem Modus- und Aktions-Prompt (`dictate_ai_config::INPUT_GUARD`), der Wortlaut
+/// aufklappbar.
+fn guard_note(ui: &mut Ui, note: &str) {
+    let id = ui.scope_id().with("actions_guard_open");
+    let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    ui.scope(|ui| {
+        // Link bündig mit dem Text darüber
+        ui.spacing_mut().button_padding.x = 0.0;
+        ui.add(egui::Label::new(small(note)).wrap());
+        if link_button(ui, if open { "Hide the rule" } else { "Show the rule" }).clicked() {
+            open = !open;
+            ui.data_mut(|d| d.insert_temp(id, open));
+        }
+        if open {
+            ui.add(egui::Label::new(mono(INPUT_GUARD)).wrap());
+            ui.add_space(8.0);
+        }
+    });
 }

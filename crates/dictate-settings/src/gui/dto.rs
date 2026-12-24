@@ -51,22 +51,6 @@ pub mod pairs {
     }
 }
 
-/// Wie [`pairs`], aber ohne Einträge mit leerem Wert: ein leeres Modell-Feld heißt „Standardmodell“ und gehört nicht
-/// in die Konfiguration (der Daemon lehnt leere Werte in `ai.mode_models` ab).
-pub mod nonempty_pairs {
-    use serde::{Deserializer, Serialize, Serializer};
-    use std::collections::BTreeMap;
-
-    pub fn serialize<S: Serializer>(v: &[(String, String)], s: S) -> Result<S::Ok, S::Error> {
-        let m: BTreeMap<&str, &str> = v.iter().map(|(k, val)| (k.trim(), val.trim())).filter(|(k, val)| !k.is_empty() && !val.is_empty()).collect();
-        m.serialize(s)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(String, String)>, D::Error> {
-        super::pairs::deserialize(d)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Features {
@@ -179,6 +163,8 @@ impl Default for Profile {
     }
 }
 
+/// The AI settings as dictation reads them. This window shows them and changes none ([`Settings::changes`]); they belong to the
+/// tools, whose windows write them (`dictate-text settings`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Ai {
@@ -195,41 +181,11 @@ pub struct Ai {
     #[serde(with = "pairs")]
     pub modes: Vec<(String, String)>,
     /// Modus → Modell; fehlt ein Modus, gilt `model`
-    #[serde(with = "nonempty_pairs")]
+    #[serde(with = "pairs")]
     pub mode_models: Vec<(String, String)>,
 }
 
 impl Ai {
-    /// Modell-Eintrag des Modus `mode` (leer = Standardmodell).
-    pub fn mode_model(&self, mode: &str) -> &str {
-        self.mode_models.iter().find(|(k, _)| k == mode).map_or("", |(_, v)| v.as_str())
-    }
-
-    /// The field of the model of `mode` in an error of the check (`ai.mode_models.clean`), which does not repeat every name.
-    /// Counted are the entries that the window sends ([`nonempty_pairs`]).
-    pub fn mode_model_field(&self, mode: &str) -> String {
-        let sent = self.mode_models.iter().filter(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty()).map(|(k, _)| k.trim());
-        format!("ai.mode_models.{}", dictate_ai_config::shown_mode(mode.trim(), sent))
-    }
-
-    /// Setzt das Modell des Modus; leer entfernt den Eintrag.
-    pub fn set_mode_model(&mut self, mode: &str, model: &str) {
-        self.mode_models.retain(|(k, _)| k != mode);
-        if !model.trim().is_empty() {
-            self.mode_models.push((mode.to_string(), model.to_string()));
-        }
-    }
-
-    /// Ein Modus wurde umbenannt: sein Modell geht mit.
-    pub fn rename_mode_model(&mut self, old: &str, new: &str) {
-        if old == new {
-            return;
-        }
-        let model = self.mode_model(old).to_string();
-        self.mode_models.retain(|(k, _)| k != old);
-        self.set_mode_model(new, &model);
-    }
-
     /// Die Server-Felder als Daemon-Konfiguration, damit Cloud-Regel, Basis-URL und Modellregeln aus einer Quelle
     /// kommen.
     fn server(&self) -> crate::config::AiCfg {
@@ -242,6 +198,15 @@ impl Ai {
         }
     }
 
+    /// [`Ai::effective_model`] for a page: a key that an older version has saved as the model is not shown.
+    pub fn shown_model(&self) -> String {
+        let model = self.effective_model();
+        if dictate_ai_config::is_key_model(&model) {
+            return "not shown, it looks like an API key".into();
+        }
+        model
+    }
+
     /// Vorgabemodell des gewählten Servers (leer = keins, dann ist `model` Pflicht).
     pub fn default_model(&self) -> &'static str {
         self.server().default_model()
@@ -250,16 +215,6 @@ impl Ai {
     /// Modell, das ohne Modus-Modell gilt: `model`, leer = Vorgabe des Servers.
     pub fn effective_model(&self) -> String {
         self.server().effective_model().to_string()
-    }
-
-    /// Anzeigename des Servers für Hinweise („Anthropic (Claude)“, „this server“).
-    pub fn server_name(&self) -> String {
-        self.server().server_name().to_string()
-    }
-
-    /// Basis-URL, die bei leerem Endpoint gilt.
-    pub fn base(&self) -> String {
-        self.server().resolved().1
     }
 
     /// Hinweis zum Modellnamen am Feld: was der Daemon beim Speichern ablehnen würde oder was vermutlich nicht passt.
@@ -279,10 +234,11 @@ impl Ai {
         self.server().is_cloud()
     }
 
-    /// Host des aufgelösten Servers, wie ihn das Aktions-Panel zeigt; ohne gültige URL die Basis selbst.
+    /// Host des aufgelösten Servers, wie ihn das Aktions-Panel zeigt. An address that cannot be read is not repeated: it may
+    /// be a key in the wrong place.
     pub fn host(&self) -> String {
         let (_, base) = self.server().resolved();
-        crate::config::parse_endpoint(&base).map(|e| e.host).unwrap_or(base)
+        crate::config::parse_endpoint(&base).map_or_else(|_| "not a valid address".into(), |e| e.host)
     }
 }
 
@@ -507,7 +463,8 @@ impl Settings {
     /// value of a section that something else has changed meanwhile (`ai.toml` by the window of a tool, phase 1, block 12).
     pub fn changes(&self, saved: &Settings) -> serde_json::Map<String, Value> {
         let (Value::Object(mut now), Value::Object(old)) = (self.to_value(), saved.to_value()) else { unreachable!("Settings is an object") };
-        now.retain(|k, v| old.get(k) != Some(v));
+        // the AI settings belong to the windows of the tools, whatever this one holds
+        now.retain(|k, v| k != "ai" && old.get(k) != Some(v));
         now
     }
 
@@ -517,50 +474,28 @@ impl Settings {
         serde_json::json!({"cmd": "set_config", "config": self.changes(saved), "base": saved.changes(self)})
     }
 
-    /// Wählt das KI-Preset `id` (aus `config::AI_PRESETS`). Ein anderer Anbieter ist ein anderer Server: Endpoint leer
-    /// (Basis des Presets), Schlüsseldatei leer (ein Schlüssel gehört zu einem Anbieter) und Modelle (`ai.model`,
-    /// `ai.mode_models`, `actions.model`, `diagnose.model`, `palette.model`) nur, wenn der neue Server sie sicher anbietet (`AiCfg::serves_model`), sonst
-    /// leer = Vorgabemodell des neuen Anbieters. Zurück zum gespeicherten Preset stellt dessen Felder wieder her.
-    /// Custom behält den Server und macht Protokoll und Endpoint frei editierbar.
-    pub fn choose_ai_preset(&mut self, id: &str, saved: &Settings) {
-        let Some(p) = crate::config::ai_preset(id) else { return };
-        if self.ai.preset == id {
-            return;
+    /// Takes over `now`, the settings as dictation or the files have them, section by section. A section that reads as before stays
+    /// as it is, and so does one with changes that are not saved, together with the state that they started from: the form may
+    /// hold what the settings cannot (a row without a name, two with the same one, the order of new rows), and the save
+    /// carries the changes over to what stands there then ([`Settings::request`]).
+    pub fn take_over(saved: &mut Settings, edited: &mut Settings, now: Settings) {
+        fn same<T: Serialize>(a: &T, b: &T) -> bool {
+            matches!((serde_json::to_value(a), serde_json::to_value(b)), (Ok(a), Ok(b)) if a == b)
         }
-        if id == "custom" {
-            if self.ai.endpoint.trim().is_empty() {
-                self.ai.endpoint = self.ai.base();
-            }
-            self.ai.preset = id.to_string();
-            return;
+        // named one by one without `..`, so that a new section cannot be left out
+        macro_rules! sections {
+            ($($name:ident)*) => {{
+                let Settings { $($name,)* trailing_space: _ } = now;
+                $(if edited.$name == saved.$name && !same(&$name, &saved.$name) {
+                    edited.$name.clone_from(&$name);
+                    saved.$name = $name;
+                })*
+            }};
         }
-        if saved.ai.preset == id {
-            let s = &saved.ai;
-            (self.ai.preset, self.ai.provider, self.ai.endpoint) = (s.preset.clone(), s.provider.clone(), s.endpoint.clone());
-            (self.ai.api_key_file, self.ai.model, self.ai.mode_models) = (s.api_key_file.clone(), s.model.clone(), s.mode_models.clone());
-            self.actions.model = saved.actions.model.clone();
-            self.diagnose.model = saved.diagnose.model.clone();
-            self.palette.model = saved.palette.model.clone();
-            return;
-        }
-        self.ai.preset = p.id.to_string();
-        self.ai.provider = p.protocol.to_string();
-        self.ai.endpoint.clear();
-        self.ai.api_key_file.clear();
-        let server = self.ai.server();
-        if !server.serves_model(&self.ai.model) {
-            self.ai.model.clear();
-        }
-        self.ai.mode_models.retain(|(_, m)| server.serves_model(m));
-        if !server.serves_model(&self.actions.model) {
-            self.actions.model.clear();
-        }
-        // sonst bliebe ein Claude-Modell der Diagnose stehen, und Apply scheiterte an einem Feld einer anderen Seite
-        if !server.serves_model(&self.diagnose.model) {
-            self.diagnose.model.clear();
-        }
-        if !server.serves_model(&self.palette.model) {
-            self.palette.model.clear();
+        sections! {
+            model vad_model language region source max_gain_db threads step_ms commit_silence_ms max_phrase_ms idle_unload_s final_beam_size
+            max_listen_s initial_prompt command_prompt blocklist support_url features overlay typing history vocabulary profiles ai actions
+            palette diagnose extra
         }
     }
 
@@ -600,6 +535,19 @@ mod tests {
         }
     }
 
+    /// The AI settings belong to the windows of the tools: no request of this window names them.
+    #[test]
+    fn the_ai_settings_are_never_sent() {
+        let saved = Settings::default();
+        let mut s = saved.clone();
+        s.features.ai = true;
+        s.ai.model = "other".into();
+        let r = s.request(&saved);
+        for part in ["config", "base"] {
+            assert_eq!(r[part].as_object().unwrap().keys().collect::<Vec<_>>(), ["features"], "{part}");
+        }
+    }
+
     #[test]
     fn missing_builtin_prompts_are_filled_on_load() {
         // wie ein älterer Daemon (und tests/gui/mock_daemon.py): `explain_code` fehlt, `explain` ist geändert
@@ -626,50 +574,6 @@ mod tests {
         let prompt = |name: &str| Settings::default().ai.modes.into_iter().find(|(k, _)| k == name).unwrap().1;
         assert_eq!(prompt("to_de"), crate::config::PROMPT_TO_DE);
         assert_eq!(prompt("to_en"), crate::config::PROMPT_TO_EN);
-    }
-
-    #[test]
-    fn mode_models_follow_renames_and_skip_empty_values() {
-        let mut a = Ai::default();
-        a.set_mode_model("to_de", "claude-sonnet-5-5");
-        a.set_mode_model("clean", "");
-        assert_eq!(a.mode_model("to_de"), "claude-sonnet-5-5");
-        a.rename_mode_model("to_de", "german");
-        assert_eq!((a.mode_model("to_de"), a.mode_model("german")), ("", "claude-sonnet-5-5"));
-        a.mode_models.push(("email".into(), "  ".into()));
-        a.formality = "formal".into();
-        let s = Settings { ai: a, ..Settings::default() };
-        let out = s.to_value();
-        assert_eq!(out["ai"]["mode_models"], json!({"german": "claude-sonnet-5-5"}));
-        assert_eq!(out["ai"]["formality"], "formal");
-        // was das Fenster schickt, nimmt der Daemon an (bis auf den unbekannten Modus)
-        let mut cfg = crate::config::Config::from_value(Settings::default().to_value()).unwrap();
-        assert!(cfg.ai.mode_models.is_empty());
-        cfg.ai.mode_models.insert("to_de".into(), "x".into());
-        let back = Settings::from_value(cfg.to_json()).unwrap();
-        assert_eq!(back.ai.mode_model("to_de"), "x");
-    }
-
-    /// The check does not repeat every name of a mode; its error still belongs to one field of the page, also if two names
-    /// are not shown.
-    #[test]
-    fn an_error_of_the_model_of_a_mode_is_at_its_field() {
-        let modes = ["Mail (kurz)", "Kundenkorrespondenzen", "to_de", "Brief (lang)"];
-        for wrong in modes {
-            let mut s = Settings::default();
-            s.features.ai = true;
-            (s.ai.preset, s.ai.provider, s.ai.model) = ("openai".into(), "openai".into(), "gpt-5".into());
-            for m in modes {
-                if m != "to_de" {
-                    s.ai.modes.push((m.into(), "Correct it.".into()));
-                }
-                s.ai.set_mode_model(m, if m == wrong { "claude-haiku-5-5" } else { "gpt-5-mini" });
-            }
-            s.ai.mode_models.push(("clean".into(), " ".into()));
-            let e = crate::config::Config::from_value(s.to_value()).unwrap().validate_new().unwrap_err();
-            let at: Vec<&str> = s.ai.modes.iter().map(|(n, _)| n.as_str()).filter(|n| s.ai.mode_model_field(n) == e.field).collect();
-            assert_eq!(at, [wrong], "{e}");
-        }
     }
 
     #[test]
@@ -880,106 +784,11 @@ mod tests {
         assert_eq!((a.host(), a.is_cloud()), ("api.anthropic.com".to_string(), true));
         let a = Ai { preset: "custom".into(), provider: "openai".into(), endpoint: "http://localhost:8080/v1".into(), ..Ai::default() };
         assert_eq!((a.host(), a.is_cloud()), ("localhost".to_string(), false));
-    }
-
-    #[test]
-    fn anthropic_preset_gets_a_claude_model_and_writes_no_modes() {
-        // der Live-Test: Standard-Einstellungen, Preset Anthropic, Apply
-        let mut s = Settings::default();
-        s.features.ai = true;
-        let saved = s.clone();
-        s.choose_ai_preset("anthropic", &saved);
-        assert_eq!((s.ai.provider.as_str(), s.ai.endpoint.as_str(), s.ai.model.as_str()), ("anthropic", "", ""));
-        assert_eq!(s.ai.effective_model(), crate::config::ANTHROPIC_DEFAULT_MODEL);
-        assert_eq!(s.ai.base(), "https://api.anthropic.com");
-        s.ai.api_key_file = "~/.config/anthropic/api-key".into();
-        let cfg = crate::config::Config::from_value(s.to_value()).unwrap();
-        cfg.validate_new().unwrap();
-        assert_eq!(cfg.ai.effective_model(), "claude-haiku-5-5");
-        let out = cfg.render_toml("").unwrap();
-        assert!(out.contains("preset = \"anthropic\"") && !out.contains("model") && !out.contains("[ai.modes]") && !out.contains("endpoint"), "{out}");
-    }
-
-    #[test]
-    fn preset_change_clears_models_and_key_of_the_old_provider() {
-        let mut s = Settings::default();
-        s.ai.preset = "ollama".into();
-        s.ai.model = "llama3.1:8b".into();
-        s.ai.set_mode_model("to_de", "qwen2.5:14b");
-        s.actions.model = "llama3.1:8b".into();
-        let saved = s.clone();
-        s.choose_ai_preset("anthropic", &saved);
-        assert!(s.ai.model.is_empty() && s.ai.mode_models.is_empty() && s.actions.model.is_empty());
-        // Claude-Modelle bleiben bei einem Server, der sie sicher anbietet (Custom mit Anthropic-Protokoll)
-        s.ai.model = "claude-sonnet-5-5".into();
-        s.ai.set_mode_model("to_de", "claude-opus-5-5");
-        s.ai.api_key_file = "~/.config/anthropic/api-key".into();
-        s.choose_ai_preset("custom", &saved);
-        assert_eq!((s.ai.preset.as_str(), s.ai.provider.as_str(), s.ai.endpoint.as_str()), ("custom", "anthropic", "https://api.anthropic.com"));
-        assert_eq!((s.ai.model.as_str(), s.ai.mode_model("to_de")), ("claude-sonnet-5-5", "claude-opus-5-5"));
-        s.choose_ai_preset("anthropic", &saved);
-        assert_eq!((s.ai.endpoint.as_str(), s.ai.model.as_str()), ("", "claude-sonnet-5-5"));
-        // anderer Anbieter: weder Claude-Modelle noch der Anthropic-Schlüssel gehen mit
-        s.choose_ai_preset("openai", &saved);
-        assert!(s.ai.model.is_empty() && s.ai.mode_models.is_empty() && s.ai.api_key_file.is_empty());
-        assert_eq!(s.ai.default_model(), "");
-        assert!(s.ai.model_note("claude-haiku-5-5").is_some());
-        // zurück zum gespeicherten Preset: dessen Felder kommen wieder
-        s.choose_ai_preset("ollama", &saved);
-        assert!(s.ai.preset == "ollama" && s.ai.model == "llama3.1:8b" && s.ai.mode_model("to_de") == "qwen2.5:14b" && s.actions.model == "llama3.1:8b");
-    }
-
-    #[test]
-    fn preset_change_handles_the_diagnose_model_like_the_action_model() {
-        let mut s = Settings::default();
-        s.ai.preset = "ollama".into();
-        s.diagnose.model = "llama3.1:8b".into();
-        let saved = s.clone();
-        // ein anderer Anbieter bietet das Modell nicht sicher an: leer = Vorgabe der Diagnose (Sonnet 5.5 bei Claude)
-        s.choose_ai_preset("anthropic", &saved);
-        assert!(s.diagnose.model.is_empty());
-        assert_eq!(s.ai.diagnose_model(&s.diagnose.model), crate::config::DIAGNOSE_ANTHROPIC_DEFAULT_MODEL);
-        // ein Claude-Modell bleibt bei einem Server, der es sicher anbietet, und geht bei einem anderen Anbieter
-        s.diagnose.model = "claude-opus-5-5".into();
-        s.choose_ai_preset("custom", &saved);
-        assert_eq!(s.diagnose.model, "claude-opus-5-5");
-        s.choose_ai_preset("openai", &saved);
-        assert!(s.diagnose.model.is_empty());
-        // zurück zum gespeicherten Preset: der gespeicherte Eintrag kommt wieder
-        s.choose_ai_preset("ollama", &saved);
-        assert_eq!(s.diagnose.model, "llama3.1:8b");
-        // und die Datei, die daraus entsteht, ist gültig
-        let mut t = Settings::default();
-        t.diagnose.enabled = true;
-        t.diagnose.model = "claude-sonnet-5-5".into();
-        let saved = t.clone();
-        t.choose_ai_preset("openai", &saved);
-        crate::config::Config::from_value(t.to_value()).unwrap().validate_new().unwrap();
-    }
-
-    #[test]
-    fn preset_change_handles_the_palette_model_like_the_other_models() {
-        let mut s = Settings::default();
-        s.ai.preset = "ollama".into();
-        s.palette.model = "llama3.1:8b".into();
-        let saved = s.clone();
-        // ein anderer Anbieter bietet das Modell nicht sicher an: leer = Modell von [ai]
-        s.choose_ai_preset("anthropic", &saved);
-        assert!(s.palette.model.is_empty());
-        s.palette.model = "claude-haiku-5-5".into();
-        s.choose_ai_preset("custom", &saved);
-        assert_eq!(s.palette.model, "claude-haiku-5-5", "custom keeps the server");
-        s.choose_ai_preset("openai", &saved);
-        assert!(s.palette.model.is_empty());
-        // zurück zum gespeicherten Preset: der gespeicherte Eintrag kommt wieder
-        s.choose_ai_preset("ollama", &saved);
-        assert_eq!(s.palette.model, "llama3.1:8b");
-        // Apply scheitert nicht mehr an einem Feld der Seite Palette, die beim Wechsel gar nicht offen war
-        let mut t = Settings::default();
-        t.palette.model = "claude-sonnet-5-5".into();
-        let saved = t.clone();
-        t.choose_ai_preset("openai", &saved);
-        crate::config::Config::from_value(t.to_value()).unwrap().validate_new().unwrap();
+        // what is no address may be a key
+        for wrong in ["sk-PRIVATE", "sk-PRIVATE/v1"] {
+            let a = Ai { preset: "custom".into(), provider: "openai".into(), endpoint: wrong.into(), ..Ai::default() };
+            assert_eq!((a.host(), a.is_cloud()), ("not a valid address".to_string(), true));
+        }
     }
 
     #[test]
