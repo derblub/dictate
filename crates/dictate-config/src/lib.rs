@@ -1176,6 +1176,12 @@ impl Config {
     /// Das Speichern prüft [`Config::validate_save`], das zusätzlich die Wahl eines Modells ablehnt, das diese Fassung
     /// nicht ausführen kann.
     pub fn validate_new(&self) -> Result<(), ConfigError> {
+        self.validate_ai(None)
+    }
+
+    /// [`Config::validate_new`] next to `current`, the settings in effect: an address of an older version that is refused today
+    /// ([`AiCfg::check_address`]) stops only a change of itself. AI does not work with it and says why.
+    fn validate_ai(&self, current: Option<&Config>) -> Result<(), ConfigError> {
         if self.palette.enabled {
             if let Err(m) = self.ai.check_model(&self.palette.model) {
                 return err("palette.model", m);
@@ -1190,7 +1196,9 @@ impl Config {
             return Ok(());
         }
         let ai = &self.ai;
-        ai.check_address().or_else(|m| err("ai.endpoint", m))?;
+        if current.is_none_or(|c| c.ai.endpoint.trim() != ai.endpoint.trim()) {
+            ai.check_address().or_else(|m| err("ai.endpoint", m))?;
+        }
         if ai.effective_model().is_empty() {
             return err("ai.model", format!("is required: {} has no default model, enter the name of one of its models", ai.server_name()));
         }
@@ -1215,7 +1223,7 @@ impl Config {
     /// anderes Modell gewählt ist. Den Grund zeigt das Einstellungsfenster am Modell und der Start meldet ihn.
     /// `validate` prüft das nicht, weil es auch beim Laden läuft und eine ältere Datei weiter laden muss.
     pub fn validate_save(&self, current: Option<&Config>) -> Result<(), ConfigError> {
-        self.validate_new()?;
+        self.validate_ai(current)?;
         self.validate_speech_models(current)
     }
 
