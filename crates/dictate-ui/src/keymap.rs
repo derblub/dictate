@@ -27,7 +27,7 @@
 //! Belegung der eigenen virtuellen Tastatur (T2, `zwp_virtual_keyboard_v1`; PLAN-wayland.md 3.4, Spike S2) und die
 //! Tastenfolgen, die `dictate-ui` darüber schickt. Ohne Wayland: das Gerät selbst steht in `src/bin/dictate-ui/vkbd.rs`.
 //!
-//! **Belegung.** Zeichen liegen **nur** auf den evdev-Codes [`CHAR_CODES`] (Buchstaben-, Ziffern- und Satzzeichentasten
+//! **Belegung.** Zeichen liegen **nur** auf den evdev-Codes von [`STANDARD`] (Buchstaben-, Ziffern- und Satzzeichentasten
 //! des Hauptblocks): Chromium deutet manche Codes nach ihrer physischen Bedeutung (gemessen: Code 14 = Rücktaste löschte
 //! das vorige Zeichen, wenn dort `:` lag); Esc, Tab, Return, Rücktaste, Ziffernblock, Navigation und Sondertasten
 //! bekommen nie ein Zeichen. Leerzeichen, Return, Rücktaste, Shift und Ctrl liegen auf ihren echten Codes ([`FIXED`]).
