@@ -72,6 +72,9 @@ pub struct AiCfg {
     pub modes: BTreeMap<String, String>,
     /// Modus → Modell; fehlende Modi nehmen `model`
     pub mode_models: BTreeMap<String, String>,
+    /// Why no provider may be asked, set by the reader of the files when `ai.toml` is lost; in no file and no request
+    #[serde(skip)]
+    pub off: Option<String>,
 }
 
 /// Eingebaute KI-Modi (Name, Prompt). Die Datei speichert nur Abweichungen davon (`[ai.modes]` für geänderte und
@@ -130,6 +133,7 @@ impl Default for AiCfg {
             formality: "auto".into(),
             modes: modes.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             mode_models: BTreeMap::new(),
+            off: None,
         }
     }
 }

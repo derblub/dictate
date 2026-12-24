@@ -1764,14 +1764,16 @@ Two pull requests: fixes (this section's first list), then the download of the P
   `set_config` refuses a changed setting of a tool that has its own file, with the name of the file.
 - **Left for the later parts:** (12b) dictation reads the mode names and limits of `ai.toml` only at start and on `reload`, so
   a window that saves `ai.toml` sends `reload` to the daemon. (12e) The same for a broken `ai.toml`: dictation should go on without
-  AI modes. (12d) The lock files stay next to the settings; the rollback neither counts nor removes them. (12d) The scan for
+  AI modes. (12d) The lock files stay next to the settings; the rollback does not count or remove them, but
+  empties them (see below). (12d) The scan for
   secrets covers comments and unknown keys too.
 - **12b, second preflight (24.12.2026):** about 1,900 lines, so it is two pull requests. 12b-1 comes first because each of its
   points breaks at the moment a window writes `ai.toml` for the first time.
 - **12b-1, result (24.12.2026):** with an `ai.toml`, a profile may name a mode that is gone (the text stays as dictated, the page
   Profiles says so), and a model of a tool that the new server does not offer blocks only a change of the AI settings, not the
   saving of others; a mode or model chosen anew is checked as before. `dictate-settings` sends and saves only the sections
-  its user changed, so an open window never puts back an older state. With the old file alone nothing of this applies.
+  its user changed, so an open window does not put back an older state of another section. With the old file alone nothing of
+  this applies.
   From the review of 12a: `set_config` reads `dictate.toml` again under its lock and writes only the changed fields, so a change
   by hand without a `reload` stays (`Config::save_changes`), and a refused change names the new file, also while it is missing.
 - **For 12b-2:** `features.ai` ("dictation uses AI") is a key of dictation, so its switch stays in `dictate-settings` when the AI
@@ -1779,11 +1781,17 @@ Two pull requests: fixes (this section's first list), then the download of the P
   and not into `dictate-egui-kit`: `dictate-settings` links the kit, and from 12e on it must link no AI crate. The window
   reaches no provider and reads no key file: model list and test go to `dictate-text.sock`. A path of a key file that is no path (a
   pasted key) is refused without being quoted. A change of the server names the tools whose own model it does not offer.
-- **Must be done in 12d, before the migration is delivered (finding 1 of the review of 12a):** a folder with `dictate.toml`
-  counts as migrated. If `ai.toml` is missing there, every program says so clearly and AI stays off: never the old section
-  `[ai]`, and never a cloud provider without a word. Today `compose` decides file by file, so a deleted `ai.toml` brings back
-  the provider of the old file, which may be a cloud one. With a test for all five programs. The migration therefore writes
-  `dictate.toml` last, and the rule for the other three files is decided there too. The guide to the migration says what
+- **A lost `ai.toml` (finding 1 of the reviews of 12a and 12b-1), done before 12b-2 (24.12.2026):** a deleted `ai.toml` brought back
+  the provider of the old file, which may be a cloud one. The first plan was that a folder with `dictate.toml` counts as migrated.
+  That is too late and too much: the windows of 12b-2 write `ai.toml` long before there is a `dictate.toml`, and a `dictate.toml`
+  made by hand would switch off an AI that never had a file of its own. So the writer leaves a mark at the first write, and the
+  mark is the content of the lock file, which stays anyway: no further file, and it is written under the lock and before the
+  settings. `ConfigSet::lost` reads it, `compose` then leaves out the section `[ai]` and says why (`Composed::ai_off`), and
+  `dictate_ai` refuses every call. Test for all programs: `a_lost_ai_file_turns_the_ai_off`.
+- **Must be done in 12d, before the migration is delivered:** the mark is written for every file but read only for `ai.toml`;
+  the rule for the others is decided there. The migration writes through `ConfigSet::write`, so it sets the marks, and
+  its rollback has to empty the lock files (under the lock, not delete them), or AI stays off after it. The migration writes
+  `dictate.toml` last. The guide to the migration says what
   happens with links (stow, home-manager): `dictate.toml` as a link is read but not written, `config.toml` was written through
   the link.
 - **For 12c:** `features.actions` moves to `actions.toml`, so `dictate-settings` must not send it inside `features` any more.

@@ -238,7 +238,9 @@ impl Config {
     pub fn load(path: &Path) -> Result<Config, String> {
         let set = ConfigSet::of(path);
         let composed = set.compose(Reader::Palette)?;
-        Config::from_table(&composed.doc, &|key| composed.line_of(key)).map_err(|e| format!("{}: {e}", set.home_of(&e).display()))
+        let mut c = Config::from_table(&composed.doc, &|key| composed.line_of(key)).map_err(|e| format!("{}: {e}", set.home_of(&e).display()))?;
+        c.ai.off = composed.ai_off;
+        Ok(c)
     }
 
     /// [`Config::load`] on the text of a file.

@@ -48,21 +48,39 @@ pub fn load(path: &Path) -> Result<Settings, String> {
     Settings::from_value(cfg.to_json())
 }
 
+/// The file that [`load`] takes the settings of dictation from, `None` when there is none.
+pub fn source(path: &Path) -> Option<PathBuf> {
+    Some(crate::config::ConfigSet::of(path).dictation_file()).filter(|p| std::fs::symlink_metadata(p).is_ok())
+}
+
 /// Prüft mit der Validierung aus `config.rs` (gegenüber der bisher gespeicherten Datei, siehe
-/// `Config::from_request`) und schreibt die Datei. Only the fields that differ from `saved` are taken from `s`. Returns the
-/// settings that the file holds then.
-pub fn save(path: &Path, saved: &Settings, s: &Settings) -> Result<Settings, FieldError> {
+/// `Config::from_request`) und schreibt die Datei. Only the fields that differ from `saved` are taken from `s`. `from` is the
+/// file that `saved` was loaded from ([`source`]): if it is gone, all of `s` is written, or nothing. Returns the settings that
+/// the file holds then.
+pub fn save(path: &Path, from: Option<&Path>, saved: &Settings, s: &Settings) -> Result<Settings, FieldError> {
     use crate::config::{merge_changes, Config};
-    // Fehlt die Datei, gelten die Defaults; eine unlesbare Datei ist keine bekannte Konfiguration
-    let current = Config::load_or_default(path).ok();
-    // what this window did not change is taken from the file as it is now
-    let wanted = current.as_ref().map_or_else(|| s.to_value(), |now| merge_changes(&saved.to_value(), &s.to_value(), now.to_json()));
-    let cfg =
-        Config::from_request(wanted, current.as_ref(), Some(path)).map_err(|e| FieldError { field: (!e.field.is_empty()).then_some(e.field), msg: e.msg })?;
     let other = |msg| FieldError { field: None, msg };
-    let cfg = match current {
-        Some(current) => cfg.save_changes(&current, path),
-        None => cfg.save(path).map(|()| cfg),
+    let checked = |wanted, current: &Config| {
+        Config::from_request(wanted, Some(current), Some(path)).map_err(|e| FieldError { field: (!e.field.is_empty()).then_some(e.field), msg: e.msg })
+    };
+    let gone = from.filter(|f| std::fs::symlink_metadata(f).is_err());
+    let cfg = match gone {
+        Some(f) if f != path => {
+            let e = "is gone, nothing saved. Put it back, or open this window again to start from the files that are there";
+            return Err(other(format!("{} {e}", f.display())));
+        }
+        // the whole state of the window: the file held more than the last change
+        Some(_) if source(path).is_none() => {
+            let cfg = checked(s.to_value(), &Config::from_value(saved.to_value()).map_err(|e| other(e.to_string()))?)?;
+            cfg.save(path).map(|()| cfg)
+        }
+        _ => {
+            // a file with a mistake stays as it is: the defaults in its place would lose everything in it
+            let current = Config::load_or_default(path).map_err(|e| other(format!("{e:#}. Nothing saved, correct the file first")))?;
+            // what this window did not change is taken from the file as it is now
+            let wanted = merge_changes(&saved.to_value(), &s.to_value(), current.to_json());
+            checked(wanted, &current)?.save_changes(&current, path)
+        }
     }
     .map_err(|e| other(format!("{e:#}")))?;
     Settings::from_value(cfg.to_json()).map_err(|e| other(e.to_string()))
@@ -79,9 +97,16 @@ mod tests {
         TestPath { path: dir.join("config.toml"), _dir: dir }
     }
 
+    /// `s` with one change
+    fn gain(s: &Settings) -> Settings {
+        let mut s = s.clone();
+        s.max_gain_db = 7;
+        s
+    }
+
     /// [`super::save`] for a window that loaded the file as it is now.
     fn save(path: &Path, s: &Settings) -> Result<(), FieldError> {
-        super::save(path, &load(path).unwrap_or_default(), s).map(drop)
+        super::save(path, super::source(path).as_deref(), &load(path).unwrap_or_default(), s).map(drop)
     }
 
     /// Another program changed the file after this window had loaded it: only what the user changed here is written, and the settings in `ai.toml` neither come back old nor block saving.
@@ -96,15 +121,69 @@ mod tests {
         let mut s = loaded.clone();
         s.language = "en".into();
         assert_eq!(s.changes(&loaded).keys().collect::<Vec<_>>(), ["language"]);
-        super::save(&p, &loaded, &s).unwrap();
+        super::save(&p, super::source(&p).as_deref(), &loaded, &s).unwrap();
         let now = load(&p).unwrap();
         assert_eq!((now.language.as_str(), now.threads, now.vocabulary.terms[0].as_str(), now.ai.provider.as_str()), ("en", 5, "new", "openai"));
         assert!(std::fs::read_to_string(&ai).unwrap().contains("model = \"m\""));
         // a change of the moved section is refused with the name of its file
         let mut s = now.clone();
         s.ai.model = "other".into();
-        let e = super::save(&p, &now, &s).unwrap_err();
+        let e = super::save(&p, super::source(&p).as_deref(), &now, &s).unwrap_err();
         assert!(e.field.as_deref() == Some("ai") && e.msg.contains("ai.toml"), "{e:?}");
+    }
+
+    /// The file has a mistake, as valid TOML that dictation refuses or as none at all. Saving names the mistake and leaves the file alone; it never
+    /// puts the defaults in its place.
+    #[test]
+    fn a_file_with_a_mistake_is_never_replaced() {
+        let p = tmp("mistake");
+        for own in ["config.toml", "dictate.toml"] {
+            let file = p.with_file_name(own);
+            let start = if own == "config.toml" { "" } else { "schema_version = 2\n" };
+            for wrong in ["threads = 999\n", "[typing]\ndelay = 9\n", "language = 5\n", "= = 1\n"] {
+                std::fs::write(&file, format!("{start}support_url = \"https://a.example\"\n")).unwrap();
+                let loaded = load(&p).unwrap();
+                let broken = format!("{start}support_url = \"https://a.example\"\n{wrong}");
+                std::fs::write(&file, &broken).unwrap();
+                // the mistake was there before the window opened, or came while it was open
+                for saved in [Settings::default(), loaded] {
+                    let s = gain(&saved);
+                    let e = super::save(&p, Some(&file), &saved, &s).unwrap_err();
+                    assert!(e.field.is_none() && e.msg.contains(own), "{own}, {wrong}: {e:?}");
+                    assert_eq!(std::fs::read_to_string(&file).unwrap(), broken, "{own}, {wrong}");
+                }
+            }
+            // the old file is read for the tools, too
+            std::fs::remove_file(&file).unwrap();
+        }
+    }
+
+    /// The file is gone since the window loaded it: the window has everything that stood there, so it writes all of it, not its
+    /// last change on top of the defaults. The old file is no substitute for a lost `dictate.toml`.
+    #[test]
+    fn a_file_that_vanished_is_written_whole_or_not_at_all() {
+        let p = tmp("vanished");
+        let text = "language = \"it\"\n[typing]\ndelay_ms = 7\n[[profiles]]\nname = \"mail\"\n";
+        std::fs::write(&p, text).unwrap();
+        let loaded = load(&p).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        let s = gain(&loaded);
+        let now = super::save(&p, Some(&p), &loaded, &s).unwrap();
+        assert_eq!((now.language.as_str(), now.typing.delay_ms, now.profiles.len(), now.max_gain_db), ("it", 7, 1, 7));
+        assert_eq!(load(&p).unwrap(), now);
+        // never there: only what differs from the defaults
+        std::fs::remove_file(&p).unwrap();
+        super::save(&p, None, &Settings::default(), &gain(&Settings::default())).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap().trim(), "max_gain_db = 7");
+
+        std::fs::write(&p, text).unwrap();
+        let own = p.with_file_name("dictate.toml");
+        std::fs::write(&own, "schema_version = 2\nlanguage = \"fr\"\n").unwrap();
+        let loaded = load(&p).unwrap();
+        std::fs::remove_file(&own).unwrap();
+        let e = super::save(&p, Some(&own), &loaded, &gain(&loaded)).unwrap_err();
+        assert!(e.msg.contains("dictate.toml is gone"), "{e:?}");
+        assert!(!own.exists() && std::fs::read_to_string(&p).unwrap() == text);
     }
 
     /// Without a daemon, too, a change of `dictate.toml` by hand stays, also in the section that the user changes here.
@@ -120,7 +199,7 @@ mod tests {
             std::fs::write(&file, text.replace("delay_ms = 5", "delay_ms = 9 # by hand")).unwrap();
             let mut s = loaded.clone();
             s.typing.trailing_space = !s.typing.trailing_space;
-            let now = super::save(&p, &loaded, &s).unwrap();
+            let now = super::save(&p, super::source(&p).as_deref(), &loaded, &s).unwrap();
             assert_eq!((now.typing.delay_ms, now.typing.trailing_space), (9, s.typing.trailing_space), "{own}");
             assert_eq!(load(&p).unwrap(), now);
             assert!(std::fs::read_to_string(&file).unwrap().contains("delay_ms = 9 # by hand"), "{own}");

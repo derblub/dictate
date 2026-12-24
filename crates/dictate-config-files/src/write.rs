@@ -26,22 +26,38 @@
 
 //! Writing a new file: under a lock, reread under it, owner-only, atomic, and never through a link.
 
-use crate::{parse, ConfigSet, File, SCHEMA_KEY, SCHEMA_VERSION};
+use crate::{parse, ConfigSet, File, OLD_NAME, SCHEMA_KEY, SCHEMA_VERSION};
 use std::fs::OpenOptions;
 use std::io::ErrorKind;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::Path;
+use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use toml_edit::DocumentMut;
 
 /// How long a writer waits for another one. A write takes milliseconds, so this only ends when something hangs.
 pub const LOCK_WAIT: Duration = Duration::from_secs(5);
 
+/// What the lock file says once its file was written. Only whether it says something counts ([`ConfigSet::lost`]).
+const WRITTEN: &str = "dictate has written the settings file next to this one.\n\
+If only the settings file is deleted, dictate reports it as missing. To go back to config.toml, delete both.\n";
+
 /// The lock on one file, held until it drops (or the process ends). The lock file `<name>.lock` stays: removing it would
-/// let two writers hold locks on two different files of the same name.
+/// let two writers hold locks on two different files of the same name. It is empty until the file is written for the first
+/// time ([`WRITTEN`]).
 #[derive(Debug)]
 pub struct Lock {
-    _file: std::fs::File,
+    file: std::fs::File,
+}
+
+impl Lock {
+    fn marked(&self) -> std::io::Result<bool> {
+        Ok(self.file.metadata()?.len() > 0)
+    }
+
+    fn mark(&self) -> std::io::Result<()> {
+        self.file.write_all_at(WRITTEN.as_bytes(), 0)?;
+        self.file.sync_all()
+    }
 }
 
 impl ConfigSet {
@@ -54,7 +70,7 @@ impl ConfigSet {
         let path = self.writable(file)?;
         let dir = path.parent().unwrap_or(Path::new("."));
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
-        let lock = path.with_file_name(format!("{}.lock", file.name()));
+        let lock = self.lock_path(file).unwrap_or_default();
         let failed = |e: std::io::Error| format!("locking {}: {e}", lock.display());
         let f = OpenOptions::new()
             .write(true)
@@ -67,7 +83,7 @@ impl ConfigSet {
         let end = Instant::now() + wait;
         loop {
             match f.try_lock() {
-                Ok(()) => return Ok(Lock { _file: f }),
+                Ok(()) => return Ok(Lock { file: f }),
                 Err(std::fs::TryLockError::WouldBlock) if Instant::now() < end => std::thread::sleep(Duration::from_millis(10)),
                 Err(std::fs::TryLockError::WouldBlock) => return Err(format!("{} is being saved by another program, nothing written", path.display())),
                 Err(std::fs::TryLockError::Error(e)) => return Err(failed(e)),
@@ -75,9 +91,34 @@ impl ConfigSet {
         }
     }
 
+    fn lock_path(&self, file: File) -> Option<PathBuf> {
+        self.path(file).map(|p| p.with_file_name(format!("{}.lock", file.name())))
+    }
+
+    /// Whether a program has written `file` and it is gone. Its lock file remembers that, whatever other files there are, so
+    /// that nobody falls back to the old section unnoticed. A file made by hand counts from the first write of a program on.
+    pub fn lost(&self, file: File) -> bool {
+        !self.has(file) && self.was_written(file)
+    }
+
+    /// Whether the lock file of `file` has the mark [`WRITTEN`].
+    pub(crate) fn was_written(&self, file: File) -> bool {
+        self.lock_path(file).is_some_and(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && m.len() > 0))
+    }
+
+    /// What a user reads about a lost `ai.toml`.
+    pub fn why_no_ai(&self) -> String {
+        let shown = |p: Option<PathBuf>| p.unwrap_or_default().display().to_string();
+        format!(
+            "AI is off: {} is missing. Save the AI settings again, or delete {} too to use the section [ai] of {OLD_NAME}",
+            shown(self.path(File::Ai)),
+            shown(self.lock_path(File::Ai))
+        )
+    }
+
     /// The path of `file` if it may be written: a single-file configuration has none, and a link or anything else that is
     /// no regular file is refused (a rename would replace a link, following it would write somewhere else).
-    fn writable(&self, file: File) -> Result<std::path::PathBuf, String> {
+    fn writable(&self, file: File) -> Result<PathBuf, String> {
         let path = self.path(file).ok_or_else(|| format!("{} holds every section, there is no {}", self.base().display(), file.name()))?;
         match std::fs::symlink_metadata(&path) {
             Ok(m) if !m.is_file() => Err(format!("{} is a link or no regular file, nothing written", path.display())),
@@ -87,16 +128,24 @@ impl ConfigSet {
         }
     }
 
-    /// Writes `text` as the whole of `file` (0600, atomic). `_lock` is the lock of the same file, taken before the content
+    /// Writes `text` as the whole of `file` (0600, atomic). `lock` is the lock of the same file, taken before the content
     /// that `text` is based on was read.
-    pub fn write(&self, file: File, text: &str, _lock: &Lock) -> Result<(), String> {
+    pub fn write(&self, file: File, text: &str, lock: &Lock) -> Result<(), String> {
         let path = self.writable(file)?;
-        dictate_socket::private_file::write_atomic(&path, text.as_bytes()).map_err(|e| format!("writing {}: {e}", path.display()))
+        let failed = |e: std::io::Error| format!("writing {}: {e}", path.display());
+        // before the file, so that there is never a file whose loss would go unnoticed
+        let first = !lock.marked().map_err(failed)?;
+        let written = if first { lock.mark() } else { Ok(()) }.and_then(|()| dictate_socket::private_file::write_atomic(&path, text.as_bytes()));
+        if written.is_err() && first && !self.has(file) {
+            // nothing was written, so nothing can be lost
+            lock.file.set_len(0).map_err(failed)?;
+        }
+        written.map_err(failed)
     }
 
     /// Changes `file`: takes its lock, reads it again, lets `change` edit the document, lets `check` judge the new text,
     /// and writes. So two windows that change different keys lose nothing. A missing file starts with its keys from the
-    /// old one ([`ConfigSet::seed`]). Any error writes nothing.
+    /// old one ([`ConfigSet::seed`]). Any error writes nothing. The caller has nothing to do for [`ConfigSet::lost`].
     pub fn update(
         &self,
         file: File,
@@ -119,7 +168,7 @@ impl ConfigSet {
         }
         let after = doc.to_string();
         check(&after)?;
-        if before.as_deref() == Some(after.as_str()) {
+        if before.as_deref() == Some(after.as_str()) && lock.marked().unwrap_or(false) {
             return Ok(());
         }
         self.write(file, &after, &lock)

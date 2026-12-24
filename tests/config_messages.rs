@@ -259,9 +259,14 @@ fn capture_logs() {
 /// servers do; otherwise it first refuses what a client can do without, so that the client falls back and says so.
 fn ai_server(refuses: Arc<AtomicBool>) -> Mock {
     Mock::start(move |req| {
-        let b = req.json();
+        // the list of models has no body
+        let b = if req.body.is_empty() { json!({}) } else { req.json() };
         if refuses.load(Ordering::SeqCst) {
-            return Resp::status(404, json!({"error": {"message": format!("model {} not found", b["model"])}}));
+            let sent = req.header("x-api-key").or(req.header("authorization"));
+            return Resp::status(404, json!({"error": {"message": format!("model {} not found for {sent:?}", b["model"])}}));
+        }
+        if req.method == "GET" {
+            return Resp::ok(json!({"models": [{"name": "m"}], "data": [{"id": "m"}]}));
         }
         let refused = |why: &str| Resp::status(400, json!({"error": {"message": why}}));
         if req.path.contains("/messages") {
@@ -370,6 +375,10 @@ impl Programs {
         std::fs::write(&self.base, text).unwrap();
         let mut errors = Vec::new();
         self.ask(0, json!({"cmd": "rewrite", "mode": mode, "text": "hello world"}), &mut errors);
+        self.ask(0, json!({"cmd": "ai_test", "mode": mode, "text": "hello world"}), &mut errors);
+        let models = self.ask(0, json!({"cmd": "ai_models"}), &mut errors);
+        // a server that refuses is no error with Anthropic: a fixed list, and the reason as a note
+        errors.extend(models["note"].as_str().filter(|n| n.contains(MARK)).map(str::to_string));
         let g = self.ask(1, json!({"cmd": "act_grab", "text": "hello world", "app": "firefox"}), &mut errors);
         for action in ["explain".to_string(), format!("mode:{mode}")] {
             self.ask(1, json!({"cmd": "act_run", "id": g["id"], "action": action}), &mut errors);
@@ -386,8 +395,69 @@ impl Programs {
     }
 }
 
+/// `ai.toml` was written once and is gone: every program says so, and nothing goes to the provider of the old file, which may
+/// be a cloud. What needs no AI goes on.
+#[test]
+fn a_lost_ai_file_turns_the_ai_off() {
+    let dir = daemon_common::temp_dir();
+    let no = || Arc::new(AtomicBool::new(false));
+    let (old, new) = (ai_server(no()), ai_server(no()));
+    let programs = Programs::start(dir.path());
+    let set = ConfigSet::of(&programs.base);
+    let text = format!(
+        "[features]\nai = true\nactions = true\n[palette]\nproject_roots = [\"{}\"]\n[diagnose]\nenabled = true\n[ai]\nendpoint = \"{}\"\nmodel = \"m\"\n",
+        dir.path().join("home").display(),
+        old.url
+    );
+    // the server names a program that does not exist, so this error comes after its answer
+    let answered = [r#""pal_ask" {"error":"No match for an application","ok":false}"#];
+    assert_eq!(programs.work(&text, "clean"), answered);
+    let before = old.requests().len();
+    assert!(before >= 5, "every program asks the old server: {before}");
+
+    // as the window of a tool does it: one key in the file as it is, or as it starts
+    let change = |key: &str, value: &str| {
+        set.update(
+            File::Ai,
+            |doc| {
+                let others: String = doc.to_string().lines().filter(|l| !l.starts_with(&format!("{key} ="))).map(|l| format!("{l}\n")).collect();
+                *doc = format!("{others}{key} = \"{value}\"\n").parse().unwrap();
+                Ok(())
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+    };
+    change("endpoint", &new.url);
+    let split = |f: File| std::fs::write(set.path(f).unwrap(), toml::to_string(&set.seed(f).unwrap()).unwrap()).unwrap();
+    for own_file in [false, true] {
+        if own_file {
+            split(File::Dictate);
+        }
+        assert_eq!(programs.work(&text, "clean"), answered);
+        let asked = new.requests().len();
+        assert!(asked >= 5 && old.requests().len() == before, "every program asks the new server: {asked}");
+        std::fs::remove_file(set.path(File::Ai).unwrap()).unwrap();
+        let errors = programs.work(&text, "clean");
+        assert_eq!((old.requests().len(), new.requests().len()), (before, asked), "nothing goes out");
+        for cmd in ["rewrite", "ai_test", "ai_models", "act_grab", "pal_ask", "diag_send"] {
+            let e = errors.iter().find(|e| e.starts_with(&format!("\"{cmd}\""))).unwrap_or_else(|| panic!("{cmd}: {errors:?}"));
+            assert!(e.contains("ai.toml is missing"), "{e}");
+        }
+        assert!(!errors.iter().any(|e| e.starts_with("\"diag_collect\"")), "the report needs no AI: {errors:?}");
+        let mut none = Vec::new();
+        programs.ask(2, json!({"cmd": "pal_resolve", "input": "something"}), &mut none);
+        assert_eq!(none, [""; 0], "the palette itself needs no AI");
+        assert!(Config::load(Some(&programs.base)).unwrap().ai.endpoint.is_empty(), "dictation does not see the old section either");
+        // the first change afterwards starts from nothing of the old file
+        change("endpoint", &new.url);
+        assert!(!std::fs::read_to_string(set.path(File::Ai).unwrap()).unwrap().contains(&old.url));
+        change("model", "m");
+    }
+}
+
 /// The key in every place where the programs accept it, and where they do not: they work with that configuration, against a
-/// server that refuses with the name of the model in its text and against one that answers.
+/// server that refuses with the name of the model and the key it got in its text and against one that answers.
 #[test]
 fn a_key_in_the_configuration_is_in_no_log_and_in_no_error_of_a_reply() {
     capture_logs();
@@ -429,15 +499,21 @@ fn a_key_in_the_configuration_is_in_no_log_and_in_no_error_of_a_reply() {
     let mut t = on.clone();
     t["ai"]["modes"].as_table_mut().unwrap().insert(key.into(), Value::String("Correct it.".into()));
     check("the name of the mode in use", Value::Table(t), key);
-    // the key as the model of every program, with every protocol
+    // the key as the model of every program and in the file for it, with every protocol
+    let key_file = dir.path().join("key");
+    std::fs::write(&key_file, key).unwrap();
+    std::fs::set_permissions(&key_file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
     for (preset, provider) in [("custom", "openai"), ("custom", "anthropic"), ("custom", "ollama")] {
         let mut t = on.clone();
         t["ai"]["preset"] = Value::String(preset.into());
         t["ai"]["provider"] = Value::String(provider.into());
-        t["ai"]["api_key_file"] = Value::String(daemon_common::key_file(0o600));
+        t["ai"]["api_key_file"] = Value::String(key_file.display().to_string());
         t["ai"]["mode_models"].as_table_mut().unwrap().clear();
-        t["ai"]["model"] = Value::String(key.into());
-        check(&format!("the model with {provider}"), Value::Table(t), "clean");
+        // the server quotes the second one with escapes, as many servers do
+        for key in KEYS {
+            t["ai"]["model"] = Value::String(key.into());
+            check(&format!("the model with {provider}"), Value::Table(t.clone()), "clean");
+        }
     }
 
     // a dictation with the key in everything that is free text there: profile, mode, words and prompts

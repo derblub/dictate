@@ -241,8 +241,12 @@ pub enum Request {
     },
     Subscribe,
     GetConfig,
-    /// Vollständige oder teilweise Konfiguration als JSON; Schlüssel der obersten Ebene ersetzen die bisherigen
-    SetConfig(Value),
+    /// Vollständige oder teilweise Konfiguration als JSON; Schlüssel der obersten Ebene ersetzen die bisherigen. `base`: the
+    /// same keys as the client had read them; then only the fields that differ from them change.
+    SetConfig {
+        config: Value,
+        base: Option<Value>,
+    },
     Reload,
     ListSources,
     ListModels,
@@ -453,6 +457,7 @@ impl FieldKind {
 const REQUEST_FIELDS: &[(&str, FieldKind)] = &[
     ("app", FieldKind::Str),
     ("config", FieldKind::Any),
+    ("base", FieldKind::Any),
     ("limit", FieldKind::Uint),
     ("query", FieldKind::Str),
     ("on", FieldKind::Bool),
@@ -518,6 +523,8 @@ struct RawRequest {
     app: Option<String>,
     #[serde(default)]
     config: Option<Value>,
+    #[serde(default)]
+    base: Option<Value>,
     #[serde(default)]
     limit: Option<u64>,
     #[serde(default)]
@@ -614,7 +621,10 @@ impl Request {
             "toggle" if raw.app.as_deref().is_some_and(|a| !a.trim().is_empty()) => Request::Toggle { app: raw.app.unwrap_or_default().trim().to_string() },
             "get_config" => Request::GetConfig,
             "set_config" => match raw.config {
-                Some(c) if c.is_object() => Request::SetConfig(c),
+                Some(config) if config.is_object() => match raw.base {
+                    Some(base) if !base.is_object() => return Err("set_config: \"base\" must be an object".into()),
+                    base => Request::SetConfig { config, base },
+                },
                 _ => return Err("set_config needs a \"config\" object".into()),
             },
             "reload" => Request::Reload,
@@ -718,7 +728,8 @@ impl Request {
             }
             Request::Subscribe => json!({"cmd": "subscribe"}),
             Request::GetConfig => json!({"cmd": "get_config"}),
-            Request::SetConfig(c) => json!({"cmd": "set_config", "config": c}),
+            Request::SetConfig { config, base: None } => json!({"cmd": "set_config", "config": config}),
+            Request::SetConfig { config, base: Some(base) } => json!({"cmd": "set_config", "config": config, "base": base}),
             Request::Reload => json!({"cmd": "reload"}),
             Request::ListSources => json!({"cmd": "list_sources"}),
             Request::ListModels => json!({"cmd": "list_models"}),
@@ -1076,7 +1087,11 @@ mod tests {
             (r#"{"cmd":"commands"}"#, Commands),
             (r#"{"cmd":"meter","on":true}"#, Meter { on: true }),
             (r#"{"cmd":"meter","on":false}"#, Meter { on: false }),
-            (r#"{"cmd":"set_config","config":{"threads":2}}"#, SetConfig(json!({"threads": 2}))),
+            (r#"{"cmd":"set_config","config":{"threads":2}}"#, SetConfig { config: json!({"threads": 2}), base: None }),
+            (
+                r#"{"cmd":"set_config","config":{"threads":2},"base":{"threads":1}}"#,
+                SetConfig { config: json!({"threads": 2}), base: Some(json!({"threads": 1})) },
+            ),
         ];
         for (line, want) in cases.clone() {
             assert_eq!(Request::parse(line), Ok(want.clone()), "{line}");
@@ -1084,6 +1099,7 @@ mod tests {
         assert!(Request::parse(r#"{"cmd":"meter"}"#).is_err());
         assert!(Request::parse(r#"{"cmd":"set_config"}"#).is_err());
         assert!(Request::parse(r#"{"cmd":"set_config","config":[1]}"#).is_err());
+        assert!(Request::parse(r#"{"cmd":"set_config","config":{},"base":1}"#).is_err());
         // Roundtrip über to_line
         for (_, r) in cases {
             if let History { .. } = r {

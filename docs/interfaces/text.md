@@ -51,7 +51,8 @@ file the program reads.
   together (a retry after a refused parameter included); then the reply is the timeout error. They differ only in the
   error text: `rewrite` answers with the
   text of dictation's error event, which never quotes the provider (`AI timeout, raw text typed`, `AI error: HTTP 404
-  (model or address not found)`); `ai_test` answers with the full error for the settings window.
+  (model or address not found)`); `ai_test` and `ai_models` answer with the text of the server for the
+  settings window, without the API key and the model of the request (`(not shown)`) and without any other key in it.
 - Any other `cmd` gets `unknown request`; a missing `mode` or `text` gets `<cmd> needs the string fields mode and text`; a
   line that is no JSON object gets a fixed error that names the position, never the content.
 - Cancel: if the client closes the connection while a provider call runs, the program cancels the call and answers

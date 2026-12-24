@@ -381,3 +381,47 @@ fn the_line_of_a_key_is_the_one_in_its_own_file() {
     // Windows line ends and a byte order mark
     assert_eq!(line_of("\u{feff}a = 1\r\n\r\nb.c = 2\r\n", &["b", "c"]), Some(3));
 }
+
+/// Once a program has written `ai.toml`, its loss is no way back to the old section, and nothing takes over from it again.
+#[test]
+fn a_written_ai_file_that_is_gone_is_lost() {
+    let (d, s) = set("lost", Some(OLD));
+    let ai = s.path(File::Ai).unwrap();
+    let ok = |s: &ConfigSet| s.update(File::Ai, |_| Ok(()), |_| Ok(()));
+    assert!(!s.lost(File::Ai) && s.compose(Reader::Text).unwrap().ai_off.is_none());
+    // a first write that fails leaves everything as it was
+    assert!(s.update(File::Ai, |_| Ok(()), |_| Err("bad".into())).is_err());
+    assert!(!s.lost(File::Ai) && s.compose(Reader::Text).unwrap().doc["ai"]["provider"].as_str() == Some("anthropic"));
+
+    ok(&s).unwrap();
+    assert!(!s.lost(File::Ai) && s.compose(Reader::Text).unwrap().ai_off.is_none());
+    std::fs::remove_file(&ai).unwrap();
+    assert!(s.lost(File::Ai));
+    for (own, reader) in [false, true].into_iter().flat_map(|own| READERS.map(|r| (own, r))) {
+        if own {
+            put_seed(&s, File::Dictate);
+        }
+        let c = s.compose(reader).unwrap();
+        assert!(c.doc.get("ai").is_none() && !c.has(File::Ai), "{reader:?}: {:?}", c.doc);
+        let why = c.ai_off.unwrap();
+        assert!(why.contains(&format!("{} is missing", ai.display())) && why.contains("ai.toml.lock"), "{why}");
+    }
+    // the settings start anew, without the old provider and its key file
+    assert_eq!(s.seed(File::Ai).unwrap(), table("schema_version = 2\n"));
+    s.update(File::Ai, |doc| set_key(doc, "timeout_ms", 9000), |_| Ok(())).unwrap();
+    assert_eq!(table(&std::fs::read_to_string(&ai).unwrap()), table("schema_version = 2\ntimeout_ms = 9000\n"));
+    assert!(!s.lost(File::Ai));
+
+    // a file made by hand counts from the first write of a program on; without both files the old one is back
+    std::fs::remove_file(&ai).unwrap();
+    std::fs::remove_file(d.join("ai.toml.lock")).unwrap();
+    assert!(!s.lost(File::Ai) && s.compose(Reader::Text).unwrap().doc["ai"]["provider"].as_str() == Some("anthropic"));
+    put(&s, File::Ai, "schema_version = 2\n");
+    ok(&s).unwrap();
+    std::fs::remove_file(&ai).unwrap();
+    assert!(s.lost(File::Ai));
+    // a link in the place of the lock file says nothing
+    std::fs::rename(d.join("ai.toml.lock"), d.join("elsewhere")).unwrap();
+    symlink(d.join("elsewhere"), d.join("ai.toml.lock")).unwrap();
+    assert!(!s.lost(File::Ai));
+}

@@ -259,6 +259,8 @@ pub struct App {
     pub loaded: bool,
     pub online: bool,
     pub applying: bool,
+    /// The file that the settings were loaded from without a daemon ([`store::source`])
+    source: Option<PathBuf>,
     /// What the running `set_config` asks for
     sent: Option<Settings>,
     pub daemon_state: String,
@@ -352,6 +354,7 @@ impl App {
             loaded: false,
             online: false,
             applying: false,
+            source: None,
             sent: None,
             daemon_state: String::new(),
             daemon_engine: None,
@@ -413,6 +416,7 @@ impl App {
     }
 
     fn load_offline(&mut self) {
+        self.source = store::source(&self.config_path);
         match store::load(&self.config_path) {
             Ok(s) => self.set_loaded(s),
             Err(e) => {
@@ -501,11 +505,12 @@ impl App {
         if self.online {
             self.applying = true;
             self.sent = Some(self.edited.clone());
-            self.net.request(Tag::Apply, json!({"cmd":"set_config","config":self.edited.changes(&self.saved)}));
+            self.net.request(Tag::Apply, self.edited.request(&self.saved));
         } else {
-            match store::save(&self.config_path, &self.saved, &self.edited) {
+            match store::save(&self.config_path, self.source.as_deref(), &self.saved, &self.edited) {
                 Ok(now) => {
                     (self.saved, self.edited) = (now.clone(), now);
+                    self.source = store::source(&self.config_path);
                     self.status = Status::Ok("Saved to the config file. Applies on the next daemon start.".into());
                 }
                 Err(e) => self.fail(e.msg, e.field),

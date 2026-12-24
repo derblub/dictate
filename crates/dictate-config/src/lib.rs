@@ -902,7 +902,7 @@ impl Config {
 
     /// The configuration of `set`, with `text` in the place of the file of dictation if there is one.
     fn from_set(set: &ConfigSet, text: Option<&str>) -> Result<Config> {
-        if text.is_none() && !SECTIONS.iter().chain([&File::Dictate]).any(|f| set.has(*f)) {
+        if text.is_none() && !set.lost(File::Ai) && !SECTIONS.iter().chain([&File::Dictate]).any(|f| set.has(*f)) {
             // nobody has new files: read the old one as ever, with the same messages
             return match std::fs::read_to_string(set.base()) {
                 Ok(s) => Config::from_toml(&s).with_context(|| format!("parsing {}", set.base().display())),
@@ -914,7 +914,7 @@ impl Config {
         let mut composed = set.compose_with(Reader::Dictation, text.map(|t| (own, t))).map_err(anyhow::Error::msg)?;
         // the window of a tool may remove a mode that a profile still names: dictation goes on, and an AI call with that mode
         // answers that it is unknown
-        let elsewhere = composed.has(File::Ai);
+        let elsewhere = composed.has(File::Ai) || composed.ai_off.is_some();
         Config::from_table(std::mem::take(&mut composed.doc), &|_| elsewhere, &|key| composed.line_of(key)).map_err(|e| {
             let home = e.downcast_ref::<ConfigError>().map_or_else(|| set.dictation_file(), |c| set.home_of(&c.field));
             e.context(format!("parsing {}", home.display()))
@@ -1242,10 +1242,12 @@ impl Config {
     /// The settings `v` that a user wants to save to the configuration at `path` (`None`: nowhere), checked against the ones in
     /// effect, `current` (`None`: unknown). Once `ai.toml` exists, the window of a tool changes it without dictation: a mode
     /// that a profile names and a model that a tool uses may be missing there. That blocks only a change of these settings.
+    /// Switching AI off is never blocked.
     pub fn from_request(v: Value, current: Option<&Config>, path: Option<&Path>) -> Result<Config, ConfigError> {
-        let known = current.filter(|_| path.is_some_and(|p| ConfigSet::of(p).has(File::Ai)));
+        let ai_elsewhere = |p: &Path| ConfigSet::of(p).has(File::Ai) || ConfigSet::of(p).lost(File::Ai);
+        let known = current.filter(|_| path.is_some_and(ai_elsewhere));
         let c = Config::from_value_in(v, &|p| known.is_some_and(|k| k.profiles.iter().any(|old| old.name == p.name && old.ai_mode == p.ai_mode)), &|_| None)?;
-        if known.is_some_and(|k| k.ai_choices() == c.ai_choices()) {
+        if known.is_some_and(|k| k.ai_choices() == c.ai_choices()) || current.is_some_and(|k| c.only_switches_ai_off(k)) {
             c.validate_speech_models(current)?;
         } else {
             c.validate_save(current)?;
@@ -1258,8 +1260,20 @@ impl Config {
 
     /// Everything that [`Config::validate_new`] looks at.
     fn ai_choices(&self) -> impl PartialEq + '_ {
-        let on = (self.features.ai, self.features.actions, self.palette.enabled, self.diagnose.enabled);
-        (on, &self.ai, &self.actions.model, &self.palette.model, &self.diagnose.model)
+        (self.ai_switches(), &self.ai, &self.actions.model, &self.palette.model, &self.diagnose.model)
+    }
+
+    /// Everything that uses AI.
+    fn ai_switches(&self) -> [bool; 4] {
+        [self.features.ai, self.features.actions, self.palette.enabled, self.diagnose.enabled]
+    }
+
+    /// Whether `self` differs from `before` in what [`Config::validate_new`] looks at only by switches that are off now.
+    fn only_switches_ai_off(&self, before: &Config) -> bool {
+        let (now, then) = (self.ai_switches(), before.ai_switches());
+        let mut same = self.clone();
+        (same.features.ai, same.features.actions, same.palette.enabled, same.diagnose.enabled) = then.into();
+        now != then && now.iter().zip(then).all(|(now, then)| *now <= then) && same.ai_choices() == before.ai_choices()
     }
 
     /// Profil für die `app_id` `app`: das erste mit passender `match_class`, sonst das Profil `default`, sonst keins.
@@ -1400,9 +1414,9 @@ impl Config {
     }
 
     /// The tools whose settings dictation does not write: those with a file of their own, and all of them once dictation
-    /// has `dictate.toml` (the old file is not written any more).
+    /// has `dictate.toml` (the old file is not written any more). A lost `ai.toml` still owns the AI settings.
     fn not_ours(set: &ConfigSet) -> Vec<File> {
-        SECTIONS.into_iter().filter(|f| set.has(File::Dictate) || set.has(*f)).collect()
+        SECTIONS.into_iter().filter(|f| set.has(File::Dictate) || set.has(*f) || *f == File::Ai && set.lost(*f)).collect()
     }
 
     /// `self` with the settings of `files` taken from `from`; the list of terminals always stays that of `self`.
@@ -1432,6 +1446,7 @@ impl Config {
                 let home = set.path(f).unwrap_or_default();
                 return match set.has(f) {
                     true => err(section, format!("these settings are in {}, change them there", home.display())),
+                    false if f == File::Ai && set.lost(f) => err(section, set.why_no_ai()),
                     // not the old file: dictation does not write it any more
                     false => err(section, format!("these settings belong in {}, which does not exist yet", home.display())),
                 };
@@ -1826,6 +1841,37 @@ mod tests {
     use super::*;
     use crate::test_dir::{TestDir, TestPath};
     use std::os::unix::fs::PermissionsExt;
+
+    /// AI can always be switched off, also while a model does not fit the server or none is chosen. Everything else is checked.
+    #[test]
+    fn switching_ai_off_is_never_refused() {
+        let mut on = Config::default();
+        (on.features.ai, on.features.actions, on.palette.enabled, on.diagnose.enabled) = (true, true, true, true);
+        (on.ai.preset, on.ai.provider, on.ai.model) = ("anthropic".into(), "anthropic".into(), "claude-haiku-5-5".into());
+        let wrong = "qwen2.5:7b-instruct";
+        let set = |c: &mut Config, i: usize, on: bool| {
+            *[&mut c.features.ai, &mut c.features.actions, &mut c.palette.enabled, &mut c.diagnose.enabled][i] = on;
+        };
+        for model in 0..4 {
+            let mut current = on.clone();
+            *[&mut current.ai.model, &mut current.actions.model, &mut current.palette.model, &mut current.diagnose.model][model] = wrong.into();
+            let ask = |c: &Config| Config::from_request(c.to_json(), Some(&current), None);
+            for switch in 0..4 {
+                let mut c = current.clone();
+                set(&mut c, switch, false);
+                assert_eq!(ask(&c).unwrap(), c, "switch {switch} with the wrong model {model}");
+                // together with another change of the AI it is a choice again
+                c.diagnose.model = "gpt-5".into();
+                assert!((switch, model) == (3, 3) || ask(&c).is_err(), "switch {switch}, model {model}");
+                // switching on is one, too
+                let mut off = on.clone();
+                set(&mut off, switch, false);
+                (off.ai, off.actions.model, off.palette.model, off.diagnose.model) =
+                    (current.ai.clone(), current.actions.model.clone(), current.palette.model.clone(), current.diagnose.model.clone());
+                assert!(Config::from_request(current.to_json(), Some(&off), None).is_err(), "switch {switch} on with the wrong model {model}");
+            }
+        }
+    }
 
     /// The path of a wrong value names every setting; only the names a user chooses may be hidden (`shown_name`). A new
     /// setting with a long name needs its exception there.

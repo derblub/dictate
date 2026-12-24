@@ -30,7 +30,8 @@
 //! **One rule for every key:** it comes from its new file if that file exists, otherwise from its section in the old
 //! file ([`ConfigSet::compose`]). The result has the shape of the old file, so each program keeps its own types, checks
 //! and messages, and a user who never migrates sees no difference. Nothing here creates a file on its own, and nothing
-//! ever writes the old file.
+//! ever writes the old file. The one exception is a lost `ai.toml` ([`ConfigSet::lost`]): there is no AI then, never the
+//! provider of the old section.
 //!
 //! This crate knows which file holds which key, not what a value means. It is a leaf, so dictation can read the shared
 //! `ai.toml` without linking the provider client, and the tools share it without linking the configuration of dictation.
@@ -136,6 +137,8 @@ pub struct Composed {
     pub doc: Table,
     /// `[ai] model` of `text.toml`; empty = no override (only for [`Reader::Text`])
     pub text_model: String,
+    /// Why there is no AI: `ai.toml` is lost ([`ConfigSet::lost`]). [`Composed::doc`] has no section `[ai]` then.
+    pub ai_off: Option<String>,
     present: Vec<File>,
     texts: Texts,
 }
@@ -325,7 +328,13 @@ impl ConfigSet {
             old = table;
             texts.borrow_mut().push((None, text));
         }
-        let mut out = Composed { present: present.clone(), ..Composed::default() };
+        // written once and gone: the old section holds what the user has replaced, maybe a cloud provider
+        // (not `lost`, which looks for the file again: it may be back by now, but this reading goes without it)
+        let ai_off = (!has(File::Ai) && self.was_written(File::Ai)).then(|| self.why_no_ai());
+        if ai_off.is_some() {
+            old.remove("ai");
+        }
+        let mut out = Composed { present: present.clone(), ai_off, ..Composed::default() };
         if present.is_empty() {
             (out.doc, out.texts) = (old, Texts(texts.take()));
             return Ok(out);
@@ -366,11 +375,15 @@ impl ConfigSet {
         Ok(out)
     }
 
-    /// The values that `file` would start with: its keys in the old file, in the new shape. Comments stay in the old file.
+    /// The values that `file` would start with: its keys in the old file, in the new shape. Comments stay in the old file. A
+    /// lost `ai.toml` starts empty: its old section is what the user had replaced.
     pub fn seed(&self, file: File) -> Result<Table, String> {
         let (mut old, _) = self.read_old(None)?;
         let mut out = Table::new();
         out.insert(SCHEMA_KEY.into(), Value::Integer(SCHEMA_VERSION));
+        if file == File::Ai && self.lost(file) {
+            return Ok(out);
+        }
         let switch = take_in(&mut old, "features", "actions");
         if file == File::Dictate {
             let terminals = take_in(&mut old, "actions", "terminal_classes");
