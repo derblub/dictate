@@ -32,7 +32,7 @@ use dictate_config_files::ConfigSet;
 use dictate_egui_kit::{layout_log, theme::*, widgets::*};
 use dictate_tool_config::diagnose::{Config, DiagnoseCfg, PingTargetEntry, MAX_PING_TARGETS, PROFILES, REPORT_KIB_RANGE, ROUNDS_RANGE, TIMEOUT_RANGE};
 use dictate_tool_window::own::{flat, nested, Own, Page, Values};
-use dictate_tool_window::parts::{at, bullets, hint, key_row, note, WIDE};
+use dictate_tool_window::parts::{at, bullets, hint, key_row, note, shown_model, WIDE};
 use egui::{FontFamily, Ui};
 
 #[derive(Default)]
@@ -144,6 +144,8 @@ fn ai(ui: &mut Ui, page: &mut Page, d: &mut DiagnoseCfg) {
     let default = DiagnoseCfg::default().model_for(&page.ai).to_string();
     let about = if default.is_empty() {
         "Empty uses the model of the AI settings, which is not set yet.".into()
+    } else if shown_model(&default, "") != default {
+        format!("Empty uses the model of the AI settings ({}).", shown_model(&default, ""))
     } else if default == page.ai.effective_model() {
         format!("Empty uses {default}, the model of the AI settings.")
     } else {

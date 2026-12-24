@@ -31,7 +31,7 @@ use dictate_config_files::{ConfigSet, File};
 use dictate_egui_kit::{layout_log, theme::*, widgets::*};
 use dictate_tool_config::palette::{Config, PaletteCfg, DEFAULT_SEARCH_URL, DEPTH_RANGE, MAX_ROOTS, TIMEOUT_RANGE};
 use dictate_tool_window::own::{flat, nested, Own, Page, Values};
-use dictate_tool_window::parts::{at, bullets, hint, key_row, list, note, WIDE};
+use dictate_tool_window::parts::{at, bullets, hint, key_row, list, note, shown_model, WIDE};
 use egui::Ui;
 
 const RESCAN: &str = "pal_sources_refresh";
@@ -118,8 +118,7 @@ impl Palette {
             "The AI turns a line that no entry matches clearly into a command. The line goes to this provider, see Privacy below.",
             "The AI turns a line that no entry matches clearly into a command. The server is local, so the line stays on this computer.",
         );
-        let shared = page.ai.effective_model();
-        let shared = if shared.is_empty() { "not set yet" } else { shared };
+        let shared = shown_model(page.ai.effective_model(), "not set yet");
         page.model(ui, &format!("Empty uses the model of the AI settings ({shared})."));
         let about = "How long the AI may take to turn a line into a command.";
         field(ui, "Timeout", Some(about), page.err("palette.timeout_ms").as_deref(), |ui, e| {

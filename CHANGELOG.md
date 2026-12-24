@@ -49,7 +49,7 @@ All notable changes to this project are documented here. The format follows
   line, and a model, preset or mode that does not fit is no longer repeated. The log no longer names the AI model, an own
   mode or a project folder either: a key pasted in the field of the model stood there with every text action and every
   question to the palette. The settings window shows the error text of an AI server without the key and the model that were
-  sent to it. Such a key still goes to the configured server as the name of the model, so replace it there.
+  sent to it.
 - A mistyped setting is easier to find: the message names its section, its line and the setting that was probably meant.
   `dictate-text`, `dictate-actions`, `dictate-palette` and `dictate-diagnose` now name the line and the field in
   `config.toml` as dictation does.
@@ -62,6 +62,9 @@ All notable changes to this project are documented here. The format follows
   reloaded: the change stays and takes effect, and a file with a mistake is left alone with a message that names it.
 - An API key typed or pasted into the field "API key file" of a settings window is shown as dots, is not saved and leaves the field
   when you click Apply. Cut, copy and undo give it to neither the clipboard nor the selection for the middle mouse button.
+  This also holds for a key pasted behind the path that stands there, if it begins like the keys of a known provider.
+- A key in the place of an AI model is refused with a message and no longer sent to the server. If you have saved one there, make a
+  new key.
 - An address of an AI server with `?` or `#` is refused, it can carry a key and never worked. One that an older version has saved
   stops you from changing nothing but the server.
 - The error text of an AI server in the settings window hides the key and the model also when the server quotes them encoded,

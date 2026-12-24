@@ -186,5 +186,38 @@ if open_window; then
     check "a typed key is in no log and in no file" '! grep -rq typedmark "$GUI_LOG" "$NESTED_DIR"/*.log* "$CONF"'
 fi
 gui_stop
+
+# 7. The key pasted behind the path that stands there, and one in the field of the model: neither shown in the first case nor saved
+rm -f "$AI" "$AI.lock"
+printf '[ai]\npreset = "openai"\nprovider = "openai"\nmodel = "m"\napi_key_file = "/run/openai"\n' >"$CONF/config.toml"
+if open_window; then
+    gclick_id ai.api_key_file
+    gkey end
+    printf %s "$KEY" | WAYLAND_DISPLAY=$NESTED_NIRI_WL wl-copy
+    gkey ctrl+v
+    gshot "$LOGS/text-key-behind-path.png"
+    for which in "" --primary; do printf neutral | WAYLAND_DISPLAY=$NESTED_NIRI_WL wl-copy $which; done
+    gkey ctrl+a
+    sleep 1.3
+    for key in ctrl+c ctrl+x ctrl+z; do gkey "$key"; done
+    check "a key behind a path goes to no selection" '[[ $(selections) == $'"'"'neutral\nneutral'"'"' ]]'
+    printf %s "/run/openai$KEY" | WAYLAND_DISPLAY=$NESTED_NIRI_WL wl-copy
+    gkey ctrl+a
+    gkey ctrl+v
+    gkey ctrl+s
+    sleep 0.5
+    check "a key behind a path stops the save" '[[ ! -e $AI && $(gui_spot status.error) == *visible ]]'
+    gshot "$LOGS/text-key-behind-path-refused.png"
+    gclick_id ai.model
+    gkey ctrl+a
+    printf %s "$KEY" | WAYLAND_DISPLAY=$NESTED_NIRI_WL wl-copy
+    gkey ctrl+v
+    gkey ctrl+s
+    sleep 0.5
+    check "a key in the field of the model stops the save" '[[ ! -e $AI && $(gui_spot status.error) == *visible ]]'
+    gshot "$LOGS/text-key-model.png"
+    check "neither key is in a log or a file" '! grep -rq PRIVATE "$GUI_LOG" "$NESTED_DIR"/*.log* "$NESTED_DIR/text-mock.jsonl" "$CONF"'
+fi
+gui_stop
 echo "== $fail check(s) failed, screenshots: $LOGS/text-*.png =="
 [ "$fail" -eq 0 ]

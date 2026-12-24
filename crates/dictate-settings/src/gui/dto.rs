@@ -199,6 +199,15 @@ impl Ai {
         }
     }
 
+    /// [`Ai::effective_model`] for a page: a key that an older version has saved as the model is not shown.
+    pub fn shown_model(&self) -> String {
+        let model = self.effective_model();
+        if dictate_ai_config::is_key_model(&model) {
+            return "not shown, it looks like an API key".into();
+        }
+        model
+    }
+
     /// Modell, das ohne Modus-Modell gilt: `model`, leer = Vorgabe des Servers.
     pub fn effective_model(&self) -> String {
         self.server().effective_model().to_string()
@@ -384,6 +393,31 @@ impl Settings {
         let mut base = saved.to_value();
         base.as_object_mut().expect("Settings is an object").retain(|k, _| config.contains_key(k));
         serde_json::json!({"cmd": "set_config", "config": config, "base": base})
+    }
+
+    /// Takes over `now`, the settings as dictation or the files have them, section by section. A section that reads as before stays
+    /// as it is, and so does one with changes that are not saved, together with the state that they started from: the form may
+    /// hold what the settings cannot (a row without a name, two with the same one, the order of new rows), and the save
+    /// carries the changes over to what stands there then ([`Settings::request`]).
+    pub fn take_over(saved: &mut Settings, edited: &mut Settings, now: Settings) {
+        fn same<T: Serialize>(a: &T, b: &T) -> bool {
+            matches!((serde_json::to_value(a), serde_json::to_value(b)), (Ok(a), Ok(b)) if a == b)
+        }
+        // named one by one without `..`, so that a new section cannot be left out
+        macro_rules! sections {
+            ($($name:ident)*) => {{
+                let Settings { $($name,)* trailing_space: _ } = now;
+                $(if edited.$name == saved.$name && !same(&$name, &saved.$name) {
+                    edited.$name.clone_from(&$name);
+                    saved.$name = $name;
+                })*
+            }};
+        }
+        sections! {
+            model vad_model language region source max_gain_db threads step_ms commit_silence_ms max_phrase_ms idle_unload_s final_beam_size
+            max_listen_s initial_prompt command_prompt blocklist support_url features overlay typing history vocabulary profiles ai actions
+            palette diagnose extra
+        }
     }
 
     /// Namen der KI-Modi in Anzeigereihenfolge.

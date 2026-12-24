@@ -154,13 +154,13 @@ fn the_page_names_the_model_that_applies() {
 fn the_page_shows_the_server_and_no_key() {
     let (_dir, mut w) = window(
         "server",
-        "[ai]\npreset = \"custom\"\nprovider = \"openai\"\nmodel = \"m\"\napi_key_file = \"sk-PRIVATE-1\"\nendpoint = \"https://ai.example/v1?key=sk-PRIVATE-2\"\n",
+        "[ai]\npreset = \"custom\"\nprovider = \"openai\"\nmodel = \"sk-PRIVATE-3\"\napi_key_file = \"sk-PRIVATE-1\"\nendpoint = \"https://ai.example/v1?key=sk-PRIVATE-2\"\n",
     );
     w.set("pseudonymize", json!(false));
     let page = w.drawn();
     assert!(page.contains("Cloud") && page.contains("The report goes to this provider"), "{page}");
     assert!(page.contains("Off: these values go to ai.example as they are."), "{page}");
-    assert!(!page.contains("PRIVATE"), "{page}");
+    assert!(page.contains("(not shown, it looks like an API key)") && !page.contains("PRIVATE"), "{page}");
 }
 
 #[test]
