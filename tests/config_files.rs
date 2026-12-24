@@ -530,8 +530,10 @@ fn a_reload_without_the_file_does_not_take_the_defaults() {
         assert_eq!(h.req(r#"{"cmd":"reload"}"#)["ok"], true);
         assert_eq!(config(), before);
     }
-    // a new file in its place is no loss
-    split(&ConfigSet::of(&base), File::Dictate);
+    // new files in its place are no loss
+    for file in [File::Dictate, File::Ai] {
+        split(&ConfigSet::of(&base), file);
+    }
     std::fs::remove_file(&base).unwrap();
     let r = h.req(r#"{"cmd":"reload"}"#);
     assert_eq!(r["ok"], true, "{r}");
