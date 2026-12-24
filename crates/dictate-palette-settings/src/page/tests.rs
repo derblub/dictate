@@ -121,11 +121,11 @@ fn a_mistake_is_shown_while_it_is_typed_and_never_saved() {
         assert!(w.save().unwrap_err().contains(message), "{key}");
         assert!(!dir.join("palette.toml").exists());
     }
-    for (key, v) in [("project_roots", json!(["~", ""])), ("terminal", json!(["kitty", ""]))] {
+    for (key, v, name) in [("project_roots", json!(["~", ""]), "Project roots"), ("terminal", json!(["kitty", ""]), "Terminal")] {
         let (dir, mut w) = window("empty", "");
         w.set(key, v);
         assert!(!w.drawn().contains("must not be empty"), "{key}");
-        assert!(w.save().unwrap_err().contains("must not be empty"), "{key}");
+        assert_eq!(w.save(), Err(format!("Not saved: {name}, entry 2: must not be empty")));
         assert!(w.drawn().lines().any(|l| l == "must not be empty") && !dir.join("palette.toml").exists(), "{key}");
     }
 }
