@@ -62,7 +62,7 @@ pub mod ai;
 pub mod argv;
 pub mod boot_hint;
 pub mod catalog;
-pub mod config;
+pub use dictate_tool_config::diagnose as config;
 pub mod filter;
 pub mod identity;
 pub mod open;

@@ -52,7 +52,7 @@
 
 pub mod ai;
 pub mod catalog;
-pub mod config;
+pub use dictate_tool_config::palette as config;
 pub mod intent;
 pub mod open;
 pub mod resolve;

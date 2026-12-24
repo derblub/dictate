@@ -27,7 +27,7 @@
 //! The sections of the configuration file of dictation that the text actions read, read-only and again for every
 //! request (so a change applies at once): `[actions]`, the switch `features.actions`, the global `language` (the default answer
 //! language), `palette.enabled` and `palette.model` (the palette's sources `clipboard` and `question` of `act_grab`),
-//! and `[ai]` through [`dictate_ai::ai_section`], the reader that `dictate-text` uses too.
+//! and `[ai]` through [`dictate_ai_config::ai_section`], the reader that `dictate-text` uses too.
 //!
 //! The types are this program's own, so it does not link the configuration of dictation (plan block 9, proposal 2).
 //! Defaults, bounds and messages are those of `dictate-config`; a test of the root package
@@ -35,10 +35,10 @@
 //! keys of the file are not read. Errors name the field; they never quote a key, an endpoint or a value of the wrong
 //! type.
 
-use dictate_ai::actions::{ACTIONS_MAX_CHARS, ACTIONS_MAX_TIMEOUT_MS, ACTION_PROMPTS};
-use dictate_ai::{AiCfg, LineOf};
+use dictate_ai_config::actions::{ACTIONS_MAX_CHARS, ACTIONS_MAX_TIMEOUT_MS, ACTION_PROMPTS};
+use dictate_ai_config::{AiCfg, LineOf};
 use dictate_config_files::{ConfigSet, File, Reader};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -96,7 +96,7 @@ impl PaletteCfg {
 }
 
 /// The section `[actions]`, as `ActionsCfg` of `dictate-config`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ActionsCfg {
     /// Empty = `ai.model`
@@ -172,8 +172,12 @@ impl Config {
     /// Reads the set of files that `path` names (the new files, or the old one for what has no new file yet). Without any
     /// file the defaults apply, as in the daemon. Errors name the file and the field.
     pub fn load(path: &Path) -> Result<Config, String> {
-        let set = ConfigSet::of(path);
-        let composed = set.compose(Reader::Actions)?;
+        Config::read(&ConfigSet::of(path), None)
+    }
+
+    /// [`Config::load`] with `text` in the place of the content of `actions.toml`: what this program would read once it is written.
+    pub fn read(set: &ConfigSet, text: Option<&str>) -> Result<Config, String> {
+        let composed = set.compose_with(Reader::Actions, text.map(|t| (Some(File::Actions), t)))?;
         let mut c = Config::from_table(&composed.doc, &|key| composed.line_of(key)).map_err(|e| format!("{}: {e}", set.home_of(&e).display()))?;
         c.ai.off = composed.ai_off.clone();
         if composed.has(File::Palette) {
@@ -194,12 +198,12 @@ impl Config {
         let c = Config {
             language: match doc.get("language") {
                 None => Config::default().language,
-                Some(v) => dictate_ai::value("language", serde_json::to_value(v).map_err(|e| format!("language: {e}"))?, line_of)?,
+                Some(v) => dictate_ai_config::value("language", serde_json::to_value(v).map_err(|e| format!("language: {e}"))?, line_of)?,
             },
-            features: dictate_ai::section("features", section("features")?, line_of)?,
-            actions: dictate_ai::section("actions", section("actions")?.map(fill_action_prompts), line_of)?,
-            palette: dictate_ai::section("palette", section("palette")?, line_of)?,
-            ai: dictate_ai::ai_section(section("ai")?, line_of)?,
+            features: dictate_ai_config::section("features", section("features")?, line_of)?,
+            actions: dictate_ai_config::section("actions", section("actions")?.map(fill_action_prompts), line_of)?,
+            palette: dictate_ai_config::section("palette", section("palette")?, line_of)?,
+            ai: dictate_ai_config::ai_section(section("ai")?, line_of)?,
         };
         c.check(line_of)?;
         Ok(c)
@@ -238,7 +242,7 @@ impl Config {
             if !ACTION_PROMPTS.iter().any(|(n, _)| n == name) {
                 let known: Vec<&str> = ACTION_PROMPTS.iter().map(|(n, _)| *n).collect();
                 let line = line_of(&["actions", "prompts", name]);
-                return Err(format!("actions.prompts: {}", dictate_ai::unknown_key("action", name, &known, line)));
+                return Err(format!("actions.prompts: {}", dictate_ai_config::unknown_key("action", name, &known, line)));
             }
             if text.trim().is_empty() {
                 return Err(format!("actions.prompts.{name}: must not be empty"));

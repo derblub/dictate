@@ -25,14 +25,14 @@
 // Program grant you additional permission to convey the resulting work.
 
 //! The sections of the configuration file of dictation that the diagnosis reads, read-only and again for every request
-//! (so a change applies at once): `[diagnose]` and `[ai]` through [`dictate_ai::ai_section`], the reader that the other tools use too.
+//! (so a change applies at once): `[diagnose]` and `[ai]` through [`dictate_ai_config::ai_section`], the reader that the other tools use too.
 //!
 //! The types are this program's own, so it does not link the configuration of dictation. Defaults, bounds, messages and the
 //! table of the profiles are those of `dictate-config`; a test of the root package (`tests/diagnose_config_agreement.rs`)
 //! reads sample files with both and compares the result. The other sections of the file are not read. Errors name the
 //! field; they never quote a key, an endpoint or a value of the wrong type.
 
-use dictate_ai::{AiCfg, LineOf};
+use dictate_ai_config::{AiCfg, LineOf};
 use dictate_config_files::{ConfigSet, Reader};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -45,7 +45,7 @@ pub const ANTHROPIC_DEFAULT_MODEL: &str = "claude-sonnet-5-5";
 /// Default and range of `diagnose.timeout_ms`
 pub const DEFAULT_TIMEOUT_MS: u64 = 90_000;
 pub const TIMEOUT_RANGE: (u64, u64) = (5_000, 300_000);
-/// Default and range of `diagnose.report_kib` (the numbers of [`super::report::ReportBudget`])
+/// Default and range of `diagnose.report_kib` (the numbers of `report::ReportBudget` of `dictate-diagnose`)
 pub const DEFAULT_REPORT_KIB: usize = 48;
 pub const REPORT_KIB_RANGE: (usize, usize) = (8, 192);
 /// Default and range of `diagnose.rounds`
@@ -63,7 +63,7 @@ pub struct ProfileInfo {
     pub description: &'static str,
 }
 
-/// The profiles in the order of [`super::Profile::ALL`].
+/// The profiles in the order of `Profile::ALL` of `dictate-diagnose`.
 pub const PROFILES: [ProfileInfo; 6] = [
     ProfileInfo {
         name: "last_crash",
@@ -145,7 +145,7 @@ impl PingTargetEntry {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DiagnoseCfg {
-    /// Off = every `diag_*` request is refused with [`super::service::DISABLED`]; nothing is collected
+    /// Off = every `diag_*` request is refused with `service::DISABLED` of `dictate-diagnose`; nothing is collected
     pub enabled: bool,
     /// Model for the report; empty = [`DiagnoseCfg::model_for`]. Server, provider and key come from `[ai]`
     pub model: String,
@@ -187,7 +187,7 @@ impl DiagnoseCfg {
     /// a fixed Claude model would go to the wrong server after a change to Ollama.
     pub fn model_for<'a>(&'a self, ai: &'a AiCfg) -> &'a str {
         match self.model.trim() {
-            "" if ai.default_model() == dictate_ai::ANTHROPIC_DEFAULT_MODEL => ANTHROPIC_DEFAULT_MODEL,
+            "" if ai.default_model() == dictate_ai_config::ANTHROPIC_DEFAULT_MODEL => ANTHROPIC_DEFAULT_MODEL,
             "" => ai.effective_model(),
             m => m,
         }
@@ -267,8 +267,8 @@ impl Config {
     fn from_table(doc: &toml::Table, line_of: LineOf) -> Result<Config, String> {
         let section = |key: &str| doc.get(key).map(serde_json::to_value).transpose().map_err(|e| format!("{key}: {e}"));
         // the order of dictation: the types of the section first, then the checks, `[ai]` before `[diagnose]`
-        let diagnose = dictate_ai::section("diagnose", section("diagnose")?, line_of)?;
-        let c = Config { diagnose, ai: dictate_ai::ai_section(section("ai")?, line_of)? };
+        let diagnose = dictate_ai_config::section("diagnose", section("diagnose")?, line_of)?;
+        let c = Config { diagnose, ai: dictate_ai_config::ai_section(section("ai")?, line_of)? };
         c.check()?;
         Ok(c)
     }
