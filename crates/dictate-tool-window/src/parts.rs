@@ -82,10 +82,14 @@ pub fn guard_note(ui: &mut Ui, what: &str) {
     let id = Id::unique("tool-window-guard");
     let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
     hint(ui, what);
-    if link_button(ui, if open { "Hide the rule" } else { "Show the rule" }).clicked() {
-        open = !open;
-        ui.data_mut(|d| d.insert_temp(id, open));
-    }
+    ui.scope(|ui| {
+        // in line with the text above it
+        ui.spacing_mut().button_padding.x = 0.0;
+        if link_button(ui, if open { "Hide the rule" } else { "Show the rule" }).clicked() {
+            open = !open;
+            ui.data_mut(|d| d.insert_temp(id, open));
+        }
+    });
     if open {
         ui.add(egui::Label::new(mono(INPUT_GUARD)).wrap());
         ui.add_space(8.0);

@@ -25,6 +25,8 @@ KEY=sk-ant-PRIVATE-0123456789abcdef
 mkdir -p "$CONF"
 [[ $CONF == "$NESTED_DIR"/* ]] || { echo "FAIL  configuration outside the harness"; exit 1; }
 focus() { awk '$2 == "focus" { f = $3 } END { print f }' "$GUI_LOG"; }
+# in view; of a prompt that is higher than the page its beginning
+in_view() { gui_spot "$1" | awk -v h="$GUI_H" '{ exit !($5 == "visible" || $4 > h - 150 && $2 >= 0 && $2 < h / 3) }'; }
 # as an editor or another window does it: a new file under the name
 replace() { printf 'schema_version = 2\n%s\n' "$1" >"$FILE.new" && mv "$FILE.new" "$FILE"; sleep 0.6; }
 window() { nmsg -j windows | python3 -c 'import json, sys
@@ -106,7 +108,7 @@ if gui_start -- "$BIN" settings; then
     for _ in {1..40}; do
         gkey tab
         f=$(focus)
-        [[ $f == - ]] || gui_waitfor '[[ $(gui_spot "$f") == *visible ]]' 3 || hidden+=" $f"
+        [[ $f == - ]] || gui_waitfor 'in_view "$f"' 3 || hidden+=" $f"
         [[ $f == own.model ]] && gtype 2 # something to apply and to revert
         [[ $f == max_chars ]] && gshot "$LOGS/actions-focus.png"
         [[ $f == revert ]] && break
