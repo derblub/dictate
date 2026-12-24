@@ -54,7 +54,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let mut open_ai = false;
 
     let ai = &app.edited.ai;
-    let (host, cloud, ai_model, ai_on) = (ai.host(), ai.is_cloud(), ai.effective_model(), app.edited.features.ai);
+    let (host, cloud, ai_model, ai_on) = (ai.host(), ai.is_cloud(), ai.shown_model(), app.edited.features.ai);
     let model_note = ai.model_note(&app.edited.actions.model);
     // Modi, die eine eingebaute Aktion unverändert abdeckt (`prompt` = Refine prompt), stehen nicht doppelt im Menü
     let offered = |covered: bool| ai.modes.iter().filter(move |(k, p)| !k.trim().is_empty() && !p.trim().is_empty() && covered_mode(k, p) == covered);

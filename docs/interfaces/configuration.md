@@ -80,7 +80,9 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   stays as dictated), and a model of a tool that the server does not offer blocks only a change of the AI settings.
 - `dictate-settings` changes no AI setting: its page AI has the switch `features.ai`, shows server, model and default mode, and
   opens `dictate-text settings`. When it gets the focus again it takes over what has changed meanwhile (from dictation, or from the
-  files without one); what its user has not saved yet stays, and a file that is gone changes nothing in the window.
+  files without one). A section with changes that are not saved yet stays as it is, also with rows that are only half filled in;
+  the save keeps what has changed elsewhere in it. A file that is gone changes nothing in the window. A model that looks like an
+  API key is not shown. The window of `dictate-text` sends `reload` to the dictation that `dictate-settings` is connected to.
 - `set_config` replaces only the sections that the request names; the settings window sends only those its user changed. With
   the optional object `base`, the same sections as the client had read them, only the fields that differ between the two
   change. So a change made by hand and taken over with `reload` stays, also if an open window still shows the older state.
