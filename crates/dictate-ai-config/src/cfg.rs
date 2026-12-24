@@ -201,6 +201,17 @@ impl AiCfg {
         Ok(())
     }
 
+    /// [`AiCfg::check_endpoint`] for an address that is to be used or saved: also without `?` and `#`. What stands behind them comes
+    /// before the path of the request, so it never worked, and it can be a key. A file that has it still loads, because
+    /// dictation needs no AI.
+    pub fn check_address(&self) -> Result<(), String> {
+        self.check_endpoint()?;
+        if self.endpoint.contains(['?', '#']) {
+            return Err("must not contain ? or #, a key belongs in the key file".into());
+        }
+        Ok(())
+    }
+
     /// Geht der diktierte Text an einen Cloud-Anbieter? Maßgeblich ist der exakt geparste Host des Ziels: nur
     /// `127.0.0.0/8`, `::1` und `localhost` gelten als lokal; was sich nicht lesen lässt, gilt als Cloud.
     pub fn is_cloud(&self) -> bool {

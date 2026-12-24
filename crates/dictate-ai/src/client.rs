@@ -606,7 +606,7 @@ fn check_on(cfg: &AiCfg) -> Result<(), AiError> {
 /// The server of `cfg`. Every call to a provider starts here.
 pub fn resolve(cfg: &AiCfg) -> Result<Target, AiError> {
     check_on(cfg)?;
-    cfg.check_endpoint().map_err(|m| AiError::other(format!("ai.endpoint {m}")))?;
+    cfg.check_address().map_err(|m| AiError::other(format!("ai.endpoint {m}")))?;
     let (protocol, base) = cfg.resolved();
     Ok(Target { provider: Provider::parse(&protocol)?, base })
 }

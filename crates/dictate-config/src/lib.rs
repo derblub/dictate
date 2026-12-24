@@ -1190,6 +1190,7 @@ impl Config {
             return Ok(());
         }
         let ai = &self.ai;
+        ai.check_address().or_else(|m| err("ai.endpoint", m))?;
         if ai.effective_model().is_empty() {
             return err("ai.model", format!("is required: {} has no default model, enter the name of one of its models", ai.server_name()));
         }
