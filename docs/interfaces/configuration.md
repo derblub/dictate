@@ -25,8 +25,14 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
 - The new files belong to a file named exactly `config.toml`. `--config FILE` with any other name means this one file with
   all sections. The field `config` of the requests names `config.toml` as the name of the set, also if that file is gone.
 - An API key never stands in one of these files, only the path of its file (`api_key_file`).
-- A message about one of these files, also about `config.toml`, names the file and the field or the line, and never repeats a
-  text from it: a key pasted in the wrong place does not end up in a reply or a log.
+- A message about one of these files, also about `config.toml`, names the file and the place, with every program in the same
+  words: the line where the file is no TOML, the field where a value is wrong, the section and the line of an unknown
+  setting, with the setting that was probably meant (``palette: unknown setting (line 5), did you mean `model`?``). In the
+  answer to `set_config`, `field` is then the section (empty at the top level) and there is no line.
+- Messages and logs never repeat a text from these files: a key pasted in the wrong place does not end up in a reply or a
+  log. The log therefore does not name the AI model, an own mode or a project folder, and no message names the path in
+  `api_key_file`. Exceptions: a mode with an ordinary short name is named in a message, and the log of dictation names the
+  speech model and the microphone, which are chosen from a list.
 
 ## Writing
 

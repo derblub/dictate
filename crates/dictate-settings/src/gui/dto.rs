@@ -205,6 +205,13 @@ impl Ai {
         self.mode_models.iter().find(|(k, _)| k == mode).map_or("", |(_, v)| v.as_str())
     }
 
+    /// The field of the model of `mode` in an error of the check (`ai.mode_models.clean`), which does not repeat every name.
+    /// Counted are the entries that the window sends ([`nonempty_pairs`]).
+    pub fn mode_model_field(&self, mode: &str) -> String {
+        let sent = self.mode_models.iter().filter(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty()).map(|(k, _)| k.trim());
+        format!("ai.mode_models.{}", dictate_ai_config::shown_mode(mode.trim(), sent))
+    }
+
     /// Setzt das Modell des Modus; leer entfernt den Eintrag.
     pub fn set_mode_model(&mut self, mode: &str, model: &str) {
         self.mode_models.retain(|(k, _)| k != mode);
@@ -622,6 +629,28 @@ mod tests {
         cfg.ai.mode_models.insert("to_de".into(), "x".into());
         let back = Settings::from_value(cfg.to_json()).unwrap();
         assert_eq!(back.ai.mode_model("to_de"), "x");
+    }
+
+    /// The check does not repeat every name of a mode; its error still belongs to one field of the page, also if two names
+    /// are not shown.
+    #[test]
+    fn an_error_of_the_model_of_a_mode_is_at_its_field() {
+        let modes = ["Mail (kurz)", "Kundenkorrespondenzen", "to_de", "Brief (lang)"];
+        for wrong in modes {
+            let mut s = Settings::default();
+            s.features.ai = true;
+            (s.ai.preset, s.ai.provider, s.ai.model) = ("openai".into(), "openai".into(), "gpt-5".into());
+            for m in modes {
+                if m != "to_de" {
+                    s.ai.modes.push((m.into(), "Correct it.".into()));
+                }
+                s.ai.set_mode_model(m, if m == wrong { "claude-haiku-5-5" } else { "gpt-5-mini" });
+            }
+            s.ai.mode_models.push(("clean".into(), " ".into()));
+            let e = crate::config::Config::from_value(s.to_value()).unwrap().validate_new().unwrap_err();
+            let at: Vec<&str> = s.ai.modes.iter().map(|(n, _)| n.as_str()).filter(|n| s.ai.mode_model_field(n) == e.field).collect();
+            assert_eq!(at, [wrong], "{e}");
+        }
     }
 
     #[test]

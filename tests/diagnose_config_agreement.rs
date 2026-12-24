@@ -43,19 +43,9 @@ fn same(toml: &str) {
             assert_eq!(p.diagnose.model_for(&p.ai), d.diagnose.model_for(&d.ai), "{toml}");
         }
         (Err(d), Err(p)) => {
-            // the program names the field of a failed check exactly as dictation does ("palette.project_roots[1]: ...")
+            // the program names the field, or the line of an unknown setting, in the words of dictation
             let e = d.downcast_ref::<dictate::config::ConfigError>().unwrap_or_else(|| panic!("{toml}: dictation refused it with {d:#}"));
-            let section = e.field.split(['.', '[']).next().unwrap_or_default();
-            if e.msg.starts_with("invalid type") {
-                // a value of the wrong type: dictation names the field, the program only the section
-                assert!(p.starts_with(&format!("{section}: ")) && !p.contains("invalid type"), "{toml}: dictation {d:#}, program {p}");
-            } else if e.msg.starts_with("unknown field") {
-                // dictation has the key in the path (`palette.what`), the program names the section and the key
-                let key = e.field.rsplit('.').next().unwrap_or_default();
-                assert_eq!(p, format!("{section}: unknown field `{key}`"), "{toml}: dictation {d:#}");
-            } else {
-                assert!(p.starts_with(&format!("{}: ", e.field)), "{toml}: dictation {d:#}, program {p}");
-            }
+            assert_eq!(p, e.to_string(), "{toml}");
         }
         (d, p) => panic!("{toml}: dictation {:?}, program {:?}", d.map(|_| ()), p.map(|_| ())),
     }

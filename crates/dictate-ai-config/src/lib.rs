@@ -48,14 +48,16 @@ mod cfg;
 mod file;
 mod preset;
 mod prompts;
+mod section;
 #[cfg(test)]
 mod tests;
 
 pub use cfg::{builtin_mode, call_timeout_ms, is_superseded_mode_prompt, mode_for_log, AiCfg, BUILTIN_MODES};
-pub use file::{ai_from_value, expand_modes, serde_message, shown_name, type_error, FieldError};
+pub use file::{expand_modes, refused, shown_mode, shown_name, unknown_key, FieldError, LineOf, Step};
 pub use preset::{ai_preset, parse_endpoint, AiPreset, Endpoint, AI_PRESETS, ANTHROPIC_DEFAULT_MODEL, OLLAMA_DEFAULT_MODEL};
 pub use prompts::{
     formality_line, length_budget_note, refine_max_chars, refine_target_chars, replace_tokens, with_guard, with_length_budget, ADDRESS_AUTO, ASK_FRAME,
     BUDGET_STATED_PERCENT, FORMALITY, INPUT_GUARD, PROMPT_CLEAN, PROMPT_EMAIL, PROMPT_REFINE, PROMPT_TO_DE, PROMPT_TO_EN, REFINE_GROWTH, REFINE_HARD_PERCENT,
     REFINE_MODE,
 };
+pub use section::{ai_from_value, ai_section, section, value};

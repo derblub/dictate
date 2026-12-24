@@ -26,7 +26,7 @@
 
 //! The sections of the configuration file of dictation that the palette reads, read-only and again for every request
 //! (so a change applies at once): `[palette]`, the one switch `[diagnose] enabled` (the intent `diagnose` is offered only then) and
-//! `[ai]` through [`dictate_ai::ai_from_value`], the reader that `dictate-text` and `dictate-actions` use too.
+//! `[ai]` through [`dictate_ai::ai_section`], the reader that `dictate-text` and `dictate-actions` use too.
 //!
 //! The types are this program's own, so it does not link the configuration of dictation (plan block 9, proposal 2).
 //! Defaults, bounds and messages are those of `dictate-config`; a test of the root package
@@ -34,11 +34,9 @@
 //! of the file are not read (of `[diagnose]` only `enabled`). Errors name the field; they never quote a key, an endpoint
 //! or a value of the wrong type.
 
-use dictate_ai::AiCfg;
+use dictate_ai::{AiCfg, LineOf};
 use dictate_config_files::{ConfigSet, Reader};
-use serde::de::DeserializeOwned;
 use serde::Deserialize;
-use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 /// Default of `palette.project_roots`: the home directory
@@ -240,21 +238,21 @@ impl Config {
     pub fn load(path: &Path) -> Result<Config, String> {
         let set = ConfigSet::of(path);
         let composed = set.compose(Reader::Palette)?;
-        Config::from_table(&composed.doc).map_err(|e| format!("{}: {e}", set.home_of(&e).display()))
+        Config::from_table(&composed.doc, &|key| composed.line_of(key)).map_err(|e| format!("{}: {e}", set.home_of(&e).display()))
     }
 
     /// [`Config::load`] on the text of a file.
     pub fn from_toml(text: &str) -> Result<Config, String> {
-        // `message()` instead of `Display`: the latter quotes the line of the file
-        let doc: toml::Table = toml::from_str(text).map_err(|e| format!("not a valid TOML file ({})", e.message().trim()))?;
-        Config::from_table(&doc)
+        Config::from_table(&dictate_config_files::parse(text)?, &|key| dictate_config_files::line_of(text, key))
     }
 
-    fn from_table(doc: &toml::Table) -> Result<Config, String> {
+    /// `line_of`: the line of a key in the file that `doc` comes from.
+    fn from_table(doc: &toml::Table, line_of: LineOf) -> Result<Config, String> {
         let section = |key: &str| doc.get(key).map(serde_json::to_value).transpose().map_err(|e| format!("{key}: {e}"));
         // the order of dictation: the types of the sections first, then the checks, `[ai]` before `[palette]`
-        let (palette, diagnose) = (typed("palette", section("palette")?)?, typed("diagnose", section("diagnose")?)?);
-        let c = Config { palette, diagnose, ai: dictate_ai::ai_from_value(section("ai")?)? };
+        let (palette, diagnose) =
+            (dictate_ai::section("palette", section("palette")?, line_of)?, dictate_ai::section("diagnose", section("diagnose")?, line_of)?);
+        let c = Config { palette, diagnose, ai: dictate_ai::ai_section(section("ai")?, line_of)? };
         c.check()?;
         Ok(c)
     }
@@ -297,15 +295,6 @@ impl Config {
     }
 }
 
-/// A section as type `T` (its defaults when the file has none).
-fn typed<T: DeserializeOwned + Default>(name: &str, v: Option<Value>) -> Result<T, String> {
-    let Some(v) = v else { return Ok(T::default()) };
-    if !v.is_object() {
-        return Err(format!("{name}: must be a table"));
-    }
-    serde_json::from_value(v).map_err(|e| dictate_ai::type_error(name, &e))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,7 +333,7 @@ mod tests {
         assert_eq!(e("[palette]\nproject_roots = [\"/a\", \"rel\"]\n"), "palette.project_roots[1]: must be an absolute path or start with ~/");
         assert_eq!(e("[palette]\nterminal = [\"-e\"]\n"), "palette.terminal[0]: must be a program, not an option");
         assert_eq!(e("[palette]\nweb_search_url = \"http://x/?q={query}\"\n"), "palette.web_search_url: must start with https://");
-        assert_eq!(e("[palette]\nwhat = 1\n"), "palette: unknown field `what`");
+        assert!(e("[palette]\nwhat = 1\n").starts_with("palette: unknown setting (line 2), expected one of `enabled`, "));
         assert!(!e("[palette]\nmodel = 5\n").contains('5'));
         assert!(!e("[diagnose]\nenabled = \"value_in_file\"\n").contains("value_in_file"));
         assert!(e("[ai]\ntimeout_ms = 5\n").starts_with("ai.timeout_ms: "));

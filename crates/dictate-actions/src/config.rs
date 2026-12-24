@@ -27,7 +27,7 @@
 //! The sections of the configuration file of dictation that the text actions read, read-only and again for every
 //! request (so a change applies at once): `[actions]`, the switch `features.actions`, the global `language` (the default answer
 //! language), `palette.enabled` and `palette.model` (the palette's sources `clipboard` and `question` of `act_grab`),
-//! and `[ai]` through [`dictate_ai::ai_from_value`], the reader that `dictate-text` uses too.
+//! and `[ai]` through [`dictate_ai::ai_section`], the reader that `dictate-text` uses too.
 //!
 //! The types are this program's own, so it does not link the configuration of dictation (plan block 9, proposal 2).
 //! Defaults, bounds and messages are those of `dictate-config`; a test of the root package
@@ -36,9 +36,8 @@
 //! type.
 
 use dictate_ai::actions::{ACTIONS_MAX_CHARS, ACTIONS_MAX_TIMEOUT_MS, ACTION_PROMPTS};
-use dictate_ai::AiCfg;
+use dictate_ai::{AiCfg, LineOf};
 use dictate_config_files::{ConfigSet, File, Reader};
-use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -175,7 +174,7 @@ impl Config {
     pub fn load(path: &Path) -> Result<Config, String> {
         let set = ConfigSet::of(path);
         let composed = set.compose(Reader::Actions)?;
-        let mut c = Config::from_table(&composed.doc).map_err(|e| format!("{}: {e}", set.home_of(&e).display()))?;
+        let mut c = Config::from_table(&composed.doc, &|key| composed.line_of(key)).map_err(|e| format!("{}: {e}", set.home_of(&e).display()))?;
         if composed.has(File::Palette) {
             // the palette has a file of its own now: its two sources use the model of this program (decision D7)
             c.palette.model = c.actions.model.clone();
@@ -185,31 +184,29 @@ impl Config {
 
     /// [`Config::load`] on the text of a file.
     pub fn from_toml(text: &str) -> Result<Config, String> {
-        // `message()` instead of `Display`: the latter quotes the line of the file
-        let doc: toml::Table = toml::from_str(text).map_err(|e| format!("not a valid TOML file ({})", e.message().trim()))?;
-        Config::from_table(&doc)
+        Config::from_table(&dictate_config_files::parse(text)?, &|key| dictate_config_files::line_of(text, key))
     }
 
-    fn from_table(doc: &toml::Table) -> Result<Config, String> {
+    /// `line_of`: the line of a key in the file that `doc` comes from.
+    fn from_table(doc: &toml::Table, line_of: LineOf) -> Result<Config, String> {
         let section = |key: &str| doc.get(key).map(serde_json::to_value).transpose().map_err(|e| format!("{key}: {e}"));
         let c = Config {
             language: match doc.get("language") {
                 None => Config::default().language,
-                Some(toml::Value::String(s)) => s.clone(),
-                Some(_) => return Err("language: a value of the wrong type".into()),
+                Some(v) => dictate_ai::value("language", serde_json::to_value(v).map_err(|e| format!("language: {e}"))?, line_of)?,
             },
-            features: typed("features", section("features")?)?,
-            actions: typed("actions", section("actions")?.map(fill_action_prompts))?,
-            palette: typed("palette", section("palette")?)?,
-            ai: dictate_ai::ai_from_value(section("ai")?)?,
+            features: dictate_ai::section("features", section("features")?, line_of)?,
+            actions: dictate_ai::section("actions", section("actions")?.map(fill_action_prompts), line_of)?,
+            palette: dictate_ai::section("palette", section("palette")?, line_of)?,
+            ai: dictate_ai::ai_section(section("ai")?, line_of)?,
         };
-        c.check()?;
+        c.check(line_of)?;
         Ok(c)
     }
 
     /// The checks of `Config::validate` in `dictate-config` for the keys read here, with the same field paths and
     /// messages.
-    pub fn check(&self) -> Result<(), String> {
+    pub fn check(&self, line_of: LineOf) -> Result<(), String> {
         fn lang_ok(v: &str) -> bool {
             v == "auto" || ((2..=3).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_lowercase()))
         }
@@ -239,7 +236,8 @@ impl Config {
         for (name, text) in &a.prompts {
             if !ACTION_PROMPTS.iter().any(|(n, _)| n == name) {
                 let known: Vec<&str> = ACTION_PROMPTS.iter().map(|(n, _)| *n).collect();
-                return Err(format!("actions.prompts: unknown action \"{}\" (known: {})", dictate_ai::shown_name(name), known.join(", ")));
+                let line = line_of(&["actions", "prompts", name]);
+                return Err(format!("actions.prompts: {}", dictate_ai::unknown_key("action", name, &known, line)));
             }
             if text.trim().is_empty() {
                 return Err(format!("actions.prompts.{name}: must not be empty"));
@@ -261,15 +259,6 @@ fn fill_action_prompts(mut actions: Value) -> Value {
         }
     }
     actions
-}
-
-/// A section as type `T` (its defaults when the file has none).
-fn typed<T: DeserializeOwned + Default>(name: &str, v: Option<Value>) -> Result<T, String> {
-    let Some(v) = v else { return Ok(T::default()) };
-    if !v.is_object() {
-        return Err(format!("{name}: must be a table"));
-    }
-    serde_json::from_value(v).map_err(|e| dictate_ai::type_error(name, &e))
 }
 
 #[cfg(test)]
@@ -302,11 +291,11 @@ mod tests {
         let e = |s: &str| Config::from_toml(s).unwrap_err();
         assert_eq!(e("[actions]\ntimeout_ms = 500\n"), "actions.timeout_ms: must be between 1000 and 120000, got 500");
         assert_eq!(e("[actions]\nsecrets = \"allow\"\n"), "actions.secrets: must be one of local_only, block");
-        assert_eq!(e("[actions]\nwhat = 1\n"), "actions: unknown field `what`");
+        assert!(e("[actions]\nwhat = 1\n").starts_with("actions: unknown setting (line 2), expected one of `model`, "));
         assert!(!e("[actions]\nmodel = 5\n").contains('5'));
         assert!(!e("[palette]\nmodel = [\"value_in_file\"]\n").contains("value_in_file"));
         assert_eq!(e("language = \"Deutsch\"\n"), "language: must be \"auto\" or a language code like \"de\"");
-        assert_eq!(e("[actions.prompts]\nsummarize = \"x\"\n").split(" (known").next().unwrap(), "actions.prompts: unknown action \"summarize\"");
+        assert!(e("[actions.prompts]\nsummarize = \"x\"\n").starts_with("actions.prompts: unknown action (line 2), expected one of `explain`, "));
         assert!(e("[ai]\ntimeout_ms = 5\n").starts_with("ai.timeout_ms: "));
         assert!(!e("[ai\nkey = \"value_in_file\"").contains("value_in_file"));
     }

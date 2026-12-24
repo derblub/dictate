@@ -25,18 +25,16 @@
 // Program grant you additional permission to convey the resulting work.
 
 //! The sections of the configuration file of dictation that the diagnosis reads, read-only and again for every request
-//! (so a change applies at once): `[diagnose]` and `[ai]` through [`dictate_ai::ai_from_value`], the reader that the other tools use too.
+//! (so a change applies at once): `[diagnose]` and `[ai]` through [`dictate_ai::ai_section`], the reader that the other tools use too.
 //!
 //! The types are this program's own, so it does not link the configuration of dictation. Defaults, bounds, messages and the
 //! table of the profiles are those of `dictate-config`; a test of the root package (`tests/diagnose_config_agreement.rs`)
 //! reads sample files with both and compares the result. The other sections of the file are not read. Errors name the
 //! field; they never quote a key, an endpoint or a value of the wrong type.
 
-use dictate_ai::AiCfg;
+use dictate_ai::{AiCfg, LineOf};
 use dictate_config_files::{ConfigSet, Reader};
-use serde::de::DeserializeOwned;
 use serde::Deserialize;
-use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 /// Default of `diagnose.temp_log_dir`: empty, no temperature log (the probe `temps_tail` reports "not set up")
@@ -255,21 +253,20 @@ impl Config {
     pub fn load(path: &Path) -> Result<Config, String> {
         let set = ConfigSet::of(path);
         let composed = set.compose(Reader::Diagnose)?;
-        Config::from_table(&composed.doc).map_err(|e| format!("{}: {e}", set.home_of(&e).display()))
+        Config::from_table(&composed.doc, &|key| composed.line_of(key)).map_err(|e| format!("{}: {e}", set.home_of(&e).display()))
     }
 
     /// [`Config::load`] on the text of a file.
     pub fn from_toml(text: &str) -> Result<Config, String> {
-        // `message()` instead of `Display`: the latter quotes the line of the file
-        let doc: toml::Table = toml::from_str(text).map_err(|e| format!("not a valid TOML file ({})", e.message().trim()))?;
-        Config::from_table(&doc)
+        Config::from_table(&dictate_config_files::parse(text)?, &|key| dictate_config_files::line_of(text, key))
     }
 
-    fn from_table(doc: &toml::Table) -> Result<Config, String> {
+    /// `line_of`: the line of a key in the file that `doc` comes from.
+    fn from_table(doc: &toml::Table, line_of: LineOf) -> Result<Config, String> {
         let section = |key: &str| doc.get(key).map(serde_json::to_value).transpose().map_err(|e| format!("{key}: {e}"));
         // the order of dictation: the types of the section first, then the checks, `[ai]` before `[diagnose]`
-        let diagnose = typed("diagnose", section("diagnose")?)?;
-        let c = Config { diagnose, ai: dictate_ai::ai_from_value(section("ai")?)? };
+        let diagnose = dictate_ai::section("diagnose", section("diagnose")?, line_of)?;
+        let c = Config { diagnose, ai: dictate_ai::ai_section(section("ai")?, line_of)? };
         c.check()?;
         Ok(c)
     }
@@ -300,15 +297,6 @@ impl Config {
     }
 }
 
-/// A section as type `T` (its defaults when the file has none).
-fn typed<T: DeserializeOwned + Default>(name: &str, v: Option<Value>) -> Result<T, String> {
-    let Some(v) = v else { return Ok(T::default()) };
-    if !v.is_object() {
-        return Err(format!("{name}: must be a table"));
-    }
-    serde_json::from_value(v).map_err(|e| dictate_ai::type_error(name, &e))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,8 +312,8 @@ mod tests {
     #[test]
     fn errors_name_the_field_and_never_quote_a_value() {
         for (toml, want) in [
-            ("[diagnose]\nbogus = 1", "diagnose: unknown field `bogus`"),
-            ("[diagnose]\nrounds = \"PRIVATE\"", "diagnose: a key has a value of the wrong type"),
+            ("[diagnose]\nbogus = 1", "diagnose: unknown setting (line 2), expected one of `enabled`, "),
+            ("[diagnose]\nrounds = \"PRIVATE\"", "diagnose.rounds: invalid type: string, expected u32"),
             ("[diagnose]\nrounds = 6", "diagnose.rounds: must be between 1 and 5, got 6"),
             ("[diagnose]\ntemp_log_dir = \"/a/../b\"", "diagnose.temp_log_dir: "),
             ("[diagnose]\nping_targets = [{name = \"nas\", address = \"-c1\"}]", "diagnose.ping_targets[0].address: "),

@@ -1089,8 +1089,8 @@ Journals that version 0.4.0 or earlier wrote with `DICTATE_DEBUG` set can still 
   `language` (see [Parakeet on the CPU](#parakeet-on-the-cpu)); Whisper takes it from your configuration.
 - **My music stays paused.** If `dictate-ui` crashes in the middle of a recording, press play. Turn the feature off
   with `features.pause_media = false` (see [Pause media while you dictate](#pause-media-while-you-dictate)).
-- **`config.toml` is rejected after a downgrade** ("unknown field"). A newer version wrote a key the older one does not
-  know, for example `model` under `[[profiles]]`; remove that line.
+- **`config.toml` is rejected after a downgrade** ("unknown setting (line …)"). A newer version wrote a key the older one
+  does not know, for example `model` under `[[profiles]]`; remove that line.
 - **The panels do not follow a new version, or a shortcut does nothing after an update.** Restart both services and
   install `dictate-binds.kdl` together with the matching `dictate-ui` (see [From source](#from-source)).
 - **The colors do not match my desktop.** See [Colors](#colors).

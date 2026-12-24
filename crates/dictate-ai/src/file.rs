@@ -87,7 +87,7 @@ mod tests {
         let base = dir.join("config.toml");
         std::fs::write(&base, "[ai]\napi_key = \"PRIVATE\"\n").unwrap();
         let e = update(&ConfigSet::of(&base), |_| Ok(())).unwrap_err();
-        assert_eq!(e, "ai.toml: ai: unknown field `api_key`");
+        assert_eq!(e, "ai.toml: ai: unknown setting, did you mean `api_key_file`?");
         assert!(!dir.join("ai.toml").exists());
     }
 }
