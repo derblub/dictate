@@ -132,7 +132,7 @@ mit Rahmen `error`. Markdown aus KI-Antworten: Überschriften 1,1 em 600, Zitat 
   Ecken 4; Hover Rahmen `primary` 40 %; gewählt Rahmen und Text `primary`, Fläche `primary` 10 %.
 - **Slider:** Spur 8 px rund in `outline_variant`, Füllung und Daumen (24 px rund) `primary`.
 - **Knöpfe:** Hauptknopf („Apply“) gefüllt `primary`, Text `on_primary`, wie geschrieben (keine Versalien),
-  abgeschaltet 30 % Deckkraft; Zweitknopf („Revert“, „Test“) 1 px `outline_variant`, Text `on_surface`. Textknöpfe in
+  abgeschaltet auf `surface_container` ohne Akzent, Text `on_surface_variant` (hell `on_surface`, sonst kaum lesbar); Zweitknopf („Revert“, „Test“) 1 px `outline_variant`, Text `on_surface`. Textknöpfe in
   Tabellen 0,85 em ohne Rahmen.
 - **Tabellen** (Vokabular, Profile, Verlauf): Zeilen durch 1 px `outline_variant` getrennt, keine Zebrastreifen.
 - **Pixel-Meter** (Modell-Download): 8 Zellen 8 px auf 11 px, gefüllt `primary`, leer `on_surface` 12 %.
