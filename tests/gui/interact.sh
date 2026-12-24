@@ -17,12 +17,13 @@ gui_start -- "$BIN" --page general || exit 1
 gclick_id nav:audio
 sleep 1.5
 shot i-audio-level
-gclick_id nav:diagnose
-gui_reveal diagnose.add_target
-gclick_id diagnose.add_target
-gclick_id apply # Fehler erwartet (ein leeres Ziel)
+gclick_id nav:profiles
+gclick_id profiles.add
+gclick_id profiles.model
+gtype -a " "
+gclick_id apply # Fehler erwartet (ein Modell nur aus Leerzeichen)
 sleep 1
-shot i-diagnose-error
+shot i-profiles-error
 gclick_id revert
 gclick_id nav:ai
 gclick_id feature_switch

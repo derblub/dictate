@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Daniel Kurdoghlian
 # Pushing Pixels, Vienna <https://pushingpixels.at>
 # SPDX-License-Identifier: GPL-3.0-or-later
-# What the window tests of the tools share (actions.sh, palette.sh): source it instead of lib.sh, after setting TOOL (`actions`),
+# What the window tests of the tools share (actions.sh, palette.sh, diagnose.sh): source it instead of lib.sh, after setting TOOL (`actions`),
 # WINDOW (the program of the window), GUI_APP, GUI_W and GUI_H. It starts the nested niri and sets CONF, FILE and KEY.
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"

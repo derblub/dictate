@@ -30,8 +30,8 @@
 #           auf einem privaten System-Bus (tests/wayland/run.sh, output.sh, actions.sh, lock.sh; Harness
 #           tests/wayland/nested/harness.sh, Laufzeitordner unter $DICTATE_TEST_ROOT/wl-run)
 #   gui     Einstellungsfenster im verschachtelten niri gegen den Mock, jede Seite schwebend in voller Größe
-#           (tests/gui/smoke.sh), dazu die Bedienung der Seite Diagnose über den Injektor und die Antworten des Mocks
-#           (tests/gui/diagnose.sh), die Seite History mit Suche, Löschen und Aufbewahrung (tests/gui/history.sh), den Schalter für Medien (tests/gui/media.sh), den Schalter für Zahlen (tests/gui/numbers.sh), die Liste „Download“ der Seite Model (tests/gui/model.sh), den Schalter für den Vorlauf-Puffer (tests/gui/preroll.sh) und das Thema aus der Noctalia-Palette, dunkel und hell (tests/gui/theme.sh;
+#           (tests/gui/smoke.sh), dazu die Fenster der Werkzeuge und der Weg dorthin (tests/gui/ai.sh,
+#           text.sh, actions.sh, palette.sh, diagnose.sh), die Seite History mit Suche, Löschen und Aufbewahrung (tests/gui/history.sh), den Schalter für Medien (tests/gui/media.sh), den Schalter für Zahlen (tests/gui/numbers.sh), die Liste „Download“ der Seite Model (tests/gui/model.sh), den Schalter für den Vorlauf-Puffer (tests/gui/preroll.sh) und das Thema aus der Noctalia-Palette, dunkel und hell (tests/gui/theme.sh;
 #           gemeinsame Teile tests/gui/lib.sh, Harness wie bei wayland)
 #   speech  Vorlese-Testsatz über eine virtuelle Pulse-Quelle mit echtem Modell (tests/speech_testset.rs,
 #           Schwellen und Mehrheitsregel in tests/speech/thresholds.tsv); ohne Aufnahmen übersprungen (Aufnahmen unter
@@ -110,9 +110,8 @@ step_wayland() {
     DICTATE_TEST_LOGS="$RUN/wayland" tests/wayland/run.sh
 }
 step_gui() {
-  need_nested && cargo build --release --bin dictate-settings --bin dictate-text --bin dictate-text-settings --bin dictate-actions --bin dictate-actions-settings --bin dictate-palette --bin dictate-palette-settings &&
+  need_nested && cargo build --release --bin dictate-settings --bin dictate-text --bin dictate-text-settings --bin dictate-actions --bin dictate-actions-settings --bin dictate-palette --bin dictate-palette-settings --bin dictate-diagnose --bin dictate-diagnose-settings &&
     LOGS="$RUN/gui" tests/gui/smoke.sh "$ROOT/target/release/dictate-settings" &&
-    LOGS="$RUN/gui" tests/gui/diagnose.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/history.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/media.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/numbers.sh "$ROOT/target/release/dictate-settings" &&
@@ -123,7 +122,8 @@ step_gui() {
     LOGS="$RUN/gui" tests/gui/ai.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/text.sh "$ROOT/target/release/dictate-text" &&
     LOGS="$RUN/gui" tests/gui/actions.sh "$ROOT/target/release/dictate-actions" &&
-    LOGS="$RUN/gui" tests/gui/palette.sh "$ROOT/target/release/dictate-palette"
+    LOGS="$RUN/gui" tests/gui/palette.sh "$ROOT/target/release/dictate-palette" &&
+    LOGS="$RUN/gui" tests/gui/diagnose.sh "$ROOT/target/release/dictate-diagnose"
 }
 step_speech() {
   if ! compgen -G "$TESTSET_AUDIO/t*.wav" >/dev/null; then

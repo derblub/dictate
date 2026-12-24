@@ -2,122 +2,124 @@
 # Copyright (C) 2026 Daniel Kurdoghlian
 # Pushing Pixels, Vienna <https://pushingpixels.at>
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Seite Diagnose des Einstellungsfensters im verschachtelten niri gegen den Mock (tests/gui/lib.sh): Bedienung über den
-# Injektor und Prüfung dessen, was der Mock als set_config bekommt und beantwortet (mock.log).
-#  1. Ausgeschaltet (Vorgaben): einschalten, Apply -> diagnose.enabled ist true, alle anderen Felder unverändert.
-#  2. Ping-Ziele: Ziel hinzufügen und Apply (drei Ziele); einen ungültigen Namen eintragen -> der Mock lehnt das Feld
-#     `diagnose.ping_targets[2].name` ab; Ziel entfernen und Apply -> wieder zwei.
-#  3. Datei mit unzulässigen Werten (MOCK_DIAGNOSE_BAD): Ordner, Ziele rot schon beim Anzeigen (Screenshot).
-#  4. Cloud-Server (MOCK_CLOUD): Hinweis auf den Anbieter und das Vorgabemodell (Screenshot).
-# Klickziele aus dem Lage-Log des Fensters (lib.sh, src/gui/layout_log.rs); feste Rasten nur für die Bildausschnitte.
-# Screenshots nach $LOGS/diagnose-*.png (zum Ansehen, nicht geprüft). Baut niri, Mock und Fenster auch bei Abbruch ab.
-# Aufruf: diagnose.sh BINARY        Umgebung: LOGS (Screenshots und Logs)
+# The window of `dictate-diagnose settings` in the nested niri: it shows what the old file says, also while the diagnosis is off,
+# saves to diagnose.toml alone, names a wrong ping target, shows a conflict instead of overwriting, can be used with the
+# keyboard alone and in a narrow window, and shows no API key. Then its button on the page Tools of dictate-settings.
+# What is the same in every window of a tool (a lost file, the AI settings) is tested in text.sh.
+#
+# Usage: tests/gui/diagnose.sh DICTATE_DIAGNOSE   (dictate-diagnose-settings and dictate-settings next to it; called by step gui
+# of scripts/check.sh)
 set -u
 BIN=$1
-# shellcheck source=lib.sh
-source "$(dirname "$0")/lib.sh"
-gui_up || exit 1
-waitfor() { gui_waitfor "$@"; }
-check() { # name, ist, soll
-  if [ "$2" = "$3" ]; then echo "PASS  $1"; else echo "FAIL  $1 (got: $2, expected: $3)"; fail=$((fail + 1)); fi
+SETTINGS=$(dirname "$BIN")/dictate-settings
+TOOL=diagnose
+WINDOW=dictate-diagnose-settings
+GUI_APP=$WINDOW GUI_W=860 GUI_H=860
+# shellcheck source=tool-lib.sh
+source "$(dirname "$0")/tool-lib.sh"
+old_file() { # API_KEY_FILE
+    printf '# mine\nlanguage = "de"\n[ai]\npreset = "anthropic"\nprovider = "anthropic"\nmodel = "claude-haiku-5-5"\napi_key_file = "%s"\n[diagnose]\nrounds = 2\n[[diagnose.ping_targets]]\nname = "gateway"\naddress = "192.0.2.1"\n' \
+        "$1" >"$CONF/config.toml"
+    cp "$CONF/config.toml" "$NESTED_DIR/old.toml"
 }
 
-# Startet die Seite gegen den Mock mit den Argumenten als Umgebung (NAME=WERT) und wartet auf das Fenster.
-start() { gui_start "$@" -- "$BIN" --page diagnose; }
-stop() { gui_stop; }
-scroll() { gscroll "$1"; } # Anzahl Rasten nach unten (negativ: nach oben)
-shot() { gshot "$LOGS/diagnose-$1.png"; }
-# Zeile des Mock-Logs: die letzte Anfrage set_config als JSON des Abschnitts [diagnose], die Antworten als „ok“/Feld
-last_diagnose() { python3 -c '
-import json, sys
-reqs = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
-sets = [r for r in reqs if r["cmd"] == "set_config"]
-print(json.dumps(sets[-1]["config"]["diagnose"], sort_keys=True) if sets else "none")' "$MOCK_LOG" 2>/dev/null; }
-results() { python3 -c '
-import json, sys
-reqs = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
-print(" ".join(("ok" if r["ok"] else r["field"]) for r in reqs if r["cmd"] == "set_config_result"))' "$MOCK_LOG" 2>/dev/null; }
-n_results() { results | wc -w; }
-apply() { # klickt Apply und wartet auf die Antwort des Mocks
-  local before
-  before=$(n_results)
-  gclick_id apply || return 1
-  sleep 0.2
-  waitfor "[ \$(n_results) -gt $before ]" 5
-}
-click_id() { gclick_id "$1" && sleep 0.2; }
-T3=diagnose.ping_targets[2]
-# Ausdruck über den Abschnitt `d` (Python) als JSON
-dj() { python3 -c 'import json, sys; d = json.loads(sys.argv[1]); print(json.dumps(eval(sys.argv[2]), sort_keys=True))' "$1" "$2"; }
+# 1. The first save of somebody who has only the old file: the diagnosis is off, its fields can be used all the same
+old_file "~/no-such-key"
+if gui_start -- "$BIN" settings; then
+    gshot "$LOGS/diagnose-dark.png"
+    gclick_id apply
+    check "opens without changes, Apply does nothing" '[[ ! -e $FILE ]]'
+    gclick_id feature_switch
+    gkey ctrl+s
+    gui_waitfor '[[ -s $FILE ]]' 5
+    check "the switch is saved" 'grep -q "^enabled = true" "$FILE"'
+    check "the settings of the old file come along" 'grep -q "^rounds = 2" "$FILE" && grep -q "192.0.2.1" "$FILE"'
+    check "nothing that is not a setting of the diagnosis" '! grep -qE "provider|api_key|language" "$FILE"'
+    check "diagnose.toml is private" '[[ $(stat -c %a "$FILE") == 600 ]]'
+    check "no other file is written" 'cmp -s "$CONF/config.toml" "$NESTED_DIR/old.toml" && [[ ! -e $CONF/ai.toml && ! -e $CONF/dictate.toml ]]'
+    gui_reveal own.model
+    check "a provider in the cloud is named" '[[ $(gui_spot own.cloud) == *visible ]]'
+    gshot "$LOGS/diagnose-ai.png"
+    gclick_id own.model
+    gtype claude-opus-5-5
+    gkey ctrl+s
+    gui_waitfor 'grep -q claude-opus "$FILE"' 5
+    check "the model is saved as the own one of the diagnosis" 'grep -q "^model = \"claude-opus-5-5\"" "$FILE" && [[ ! -e $CONF/ai.toml ]]'
 
-# 1. Ausgeschaltet, Vorgaben
-if start MOCK_DIAGNOSE_OFF=1; then
-  shot off-top
-  click_id feature_switch # Chip Disabled -> Enabled
-  apply
-  d=$(last_diagnose)
-  check "off: Apply is accepted" "$(results)" ok
-  check "off: the chip switches it on" "$(dj "$d" 'd["enabled"]')" true
-  check "off: nothing else changed" "$(dj "$d" '[d["rounds"], d["report_kib"], d["timeout_ms"], d["pseudonymize"], d["boot_hint"], d["ping_targets"], d["model"]]')" '[3, 48, 90000, true, true, [], ""]'
-  shot on-top
+    # 2. The ping targets
+    gui_reveal ping_targets.add && gclick_id ping_targets.add
+    gui_reveal "ping_targets[1].name" && gclick_id "ping_targets[1].name"
+    gtype -bad
+    gkey tab
+    gtype nas.example.org
+    gkey ctrl+s
+    sleep 0.5
+    check "a target with a wrong name is not saved" '! grep -q nas.example "$FILE"'
+    gshot "$LOGS/diagnose-refused.png"
+    gclick_id "ping_targets[1].name"
+    gkey ctrl+a
+    gtype nas
+    gkey ctrl+s
+    gui_waitfor 'grep -q nas.example "$FILE"' 5
+    check "a new target is saved" 'grep -q "\"nas\"" "$FILE" && grep -q nas.example.org "$FILE"'
+    gclick_id "ping_targets[0].remove"
+    gkey ctrl+s
+    gui_waitfor '! grep -q gateway "$FILE"' 5
+    check "Remove takes out the target of that row" '! grep -q gateway "$FILE" && grep -q nas.example.org "$FILE"'
+
+    # 3. The same setting changed on disk while the user edits it
+    gui_reveal temp_log_dir && gclick_id temp_log_dir
+    gtype /srv/mine
+    replace $'enabled = true\ntemp_log_dir = "/srv/theirs"'
+    check "the same setting changed on disk is shown as a conflict" '[[ $(gui_spot conflict.0.mine) == *visible ]]'
+    gshot "$LOGS/diagnose-conflict.png"
+    gkey ctrl+s
+    check "nothing is saved while a conflict is open" 'grep -q /srv/theirs "$FILE"'
+    gclick_id conflict.0.mine
+    gclick_id apply
+    gui_waitfor 'grep -q /srv/mine "$FILE"' 5
+    check "Keep mine, then Apply saves what was typed" 'grep -q /srv/mine "$FILE"'
 fi
-stop
+gui_stop
 
-# 2. Ping-Ziele: zwei Ziele aus dem Mock; Ansicht „Ping targets“ (Ende der Seite, 16 Rasten zurück, nur für das Bild;
-#    die Klickziele kommen aus dem Lage-Log, gui_reveal scrollt nach, falls „Add target“ nicht ganz sichtbar ist)
-if start; then
-  scroll 80
-  scroll -16
-  shot targets
-  gui_reveal diagnose.add_target
-  click_id diagnose.add_target # die Zeile entsteht an dieser Stelle, der Knopf rückt darunter
-  click_id "$T3.name"          # Name der neuen Zeile
-  gtype router
-  gkey tab
-  gtype 192.0.2.254
-  sleep 0.4
-  shot targets-added
-  apply
-  d=$(last_diagnose)
-  check "targets: Apply is accepted" "$(results)" ok
-  check "targets: Add target, name and address reach the mock" "$(dj "$d" '[[t["name"], t["address"]] for t in d["ping_targets"]]')" \
-    '[["gateway", "192.0.2.1"], ["nas", "nas.example.org"], ["router", "192.0.2.254"]]'
-  # ungültiger Name: das Fenster zeigt es schon beim Tippen rot, der Mock lehnt das Feld ab
-  click_id "$T3.name"
-  gkey ctrl+a
-  gtype -bad
-  sleep 0.4
-  shot targets-bad
-  apply
-  check "targets: the invalid name is rejected at its field" "$(results)" "ok diagnose.ping_targets[2].name"
-  sleep 0.4
-  shot targets-rejected
-  click_id "$T3.remove" # Remove der dritten Zeile
-  apply
-  d=$(last_diagnose)
-  check "targets: Remove and Apply are accepted" "$(results)" "ok diagnose.ping_targets[2].name ok"
-  check "targets: the two targets are left" "$(dj "$d" '[t["name"] for t in d["ping_targets"]]')" '["gateway", "nas"]'
-  check "targets: the third row is gone from the window" "$(gui_spot "$T3.name")" gone
-  shot targets-removed
+# 4. Keyboard: from the first field to the buttons, always in view; then the same page in a narrow window, light
+export GUI_PALETTE=light
+gui_fixtures
+replace $'pseudonymize = false\nping_targets = [{name = "nas", address = "nas.example.org"}]\n[ai]\nmodel = "m"'
+if gui_start -- "$BIN" settings; then
+    gshot "$LOGS/diagnose-light.png"
+    at_focus() {
+        [[ $1 == own.model ]] && gtype 2 # something to apply and to revert
+        [[ $1 == "ping_targets[0].name" ]] && gshot "$LOGS/diagnose-focus.png"
+    }
+    tab_through tab.own tab.ai feature_switch own.open_ai own.model timeout_ms report_kib rounds.1 temp_log_dir "ping_targets[0].name" \
+        "ping_targets[0].address" "ping_targets[0].remove" ping_targets.add pseudonymize boot_hint apply revert
+    narrow 9
 fi
-stop
+gui_stop
+GUI_W=860 GUI_H=860
 
-# 3. Datei mit unzulässigen Werten
-if start MOCK_DIAGNOSE_BAD=1; then
-  scroll 80
-  scroll -16
-  shot bad-targets
-  scroll -6
-  shot bad-folder
+# 5. A key where its path belongs: not shown, not logged, and in no new file. The diagnosis can be saved all the same
+rm -f "$FILE" "$FILE.lock"
+old_file "$KEY"
+if gui_start -- "$BIN" settings; then
+    gclick_id feature_switch
+    gclick_id apply
+    gui_waitfor 'grep -qs "^enabled = true" "$FILE"' 5
+    gshot "$LOGS/diagnose-key.png"
+    check "the diagnosis is saved next to a key in the wrong place" 'grep -qs "^enabled = true" "$FILE"'
+    no_key_leaks
 fi
-stop
+gui_stop
 
-# 4. Cloud-Server: Hinweis auf den Anbieter und das Vorgabemodell
-if start MOCK_CLOUD=1; then
-  scroll 12
-  shot cloud-ai
+# 6. The page Tools of dictate-settings: `--page diagnose` still leads there, and its button opens this window
+GUI_APP=dictate-settings GUI_W=1180 GUI_H=860
+rm -f "$FILE" "$FILE.lock"
+old_file "~/no-such-key"
+if gui_start -- "$SETTINGS" --page diagnose; then
+    gshot "$LOGS/tools-diagnose.png"
+    opens_from_tools
 fi
-stop
-
-echo "== $fail check(s) failed, screenshots: $LOGS/diagnose-*.png =="
+gui_stop
+echo "== $fail check(s) failed, screenshots: $LOGS/diagnose-*.png, tools-diagnose.png =="
 [ "$fail" -eq 0 ]
