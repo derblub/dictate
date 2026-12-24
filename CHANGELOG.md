@@ -31,6 +31,10 @@ All notable changes to this project are documented here. The format follows
 - Typed text arrives correctly in programs under XWayland (such as xterm) that are slower than the typing. They read a key
   with the keyboard map that is current when they get to it, and every text brought its own map, longer ones several: a letter
   of 480 characters was often wrong. Now all ordinary text shares one map, with two characters per key as on a real keyboard.
+- An API key pasted in the wrong place of the configuration is no longer repeated in a message. A broken `config.toml` made the
+  answer to a reload and the journal show the whole line, a wrong value was quoted, and so was the content of
+  `ai.api_key_file` when it was the key instead of the path of its file. The messages now name the field or the number of the
+  line, and a model, preset or mode that does not fit is no longer repeated.
 - The package `dictate-cpu` builds again: the features `gui` and `ui` no longer exist, the recipe asked for them.
 - While `dictate.service` crashes in a loop, the Linux diagnosis keeps running (`RestartMode=direct`, systemd 254 or newer;
   copy `systemd/dictate.service` again). Stopping or restarting dictation by hand still ends it and deletes its report.

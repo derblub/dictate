@@ -37,8 +37,7 @@ use std::path::Path;
 
 /// Reads the AI settings of the set that `path` names. Without a file or a section the defaults apply, as in the daemon.
 /// The model of `text.toml` takes the place of the default model; a model of a mode (`mode_models`) still wins. Errors name
-/// the file and the field. They may quote a mode name or a value (as `Config::validate` did before the split), but never a key, and never an endpoint: the endpoint checks give fixed texts, so credentials in an
-/// endpoint are not repeated. TOML syntax errors and type errors quote nothing of the file.
+/// the file and the field or the line and repeat nothing that stands in the file ([`dictate_ai::ai_from_value`]).
 pub fn load(path: &Path) -> Result<AiCfg, String> {
     let set = ConfigSet::of(path);
     let c = set.compose(Reader::Text)?;

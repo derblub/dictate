@@ -54,6 +54,8 @@ use dictate_config_files::{File, Reader, SCHEMA_VERSION, SECTIONS};
 pub const SCHEMA: u32 = 2;
 
 /// Fehler beim Lesen oder Prüfen der Konfiguration, mit Feldpfad (`ai.timeout_ms`, `profiles[0].name`; leer = Datei).
+/// Neither part repeats what the file says: an API key pasted in the wrong place would otherwise end up in a reply and in
+/// the journal. A number may stand in the message, a name only as `shown_name` gives it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConfigError {
     pub field: String,
@@ -74,6 +76,23 @@ impl std::error::Error for ConfigError {}
 
 fn err<T>(field: impl Into<String>, msg: impl Into<String>) -> Result<T, ConfigError> {
     Err(ConfigError { field: field.into(), msg: msg.into() })
+}
+
+/// The path of a field for a message, every name in it as [`shown_name`] gives it.
+fn shown_path(path: &serde_path_to_error::Path) -> String {
+    use serde_path_to_error::Segment;
+    let mut out = String::new();
+    for segment in path {
+        match segment {
+            Segment::Seq { index } => out.push_str(&format!("[{index}]")),
+            Segment::Map { key } | Segment::Enum { variant: key } => {
+                out.push_str(if out.is_empty() { "" } else { "." });
+                out.push_str(shown_name(key));
+            }
+            Segment::Unknown => out.push_str(if out.is_empty() { "?" } else { ".?" }),
+        }
+    }
+    out
 }
 
 /// Hauptschalter je Feature.
@@ -168,6 +187,7 @@ pub use dictate_finish::{ProfileCfg, Region};
 // The AI configuration, the provider presets and the fixed prompts live in the leaf crate `dictate-ai-config` (phase 1,
 // block 3c, split from `dictate-ai` in block 8: this crate must not link the provider client and its network crates); the
 // old paths stay.
+use dictate_ai_config::shown_name;
 pub use dictate_ai_config::{
     ai_preset, builtin_mode, call_timeout_ms, formality_line, is_superseded_mode_prompt, length_budget_note, parse_endpoint, refine_max_chars,
     refine_target_chars, with_guard, with_length_budget, AiCfg, AiPreset, Endpoint, ADDRESS_AUTO, AI_PRESETS, ANTHROPIC_DEFAULT_MODEL, ASK_FRAME,
@@ -364,7 +384,7 @@ impl PaletteCfg {
                 return Err((Some(0), "must be a program, not an option".into()));
             }
             if first.contains('/') && !first.starts_with('/') {
-                return Err((Some(0), format!("must be a program name or an absolute path, got \"{first}\"")));
+                return Err((Some(0), "must be a program name or an absolute path".into()));
             }
             // „kitty -e“ in einem Eintrag: ein Programmname hat keinen Leerraum, jedes Argument steht für sich
             if !first.contains('/') && first.contains(char::is_whitespace) {
@@ -400,7 +420,7 @@ impl PaletteCfg {
             return Err("must not contain control characters".into());
         }
         if !(root.starts_with('/') || root == "~" || root.starts_with("~/")) {
-            return Err(format!("must be an absolute path or start with ~/, got \"{root}\""));
+            return Err("must be an absolute path or start with ~/".into());
         }
         Ok(())
     }
@@ -536,7 +556,7 @@ impl PingTargetEntry {
                 && !label.starts_with('-')
                 && !label.ends_with('-');
             if !ok {
-                return Err(format!("must be an IP address or a host name (letters, digits and -, dot-separated), got \"{address}\""));
+                return Err("must be an IP address or a host name (letters, digits and -, dot-separated)".into());
             }
         }
         Ok(())
@@ -605,7 +625,7 @@ impl DiagnoseCfg {
         let name = &self.ping_targets[i].name;
         PingTargetEntry::check_name(name)?;
         if self.ping_targets[..i].iter().any(|o| o.name.eq_ignore_ascii_case(name)) {
-            return Err(format!("duplicate target name \"{name}\""));
+            return Err("duplicate target name".into());
         }
         Ok(())
     }
@@ -923,7 +943,7 @@ impl Config {
     /// (so schrieb sie das Einstellungsfenster bis Oktober 2026), liest sich daher gleich; Einträge, die wortgleich
     /// der heutigen Vorgabe sind, entfallen beim nächsten Speichern.
     pub fn from_toml(s: &str) -> Result<Config> {
-        Config::from_table(toml::from_str(s)?)
+        Config::from_table(dictate_config_files::parse(s).map_err(anyhow::Error::msg)?)
     }
 
     fn from_table(v: toml::Table) -> Result<Config> {
@@ -941,11 +961,8 @@ impl Config {
         normalize_region(&mut v);
         fill_action_prompts(&mut v);
         let c: Config = serde_path_to_error::deserialize(v).map_err(|e| {
-            let path = e.path().to_string();
             // bei unbekannten Schlüsseln steht der Schlüssel selbst schon im Pfad
-            let field = if path == "." { String::new() } else { path };
-            let msg = e.inner().to_string();
-            ConfigError { field, msg }
+            ConfigError { field: shown_path(e.path()), msg: dictate_ai_config::serde_message(&e.inner().to_string()) }
         })?;
         c.validate()?;
         Ok(c)
@@ -966,7 +983,7 @@ impl Config {
         }
         fn one_of(field: &str, v: &str, allowed: &[&str]) -> Result<(), ConfigError> {
             if !allowed.contains(&v) {
-                return err(field, format!("must be one of {}, got \"{v}\"", allowed.join(", ")));
+                return err(field, format!("must be one of {}", allowed.join(", ")));
             }
             Ok(())
         }
@@ -987,7 +1004,7 @@ impl Config {
             return err("vad_model", "must not be empty");
         }
         if !lang_ok(&self.language) {
-            return err("language", format!("must be \"auto\" or a language code like \"de\", got \"{}\"", self.language));
+            return err("language", "must be \"auto\" or a language code like \"de\"");
         }
         one_of("region", &self.region, &REGIONS)?;
         range("threads", self.threads, 1, 64)?;
@@ -1046,7 +1063,7 @@ impl Config {
         range("actions.max_chars", a.max_chars, 100, ACTIONS_MAX_CHARS)?;
         one_of("actions.secrets", &a.secrets, &["local_only", "block"])?;
         if !a.language.is_empty() && !lang_ok(&a.language) {
-            return err("actions.language", format!("must be empty, \"auto\" or a language code, got \"{}\"", a.language));
+            return err("actions.language", "must be empty, \"auto\" or a language code");
         }
         for (i, c) in a.terminal_classes.iter().enumerate() {
             if c.trim().is_empty() {
@@ -1056,7 +1073,7 @@ impl Config {
         for (name, text) in &a.prompts {
             if !ACTION_PROMPTS.iter().any(|(n, _)| n == name) {
                 let known: Vec<&str> = ACTION_PROMPTS.iter().map(|(n, _)| *n).collect();
-                return err("actions.prompts", format!("unknown action \"{name}\" (known: {})", known.join(", ")));
+                return err("actions.prompts", format!("unknown action \"{}\" (known: {})", shown_name(name), known.join(", ")));
             }
             if text.trim().is_empty() {
                 return err(format!("actions.prompts.{name}"), "must not be empty");
@@ -1118,7 +1135,7 @@ impl Config {
                 return err(at("name"), "must not be empty");
             }
             if self.profiles[..i].iter().any(|q| q.name.eq_ignore_ascii_case(&p.name)) {
-                return err(at("name"), format!("duplicate profile name \"{}\"", p.name));
+                return err(at("name"), "duplicate profile name");
             }
             for (j, c) in p.match_class.iter().enumerate() {
                 if c.trim().is_empty() {
@@ -1127,10 +1144,10 @@ impl Config {
             }
             one_of(&at("punctuation"), &p.punctuation, &["keep", "strip"])?;
             if !p.language.is_empty() && !lang_ok(&p.language) {
-                return err(at("language"), format!("must be empty, \"auto\" or a language code, got \"{}\"", p.language));
+                return err(at("language"), "must be empty, \"auto\" or a language code");
             }
             if !p.ai_mode.is_empty() && !self.ai.modes.contains_key(&p.ai_mode) {
-                return err(at("ai_mode"), format!("unknown mode \"{}\" (see [ai.modes])", p.ai_mode));
+                return err(at("ai_mode"), "unknown mode (see [ai.modes])");
             }
             if p.model.chars().any(char::is_control) {
                 return err(at("model"), "must not contain control characters");
@@ -1176,7 +1193,7 @@ impl Config {
         }
         for (name, model) in &ai.mode_models {
             if let Err(m) = ai.check_model(model) {
-                return err(format!("ai.mode_models.{name}"), m);
+                return err(format!("ai.mode_models.{}", shown_name(name)), m);
             }
         }
         if let Err(m) = ai.check_model(&self.actions.model) {
@@ -1260,7 +1277,9 @@ impl Config {
     /// [`Config::render_toml`] in the shape of `dictate.toml` (`own_file`) or of the old file. The old file keeps the sections
     /// of `moved` as they are: their settings stand in files of their own.
     fn render(&self, existing: &str, own_file: bool, moved: &[File]) -> Result<String> {
-        let mut doc: DocumentMut = existing.parse().context("parsing existing config")?;
+        // the reader names the line; the message of `toml_edit` would quote it
+        dictate_config_files::parse(existing).map_err(anyhow::Error::msg).context("parsing existing config")?;
+        let mut doc: DocumentMut = existing.parse().map_err(|_| anyhow::anyhow!("parsing existing config: not a valid TOML file"))?;
         let mut new = toml_edit::ser::to_document(self).context("serializing config")?;
         normalize(new.as_table_mut());
         if self.profiles.is_empty() {
@@ -2561,7 +2580,7 @@ format_numbers = \"yes\"
                 assert_eq!((e.field.as_str(), Some(e.msg.clone())), ("palette.project_roots[1]", PaletteCfg::check_root(root).err()), "{root:?}");
             }
         }
-        assert_eq!(PaletteCfg::check_root("rel").unwrap_err(), "must be an absolute path or start with ~/, got \"rel\"");
+        assert_eq!(PaletteCfg::check_root("rel").unwrap_err(), "must be an absolute path or start with ~/");
     }
 
     #[test]

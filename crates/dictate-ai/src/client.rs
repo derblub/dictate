@@ -612,18 +612,23 @@ fn read_key(path: &str) -> Result<String, AiError> {
         None => path.into(),
     };
     let full: std::path::PathBuf = full;
-    let meta = std::fs::metadata(&full).map_err(|e| AiError::other(format!("cannot read API key file {}: {e}", full.display())))?;
+    // the key itself in place of the path of its file must not end up in a message
+    let shown = match path.starts_with('/') || path.starts_with("~/") {
+        true => full.display().to_string(),
+        false => "(ai.api_key_file: must be a path that starts with / or ~/)".into(),
+    };
+    let meta = std::fs::metadata(&full).map_err(|e| AiError::other(format!("cannot read API key file {shown}: {e}")))?;
     if !meta.is_file() {
-        return Err(AiError::other(format!("API key file {} is not a regular file", full.display())));
+        return Err(AiError::other(format!("API key file {shown} is not a regular file")));
     }
     let mode = meta.permissions().mode() & 0o777;
     if mode & 0o077 != 0 {
-        return Err(AiError::other(format!("API key file {} is accessible by others (mode {mode:04o}), run chmod 600", full.display())));
+        return Err(AiError::other(format!("API key file {shown} is accessible by others (mode {mode:04o}), run chmod 600")));
     }
-    let key = std::fs::read_to_string(&full).map_err(|e| AiError::other(format!("cannot read API key file {}: {e}", full.display())))?;
+    let key = std::fs::read_to_string(&full).map_err(|e| AiError::other(format!("cannot read API key file {shown}: {e}")))?;
     let key = key.trim().to_string();
     if key.is_empty() {
-        return Err(AiError::other(format!("API key file {} is empty", full.display())));
+        return Err(AiError::other(format!("API key file {shown} is empty")));
     }
     Ok(key)
 }
@@ -999,7 +1004,7 @@ pub fn rewrite_as(cfg: &AiCfg, model: &str, mode: &str, text: &str, cancel: Opti
 
 /// Gemeinsamer Teil von [`rewrite_with`] und [`rewrite_as`]; Texte kommen in keine Logzeile, nur Zeichenzahlen.
 fn rewrite_impl(cfg: &AiCfg, model: &str, mode: &str, text: &str, cancel: Option<&CancelFlag>) -> Result<String, AiError> {
-    let system = cfg.mode_prompt(mode).ok_or_else(|| AiError::other(format!("unknown mode \"{mode}\"")))?;
+    let system = cfg.mode_prompt(mode).ok_or_else(|| AiError::other(format!("unknown mode \"{}\"", dictate_ai_config::shown_name(mode))))?;
     let shape = shape(mode);
     let len = text.chars().count().max(1);
     let system = match shape.budget(len) {
@@ -1726,6 +1731,18 @@ pub fn clean_reply(reply: &str, input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The key itself in the place of the path of its file: the message says what is wrong and does not repeat it.
+    #[test]
+    fn a_key_in_place_of_its_file_is_not_repeated() {
+        for pasted in [concat!("sk", "-KEYMARKER0123456789abcdefghijklmnop"), "KEYMARKER/0123456789+abcdefghijklmnop=="] {
+            let e = read_key(pasted).unwrap_err();
+            let all = format!("{e} | {e:?} | {} | {}", e.event_message(), e.client_text());
+            assert!(!all.contains("KEYMARKER") && all.contains("ai.api_key_file"), "{all}");
+        }
+        // a path is named, so a user finds the file
+        assert!(read_key("/nonexistent/key").unwrap_err().to_string().contains("/nonexistent/key"));
+    }
 
     #[test]
     fn strips_quotes_and_preamble_conservatively() {

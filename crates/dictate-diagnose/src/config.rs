@@ -136,7 +136,7 @@ impl PingTargetEntry {
                 && !label.starts_with('-')
                 && !label.ends_with('-');
             if !ok {
-                return Err(format!("must be an IP address or a host name (letters, digits and -, dot-separated), got \"{address}\""));
+                return Err("must be an IP address or a host name (letters, digits and -, dot-separated)".into());
             }
         }
         Ok(())
@@ -200,7 +200,7 @@ impl DiagnoseCfg {
         let name = &self.ping_targets[i].name;
         PingTargetEntry::check_name(name)?;
         if self.ping_targets[..i].iter().any(|o| o.name.eq_ignore_ascii_case(name)) {
-            return Err(format!("duplicate target name \"{name}\""));
+            return Err("duplicate target name".into());
         }
         Ok(())
     }
@@ -227,7 +227,7 @@ impl DiagnoseCfg {
             return Err("must not contain control characters".into());
         }
         if !(dir.starts_with('/') || dir == "~" || dir.starts_with("~/")) {
-            return Err(format!("must be an absolute path or start with ~/, got \"{dir}\""));
+            return Err("must be an absolute path or start with ~/".into());
         }
         if Path::new(dir).components().any(|c| matches!(c, std::path::Component::ParentDir)) {
             return Err("must not contain ..".into());
@@ -300,20 +300,13 @@ impl Config {
     }
 }
 
-/// A section as type `T` (its defaults when the file has none). The error of serde quotes a value of the wrong type
-/// (`invalid type: string "...", expected u64`): an unknown key keeps its name, any other error names only the section.
+/// A section as type `T` (its defaults when the file has none).
 fn typed<T: DeserializeOwned + Default>(name: &str, v: Option<Value>) -> Result<T, String> {
     let Some(v) = v else { return Ok(T::default()) };
     if !v.is_object() {
         return Err(format!("{name}: must be a table"));
     }
-    serde_json::from_value(v).map_err(|e| {
-        let msg = e.to_string();
-        match msg.strip_prefix("unknown field `").and_then(|rest| rest.split_once('`')) {
-            Some((key, _)) if key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => format!("{name}: unknown field `{key}`"),
-            _ => format!("{name}: a key has a value of the wrong type (see the settings window or the README for the keys of [{name}])"),
-        }
-    })
+    serde_json::from_value(v).map_err(|e| dictate_ai::type_error(name, &e))
 }
 
 #[cfg(test)]

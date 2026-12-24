@@ -326,7 +326,7 @@ impl ConfigSet {
 }
 
 /// `message()` instead of `Display`: the latter quotes the line of the file. The number of the line is enough to find it.
-fn parse(text: &str) -> Result<Table, String> {
+pub fn parse(text: &str) -> Result<Table, String> {
     toml::from_str(text).map_err(|e: toml::de::Error| {
         let line = e.span().and_then(|s| text.get(..s.start)).map(|before| format!("line {}: ", before.matches('\n').count() + 1));
         format!("not a valid TOML file ({}{})", line.unwrap_or_default(), e.message().trim())
