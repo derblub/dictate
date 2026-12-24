@@ -62,7 +62,12 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   is shown as dots, and a refused save takes it out of the field. A key that begins with `/`
   cannot be told from a path.
 - An `endpoint` with `?` or `#` is refused when it is saved and when it is used: what stands behind it can be a key, and it would come
-  before the path of the request. A file that has one still loads, so dictation without AI goes on.
+  before the path of the request. A file that has one still loads, so dictation without AI goes on. It stops only a change of the
+  address itself, and in `dictate-text settings` one of the server, never another setting.
+- What cannot be told from a wrong entry: a key that begins with `~/` looks like a path as well. **A key in the field "Model" stays
+  readable there, is saved in `ai.toml` and is sent to the provider as the name of the model.** Whoever has done that puts another
+  model there and makes a new key.
+- The field of the key file gives a key to neither the clipboard nor PRIMARY, and undo does not bring it back. A path can be copied.
 - After saving `ai.toml` the window sends `reload` to dictation, which reads the mode names and limits only then. It opens a
   configuration file with another name than `config.toml` for reading only.
 - `config.toml` is written by dictation only, as before and without this lock. A section whose settings stand in a new file

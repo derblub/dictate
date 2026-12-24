@@ -149,8 +149,7 @@ fn key_file(s: &mut State, ui: &mut Ui) {
     let about = "File with the API key, mode 600. The key itself is never stored in the settings and never shown.";
     field(ui, "API key file", Some(about), s.err("ai.api_key_file").as_deref(), |ui, e| {
         let placeholder = if s.form.key_hidden { "Not shown: what is saved is not a path" } else { "~/.config/…" };
-        let hidden = hides_key(&s.form.api_key_file);
-        let r = at(ui, "ai.api_key_file", |ui| secret_edit_hint(ui, &mut s.form.api_key_file, placeholder, hidden, e, WIDE));
+        let r = at(ui, "ai.api_key_file", |ui| secret_edit_hint(ui, &mut s.form.api_key_file, placeholder, hides_key, e, WIDE));
         note(ui, "ai.api_key_file", &r);
         if r.changed() {
             s.form.key_hidden = false;

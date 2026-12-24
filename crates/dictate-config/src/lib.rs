@@ -1176,6 +1176,12 @@ impl Config {
     /// Das Speichern prüft [`Config::validate_save`], das zusätzlich die Wahl eines Modells ablehnt, das diese Fassung
     /// nicht ausführen kann.
     pub fn validate_new(&self) -> Result<(), ConfigError> {
+        self.validate_ai(None)
+    }
+
+    /// [`Config::validate_new`] next to `current`, the settings in effect: an address of an older version that is refused today
+    /// ([`AiCfg::check_address`]) stops only a change of itself. AI does not work with it and says why.
+    fn validate_ai(&self, current: Option<&Config>) -> Result<(), ConfigError> {
         if self.palette.enabled {
             if let Err(m) = self.ai.check_model(&self.palette.model) {
                 return err("palette.model", m);
@@ -1190,7 +1196,9 @@ impl Config {
             return Ok(());
         }
         let ai = &self.ai;
-        ai.check_address().or_else(|m| err("ai.endpoint", m))?;
+        if current.is_none_or(|c| c.ai.endpoint.trim() != ai.endpoint.trim()) {
+            ai.check_address().or_else(|m| err("ai.endpoint", m))?;
+        }
         if ai.effective_model().is_empty() {
             return err("ai.model", format!("is required: {} has no default model, enter the name of one of its models", ai.server_name()));
         }
@@ -1215,7 +1223,7 @@ impl Config {
     /// anderes Modell gewählt ist. Den Grund zeigt das Einstellungsfenster am Modell und der Start meldet ihn.
     /// `validate` prüft das nicht, weil es auch beim Laden läuft und eine ältere Datei weiter laden muss.
     pub fn validate_save(&self, current: Option<&Config>) -> Result<(), ConfigError> {
-        self.validate_new()?;
+        self.validate_ai(current)?;
         self.validate_speech_models(current)
     }
 
@@ -1883,13 +1891,30 @@ mod tests {
     }
 
     /// An address with a query never worked. It is refused when somebody saves it, but a file that has one still loads: dictation
-    /// goes on without AI.
+    /// goes on without AI, and every other setting can be changed.
     #[test]
     fn an_address_with_a_query_loads_and_is_not_saved() {
         let text = |ai: bool| format!("[features]\nai = {ai}\n[ai]\nprovider = \"openai\"\nmodel = \"m\"\nendpoint = \"https://llm.example/v1?key=PRIVATE\"\n");
         let e = Config::from_toml(&text(true)).unwrap().validate_new().unwrap_err();
         assert!(e.field == "ai.endpoint" && !e.msg.contains("PRIVATE"), "{e}");
         assert!(Config::from_toml(&text(false)).unwrap().validate_new().is_ok());
+        let old = Config::from_toml(&text(true)).unwrap();
+        let save = |change: &dyn Fn(&mut Config), current: Option<&Config>| {
+            let mut c = old.clone();
+            change(&mut c);
+            Config::from_request(c.to_json(), current, None)
+        };
+        assert_eq!(save(&|c| c.threads = 3, Some(&old)).unwrap().threads, 3);
+        assert_eq!(save(&|c| c.ai.timeout_ms = 9000, Some(&old)).unwrap().ai.timeout_ms, 9000);
+        assert!(save(&|c| c.ai.endpoint = "https://llm.example/v1".into(), Some(&old)).is_ok());
+        for (change, current) in
+            [("https://llm.example/v2?key=PRIVATE", Some(&old)), ("https://llm.example/v1#PRIVATE", Some(&old)), (old.ai.endpoint.as_str(), None)]
+        {
+            let e = save(&|c| c.ai.endpoint = change.into(), current).unwrap_err();
+            assert!(e.field == "ai.endpoint" && !e.msg.contains("PRIVATE"), "{e}");
+        }
+        // the other checks still hold
+        assert_eq!(save(&|c| c.ai.model.clear(), Some(&old)).unwrap_err().field, "ai.model");
     }
 
     /// The path of a wrong value names every setting; only the names a user chooses may be hidden (`shown_name`). A new

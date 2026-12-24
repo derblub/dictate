@@ -57,9 +57,12 @@ All notable changes to this project are documented here. The format follows
 - Saving in the settings window while `dictate` runs no longer overwrites a `config.toml` that was changed by hand and not
   reloaded: the change stays and takes effect, and a file with a mistake is left alone with a message that names it.
 - An API key typed or pasted into the field "API key file" of a settings window is shown as dots, is not saved and leaves the field
-  when you click Apply. An address of an AI server with `?` or `#` is refused, it can carry a key and never worked.
+  when you click Apply. Cut, copy and undo give it to neither the clipboard nor the selection for the middle mouse button.
+- An address of an AI server with `?` or `#` is refused, it can carry a key and never worked. One that an older version has saved
+  stops you from changing nothing but the server.
 - The error text of an AI server in the settings window hides the key and the model also when the server quotes them encoded,
-  wrapped into lines or cut off. A message about a wrong value no longer repeats a word of the vocabulary, only its line.
+  wrapped into lines or cut off, and pieces out of the middle or from the end of the key as well. A message about a wrong value
+  no longer repeats a word of the vocabulary, only its line.
 - A deleted `config.toml` no longer puts the defaults into a running `dictate` with the next reload.
 - "Apply" can be read while there is nothing to save, in both themes, and a crash of a settings window leaves no core dump.
 - The package `dictate-cpu` builds again: the features `gui` and `ui` no longer exist, the recipe asked for them.
