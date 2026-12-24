@@ -55,11 +55,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     if app.ai_off.is_none() {
         group(ui, "In use", |ui| {
             field(ui, "Server", None, None, |ui, _| {
-                ui.horizontal_wrapped(|ui| {
+                ui.scope(|ui| {
                     // two words, not a row of controls
                     ui.spacing_mut().interact_size.y = 20.0;
-                    ui.label(mono(ai.host()));
-                    ui.label(small(if ai.is_cloud() { "Cloud" } else { "Local" }));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(mono(ai.host()));
+                        ui.label(small(if ai.is_cloud() { "Cloud" } else { "Local" }));
+                    });
                 });
                 if ai.is_cloud() {
                     let warning = "The dictated text is sent to this provider. Leave the AI mode empty in a profile (for example for terminals) to keep that app's text local.";
