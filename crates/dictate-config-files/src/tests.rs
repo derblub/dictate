@@ -405,6 +405,8 @@ fn a_written_ai_file_that_is_gone_is_lost() {
         assert!(c.doc.get("ai").is_none() && !c.has(File::Ai), "{reader:?}: {:?}", c.doc);
         let why = c.ai_off.unwrap();
         assert!(why.contains(&format!("{} is missing", ai.display())) && why.contains("ai.toml.lock"), "{why}");
+        // only what works: nothing saves AI settings while the file is missing (`dictation_saves_next_to_a_lost_ai_file`)
+        assert!(why.contains("Put it back, or delete") && !why.contains("Save"), "{why}");
     }
     // the settings start anew, without the old provider and its key file
     assert_eq!(s.seed(File::Ai).unwrap(), table("schema_version = 2\n"));

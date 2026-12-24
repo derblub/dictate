@@ -915,10 +915,13 @@ impl Config {
         // the window of a tool may remove a mode that a profile still names: dictation goes on, and an AI call with that mode
         // answers that it is unknown
         let elsewhere = composed.has(File::Ai) || composed.ai_off.is_some();
-        Config::from_table(std::mem::take(&mut composed.doc), &|_| elsewhere, &|key| composed.line_of(key)).map_err(|e| {
+        let mut config = Config::from_table(std::mem::take(&mut composed.doc), &|_| elsewhere, &|key| composed.line_of(key)).map_err(|e| {
             let home = e.downcast_ref::<ConfigError>().map_or_else(|| set.dictation_file(), |c| set.home_of(&c.field));
             e.context(format!("parsing {}", home.display()))
-        })
+        })?;
+        // the default mode is lost as well, so a dictation would not even ask for a correction: the daemon says it instead
+        config.ai.off = composed.ai_off.take().map(|why| format!("{why}, then restart dictation"));
+        Ok(config)
     }
 
     /// TOML lesen und prüfen. Fehler tragen den Feldpfad (`ConfigError` im anyhow-Fehler).
@@ -1246,7 +1249,10 @@ impl Config {
     pub fn from_request(v: Value, current: Option<&Config>, path: Option<&Path>) -> Result<Config, ConfigError> {
         let ai_elsewhere = |p: &Path| ConfigSet::of(p).has(File::Ai) || ConfigSet::of(p).lost(File::Ai);
         let known = current.filter(|_| path.is_some_and(ai_elsewhere));
-        let c = Config::from_value_in(v, &|p| known.is_some_and(|k| k.profiles.iter().any(|old| old.name == p.name && old.ai_mode == p.ai_mode)), &|_| None)?;
+        let mut c =
+            Config::from_value_in(v, &|p| known.is_some_and(|k| k.profiles.iter().any(|old| old.name == p.name && old.ai_mode == p.ai_mode)), &|_| None)?;
+        // in no request, and no change of the settings
+        c.ai.off = current.and_then(|k| k.ai.off.clone());
         if known.is_some_and(|k| k.ai_choices() == c.ai_choices()) || current.is_some_and(|k| c.only_switches_ai_off(k)) {
             c.validate_speech_models(current)?;
         } else {
@@ -1482,22 +1488,23 @@ impl Config {
         }
     }
 
-    /// Saves `self`, made from `before`, the settings that the program had in effect, and returns what holds from then on. Once
-    /// `dictate.toml` exists, it is read again under its lock and only the fields that differ from `before` change: what
-    /// somebody has edited by hand meanwhile stays and takes effect with it. A list counts as one field. With the old file
-    /// alone the settings are written as they are, as before.
+    /// Saves `self`, made from `before`, the settings that the program had in effect, and returns what holds from then on. The
+    /// file of dictation is read again, `dictate.toml` under its lock, and only the fields that differ from `before` change:
+    /// what somebody has edited by hand meanwhile stays and takes effect with it. A list counts as one field. A file with a
+    /// mistake stays as it is. Without any file `self` is written as a whole.
     pub fn save_changes(self, before: &Config, path: &Path) -> Result<Config> {
         let set = ConfigSet::of(path);
-        if !set.has(File::Dictate) {
+        let own_file = set.has(File::Dictate);
+        if !own_file && std::fs::metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
             self.save(path)?;
             return Ok(self);
         }
-        let lock = set.lock(File::Dictate).map_err(anyhow::Error::msg)?;
+        let lock = own_file.then(|| set.lock(File::Dictate)).transpose().map_err(anyhow::Error::msg)?;
         // without the field of a `ConfigError`: the mistake is in the file, not in what the user has just changed
-        let now = Config::from_set(&set, None).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        let now = Config::from_set(&set, None).map_err(|e| anyhow::anyhow!("{e:#}. Nothing saved, correct the file first"))?;
         let merged = merge_changes(&before.to_json(), &self.to_json(), now.to_json());
         let new = Config::from_request(merged, Some(&now), Some(path))?;
-        new.save_locked(path, &set, Some(lock))?;
+        new.save_locked(path, &set, lock)?;
         Ok(new)
     }
 
@@ -1525,7 +1532,8 @@ impl Config {
         let not_ours = Config::not_ours(set);
         let text = self.render(&existing, own_file, &not_ours)?;
         // Rundlauf: was wir schreiben, muss sich wieder zur selben Konfiguration lesen lassen
-        let back = Config::from_set(set, Some(&text)).context("the rendered config does not parse back, nothing written")?;
+        let mut back = Config::from_set(set, Some(&text)).context("the rendered config does not parse back, nothing written")?;
+        back.ai.off = self.ai.off.clone();
         if &back.with_tools_of(self, &not_ours) != self {
             anyhow::bail!("the rendered config differs from the settings after parsing, nothing written");
         }

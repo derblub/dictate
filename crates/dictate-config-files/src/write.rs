@@ -106,11 +106,11 @@ impl ConfigSet {
         self.lock_path(file).is_some_and(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && m.len() > 0))
     }
 
-    /// What a user reads about a lost `ai.toml`.
+    /// What a user reads about a lost `ai.toml`, with the ways out that work: no program writes AI settings while it is lost.
     pub fn why_no_ai(&self) -> String {
         let shown = |p: Option<PathBuf>| p.unwrap_or_default().display().to_string();
         format!(
-            "AI is off: {} is missing. Save the AI settings again, or delete {} too to use the section [ai] of {OLD_NAME}",
+            "AI is off: {} is missing. Put it back, or delete {} too to use the section [ai] of {OLD_NAME}",
             shown(self.path(File::Ai)),
             shown(self.lock_path(File::Ai))
         )
