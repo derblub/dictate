@@ -174,7 +174,7 @@ the architecture before building, for example `CMAKE_CUDA_ARCHITECTURES=86` for 
 ### From source
 
 ```bash
-scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey, dictate-settings, dictate-text, dictate-text-settings, dictate-actions, dictate-actions-settings, dictate-actions-panel, dictate-palette, dictate-palette-panel, dictate-diagnose, dictate-diagnose-panel and dictate-model-download to ~/.cargo/bin
+scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey, dictate-settings, dictate-text, dictate-text-settings, dictate-actions, dictate-actions-settings, dictate-actions-panel, dictate-palette, dictate-palette-settings, dictate-palette-panel, dictate-diagnose, dictate-diagnose-panel and dictate-model-download to ~/.cargo/bin
 
 cp systemd/dictate.service systemd/dictate-ui.service ~/.config/systemd/user/
 systemctl --user enable --now dictate.service dictate-ui.service
@@ -577,7 +577,7 @@ frequent picks that an older version kept in `~/.local/state/dictate/frecency.js
 the daemon starts: the file is only read when it has the shape of the counts, and the old copy is emptied afterwards.
 If the new folder has counts already, they win and nothing is merged.
 
-One input field for everything, on by default (Settings › Palette, `palette.enabled`). `Mod+Alt+Space` opens the panel
+One input field for everything, on by default (`palette.enabled`; its settings open with `dictate-palette settings` or under Settings › Tools). `Mod+Alt+Space` opens the panel
 (the same floating window as text actions and diagnosis); the window that had the focus before is remembered. Type or
 speak, and the list shows what matches right away: focus windows (niri follows to their workspace), switch workspaces
 (also to the previous one), move windows to a workspace, toggle floating, fullscreen and maximized, column as tabs or
@@ -921,7 +921,7 @@ and without `terminal_classes`, which stays with dictation):
 | `terminal_classes` | Alacritty, kitty, XTerm, URxvt, st-256color, org.wezfurlong.wezterm, foot, footclient, com.mitchellh.ghostty, org.gnome.Console, org.gnome.Ptyxis, org.gnome.Terminal, org.kde.konsole | `app_id` of terminals: never replace, never paste, line break as Return |
 | `[actions.prompts]` | built-in prompts | own prompt per action (`explain`, `translate`, `rephrase`, `refine_prompt`, `analyze_error`, `explain_code`) |
 
-Command palette, `[palette]`:
+Command palette, `[palette]` (once you have saved in `dictate-palette settings`: `palette.toml`, with the model under `[ai]`):
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -974,7 +974,8 @@ background with `opacity`, default 0.8; `false`: opaque).
 | `dictate-hotkey hold`, `toggle` | the lightweight client (no GTK) that the recording shortcuts in `dictate-binds.kdl` start |
 | `dictate-text settings` | the AI settings that all tools share, and the model for dictated text only (`--config FILE` for another `config.toml`), see [AI post-processing](#ai-post-processing) |
 | `dictate-actions settings` | the settings of the text actions, and the shared AI settings (`--config FILE` as above), see [Text actions](#text-actions-on-the-selection) |
-| `dictate-settings [--page NAME]` | the settings window, optionally on one page: `general`, `audio`, `model`, `recognition`, `overlay`, `voice`, `vocabulary`, `profiles`, `ai`, `tools`, `palette`, `diagnose`, `history` or `about` |
+| `dictate-palette settings` | the settings of the command palette, and the shared AI settings (`--config FILE` as above), see [Command palette](#command-palette) |
+| `dictate-settings [--page NAME]` | the settings window, optionally on one page: `general`, `audio`, `model`, `recognition`, `overlay`, `voice`, `vocabulary`, `profiles`, `ai`, `tools`, `diagnose`, `history` or `about` |
 
 Environment variables:
 
@@ -1166,8 +1167,8 @@ leaving about 120 MB of CUDA context and about 0.2 % CPU from the CUDA driver th
 - `dictate-hotkey` is the small client (no GTK) that the recording shortcuts start; `dictate-ui hold`, `toggle` and the
   other subcommands talk to the running `dictate-ui` the same way.
 - `dictate-settings` is the settings window (egui); it also talks to the daemon only through the socket.
-- `dictate-text-settings` and `dictate-actions-settings` are the windows that `dictate-text settings` and `dictate-actions settings` open
-  (egui). They never open the key file and reach no provider.
+- `dictate-text-settings`, `dictate-actions-settings` and `dictate-palette-settings` are the windows that `dictate-text settings`,
+  `dictate-actions settings` and `dictate-palette settings` open (egui). They never open the key file and reach no provider.
 - `dictate-text` (AI post-processing), `dictate-actions` (text actions and the palette's `?question`) and
   `dictate-palette` (the command palette) are small programs that start on demand through their socket units. For
   AI post-processing, text actions and the palette they alone read the API key file and reach the AI provider, in a

@@ -4,9 +4,8 @@
 `PLAN-phase-1-core-split.md`): it resolves what the user typed against the windows, workspaces, applications, projects
 and settings of the session, asks a model when the local resolving finds nothing, and counts what the user chose
 (frecency). The palette's window, `dictate-palette-panel` (block 10c-2), talks to the program's socket directly for
-`pal_resolve`, `pal_ask` and `pal_chosen`, as the overlay does for the `pal_chosen` of a handoff; the settings window still
-sends `pal_sources_refresh` and `pal_frecency_clear` to the dictation socket, which forwards them (and, during the transition
-release, the other three too). The overlay serves the palette window's session on `ui.sock` ([below](#the-panel-session-on-uisock)).
+`pal_resolve`, `pal_ask` and `pal_chosen`, as the overlay does for the `pal_chosen` of a handoff, and so does [the settings window](#the-settings-window)
+for `pal_sources_refresh` and `pal_frecency_clear`. During the transition release dictation still forwards all five. The overlay serves the palette window's session on `ui.sock` ([below](#the-panel-session-on-uisock)).
 The example lines are in [palette.jsonl](palette.jsonl),
 and both sides test against them: `crates/dictate-palette/src/server/tests.rs` runs every example against the program
 (and a mock provider for the AI path), `tests/daemon_palette.rs` runs the same examples through dictation's forward.
@@ -55,7 +54,7 @@ An example may name `ignore`, keys that are left out on both sides before the co
 
 - The checks run before anything else: the line, the fields (`pal_resolve needs "input" (a string, may be empty)`,
   `pal_resolve "context" must be an object`, `pal_chosen needs "intent"`, `pal_chosen needs "target_id"`), a switched-off
-  palette (`The command palette is off (Settings › Palette)` for every request), the configuration. Any other `cmd` gets
+  palette (`The command palette is off (Settings › Tools › Command palette)` for every request), the configuration. Any other `cmd` gets
   `unknown request`; a line that is no JSON object gets a fixed error that names the position, never the content.
 - `pal_ask` checks the context and the environment first (no model call for an invalid request), blocks an input with a
   secret when the model is in the cloud (`Blocked: ...` with the field `secret`, the kinds found), and cancels the call
@@ -70,8 +69,7 @@ The program reads, read-only and again for every request, these keys of the conf
 ([configuration.md](configuration.md) says which file holds which key; `~/.config/dictate/config.toml`, or
 `dictate-palette serve --config PATH`; the names here are those of `config.toml`): the section `[palette]`, the section `[ai]`
 (read with `dictate_ai::ai_from_value`, as `dictate-text` and `dictate-actions` read it) and `diagnose.enabled`. The
-defaults, bounds and messages are those of dictation (`tests/palette_config_agreement.rs`). The settings window writes
-`config.toml` through the daemon as before, so every section has one writer. A file the program cannot read gives the error
+defaults, bounds and messages are those of dictation (`tests/palette_config_agreement.rs`). A file the program cannot read gives the error
 `configuration: <file>: <field>: <message>`; the messages never quote a key, an endpoint or a value of the wrong type. The
 key is read from `api_key_file` for each call, by this program only, and goes only to the provider.
 
@@ -85,6 +83,24 @@ Dictation and the program must read the same file:
   configuration file.
 - With `DICTATE_PALETTE_SOCKET`, the caller names an instance of its own: `dictate-palette serve --config FILE --socket
   PATH` together with `DICTATE_PALETTE_SOCKET=PATH dictate daemon --config FILE`.
+
+## The settings window
+
+`dictate-palette settings [--config PATH]` replaces itself with the program `dictate-palette-settings`, which stands next to it,
+because `dictate-palette` links no UI. It works as the window of `dictate-text` ([text.md](text.md#the-settings-window)), with
+two pages:
+
+- "Palette" edits `palette.toml`: every key of `[palette]`, and the model of the palette. The first save fills the file from
+  the section of `config.toml`, which stays unchanged; until then nothing is written. The next request of the panel uses the
+  new settings.
+- "AI" edits the shared `ai.toml`. Its model list and its test go to `dictate-text`; without it only these two are missing.
+
+"Rescan apps and projects" and "Clear history" send `pal_sources_refresh` and `pal_frecency_clear` to the program's socket, with
+`config`, the absolute path of the file that the window edits. If the program reads another file, it refuses, and the window
+says so. With `DICTATE_PALETTE_SOCKET` the caller has chosen the instance, and `config` is left out. Both buttons wait until a palette that is switched on has been saved.
+
+Questions to the palette and "Explain clipboard" are answered by `dictate-actions`. As long as there is no `palette.toml` they
+use the model of the palette, afterwards the one of the text actions (D7). The page names the one that applies.
 
 ## Dictation's side
 
