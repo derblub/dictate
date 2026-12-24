@@ -59,7 +59,7 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   the file knows this also without the mark (a file made by hand); the programs then use the old section, and the window says that.
 - A window writes a mode only where it differs from the built-in ones, keeps comments, and refuses an `api_key_file` that is
   no path (it may be the key), also one that comes from the old file. While it is typed, everything but a path and its beginning
-  is shown as dots, and a refused save takes it out of the field; `dictate-settings` does the same. A key that begins with `/`
+  is shown as dots, and a refused save takes it out of the field. A key that begins with `/`
   cannot be told from a path.
 - An `endpoint` with `?` or `#` is refused when it is saved and when it is used: what stands behind it can be a key, and it would come
   before the path of the request. A file that has one still loads, so dictation without AI goes on.
@@ -69,6 +69,9 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   stays there as it is.
 - Dictation does not depend on what the window of a tool saves in `ai.toml`: a profile may name a mode that is gone (the text
   stays as dictated), and a model of a tool that the server does not offer blocks only a change of the AI settings.
+- `dictate-settings` changes no AI setting: its page AI has the switch `features.ai`, shows server, model and default mode, and
+  opens `dictate-text settings`. When it gets the focus again it takes over what has changed meanwhile (from dictation, or from the
+  files without one); what its user has not saved yet stays, and a file that is gone changes nothing in the window.
 - `set_config` replaces only the sections that the request names; the settings window sends only those its user changed. With
   the optional object `base`, the same sections as the client had read them, only the fields that differ between the two
   change. So a change made by hand and taken over with `reload` stays, also if an open window still shows the older state.

@@ -149,6 +149,7 @@ mit Rahmen `error`. Markdown aus KI-Antworten: Überschriften 1,1 em 600, Zitat 
   untereinander. Reihenfolge der Tabulatortaste von oben nach unten, zuletzt „Apply“ und „Revert“; das Element mit dem Fokus ist
   immer im Bild. Hat sich die Datei geändert, während jemand schreibt, steht die Wahl („Keep mine“, „Take the one on disk“)
   über den Knöpfen und verdeckt das Feld nicht.
+- **Einstellungsfenster, Tabulatortaste:** Seitenleiste, dann die Seite von oben nach unten, zuletzt „Apply“ und „Revert“.
 - Hinweisleiste „Daemon not running …“ auf `surface_container`, Text `on_surface`; kein Gelb.
 
 ## Logo und Marke

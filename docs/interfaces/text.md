@@ -41,8 +41,8 @@ Every reply has `ok`. With `"ok": false` it has `error`, a text for the user; wi
 | Request | Fields | Reply | Used by |
 |---|---|---|---|
 | `rewrite` | `mode` (name of an AI mode), `text` (the local final text), optional `config` | `text`: the rewritten text | dictation, once per session with an AI mode |
-| `ai_test` | `mode`, `text`, optional `config` | `text` | the window of `dictate-text settings`, and the AI page of `dictate-settings`, forwarded by dictation |
-| `ai_models` | optional `config` | `models`: list of `{"name": ...}`; optional `note` when the list is the static one of the preset | as `ai_test` |
+| `ai_test` | `mode`, `text`, optional `config` | `text` | the window of `dictate-text settings`; older settings windows ask dictation, which forwards it |
+| `ai_models` | optional `config` | `models`: list of `{"name": ...}`; optional `note` when the list is the static one of the preset | the window of `dictate-text settings`, and `dictate-settings` (the model lists of the tools), forwarded by dictation |
 
 `config` is the configuration file of the caller (see "Configuration" below); in `text.jsonl`, `$CONFIG` stands for the
 file the program reads.
@@ -118,4 +118,5 @@ and the test are missing.
   use the saved settings. The window asks for the list when it opens and after every save of `ai.toml`, so `dictate-text` then sends
   the key to the saved provider.
 - `reload` goes to dictation only if the window edits the file of the session or `DICTATE_SOCKET` names a daemon.
+- The page AI of `dictate-settings` starts it as `dictate-text settings --config FILE` with the file that dictation reads.
 - One window at a time (lock `$XDG_RUNTIME_DIR/dictate/dictate-text-settings.lock`). Its `app_id` is `dictate-text-settings`.

@@ -1789,6 +1789,14 @@ Two pull requests: fixes (this section's first list), then the download of the P
   `dictate-text settings` starts; a later tool adds a small program and its own page.
 - **For 12b-3:** `features.ai` ("dictation uses AI") is a key of dictation, so its switch stays in `dictate-settings` when the AI
   page leaves, with a button that opens `dictate-text settings` and a clear notice when that program is missing.
+- **12b-3, result (24.12.2026):** the page AI stays as a short one, because `--page ai`, the palette and the notice of a lost
+  `ai.toml` lead there: the switch, server, model and default mode as they are in use, and the button. The button starts
+  `dictate-text settings --config FILE` from the folder of `dictate-settings` or from `PATH` and names the program that is missing.
+  `dictate-settings` sends no AI setting any more and links none of the tools (`scripts/deps-policy.txt`, unchanged). It reads
+  the settings again when it gets the focus and when the other window closes. Two things differ from the old page. A
+  daemon with `--config FILE` of another name than `config.toml` has no window for its section `[ai]` any more, because the
+  tool window opens such a file for reading only (12b-2b). And another provider no longer empties the models of the text
+  actions, the palette and the diagnosis that it does not offer: the window names them, and they are changed on their pages.
 - **For 12b-2 (done):** the frame and the shared AI page go into a crate of their own
   and not into `dictate-egui-kit`: `dictate-settings` links the kit, and from 12e on it must link no AI crate. The window
   reaches no provider and reads no key file: model list and test go to `dictate-text.sock`. A path of a key file that is no path (a

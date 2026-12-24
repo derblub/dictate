@@ -33,7 +33,7 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
 - Ein Feld für den Pfad der Schlüsseldatei zeigt Punkte, sobald der Inhalt kein Pfad ist (`hides_key`).
 - Dasselbe gilt für das Log auf jeder Stufe: kein Modellname der KI, kein Name eines eigenen Modus (`mode_for_log`), kein
   Projektordner, kein Pfad aus `api_key_file`. Ausnahme ist das Diktat mit Sprachmodell und Mikrofon (aus einer Liste gewählt).
-- Den Fehlertext eines KI-Servers zeigt nur das Einstellungsfenster (`ai_test`, `ai_models`): ohne den gesendeten Schlüssel und
+- Den Fehlertext eines KI-Servers zeigen nur die Einstellungsfenster (`ai_test`, `ai_models`): ohne den gesendeten Schlüssel und
   das gesendete Modell (`sent_values` in `dictate-ai`, vor dem Kürzen) und danach durch `secrets::redact` (`for_window`).
 
 - **Diktat nie loggen** (auch nicht mit `DICTATE_DEBUG`): weder Rohtext noch korrigierten oder eingefügten Text, weder
