@@ -169,11 +169,14 @@ if open_window; then
     gkey ctrl+a
     gtype sk-ant-typedmark-0123456789 # nkeys has no capital letters
     gshot "$LOGS/text-key-typed.png"
-    # cut and undo gave the key to PRIMARY, from which the text actions read
-    for key in ctrl+a ctrl+c ctrl+x ctrl+z ctrl+a ctrl+y; do gkey "$key"; done
+    # cut and undo gave the key to PRIMARY, from which the text actions read; undo goes back to what stood for a second
+    gkey ctrl+a
+    sleep 1.3
+    for key in ctrl+c ctrl+x ctrl+z; do gkey "$key"; done
     check "cut, copy and undo give a typed key to no selection" '! selections | grep -q typedmark'
     gkey ctrl+a
     gtype sk-ant-typedmark-0123456789
+    sleep 1.3
     gkey ctrl+s
     sleep 0.5
     check "a typed key stops the save" '[[ ! -e $AI && $(gui_spot status.error) == *visible ]]'
