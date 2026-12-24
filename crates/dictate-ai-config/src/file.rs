@@ -341,6 +341,31 @@ mod tests {
         assert_eq!((e.field.as_str(), e.to_string().as_str()), ("", "unknown setting, did you mean `name`?"));
     }
 
+    /// In some tables the user chooses the names. Only that of a mode and of a built-in action is shown, for any other the table
+    /// and the line: a replacement of the vocabulary is personal, and a short key looks like a name.
+    #[test]
+    fn a_name_of_the_user_is_given_by_its_table_and_its_line() {
+        let msg = "invalid type: integer `5`, expected a string";
+        let at = |table: &[&str], name: &str| {
+            let path: Vec<Step> = table.iter().chain([&name]).map(|n| Step::Name(n)).collect();
+            let line_of = |path: &[&str]| (path[..path.len() - 1] == *table && path[path.len() - 1] == name).then_some(7);
+            (refused(&path, msg, &line_of), refused(&path, msg, &|_| None))
+        };
+        for (table, name) in [
+            (["vocabulary", "replacements"], "frau example"),
+            (["actions", "prompts"], "0123456789abcdef"),
+            (["ai", "modes"], "0123456789abcdefghijk"),
+            (["ai", "mode_models"], "a.b"),
+        ] {
+            let (with_line, without) = at(&table, name);
+            assert_eq!(with_line, FieldError { field: table.join("."), msg: "the entry in line 7: invalid type: integer, expected a string".into() });
+            assert_eq!(without, FieldError { field: table.join("."), msg: "an entry: invalid type: integer, expected a string".into() });
+        }
+        for (table, name) in [(["actions", "prompts"], "explain"), (["ai", "modes"], "mail kurz"), (["ai", "mode_models"], "to_de")] {
+            assert_eq!(at(&table, name).0.to_string(), format!("{}.{name}: invalid type: integer, expected a string", table.join(".")));
+        }
+    }
+
     #[test]
     fn a_similar_name_is_a_mistyped_or_a_shortened_one() {
         let known = ["timeout_ms", "delay_ms", "api_key_file", "on"];

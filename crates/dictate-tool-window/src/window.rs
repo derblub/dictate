@@ -127,6 +127,11 @@ impl State {
         }
     }
 
+    /// What the user reads while `ai.toml` is gone.
+    pub fn notice(&self) -> Option<String> {
+        self.lost.as_ref().map(|m| format!("{m}. Apply writes what this window shows to a new {}.", File::Ai.name()))
+    }
+
     /// Why this configuration cannot be written by a window at all.
     pub fn read_only(&self) -> Option<String> {
         let one = self.set.path(File::Ai).is_none();
@@ -269,8 +274,7 @@ impl App {
     fn bar(&mut self, ui: &mut Ui) {
         hairline(ui);
         ui.add_space(12.0);
-        let lost = self.state.lost.as_ref().map(|m| format!("{m}. Apply writes what this window shows to a new {}.", File::Ai.name()));
-        for m in [self.state.unreadable.clone(), lost].into_iter().flatten() {
+        for m in [self.state.unreadable.clone(), self.state.notice()].into_iter().flatten() {
             let r = ui.add(egui::Label::new(text(m, Size::Small, FontFamily::Proportional, th().error)).wrap());
             layout_log::note(ui, || "notice".into(), &r);
             ui.add_space(12.0);

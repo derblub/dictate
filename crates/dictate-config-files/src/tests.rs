@@ -405,8 +405,8 @@ fn a_written_ai_file_that_is_gone_is_lost() {
         assert!(c.doc.get("ai").is_none() && !c.has(File::Ai), "{reader:?}: {:?}", c.doc);
         let why = c.ai_off.unwrap();
         assert!(why.contains(&format!("{} is missing", ai.display())) && why.contains("ai.toml.lock"), "{why}");
-        // only what works: nothing saves AI settings while the file is missing (`dictation_saves_next_to_a_lost_ai_file`)
-        assert!(why.contains("Put it back, or delete") && !why.contains("Save"), "{why}");
+        // only what works: dictation saves no AI settings while the file is missing, the window of dictate-text does
+        assert!(why.contains("Put it back, save the AI settings in `dictate-text settings`, or delete"), "{why}");
     }
     // the settings start anew, without the old provider and its key file
     assert_eq!(s.seed(File::Ai).unwrap(), table("schema_version = 2\n"));
@@ -422,8 +422,27 @@ fn a_written_ai_file_that_is_gone_is_lost() {
     ok(&s).unwrap();
     std::fs::remove_file(&ai).unwrap();
     assert!(s.lost(File::Ai));
-    // a link in the place of the lock file says nothing
-    std::fs::rename(d.join("ai.toml.lock"), d.join("elsewhere")).unwrap();
-    symlink(d.join("elsewhere"), d.join("ai.toml.lock")).unwrap();
-    assert!(!s.lost(File::Ai));
+}
+
+/// Files under the care of a dotfile manager: whatever stands in the place of the lock file is a mark, except the empty regular
+/// file that a writer leaves which has written nothing yet.
+#[test]
+fn everything_but_an_empty_lock_file_is_a_mark() {
+    let (d, s) = set("marks", Some(OLD));
+    let lock = d.join("ai.toml.lock");
+    let old_provider = || s.compose(Reader::Text).unwrap().doc.get("ai").is_some();
+    assert!(!s.lost(File::Ai) && old_provider(), "nothing there");
+    std::fs::write(&lock, "").unwrap();
+    assert!(!s.lost(File::Ai) && old_provider(), "empty");
+    std::fs::rename(&lock, d.join("empty")).unwrap();
+    std::fs::write(d.join("full"), "x").unwrap();
+    for target in ["full", "empty", "nowhere"] {
+        symlink(d.join(target), &lock).unwrap();
+        assert!(s.lost(File::Ai) && !old_provider(), "a link to {target}");
+        let e = s.update(File::Ai, |_| Ok(()), |_| Ok(())).unwrap_err();
+        assert!(e.contains(&format!("{} is a link or no regular file. Delete it", lock.display())), "{e}");
+        std::fs::remove_file(&lock).unwrap();
+    }
+    std::fs::create_dir(&lock).unwrap();
+    assert!(s.lost(File::Ai) && !old_provider(), "a folder");
 }

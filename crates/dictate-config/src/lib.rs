@@ -1881,6 +1881,16 @@ mod tests {
         }
     }
 
+    /// An address with a query never worked. It is refused when somebody saves it, but a file that has one still loads: dictation
+    /// goes on without AI.
+    #[test]
+    fn an_address_with_a_query_loads_and_is_not_saved() {
+        let text = |ai: bool| format!("[features]\nai = {ai}\n[ai]\nprovider = \"openai\"\nmodel = \"m\"\nendpoint = \"https://llm.example/v1?key=PRIVATE\"\n");
+        let e = Config::from_toml(&text(true)).unwrap().validate_new().unwrap_err();
+        assert!(e.field == "ai.endpoint" && !e.msg.contains("PRIVATE"), "{e}");
+        assert!(Config::from_toml(&text(false)).unwrap().validate_new().is_ok());
+    }
+
     /// The path of a wrong value names every setting; only the names a user chooses may be hidden (`shown_name`). A new
     /// setting with a long name needs its exception there.
     #[test]

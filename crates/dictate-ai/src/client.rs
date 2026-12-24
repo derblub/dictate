@@ -1842,6 +1842,11 @@ mod tests {
         assert_eq!(url_of(&cfg("", "anthropic", ""), true), "https://api.anthropic.com/v1/messages");
         assert_eq!(url_of(&cfg("", "openai", ""), true), "https://api.openai.com/v1/chat/completions");
         assert!(resolve(&cfg("", "nope", "")).is_err());
+        // what stands behind `?` or `#` would come before the path of the request, and it can be a key
+        for bad in ["https://llm.example/v1?key=PRIVATE", "https://llm.example/v1#PRIVATE"] {
+            let e = resolve(&cfg("custom", "openai", bad)).unwrap_err().to_string();
+            assert!(e.starts_with("ai.endpoint must not contain") && !e.contains("PRIVATE"), "{e}");
+        }
         assert!(cfg("openai", "ollama", "").is_cloud());
         assert!(!cfg("ollama", "ollama", "").is_cloud());
         assert!(!cfg("lmstudio", "ollama", "").is_cloud());
@@ -2214,28 +2219,65 @@ data: {\"type\":\"message_stop\"}\n\ndata: {\"type\":\"content_block_delta\",\"d
     /// The settings window shows the text of the server, without the key and the model that went to it: both can be a key.
     #[test]
     fn the_text_of_the_server_does_not_repeat_the_key_or_the_model() {
-        let key = "hunter2 hunter2";
-        let sent = |provider: Provider, model: &str| sent_values(&provider.headers(Some(key)), Some(&serde_json::json!({"model": model})));
-        assert_eq!(sent(Provider::Anthropic, " claude-x "), [key, "claude-x"]);
-        assert_eq!(sent(Provider::OpenAi, "m"), [key, "m"]);
-        assert_eq!(sent(Provider::Ollama, ""), [""; 0]);
-        // servers also quote with escapes; the longer form goes first
-        let quoted = sent(Provider::Ollama, r#"a"b\c"#);
-        assert_eq!(quoted, [r#"a\"b\\c"#, r#"a"b\c"#]);
-        assert_eq!(without(r#"model "a\"b\\c" or a"b\c"#, &quoted), r#"model "(not shown)" or (not shown)"#);
-        let shown = |message: &str| {
+        let shown = |provider: Provider, key: &str, model: &str, message: &str| {
+            let sent = sent_values(&provider.headers(Some(key)), Some(&serde_json::json!({"model": model})));
             let body = serde_json::json!({"error": {"message": message}}).to_string();
-            let AiError::Http { message, .. } = status_error(400, &body, &sent(Provider::OpenAi, "my-Model")) else { panic!() };
+            let AiError::Http { message, .. } = status_error(400, &body, &sent) else { panic!() };
             message
         };
-        assert_eq!(shown("no model 'my-model:latest', key=Hunter2 hunter2."), "no model '(not shown):latest', key=(not shown).");
-        assert_eq!(shown("MY-MODEL my-model"), "(not shown) (not shown)");
-        // a short name of a model does not take other words apart
-        let short = |message: &str| without(message, &["m".into(), "ü".into()]);
+        let (openai, claude) =
+            (|m: &str| shown(Provider::OpenAi, "hunter2 hunter2", "my-Model", m), |m: &str| shown(Provider::Anthropic, "k-1", " claude-x ", m));
+        assert_eq!(openai("no model 'my-model:latest', key=Hunter2 hunter2."), "no model '(not shown):latest', key=(not shown).");
+        assert_eq!(openai("MY-MODEL my-model"), "(not shown) (not shown)");
+        assert_eq!(
+            claude("model \"claude-x\" not found for k-1, try pulling it first"),
+            "model \"(not shown)\" not found for (not shown), try pulling it first"
+        );
+        // a short name of a model does not take other words apart, a key always goes
+        let short = |m: &str| shown(Provider::OpenAi, "abc12", "m", m);
         assert_eq!(short("model m is missing, über m2, m"), "model (not shown) is missing, über m2, (not shown)");
+        assert_eq!(short("keyabc12x"), "key(not shown)x");
+        // Ollama gets no key
+        assert_eq!(shown(Provider::Ollama, "a-long-key", "m", "a-long-key m"), "a-long-key (not shown)");
         // cut only afterwards, so no half of it is left at the end
-        let long = shown(&format!("{}my-model", "x ".repeat(147)));
+        let long = openai(&format!("{}my-model", "x ".repeat(147)));
         assert!(long.ends_with("x (not s") && long.chars().count() == 300, "{long}");
+    }
+
+    /// Servers quote in other forms: escaped, encoded, wrapped into lines, cut off. None of them leaves eight characters.
+    #[test]
+    fn no_other_form_of_the_key_or_the_model_stays() {
+        let key = concat!("Tk/7+qLm=9\"x", "\\Rw<2&vZ%41pYd8");
+        let hex = "0123456789abcdef0123456789ABCDEF";
+        let html = |f: &dyn Fn(u32) -> String| key.chars().map(|c| if c.is_alphanumeric() { c.to_string() } else { f(c as u32) }).collect::<String>();
+        let percent = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() { char::from(b).to_string() } else { format!("%{b:02X}") }).collect::<String>();
+        let json = |s: &str| serde_json::Value::from(s).to_string().trim_matches('"').to_string();
+        let wrapped = |by: &str| format!("{}{by}{}", &key[..9], &key[9..]);
+        let mut forms =
+            vec![key.to_string(), key.to_lowercase(), json(key), json(&json(key)), json(key).replace('/', "\\/"), percent(key), percent(key).to_lowercase()];
+        forms.extend([percent(&percent(key)), html(&|c| format!("&#{c};")), html(&|c| format!("&#x{c:x};")), html(&|c| format!("\\u{c:04x}"))]);
+        forms.push(key.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;").replace('+', "&plus;").replace('/', "&sol;").replace('=', "&equals;"));
+        forms.extend(["\n", " ", "\r\n    ", "\u{ad}", "\u{200b}", "\\n", "%0A", "&shy;", "-\n"].map(wrapped));
+        for form in &forms {
+            for text in [format!("no model {form}: gone"), format!("https://a.example/?key={form}&x=1"), format!("Bearer {form}")] {
+                for (k, model) in [(key, "m"), ("k-1", key)] {
+                    let sent = sent_values(&Provider::OpenAi.headers(Some(k)), Some(&serde_json::json!({ "model": model })));
+                    let AiError::Http { message, .. } = status_error(400, &serde_json::json!({"error": text}).to_string(), &sent) else { panic!() };
+                    let before = &text[..text.find(form.as_str()).unwrap()];
+                    let rest = message.strip_prefix(before).and_then(|m| m.strip_prefix("(not shown)"));
+                    assert!(rest.is_some_and(|r| ["", ": gone", "&x=1"].contains(&r)), "{form:?} in {text:?}: {message:?}");
+                }
+            }
+        }
+        // cut off by the server: the beginning is as good as the rest
+        for n in [8, 12, 24, 31] {
+            let cut = |s: &str| without(&format!("key {}... is wrong", &s[..n]), &sent_values(&Provider::OpenAi.headers(Some(hex)), None));
+            assert_eq!(cut(hex), "key (not shown)... is wrong");
+        }
+        assert_eq!(without("key 0123456 is", &sent_values(&Provider::OpenAi.headers(Some(hex)), None)), "key 0123456 is");
+        // one value begins with the other: nothing of the longer one stays
+        let both = sent_values(&Provider::OpenAi.headers(Some(hex)), Some(&serde_json::json!({"model": format!("{hex}-suffix")})));
+        assert_eq!(without(&format!("model {hex}-suffix for {hex}"), &both), "model (not shown) for (not shown)");
     }
 
     #[test]

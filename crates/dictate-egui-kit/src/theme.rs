@@ -121,6 +121,11 @@ impl Theme {
         with_alpha(self.text, 128)
     }
 
+    /// Fill and text of a primary button that is switched off
+    pub fn disabled_button(&self) -> (Color32, Color32) {
+        (self.accent.gamma_multiply(0.3), self.on_accent.gamma_multiply(0.3))
+    }
+
     /// Jede Paarung von Text und Fläche, die die Widgets zeichnen, mit der tatsächlich gemischten Fläche (Akzent mit
     /// Deckkraft über ihrem Grund). Ausgenommen: abgeschaltete Bedienelemente (Deckkraft 0,3 bzw. egui
     /// `disabled_alpha`), die bewusst zurücktreten. Wer ein Widget mit neuer Paarung baut, trägt sie hier ein.
@@ -543,6 +548,26 @@ mod tests {
         assert!(below.is_empty(), "unter 4,5:1 bei Tokyo Night dunkel: {below:?}");
         for (what, fg, bg) in theme(LIGHT).text_pairs() {
             println!("M5 Tokyo Night light (only measured): {what} {:.2}", contrast(fg, bg));
+        }
+    }
+
+    /// A button that is switched off steps back, but its label can be read, in both themes; and it is no enabled one.
+    #[test]
+    fn a_disabled_button_can_be_read() {
+        for json in [DARK, LIGHT] {
+            let t = theme(json);
+            let (fill, label) = t.disabled_button();
+            let over = |bg: Color32, c: Color32| blend(bg, Color32::from_rgb(c.r(), c.g(), c.b()), 255);
+            // premultiplied colours: what they add to the ground below
+            let mixed = |bg: Color32, c: Color32| {
+                let rest = 1.0 - f32::from(c.a()) / 255.0;
+                let ch = |b: u8, f: u8| (f32::from(b) * rest + f32::from(f)).round().min(255.0) as u8;
+                over(bg, Color32::from_rgb(ch(bg.r(), c.r()), ch(bg.g(), c.g()), ch(bg.b(), c.b())))
+            };
+            let ground = mixed(t.surface, fill);
+            let r = contrast(mixed(ground, label), ground);
+            assert!(r >= 4.5, "{} theme: {r:.2}", if t.dark { "dark" } else { "light" });
+            assert!(contrast(ground, t.accent) > 2.0, "it looks like an enabled one");
         }
     }
 

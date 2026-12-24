@@ -61,6 +61,8 @@ mod tests {
         for other in [&[][..], &["serve"], &["--config", "settings"], &["--socket", "/x"], &["Settings"]] {
             assert_eq!(run(other), None, "{other:?}");
         }
+        // without its own place it would look for the window in PATH
+        assert!(matches!(window_for(&["settings".into()], Path::new("")), Some(Err(_))));
         for bad in [&["settings", "--config"][..], &["settings", "x"], &["settings", "--socket", "/x"], &["settings", "--config", "/x", "y"]] {
             assert!(matches!(run(bad), Some(Err(_))), "{bad:?}");
         }
