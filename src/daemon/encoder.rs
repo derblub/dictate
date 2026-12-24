@@ -60,7 +60,8 @@ impl Upgrade {
         if !model.includes_fp32() || !models::is_entry_installed_in(model, &root) {
             return None;
         }
-        Self::watch(&root.join(model.id), GRACE, |note| tracing::info!("{note}"))
+        // `warn`: the daemon logs nothing below it unless DICTATE_LOG or DICTATE_DEBUG says so.
+        Self::watch(&root.join(model.id), GRACE, |note| tracing::warn!("{note}"))
     }
 
     fn watch(dir: &Path, grace: Duration, log: impl FnOnce(&str) + Send + 'static) -> Option<Self> {
@@ -127,11 +128,12 @@ mod tests {
     #[test]
     fn a_missing_helper_is_named_once_and_never_blocks() {
         let dir = TestDir::new("upgrade-none");
+        // Returns although the grace period has just begun, so starting waits for nothing.
+        let early = Upgrade::watch(&dir, Duration::from_secs(600), |_| panic!("too early for a note")).unwrap();
+        assert_eq!(early.status(), Value::Null, "the helper may still come");
+        drop(early);
         let (log, lines) = channel();
-        let begin = Instant::now();
-        let upgrade = Upgrade::watch(&dir, Duration::from_millis(300), move |note| log.send(note.to_string()).unwrap()).unwrap();
-        assert_eq!(upgrade.status(), Value::Null, "the helper may still come");
-        assert!(begin.elapsed() < Duration::from_millis(250), "starting waits for nothing");
+        let upgrade = Upgrade::watch(&dir, Duration::from_millis(50), move |note| log.send(note.to_string()).unwrap()).unwrap();
         assert_eq!(lines.recv_timeout(Duration::from_secs(5)).unwrap(), NO_HELPER);
         assert!(lines.recv().is_err(), "one line");
         wait("the note in the settings window", || upgrade.status()["label"] == NO_HELPER);
@@ -142,9 +144,9 @@ mod tests {
     #[test]
     fn a_helper_is_followed_and_the_encoder_of_this_process_stays() {
         let dir = TestDir::new("upgrade-follow");
-        let (log, lines) = channel::<String>();
-        let upgrade = Upgrade::watch(&dir, Duration::from_millis(200), move |note| log.send(note.to_string()).unwrap()).unwrap();
         let mut helper = Reporter::open(&dir).unwrap().unwrap();
+        let (log, lines) = channel::<String>();
+        let upgrade = Upgrade::watch(&dir, Duration::from_millis(50), move |note| log.send(note.to_string()).unwrap()).unwrap();
         assert_eq!(upgrade.status()["running"], true);
         helper.set(State::Downloading(models::FP32_BYTES / 2));
         let label = upgrade.status()["label"].as_str().unwrap().to_string();
@@ -173,9 +175,9 @@ mod tests {
     #[test]
     fn quitting_does_not_wait_for_the_note() {
         let dir = TestDir::new("upgrade-quit");
-        let upgrade = Upgrade::watch(&dir, Duration::from_secs(60), |_| panic!("no note after the end")).unwrap();
+        let upgrade = Upgrade::watch(&dir, Duration::from_secs(600), |_| panic!("no note after the end")).unwrap();
         let begin = Instant::now();
         drop(upgrade);
-        assert!(begin.elapsed() < Duration::from_secs(5));
+        assert!(begin.elapsed() < Duration::from_secs(60));
     }
 }

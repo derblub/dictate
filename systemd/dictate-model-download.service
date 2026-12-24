@@ -18,8 +18,9 @@ TimeoutStartSec=infinity
 # A stop ends the transfer within moments and removes the unfinished file
 TimeoutStopSec=15
 
-# Hardening. The program reads no configuration, no key and no request, starts no other program and talks to one host over
-# HTTPS (AF_INET, AF_INET6; AF_UNIX for name lookups through systemd-resolved).
+# Hardening. The program reads no configuration, no key and no request, starts no other program and connects over
+# HTTPS to the address built into it and to the hosts that one redirects to; size and SHA-256 are built in as well (AF_INET,
+# AF_INET6; AF_UNIX for name lookups through systemd-resolved).
 NoNewPrivileges=yes
 UMask=0077
 LockPersonality=yes
@@ -28,7 +29,7 @@ SystemCallArchitectures=native
 ProtectSystem=strict
 # An empty home directory and an empty runtime directory (%t), with two holes: the program itself and the folder of the
 # models, the only place it may write to. The "-" ignores what does not exist: without the folder there is no model to
-# complete.
+# complete. %D needs systemd 256 or newer.
 ProtectHome=tmpfs
 BindReadOnlyPaths=-%h/.cargo/bin/dictate-model-download
 BindPaths=-%D/dictate/models

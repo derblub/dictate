@@ -780,7 +780,8 @@ The catalog keeps the int8 base installed and adds 2.3 GiB for fp32 (about 3.15 
 
 Existing installations can dictate with int8 immediately. If the verification record of the two fp32 files is missing or
 out of date, a separate program, `dictate-model-download`, checks or downloads them. Its unit
-`dictate-model-download.service` starts together with `dictate.service`; you do not enable it. Dictation itself has no
+`dictate-model-download.service` starts together with `dictate.service`; you do not enable it
+(systemd 256 or newer, with an older one run the program by hand). Dictation itself has no
 network code and never waits for the download: it starts with int8 if the program is missing, fails or is still busy. Once
 both files pass SHA-256 verification, restart the daemon to use fp32. From then on nothing connects to the network any more.
 **Settings › Model** shows progress, installed size and the active encoder, or says that no download is running (for a daemon
