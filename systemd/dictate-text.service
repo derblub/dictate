@@ -1,7 +1,8 @@
 # dictate-text as a systemd user unit: the AI rewriting of the final text of a dictation session (started by
-# dictate-text.socket). It is the only unit of dictate's AI rewriting with network access: it reads the section [ai]
-# of ~/.config/dictate/config.toml and the API key file named there, and talks to the AI provider over TCP. Which options
-# were measured and why each one is in or out: docs/systemd-hardening.md in the repository,
+# dictate-text.socket). It is the only unit of dictate's AI rewriting with network access: it reads ai.toml and text.toml
+# in ~/.config/dictate (or the section [ai] of config.toml, as long as ai.toml is missing) and the API key file named
+# there, and talks to the AI provider over TCP. Which options were measured and why each one is in or out:
+# docs/systemd-hardening.md in the repository,
 # https://github.com/derblub/dictate/blob/main/docs/systemd-hardening.md
 
 [Unit]

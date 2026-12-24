@@ -1,7 +1,8 @@
 # dictate-actions as a systemd user unit: the text actions on the selection and the palette's questions (started by
-# dictate-actions.socket). It has network access: it reads the sections [actions] and [ai] (and a few keys around them)
-# of ~/.config/dictate/config.toml and the API key file named there, and talks to the AI provider over TCP. Which options
-# were measured and why each one is in or out: docs/systemd-hardening.md in the repository,
+# dictate-actions.socket). It has network access: it reads actions.toml, ai.toml and a few keys of dictate.toml and
+# palette.toml in ~/.config/dictate (or their sections in config.toml, as long as a file is missing) and the API key file
+# named there, and talks to the AI provider over TCP. Which options were measured and why each one is in or out:
+# docs/systemd-hardening.md in the repository,
 # https://github.com/derblub/dictate/blob/main/docs/systemd-hardening.md
 
 [Unit]
