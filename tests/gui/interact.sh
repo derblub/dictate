@@ -17,19 +17,15 @@ gui_start -- "$BIN" --page general || exit 1
 gclick_id nav:audio
 sleep 1.5
 shot i-audio-level
-gclick_id nav:ai
-gui_reveal ai.timeout_ms
-gclick_id ai.timeout_ms
-gkey ctrl+a
-gtype 110000
-gkey return
-gclick_id apply # Fehler erwartet
+gclick_id nav:diagnose
+gui_reveal diagnose.add_target
+gclick_id diagnose.add_target
+gclick_id apply # Fehler erwartet (ein leeres Ziel)
 sleep 1
-shot i-ai-error
-gclick_id ai.timeout_ms
-gkey ctrl+a
-gtype 6000
-gkey return
+shot i-diagnose-error
+gclick_id revert
+gclick_id nav:ai
+gclick_id feature_switch
 gclick_id apply # ok
 sleep 1
 shot i-ai-applied
