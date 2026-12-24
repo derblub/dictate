@@ -294,8 +294,12 @@ impl std::fmt::Display for NoTarget {
             NoTarget::Url => "No match for a web address",
             NoTarget::FocusedWindow => "No focused window",
             NoTarget::DiagnosisOff => DIAGNOSIS_OFF,
-            NoTarget::WidgetMissing(Widget::ClipboardHistory) => "No clipboard history found: install Noctalia or check the command in Settings › Palette",
-            NoTarget::WidgetMissing(Widget::Emoji) => "No emoji picker found: install rofi with rofi-emoji or check the command in Settings › Palette",
+            NoTarget::WidgetMissing(Widget::ClipboardHistory) => {
+                "No clipboard history found: install Noctalia or check the command in Settings › Tools › Command palette"
+            }
+            NoTarget::WidgetMissing(Widget::Emoji) => {
+                "No emoji picker found: install rofi with rofi-emoji or check the command in Settings › Tools › Command palette"
+            }
         })
     }
 }

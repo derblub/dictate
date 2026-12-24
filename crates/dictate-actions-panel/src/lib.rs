@@ -1008,7 +1008,7 @@ pub fn grab_error(msg: &str) -> ErrInfo {
     } else if msg == "Nothing to ask" {
         e(msg, Some("Type a question in the command palette, for example: ? what is a monad"), true)
     } else if msg.starts_with("The command palette is off") {
-        e(msg, Some("Turn it on in Settings › Palette."), true)
+        e(msg, Some("Turn it on in Settings › Tools › Command palette."), true)
     } else if msg == CLIPBOARD_PASSWORD {
         e(msg, Some("It comes from a password manager, so dictate does not read it."), true)
     } else {

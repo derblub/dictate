@@ -690,6 +690,7 @@ dictate-settings  deny  niri-ipc
 dictate-settings  deny  dictate-text
 dictate-settings  deny  dictate-actions
 dictate-settings  deny  dictate-actions-settings
+dictate-settings  deny  dictate-palette-settings
 dictate-settings  deny  dictate-tool-config
 dictate-settings  deny  dictate-palette
 dictate-settings  deny  dictate-diagnose
@@ -851,6 +852,48 @@ dictate-actions-settings  deny  dictate-text*
 dictate-actions-settings  deny  dictate-actions
 dictate-actions-settings  deny  dictate-actions-panel
 
+# dictate-palette-settings: the window of `dictate-palette settings` (block 12c): that frame and the page of the palette. The same
+# limits.
+dictate-palette-settings  deny  dictate
+dictate-palette-settings  deny  dictate-core
+dictate-palette-settings  deny  dictate-engines
+dictate-palette-settings  deny  dictate-finish
+dictate-palette-settings  deny  dictate-models
+dictate-palette-settings  deny  dictate-config
+dictate-palette-settings  deny  dictate-protocol
+dictate-palette-settings  deny  dictate-ai
+dictate-palette-settings  deny  dictate-net
+dictate-palette-settings  deny  dictate-ui
+dictate-palette-settings  deny  dictate-settings
+dictate-palette-settings  deny  dictate-hotkey
+dictate-palette-settings  deny  dictate-actions*
+dictate-palette-settings  deny  dictate-diagnose*
+dictate-palette-settings  deny  dictate-model-download
+dictate-palette-settings  deny  dictate-gtk-panel
+dictate-palette-settings  deny  whisper-rs*
+dictate-palette-settings  deny  ort
+dictate-palette-settings  deny  rustls*
+dictate-palette-settings  deny  socket2
+dictate-palette-settings  deny  httparse
+dictate-palette-settings  deny  webpki-roots
+dictate-palette-settings  deny  libpulse*
+dictate-palette-settings  deny  gtk4*
+dictate-palette-settings  deny  niri-ipc
+dictate-palette-settings  deny-src  std::net
+dictate-palette-settings  deny-src  TcpStream
+dictate-palette-settings  deny-src  TcpListener
+dictate-palette-settings  deny-src  UdpSocket
+dictate-palette-settings  deny-src  SocketAddr
+dictate-palette-settings  deny-src  ToSocketAddrs
+dictate-palette-settings  deny-src  fs::read
+dictate-palette-settings  deny-src  read_to_string
+dictate-palette-settings  deny-src  File::open
+dictate-palette-settings  deny-src  Command::new
+dictate-palette-settings  deny-src  process::Command
+dictate-palette-settings  deny  dictate-text*
+dictate-palette-settings  deny  dictate-palette
+dictate-palette-settings  deny  dictate-palette-panel
+
 # --- dictate-text: the program for AI rewriting (from block 8). A tool links the shared leaf crates (`dictate-ai`,
 # `dictate-guard`, later the kits) and never dictation, its internals or another tool (section 2.1). No UI, no audio
 # server: `dictate-text settings` starts the window program next to it (block 12b-2), as `open` of the other tools starts
@@ -867,6 +910,7 @@ dictate-text  deny  dictate-settings
 dictate-text  deny  dictate-tool-window
 dictate-text  deny  dictate-text-settings
 dictate-text  deny  dictate-actions-settings
+dictate-text  deny  dictate-palette-settings
 dictate-text  deny  dictate-egui-kit
 dictate-text  deny  dictate-hotkey
 dictate-text  deny  dictate-actions
@@ -911,6 +955,7 @@ dictate-actions  deny  egui
 dictate-actions  deny  dictate-gtk-panel
 dictate-actions  deny  dictate-actions-panel
 dictate-actions  deny  dictate-actions-settings
+dictate-actions  deny  dictate-palette-settings
 dictate-actions  deny  dictate-tool-window
 dictate-actions  deny  dictate-egui-kit
 dictate-ui  deny  dictate-actions-panel
@@ -1062,6 +1107,9 @@ dictate-palette  deny  egui
 dictate-palette  deny  dictate-gtk-panel
 dictate-palette  deny  dictate-actions-panel
 dictate-palette  deny  dictate-palette-panel
+dictate-palette  deny  dictate-palette-settings
+dictate-palette  deny  dictate-tool-window
+dictate-palette  deny  dictate-egui-kit
 # The service starts no program (the window and the commands it chooses run in `dictate-palette-panel`, a child of the overlay;
 # review of block 10b-1, F7). `cargo tree` cannot see a process start, so the source rule does.
 dictate-palette  deny-src  Command::new

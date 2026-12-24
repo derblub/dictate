@@ -68,7 +68,7 @@ pub const OFFERED_ROUNDS: usize = 32;
 pub const MAX_ENV_BYTES: usize = 16 * 1024;
 
 /// Meldung bei `enabled = false`.
-pub const DISABLED: &str = "The command palette is off (Settings › Palette)";
+pub const DISABLED: &str = "The command palette is off (Settings › Tools › Command palette)";
 
 /// Umgebung der Sitzung des Aufrufers (des Panels), soweit sie die Programmliste der Befehlspalette bestimmt. Der Dienst
 /// läuft unter systemd mit kürzerer Umgebung (kein `XDG_DATA_DIRS`, kein Desktop, anderer `PATH`); `None` heißt: die
@@ -580,7 +580,7 @@ mod tests {
         assert_eq!(p.chosen("launch_app", "x.desktop").unwrap_err(), PaletteError::Disabled);
         assert_eq!(p.refresh().unwrap_err(), PaletteError::Disabled);
         assert_eq!(p.clear_history().unwrap_err(), PaletteError::Disabled);
-        assert!(PaletteError::Disabled.to_string().contains("Settings › Palette"));
+        assert!(PaletteError::Disabled.to_string().contains("Settings › Tools › Command palette"));
         // Einschalten per configure gilt sofort; Ausschalten wieder
         let mut on = PaletteCfg::default();
         on.project_roots.clear();

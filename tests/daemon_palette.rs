@@ -506,7 +506,7 @@ fn disabled_palette_answers_every_command_with_a_clear_error(via: Via) {
     ];
     for c in &commands {
         let r = h.req(&c.to_string());
-        assert!(error_of(&r).contains("command palette is off") && error_of(&r).contains("Settings › Palette"), "{c}: {r}");
+        assert!(error_of(&r).contains("command palette is off") && error_of(&r).contains("Settings › Tools › Command palette"), "{c}: {r}");
     }
     assert!(!state_file(&h).exists());
 

@@ -452,7 +452,7 @@ mod tests {
                 let _ = seen.send("hung up".into());
                 return;
             }
-            "off" => json!({"ok": false, "error": "The command palette is off (Settings › Palette)"}),
+            "off" => json!({"ok": false, "error": "The command palette is off (Settings › Tools › Command palette)"}),
             _ if cmd == "pal_chosen" => json!({"ok": true, "recorded": true}),
             _ => json!({"ok": true, "candidates": [], "confident": false, "web_search_url": "https://example.org/?q={query}"}),
         };
@@ -498,7 +498,7 @@ mod tests {
         let (t, rx) = track(&f, Lane::Resolve);
         t.send(job(0, 1, "off", RESOLVE_TIMEOUT));
         f.next();
-        assert!(matches!(reply(&rx).3, Err(CallErr::Failed(m)) if m == "The command palette is off (Settings › Palette)"));
+        assert!(matches!(reply(&rx).3, Err(CallErr::Failed(m)) if m == "The command palette is off (Settings › Tools › Command palette)"));
     }
 
     #[test]

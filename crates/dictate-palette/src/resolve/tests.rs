@@ -1560,11 +1560,11 @@ fn a_widget_from_the_model_says_when_its_program_is_missing() {
     assert!(resolve_model(Features { emoji: false, ..Features::default() }, Widget::ClipboardHistory).is_ok());
     assert_eq!(
         NoTarget::WidgetMissing(Widget::ClipboardHistory).to_string(),
-        "No clipboard history found: install Noctalia or check the command in Settings › Palette"
+        "No clipboard history found: install Noctalia or check the command in Settings › Tools › Command palette"
     );
     assert_eq!(
         NoTarget::WidgetMissing(Widget::Emoji).to_string(),
-        "No emoji picker found: install rofi with rofi-emoji or check the command in Settings › Palette"
+        "No emoji picker found: install rofi with rofi-emoji or check the command in Settings › Tools › Command palette"
     );
 }
 
