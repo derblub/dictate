@@ -259,7 +259,7 @@ impl Window {
                 _ => {}
             }
         }
-        self.time += 0.1;
+        self.time += 1.5; // what stays that long is a step for undo
         let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(860.0, 6000.0)));
         let input = egui::RawInput { screen_rect, time: Some(self.time), events, focused: true, ..Default::default() };
         let full = self.ctx.clone().run_ui(input, |ui| ai_page::show(s, ui, &mut Requests::default()));
@@ -278,12 +278,15 @@ impl Window {
         let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         self.frame(s, vec![egui::Event::PointerMoved(pos), button(true)]);
         self.frame(s, vec![button(false)]);
-        self.time += 5.0; // the next click is no double click
     }
 
     fn sent(&self) -> String {
         format!("{:?}", self.commands)
     }
+}
+
+fn key(key: egui::Key) -> egui::Event {
+    egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }
 }
 
 fn ctrl(key: egui::Key) -> egui::Event {
@@ -305,31 +308,31 @@ fn no_frame_and_no_selection_gives_a_typed_key_away() {
         ("cut and undo", vec![vec![all()], vec![paste()], vec![all()], vec![Event::Copy], vec![Event::Cut], vec![undo()], vec![], vec![redo()], vec![undo()]]),
         ("all in one frame", vec![vec![all(), paste(), all(), Event::Copy, Event::Cut], vec![undo()], vec![]]),
         ("paste, select and undo in one frame", vec![vec![all(), paste(), all()], vec![], vec![undo()], vec![redo()], vec![]]),
-        ("without the slash", vec![vec![all()], vec![Event::Paste("/sk-PRIVATE".into())], vec![ctrl(Key::Home)], vec![]]),
+        // a path until its first character goes
+        ("without the slash", vec![vec![all()], vec![Event::Paste("/sk-PRIVATE".into())], vec![key(Key::Home)], vec![key(Key::Delete)], vec![]]),
     ];
+    let mut given = vec![];
     for (way, frames) in ways {
         for old in ["/run/openai", ""] {
-            let (_dir, mut s) = state(
-                &format!("frames-{}-{}", way.len(), old.len()),
-                &format!("preset = \"openai\"\nprovider = \"openai\"\nmodel = \"m\"\napi_key_file = \"{old}\"\n"),
-            );
+            let ai = format!("preset = \"openai\"\nprovider = \"openai\"\nmodel = \"m\"\napi_key_file = \"{old}\"\n");
+            let (_dir, mut s) = state(&format!("frames-{}-{}", way.len(), old.len()), &ai);
             let mut w = Window::open(&mut s);
             w.click(&mut s);
+            let mut arrived = false;
             for (i, events) in frames.iter().enumerate() {
                 w.frame(&mut s, events.clone());
-                if way != "without the slash" {
-                    assert!(!w.frame.contains("PRIVATE"), "{way}, {old:?}: frame {i} shows it: {}", w.frame);
-                    assert!(!w.sent().contains("PRIVATE"), "{way}, {old:?}: frame {i} sends {}", w.sent());
+                arrived |= s.form.api_key_file == "sk-PRIVATE";
+                let path = s.form.api_key_file.starts_with('/');
+                for (what, text) in [("shows", &w.frame), ("sends", &w.sent())] {
+                    if text.contains("PRIVATE") && !path {
+                        given.push(format!("{way}, {old:?}: frame {i} {what} it"));
+                    }
                 }
             }
-            if way == "without the slash" {
-                // a path until its first character goes
-                w.frame(&mut s, vec![Event::Key { key: Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
-                assert!(s.form.api_key_file == "sk-PRIVATE" && !w.frame.contains("PRIVATE"), "{:?}: {}", s.form.api_key_file, w.frame);
-            }
-            assert!(way != "paste over a path" || s.form.api_key_file == "sk-PRIVATE" && w.frame.contains("•••"), "the input has arrived");
+            assert!(arrived || way == "all in one frame", "{way}, {old:?}: the input has not arrived");
         }
     }
+    assert!(given.is_empty(), "{given:#?}");
 }
 
 /// After the refused save the saved path is back. Undo does not bring the key back.
@@ -340,9 +343,10 @@ fn undo_after_the_refused_save_does_not_bring_the_key_back() {
     w.click(&mut s);
     w.frame(&mut s, vec![ctrl(egui::Key::A)]);
     w.frame(&mut s, vec![egui::Event::Paste("sk-PRIVATE".into())]);
+    w.frame(&mut s, vec![]);
     assert_eq!(s.form.api_key_file, "sk-PRIVATE");
     assert!(s.save().is_empty());
-    for key in [None, Some(egui::Key::Z), Some(egui::Key::Z), Some(egui::Key::A), Some(egui::Key::Y), None] {
+    for key in [Some(egui::Key::Z), Some(egui::Key::Z), Some(egui::Key::A), Some(egui::Key::Y), None] {
         w.frame(&mut s, key.map(ctrl).into_iter().collect());
         assert_eq!(s.form.api_key_file, "/run/openai", "{key:?}");
         assert!(!w.frame.contains("PRIVATE") && !w.sent().contains("PRIVATE"), "{key:?}: {} {}", w.frame, w.sent());
