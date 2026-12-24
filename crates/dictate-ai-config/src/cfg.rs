@@ -228,7 +228,8 @@ impl AiCfg {
     /// Warnung am Feld, `Ok(None)` = nichts einzuwenden. Sicher ist nur die Claude-Familie: die Anthropic-API bietet
     /// nur `claude-…`, und die anderen Cloud-Presets bieten kein `claude-…` (OpenRouter nennt es
     /// `anthropic/claude-…`). Eigene Server (Custom, lokal, Anthropic-Protokoll über einen Proxy) können Modelle
-    /// beliebig benennen, dort nur eine Warnung.
+    /// beliebig benennen, dort nur eine Warnung. The message does not repeat the name: a key pasted into the field of the
+    /// model must not end up in a reply or a log.
     pub fn check_model(&self, model: &str) -> Result<Option<String>, String> {
         let m = model.trim().to_ascii_lowercase();
         if m.is_empty() {
@@ -240,15 +241,15 @@ impl AiCfg {
         let claude = m.starts_with("claude-");
         if protocol == "anthropic" {
             if official && !claude {
-                return Err(format!("\"{}\" is not a Claude model: the Anthropic API only serves claude-… models", model.trim()));
+                return Err("is not a Claude model: the Anthropic API only serves claude-… models".into());
             }
             if !m.contains("claude") {
-                return Ok(Some(format!("\"{}\" does not look like a Claude model", model.trim())));
+                return Ok(Some("does not look like a Claude model".into()));
             }
         } else if claude {
             return match preset.filter(|p| p.cloud) {
-                Some(p) => Err(format!("\"{}\" is a Claude model, which {} does not serve; choose one of its models", model.trim(), p.name)),
-                None => Ok(Some(format!("\"{}\" is a Claude model, but {} speaks the {protocol} protocol", model.trim(), self.server_name()))),
+                Some(p) => Err(format!("is a Claude model, which {} does not serve; choose one of its models", p.name)),
+                None => Ok(Some(format!("is a Claude model, but {} speaks the {protocol} protocol", self.server_name()))),
             };
         }
         Ok(None)

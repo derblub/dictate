@@ -19,7 +19,9 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
 - Seit Block 12 kann jede Einstellung in einer eigenen Datei stehen (`dictate.toml`, `ai.toml`, eine je Werkzeug;
   [configuration.md](../interfaces/configuration.md)). Gelesen und geschrieben wird nur über `dictate-config-files`
   (`ConfigSet`), `ai.toml` nur über `dictate_ai::file::update`: Sperre, neu lesen, prüfen, 0600, atomar, nie durch einen
-  Link. Fehlertexte nennen Datei, Zeile und Feld, nie einen Wert.
+  Link. Fehlertexte nennen Datei, Zeile und Feld, nie einen Text aus der Datei
+  (ein falsch eingefügter Schlüssel stünde sonst in Antwort und Journal): Zahlen dürfen darin stehen, Namen von Schlüsseln
+  und Modi nur über `dictate_ai_config::shown_name`, Fehler von serde nur über `serde_message`.
 
 - **Diktat nie loggen** (auch nicht mit `DICTATE_DEBUG`): weder Rohtext noch korrigierten oder eingefügten Text, weder
   Zwischenstände noch Antworten der KI-Korrektur; im Log nur Zeichen- und Wortzahlen, Zeiten, Engine, Fensterklasse.

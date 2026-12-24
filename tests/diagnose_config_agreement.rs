@@ -47,7 +47,7 @@ fn same(toml: &str) {
             let e = d.downcast_ref::<dictate::config::ConfigError>().unwrap_or_else(|| panic!("{toml}: dictation refused it with {d:#}"));
             let section = e.field.split(['.', '[']).next().unwrap_or_default();
             if e.msg.starts_with("invalid type") {
-                // a value of the wrong type: dictation's message quotes the value, the program's names only the section
+                // a value of the wrong type: dictation names the field, the program only the section
                 assert!(p.starts_with(&format!("{section}: ")) && !p.contains("invalid type"), "{toml}: dictation {d:#}, program {p}");
             } else if e.msg.starts_with("unknown field") {
                 // dictation has the key in the path (`palette.what`), the program names the section and the key

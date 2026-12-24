@@ -220,16 +220,16 @@ impl Config {
             Ok(())
         }
         if !lang_ok(&self.language) {
-            return Err(format!("language: must be \"auto\" or a language code like \"de\", got \"{}\"", self.language));
+            return Err("language: must be \"auto\" or a language code like \"de\"".into());
         }
         let a = &self.actions;
         range("actions.timeout_ms", a.timeout_ms, 1000, ACTIONS_MAX_TIMEOUT_MS)?;
         range("actions.max_chars", a.max_chars, 100, ACTIONS_MAX_CHARS)?;
         if !["local_only", "block"].contains(&a.secrets.as_str()) {
-            return Err(format!("actions.secrets: must be one of local_only, block, got \"{}\"", a.secrets));
+            return Err("actions.secrets: must be one of local_only, block".into());
         }
         if !a.language.is_empty() && !lang_ok(&a.language) {
-            return Err(format!("actions.language: must be empty, \"auto\" or a language code, got \"{}\"", a.language));
+            return Err("actions.language: must be empty, \"auto\" or a language code".into());
         }
         for (i, c) in a.terminal_classes.iter().enumerate() {
             if c.trim().is_empty() {
@@ -239,7 +239,7 @@ impl Config {
         for (name, text) in &a.prompts {
             if !ACTION_PROMPTS.iter().any(|(n, _)| n == name) {
                 let known: Vec<&str> = ACTION_PROMPTS.iter().map(|(n, _)| *n).collect();
-                return Err(format!("actions.prompts: unknown action \"{name}\" (known: {})", known.join(", ")));
+                return Err(format!("actions.prompts: unknown action \"{}\" (known: {})", dictate_ai::shown_name(name), known.join(", ")));
             }
             if text.trim().is_empty() {
                 return Err(format!("actions.prompts.{name}: must not be empty"));
@@ -263,20 +263,13 @@ fn fill_action_prompts(mut actions: Value) -> Value {
     actions
 }
 
-/// A section as type `T` (its defaults when the file has none). The error of serde quotes a value of the wrong type
-/// (`invalid type: string "...", expected u64`): an unknown key keeps its name, any other error names only the section.
+/// A section as type `T` (its defaults when the file has none).
 fn typed<T: DeserializeOwned + Default>(name: &str, v: Option<Value>) -> Result<T, String> {
     let Some(v) = v else { return Ok(T::default()) };
     if !v.is_object() {
         return Err(format!("{name}: must be a table"));
     }
-    serde_json::from_value(v).map_err(|e| {
-        let msg = e.to_string();
-        match msg.strip_prefix("unknown field `").and_then(|rest| rest.split_once('`')) {
-            Some((key, _)) if key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => format!("{name}: unknown field `{key}`"),
-            _ => format!("{name}: a key has a value of the wrong type (see the settings window or the README for the keys of [{name}])"),
-        }
-    })
+    serde_json::from_value(v).map_err(|e| dictate_ai::type_error(name, &e))
 }
 
 #[cfg(test)]
@@ -308,11 +301,11 @@ mod tests {
     fn errors_name_the_field_and_quote_no_value_of_the_wrong_type() {
         let e = |s: &str| Config::from_toml(s).unwrap_err();
         assert_eq!(e("[actions]\ntimeout_ms = 500\n"), "actions.timeout_ms: must be between 1000 and 120000, got 500");
-        assert_eq!(e("[actions]\nsecrets = \"allow\"\n"), "actions.secrets: must be one of local_only, block, got \"allow\"");
+        assert_eq!(e("[actions]\nsecrets = \"allow\"\n"), "actions.secrets: must be one of local_only, block");
         assert_eq!(e("[actions]\nwhat = 1\n"), "actions: unknown field `what`");
         assert!(!e("[actions]\nmodel = 5\n").contains('5'));
         assert!(!e("[palette]\nmodel = [\"value_in_file\"]\n").contains("value_in_file"));
-        assert_eq!(e("language = \"Deutsch\"\n"), "language: must be \"auto\" or a language code like \"de\", got \"Deutsch\"");
+        assert_eq!(e("language = \"Deutsch\"\n"), "language: must be \"auto\" or a language code like \"de\"");
         assert_eq!(e("[actions.prompts]\nsummarize = \"x\"\n").split(" (known").next().unwrap(), "actions.prompts: unknown action \"summarize\"");
         assert!(e("[ai]\ntimeout_ms = 5\n").starts_with("ai.timeout_ms: "));
         assert!(!e("[ai\nkey = \"value_in_file\"").contains("value_in_file"));

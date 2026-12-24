@@ -25,6 +25,8 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
 - The new files belong to a file named exactly `config.toml`. `--config FILE` with any other name means this one file with
   all sections. The field `config` of the requests names `config.toml` as the name of the set, also if that file is gone.
 - An API key never stands in one of these files, only the path of its file (`api_key_file`).
+- A message about one of these files, also about `config.toml`, names the file and the field or the line, and never repeats a
+  text from it: a key pasted in the wrong place does not end up in a reply or a log.
 
 ## Writing
 

@@ -166,7 +166,7 @@ impl PaletteCfg {
                 return Err((Some(0), "must be a program, not an option".into()));
             }
             if first.contains('/') && !first.starts_with('/') {
-                return Err((Some(0), format!("must be a program name or an absolute path, got \"{first}\"")));
+                return Err((Some(0), "must be a program name or an absolute path".into()));
             }
             // "kitty -e" in one entry: a program name has no white space, every argument stands in its own entry
             if !first.contains('/') && first.contains(char::is_whitespace) {
@@ -188,7 +188,7 @@ impl PaletteCfg {
             return Err("must not contain control characters".into());
         }
         if !(root.starts_with('/') || root == "~" || root.starts_with("~/")) {
-            return Err(format!("must be an absolute path or start with ~/, got \"{root}\""));
+            return Err("must be an absolute path or start with ~/".into());
         }
         Ok(())
     }
@@ -297,20 +297,13 @@ impl Config {
     }
 }
 
-/// A section as type `T` (its defaults when the file has none). The error of serde quotes a value of the wrong type
-/// (`invalid type: string "...", expected u64`): an unknown key keeps its name, any other error names only the section.
+/// A section as type `T` (its defaults when the file has none).
 fn typed<T: DeserializeOwned + Default>(name: &str, v: Option<Value>) -> Result<T, String> {
     let Some(v) = v else { return Ok(T::default()) };
     if !v.is_object() {
         return Err(format!("{name}: must be a table"));
     }
-    serde_json::from_value(v).map_err(|e| {
-        let msg = e.to_string();
-        match msg.strip_prefix("unknown field `").and_then(|rest| rest.split_once('`')) {
-            Some((key, _)) if key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => format!("{name}: unknown field `{key}`"),
-            _ => format!("{name}: a key has a value of the wrong type (see the settings window or the README for the keys of [{name}])"),
-        }
-    })
+    serde_json::from_value(v).map_err(|e| dictate_ai::type_error(name, &e))
 }
 
 #[cfg(test)]
@@ -348,7 +341,7 @@ mod tests {
         let e = |s: &str| Config::from_toml(s).unwrap_err();
         assert_eq!(e("[palette]\ntimeout_ms = 999\n"), "palette.timeout_ms: must be between 1000 and 60000, got 999");
         assert_eq!(e("[palette]\nproject_depth = 5\n"), "palette.project_depth: must be between 1 and 4, got 5");
-        assert_eq!(e("[palette]\nproject_roots = [\"/a\", \"rel\"]\n"), "palette.project_roots[1]: must be an absolute path or start with ~/, got \"rel\"");
+        assert_eq!(e("[palette]\nproject_roots = [\"/a\", \"rel\"]\n"), "palette.project_roots[1]: must be an absolute path or start with ~/");
         assert_eq!(e("[palette]\nterminal = [\"-e\"]\n"), "palette.terminal[0]: must be a program, not an option");
         assert_eq!(e("[palette]\nweb_search_url = \"http://x/?q={query}\"\n"), "palette.web_search_url: must start with https://");
         assert_eq!(e("[palette]\nwhat = 1\n"), "palette: unknown field `what`");

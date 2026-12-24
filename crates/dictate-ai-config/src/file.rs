@@ -53,6 +53,43 @@ impl fmt::Display for FieldError {
 
 impl std::error::Error for FieldError {}
 
+/// `name` as a message may show it. The name of a key or of a mode comes from the file, so an API key pasted in the wrong place
+/// can stand there. Shown are only names of letters, digits, spaces, `_` and `-` without a word as long as a key (lower case
+/// and `_` alone may be long, like the keys of the settings).
+pub fn shown_name(name: &str) -> &str {
+    let plain = name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | ' '));
+    let setting = |w: &str| w.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+    if plain && name.split(' ').all(|w| w.chars().count() < 20 || setting(w)) {
+        name
+    } else {
+        "(name not shown)"
+    }
+}
+
+/// The message of serde for a configuration without the value it quotes: `invalid type: string, expected u64` instead of
+/// `invalid type: string "...", expected u64`. An unknown key keeps its name if [`shown_name`] shows it.
+pub fn serde_message(msg: &str) -> String {
+    // what serde expected comes last and is its own text; what stands before it may contain anything
+    let named = |rest: &str| {
+        let i = ["`, expected ", "`, there are no "].iter().filter_map(|sep| rest.rfind(sep)).max()?;
+        Some((shown_name(&rest[..i]).to_string(), rest[i..].to_string()))
+    };
+    if let Some((name, expected)) = msg.strip_prefix("unknown field `").and_then(named) {
+        return format!("unknown field `{name}{expected}");
+    }
+    for kind in ["invalid type: ", "invalid value: "] {
+        if let Some((found, expected)) = msg.strip_prefix(kind).and_then(|rest| rest.rsplit_once(", expected ")) {
+            let found = found.split(['"', '`']).next().unwrap_or_default().trim();
+            return format!("{kind}{found}, expected {expected}");
+        }
+    }
+    // fixed texts: a key that is missing, and the message of `overlay.transparency`
+    if msg.starts_with("missing field `") || msg == "must be true or false" {
+        return msg.into();
+    }
+    "a value of the wrong type".into()
+}
+
 fn err<T>(field: impl Into<String>, msg: impl Into<String>) -> Result<T, FieldError> {
     Err(FieldError { field: field.into(), msg: msg.into() })
 }
@@ -70,7 +107,7 @@ pub fn expand_modes(ai: &mut Map<String, Value>) -> Result<(), FieldError> {
                 let Value::String(name) = x else { return err(format!("ai.removed_modes[{i}]"), "must be the name of a built-in mode") };
                 if builtin_mode(&name).is_none() {
                     let known: Vec<&str> = BUILTIN_MODES.iter().map(|(n, _)| *n).collect();
-                    return err(format!("ai.removed_modes[{i}]"), format!("\"{name}\" is not a built-in mode (built-in: {})", known.join(", ")));
+                    return err(format!("ai.removed_modes[{i}]"), format!("is not a built-in mode (built-in: {})", known.join(", ")));
                 }
                 names.push(name);
             }
@@ -106,24 +143,24 @@ pub fn expand_modes(ai: &mut Map<String, Value>) -> Result<(), FieldError> {
 /// sees the modes the daemon sees. `dictate-text` and `dictate-actions` read the section through this one function
 /// (phase 1, block 9).
 ///
-/// Errors name the field. They may quote a mode name or a value (as `Config::validate` does), but never a key and never
-/// an endpoint: the endpoint checks give fixed texts. A value of the wrong type is not quoted either ([`type_error`]).
+/// Errors name the field and never quote a value: a key pasted in the wrong field must not end up in a message. The name of a
+/// mode is shown if [`shown_name`] shows it.
 pub fn ai_from_value(section: Option<Value>) -> Result<AiCfg, String> {
     let Some(mut v) = section else { return Ok(AiCfg::default()) };
     let Some(map) = v.as_object_mut() else { return Err("ai: must be a table".into()) };
     expand_modes(map).map_err(|e| e.to_string())?;
-    let cfg: AiCfg = serde_json::from_value(v).map_err(|e| type_error(&e))?;
+    let cfg: AiCfg = serde_json::from_value(v).map_err(|e| type_error("ai", &e))?;
     cfg.check().map_err(|e| e.to_string())?;
     Ok(cfg)
 }
 
-/// The error of serde for `[ai]` without the value it quotes (`invalid type: string "...", expected u64`): an unknown key
-/// keeps its name, any other error says only that a key has the wrong kind of value.
-fn type_error(e: &serde_json::Error) -> String {
-    let msg = e.to_string();
+/// The error of serde for the section `section` as the separate programs report it, without anything the file says
+/// ([`serde_message`]): an unknown key is named, any other error names only the section.
+pub fn type_error(section: &str, e: &serde_json::Error) -> String {
+    let msg = serde_message(&e.to_string());
     match msg.strip_prefix("unknown field `").and_then(|rest| rest.split_once('`')) {
-        Some((key, _)) if key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => format!("ai: unknown field `{key}`"),
-        _ => "ai: a key has a value of the wrong type (see the settings window or the README for the keys of [ai])".into(),
+        Some((key, _)) => format!("{section}: unknown field `{key}`"),
+        None => format!("{section}: a key has a value of the wrong type (see the settings window or the README for the keys of [{section}])"),
     }
 }
 
@@ -133,13 +170,13 @@ impl AiCfg {
     pub fn check(&self) -> Result<(), FieldError> {
         fn one_of(field: &str, v: &str, allowed: &[&str]) -> Result<(), FieldError> {
             if !allowed.contains(&v) {
-                return err(field, format!("must be one of {}, got \"{v}\"", allowed.join(", ")));
+                return err(field, format!("must be one of {}", allowed.join(", ")));
             }
             Ok(())
         }
         one_of("ai.provider", &self.provider, &["ollama", "openai", "anthropic"])?;
         if !self.preset.is_empty() && ai_preset(&self.preset).is_none() {
-            return err("ai.preset", format!("unknown preset \"{}\"", self.preset));
+            return err("ai.preset", "unknown preset");
         }
         // Leer ist erlaubt (Preset-Basis bzw. Standard des Protokolls); gesetzt muss es eine saubere URL sein
         let http_url = self.endpoint.starts_with("http://") || self.endpoint.starts_with("https://");
@@ -157,21 +194,54 @@ impl AiCfg {
                 return err("ai.modes", "a mode needs a non-empty name");
             }
             if text.trim().is_empty() {
-                return err(format!("ai.modes.{name}"), "must not be empty");
+                return err(format!("ai.modes.{}", shown_name(name)), "must not be empty");
             }
         }
         if !self.default_mode.is_empty() && !self.modes.contains_key(&self.default_mode) {
-            return err("ai.default_mode", format!("unknown mode \"{}\" (see [ai.modes])", self.default_mode));
+            return err("ai.default_mode", "unknown mode (see [ai.modes])");
         }
         one_of("ai.formality", &self.formality, &FORMALITY)?;
         for (name, model) in &self.mode_models {
             if !self.modes.contains_key(name) {
-                return err("ai.mode_models", format!("unknown mode \"{name}\" (see [ai.modes])"));
+                return err("ai.mode_models", format!("unknown mode \"{}\" (see [ai.modes])", shown_name(name)));
             }
             if model.trim().is_empty() {
-                return err(format!("ai.mode_models.{name}"), "must not be empty (remove the entry to use ai.model)");
+                return err(format!("ai.mode_models.{}", shown_name(name)), "must not be empty (remove the entry to use ai.model)");
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_of_serde_keeps_what_was_expected_and_drops_the_value() {
+        for (msg, shown) in [
+            ("invalid type: string \"sk-1\", expected u64", "invalid type: string, expected u64"),
+            ("invalid type: string \"a, expected `b`\", expected u64", "invalid type: string, expected u64"),
+            ("invalid value: integer `-5`, expected u8", "invalid value: integer, expected u8"),
+            ("invalid type: map, expected a string", "invalid type: map, expected a string"),
+            ("unknown field `modle`, expected one of `model`, `modes`", "unknown field `modle`, expected one of `model`, `modes`"),
+            ("unknown field `sk.1`, expected `model`", "unknown field `(name not shown)`, expected `model`"),
+            ("unknown field `a`, expected `b1`, expected `model`", "unknown field `(name not shown)`, expected `model`"),
+            ("missing field `name`", "missing field `name`"),
+            ("must be true or false", "must be true or false"),
+            ("something about sk-1", "a value of the wrong type"),
+        ] {
+            assert_eq!(serde_message(msg), shown, "{msg}");
+        }
+    }
+
+    #[test]
+    fn names_are_shown_unless_they_may_be_a_key() {
+        for name in ["to_de", "mail2", "E-Mail kurz", "Übersetzen", "keyboard_only_app_ids", ""] {
+            assert_eq!(shown_name(name), name);
+        }
+        for name in ["0123456789abcdefghij", "abcdefghijKLMNOPQRSTUV", "mail sk_ABCDEFGHIJKLMNOPQRST", "a`b", "a.b"] {
+            assert_eq!(shown_name(name), "(name not shown)", "{name}");
+        }
     }
 }

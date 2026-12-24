@@ -159,7 +159,7 @@ def validate_palette(c):
         if not r.strip():
             msg = "must not be empty"
         elif not (r.startswith("/") or r == "~" or r.startswith("~/")):
-            msg = f'must be an absolute path or start with ~/, got "{r}"'
+            msg = 'must be an absolute path or start with ~/'
         if msg:
             return f"palette.project_roots[{i}]: {msg}", f"palette.project_roots[{i}]"
     msg = search_url_error(p.get("web_search_url", ""))
@@ -176,7 +176,7 @@ def validate_palette(c):
     model = p.get("model", "").strip()
     ai = c["ai"]
     if p.get("enabled") and model and ai["provider"] == "anthropic" and not ai.get("endpoint") and not model.lower().startswith("claude-"):
-        return f"palette.model: \"{model}\" is not a Claude model: the Anthropic API only serves claude-… models", "palette.model"
+        return "palette.model: is not a Claude model: the Anthropic API only serves claude-… models", "palette.model"
     return None
 
 
@@ -208,7 +208,7 @@ def ping_address_error(address):
         return f"must be at most 253 characters, got {len(host)}"
     for label in host.split("."):
         if not (1 <= len(label) <= 63 and re.fullmatch(r"[A-Za-z0-9-]+", label) and not label.startswith("-") and not label.endswith("-")):
-            return f'must be an IP address or a host name (letters, digits and -, dot-separated), got "{address}"'
+            return 'must be an IP address or a host name (letters, digits and -, dot-separated)'
     return None
 
 
@@ -227,7 +227,7 @@ def validate_diagnose(c):
     elif any(ord(ch) < 32 or ord(ch) == 127 for ch in dirname):
         msg = "must not contain control characters"
     elif not (dirname.startswith("/") or dirname == "~" or dirname.startswith("~/")):
-        msg = f'must be an absolute path or start with ~/, got "{dirname}"'
+        msg = 'must be an absolute path or start with ~/'
     elif ".." in dirname.split("/"):
         msg = "must not contain .."
     if msg:
@@ -238,7 +238,7 @@ def validate_diagnose(c):
     for i, t in enumerate(targets):
         msg = ping_name_error(t["name"])
         if not msg and any(o["name"].lower() == t["name"].lower() for o in targets[:i]):
-            msg = f'duplicate target name "{t["name"]}"'
+            msg = "duplicate target name"
         if msg:
             return f"diagnose.ping_targets[{i}].name: {msg}", f"diagnose.ping_targets[{i}].name"
         msg = ping_address_error(t["address"])
@@ -247,7 +247,7 @@ def validate_diagnose(c):
     model = d.get("model", "").strip()
     ai = c["ai"]
     if d.get("enabled") and model and ai["provider"] == "anthropic" and not ai.get("endpoint") and not model.lower().startswith("claude-"):
-        return f"diagnose.model: \"{model}\" is not a Claude model: the Anthropic API only serves claude-… models", "diagnose.model"
+        return "diagnose.model: is not a Claude model: the Anthropic API only serves claude-… models", "diagnose.model"
     return None
 
 
@@ -264,7 +264,7 @@ def validate(c):
         if not model:
             return "ai.model: is required: this server has no default model, enter the name of one of its models", "ai.model"
         if ai["provider"] == "anthropic" and not ai.get("endpoint") and not model.lower().startswith("claude-"):
-            return f"ai.model: \"{model}\" is not a Claude model: the Anthropic API only serves claude-… models", "ai.model"
+            return "ai.model: is not a Claude model: the Anthropic API only serves claude-… models", "ai.model"
     # Textaktionen: dieselben Felder und Meldungen wie `Config::validate`
     a = c.get("actions", {})
     if not 1000 <= a.get("timeout_ms", 30000) <= 120000:
@@ -272,7 +272,7 @@ def validate(c):
     if not 100 <= a.get("max_chars", 8000) <= 30000:
         return f"actions.max_chars: must be between 100 and 30000, got {a['max_chars']}", "actions.max_chars"
     if a.get("secrets", "local_only") not in ("local_only", "block"):
-        return f"actions.secrets: must be one of local_only, block, got \"{a['secrets']}\"", "actions.secrets"
+        return "actions.secrets: must be one of local_only, block", "actions.secrets"
     for i, t in enumerate(a.get("terminal_classes", [])):
         if not t.strip():
             return f"actions.terminal_classes[{i}]: must not be empty", f"actions.terminal_classes[{i}]"
