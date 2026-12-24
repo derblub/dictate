@@ -67,8 +67,8 @@ resolves there.
 Two limits remain. The API key file must lie outside `$XDG_RUNTIME_DIR` (closed by `InaccessiblePaths=%t`), outside
 `/tmp` (`PrivateTmp`) and outside `~/.local/state/dictate` (hidden by `InaccessiblePaths=-%S/dictate` since the review of block
 10b-1, F3): a key that a secret manager places there (as some Home Manager modules do, also behind a symlink
-from `~/.config`) is unreadable for the program, which then reports `AI error: cannot read API key file …: Permission
-denied`. And abstract Unix sockets stay reachable: they belong to the network namespace, not to a path, so
+from `~/.config`) is unreadable for the program, which then reports `AI error: cannot read the file named in
+ai.api_key_file: Permission denied`. And abstract Unix sockets stay reachable: they belong to the network namespace, not to a path, so
 `InaccessiblePaths` does not cover them, and `PrivateNetwork` would take the provider away. Measured under the unit:
 `@/tmp/.X11-unix/X0` of Xwayland (or xwayland-satellite) accepts the connection (re-check of block 8, R1; whether the X
 server then accepts a client without a cookie was not tried against the real session). Using it needs code execution

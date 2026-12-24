@@ -982,7 +982,7 @@ fn input_and_context_never_reach_the_log(via: Via) {
     h.wait_until("Daemon bereit", || String::from_utf8_lossy(&LOG.lock().unwrap()).contains("daemon ready"));
     let log = String::from_utf8_lossy(&LOG.lock().unwrap()).to_string();
     assert!(log.contains("daemon ready"), "der Mitschnitt funktioniert nicht: {log}");
-    assert!(log.contains("pal ask with m1: launch_app"), "der KI-Pfad schreibt seine Zeile: {log}");
+    assert!(log.contains("pal ask: launch_app"), "der KI-Pfad schreibt seine Zeile: {log}");
     for marker in
         ["inputmarker-3", "title-marker-9", "wsname-marker-7", "outputmarker-6", "appidmarker", "pathmarker", "deskmarker", "bank statement", "answermarker-5"]
     {

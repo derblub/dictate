@@ -51,7 +51,7 @@ mod prompts;
 #[cfg(test)]
 mod tests;
 
-pub use cfg::{builtin_mode, call_timeout_ms, is_superseded_mode_prompt, AiCfg, BUILTIN_MODES};
+pub use cfg::{builtin_mode, call_timeout_ms, is_superseded_mode_prompt, mode_for_log, AiCfg, BUILTIN_MODES};
 pub use file::{ai_from_value, expand_modes, serde_message, shown_name, type_error, FieldError};
 pub use preset::{ai_preset, parse_endpoint, AiPreset, Endpoint, AI_PRESETS, ANTHROPIC_DEFAULT_MODEL, OLLAMA_DEFAULT_MODEL};
 pub use prompts::{
