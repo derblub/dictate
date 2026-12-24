@@ -28,6 +28,7 @@
 //! atomares Ersetzen und Modus 0600 kommen aus `config.rs` (dieselbe Logik wie im Daemon).
 
 use super::dto::Settings;
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 /// Fehler mit optionalem Feldpfad (`ai.timeout_ms`).
@@ -49,15 +50,21 @@ pub fn load(path: &Path) -> Result<Settings, String> {
 }
 
 /// Prüft mit der Validierung aus `config.rs` (gegenüber der bisher gespeicherten Datei, siehe
-/// `Config::validate_save`) und schreibt die Datei.
-pub fn save(path: &Path, s: &Settings) -> Result<(), FieldError> {
+/// `Config::from_request`) und schreibt die Datei. Only the sections that differ from `saved` are taken from `s`.
+pub fn save(path: &Path, saved: &Settings, s: &Settings) -> Result<(), FieldError> {
     use crate::config::Config;
     // Fehlt die Datei, gelten die Defaults; eine unlesbare Datei ist keine bekannte Konfiguration
     let current = Config::load_or_default(path).ok();
-    let cfg = Config::from_value(s.to_value())
-        .and_then(|c| c.validate_save(current.as_ref()).map(|()| c))
-        .and_then(|c| current.as_ref().map_or(Ok(()), |old| c.check_ours(old, path)).map(|()| c))
-        .map_err(|e| FieldError { field: (!e.field.is_empty()).then_some(e.field), msg: e.msg })?;
+    // what this window did not change is taken from the file as it is now
+    let wanted = match current.as_ref().map(Config::to_json) {
+        Some(Value::Object(mut now)) => {
+            now.extend(s.changes(saved));
+            Value::Object(now)
+        }
+        _ => s.to_value(),
+    };
+    let cfg =
+        Config::from_request(wanted, current.as_ref(), Some(path)).map_err(|e| FieldError { field: (!e.field.is_empty()).then_some(e.field), msg: e.msg })?;
     cfg.save(path).map_err(|e| FieldError { field: None, msg: format!("{e:#}") })
 }
 
@@ -70,6 +77,35 @@ mod tests {
     fn tmp(name: &str) -> TestPath {
         let dir = TestDir::new(&format!("gui-{name}"));
         TestPath { path: dir.join("config.toml"), _dir: dir }
+    }
+
+    /// [`super::save`] for a window that loaded the file as it is now.
+    fn save(path: &Path, s: &Settings) -> Result<(), FieldError> {
+        super::save(path, &load(path).unwrap_or_default(), s)
+    }
+
+    /// Another program changed the file after this window had loaded it: only the section that the user changed here is
+    /// written, and the settings in `ai.toml` neither come back old nor block saving.
+    #[test]
+    fn saving_puts_back_nothing_that_changed_meanwhile() {
+        let p = tmp("meanwhile");
+        std::fs::write(&p, "threads = 4\n[vocabulary]\nterms = [\"old\"]\n[ai]\nprovider = \"anthropic\"\n").unwrap();
+        let loaded = load(&p).unwrap();
+        std::fs::write(&p, "threads = 5\n[vocabulary]\nterms = [\"new\"]\n[ai]\nprovider = \"anthropic\"\n").unwrap();
+        let ai = p.with_file_name("ai.toml");
+        std::fs::write(&ai, "schema_version = 2\nprovider = \"openai\"\nmodel = \"m\"\n").unwrap();
+        let mut s = loaded.clone();
+        s.language = "en".into();
+        assert_eq!(s.changes(&loaded).keys().collect::<Vec<_>>(), ["language"]);
+        super::save(&p, &loaded, &s).unwrap();
+        let now = load(&p).unwrap();
+        assert_eq!((now.language.as_str(), now.threads, now.vocabulary.terms[0].as_str(), now.ai.provider.as_str()), ("en", 5, "new", "openai"));
+        assert!(std::fs::read_to_string(&ai).unwrap().contains("model = \"m\""));
+        // a change of the moved section is refused with the name of its file
+        let mut s = now.clone();
+        s.ai.model = "other".into();
+        let e = super::save(&p, &now, &s).unwrap_err();
+        assert!(e.field.as_deref() == Some("ai") && e.msg.contains("ai.toml"), "{e:?}");
     }
 
     #[test]

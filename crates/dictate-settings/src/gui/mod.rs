@@ -497,9 +497,9 @@ impl App {
         self.status = Status::None;
         if self.online {
             self.applying = true;
-            self.net.request(Tag::Apply, json!({"cmd":"set_config","config":self.edited.to_value()}));
+            self.net.request(Tag::Apply, json!({"cmd":"set_config","config":self.edited.changes(&self.saved)}));
         } else {
-            match store::save(&self.config_path, &self.edited) {
+            match store::save(&self.config_path, &self.saved, &self.edited) {
                 Ok(()) => {
                     self.saved = self.edited.clone();
                     self.status = Status::Ok("Saved to the config file. Applies on the next daemon start.".into());

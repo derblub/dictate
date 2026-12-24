@@ -1721,12 +1721,14 @@ Two pull requests: fixes (this section's first list), then the download of the P
 - **Rules:** never touch the real `~/.config/dictate/config.toml`; tests use `--config` and temporary directories.
 - **Preflight (24.12.2026): five pull requests, about 7,800 changed lines** (the four pages alone are 1,517 lines). The command
   comes after the windows: if a user could apply the migration earlier, the tool pages of `dictate-settings` would have no
-  file left that they may write. Until 12d nothing creates a new file, so `main` behaves as before after every merge.
+  file left that they may write. Nothing creates a new file on its own: from 12b-2 on a window does when its user saves, and
+  who never saves there keeps everything as before after every merge.
 
   | Part | Content | Lines, about |
   |---|---|---:|
   | 12a | File set and its rules, readers of the new files in all programs, `ai.toml` with the locked writer, `dictate.toml` in the daemon | 1,400 |
-  | 12b | Frame of the tool windows, shared AI page, `dictate-text settings`; the AI page leaves `dictate-settings` | 1,500 |
+  | 12b-1 | Dictation and `dictate-settings` get along with an `ai.toml` that another program changes | 400 |
+  | 12b-2 | Frame of the tool windows, shared AI page, `dictate-text settings`; the AI page leaves `dictate-settings` | 1,500 |
   | 12c | `dictate-actions settings`, `dictate-palette settings`, `dictate-diagnose settings`; their pages leave (about 1,200 lines only move) | 2,500 |
   | 12d | `dictate config migrate` (`--preview`, `--apply`, `--rollback`), preview and apply button in the settings window | 1,500 |
   | 12e | Tool sections opaque in `dictate-config`, `dictate-ui` and `dictate-settings` deny `dictate-ai-config` (planted-edge check) | 900 |
@@ -1761,10 +1763,21 @@ Two pull requests: fixes (this section's first list), then the download of the P
   describes files and writing. While no new file exists, dictation reads `config.toml` exactly as before, messages included.
   `set_config` refuses a changed setting of a tool that has its own file, with the name of the file.
 - **Left for the later parts:** (12b) dictation reads the mode names and limits of `ai.toml` only at start and on `reload`, so
-  a window that saves `ai.toml` sends `reload` to the daemon. (12b) A mode that `ai.toml` no longer has but a profile in
-  `dictate.toml` still names must not stop dictation. (12e) The same for a broken `ai.toml`: dictation should go on without
+  a window that saves `ai.toml` sends `reload` to the daemon. (12e) The same for a broken `ai.toml`: dictation should go on without
   AI modes. (12d) The lock files stay next to the settings; the rollback neither counts nor removes them. (12d) The scan for
   secrets covers comments and unknown keys too.
+- **12b, second preflight (24.12.2026):** about 1,900 lines, so it is two pull requests. 12b-1 comes first because each of its
+  points breaks at the moment a window writes `ai.toml` for the first time.
+- **12b-1, result (24.12.2026):** with an `ai.toml`, a profile may name a mode that is gone (the text stays as dictated, the page
+  Profiles says so), and a model of a tool that the new server does not offer blocks only a change of the AI settings, not the
+  saving of others; a mode or model chosen anew is checked as before. `dictate-settings` sends and saves only the sections
+  its user changed, so an open window never puts back an older state. With the old file alone nothing of this applies.
+- **For 12b-2:** `features.ai` ("dictation uses AI") is a key of dictation, so its switch stays in `dictate-settings` when the AI
+  page leaves, with a button that opens `dictate-text settings`. The frame and the shared AI page go into a crate of their own
+  and not into `dictate-egui-kit`: `dictate-settings` links the kit, and from 12e on it must link no AI crate. The window
+  reaches no provider and reads no key file: model list and test go to `dictate-text.sock`. A path of a key file that is no path (a
+  pasted key) is refused without being quoted. A change of the server names the tools whose own model it does not offer.
+- **For 12c:** `features.actions` moves to `actions.toml`, so `dictate-settings` must not send it inside `features` any more.
 
 ### Block 13: Unit hardening and packaging
 

@@ -929,7 +929,10 @@ impl Config {
         }
         let own = set.has(File::Dictate).then_some(File::Dictate);
         let composed = set.compose_with(Reader::Dictation, text.map(|t| (own, t))).map_err(anyhow::Error::msg)?;
-        Config::from_table(composed.doc).map_err(|e| {
+        // the window of a tool may remove a mode that a profile still names: dictation goes on, and an AI call with that mode
+        // answers that it is unknown
+        let elsewhere = composed.has(File::Ai);
+        Config::from_table(composed.doc, &|_| elsewhere).map_err(|e| {
             let home = e.downcast_ref::<ConfigError>().map_or_else(|| set.dictation_file(), |c| set.home_of(&c.field));
             e.context(format!("parsing {}", home.display()))
         })
@@ -943,20 +946,25 @@ impl Config {
     /// (so schrieb sie das Einstellungsfenster bis Oktober 2026), liest sich daher gleich; Einträge, die wortgleich
     /// der heutigen Vorgabe sind, entfallen beim nächsten Speichern.
     pub fn from_toml(s: &str) -> Result<Config> {
-        Config::from_table(dictate_config_files::parse(s).map_err(anyhow::Error::msg)?)
+        Config::from_table(dictate_config_files::parse(s).map_err(anyhow::Error::msg)?, &|_| false)
     }
 
-    fn from_table(v: toml::Table) -> Result<Config> {
+    /// `unknown_mode_ok`: whether this profile may name a mode that `[ai.modes]` does not have.
+    fn from_table(v: toml::Table, unknown_mode_ok: &dyn Fn(&ProfileCfg) -> bool) -> Result<Config> {
         let mut json = serde_json::to_value(v).context("converting TOML")?;
         expand_modes(&mut json)?;
-        Ok(Config::from_value(json)?)
+        Ok(Config::from_value_in(json, unknown_mode_ok)?)
     }
 
     /// Aus einem JSON-Wertebaum (`get_config`/`set_config`, TOML-Zwischenform nach [`expand_modes`]); fehlende
     /// Schlüssel gelten als Default, der alte Top-Level-Schlüssel `trailing_space` als Alias für
     /// `typing.trailing_space`. `ai.modes` ist hier die vollständige Liste der Modi; fehlende eingebaute Aktions-
     /// Prompts werden mit der Vorgabe ergänzt (Aktionen lassen sich nicht entfernen).
-    pub fn from_value(mut v: Value) -> Result<Config, ConfigError> {
+    pub fn from_value(v: Value) -> Result<Config, ConfigError> {
+        Config::from_value_in(v, &|_| false)
+    }
+
+    fn from_value_in(mut v: Value, unknown_mode_ok: &dyn Fn(&ProfileCfg) -> bool) -> Result<Config, ConfigError> {
         migrate_alias(&mut v);
         normalize_region(&mut v);
         fill_action_prompts(&mut v);
@@ -964,7 +972,7 @@ impl Config {
             // bei unbekannten Schlüsseln steht der Schlüssel selbst schon im Pfad
             ConfigError { field: shown_path(e.path()), msg: dictate_ai_config::serde_message(&e.inner().to_string()) }
         })?;
-        c.validate()?;
+        c.validate_in(unknown_mode_ok)?;
         Ok(c)
     }
 
@@ -975,6 +983,10 @@ impl Config {
 
     /// Prüft Wertebereiche und Querverweise; der Fehler nennt den Feldpfad.
     pub fn validate(&self) -> Result<(), ConfigError> {
+        self.validate_in(&|_| false)
+    }
+
+    fn validate_in(&self, unknown_mode_ok: &dyn Fn(&ProfileCfg) -> bool) -> Result<(), ConfigError> {
         fn range<T: PartialOrd + fmt::Display>(field: &str, v: T, lo: T, hi: T) -> Result<(), ConfigError> {
             if v < lo || v > hi {
                 return err(field, format!("must be between {lo} and {hi}, got {v}"));
@@ -1146,7 +1158,7 @@ impl Config {
             if !p.language.is_empty() && !lang_ok(&p.language) {
                 return err(at("language"), "must be empty, \"auto\" or a language code");
             }
-            if !p.ai_mode.is_empty() && !self.ai.modes.contains_key(&p.ai_mode) {
+            if !p.ai_mode.is_empty() && !self.ai.modes.contains_key(&p.ai_mode) && !unknown_mode_ok(p) {
                 return err(at("ai_mode"), "unknown mode (see [ai.modes])");
             }
             if p.model.chars().any(char::is_control) {
@@ -1210,6 +1222,10 @@ impl Config {
     /// `validate` prüft das nicht, weil es auch beim Laden läuft und eine ältere Datei weiter laden muss.
     pub fn validate_save(&self, current: Option<&Config>) -> Result<(), ConfigError> {
         self.validate_new()?;
+        self.validate_speech_models(current)
+    }
+
+    fn validate_speech_models(&self, current: Option<&Config>) -> Result<(), ConfigError> {
         let chosen = self.model_path();
         if !onnx_available() && is_parakeet_path(&chosen) && current.is_none_or(|c| c.model_path() != chosen) {
             return err("model", no_onnx_message());
@@ -1231,6 +1247,29 @@ impl Config {
             }
         }
         Ok(())
+    }
+
+    /// The settings `v` that a user wants to save to the configuration at `path` (`None`: nowhere), checked against the ones in
+    /// effect, `current` (`None`: unknown). Once `ai.toml` exists, the window of a tool changes it without dictation: a mode
+    /// that a profile names and a model that a tool uses may be missing there. That blocks only a change of these settings.
+    pub fn from_request(v: Value, current: Option<&Config>, path: Option<&Path>) -> Result<Config, ConfigError> {
+        let known = current.filter(|_| path.is_some_and(|p| ConfigSet::of(p).has(File::Ai)));
+        let c = Config::from_value_in(v, &|p| known.is_some_and(|k| k.profiles.iter().any(|old| old.name == p.name && old.ai_mode == p.ai_mode)))?;
+        if known.is_some_and(|k| k.ai_choices() == c.ai_choices()) {
+            c.validate_speech_models(current)?;
+        } else {
+            c.validate_save(current)?;
+        }
+        if let (Some(current), Some(path)) = (current, path) {
+            c.check_ours(current, path)?;
+        }
+        Ok(c)
+    }
+
+    /// Everything that [`Config::validate_new`] looks at.
+    fn ai_choices(&self) -> impl PartialEq + '_ {
+        let on = (self.features.ai, self.features.actions, self.palette.enabled, self.diagnose.enabled);
+        (on, &self.ai, &self.actions.model, &self.palette.model, &self.diagnose.model)
     }
 
     /// Profil für die `app_id` `app`: das erste mit passender `match_class`, sonst das Profil `default`, sonst keins.

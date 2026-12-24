@@ -34,7 +34,7 @@ use daemon_common::Harness;
 use dictate::config::Config;
 use dictate_config_files::{ConfigSet, File};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Settings that differ from the defaults in every section (synthetic).
 fn rich() -> Config {
@@ -203,4 +203,43 @@ fn a_running_daemon_follows_the_files_and_refuses_the_settings_of_a_tool() {
         assert!(r["error"].as_str().unwrap().contains(file), "{r}");
     }
     assert_eq!(files(base.parent().unwrap()), before);
+}
+
+/// The window of a tool changed `ai.toml` on its own: a mode that a profile still names is gone, and the text actions keep a
+/// model that the new server does not offer. Dictation goes on, and other settings can still be saved.
+#[test]
+fn a_change_of_the_ai_file_never_blocks_dictation() {
+    let mut c = Config::default();
+    c.profiles.push(dictate::config::ProfileCfg { name: "mail".into(), ai_mode: "gone".into(), ..Default::default() });
+    c.features.ai = true;
+    c.features.actions = true;
+    c.ai.modes.insert("gone".into(), "Do it.".into());
+    c.actions.model = "qwen2.5:7b-instruct".into();
+    let h = Harness::start_with_file(c.clone());
+    let base = PathBuf::from(h.req(r#"{"cmd":"get_config"}"#)["path"].as_str().unwrap());
+    c.save(&base).unwrap();
+    std::fs::write(ConfigSet::of(&base).path(File::Ai).unwrap(), "schema_version = 2\npreset = \"anthropic\"\nprovider = \"anthropic\"\n").unwrap();
+
+    let r = h.req(r#"{"cmd":"reload"}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    let r = h.req(r#"{"cmd":"set_config","config":{"threads":7}}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    let back = Config::load(Some(&base)).unwrap();
+    assert_eq!((back.threads, back.profiles[0].ai_mode.as_str(), back.ai.provider.as_str()), (7, "gone", "anthropic"));
+
+    // what is chosen anew is still checked
+    let r = h.req(r#"{"cmd":"set_config","config":{"actions":{"model":"llama3.1:8b"}}}"#);
+    assert_eq!((r["ok"].as_bool(), r["field"].as_str()), (Some(false), Some("actions.model")), "{r}");
+    let r = h.req(r#"{"cmd":"set_config","config":{"profiles":[{"name":"mail","match_class":[],"ai_mode":"other"}]}}"#);
+    assert_eq!((r["ok"].as_bool(), r["field"].as_str()), (Some(false), Some("profiles[0].ai_mode")), "{r}");
+}
+
+/// With the old file alone an unknown mode stays the error it always was.
+#[test]
+fn an_unknown_mode_in_the_old_file_is_still_an_error() {
+    let dir = daemon_common::temp_dir();
+    let base = dir.path().join("config.toml");
+    std::fs::write(&base, "[[profiles]]\nname = \"mail\"\nai_mode = \"gone\"\n").unwrap();
+    let e = format!("{:#}", Config::load(Some(&base)).unwrap_err());
+    assert!(e.contains("profiles[0].ai_mode: unknown mode"), "{e}");
 }

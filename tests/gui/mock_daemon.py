@@ -12,6 +12,8 @@ import hashlib, ipaddress, json, os, re, socket, sys, threading, time, http.serv
 
 sock_path, log_path = sys.argv[1], sys.argv[2]
 http_port = int(sys.argv[3]) if len(sys.argv) > 3 else 18765
+# The window looks for the new files next to this path (block 12), so it lies in the harness, never in the real ~/.config
+config_path = os.path.join(os.environ["XDG_CONFIG_HOME"], "dictate", "config.toml")
 
 BLOB = (b"dictate-test-model" * 1000) * 700  # ca. 12,6 MB
 BLOB_SHA = hashlib.sha256(BLOB).hexdigest()
@@ -299,16 +301,18 @@ def handle_cmd(conn, req):
     global config
     cmd = req.get("cmd")
     if cmd == "get_config":
-        return {"ok": True, "config": config, "path": os.path.expanduser("~/.config/dictate/config.toml"), "schema": 2}
+        return {"ok": True, "config": config, "path": config_path, "schema": 2}
     if cmd == "set_config":
         log({"cmd": "set_config", "config": req["config"]})
-        bad = validate(req["config"])
+        # as the daemon: the request replaces only the sections it names
+        wanted = {**config, **req["config"]}
+        bad = validate(wanted)
         # was der Mock geantwortet hat, damit Tests (diagnose.sh) die Ablehnung eines Feldes prüfen können
         log({"cmd": "set_config_result", "ok": not bad, "field": bad[1] if bad else ""})
         if bad:
             return {"ok": False, "error": bad[0], "field": bad[1]}
-        reload = "model" if any(req["config"][k] != config[k] for k in ("model", "language", "threads", "vad_model")) else "live"
-        config = req["config"]
+        reload = "model" if any(wanted[k] != config[k] for k in ("model", "language", "threads", "vad_model")) else "live"
+        config = wanted
         for s in list(subs):
             send(s, {"event": "overlay", "overlay": config["overlay"]})
         return {"ok": True, "reload": reload}
