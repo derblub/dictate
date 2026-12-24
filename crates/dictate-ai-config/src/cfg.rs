@@ -94,9 +94,9 @@ pub fn contains_key(s: &str) -> bool {
         s.match_indices(prefix).any(|(at, _)| {
             let rest = &s[at + prefix.len()..];
             let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))).unwrap_or(rest.len());
-            // "/mnt/disk-0123456789abcdef": in a word that ends in "sk", only small and capital letters together make it a key
-            let up_to_sk = s[..at + 2].to_ascii_lowercase();
-            let word = prefix.starts_with("sk-") && ["task", "mask", "flask", "desk", "disk", "risk", "kiosk"].iter().any(|w| up_to_sk.ends_with(w));
+            // "/mnt/disk-0123456789abcdef": in a whole word that ends in "sk", only small and capital letters together make it a key
+            let before = s[..at].rsplit(|c: char| !c.is_alphabetic()).next().unwrap_or_default().to_ascii_lowercase();
+            let word = prefix.starts_with("sk-") && ["ta", "subta", "ma", "fla", "de", "helpde", "di", "ramdi", "ri", "kio"].contains(&before.as_str());
             rest[..end].split(['-', '_']).any(|part| {
                 let both = part.bytes().any(|c| c.is_ascii_lowercase()) && part.bytes().any(|c| c.is_ascii_uppercase());
                 random(part, min) && (!word || both)

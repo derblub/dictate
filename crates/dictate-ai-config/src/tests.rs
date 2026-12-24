@@ -194,6 +194,8 @@ fn a_key_next_to_a_path_is_no_path() {
         for with in [
             format!("/run/openai{key}"),
             format!("~/.config/openai/key{key}"),
+            format!("~/keys/claude{key}"),
+            format!("~/secrets/data{key}"),
             format!("/run/openai {key}"),
             format!("/run/secrets/{key}"),
             format!("~/{key}"),
