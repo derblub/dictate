@@ -30,6 +30,7 @@
 //! are one unit: merged field by field, the key of one provider could end up at the address of another.
 
 use crate::own::{self, short, Values};
+use crate::parts::shown_model;
 use dictate_ai_config::{ai_preset, builtin_mode, is_key_path, shown_name, AiCfg, FieldError, BUILTIN_MODES};
 use std::collections::BTreeSet;
 
@@ -285,7 +286,7 @@ impl Form {
         let changes = self.changes(disk);
         // the file of the tool holds no key file, so its model can be saved whatever stands there
         if changes.iter().any(|u| !u.is_own()) && (self.key_hidden || !is_key_path(&self.api_key_file)) {
-            return err("ai.api_key_file", "must be the path of a file, starting with / or ~/, not the key itself");
+            return err("ai.api_key_file", "must be only the path of a file, starting with / or ~/, without the key itself");
         }
         let cfg = self.cfg();
         cfg.check()?;
@@ -318,16 +319,16 @@ impl Form {
                 let name = ai_preset(&self.preset).map_or("Custom", |p| p.name);
                 let address = cfg.resolved().1;
                 let address = address.split(['?', '#']).next().unwrap_or_default();
-                format!("{name}, {address}, model {}, key file {key}", or(cfg.effective_model(), "not set"))
+                format!("{name}, {address}, model {}, key file {key}", shown_model(cfg.effective_model(), "not set"))
             }
             Unit::Timeout => format!("{} ms", self.timeout_ms),
             Unit::DefaultMode => or(&self.default_mode, "None"),
             Unit::Formality => self.formality.clone(),
-            Unit::OwnModel => or(&self.own_model, "the model of ai.toml"),
+            Unit::OwnModel => shown_model(&self.own_model, "the model of ai.toml").into(),
             Unit::Own(key) => own::summary(self.own.get(key)),
             Unit::Mode(n) => match self.mode(n) {
                 None => "removed".into(),
-                Some(m) => format!("{}, model {}", short(&m.prompt), or(&m.model, "as above")),
+                Some(m) => format!("{}, model {}", short(&m.prompt), shown_model(&m.model, "as above")),
             },
         }
     }

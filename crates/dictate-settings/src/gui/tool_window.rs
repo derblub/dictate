@@ -120,9 +120,10 @@ impl ToolWindow {
         self.open
     }
 
-    /// Opens the window for the files next to `config`. `closed` is called from another thread when it is closed, with whether
+    /// Opens the window for the files next to `config`. It tells the dictation at `sock`, the one of this window, to read what it
+    /// saves; without the name it would tell none if the files are not those of the session. `closed` is called from another thread when it is closed, with whether
     /// it ended without an error.
-    pub fn open(&mut self, config: &Path, closed: impl FnOnce(bool) + Send + 'static) {
+    pub fn open(&mut self, config: &Path, sock: &Path, closed: impl FnOnce(bool) + Send + 'static) {
         self.look();
         self.failed = None;
         if self.open || self.missing.is_some() {
@@ -135,7 +136,9 @@ impl ToolWindow {
             self.failed = Some(format!("{m} {} settings --config PATH.", self.tool.program()));
             return;
         }
-        let child = Command::new(&program).args(["settings", "--config"]).arg(config).stdin(Stdio::null()).stdout(Stdio::null()).spawn();
+        let sock = std::path::absolute(sock).unwrap_or_else(|_| sock.to_path_buf());
+        let child =
+            Command::new(&program).args(["settings", "--config"]).arg(config).env("DICTATE_SOCKET", sock).stdin(Stdio::null()).stdout(Stdio::null()).spawn();
         match child {
             Err(e) => self.failed = Some(format!("Cannot start {}: {e}", program.display())),
             Ok(mut child) => {
@@ -185,7 +188,7 @@ mod tests {
         w.look();
         let real = std::fs::canonicalize(&real).unwrap();
         assert!(w.problem().unwrap().starts_with(&format!("dictate-text-settings is missing in {}.", real.display())), "{:?}", w.problem());
-        w.open(Path::new("/x/config.toml"), |_| panic!("nothing was started"));
+        w.open(Path::new("/x/config.toml"), Path::new("/run/control.sock"), |_| panic!("nothing was started"));
         assert!(!w.is_open());
         program(&real.join(WINDOW), "");
         w.look();
@@ -195,22 +198,27 @@ mod tests {
         assert!(other.problem().unwrap().starts_with("dictate-actions is not installed"));
     }
 
-    /// The program gets the configuration of this window, one runs at a time, and one that fails is reported.
+    /// The program gets the configuration of this window and the socket of its dictation, to which it sends `reload`; one runs at
+    /// a time, and one that fails is reported.
     #[test]
     fn the_window_opens_once_for_the_same_configuration() {
         let dir = TestDir::new("dictate-ai-window-open");
         program(&dir.join(WINDOW), "");
-        program(&dir.join("dictate-text"), "#!/bin/sh\nprintf '%s\\n' \"$@\" >>\"$0.args\"\nwhile [ ! -e \"$0.end\" ]; do sleep 0.02; done\nexit 1\n");
+        program(
+            &dir.join("dictate-text"),
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" \"$DICTATE_SOCKET\" >>\"$0.args\"\nwhile [ ! -e \"$0.end\" ]; do sleep 0.02; done\nexit 1\n",
+        );
         let mut w = ToolWindow::new(Tool::Text, Programs::with_dirs([dir.to_path_buf()]));
-        w.open(Path::new("config.toml"), |_| panic!("nothing was started"));
+        let sock = Path::new("/run y/control.sock");
+        w.open(Path::new("config.toml"), sock, |_| panic!("nothing was started"));
         assert!(w.problem().unwrap().contains("--config PATH"));
         let (tx, rx) = channel();
-        w.open(Path::new("/x y/config.toml"), move |ok| tx.send(ok).unwrap());
+        w.open(Path::new("/x y/config.toml"), sock, move |ok| tx.send(ok).unwrap());
         assert!(w.is_open() && w.problem().is_none());
-        w.open(Path::new("/x y/config.toml"), |_| panic!("a second window was started"));
+        w.open(Path::new("/x y/config.toml"), sock, |_| panic!("a second window was started"));
         std::fs::write(dir.join("dictate-text.end"), "").unwrap();
         let ok = rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("dictate-text.args")).unwrap(), "settings\n--config\n/x y/config.toml\n");
+        assert_eq!(std::fs::read_to_string(dir.join("dictate-text.args")).unwrap(), "settings\n--config\n/x y/config.toml\n/run y/control.sock\n");
         w.closed(ok);
         assert!(!w.is_open() && w.problem().unwrap().contains("ended with an error"));
     }

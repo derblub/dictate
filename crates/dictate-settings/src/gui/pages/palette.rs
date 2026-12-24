@@ -158,7 +158,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let mut set_confirm = None;
 
     let ai = &app.edited.ai;
-    let (host, cloud, ai_model) = (ai.host(), ai.is_cloud(), ai.effective_model());
+    let (host, cloud, ai_model) = (ai.host(), ai.is_cloud(), ai.shown_model());
     let model_note = ai.model_note(&app.edited.palette.model);
     let p = &mut app.edited.palette;
 

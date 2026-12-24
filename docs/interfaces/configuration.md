@@ -59,15 +59,19 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   the file knows this also without the mark (a file made by hand); the programs then use the old section, and the window says that.
 - A window writes a mode only where it differs from the built-in ones, keeps comments, and refuses an `api_key_file` that is
   no path (it may be the key), also one that comes from the old file. While it is typed, everything but a path and its beginning
-  is shown as dots, and a refused save takes it out of the field. A key that begins with `/`
-  cannot be told from a path.
+  is shown as dots, and a refused save takes it out of the field. A key next to a
+  path (pasted without selecting the path first) counts as a key if it begins like the keys of Anthropic, OpenAI, OpenRouter,
+  DeepSeek, Google, Groq, xAI or Hugging Face and has a long random part. A file whose name is made like that has to be renamed.
 - An `endpoint` with `?` or `#` is refused when it is saved and when it is used: what stands behind it can be a key, and it would come
   before the path of the request. A file that has one still loads, so dictation without AI goes on. It stops only a change of the
   address itself, and in `dictate-text settings` one of the server, never another setting.
-- What cannot be told from a wrong entry: a key that begins with `~/` looks like a path as well. **A key in the field "Model" stays
-  readable there, is saved in `ai.toml` and is sent to the provider as the name of the model.** Whoever has done that puts another
-  model there and makes a new key.
-- The field of the key file gives a key to neither the clipboard nor PRIMARY, and undo does not bring it back. A path can be copied.
+- A model that begins like such a key is refused when it is saved and when it is used, so it is no longer sent to the provider. The
+  field "Model" says so at once, but the key stays readable there. A file that has one still loads, and it stops only a change of
+  the model itself (in `dictate-text settings` one of the server). Whoever has saved a key there makes a new one.
+- What cannot be told from a right entry: a key without a known beginning (Mistral, an own server) behind `/` or `~/` or in the
+  field "Model", and the first or last characters of a key alone, as while it is typed behind a path or deleted.
+- With these exceptions the field of the key file gives a key to neither the clipboard nor PRIMARY, and undo does not bring it
+  back. A path can be copied.
 - After saving `ai.toml` the window sends `reload` to dictation, which reads the mode names and limits only then. It opens a
   configuration file with another name than `config.toml` for reading only.
 - `config.toml` is written by dictation only, as before and without this lock. A section whose settings stand in a new file
@@ -76,7 +80,9 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   stays as dictated), and a model of a tool that the server does not offer blocks only a change of the AI settings.
 - `dictate-settings` changes no AI setting: its page AI has the switch `features.ai`, shows server, model and default mode, and
   opens `dictate-text settings`. When it gets the focus again it takes over what has changed meanwhile (from dictation, or from the
-  files without one); what its user has not saved yet stays, and a file that is gone changes nothing in the window.
+  files without one). A section with changes that are not saved yet stays as it is, also with rows that are only half filled in;
+  the save keeps what has changed elsewhere in it. A file that is gone changes nothing in the window. A model that looks like an
+  API key is not shown. The window of a tool sends `reload` to the dictation that `dictate-settings` is connected to.
 - The window of a tool checks its file with the reader of the tool itself (`dictate-tool-config`), so it saves nothing that the
   program would refuse. A key of its file that the window does not know stops the save, as it stops the program.
 - `dictate-settings` changes no setting of the text actions but `terminal_classes`, which belongs to dictation. When it

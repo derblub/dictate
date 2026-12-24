@@ -256,6 +256,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
         let hint = match (default_model.as_str(), claude_server) {
             ("", _) => "Empty uses the model of the AI settings, which is not set yet.".to_string(),
+            (m, _) if dictate_ai_config::is_key_model(m) => "Empty uses the model of the AI settings (not shown, it looks like an API key).".to_string(),
             (m, true) => format!("Empty uses {m}: the default for a Claude server, because the report is long."),
             (m, false) => format!("Empty uses {m}, the model of the AI settings."),
         };
