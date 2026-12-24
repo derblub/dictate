@@ -132,7 +132,7 @@ ln -s "$(command -v fc-match)" "$bare/fc-match"
 export GUI_PALETTE=dark
 gui_fixtures
 if gui_start -- /usr/bin/env PATH="$bare" "$bare/dictate-settings" --page tools; then
-    for tool in actions palette; do
+    for tool in actions palette diagnose; do
         check "the page names the program that is missing: dictate-$tool" '[[ $(gui_spot "$tool.open.problem") == *visible ]]'
     done
     gclick_id actions.open

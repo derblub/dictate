@@ -20,7 +20,7 @@ shot i-audio-level
 gclick_id nav:profiles
 gclick_id profiles.add
 gclick_id profiles.model
-gtype -a " "
+gtype " "
 gclick_id apply # Fehler erwartet (ein Modell nur aus Leerzeichen)
 sleep 1
 shot i-profiles-error

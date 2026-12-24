@@ -86,6 +86,17 @@ fn the_file_holds_what_differs() {
     }
 }
 
+/// The palette reads the switch of the diagnosis: it sees what is saved here.
+#[test]
+fn the_palette_sees_what_is_saved() {
+    let (dir, mut w) = window("others", OLD);
+    let palette = || dictate_tool_config::palette::Config::load(&dir.join("config.toml")).unwrap();
+    assert!(palette().diagnose.enabled);
+    w.set("enabled", json!(false));
+    assert!(w.save().is_ok());
+    assert!(!palette().diagnose.enabled && palette().palette.project_depth == 3);
+}
+
 /// Mistakes stand at their field while they are typed, in the words of the program. A target that was just added is none yet.
 #[test]
 fn a_mistake_is_shown_while_it_is_typed_and_never_saved() {
