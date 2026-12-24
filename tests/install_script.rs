@@ -113,5 +113,5 @@ fn arguments_after_the_separator_reach_every_command() {
         Command::new("bash").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/install.sh")).args(["--dry-run", "--", "--root", "/nowhere"]).output().unwrap();
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
-    assert_eq!(text.lines().filter(|l| l.ends_with("--root /nowhere ") || l.ends_with("--root /nowhere")).count(), 13, "{text}");
+    assert_eq!(text.lines().filter(|l| l.ends_with("--root /nowhere ") || l.ends_with("--root /nowhere")).count(), 15, "{text}");
 }
