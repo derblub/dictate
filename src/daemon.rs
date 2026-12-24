@@ -789,7 +789,7 @@ struct Worker {
     ai_cancel: CancelFlag,
     /// Where AI rewriting goes: the socket of `dictate-text`, the program for AI rewriting (phase 1, block 8), or why not
     text: crate::text_tool::Target,
-    /// The [`ai_notice`] that a dictation has already come with
+    /// The [`ai_notice`] that a dictation has already shown
     ai_notice_told: Option<String>,
 }
 
@@ -1345,8 +1345,8 @@ impl Worker {
         let mut out = crate::pipeline::process_with(&self.cfg, raw, app, last.as_ref(), Some(&self.ai_cancel), &self.text);
         // without the AI settings no mode is left that would ask for a correction, so the first dictation says why, once
         let notice = ai_notice(&self.cfg).cloned();
-        if notice.is_some() && notice != self.ai_notice_told && !raw.trim().is_empty() {
-            out.error = out.error.or_else(|| notice.clone());
+        if notice.is_some() && notice != self.ai_notice_told && out.error.is_none() && !raw.trim().is_empty() {
+            out.error = notice.clone();
             self.ai_notice_told = notice;
         }
         (out.text, out.keys, out.error)
