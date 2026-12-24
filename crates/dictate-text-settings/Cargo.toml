@@ -13,4 +13,6 @@ publish = false
 [dependencies]
 dictate-config-files = { path = "../dictate-config-files" }
 dictate-guard = { path = "../dictate-guard" }
+# no core dump of the window
+dictate-socket = { path = "../dictate-socket" }
 dictate-tool-window = { path = "../dictate-tool-window" }
