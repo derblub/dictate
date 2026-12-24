@@ -38,6 +38,10 @@ pub fn window_for(argv: &[OsString], exe: &Path) -> Option<Result<(PathBuf, Vec<
     if first != "settings" {
         return None;
     }
+    if !exe.is_absolute() {
+        // a bare name would be looked up in PATH
+        return Some(Err("cannot find out where this program is (/proc), and so not the window next to it"));
+    }
     Some(match rest {
         [] => Ok((exe.with_file_name("dictate-text-settings"), Vec::new())),
         [flag, _] if flag == "--config" => Ok((exe.with_file_name("dictate-text-settings"), rest.to_vec())),

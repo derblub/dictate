@@ -203,7 +203,9 @@ pub fn key_state(path: &str) -> Option<String> {
         Ok(m) if !m.is_file() => "This is not a regular file.".into(),
         Ok(m) if m.len() == 0 => "No key is set: the file is empty.".into(),
         Ok(m) if m.mode() & 0o077 != 0 => format!("Others can access this file (mode {:03o}), so the key is not used. Run chmod 600.", m.mode() & 0o777),
-        Ok(_) => "A key is set.".into(),
+        Ok(m) if m.uid() != dictate_socket::own_uid() || m.mode() & 0o400 == 0 => "This file cannot be read.".into(),
+        // what is in it is not known
+        Ok(_) => "The file is there and private.".into(),
     })
 }
 
