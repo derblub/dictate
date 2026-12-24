@@ -81,8 +81,8 @@ switch `features.actions`, the language of dictation `language` (the default ans
 `palette.model` (once `palette.toml` exists, the palette's two sources use the model of the text actions instead) and the
 section `[ai]`. `[ai]` is read with the same function as `dictate-text` reads it
 (`dictate_ai::ai_from_value`: the file form of the modes, the checks of the section); for the other keys the defaults,
-bounds and messages are those of dictation (`tests/actions_config_agreement.rs` reads sample files with both). The
-settings window writes `config.toml` through the daemon as before, so every section has one writer. A file the program
+bounds and messages are those of dictation (`tests/actions_config_agreement.rs` reads sample files with both). `dictate-actions settings` changes the settings (see [The settings window](#the-settings-window)); dictation writes only the
+switch and the section of a `config.toml` that already has them, unchanged. A file the program
 cannot read gives the error `configuration: <file>: <field>: <message>`; the messages never quote a key, an endpoint or
 a value of the wrong type. The key is read from `api_key_file` for each call, by this program only, and goes only to
 the provider.
@@ -92,7 +92,7 @@ at start and on `reload`: a file made invalid by hand leaves the daemon on its o
 every text action answers `configuration: …` until the file is fixed; and a hand edit of `[actions]` takes effect at the
 next request. The service enforces the configured timeout. The panel waits up to 125 seconds for a run
 (the maximum setting plus five seconds).
-Changes through the settings window have neither effect: the daemon writes the file at once, as a whole.
+The settings window has neither effect: it checks like the program and replaces `actions.toml` in one step.
 
 Dictation and the program must read the same file, as for `dictate-text`:
 
@@ -104,6 +104,18 @@ Dictation and the program must read the same file, as for `dictate-text`:
   configuration file.
 - With `DICTATE_ACTIONS_SOCKET`, the caller names an instance of its own: `dictate-actions serve --config FILE --socket
   PATH` together with `DICTATE_ACTIONS_SOCKET=PATH dictate daemon --config FILE`.
+
+## The settings window
+
+`dictate-actions settings [--config PATH]` replaces itself with the program `dictate-actions-settings`, which stands next to it,
+because `dictate-actions` links no UI. It works as the window of `dictate-text` ([text.md](text.md#the-settings-window)), with
+two pages:
+
+- "Text actions" edits `actions.toml`: the switch, the model of the actions and every other key of `[actions]` but
+  `terminal_classes`, which belongs to dictation. The first save fills the file from the section of `config.toml`, which stays
+  unchanged; until then nothing is written. The next request of the panel uses the new settings, nothing has to be told to
+  `dictate-actions`.
+- "AI" edits the shared `ai.toml`. Its model list and its test go to `dictate-text`; without it only these two are missing.
 
 ## Dictation's side
 
@@ -170,7 +182,7 @@ server by its tests (`panel_link/tests.rs`); the tests of the program and of dic
 | `panel_open` | `kind` (`actions`; the command palette's window uses `palette`, see [palette.md](palette.md#the-panel-session-on-uisock); the window of the diagnosis `diagnose`, see [diagnose.md](diagnose.md#the-window-and-the-overlay)), `secret` | `session`, `source`, `lock_off`. For palette launches also `handoff`, `window`, `app`, `preselect` |
 | `read` | none | `source` (`selection`, `clipboard` or `question`), `text` |
 | `chosen` | none | nothing. Record the first successful palette action after reading |
-| `settings` | none | nothing. Open the Actions page via the overlay |
+| `settings` | none | nothing. The overlay opens `dictate-settings --page actions`, which is the page Tools with the button for the settings window |
 | `replace` | `window` (the niri id of the window that had the focus when the panel opened), `text` | nothing |
 | `copy` | `text` | nothing |
 | `close` | none | nothing; the overlay hangs up |

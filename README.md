@@ -174,7 +174,7 @@ the architecture before building, for example `CMAKE_CUDA_ARCHITECTURES=86` for 
 ### From source
 
 ```bash
-scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey, dictate-settings, dictate-text, dictate-text-settings, dictate-actions, dictate-actions-panel, dictate-palette, dictate-palette-panel, dictate-diagnose, dictate-diagnose-panel and dictate-model-download to ~/.cargo/bin
+scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey, dictate-settings, dictate-text, dictate-text-settings, dictate-actions, dictate-actions-settings, dictate-actions-panel, dictate-palette, dictate-palette-panel, dictate-diagnose, dictate-diagnose-panel and dictate-model-download to ~/.cargo/bin
 
 cp systemd/dictate.service systemd/dictate-ui.service ~/.config/systemd/user/
 systemctl --user enable --now dictate.service dictate-ui.service
@@ -518,14 +518,15 @@ gets at least 20 s instead of `ai.timeout_ms`.
 
 ## Text actions on the selection
 
-Off by default; turn on under Settings › Actions (`features.actions = true`). The actions run in a separate program,
+Off by default; turn on in the window of `dictate-actions settings`, which Settings › Tools opens too (`features.actions = true` in `config.toml`). The actions run in a separate program,
 `dictate-actions`, which starts on first use through its socket unit (`systemctl --user enable --now
 dictate-actions.socket`; from source, copy `systemd/dictate-actions.socket` and `systemd/dictate-actions.service` to
 `~/.config/systemd/user/` first). Like `dictate-text`, only it reads the API key file for them and talks to the
 provider, sees the home directory read-only and cannot write anywhere; without it the panel says that `dictate-actions`
 is not installed, not enabled or not running, and names the command that fixes it. A daemon started with
 `--config FILE` reaches it only through an instance of its own, as for [AI post-processing](#ai-post-processing):
-`dictate-actions serve --config FILE --socket PATH` and `DICTATE_ACTIONS_SOCKET=PATH` for the daemon and overlay. Select text,
+`dictate-actions serve --config FILE --socket PATH` and `DICTATE_ACTIONS_SOCKET=PATH` for the daemon and overlay. `dictate-actions settings` saves to
+`~/.config/dictate/actions.toml`; as with the AI settings, `config.toml` stays as it is, and nothing changes until you save there. Select text,
 then press `Mod+I` or run `dictate-actions open`. The separate `dictate-actions-panel` window (`dictate-panel`, a floating window that takes the focus) shows length and source, the target ("Sends to
 <host> when you pick an action" for a cloud server, otherwise "Runs on <host>"), the first lines and the actions in
 two groups: **Answer in this panel** (`e` Explain, `a` Analyze error, `c` Explain code) and **Replace the selection**
@@ -873,7 +874,8 @@ The settings window has one page per area:
 | Vocabulary | terms and replacements |
 | Profiles | rules per application, including the model per profile (since the next release) |
 | AI | whether dictation uses AI, and the way to the [AI settings](#ai-post-processing) (server, model, modes and prompts) |
-| Actions, Palette, Diagnose | text actions, command palette and Linux diagnosis |
+| Tools | the way to the settings of the [text actions](#text-actions-on-the-selection), and the list of terminals |
+| Palette, Diagnose | command palette and Linux diagnosis |
 | History | the list of dictations, search, retention |
 | About | who made dictate and a support link |
 
@@ -905,7 +907,8 @@ therefore raises the speech level of each recording to about −20 dBFS before V
 `max_gain_db` (Settings › Audio › "Boost quiet input up to"). Loud audio is never lowered, pure noise never raised;
 the system volume of the microphone stays untouched. Details and measurements in `crates/dictate-core/src/gain.rs`.
 
-Text actions, `[actions]`:
+Text actions, `[actions]` (once you have saved in `dictate-actions settings`: `actions.toml`, with `enabled` for the switch, the model under `[ai]`,
+and without `terminal_classes`, which stays with dictation):
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -970,7 +973,8 @@ background with `opacity`, default 0.8; `false`: opaque).
 | `dictate-ui paste-last` | pastes the last dictation again (`Mod+Alt+E`, see [Output](#output)) |
 | `dictate-hotkey hold`, `toggle` | the lightweight client (no GTK) that the recording shortcuts in `dictate-binds.kdl` start |
 | `dictate-text settings` | the AI settings that all tools share, and the model for dictated text only (`--config FILE` for another `config.toml`), see [AI post-processing](#ai-post-processing) |
-| `dictate-settings [--page NAME]` | the settings window, optionally on one page: `general`, `audio`, `model`, `recognition`, `overlay`, `voice`, `vocabulary`, `profiles`, `ai`, `actions`, `palette`, `diagnose`, `history` or `about` |
+| `dictate-actions settings` | the settings of the text actions, and the shared AI settings (`--config FILE` as above), see [Text actions](#text-actions-on-the-selection) |
+| `dictate-settings [--page NAME]` | the settings window, optionally on one page: `general`, `audio`, `model`, `recognition`, `overlay`, `voice`, `vocabulary`, `profiles`, `ai`, `tools`, `palette`, `diagnose`, `history` or `about` |
 
 Environment variables:
 
@@ -1162,8 +1166,8 @@ leaving about 120 MB of CUDA context and about 0.2 % CPU from the CUDA driver th
 - `dictate-hotkey` is the small client (no GTK) that the recording shortcuts start; `dictate-ui hold`, `toggle` and the
   other subcommands talk to the running `dictate-ui` the same way.
 - `dictate-settings` is the settings window (egui); it also talks to the daemon only through the socket.
-- `dictate-text-settings` is the window that `dictate-text settings` opens (egui). It never opens the key file and
-  reaches no provider.
+- `dictate-text-settings` and `dictate-actions-settings` are the windows that `dictate-text settings` and `dictate-actions settings` open
+  (egui). They never open the key file and reach no provider.
 - `dictate-text` (AI post-processing), `dictate-actions` (text actions and the palette's `?question`) and
   `dictate-palette` (the command palette) are small programs that start on demand through their socket units. For
   AI post-processing, text actions and the palette they alone read the API key file and reach the AI provider, in a

@@ -18,7 +18,7 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
   Modellprüfung nur beim Speichern (`Config::validate_new`), nie beim Laden.
 - Seit Block 12 kann jede Einstellung in einer eigenen Datei stehen (`dictate.toml`, `ai.toml`, eine je Werkzeug;
   [configuration.md](../interfaces/configuration.md)). Gelesen und geschrieben wird nur über `dictate-config-files`
-  (`ConfigSet::update`), `ai.toml` nur vom Fenster eines Werkzeugs (`crates/dictate-tool-window/src/file.rs`): Sperre, neu lesen, prüfen, 0600, atomar, nie durch einen
+  (`ConfigSet::update`), `ai.toml` und die Datei eines Werkzeugs nur von dessen Fenster (`crates/dictate-tool-window/src/file.rs`): Sperre, neu lesen, prüfen, 0600, atomar, nie durch einen
   Link. Fehlertexte nennen Datei, Zeile und Feld, nie einen Text aus der Datei
   (ein falsch eingefügter Schlüssel stünde sonst in Antwort und Journal): Zahlen dürfen darin stehen, Namen von Modi nur über
   `dictate_ai_config::shown_name` (am Feld `shown_mode`), Fehler von serde nur über `refused`. Eine unbekannte Einstellung wird
