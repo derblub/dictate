@@ -261,8 +261,7 @@ impl Window {
         }
         self.time += 0.1;
         let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(860.0, 6000.0)));
-        let modifiers = events.iter().find_map(|e| if let egui::Event::Key { modifiers, .. } = e { Some(*modifiers) } else { None }).unwrap_or_default();
-        let input = egui::RawInput { screen_rect, time: Some(self.time), events, modifiers, focused: true, ..Default::default() };
+        let input = egui::RawInput { screen_rect, time: Some(self.time), events, focused: true, ..Default::default() };
         let full = self.ctx.clone().run_ui(input, |ui| ai_page::show(s, ui, &mut Requests::default()));
         let mut label = None;
         self.frame.clear();
