@@ -1,0 +1,27 @@
+# Copyright (C) 2026 Daniel Kurdoghlian
+# Pushing Pixels, Vienna <https://pushingpixels.at>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "dictate-diagnose-settings"
+description = "Settings window of dictate-diagnose (egui), opened by dictate-diagnose settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+dictate-config-files = { path = "../dictate-config-files" }
+dictate-egui-kit = { path = "../dictate-egui-kit" }
+# the panic hook without content
+dictate-guard = { path = "../dictate-guard" }
+# no core dump of the window
+dictate-socket = { path = "../dictate-socket" }
+# reads and checks the settings as dictate-diagnose does
+dictate-tool-config = { path = "../dictate-tool-config" }
+dictate-tool-window = { path = "../dictate-tool-window" }
+serde_json = "1"
+egui = { version = "0.38", default-features = false }
+
+[dev-dependencies]
+dictate-tool-window = { path = "../dictate-tool-window", features = ["testing"] }

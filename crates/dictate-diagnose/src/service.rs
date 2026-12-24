@@ -102,7 +102,7 @@ pub const REPLACE_WAIT: Duration = Duration::from_secs(2);
 pub const MAX_CHECKS: usize = 16;
 
 /// Meldung bei `enabled = false`.
-pub const DISABLED: &str = "Diagnosis is off (Settings › Diagnose)";
+pub const DISABLED: &str = "Diagnosis is off (Settings › Tools › Diagnosis)";
 /// Unbekannte, ersetzte, gelöschte oder abgelaufene Sitzung.
 pub const UNKNOWN_SESSION: &str = "Unknown or expired diagnosis, collect again";
 /// `diag_check` ohne Vorschlag des Modells.
@@ -208,7 +208,7 @@ impl Target {
         let model = cfg.diagnose.model_for(&cfg.ai).to_string();
         let problem = match dictate_ai::resolve(&cfg.ai) {
             Err(e) => Some(format!("AI error: {e}")),
-            Ok(_) if model.is_empty() => Some(format!("No model: {} has no default model (Settings › Diagnose)", cfg.ai.server_name())),
+            Ok(_) if model.is_empty() => Some(format!("No model: {} has no default model (Settings › Tools › Diagnosis)", cfg.ai.server_name())),
             Ok(_) => None,
         };
         Target { key: TargetKey { protocol, base, cloud: cfg.ai.is_cloud() }, host, model, problem }

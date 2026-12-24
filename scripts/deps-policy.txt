@@ -691,6 +691,7 @@ dictate-settings  deny  dictate-text
 dictate-settings  deny  dictate-actions
 dictate-settings  deny  dictate-actions-settings
 dictate-settings  deny  dictate-palette-settings
+dictate-settings  deny  dictate-diagnose-settings
 dictate-settings  deny  dictate-tool-config
 dictate-settings  deny  dictate-palette
 dictate-settings  deny  dictate-diagnose
@@ -894,6 +895,48 @@ dictate-palette-settings  deny  dictate-text*
 dictate-palette-settings  deny  dictate-palette
 dictate-palette-settings  deny  dictate-palette-panel
 
+# dictate-diagnose-settings: the window of `dictate-diagnose settings` (block 12c): that frame and the page of the diagnosis. The same
+# limits.
+dictate-diagnose-settings  deny  dictate
+dictate-diagnose-settings  deny  dictate-core
+dictate-diagnose-settings  deny  dictate-engines
+dictate-diagnose-settings  deny  dictate-finish
+dictate-diagnose-settings  deny  dictate-models
+dictate-diagnose-settings  deny  dictate-config
+dictate-diagnose-settings  deny  dictate-protocol
+dictate-diagnose-settings  deny  dictate-ai
+dictate-diagnose-settings  deny  dictate-net
+dictate-diagnose-settings  deny  dictate-ui
+dictate-diagnose-settings  deny  dictate-settings
+dictate-diagnose-settings  deny  dictate-hotkey
+dictate-diagnose-settings  deny  dictate-actions*
+dictate-diagnose-settings  deny  dictate-palette*
+dictate-diagnose-settings  deny  dictate-model-download
+dictate-diagnose-settings  deny  dictate-gtk-panel
+dictate-diagnose-settings  deny  whisper-rs*
+dictate-diagnose-settings  deny  ort
+dictate-diagnose-settings  deny  rustls*
+dictate-diagnose-settings  deny  socket2
+dictate-diagnose-settings  deny  httparse
+dictate-diagnose-settings  deny  webpki-roots
+dictate-diagnose-settings  deny  libpulse*
+dictate-diagnose-settings  deny  gtk4*
+dictate-diagnose-settings  deny  niri-ipc
+dictate-diagnose-settings  deny-src  std::net
+dictate-diagnose-settings  deny-src  TcpStream
+dictate-diagnose-settings  deny-src  TcpListener
+dictate-diagnose-settings  deny-src  UdpSocket
+dictate-diagnose-settings  deny-src  SocketAddr
+dictate-diagnose-settings  deny-src  ToSocketAddrs
+dictate-diagnose-settings  deny-src  fs::read
+dictate-diagnose-settings  deny-src  read_to_string
+dictate-diagnose-settings  deny-src  File::open
+dictate-diagnose-settings  deny-src  Command::new
+dictate-diagnose-settings  deny-src  process::Command
+dictate-diagnose-settings  deny  dictate-text*
+dictate-diagnose-settings  deny  dictate-diagnose
+dictate-diagnose-settings  deny  dictate-diagnose-panel
+
 # --- dictate-text: the program for AI rewriting (from block 8). A tool links the shared leaf crates (`dictate-ai`,
 # `dictate-guard`, later the kits) and never dictation, its internals or another tool (section 2.1). No UI, no audio
 # server: `dictate-text settings` starts the window program next to it (block 12b-2), as `open` of the other tools starts
@@ -911,6 +954,7 @@ dictate-text  deny  dictate-tool-window
 dictate-text  deny  dictate-text-settings
 dictate-text  deny  dictate-actions-settings
 dictate-text  deny  dictate-palette-settings
+dictate-text  deny  dictate-diagnose-settings
 dictate-text  deny  dictate-egui-kit
 dictate-text  deny  dictate-hotkey
 dictate-text  deny  dictate-actions
@@ -956,6 +1000,7 @@ dictate-actions  deny  dictate-gtk-panel
 dictate-actions  deny  dictate-actions-panel
 dictate-actions  deny  dictate-actions-settings
 dictate-actions  deny  dictate-palette-settings
+dictate-actions  deny  dictate-diagnose-settings
 dictate-actions  deny  dictate-tool-window
 dictate-actions  deny  dictate-egui-kit
 dictate-ui  deny  dictate-actions-panel
@@ -1108,6 +1153,7 @@ dictate-palette  deny  dictate-gtk-panel
 dictate-palette  deny  dictate-actions-panel
 dictate-palette  deny  dictate-palette-panel
 dictate-palette  deny  dictate-palette-settings
+dictate-palette  deny  dictate-diagnose-settings
 dictate-palette  deny  dictate-tool-window
 dictate-palette  deny  dictate-egui-kit
 # The service starts no program (the window and the commands it chooses run in `dictate-palette-panel`, a child of the overlay;
@@ -1199,6 +1245,9 @@ dictate-actions-panel  deny  dictate-diagnose-panel
 dictate-palette  deny  dictate-diagnose-panel
 dictate-palette-panel  deny  dictate-diagnose-panel
 dictate-diagnose  deny  dictate-diagnose-panel
+dictate-diagnose  deny  dictate-diagnose-settings
+dictate-diagnose  deny  dictate-tool-window
+dictate-diagnose  deny  dictate-egui-kit
 dictate-gtk-panel  deny  dictate-diagnose-panel
 dictate-gtk-kit  deny  dictate-diagnose-panel
 # Source-level rules as for the other panels, and no process start.

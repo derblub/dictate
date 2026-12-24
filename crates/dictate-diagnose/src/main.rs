@@ -28,6 +28,7 @@
 //!
 //!     dictate-diagnose open
 //!     dictate-diagnose [serve] [--socket PATH] [--config PATH]
+//!     dictate-diagnose settings [--config PATH]
 //!
 //! `open` is the shortcut: it asks the overlay to show the panel ([`dictate_diagnose::open`]).
 //!
@@ -45,12 +46,16 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 const USAGE: &str = "usage: dictate-diagnose open | [serve] [--socket PATH] [--config PATH]\n\
+       dictate-diagnose settings [--config PATH]   opens the settings of the diagnosis\n\
 Linux diagnosis for dictate: read-only probes from a fixed catalogue. Started by dictate-diagnose.socket; the overlay and dictation talk to it over its socket.\n\
 `open` is the shortcut: it asks the overlay to show the diagnosis.";
 
 fn main() -> ExitCode {
     dictate_socket::no_core_dump();
     dictate_guard::panic_report::install();
+    if let Some(code) = dictate_socket::settings_window::take_over("dictate-diagnose", USAGE) {
+        return code;
+    }
     // As `dictate-palette open`: the shortcut goes through the overlay, and the overlay launches the panel as
     // `open --from-overlay` with a private stdin pipe; the exec keeps the process id
     let argv: Vec<_> = std::env::args_os().skip(1).collect();

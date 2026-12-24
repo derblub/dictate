@@ -697,7 +697,7 @@ def diag_cmd(conn, cmd, req):
     if cmd == "diag_plan":
         prof = req.get("profile")
         if os.path.exists(os.path.join(ctl_dir, "diag_off")):
-            return {"ok": False, "error": "The diagnosis is off (Settings › Diagnose)"}
+            return {"ok": False, "error": "The diagnosis is off (Settings › Tools › Diagnosis)"}
         if not prof:
             return {"ok": True, "profiles": PROFILES}
         log(f"diag_plan_profile {prof}")

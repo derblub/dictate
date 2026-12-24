@@ -654,7 +654,7 @@
   },
   {
     "reply": {
-      "error": "Diagnosis is off (Settings › Diagnose)",
+      "error": "Diagnosis is off (Settings › Tools › Diagnosis)",
       "ok": false
     },
     "request": {
@@ -663,7 +663,7 @@
   },
   {
     "reply": {
-      "error": "Diagnosis is off (Settings › Diagnose)",
+      "error": "Diagnosis is off (Settings › Tools › Diagnosis)",
       "ok": false
     },
     "request": {
@@ -672,7 +672,7 @@
   },
   {
     "reply": {
-      "error": "Diagnosis is off (Settings › Diagnose)",
+      "error": "Diagnosis is off (Settings › Tools › Diagnosis)",
       "ok": false
     },
     "request": {
@@ -682,7 +682,7 @@
   },
   {
     "reply": {
-      "error": "Diagnosis is off (Settings › Diagnose)",
+      "error": "Diagnosis is off (Settings › Tools › Diagnosis)",
       "ok": false
     },
     "request": {
@@ -692,7 +692,7 @@
   },
   {
     "reply": {
-      "error": "Diagnosis is off (Settings › Diagnose)",
+      "error": "Diagnosis is off (Settings › Tools › Diagnosis)",
       "ok": false
     },
     "request": {
@@ -703,7 +703,7 @@
   },
   {
     "reply": {
-      "error": "Diagnosis is off (Settings › Diagnose)",
+      "error": "Diagnosis is off (Settings › Tools › Diagnosis)",
       "ok": false
     },
     "request": {
@@ -714,7 +714,7 @@
   },
   {
     "reply": {
-      "error": "Diagnosis is off (Settings › Diagnose)",
+      "error": "Diagnosis is off (Settings › Tools › Diagnosis)",
       "ok": false
     },
     "request": {

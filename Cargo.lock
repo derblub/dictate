@@ -894,6 +894,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "dictate-diagnose-settings"
+version = "0.4.0"
+dependencies = [
+ "dictate-config-files",
+ "dictate-egui-kit",
+ "dictate-guard",
+ "dictate-socket",
+ "dictate-tool-config",
+ "dictate-tool-window",
+ "egui",
+ "serde_json",
+]
+
+[[package]]
 name = "dictate-egui-kit"
 version = "0.4.0"
 dependencies = [
