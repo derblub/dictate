@@ -171,7 +171,9 @@ mod tests {
     /// Ein falsches niri im Temp-Ordner (nie das echte `$NIRI_SOCKET`): beantwortet eine Anfrage mit `reply`
     /// The socket lies in a directory of the test ([`TestPath`]), removed when the returned guard drops.
     fn fake(reply: &'static str) -> (TestPath, std::thread::JoinHandle<String>) {
-        let dir = TestDir::new(&format!("niri-test-{}", reply.len()));
+        // one folder per call: two tests with the same reply run at the same time
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = TestDir::new(&format!("niri-test-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
         let path = dir.join("niri.sock");
         let l = UnixListener::bind(&path).unwrap();
         let h = std::thread::spawn(move || {

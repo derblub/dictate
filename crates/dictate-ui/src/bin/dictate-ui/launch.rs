@@ -131,7 +131,7 @@ fn missing(kind: Kind, dir: &std::path::Path) -> Vec<&'static str> {
 #[derive(Debug)]
 pub enum LaunchError {
     /// Programs that are not installed next to the overlay (block 11c): without this check a missing window program only showed
-    /// as a panel that "exited before opening", with the reason in the journal
+    /// as a panel that "ended before it opened", with the reason in the journal
     Missing(Vec<&'static str>),
     Io(std::io::Error),
 }
@@ -159,7 +159,7 @@ impl LaunchError {
 /// Launch the panel of `start.kind`. `fake_programs` (the overlay's `--fake-programs`) goes to the palette's program
 /// only, which resolves the programs of its commands there; the text actions run no program of the user's
 pub fn launch(start: Start, fake_programs: Option<&std::path::Path>, tx: async_channel::Sender<Msg>) -> Result<Ticket, LaunchError> {
-    let exe = std::env::current_exe()?;
+    let exe = std::env::current_exe()?.with_file_name(program(start.kind));
     let missing = missing(start.kind, exe.parent().unwrap_or(std::path::Path::new("/")));
     if !missing.is_empty() {
         return Err(LaunchError::Missing(missing));
@@ -173,7 +173,7 @@ pub fn launch(start: Start, fake_programs: Option<&std::path::Path>, tx: async_c
     }
     wipe_bytes(&mut random);
     let secret = SecretText::new(code);
-    let mut command = Command::new(exe.with_file_name(program(start.kind)));
+    let mut command = Command::new(exe);
     command.args(["open", "--from-overlay"]);
     if let (Kind::Palette, Some(dir)) = (start.kind, fake_programs) {
         command.arg("--fake-programs").arg(dir);

@@ -1574,7 +1574,7 @@ mod tests {
         let dispatch = body("handle_msg");
         // block 10c-1: the notices name the panel of the ticket (text actions or command palette), each with its own text
         assert!(dispatch.contains("Msg::TicketExpired(pid)") && dispatch.contains("did not start in time"));
-        assert!(dispatch.contains("exited before opening"));
+        assert!(dispatch.contains("ended before it opened"));
         // review of PR 110: the window deadline names the panel of the session, not always the text actions
         assert!(dispatch.contains("Cannot verify the {name} window") && !dispatch.contains("Cannot verify the text actions window"));
         assert!(dispatch.contains("panel_name(a.ticket.as_ref().map(|t| t.start.kind))"));
