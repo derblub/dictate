@@ -28,6 +28,7 @@
 //! (`dictate-config`, `Config::from_toml` and `Config::validate`) and for `dictate-text`, which reads the same section
 //! read-only (phase 1, block 8). Moved unchanged from `dictate-config`; field paths and messages are the same.
 
+use crate::actions::ACTION_PROMPTS;
 use crate::cfg::{builtin_mode, is_superseded_mode_prompt, AiCfg, BUILTIN_MODES};
 use crate::preset::ai_preset;
 use crate::prompts::FORMALITY;
@@ -75,6 +76,21 @@ pub fn shown_mode<'a>(name: &str, names: impl IntoIterator<Item = &'a str>) -> S
     format!("(name not shown, no. {} in alphabetical order)", before + 1)
 }
 
+/// Whether the user chooses the names of the entries in the table at `path`. A message shows such a name only if it is that of
+/// a mode or of a built-in action ([`refused`]): any other may be a personal word or a key.
+pub fn names_are_free(path: &str) -> bool {
+    matches!(path, "ai.modes" | "ai.mode_models" | "actions.prompts" | "vocabulary.replacements")
+}
+
+/// The name of an entry in a table with free names ([`names_are_free`]), if a message may show it.
+fn shown_entry<'a>(table: &str, name: &'a str) -> Option<&'a str> {
+    match table {
+        "ai.modes" | "ai.mode_models" => Some(name).filter(|n| shown_name(n) == *n),
+        "actions.prompts" => Some(name).filter(|n| ACTION_PROMPTS.iter().any(|(action, _)| action == n)),
+        _ => None,
+    }
+}
+
 /// A step on the way to a key of the configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step<'a> {
@@ -106,11 +122,24 @@ fn shown_path(path: &[Step]) -> String {
     out
 }
 
+/// The table and the way to its entry, if `path` leads into an entry whose name no message shows.
+fn hidden_entry<'a>(path: &[Step<'a>]) -> Option<(String, [&'a str; 3])> {
+    let [Step::Name(section), Step::Name(table), Step::Name(name), ..] = *path else { return None };
+    let shown = format!("{section}.{table}");
+    (names_are_free(&shown) && shown_entry(&shown, name).is_none()).then_some((shown, [section, table, name]))
+}
+
 /// The error for a value that serde refused at `path` with the message `msg`. It names the field, for an unknown setting its
 /// section and its line, and nothing that stands in the file.
 pub fn refused(path: &[Step], msg: &str, line_of: LineOf) -> FieldError {
     let Some((name, known)) = msg.strip_prefix("unknown field `").and_then(split_unknown) else {
-        return FieldError { field: shown_path(path), msg: serde_message(msg) };
+        return match hidden_entry(path) {
+            Some((table, names)) => {
+                let entry = line_of(&names).map_or_else(|| "an entry".into(), |n| format!("the entry in line {n}"));
+                FieldError { field: table, msg: format!("{entry}: {}", serde_message(msg)) }
+            }
+            None => FieldError { field: shown_path(path), msg: serde_message(msg) },
+        };
     };
     // the path ends with the unknown name
     let section = match path.split_last() {

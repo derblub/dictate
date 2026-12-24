@@ -1612,7 +1612,7 @@ fn fill_action_prompts(v: &mut Value) {
 /// bedeuten sie dasselbe wie fehlend (bei `ai.modes` und `actions.prompts` stehen in der Datei ohnehin nur
 /// Abweichungen, siehe [`Config::keep_only_overrides`]) und entfallen.
 fn is_map_path(path: &str) -> bool {
-    matches!(path, "ai.modes" | "ai.mode_models" | "vocabulary.replacements" | "actions.prompts")
+    dictate_ai_config::names_are_free(path)
 }
 
 /// TOML-Teilbaum als JSON, für den semantischen Vergleich (unabhängig von Formatierung und Kommentaren).
@@ -1912,6 +1912,37 @@ mod tests {
         let mut seen = 0;
         walk(&c.to_json(), &mut seen);
         assert!(seen > 80, "{seen}");
+    }
+
+    /// A table that takes a name nobody knows has free names. A new one belongs in `names_are_free`, or a message shows what the
+    /// user has written there.
+    #[test]
+    fn every_table_with_free_names_is_known() {
+        fn tables(v: &Value, at: &str, out: &mut Vec<String>) {
+            if let Value::Object(m) = v {
+                out.push(at.to_string());
+                m.iter().for_each(|(k, v)| tables(v, &format!("{at}/{k}"), out));
+            }
+            if let Value::Array(a) = v {
+                a.iter().enumerate().for_each(|(i, v)| tables(v, &format!("{at}/{i}"), out));
+            }
+        }
+        let mut c = Config::default();
+        c.profiles.push(ProfileCfg { name: "mail".into(), ..ProfileCfg::default() });
+        c.diagnose.ping_targets.push(PingTargetEntry { name: "nas".into(), address: "nas.lan".into() });
+        let (whole, mut all) = (c.to_json(), Vec::new());
+        tables(&whole, "", &mut all);
+        let mut free = Vec::new();
+        for at in &all {
+            let mut v = whole.clone();
+            v.pointer_mut(at).unwrap()["zz-term"] = 5.into();
+            let e = Config::from_value(v).unwrap_err().to_string();
+            assert!(!e.contains("zz-term") || e.starts_with("ai.mode"), "{at}: {e}");
+            if !e.contains("unknown setting") {
+                free.push(at.trim_start_matches('/').replace('/', "."));
+            }
+        }
+        assert!(all.len() > 12 && free.len() == 4 && free.iter().all(|t| dictate_ai_config::names_are_free(t)), "{free:?} of {all:?}");
     }
 
     #[test]
