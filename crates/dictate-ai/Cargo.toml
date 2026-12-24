@@ -12,8 +12,6 @@ publish = false
 
 [dependencies]
 dictate-ai-config = { path = "../dictate-ai-config" }
-# the locked writer of the shared `ai.toml` (`file`, block 12)
-dictate-config-files = { path = "../dictate-config-files" }
 dictate-net = { path = "../dictate-net" }
 serde_json = "1"
 tracing = "0.1"
@@ -21,5 +19,3 @@ tracing = "0.1"
 dirs = "7"
 # grapheme boundaries of streamed answers
 unicode-segmentation = "1"
-toml = "1.2"
-toml_edit = "0.25"

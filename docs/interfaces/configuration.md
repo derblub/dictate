@@ -47,6 +47,13 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   changes only its own keys, checks the result as the readers do and replaces the file in one step (mode 0600). Two windows
   at once lose nothing of each other. A lock held for more than five seconds is an error, and nothing is written.
 - A file that is a symbolic link is not written.
+- A window compares under the lock what the file holds with what it has read. What the user has not touched follows the file.
+  If both changed the same setting, nothing is written and the window asks which one holds. Provider, endpoint, key file and
+  model are one setting there, so a key file never ends up next to the address of another provider.
+- If `ai.toml` is lost, an open window says so and keeps what it shows. Saving then writes all of it to a new file. A loss that
+  the window has not shown yet stops the save, because somebody may have deleted the file on purpose.
+- A window writes a mode only where it differs from the built-in ones, keeps comments, and refuses an `api_key_file` that is
+  no path (it may be the key), also one that comes from the old file.
 - `config.toml` is written by dictation only, as before and without this lock. A section whose settings stand in a new file
   stays there as it is.
 - Dictation does not depend on what the window of a tool saves in `ai.toml`: a profile may name a mode that is gone (the text

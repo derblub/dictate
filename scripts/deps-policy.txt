@@ -591,7 +591,9 @@ dictate-gtk-panel  deny  niri-ipc
 dictate-gtk-panel  deny  eframe
 dictate-gtk-panel  deny  egui
 
-# dictate-egui-kit: theme, fonts and widgets of the settings windows; as the other kit, and no GTK.
+# dictate-egui-kit: theme, fonts and widgets of the settings windows; as the other kit, and no GTK. From block 12b-2 on also no
+# AI type: `dictate-settings` links the kit and is to link no AI crate at all (block 12e), so the AI page that the windows of
+# the tools share lives in `dictate-tool-window`.
 dictate-egui-kit  deny  dictate-core
 dictate-egui-kit  deny  dictate-engines
 dictate-egui-kit  deny  dictate-ai
@@ -607,6 +609,9 @@ dictate-egui-kit  deny  libpulse*
 dictate-egui-kit  deny  gtk4*
 dictate-egui-kit  deny  niri-ipc
 dictate-egui-kit  deny  dictate-gtk-panel
+dictate-egui-kit  deny  dictate-ai-config
+dictate-egui-kit  deny  dictate-config-files
+dictate-egui-kit  deny  dictate-tool-window
 
 # dictate-ui: the overlay. No speech core, no engine, no network, no audio server and no egui.
 dictate-ui  deny  dictate-core
@@ -618,6 +623,7 @@ dictate-ui  deny  dictate-actions
 dictate-ui  deny  dictate-palette
 dictate-ui  deny  dictate-egui-kit
 dictate-ui  deny  dictate-settings
+dictate-ui  deny  dictate-tool-window
 dictate-ui  deny  rustls*
 dictate-ui  deny  socket2
 dictate-ui  deny  httparse
@@ -644,6 +650,7 @@ dictate-settings  deny  dictate-actions
 dictate-settings  deny  dictate-palette
 dictate-settings  deny  dictate-diagnose
 dictate-settings  deny  dictate-gtk-panel
+dictate-settings  deny  dictate-tool-window
 
 # dictate-hotkey: a short-lived client of the control socket. Everything else of dictate is forbidden, and no UI, no network.
 dictate-hotkey  deny  dictate
@@ -674,6 +681,49 @@ dictate-hotkey  deny  wayland-*
 dictate-hotkey  deny  eframe
 dictate-hotkey  deny  egui
 
+# --- dictate-tool-window: frame and AI page of the settings windows of the tools (from block 12b-2). It writes the files through
+# `dictate-config-files` and reaches a provider only through the socket of `dictate-text`: no provider client and no
+# network. It links neither dictation, whose types would come with `dictate-config`, nor a program. The sources open no file
+# for reading (the key file is only looked at from outside: there, private, empty) and start nothing.
+dictate-tool-window  deny  dictate
+dictate-tool-window  deny  dictate-core
+dictate-tool-window  deny  dictate-engines
+dictate-tool-window  deny  dictate-finish
+dictate-tool-window  deny  dictate-models
+dictate-tool-window  deny  dictate-config
+dictate-tool-window  deny  dictate-protocol
+dictate-tool-window  deny  dictate-ai
+dictate-tool-window  deny  dictate-net
+dictate-tool-window  deny  dictate-ui
+dictate-tool-window  deny  dictate-settings
+dictate-tool-window  deny  dictate-hotkey
+dictate-tool-window  deny  dictate-text
+dictate-tool-window  deny  dictate-actions*
+dictate-tool-window  deny  dictate-palette*
+dictate-tool-window  deny  dictate-diagnose*
+dictate-tool-window  deny  dictate-model-download
+dictate-tool-window  deny  dictate-gtk-panel
+dictate-tool-window  deny  whisper-rs*
+dictate-tool-window  deny  ort
+dictate-tool-window  deny  rustls*
+dictate-tool-window  deny  socket2
+dictate-tool-window  deny  httparse
+dictate-tool-window  deny  webpki-roots
+dictate-tool-window  deny  libpulse*
+dictate-tool-window  deny  gtk4*
+dictate-tool-window  deny  niri-ipc
+dictate-tool-window  deny-src  std::net
+dictate-tool-window  deny-src  TcpStream
+dictate-tool-window  deny-src  TcpListener
+dictate-tool-window  deny-src  UdpSocket
+dictate-tool-window  deny-src  SocketAddr
+dictate-tool-window  deny-src  ToSocketAddrs
+dictate-tool-window  deny-src  fs::read
+dictate-tool-window  deny-src  read_to_string
+dictate-tool-window  deny-src  File::open
+dictate-tool-window  deny-src  Command::new
+dictate-tool-window  deny-src  process::Command
+
 # --- dictate-text: the program for AI rewriting (from block 8). A tool links the shared leaf crates (`dictate-ai`,
 # `dictate-guard`, later the kits) and never dictation, its internals or another tool (section 2.1). No UI, no audio
 # server: it has no window yet (its settings stay in the settings window until block 12).
@@ -686,6 +736,8 @@ dictate-text  deny  dictate-config
 dictate-text  deny  dictate-models
 dictate-text  deny  dictate-ui
 dictate-text  deny  dictate-settings
+dictate-text  deny  dictate-tool-window
+dictate-text  deny  dictate-egui-kit
 dictate-text  deny  dictate-hotkey
 dictate-text  deny  dictate-actions
 dictate-text  deny  dictate-palette

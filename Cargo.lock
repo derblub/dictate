@@ -794,12 +794,9 @@ name = "dictate-ai"
 version = "0.4.0"
 dependencies = [
  "dictate-ai-config",
- "dictate-config-files",
  "dictate-net",
  "dirs",
  "serde_json",
- "toml",
- "toml_edit",
  "tracing",
  "unicode-segmentation",
 ]
@@ -1081,6 +1078,18 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "dictate-tool-window"
+version = "0.4.0"
+dependencies = [
+ "dictate-ai-config",
+ "dictate-config",
+ "dictate-config-files",
+ "serde_json",
+ "toml",
+ "toml_edit",
 ]
 
 [[package]]
