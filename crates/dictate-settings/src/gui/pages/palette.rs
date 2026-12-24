@@ -176,7 +176,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.add(egui::Label::new(small(line)).wrap());
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            ui.label(small("Set on the AI page."));
+            ui.label(small("Set in the AI settings."));
             if link_button(ui, "Open the AI page").clicked() {
                 open_ai = true;
             }

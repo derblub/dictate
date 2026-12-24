@@ -200,6 +200,25 @@ fn what_cannot_be_saved_names_its_field() {
 }
 
 /// A model that does not fit but stood there before does not block the saving of something else.
+/// The check does not repeat every name of a mode; its error still belongs to one field of the page, also if two names
+/// are not shown.
+#[test]
+fn an_error_of_the_model_of_a_mode_is_at_its_field() {
+    let modes = ["Mail (kurz)", "Kundenkorrespondenzen", "to_de", "Brief (lang)"];
+    for wrong in modes {
+        let f = form(|f| {
+            (f.preset, f.provider, f.model) = ("openai".into(), "openai".into(), "gpt-5".into());
+            f.modes.retain(|m| m.name != "to_de");
+            for m in modes {
+                f.add_mode(m, "Correct it.", if m == wrong { "claude-haiku-5-5" } else { "gpt-5-mini" });
+            }
+        });
+        let e = f.check(&form(|_| {})).unwrap_err();
+        let at: Vec<&str> = f.modes.iter().map(|m| m.name.as_str()).filter(|n| f.cfg().mode_model_field(n) == e.field).collect();
+        assert_eq!(at, [wrong], "{e:?}");
+    }
+}
+
 #[test]
 fn an_old_mismatch_blocks_nothing_else() {
     let base = form(|f| (f.preset, f.provider, f.model) = ("anthropic".into(), "anthropic".into(), "qwen2.5".into()));

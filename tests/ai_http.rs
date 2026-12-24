@@ -982,8 +982,8 @@ mod ask_tests {
         assert_eq!(e(&c, None, " \n\t", &opts(5)), "nothing to send");
         // OpenAI-kompatible Server haben kein Vorgabemodell
         let no_model = AiCfg { model: String::new(), ..cfg("openai", &m.url) };
-        assert_eq!(e(&no_model, None, "x", &opts(5)), "no AI model set (enter one on the AI page)");
-        assert_eq!(e(&no_model, Some(" "), "x", &opts(5)), "no AI model set (enter one on the AI page)");
+        assert_eq!(e(&no_model, None, "x", &opts(5)), "no AI model set (enter one in the AI settings, dictate-text settings)");
+        assert_eq!(e(&no_model, Some(" "), "x", &opts(5)), "no AI model set (enter one in the AI settings, dictate-text settings)");
         // Ein Modell, das der Server sicher nicht anbietet, geht gar nicht erst hinaus (der Fall aus dem Live-Test:
         // Preset Anthropic mit dem alten festen Vorgabemodell von Ollama)
         let wrong =

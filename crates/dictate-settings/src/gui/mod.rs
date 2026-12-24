@@ -26,6 +26,7 @@
 
 //! Einstellungsfenster `dictate-settings` (egui/eframe).
 
+mod ai_window;
 pub mod downloads;
 pub mod dto;
 pub use dictate_models::verification as model_verification;
@@ -242,13 +243,6 @@ pub struct DlEntry {
     pub job: Option<Job>,
 }
 
-#[derive(Default)]
-pub struct AiTest {
-    pub input: String,
-    pub output: Option<Result<String, String>>,
-    pub busy: bool,
-}
-
 pub struct App {
     pub ctx: egui::Context,
     pub net: Net,
@@ -265,6 +259,12 @@ pub struct App {
     sent: Option<Settings>,
     /// Why dictation works without the AI settings, from the daemon (`get_config`) or from the files
     ai_off: Option<String>,
+    /// Without a daemon: the files could not be read when they were last looked at, and `status` says why
+    unreadable: bool,
+    /// Whether this window had the focus in the last frame
+    focused: bool,
+    /// Height of the bar with Apply, as drawn last
+    bar_height: f32,
     pub daemon_state: String,
     /// Runtime speech engine choice and reason reported by the daemon in `get_config` (E6)
     pub daemon_engine: Option<DaemonEngine>,
@@ -291,7 +291,8 @@ pub struct App {
     /// Selbstprüfung vorhandener Katalogdateien je Katalog-ID: nur Einträge, die beim Start installiert, aber ohne
     /// Nachweis waren
     pub verify: HashMap<&'static str, Verify>,
-    pub ai_test: AiTest,
+    /// The window of the AI settings, which is another program
+    pub ai_window: ai_window::AiWindow,
     pub profile_sel: usize,
     pub confirm_clear: bool,
     /// Seite History: Suchfeld (geht nur an den Daemon, wird nie gespeichert) und Anzeige „text“ oder „raw“
@@ -307,6 +308,7 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, sock: PathBuf, start_page: Page) -> App {
         let mut app = Self::with_context(cc.egui_ctx.clone(), sock, start_page);
+        app.ai_window = ai_window::AiWindow::new(ai_window::session());
         app.net.spawn_subscriber();
         // Nur hier, nie in `with_context` (Tests): die Prüfung liest und beschreibt das echte Modellverzeichnis
         app.start_verification_in(models::CATALOG, models::models_dir());
@@ -359,6 +361,9 @@ impl App {
             source: None,
             sent: None,
             ai_off: None,
+            unreadable: false,
+            focused: false,
+            bar_height: 80.0,
             daemon_state: String::new(),
             daemon_engine: None,
             encoder_upgrade: None,
@@ -380,7 +385,8 @@ impl App {
             meter_sent: Instant::now(),
             downloads: HashMap::new(),
             verify: HashMap::new(),
-            ai_test: AiTest::default(),
+            // tests start no program of the machine that they run on
+            ai_window: ai_window::AiWindow::new(dictate_gtk_kit::programs::Programs::with_dirs([])),
             profile_sel: 0,
             confirm_clear: false,
             history_query: String::new(),
@@ -411,11 +417,81 @@ impl App {
     }
 
     fn set_loaded(&mut self, s: Settings) {
+        if self.loaded && s.ai != self.saved.ai {
+            // changed in the window of the AI settings: what was wrong with them may be right now
+            let before = self.errors.len();
+            self.errors.retain(|k, _| !is_ai_field(k));
+            if self.errors.len() != before {
+                self.status = Status::None;
+            }
+            if matches!(self.page, Page::Actions | Page::Palette | Page::Diagnose) && self.online {
+                self.net.request(Tag::AiModels, json!({"cmd":"ai_models"}));
+            }
+        }
         let merged = self.loaded.then(|| crate::config::merge_changes(&self.saved.to_value(), &self.edited.to_value(), s.to_value()));
         // what the user has changed and not saved yet stays, everything else follows the daemon
         self.edited = merged.and_then(|v| Settings::from_value(v).ok()).unwrap_or_else(|| s.clone());
         self.saved = s;
         self.loaded = true;
+    }
+
+    /// What dictation refused about the AI settings, each with its field. No page here shows these fields.
+    pub fn ai_errors(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .errors
+            .iter()
+            .filter(|(k, _)| is_ai_field(k))
+            // the answer of the daemon begins with the field, a check without a daemon names it apart
+            .map(|(k, m)| if m.starts_with(&format!("{k}:")) { m.clone() } else { format!("{k}: {m}") })
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Opens the window of the AI settings for the files that this window shows.
+    pub fn open_ai_settings(&mut self) {
+        let (tx, ctx) = (self.net.sender(), self.ctx.clone());
+        self.ai_window.open(&self.config_path, move |ok| {
+            if tx.send(Msg::AiWindowClosed(ok)).is_ok() {
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    /// Takes over what another window or an editor has changed meanwhile. Changes that are not saved yet stay.
+    fn refresh(&mut self) {
+        self.ai_window.look();
+        if !self.loaded || self.applying {
+            return;
+        }
+        if self.online {
+            self.net.request(Tag::GetConfig, json!({"cmd":"get_config"}));
+            return;
+        }
+        // a file that is gone is no reason to show the defaults: this window still has what stood there ([`store::save`])
+        if self.source.as_deref().is_some_and(|f| std::fs::symlink_metadata(f).is_err()) {
+            return;
+        }
+        self.read_files();
+    }
+
+    /// Reads the settings without a daemon.
+    fn read_files(&mut self) {
+        let source = store::source(&self.config_path);
+        match store::load(&self.config_path) {
+            Ok(s) => {
+                (self.source, self.ai_off) = (source, store::ai_off(&self.config_path));
+                self.set_loaded(s);
+                if std::mem::take(&mut self.unreadable) {
+                    self.status = Status::None;
+                }
+            }
+            Err(e) => {
+                (self.status, self.unreadable) = (Status::Err(e), true);
+                self.source = self.source.take().or(source);
+                self.loaded = true;
+            }
+        }
     }
 
     /// The reason that the AI settings are missing, for a page and a user it matters to.
@@ -425,15 +501,7 @@ impl App {
     }
 
     fn load_offline(&mut self) {
-        self.source = store::source(&self.config_path);
-        self.ai_off = store::ai_off(&self.config_path);
-        match store::load(&self.config_path) {
-            Ok(s) => self.set_loaded(s),
-            Err(e) => {
-                self.status = Status::Err(e);
-                self.loaded = true;
-            }
-        }
+        self.read_files();
         self.catalog = CatalogItem::builtin();
         self.scan_models_dir();
     }
@@ -495,7 +563,7 @@ impl App {
         }
         match self.page {
             Page::History => self.request_history(),
-            Page::Ai | Page::Actions | Page::Palette | Page::Diagnose => self.net.request(Tag::AiModels, json!({"cmd":"ai_models"})),
+            Page::Actions | Page::Palette | Page::Diagnose => self.net.request(Tag::AiModels, json!({"cmd":"ai_models"})),
             Page::Model | Page::Profiles => self.net.request(Tag::Models, json!({"cmd":"list_models"})),
             Page::Commands => self.net.request(Tag::Commands, json!({"cmd":"commands"})),
             _ => {}
@@ -509,26 +577,9 @@ impl App {
         }
     }
 
-    /// What was typed for the key file and is no path may be the key: it goes nowhere and leaves the field. The saved path comes
-    /// back, unless it belongs to another server. A value that is saved already stops nothing.
-    fn refuse_typed_key(&mut self) -> bool {
-        let (ai, saved) = (&mut self.edited.ai, &self.saved.ai);
-        if ai.api_key_file == saved.api_key_file || dictate_ai_config::is_key_path(&ai.api_key_file) {
-            return false;
-        }
-        let same_server = ai.preset == saved.preset && ai.provider == saved.provider && ai.endpoint.trim() == saved.endpoint.trim();
-        ai.api_key_file = if same_server { saved.api_key_file.clone() } else { String::new() };
-        let msg = "API key file: must be the path of a file, starting with / or ~/, not the key itself";
-        self.fail(msg.into(), Some("ai.api_key_file".into()));
-        true
-    }
-
     pub fn apply(&mut self) {
         self.errors.clear();
-        self.status = Status::None;
-        if self.refuse_typed_key() {
-            return;
-        }
+        (self.status, self.unreadable) = (Status::None, false);
         if self.online {
             self.applying = true;
             self.sent = Some(self.edited.clone());
@@ -568,6 +619,10 @@ impl App {
             Msg::Download(p) => self.on_download(p),
             Msg::Verified(id, verdict) => {
                 self.verify.insert(id, Verify::Done(verdict));
+            }
+            Msg::AiWindowClosed(ok) => {
+                self.ai_window.closed(ok);
+                self.refresh();
             }
         }
     }
@@ -622,10 +677,6 @@ impl App {
                     Tag::EngineStatus => self.next_engine_poll = Some(Instant::now() + Duration::from_secs(5)),
                     Tag::AiModels => self.ai_models = Err(e),
                     Tag::PalClear | Tag::PalRefresh => self.pal_notice = Some((tag.clone(), Status::Err(e))),
-                    Tag::AiTest => {
-                        self.ai_test.busy = false;
-                        self.ai_test.output = Some(Err(e));
-                    }
                     _ => {}
                 }
                 return;
@@ -745,13 +796,6 @@ impl App {
                 };
                 self.pal_notice = Some((tag, status));
             }
-            Tag::AiTest => {
-                self.ai_test.busy = false;
-                self.ai_test.output = Some(match failure {
-                    Some((m, _)) => Err(m),
-                    None => Ok(v.get("text").and_then(Value::as_str).unwrap_or("").to_string()),
-                });
-            }
         }
     }
 
@@ -869,6 +913,11 @@ fn installed_bundles_in(dir: &std::path::Path) -> Vec<Installed> {
         .collect()
 }
 
+/// A field of the AI settings, or all of them
+fn is_ai_field(path: &str) -> bool {
+    path == "ai" || path.starts_with("ai.")
+}
+
 /// `profiles[2].name` -> `profiles.2.name`
 pub fn normalize_path(p: &str) -> String {
     p.replace('[', ".").replace(']', "")
@@ -903,6 +952,12 @@ impl eframe::App for App {
                 }
             }
         }
+        // back from another window, perhaps the one of the AI settings
+        let focused = ctx.input(|i| i.focused);
+        if focused && !self.focused {
+            self.refresh();
+        }
+        self.focused = focused;
         self.theme.poll(ctx);
         self.manage_meter(ctx);
     }
@@ -939,22 +994,39 @@ impl eframe::App for App {
             });
         }
 
-        // Auf About gibt es nichts zu speichern
-        if self.page != Page::About {
-            Panel::bottom("actions").show_separator_line(false).frame(Frame::new().fill(th().surface).inner_margin(Margin::symmetric(48, 16))).show(ui, |ui| {
-                hairline(ui);
-                ui.add_space(8.0);
-                self.action_bar(ui);
+        egui::CentralPanel::default().frame(Frame::new().fill(th().surface)).show(ui, |ui| {
+            let full = ui.max_rect();
+            // Auf About gibt es nichts zu speichern
+            let bar = if self.page == Page::About { 0.0 } else { self.bar_height };
+            let split = full.bottom() - bar;
+            let area = |id: &str, top: f32, bottom: f32| {
+                let rect = egui::Rect::from_min_max(egui::pos2(full.left() + 48.0, top), egui::pos2(full.right() - 48.0, bottom.max(top)));
+                egui::UiBuilder::new().id_salt(id).max_rect(rect)
+            };
+            // the page before the bar, so that the Tab key goes through the fields first and not from the sidebar to Apply
+            ui.scope_builder(area("page", full.top() + 40.0, split), |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    // not `set_max_width(720.0)`: in a narrower window that makes the page wider than its place
+                    ui.set_width(ui.available_width().min(720.0));
+                    self.page_content(ui);
+                    ui.add_space(24.0);
+                });
             });
-        }
-
-        egui::CentralPanel::default().frame(Frame::new().fill(th().surface).inner_margin(Margin { left: 48, right: 48, top: 40, bottom: 0 })).show(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.set_max_width(720.0);
-                ui.set_width(ui.available_width().min(720.0));
-                self.page_content(ui);
-                ui.add_space(24.0);
-            });
+            // `bar` and not the page: a click on About in the sidebar comes before this, one in the page may leave it
+            if bar > 0.0 {
+                let r = ui.scope_builder(area("actions", split, full.bottom()), |ui| {
+                    ui.add_space(16.0);
+                    hairline(ui);
+                    ui.add_space(8.0);
+                    self.action_bar(ui);
+                    ui.add_space(16.0);
+                });
+                let height = r.response.rect.height();
+                if (height - self.bar_height).abs() > 0.5 {
+                    self.bar_height = height;
+                    ui.ctx().request_repaint();
+                }
+            }
         });
         layout_log::flush();
         self.theme.painted(ui);
@@ -1173,9 +1245,8 @@ mod tests {
         assert_ne!(app.edited.typing.trailing_space, app.saved.typing.trailing_space);
     }
 
-    /// The key itself in the field of its file is dots, and it goes neither to the daemon nor into the file.
-    #[test]
-    fn a_key_typed_in_place_of_its_file_is_never_readable() {
+    /// The text that `page` draws.
+    fn drawn(app: &mut App, page: fn(&mut App, &mut egui::Ui)) -> String {
         fn collect(shape: &egui::Shape, out: &mut String) {
             match shape {
                 egui::Shape::Text(t) => *out += &format!("{}\n", t.galley.text()),
@@ -1183,45 +1254,85 @@ mod tests {
                 _ => {}
             }
         }
-        let dir = TestDir::new("dictate-typed-key");
+        let mut out = String::new();
+        for _ in 0..2 {
+            let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(860.0, 6000.0));
+            let full = app.ctx.clone().run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| page(app, ui));
+            out.clear();
+            full.shapes.iter().for_each(|c| collect(&c.shape, &mut out));
+        }
+        out
+    }
+
+    /// The page AI shows what holds, but no key and no path of one, also if the key stands where the path or the address belongs.
+    #[test]
+    fn no_page_shows_a_key_in_the_wrong_place() {
+        let dir = TestDir::new("dictate-key-place");
         let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::Ai);
         app.config_path = dir.join("config.toml");
-        let old = "[features]\nai = true\n[ai]\npreset = \"openai\"\nprovider = \"openai\"\nmodel = \"m\"\napi_key_file = \"/run/openai\"\n";
-        std::fs::write(&app.config_path, old).unwrap();
+        let ai = "[features]\nai = true\n[ai]\npreset = \"custom\"\nprovider = \"openai\"\nmodel = \"m\"\n";
+        std::fs::write(&app.config_path, format!("{ai}api_key_file = \"sk-PRIVATE-1\"\nendpoint = \"https://ai.example/v1?key=sk-PRIVATE-2\"\n")).unwrap();
         app.on_connected(false);
-        let drawn = |app: &mut App| {
-            let mut out = String::new();
-            for _ in 0..2 {
-                let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(860.0, 6000.0));
-                let full = app.ctx.clone().run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| pages::ai::show(app, ui));
-                out.clear();
-                full.shapes.iter().for_each(|c| collect(&c.shape, &mut out));
-            }
-            out
-        };
-        assert!(drawn(&mut app).contains("/run/openai"));
-        app.edited.ai.api_key_file = "sk-PRIVATE".into();
-        let page = drawn(&mut app);
-        assert!(!page.contains("PRIVATE") && page.contains("•••"));
-        app.apply();
-        assert!(matches!(&app.status, Status::Err(m) if !m.contains("PRIVATE")) && app.err("ai.api_key_file").is_some());
-        assert_eq!(app.edited.ai.api_key_file, "/run/openai", "the saved path is back");
-        assert_eq!(std::fs::read_to_string(&app.config_path).unwrap(), old);
-        // also with a daemon, and for another provider the saved file does not come back
-        app.online = true;
-        app.edited.choose_ai_preset("anthropic", &app.saved.clone());
-        app.edited.ai.api_key_file = "sk-PRIVATE".into();
-        app.apply();
-        assert!(!app.applying && app.edited.ai.api_key_file.is_empty());
-        // a key that is in the file already is dots too, and stops no other change
-        app.online = false;
-        std::fs::write(&app.config_path, old.replace("/run/openai", "sk-PRIVATE")).unwrap();
-        (app.loaded, app.online) = (false, false);
+        for page in [pages::ai::show, pages::actions::show, pages::palette::show, pages::diagnose::show] {
+            let page = drawn(&mut app, page);
+            assert!(page.contains("ai.example") && !page.contains("PRIVATE"), "{page}");
+        }
+        assert!(app.err("ai").is_none() && matches!(app.status, Status::None));
+    }
+
+    /// The window of the AI settings writes `ai.toml` while this one is open: the next look at the files takes it over, also
+    /// for the page Profiles, and keeps what is not saved here. This window never writes it.
+    #[test]
+    fn what_the_ai_window_saves_appears_here() {
+        let dir = TestDir::new("dictate-ai-follows");
+        let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::Ai);
+        app.config_path = dir.join("config.toml");
+        std::fs::write(&app.config_path, "language = \"it\"\n[ai]\nprovider = \"anthropic\"\npreset = \"anthropic\"\n").unwrap();
         app.on_connected(false);
-        assert!(!drawn(&mut app).contains("PRIVATE"));
-        app.edited.threads = 2;
+        app.edited.features.ai = true;
+        app.fail("is required".into(), Some("ai.model".into()));
+        assert_eq!(app.ai_errors(), ["ai.model: is required"]);
+        assert!(drawn(&mut app, pages::ai::show).contains("ai.model: is required"));
+        app.refresh();
+        assert_eq!(app.ai_errors().len(), 1, "nothing has changed yet");
+
+        let ai = "schema_version = 2\nprovider = \"openai\"\npreset = \"openai\"\nmodel = \"m\"\nmodes = { mine = \"Do it.\" }\n";
+        std::fs::write(dir.join("ai.toml"), ai).unwrap();
+        app.handle(Msg::AiWindowClosed(true));
+        assert!(app.edited.mode_names().contains(&"mine".to_string()) && drawn(&mut app, pages::ai::show).contains("api.openai.com"));
+        assert!(app.edited.features.ai && app.dirty(), "the change here is still there and not saved");
+        assert!(app.ai_errors().is_empty() && matches!(app.status, Status::None), "the reason of the refusal is gone");
         app.apply();
-        assert!(matches!(app.status, Status::Ok(_)), "{:?}", app.err("ai.api_key_file"));
+        assert!(matches!(app.status, Status::Ok(_)), "{:?}", app.status);
+        assert_eq!(std::fs::read_to_string(dir.join("ai.toml")).unwrap(), ai);
+
+        // a mistake in the file is named and changes nothing here, and the message goes with the mistake
+        let good = std::fs::read_to_string(&app.config_path).unwrap();
+        std::fs::write(&app.config_path, "threads = 999\n").unwrap();
+        app.refresh();
+        assert!(matches!(app.status, Status::Err(_)) && app.edited.language == "it");
+        std::fs::write(&app.config_path, &good).unwrap();
+        app.refresh();
+        assert!(matches!(app.status, Status::None));
+        // a file that is gone does not turn the window into the defaults
+        std::fs::remove_file(&app.config_path).unwrap();
+        app.refresh();
+        assert_eq!((app.saved.language.as_str(), app.edited.language.as_str()), ("it", "it"));
+    }
+
+    /// Without the program the page says so, and the switch works all the same.
+    #[test]
+    fn without_the_ai_program_the_page_says_what_is_missing() {
+        let dir = TestDir::new("dictate-ai-missing");
+        let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::Ai);
+        app.config_path = dir.join("config.toml");
+        app.on_connected(false);
+        assert!(drawn(&mut app, pages::ai::show).contains("dictate-text is not installed"));
+        app.open_ai_settings();
+        assert!(!app.ai_window.is_open());
+        app.edited.features.ai = true;
+        app.apply();
+        assert!(store::load(&app.config_path).unwrap().features.ai, "{:?}", app.status);
     }
 
     /// A lost `ai.toml` is no mistake that stops the window, but it says why the AI does nothing: with the text of the daemon,
