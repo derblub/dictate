@@ -38,7 +38,7 @@
 //! Wurzel-`Ui` vor `logic` anlegt, zeichnet erst der Durchlauf nach dem Wechsel ganz im neuen Stil, und erst er
 //! schreibt die Zeile von Messpunkt M2.
 
-use crate::{fonts, watch::Watch};
+use crate::{fonts, layout_log::program, watch::Watch};
 use dictate_gtk_kit::palette::{Palette, Rgb, Source, FALLBACK, RADIUS, RADIUS_CHIP, RADIUS_CONTROL};
 use dictate_gtk_kit::wave::OFF_ALPHA;
 use egui::{Color32, CornerRadius, FontDefinitions, FontFamily, FontId, Margin, RichText, Stroke, Style, TextStyle, Visuals};
@@ -199,8 +199,8 @@ fn change(old: (&Palette, &Source), new: (&Palette, &Source)) -> (bool, bool) {
 
 fn log_source(path: &Path, p: &Palette, src: &Source) {
     match src {
-        Source::File => eprintln!("dictate-settings: palette from {} ({})", path.display(), if p.dark { "dark" } else { "light" }),
-        Source::Fallback(why) => eprintln!("dictate-settings: palette: built-in Tokyo Night ({why})"),
+        Source::File => eprintln!("{}: palette from {} ({})", program(), path.display(), if p.dark { "dark" } else { "light" }),
+        Source::Fallback(why) => eprintln!("{}: palette: built-in Tokyo Night ({why})", program()),
     }
 }
 
@@ -221,7 +221,7 @@ impl Live {
     pub fn start(ctx: &egui::Context) -> Live {
         let path = dictate_gtk_kit::palette::path();
         let c = ctx.clone();
-        let watch = Watch::spawn(&path, "dictate-settings", move || c.request_repaint());
+        let watch = Watch::spawn(&path, program(), move || c.request_repaint());
         let (current, src) = load(&path);
         install(ctx, &current);
         Live { path, current, src, watch, waiting: None }
@@ -250,7 +250,7 @@ impl Live {
     pub fn painted(&mut self, ui: &egui::Ui) {
         let Some(at) = self.waiting else { return };
         if **ui.style() == *ui.ctx().global_style() {
-            eprintln!("dictate-settings: theme: palette applied after {} ms", at.elapsed().as_millis());
+            eprintln!("{}: theme: palette applied after {} ms", program(), at.elapsed().as_millis());
             self.waiting = None;
         } else {
             ui.ctx().request_repaint();
@@ -358,7 +358,7 @@ pub fn install(ctx: &egui::Context, palette: &Palette) {
                 Some(face)
             }
             Err(e) => {
-                eprintln!("dictate-settings: font {key}: {e}");
+                eprintln!("{}: font {key}: {e}", program());
                 None
             }
         }
@@ -373,11 +373,11 @@ pub fn install(ctx: &egui::Context, palette: &Palette) {
         base = add(&mut defs, "fallback", face, 400.0, FontFamily::Proportional, true);
     }
     if let Err(e) = complete(&mut defs) {
-        eprintln!("dictate-settings: {e}");
+        eprintln!("{}: {e}", program());
         std::process::exit(1);
     }
     let name = |f: &Option<fonts::Face>| f.as_ref().map_or_else(|| "none".to_string(), |f| fonts::file_name(&f.path));
-    eprintln!("dictate-settings: font {} {:.2} px from {} (base {}, title {})", spec.families.join(", "), spec.px, spec.origin, name(&base), name(&title));
+    eprintln!("{}: font {} {:.2} px from {} (base {}, title {})", program(), spec.families.join(", "), spec.px, spec.origin, name(&base), name(&title));
     ctx.set_fonts(defs);
 
     apply(ctx, palette);

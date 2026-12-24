@@ -724,9 +724,51 @@ dictate-tool-window  deny-src  File::open
 dictate-tool-window  deny-src  Command::new
 dictate-tool-window  deny-src  process::Command
 
+# dictate-text-settings: the window of `dictate-text settings`, which is that frame and a name. The same limits; it stands next to
+# `dictate-text` as a program of its own, because the tools link no UI.
+dictate-text-settings  deny  dictate
+dictate-text-settings  deny  dictate-core
+dictate-text-settings  deny  dictate-engines
+dictate-text-settings  deny  dictate-finish
+dictate-text-settings  deny  dictate-models
+dictate-text-settings  deny  dictate-config
+dictate-text-settings  deny  dictate-protocol
+dictate-text-settings  deny  dictate-ai
+dictate-text-settings  deny  dictate-net
+dictate-text-settings  deny  dictate-ui
+dictate-text-settings  deny  dictate-settings
+dictate-text-settings  deny  dictate-hotkey
+dictate-text-settings  deny  dictate-text
+dictate-text-settings  deny  dictate-actions*
+dictate-text-settings  deny  dictate-palette*
+dictate-text-settings  deny  dictate-diagnose*
+dictate-text-settings  deny  dictate-model-download
+dictate-text-settings  deny  dictate-gtk-panel
+dictate-text-settings  deny  whisper-rs*
+dictate-text-settings  deny  ort
+dictate-text-settings  deny  rustls*
+dictate-text-settings  deny  socket2
+dictate-text-settings  deny  httparse
+dictate-text-settings  deny  webpki-roots
+dictate-text-settings  deny  libpulse*
+dictate-text-settings  deny  gtk4*
+dictate-text-settings  deny  niri-ipc
+dictate-text-settings  deny-src  std::net
+dictate-text-settings  deny-src  TcpStream
+dictate-text-settings  deny-src  TcpListener
+dictate-text-settings  deny-src  UdpSocket
+dictate-text-settings  deny-src  SocketAddr
+dictate-text-settings  deny-src  ToSocketAddrs
+dictate-text-settings  deny-src  fs::read
+dictate-text-settings  deny-src  read_to_string
+dictate-text-settings  deny-src  File::open
+dictate-text-settings  deny-src  Command::new
+dictate-text-settings  deny-src  process::Command
+
 # --- dictate-text: the program for AI rewriting (from block 8). A tool links the shared leaf crates (`dictate-ai`,
 # `dictate-guard`, later the kits) and never dictation, its internals or another tool (section 2.1). No UI, no audio
-# server: it has no window yet (its settings stay in the settings window until block 12).
+# server: `dictate-text settings` starts the window program next to it (block 12b-2), as `open` of the other tools starts
+# their panel.
 dictate-text  deny  dictate
 dictate-text  deny  dictate-core
 dictate-text  deny  dictate-engines
@@ -737,6 +779,7 @@ dictate-text  deny  dictate-models
 dictate-text  deny  dictate-ui
 dictate-text  deny  dictate-settings
 dictate-text  deny  dictate-tool-window
+dictate-text  deny  dictate-text-settings
 dictate-text  deny  dictate-egui-kit
 dictate-text  deny  dictate-hotkey
 dictate-text  deny  dictate-actions

@@ -318,6 +318,7 @@ def handle_cmd(conn, req):
             send(s, {"event": "overlay", "overlay": config["overlay"]})
         return {"ok": True, "reload": reload}
     if cmd == "reload":
+        log({"cmd": cmd})
         return {"ok": True}
     if cmd == "list_sources":
         return {"ok": True, "sources": [
@@ -353,6 +354,8 @@ def handle_cmd(conn, req):
     if cmd == "ai_models":
         return {"ok": True, "models": [{"name": "qwen2.5:7b-instruct"}, {"name": "llama3.1:8b"}, {"name": "gemma2:9b"}]}
     if cmd == "ai_test":
+        # the text is what the user typed: not into the log
+        log({"cmd": cmd, "mode": req.get("mode"), "config": req.get("config")})
         time.sleep(0.5)
         return {"ok": True, "text": "[" + req.get("mode", "") + "] " + req.get("text", "").strip().capitalize() + "."}
     if cmd in ("pal_frecency_clear", "pal_sources_refresh"):

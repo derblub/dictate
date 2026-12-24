@@ -41,8 +41,8 @@ Every reply has `ok`. With `"ok": false` it has `error`, a text for the user; wi
 | Request | Fields | Reply | Used by |
 |---|---|---|---|
 | `rewrite` | `mode` (name of an AI mode), `text` (the local final text), optional `config` | `text`: the rewritten text | dictation, once per session with an AI mode |
-| `ai_test` | `mode`, `text`, optional `config` | `text` | the AI page of the settings window, forwarded by dictation |
-| `ai_models` | optional `config` | `models`: list of `{"name": ...}`; optional `note` when the list is the static one of the preset | the AI page, forwarded by dictation |
+| `ai_test` | `mode`, `text`, optional `config` | `text` | the window of `dictate-text settings`, and the AI page of `dictate-settings`, forwarded by dictation |
+| `ai_models` | optional `config` | `models`: list of `{"name": ...}`; optional `note` when the list is the static one of the preset | as `ai_test` |
 
 `config` is the configuration file of the caller (see "Configuration" below); in `text.jsonl`, `$CONFIG` stands for the
 file the program reads.
@@ -52,7 +52,7 @@ file the program reads.
   error text: `rewrite` answers with the
   text of dictation's error event, which never quotes the provider (`AI timeout, raw text typed`, `AI error: HTTP 404
   (model or address not found)`); `ai_test` and `ai_models` answer with the text of the server for the
-  settings window, without the API key and the model of the request (`(not shown)`) and without any other key in it.
+  settings windows, without the API key and the model of the request (`(not shown)`) and without any other key in it.
 - Any other `cmd` gets `unknown request`; a missing `mode` or `text` gets `<cmd> needs the string fields mode and text`; a
   line that is no JSON object gets a fixed error that names the position, never the content.
 - Cancel: if the client closes the connection while a provider call runs, the program cancels the call and answers
@@ -64,8 +64,8 @@ The program reads `ai.toml` and the model of `text.toml`, or, as long as there i
 `~/.config/dictate/config.toml` ([configuration.md](configuration.md); another set with `dictate-text serve --config
 PATH`). It reads them read-only, again for every request: provider, endpoint, model, `api_key_file`, `timeout_ms`, the modes and their models, the form of address. It reads the file form
 of the modes with the same function as dictation (`dictate_ai::expand_modes`) and applies the same checks
-(`AiCfg::check`). The settings window writes `config.toml` through the daemon as before, so the section has one writer. The
-key is read from `api_key_file` for each call, by this program only, and goes only to the provider.
+(`AiCfg::check`). `ai.toml` and `text.toml` are written by the window of `dictate-text settings` (below); `config.toml` still only
+through the daemon. The key is read from `api_key_file` for each call, by this program only, and goes only to the provider.
 
 Errors about the configuration name the file and the field. They may quote a mode name or a value of the file, but
 never a key, and never an endpoint: the checks of the endpoint (for example one with credentials in it) give fixed texts.
@@ -105,3 +105,16 @@ Dictation and the program must read the same file, or the text could go to a pro
       dictate)`
 - `ai_test` and `ai_models` on the dictation socket are forwarded to the program line by line (transition release,
   plan section 2.4 and D5); with the program missing, the reply is `{"ok": false, "error": <the text of the case>}`.
+
+## The settings window
+
+`dictate-text settings [--config PATH]` replaces itself with the program `dictate-text-settings`, which stands next to it, because
+`dictate-text` links no UI. The window works without dictation and without a running `dictate-text`; then only the model list
+and the test are missing.
+
+- It edits `ai.toml`, which all tools share, and the model of `text.toml` ([configuration.md](configuration.md)).
+- It reaches no provider and never opens the key file. About the key it says whether the file is there, private and not
+  empty. The model list and the test are `ai_models` and `ai_test` on the socket above (with `config`, as dictation sends it) and
+  use the saved settings.
+- `reload` goes to dictation only if the window edits the file of the session or `DICTATE_SOCKET` names a daemon.
+- One window at a time (lock `$XDG_RUNTIME_DIR/dictate/dictate-text-settings.lock`). Its `app_id` is `dictate-text-settings`.

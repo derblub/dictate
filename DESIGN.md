@@ -144,6 +144,11 @@ mit Rahmen `error`. Markdown aus KI-Antworten: Überschriften 1,1 em 600, Zitat 
   Overlay bei langer Mitschrift (größte Breite, zwei Zeilen); Text als Balken (`on_surface`, Tail
   `on_surface_variant`), weil Schrift in diesem Maßstab unleserlich wäre. Welle mit festen mittleren Pegeln, kein
   Zeitgeber. Maße, Welle und Töne aus `crates/dictate-gtk-kit/src/wave.rs`, nicht abgeschrieben.
+- **Fenster der Werkzeuge** (`dictate-text settings`, Rahmen in `crates/dictate-tool-window`): 860 × 860, schwebend, ohne
+  Seitenleiste, sonst dieselben Maße; ab 420 × 420 benutzbar, unter 700 px Breite 20 px Rand, dann stehen Feld und Liste
+  untereinander. Reihenfolge der Tabulatortaste von oben nach unten, zuletzt „Apply“ und „Revert“; das Element mit dem Fokus ist
+  immer im Bild. Hat sich die Datei geändert, während jemand schreibt, steht die Wahl („Keep mine“, „Take the one on disk“)
+  über den Knöpfen und verdeckt das Feld nicht.
 - Hinweisleiste „Daemon not running …“ auf `surface_container`, Text `on_surface`; kein Gelb.
 
 ## Logo und Marke

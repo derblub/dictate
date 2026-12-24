@@ -11,8 +11,8 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
 |---|---|---|
 | `config.toml` | all sections (the only file up to 0.4.0) | dictation, as long as `dictate.toml` does not exist |
 | `dictate.toml` | the settings of dictation, and `typing.terminal_classes` | dictation (`set_config`, or the settings window without a daemon) |
-| `ai.toml` | the keys of `[ai]` at the top level: provider, endpoint, `api_key_file`, default model, modes, limits | the settings windows of the tools (from block 12b) |
-| `text.toml` | only `[ai] model` | the settings window of `dictate-text` (from block 12b) |
+| `ai.toml` | the keys of `[ai]` at the top level: provider, endpoint, `api_key_file`, default model, modes, limits | the settings window of `dictate-text` (`dictate-text settings`), from block 12c on the windows of the other tools too |
+| `text.toml` | only `[ai] model` | the settings window of `dictate-text` |
 | `actions.toml`, `palette.toml`, `diagnose.toml` | the keys of `[actions]`, `[palette]`, `[diagnose]` at the top level, and `[ai] model` | the settings window of the tool (from block 12c) |
 
 - **One rule for every reader:** a key comes from its new file if that file exists, otherwise from its section in
@@ -54,6 +54,8 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   the window has not shown yet stops the save, because somebody may have deleted the file on purpose.
 - A window writes a mode only where it differs from the built-in ones, keeps comments, and refuses an `api_key_file` that is
   no path (it may be the key), also one that comes from the old file.
+- After saving `ai.toml` the window sends `reload` to dictation, which reads the mode names and limits only then. It opens a
+  configuration file with another name than `config.toml` for reading only.
 - `config.toml` is written by dictation only, as before and without this lock. A section whose settings stand in a new file
   stays there as it is.
 - Dictation does not depend on what the window of a tool saves in `ai.toml`: a profile may name a mode that is gone (the text

@@ -107,6 +107,10 @@ package() {
   if [[ -d crates/dictate-text ]]; then
     install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-text
   fi
+  # Its settings window is a program of its own since block 12b-2 (`dictate-text settings` starts it).
+  if [[ -d crates/dictate-text-settings ]]; then
+    install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-text-settings
+  fi
   # The command palette is a program of its own since block 10b-2 of the core split.
   if [[ -f crates/dictate-palette/src/server.rs ]]; then
     install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-palette

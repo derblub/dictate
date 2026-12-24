@@ -68,6 +68,8 @@ window-rule {
 // Fläche, niri rundet und schneidet sie zu; nur zusammen mit einem dictate-settings ab W6 installieren
 window-rule {
     match app-id="^dictate-settings$"
+    // the settings windows of the tools (`dictate-text settings`), 860×860, at least 420×420
+    match app-id="^dictate-(text|actions|palette|diagnose)-settings$"
     open-floating true
     geometry-corner-radius 12
     clip-to-geometry true

@@ -1785,6 +1785,8 @@ Two pull requests: fixes (this section's first list), then the download of the P
   there from `dictate-ai`, because the windows are its only callers and are to link no network. Provider, endpoint, key file and
   model count as one setting when two sides changed the file. `scripts/deps-policy.txt` keeps the crate away from
   `dictate-settings`, `dictate-ui` and `dictate-egui-kit`.
+- **12b-2b, result (24.12.2026):** frame and shared AI page in the same crate, and the program `dictate-text-settings`, which
+  `dictate-text settings` starts; a later tool adds a small program and its own page.
 - **For 12b-3:** `features.ai` ("dictation uses AI") is a key of dictation, so its switch stays in `dictate-settings` when the AI
   page leaves, with a button that opens `dictate-text settings` and a clear notice when that program is missing.
 - **For 12b-2 (done):** the frame and the shared AI page go into a crate of their own
