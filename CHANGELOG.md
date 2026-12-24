@@ -19,6 +19,8 @@ All notable changes to this project are documented here. The format follows
   the page Actions: it opens that window and keeps the list of the terminals, which dictation needs too.
 - `dictate-palette settings`: the settings of the command palette in a window of their own, with the program
   `dictate-palette-settings`. It saves to `palette.toml` in the same way, and the page Tools opens it in place of the page Palette.
+- `dictate-diagnose settings`: the same for the diagnosis, with the program `dictate-diagnose-settings` and the file
+  `diagnose.toml`.
 
 ### Fixed
 

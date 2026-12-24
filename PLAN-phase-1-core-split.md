@@ -1842,8 +1842,10 @@ Two pull requests: fixes (this section's first list), then the download of the P
   dictation socket. The hint at the model names the model that answers questions now: the one of the palette before
   `palette.toml` exists, the one of the text actions afterwards (D7). Lists of folders and arguments fit a window of 420 px. In
   `dictate-settings` the section `[palette]` is an unchanged copy of what it has read, like `[ai]`, and it never sends it.
-- **For 12c-3:** the rows of the ping targets are wider than a window of 420 px. `tests/gui/interact.sh` and
-  `tests/gui/diagnose.sh` use the page that leaves.
+- **12c-3, result (24.12.2026):** `dictate-settings` holds no setting of a tool any more but the terminal classes; the sections `[ai]`,
+  `[palette]` and `[diagnose]` are unchanged copies that it never sends. It asks nothing about models of the provider either. In a
+  window narrower than 600 px a ping target has two rows. `tests/gui/diagnose.sh` tests the new window, and the mock of dictation
+  no longer checks settings that nobody sends.
 
 ### Block 13: Unit hardening and packaging
 

@@ -174,7 +174,7 @@ the architecture before building, for example `CMAKE_CUDA_ARCHITECTURES=86` for 
 ### From source
 
 ```bash
-scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey, dictate-settings, dictate-text, dictate-text-settings, dictate-actions, dictate-actions-settings, dictate-actions-panel, dictate-palette, dictate-palette-settings, dictate-palette-panel, dictate-diagnose, dictate-diagnose-panel and dictate-model-download to ~/.cargo/bin
+scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey, dictate-settings, dictate-text, dictate-text-settings, dictate-actions, dictate-actions-settings, dictate-actions-panel, dictate-palette, dictate-palette-settings, dictate-palette-panel, dictate-diagnose, dictate-diagnose-settings, dictate-diagnose-panel and dictate-model-download to ~/.cargo/bin
 
 cp systemd/dictate.service systemd/dictate-ui.service ~/.config/systemd/user/
 systemctl --user enable --now dictate.service dictate-ui.service
@@ -636,7 +636,7 @@ Privacy:
 
 ## Linux diagnosis
 
-Off by default; turn on under Settings › Diagnose (`diagnose.enabled = true`). The diagnosis collects **read-only**
+Off by default; turn on in the window of `dictate-diagnose settings`, which Settings › Tools opens too (`diagnose.enabled = true`). The diagnosis collects **read-only**
 information about the system, shows the report before sending and lets an AI suggest causes and read-only checks. It
 is meant for questions like: what happened at the end of the last boot (freeze, oops, kernel messages, temperature
 log)? Plus failed units, Docker containers, network and heat. `Mod+Shift+I` opens the panel; the command palette knows
@@ -937,7 +937,7 @@ Command palette, `[palette]` (once you have saved in `dictate-palette settings`:
 | `clipboard_command` | empty | clipboard history: the program, then its arguments, such as `["copyq", "toggle"]`; empty = Noctalia's clipboard panel (`noctalia msg panel-toggle clipboard`); offered only if the program is found |
 | `emoji_command` | empty | emoji picker: the program, then its arguments, such as `["bemoji"]`; empty = rofi with the rofi-emoji plugin (looked for in `ROFI_PLUGIN_PATH` of the dictate service and under rofi's install prefix, such as `/usr/lib/rofi`; if your rofi finds its plugins elsewhere, set the command); offered only if the program is found |
 
-Linux diagnosis, `[diagnose]`:
+Linux diagnosis, `[diagnose]` (once you have saved in `dictate-diagnose settings`: `diagnose.toml`, with the model under `[ai]`):
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -975,7 +975,8 @@ background with `opacity`, default 0.8; `false`: opaque).
 | `dictate-text settings` | the AI settings that all tools share, and the model for dictated text only (`--config FILE` for another `config.toml`), see [AI post-processing](#ai-post-processing) |
 | `dictate-actions settings` | the settings of the text actions, and the shared AI settings (`--config FILE` as above), see [Text actions](#text-actions-on-the-selection) |
 | `dictate-palette settings` | the settings of the command palette, and the shared AI settings (`--config FILE` as above), see [Command palette](#command-palette) |
-| `dictate-settings [--page NAME]` | the settings window, optionally on one page: `general`, `audio`, `model`, `recognition`, `overlay`, `voice`, `vocabulary`, `profiles`, `ai`, `tools`, `diagnose`, `history` or `about` |
+| `dictate-diagnose settings` | the settings of the diagnosis, and the shared AI settings (`--config FILE` as above), see [Linux diagnosis](#linux-diagnosis) |
+| `dictate-settings [--page NAME]` | the settings window, optionally on one page: `general`, `audio`, `model`, `recognition`, `overlay`, `voice`, `vocabulary`, `profiles`, `ai`, `tools`, `history` or `about` |
 
 Environment variables:
 
@@ -1167,8 +1168,8 @@ leaving about 120 MB of CUDA context and about 0.2 % CPU from the CUDA driver th
 - `dictate-hotkey` is the small client (no GTK) that the recording shortcuts start; `dictate-ui hold`, `toggle` and the
   other subcommands talk to the running `dictate-ui` the same way.
 - `dictate-settings` is the settings window (egui); it also talks to the daemon only through the socket.
-- `dictate-text-settings`, `dictate-actions-settings` and `dictate-palette-settings` are the windows that `dictate-text settings`,
-  `dictate-actions settings` and `dictate-palette settings` open (egui). They never open the key file and reach no provider.
+- `dictate-text-settings`, `dictate-actions-settings`, `dictate-palette-settings` and `dictate-diagnose-settings` are the windows
+  that `dictate-text settings`, `dictate-actions settings`, `dictate-palette settings` and `dictate-diagnose settings` open (egui). They never open the key file and reach no provider.
 - `dictate-text` (AI post-processing), `dictate-actions` (text actions and the palette's `?question`) and
   `dictate-palette` (the command palette) are small programs that start on demand through their socket units. For
   AI post-processing, text actions and the palette they alone read the API key file and reach the AI provider, in a

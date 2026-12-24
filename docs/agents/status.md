@@ -29,9 +29,9 @@ Phase 1 (Kern abtrennen, Werkzeuge als eigene Programme; Messung und 14 Blöcke,
   Halten über `EVIOCGKEY`, Textausgabe, Sperre über logind; die Fenster für Textaktionen, Palette und Diagnose sind seit Block 9c, 10c und 11b eigene Programme `dictate-*-panel`),
   `dictate-settings` (Einstellungsfenster, egui, Noctalia-Farben). AwesomeWM und die X11-Wege sind entfernt (W7, auch
   aus chezmoi und `~`; Reste unter `/home/data/archiv/`); `x11rb` bleibt transitiv über arboard.
-- **Bausteine** (`ROADMAP.md`): Textaktionen (`act_*`, Seite „Actions“, standardmäßig aus), Befehlspalette (`pal_*`,
-  `crates/dictate-palette/`, Seite „Palette“, standardmäßig an), Linux-Diagnose (`diag_*`, `crates/dictate-diagnose/` mit 33 lesenden Proben,
-  Seite „Diagnose“, standardmäßig aus). Die Pläne `PLAN-actions.md`, `PLAN-palette.md`, `PLAN-diagnose.md`
+- **Bausteine** (`ROADMAP.md`): Textaktionen (`act_*`, `dictate-actions settings`, standardmäßig aus), Befehlspalette (`pal_*`,
+  `crates/dictate-palette/`, `dictate-palette settings`, standardmäßig an), Linux-Diagnose (`diag_*`, `crates/dictate-diagnose/` mit 33 lesenden Proben,
+  `dictate-diagnose settings`, standardmäßig aus; die drei Fenster öffnet auch die Seite „Tools“). Die Pläne `PLAN-actions.md`, `PLAN-palette.md`, `PLAN-diagnose.md`
   beschreiben den Stand unter AwesomeWM (Archiv); Protokoll und Daemon-Teile gelten weiter.
 - **Läuft:** User-Dienste `dictate.service` (`~/.cargo/bin/dictate daemon`) und `dictate-ui.service` (`dictate-ui run`,
   nur in einer Wayland-Sitzung); `niri/dictate-binds.kdl` über chezmoi (gepusht am 23.11.).
