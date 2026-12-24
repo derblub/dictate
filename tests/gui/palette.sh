@@ -51,12 +51,15 @@ if gui_start -- "$BIN" settings; then
     sleep 0.5
     check "a folder that is no path is not saved" '! grep -q relative "$FILE"'
     gshot "$LOGS/palette-refused.png"
-    gclick_id "project_roots[2]"
+    # the injector has no key for a slash: the wrong entry goes, the first one gets another name
+    gclick_id "project_roots[2].remove"
+    gclick_id "project_roots[0]"
     gkey ctrl+a
-    gtype /srv/more
+    gkey right
+    gtype -more
     gkey ctrl+s
-    gui_waitfor 'grep -q /srv/more "$FILE"' 5
-    check "a new folder is saved" 'grep -q /srv/more "$FILE"'
+    gui_waitfor 'grep -q /srv/git-more "$FILE"' 5
+    check "another folder is saved" 'grep -q /srv/git-more "$FILE" && ! grep -q relative "$FILE"'
     gui_reveal rescan && gclick_id rescan
     gui_waitfor '[[ -n $(gui_spot pal_sources_refresh.done) ]]' 5
     check "Rescan reaches dictate-palette, which answers" 'grep -q pal_sources_refresh "$PAL_LOG" && [[ -n $(gui_spot pal_sources_refresh.done) ]]'
@@ -71,7 +74,8 @@ if gui_start -- "$BIN" settings; then
     # 3. The same setting changed on disk while the user edits it
     gui_reveal web_search_url && gclick_id web_search_url
     gkey ctrl+a
-    gtype "https://mine.example/?q={query}"
+    gkey right
+    gtype -mine
     replace $'web_search_url = "https://theirs.example/?q={query}"'
     check "the same setting changed on disk is shown as a conflict" '[[ $(gui_spot conflict.0.mine) == *visible ]]'
     gshot "$LOGS/palette-conflict.png"
@@ -79,8 +83,8 @@ if gui_start -- "$BIN" settings; then
     check "nothing is saved while a conflict is open" 'grep -q theirs.example "$FILE"'
     gclick_id conflict.0.mine
     gclick_id apply
-    gui_waitfor 'grep -q mine.example "$FILE"' 5
-    check "Keep mine, then Apply saves what was typed" 'grep -q mine.example "$FILE"'
+    gui_waitfor 'grep -q "{query}-mine" "$FILE"' 5
+    check "Keep mine, then Apply saves what was typed" 'grep -q "{query}-mine" "$FILE"'
     gscroll -200
     gclick_id feature_switch
     gclick_id apply

@@ -216,7 +216,7 @@ impl State {
             Err(SaveError::Conflict) => Status::Err(format!("{saved}Not saved: the settings have changed on disk meanwhile.")),
             Err(SaveError::Other(m)) => Status::Err(format!("{saved}Not saved: {m}")),
             Err(SaveError::Field(field, m)) => {
-                let shown = format!("{saved}Not saved: {}: {m}", field.split_once('.').map_or(field.as_str(), |(_, key)| key));
+                let shown = format!("{saved}Not saved: {}: {m}", self.name_of(&field));
                 if self.own.is_some() {
                     self.tab = if field.starts_with("ai.") { Tab::Ai } else { Tab::Own };
                 }
@@ -258,6 +258,15 @@ impl State {
             (Some(own), Unit::Own(key)) => own.name(key),
             _ => unit.label(),
         }
+    }
+
+    /// The setting that was refused, as its page names it: `palette.project_roots[2]` is "Project roots, entry 3".
+    fn name_of(&self, field: &str) -> String {
+        let key = field.split_once('.').map_or(field, |(_, key)| key);
+        let Some(own) = self.own.as_ref().filter(|_| !field.starts_with("ai.") && !field.starts_with("own.")) else { return key.into() };
+        let Some((list, (entry, rest))) = key.split_once('[').and_then(|(list, at)| Some((list, at.split_once(']')?))) else { return own.name(key) };
+        let entry = entry.parse::<usize>().map_or_else(|_| entry.into(), |i| (i + 1).to_string());
+        format!("{}, entry {entry}{}", own.name(list), rest.replace('.', ", "))
     }
 
     /// The page in view.
