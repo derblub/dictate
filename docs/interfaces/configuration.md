@@ -59,15 +59,19 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   the file knows this also without the mark (a file made by hand); the programs then use the old section, and the window says that.
 - A window writes a mode only where it differs from the built-in ones, keeps comments, and refuses an `api_key_file` that is
   no path (it may be the key), also one that comes from the old file. While it is typed, everything but a path and its beginning
-  is shown as dots, and a refused save takes it out of the field; `dictate-settings` does the same. A key that begins with `/`
-  cannot be told from a path.
+  is shown as dots, and a refused save takes it out of the field; `dictate-settings` does the same. A key next to a
+  path (pasted without selecting the path first) counts as a key if it begins like the keys of Anthropic, OpenAI, OpenRouter,
+  DeepSeek, Google, Groq, xAI or Hugging Face and has a long random part. A file whose name is made like that has to be renamed.
 - An `endpoint` with `?` or `#` is refused when it is saved and when it is used: what stands behind it can be a key, and it would come
   before the path of the request. A file that has one still loads, so dictation without AI goes on. It stops only a change of the
   address itself, and in `dictate-text settings` one of the server, never another setting.
-- What cannot be told from a wrong entry: a key that begins with `~/` looks like a path as well. **A key in the field "Model" stays
-  readable there, is saved in `ai.toml` and is sent to the provider as the name of the model.** Whoever has done that puts another
-  model there and makes a new key.
-- The field of the key file gives a key to neither the clipboard nor PRIMARY, and undo does not bring it back. A path can be copied.
+- A model that begins like such a key is refused when it is saved and when it is used, so it is no longer sent to the provider. The
+  field "Model" says so at once, but the key stays readable there. A file that has one still loads, and it stops only a change of
+  the model itself (in `dictate-text settings` one of the server). Whoever has saved a key there makes a new one.
+- What cannot be told from a right entry: a key without a known beginning (Mistral, an own server) behind `/` or `~/` or in the
+  field "Model", and the first or last characters of a key alone, as while it is typed behind a path or deleted.
+- With these exceptions the field of the key file gives a key to neither the clipboard nor PRIMARY, and undo does not bring it
+  back. A path can be copied.
 - After saving `ai.toml` the window sends `reload` to dictation, which reads the mode names and limits only then. It opens a
   configuration file with another name than `config.toml` for reading only.
 - `config.toml` is written by dictation only, as before and without this lock. A section whose settings stand in a new file
