@@ -141,7 +141,9 @@ fn set_config_validates_writes_atomically_and_streams_overlay() {
     assert_eq!(r["field"], "ai.timeout_ms");
     assert!(r["error"].as_str().unwrap().contains("ai.timeout_ms"), "{r}");
     let r2 = h.req(r#"{"cmd":"set_config","config":{"bogus":1}}"#);
-    assert_eq!((r2["ok"].clone(), r2["field"].clone()), (json!(false), json!("bogus")));
+    // an unknown setting may be a pasted key: the answer names its section (none at the top level), never the setting
+    assert_eq!((r2["ok"].clone(), r2["field"].clone()), (json!(false), json!("")));
+    assert!(r2["error"].as_str().unwrap().contains("unknown setting") && !r2.to_string().contains("bogus"), "{r2}");
     let r3 = h.req(r#"{"cmd":"set_config","config":{"overlay":{"opacity":"hoch"}}}"#);
     assert_eq!((r3["ok"].clone(), r3["field"].clone()), (json!(false), json!("overlay.opacity")));
     // ein Modell, das der Server nicht anbietet, lehnt erst das Speichern ab (Laden bleibt nachsichtig)
