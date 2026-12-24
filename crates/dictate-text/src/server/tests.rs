@@ -224,3 +224,18 @@ fn one_deadline_holds_for_all_attempts_of_a_rewrite() {
     assert!(calls.load(Ordering::SeqCst) >= 2, "{} calls", calls.load(Ordering::SeqCst));
     assert!(took >= Duration::from_millis(950) && took < Duration::from_millis(1500), "{took:?}");
 }
+
+/// The settings window shows the text of the server (`ai_test`, `ai_models`). A key in it is not repeated, also one that did
+/// not come from here, such as the one of a gateway for the server behind it.
+#[test]
+fn the_window_shows_no_key_out_of_the_text_of_the_server() {
+    let dir = Dir::new();
+    let other = concat!("ghp", "_0123456789abcdefghijABCDEFGHIJ012345");
+    let (url, _) = mock_counted(404, json!({"error": {"message": format!("no model m1 behind {other}")}}), 0);
+    let p = dir.0.join("config.toml");
+    std::fs::write(&p, format!("[ai]\nprovider = \"openai\"\nendpoint = \"{url}\"\nmodel = \"m1\"\n")).unwrap();
+    for (request, model) in [(r#"{"cmd":"ai_test","mode":"clean","text":"hallo"}"#, "(not shown)"), (r#"{"cmd":"ai_models"}"#, "m1")] {
+        let r = handle(request.as_bytes(), &Options::new(p.clone()), &|| None).unwrap();
+        assert_eq!(r, json!({"ok": false, "error": format!("HTTP 404: no model {model} behind [REDACTED:github_token]")}));
+    }
+}

@@ -168,11 +168,11 @@ pub fn handle(line: &[u8], opts: &Options, peer: &dyn Fn() -> Option<UnixStream>
                     let models: Vec<Value> = list.into_iter().map(|n| json!({"name": n})).collect();
                     let mut v = json!({"ok": true, "models": models});
                     if let Some(e) = failure {
-                        v["note"] = json!(format!("static list ({e})"));
+                        v["note"] = json!(format!("static list ({})", for_window(&e)));
                     }
                     v
                 }
-                Err(e) => err(e.to_string()),
+                Err(e) => err(for_window(&e.to_string())),
             },
         }),
         "" => Some(err("missing field cmd")),
@@ -213,8 +213,14 @@ fn rewrite(cmd: &str, mode: &str, text: &str, opts: &Options, peer: &dyn Fn() ->
             None
         }
         Err(e) if cmd == "rewrite" => Some(err(e.event_message())),
-        Err(e) => Some(err(e.to_string())),
+        Err(e) => Some(err(for_window(&e.to_string()))),
     }
+}
+
+/// An error as the settings window shows it: with the text of the server, which the client has already freed from the key and
+/// the model of the request, and without any other key in it.
+fn for_window(error: &str) -> String {
+    dictate_guard::secrets::redact(error).text
 }
 
 #[cfg(test)]

@@ -29,6 +29,8 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
   jeden Aufruf ab. Ein neuer Leser muss das auch tun.
 - Dasselbe gilt für das Log auf jeder Stufe: kein Modellname der KI, kein Name eines eigenen Modus (`mode_for_log`), kein
   Projektordner, kein Pfad aus `api_key_file`. Ausnahme ist das Diktat mit Sprachmodell und Mikrofon (aus einer Liste gewählt).
+- Den Fehlertext eines KI-Servers zeigt nur das Einstellungsfenster (`ai_test`, `ai_models`): ohne den gesendeten Schlüssel und
+  das gesendete Modell (`sent_values` in `dictate-ai`, vor dem Kürzen) und danach durch `secrets::redact` (`for_window`).
 
 - **Diktat nie loggen** (auch nicht mit `DICTATE_DEBUG`): weder Rohtext noch korrigierten oder eingefügten Text, weder
   Zwischenstände noch Antworten der KI-Korrektur; im Log nur Zeichen- und Wortzahlen, Zeiten, Engine, Fensterklasse.

@@ -102,7 +102,8 @@ pub enum AiError {
     /// Vom User abgebrochen (`cancel`); kein Fehler für die Anzeige
     Cancelled,
     /// Fehlerstatus des Servers. `message` ist Servertext (`error.message`, höchstens 300 Zeichen, kann leer sein, bei
-    /// 401/403 immer leer): er darf in Anzeigen des Einstellungsfensters (`ai_test`) stehen, aber in kein Log und in keine
+    /// 401/403 immer leer, ohne Schlüssel und Modell der Anfrage): er darf in Anzeigen des Einstellungsfensters (`ai_test`,
+    /// `ai_models`; dort noch durch den Geheimnisfilter, `dictate-text`) stehen, aber in kein Log und in keine
     /// Antwort oder kein Ereignis, die an einen Client gehen, weil ein Server darin die Eingabe zitieren könnte
     /// ([`AiError::client_text`], [`AiError::event_message`]). Die Lernlogik für Denk- und Werkzeug-Einstellungen liest ihn
     /// weiter.
@@ -656,7 +657,8 @@ fn key_for(p: Provider, cfg: &AiCfg) -> Result<Option<String>, AiError> {
 // HTTP
 
 /// Fehlertext aus dem Antwortkörper eines HTTP-Fehlers (Anthropic/OpenAI: `error.message`, Ollama: `error`).
-fn error_message(body: &str) -> String {
+/// Without the values `sent`; cut only after that, so that no part of one stays at the end.
+fn error_message(body: &str, sent: &[String]) -> String {
     let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     let m = v
         .pointer("/error/message")
@@ -664,7 +666,7 @@ fn error_message(body: &str) -> String {
         .or_else(|| v.get("error").and_then(Value::as_str))
         .or_else(|| v.get("message").and_then(Value::as_str))
         .unwrap_or("");
-    m.chars().take(300).collect()
+    without(m, sent).chars().take(300).collect()
 }
 
 /// Prüft die Adresse vor jedem Aufruf: keine Zugangsdaten in der URL, den Schlüssel nie unverschlüsselt an einen
@@ -706,11 +708,12 @@ fn call(
     check_request(url, headers)?;
     // Leerlauf = Gesamtgrenze: am Stück zählt nur die Gesamtgrenze (die Antwort kommt erst, wenn sie fertig ist)
     let lim = http::Limits::total(timeout_ms, Duration::from_millis(timeout_ms), cancel.map(|c| &**c));
+    let sent = sent_values(headers, body);
     let body = body.map(|b| b.to_string().into_bytes());
     let headers = with_accept(headers, "application/json");
     let mut resp = http::request(method, url, &headers, body.as_deref(), &lim)?;
     if !(200..300).contains(&resp.status) {
-        return Err(failed_status(&mut resp, &lim));
+        return Err(failed_status(&mut resp, &lim, &sent));
     }
     let buf = resp.read_to_end(&lim, MAX_BODY)?;
     serde_json::from_slice(&buf).map_err(|_| AiError::other("response is not JSON"))
@@ -726,20 +729,61 @@ fn with_accept<'a>(headers: &[(&'a str, String)], accept: &str) -> Vec<(&'a str,
 /// Fehler zu einer Antwort mit Fehlerstatus. Bei 401/403 wird der Körper gar nicht gelesen (sein Text käme ohnehin
 /// nicht in die Meldung, und ein hängender Server soll den Aufruf nicht aufhalten); sonst höchstens 16 KiB, wobei
 /// Abbruch und Gesamtgrenze als solche zurückkommen.
-fn failed_status(resp: &mut http::Response, lim: &http::Limits) -> AiError {
+fn failed_status(resp: &mut http::Response, lim: &http::Limits, sent: &[String]) -> AiError {
     if matches!(resp.status, 401 | 403) {
-        return status_error(resp.status, "");
+        return status_error(resp.status, "", &[]);
     }
     match resp.error_body(lim) {
-        Ok(text) => status_error(resp.status, &text),
+        Ok(text) => status_error(resp.status, &text, sent),
         Err(e) => e.into(),
     }
 }
 
+/// What a server knows from the configuration and may quote in the text of an error: the API key, and the model, whose field
+/// can hold a pasted key. Each one also as it stands in quotes with escapes, that form first.
+fn sent_values(headers: &[(&str, String)], body: Option<&Value>) -> Vec<String> {
+    let key = headers.iter().filter_map(|(k, v)| match *k {
+        "x-api-key" => Some(v.as_str()),
+        "authorization" => Some(v.strip_prefix("Bearer ").unwrap_or(v)),
+        _ => None,
+    });
+    let model = body.and_then(|b| b.get("model")).and_then(Value::as_str);
+    let both = |v: &str| {
+        let escaped = Value::from(v).to_string();
+        let escaped = escaped[1..escaped.len() - 1].to_string();
+        [(escaped != v).then_some(escaped), Some(v.to_string())]
+    };
+    key.chain(model).map(str::trim).filter(|v| !v.is_empty()).flat_map(both).flatten().collect()
+}
+
+/// `text` without `values`, whatever their case. A short value counts only as a word of its own: a model named `m` leaves the
+/// other words whole.
+fn without(text: &str, values: &[String]) -> String {
+    const WORD_BELOW: usize = 8;
+    let mut text = text.to_string();
+    for value in values {
+        let (lower, value) = (text.to_ascii_lowercase(), value.to_ascii_lowercase());
+        let (mut out, mut done) = (String::new(), 0);
+        for (at, _) in lower.match_indices(&value) {
+            let end = at + value.len();
+            let inside = lower[..at].chars().next_back().is_some_and(char::is_alphanumeric) || lower[end..].chars().next().is_some_and(char::is_alphanumeric);
+            if value.len() >= WORD_BELOW || !inside {
+                out.push_str(&text[done..at]);
+                out.push_str("(not shown)");
+                done = end;
+            }
+        }
+        out.push_str(&text[done..]);
+        text = out;
+    }
+    text
+}
+
 /// Fehler zu einem HTTP-Status mit Körper `body`. Bei 401/403 nur der Status: der Servertext kann Teile des
 /// Schlüssels oder interne Hinweise enthalten.
-fn status_error(code: u16, body: &str) -> AiError {
-    let message = if matches!(code, 401 | 403) { String::new() } else { error_message(body) };
+/// Sonst fehlt darin, was die Anfrage aus der Konfiguration mitgeschickt hat (`sent`, [`sent_values`]).
+fn status_error(code: u16, body: &str, sent: &[String]) -> AiError {
+    let message = if matches!(code, 401 | 403) { String::new() } else { error_message(body, sent) };
     AiError::Http { code, message }
 }
 
@@ -789,10 +833,11 @@ fn call_stream(
 ) -> Result<Raw, AiError> {
     check_request(url, headers)?;
     let lim = http::Limits::total(timeout_ms, Duration::from_millis(idle_ms), cancel.map(|c| &**c));
+    let sent = sent_values(headers, Some(body));
     let headers = with_accept(headers, "text/event-stream, application/x-ndjson, application/json");
     let mut resp = http::request(http::Method::Post, url, &headers, Some(body.to_string().as_bytes()), &lim)?;
     if !(200..300).contains(&resp.status) {
-        return Err(failed_status(&mut resp, &lim));
+        return Err(failed_status(&mut resp, &lim, &sent));
     }
     let whole = resp.media() == "application/json";
     let mut parser = StreamParser::new(p);
@@ -981,7 +1026,7 @@ impl StreamParser {
 /// Fehler mitten im Stream (Claude `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`,
 /// OpenAI `{"error":{"message":…}}`, Ollama `{"error":"…"}`)
 fn stream_error(v: &Value) -> AiError {
-    AiError::Stream(error_message(&v.to_string()))
+    AiError::Stream(error_message(&v.to_string(), &[]))
 }
 
 /// Feste Meldung zu [`AiError::Stream`]
@@ -2166,6 +2211,33 @@ data: {\"type\":\"message_stop\"}\n\ndata: {\"type\":\"content_block_delta\",\"d
         assert!(parse(Provider::Ollama, &[b"{\"message\":{\"content\":\"\xff\"}}\n"]).0.is_err());
     }
 
+    /// The settings window shows the text of the server, without the key and the model that went to it: both can be a key.
+    #[test]
+    fn the_text_of_the_server_does_not_repeat_the_key_or_the_model() {
+        let key = "hunter2 hunter2";
+        let sent = |provider: Provider, model: &str| sent_values(&provider.headers(Some(key)), Some(&serde_json::json!({"model": model})));
+        assert_eq!(sent(Provider::Anthropic, " claude-x "), [key, "claude-x"]);
+        assert_eq!(sent(Provider::OpenAi, "m"), [key, "m"]);
+        assert_eq!(sent(Provider::Ollama, ""), [""; 0]);
+        // servers also quote with escapes; the longer form goes first
+        let quoted = sent(Provider::Ollama, r#"a"b\c"#);
+        assert_eq!(quoted, [r#"a\"b\\c"#, r#"a"b\c"#]);
+        assert_eq!(without(r#"model "a\"b\\c" or a"b\c"#, &quoted), r#"model "(not shown)" or (not shown)"#);
+        let shown = |message: &str| {
+            let body = serde_json::json!({"error": {"message": message}}).to_string();
+            let AiError::Http { message, .. } = status_error(400, &body, &sent(Provider::OpenAi, "my-Model")) else { panic!() };
+            message
+        };
+        assert_eq!(shown("no model 'my-model:latest', key=Hunter2 hunter2."), "no model '(not shown):latest', key=(not shown).");
+        assert_eq!(shown("MY-MODEL my-model"), "(not shown) (not shown)");
+        // a short name of a model does not take other words apart
+        let short = |message: &str| without(message, &["m".into(), "ü".into()]);
+        assert_eq!(short("model m is missing, über m2, m"), "model (not shown) is missing, über m2, (not shown)");
+        // cut only afterwards, so no half of it is left at the end
+        let long = shown(&format!("{}my-model", "x ".repeat(147)));
+        assert!(long.ends_with("x (not s") && long.chars().count() == 300, "{long}");
+    }
+
     #[test]
     fn client_text_never_carries_server_text() {
         let quoted = AiError::Http { code: 400, message: "bad input: quoted-marker".into() };
@@ -2191,8 +2263,8 @@ data: {\"type\":\"message_stop\"}\n\ndata: {\"type\":\"content_block_delta\",\"d
             assert!(!e.client_text().contains("quoted-marker"));
         }
         // 401/403 zeigen den Text auch sonst nicht; ohne Meldung nur der Code
-        assert_eq!(status_error(401, r#"{"error":{"message":"key sk-ant-xyz"}}"#).to_string(), "HTTP 401 (check API key)");
-        assert_eq!(status_error(500, "").to_string(), "HTTP 500");
+        assert_eq!(status_error(401, r#"{"error":{"message":"key sk-ant-xyz"}}"#, &[]).to_string(), "HTTP 401 (check API key)");
+        assert_eq!(status_error(500, "", &[]).to_string(), "HTTP 500");
         // Fehler mitten im Strom: im Log und im Einstellungsfenster mit Text, an Clients nur die feste Meldung
         let streamed = stream_error(&serde_json::json!({"error": "quoted-marker"}));
         assert_eq!(streamed.to_string(), "server error during the answer: quoted-marker");

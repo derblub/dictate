@@ -37,8 +37,9 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
 - Messages about an error and logs never repeat a text from these files: a key pasted in the wrong place does not end up
   there. The log therefore does not name the AI model, an own mode or a project folder, and no message names the path in
   `api_key_file`. Exceptions: a mode with an ordinary short name is named in a message, and the log of dictation names the
-  speech model and the microphone, which are chosen from a list. The test of a mode in the settings window (`ai_test`)
-  shows the error text of the server, which may repeat the name of the model.
+  speech model and the microphone, which are chosen from a list. The settings window (`ai_test`, `ai_models`)
+  shows the error text of the server without the key and the model that went to it, and without anything else that looks like
+  a key.
 
 ## Writing
 
