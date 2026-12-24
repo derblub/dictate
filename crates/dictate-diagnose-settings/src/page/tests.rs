@@ -125,7 +125,7 @@ fn a_mistake_is_shown_while_it_is_typed_and_never_saved() {
     let (dir, mut w) = window("empty", "");
     w.set("ping_targets", json!([target("nas", "192.0.2.1"), target("", "")]));
     assert!(!w.drawn().contains("must not be empty"));
-    assert!(w.save().unwrap_err().contains("must not be empty"));
+    assert_eq!(w.save(), Err("Not saved: Ping targets, entry 2, name: must not be empty".into()));
     assert!(w.drawn().contains("Target 2, name: must not be empty") && !dir.join("diagnose.toml").exists());
 }
 

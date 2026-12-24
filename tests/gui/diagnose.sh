@@ -18,7 +18,7 @@ GUI_APP=$WINDOW GUI_W=860 GUI_H=860
 # shellcheck source=tool-lib.sh
 source "$(dirname "$0")/tool-lib.sh"
 old_file() { # API_KEY_FILE
-    printf '# mine\nlanguage = "de"\n[ai]\npreset = "anthropic"\nprovider = "anthropic"\nmodel = "claude-haiku-5-5"\napi_key_file = "%s"\n[diagnose]\nrounds = 2\n[[diagnose.ping_targets]]\nname = "gateway"\naddress = "192.0.2.1"\n' \
+    printf '# mine\nlanguage = "de"\n[ai]\npreset = "anthropic"\nprovider = "anthropic"\nmodel = "claude-haiku-5-5"\napi_key_file = "%s"\n[diagnose]\nrounds = 2\ntemp_log_dir = "/srv/logs"\n[[diagnose.ping_targets]]\nname = "gateway"\naddress = "192.0.2.1"\n' \
         "$1" >"$CONF/config.toml"
     cp "$CONF/config.toml" "$NESTED_DIR/old.toml"
 }
@@ -69,7 +69,9 @@ if gui_start -- "$BIN" settings; then
 
     # 3. The same setting changed on disk while the user edits it
     gui_reveal temp_log_dir && gclick_id temp_log_dir
-    gtype /srv/mine
+    gkey ctrl+a
+    gkey right
+    gtype -mine
     replace $'enabled = true\ntemp_log_dir = "/srv/theirs"'
     check "the same setting changed on disk is shown as a conflict" '[[ $(gui_spot conflict.0.mine) == *visible ]]'
     gshot "$LOGS/diagnose-conflict.png"
@@ -77,8 +79,8 @@ if gui_start -- "$BIN" settings; then
     check "nothing is saved while a conflict is open" 'grep -q /srv/theirs "$FILE"'
     gclick_id conflict.0.mine
     gclick_id apply
-    gui_waitfor 'grep -q /srv/mine "$FILE"' 5
-    check "Keep mine, then Apply saves what was typed" 'grep -q /srv/mine "$FILE"'
+    gui_waitfor 'grep -q /srv/logs-mine "$FILE"' 5
+    check "Keep mine, then Apply saves what was typed" 'grep -q /srv/logs-mine "$FILE"'
 fi
 gui_stop
 
