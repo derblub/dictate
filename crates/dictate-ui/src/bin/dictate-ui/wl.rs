@@ -562,7 +562,8 @@ impl Vkbd {
             return Ok(());
         }
         let vk = self.vk.as_ref().ok_or("virtual keyboard gone")?;
-        let mut text = map.to_xkb().into_bytes();
+        let upload = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let mut text = map.to_xkb(upload).into_bytes();
         text.push(0);
         let fd = memfd(&text)?;
         vk.keymap(1, fd.as_fd(), text.len() as u32);

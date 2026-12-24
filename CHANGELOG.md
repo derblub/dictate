@@ -26,7 +26,11 @@ All notable changes to this project are documented here. The format follows
   seconds later if something else reads the clipboard. If no window fetches the text, it stays in the clipboard until it is
   pasted, and the notice says so.
 - A program under XWayland that hung during a paste could read the late `Ctrl+V` as another shortcut, because it uses the
-  keyboard map of the next typed text. No typed text puts a character on the key of `V` any more.
+  keyboard map of the next typed text. No typed text puts another character on the key of `V` any more.
+- Typed text arrives correctly in programs under XWayland (such as xterm) that are slower than the typing. They read a key
+  with the keyboard map that is current when they get to it, and every text brought its own map, longer ones several: a letter
+  of 480 characters was often wrong. Now all ordinary text shares one map, with two characters per key as on a real keyboard.
+- The package `dictate-cpu` builds again: the features `gui` and `ui` no longer exist, the recipe asked for them.
 - While `dictate.service` crashes in a loop, the Linux diagnosis keeps running (`RestartMode=direct`, systemd 254 or newer;
   copy `systemd/dictate.service` again). Stopping or restarting dictation by hand still ends it and deletes its report.
 - If a program of the text actions, the palette or the diagnosis is missing next to `dictate-ui`, the notice names it and

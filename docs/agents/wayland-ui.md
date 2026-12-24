@@ -6,9 +6,13 @@ Aus der früheren `CLAUDE.md` (Abschnitt „Arbeitsweise mit Agenten“ und Fall
 
 - **Textausgabe unter Wayland** (`dictate-ui`, W2): Reihenfolge Eingabemethode (T3) → Einfügen (nicht in Terminals,
   nicht bei unbekannter `app_id`) → eigene virtuelle Tastatur (T2). Zeichen von T2 nur auf den Codes in
-  `ui::keymap::CHAR_CODES` (Chromium deutet z. B. Code 14 als Rücktaste; der Code von V trägt nie ein anderes Zeichen, weil
-  ein Programm unter XWayland eine Taste mit der Belegung liest, die beim Verarbeiten gilt, Block 11c), jede Taste in einem `flush` gedrückt und
-  losgelassen (niri lässt beim Zerstören nicht los). Trägt die Zwischenablage `x-kde-passwordManagerHint: secret`,
+  `ui::keymap::STANDARD` (Chromium deutet z. B. Code 14 als Rücktaste). Ein Programm unter XWayland liest eine Taste mit der
+  Belegung, die beim Verarbeiten gilt, nicht mit der beim Drücken (Block 11c): darum für jeden Text, für Rücktasten und für
+  `Ctrl+V` dieselbe Belegung mit zwei Zeichen je Taste, seltene Zeichen nur auf Plätzen, die der Text nicht braucht
+  (`Keymap::for_text`), und auf dem Code von V nie etwas anderes als `v` und `V`. niri verschickt eine Belegung nur, wenn sie
+  nicht die zuletzt verschickte ist; ein seitdem gestartetes Programm läse sonst mit der echten Tastatur, darum trägt jede
+  einen eigenen Namen (`to_xkb`). Jede Taste in einem `flush` drücken und
+  loslassen (niri lässt beim Zerstören nicht los). Trägt die Zwischenablage `x-kde-passwordManagerHint: secret`,
   wird getippt und nur der Hinweis gelesen. Eingabemethode nur für die Dauer einer Ausgabe (eine dauerhafte legte
   fcitx5/ibus lahm); niri schickt ihr `activate` erst nach einer Rundreise. Inhalte und Text nie loggen.
   **Ein Text, ein Weg** (Block 11c, `ui::output::route`, `tests/wayland/order.sh`): Text über T3 und Tasten von T2 haben keine
