@@ -263,6 +263,8 @@ pub struct App {
     source: Option<PathBuf>,
     /// What the running `set_config` asks for
     sent: Option<Settings>,
+    /// Why dictation works without the AI settings, from the daemon (`get_config`) or from the files
+    ai_off: Option<String>,
     pub daemon_state: String,
     /// Runtime speech engine choice and reason reported by the daemon in `get_config` (E6)
     pub daemon_engine: Option<DaemonEngine>,
@@ -356,6 +358,7 @@ impl App {
             applying: false,
             source: None,
             sent: None,
+            ai_off: None,
             daemon_state: String::new(),
             daemon_engine: None,
             encoder_upgrade: None,
@@ -413,6 +416,12 @@ impl App {
         self.edited = merged.and_then(|v| Settings::from_value(v).ok()).unwrap_or_else(|| s.clone());
         self.saved = s;
         self.loaded = true;
+    }
+
+    /// The reason that the AI settings are missing, for a page and a user it matters to.
+    fn ai_notice(&self) -> Option<&str> {
+        let f = &self.edited.features;
+        self.ai_off.as_deref().filter(|_| self.page == Page::Ai || f.ai || f.actions)
     }
 
     fn load_offline(&mut self) {
@@ -1128,6 +1137,38 @@ mod tests {
         assert_eq!((app.edited.typing.delay_ms, app.edited.language.as_str(), app.edited.threads), (9, "en", 5));
         assert_eq!(app.edited.changes(&app.saved).keys().collect::<Vec<_>>(), ["typing"]);
         assert_ne!(app.edited.typing.trailing_space, app.saved.typing.trailing_space);
+    }
+
+    /// A lost `ai.toml` is no mistake that stops the window, but it says why the AI does nothing: with the text of the daemon,
+    /// and without one from the files.
+    #[test]
+    fn the_window_says_why_ai_is_off() {
+        let dir = TestDir::new("dictate-ai-off");
+        let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::General);
+        app.config_path = dir.join("config.toml");
+        std::fs::write(&app.config_path, "[features]\nai = true\n[ai]\nprovider = \"anthropic\"\n").unwrap();
+        app.on_connected(false);
+        assert_eq!(app.ai_notice(), None);
+
+        std::fs::write(dir.join("ai.toml.lock"), "written once").unwrap();
+        app.load_offline();
+        let why = app.ai_notice().unwrap().to_string();
+        assert!(why.contains(&dir.join("ai.toml").display().to_string()) && why.contains("ai.toml.lock"), "{why}");
+        assert!(matches!(app.status, Status::None), "and the rest works");
+
+        // who does not use AI reads it on its page only
+        app.edited.features.ai = false;
+        assert_eq!(app.ai_notice(), None);
+        app.page = Page::Ai;
+        assert_eq!(app.ai_notice(), Some(why.as_str()));
+        (app.page, app.edited.features.actions) = (Page::General, true);
+        assert_eq!(app.ai_notice(), Some(why.as_str()));
+
+        let config = app.saved.to_value();
+        app.on_reply(Tag::GetConfig, Ok(json!({"ok": true, "config": config, "ai_off": "AI is off: because"})));
+        assert_eq!(app.ai_notice(), Some("AI is off: because"));
+        app.on_reply(Tag::GetConfig, Ok(json!({"ok": true, "config": config})));
+        assert_eq!(app.ai_notice(), None);
     }
 
     #[test]

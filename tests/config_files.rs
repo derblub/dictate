@@ -30,8 +30,9 @@
 
 mod daemon_common;
 
-use daemon_common::Harness;
+use daemon_common::{temp_dir, Harness, Sub, TempDir};
 use dictate::config::Config;
+use dictate::protocol::{Event, State};
 use dictate_config_files::{ConfigSet, File};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -344,4 +345,162 @@ fn a_refused_change_never_points_to_the_old_file() {
     ai["timeout_ms"] = 4321.into();
     let r = h.req(&serde_json::json!({"cmd": "set_config", "config": {"ai": ai}}).to_string());
     assert!(r["error"].as_str().unwrap().contains("ai.toml"), "{r}");
+}
+
+/// `rich()` in a directory of its own, with an `ai.toml` that was written once and is gone.
+fn lost_ai() -> (TempDir, PathBuf, ConfigSet) {
+    let dir = temp_dir();
+    let base = dir.join("cfg/config.toml");
+    rich().save(&base).unwrap();
+    let set = ConfigSet::of(&base);
+    set.update(File::Ai, |_| Ok(()), |_| Ok(())).unwrap();
+    std::fs::remove_file(set.path(File::Ai).unwrap()).unwrap();
+    (dir, base, set)
+}
+
+/// The notices of one dictation into an app without a profile; the text comes in any case.
+fn notices(h: &Harness, s: &mut Sub) -> Vec<String> {
+    *h.ctl.finish_text.lock().unwrap() = Some("hello world".into());
+    assert_eq!(h.req(r#"{"cmd":"start","app":"no-profile"}"#)["ok"], true);
+    h.cmd("stop");
+    let ev = s.until(|e| matches!(e, Event::Final { .. }));
+    s.until_state(State::Idle);
+    assert!(matches!(ev.last(), Some(Event::Final { text, .. }) if text.starts_with("hello world")), "{ev:?}");
+    ev.into_iter().filter_map(|e| if let Event::Error { msg, .. } = e { Some(msg) } else { None }).collect()
+}
+
+/// A lost `ai.toml` takes the default mode with it, so a dictation would not even ask for the correction. The daemon says why
+/// when it loads the settings and with the first dictation, after a `reload` as after a restart.
+#[test]
+fn the_reason_why_ai_is_off_survives_a_reload_and_a_restart() {
+    let (_dir, base, set) = lost_ai();
+    let says_why = |m: &str| assert!(m.contains("ai.toml is missing") && m.contains("ai.toml.lock"), "{m}");
+    for restart in [false, true] {
+        let h = if restart {
+            Harness::start_at(&base)
+        } else {
+            // it knew the file, and reads the settings again
+            set.update(File::Ai, |_| Ok(()), |_| Ok(())).unwrap();
+            let h = Harness::start_at(&base);
+            assert!(h.req(r#"{"cmd":"get_config"}"#).get("ai_off").is_none());
+            std::fs::remove_file(set.path(File::Ai).unwrap()).unwrap();
+            h
+        };
+        h.wait_state("idle");
+        let mut s = h.subscribe();
+        s.until_state(State::Idle);
+        if !restart {
+            let r = h.req(r#"{"cmd":"reload"}"#);
+            assert_eq!(r["ok"], true, "{r}");
+            says_why(r["ai_off"].as_str().unwrap());
+            let ev = s.until(|e| matches!(e, Event::Error { .. }));
+            let Some(Event::Error { msg, .. }) = ev.last() else { panic!("{ev:?}") };
+            says_why(msg);
+        }
+        let first = notices(&h, &mut s);
+        assert_eq!(first.len(), 1, "restart {restart}: {first:?}");
+        says_why(&first[0]);
+        assert_eq!(notices(&h, &mut s), [""; 0], "once is enough");
+        // the window can show it, also after it has saved something else
+        for _ in 0..2 {
+            says_why(h.req(r#"{"cmd":"get_config"}"#)["ai_off"].as_str().unwrap());
+            assert_eq!(h.req(r#"{"cmd":"set_config","config":{"threads":2}}"#)["ok"], true);
+        }
+        assert_eq!(notices(&h, &mut s), [""; 0]);
+    }
+    // without AI nobody has to hear about it
+    let mut c = Config::load(Some(&base)).unwrap();
+    c.features.ai = false;
+    c.save(&base).unwrap();
+    let h = Harness::start_at(&base);
+    h.wait_state("idle");
+    let mut s = h.subscribe();
+    s.until_state(State::Idle);
+    assert_eq!(h.req(r#"{"cmd":"reload"}"#)["ok"], true);
+    assert_eq!(notices(&h, &mut s), [""; 0]);
+    // both ways out that the message names: the file is back, or the old section applies again
+    std::fs::write(set.path(File::Ai).unwrap(), "schema_version = 2\ntimeout_ms = 4321\n").unwrap();
+    assert!(h.req(r#"{"cmd":"reload"}"#).get("ai_off").is_none());
+    let ai = |h: &Harness| h.req(r#"{"cmd":"get_config"}"#)["config"]["ai"].clone();
+    assert_eq!(ai(&h)["timeout_ms"], 4321);
+    std::fs::remove_file(set.path(File::Ai).unwrap()).unwrap();
+    assert!(h.req(r#"{"cmd":"reload"}"#).get("ai_off").is_some());
+    std::fs::remove_file(base.with_file_name("ai.toml.lock")).unwrap();
+    assert!(h.req(r#"{"cmd":"reload"}"#).get("ai_off").is_none());
+    assert_eq!(ai(&h)["default_mode"], "mine");
+}
+
+/// `config.toml` alone, changed by hand while the daemon runs, without a `reload`: a mistake in it is never saved over, and a
+/// change that is right stays and takes effect with the save.
+#[test]
+fn a_running_daemon_saves_over_no_mistake_and_no_change_by_hand() {
+    let dir = temp_dir();
+    let base = dir.join("cfg/config.toml");
+    rich().save(&base).unwrap();
+    let h = Harness::start_at(&base);
+    let good = std::fs::read_to_string(&base).unwrap();
+    let before = h.req(r#"{"cmd":"get_config"}"#)["config"].clone();
+    let save = || h.req(r#"{"cmd":"set_config","config":{"max_gain_db":7}}"#);
+    for (from, to) in
+        [("threads = 3", "# mine\nthread = 3"), ("threads = 3", "threads = 999"), ("delay_ms = 7", "delay_ms = \"7\""), ("language = \"en\"", "language = = 1")]
+    {
+        let broken = good.replacen(from, to, 1);
+        assert_ne!(broken, good);
+        std::fs::write(&base, &broken).unwrap();
+        let r = save();
+        assert!(r["ok"] == false && r["error"].as_str().unwrap().contains("config.toml"), "{to}: {r}");
+        assert!(r.get("field").is_none(), "the mistake is in no field of the window: {r}");
+        assert_eq!(std::fs::read_to_string(&base).unwrap(), broken, "{to}");
+        assert_eq!(h.req(r#"{"cmd":"get_config"}"#)["config"], before);
+    }
+    std::fs::write(&base, good.replacen("delay_ms = 7", "# slower\ndelay_ms = 9", 1)).unwrap();
+    assert_eq!(save()["ok"], true);
+    let now = h.req(r#"{"cmd":"get_config"}"#)["config"].clone();
+    assert_eq!((&now["typing"]["delay_ms"], &now["max_gain_db"], &now["threads"]), (&9.into(), &7.into(), &3.into()));
+    assert!(std::fs::read_to_string(&base).unwrap().contains("# slower\ndelay_ms = 9"));
+    // gone: the settings in effect are the only copy, so all of them are written
+    std::fs::remove_file(&base).unwrap();
+    assert_eq!(h.req(r#"{"cmd":"set_config","config":{"max_gain_db":8}}"#)["ok"], true);
+    let c = Config::load(Some(&base)).unwrap();
+    assert_eq!((c.typing.delay_ms, c.max_gain_db, c.threads, c.profiles.len()), (9, 8, 3, 1));
+}
+
+/// The old `config.toml` is no substitute for a `dictate.toml` that the running daemon had read and that is gone.
+#[test]
+fn a_running_daemon_does_not_fall_back_from_a_vanished_dictate_file() {
+    let dir = temp_dir();
+    let base = dir.join("cfg/config.toml");
+    rich().save(&base).unwrap();
+    let old = std::fs::read_to_string(&base).unwrap();
+    let set = ConfigSet::of(&base);
+    let own = set.path(File::Dictate).unwrap();
+    let h = Harness::start_at(&base);
+    let set_threads = |n: u32| h.req(&serde_json::json!({"cmd": "set_config", "config": {"threads": n}}).to_string());
+    let threads = || h.req(r#"{"cmd":"get_config"}"#)["config"]["threads"].clone();
+    // the file came while the daemon ran, and the daemon has read it with a save or with a reload
+    for reload in [false, true] {
+        split(&set, File::Dictate);
+        if reload {
+            assert_eq!(h.req(r#"{"cmd":"reload"}"#)["ok"], true);
+        } else {
+            assert_eq!(set_threads(5)["ok"], true);
+        }
+        let before = threads();
+        let text = std::fs::read_to_string(&own).unwrap();
+        std::fs::remove_file(&own).unwrap();
+        for r in [set_threads(6), h.req(r#"{"cmd":"reload"}"#)] {
+            let e = r["error"].as_str().unwrap_or_else(|| panic!("reload {reload}: {r}"));
+            assert!(r["ok"] == false && e.contains("dictate.toml is gone"), "{e}");
+        }
+        assert!(!own.exists() && std::fs::read_to_string(&base).unwrap() == old, "nothing is written");
+        assert_eq!(threads(), before);
+        // both ways out that the message names
+        std::fs::write(&own, text).unwrap();
+        assert_eq!(set_threads(6)["ok"], true);
+        assert_eq!(threads(), 6);
+        assert_eq!(h.req(r#"{"cmd":"reload"}"#)["ok"], true);
+        std::fs::remove_file(&own).unwrap();
+        drop(Harness::start_at(&base));
+        assert_eq!(Config::load(Some(&base)).unwrap().threads, 3);
+    }
 }
