@@ -39,6 +39,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 
+mod quoted;
+use quoted::{without, Sent};
+
 /// Abbruch-Flag: `true` bricht einen laufenden Aufruf ab (siehe [`call`]).
 pub type CancelFlag = Arc<AtomicBool>;
 
@@ -658,7 +661,7 @@ fn key_for(p: Provider, cfg: &AiCfg) -> Result<Option<String>, AiError> {
 
 /// Fehlertext aus dem Antwortkörper eines HTTP-Fehlers (Anthropic/OpenAI: `error.message`, Ollama: `error`).
 /// Without the values `sent`; cut only after that, so that no part of one stays at the end.
-fn error_message(body: &str, sent: &[String]) -> String {
+fn error_message(body: &str, sent: &[Sent]) -> String {
     let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     let m = v
         .pointer("/error/message")
@@ -729,7 +732,7 @@ fn with_accept<'a>(headers: &[(&'a str, String)], accept: &str) -> Vec<(&'a str,
 /// Fehler zu einer Antwort mit Fehlerstatus. Bei 401/403 wird der Körper gar nicht gelesen (sein Text käme ohnehin
 /// nicht in die Meldung, und ein hängender Server soll den Aufruf nicht aufhalten); sonst höchstens 16 KiB, wobei
 /// Abbruch und Gesamtgrenze als solche zurückkommen.
-fn failed_status(resp: &mut http::Response, lim: &http::Limits, sent: &[String]) -> AiError {
+fn failed_status(resp: &mut http::Response, lim: &http::Limits, sent: &[Sent]) -> AiError {
     if matches!(resp.status, 401 | 403) {
         return status_error(resp.status, "", &[]);
     }
@@ -740,49 +743,21 @@ fn failed_status(resp: &mut http::Response, lim: &http::Limits, sent: &[String])
 }
 
 /// What a server knows from the configuration and may quote in the text of an error: the API key, and the model, whose field
-/// can hold a pasted key. Each one also as it stands in quotes with escapes, that form first.
-fn sent_values(headers: &[(&str, String)], body: Option<&Value>) -> Vec<String> {
+/// can hold a pasted key.
+fn sent_values(headers: &[(&str, String)], body: Option<&Value>) -> Vec<Sent> {
     let key = headers.iter().filter_map(|(k, v)| match *k {
         "x-api-key" => Some(v.as_str()),
         "authorization" => Some(v.strip_prefix("Bearer ").unwrap_or(v)),
         _ => None,
     });
     let model = body.and_then(|b| b.get("model")).and_then(Value::as_str);
-    let both = |v: &str| {
-        let escaped = Value::from(v).to_string();
-        let escaped = escaped[1..escaped.len() - 1].to_string();
-        [(escaped != v).then_some(escaped), Some(v.to_string())]
-    };
-    key.chain(model).map(str::trim).filter(|v| !v.is_empty()).flat_map(both).flatten().collect()
-}
-
-/// `text` without `values`, whatever their case. A short value counts only as a word of its own: a model named `m` leaves the
-/// other words whole.
-fn without(text: &str, values: &[String]) -> String {
-    const WORD_BELOW: usize = 8;
-    let mut text = text.to_string();
-    for value in values {
-        let (lower, value) = (text.to_ascii_lowercase(), value.to_ascii_lowercase());
-        let (mut out, mut done) = (String::new(), 0);
-        for (at, _) in lower.match_indices(&value) {
-            let end = at + value.len();
-            let inside = lower[..at].chars().next_back().is_some_and(char::is_alphanumeric) || lower[end..].chars().next().is_some_and(char::is_alphanumeric);
-            if value.len() >= WORD_BELOW || !inside {
-                out.push_str(&text[done..at]);
-                out.push_str("(not shown)");
-                done = end;
-            }
-        }
-        out.push_str(&text[done..]);
-        text = out;
-    }
-    text
+    key.filter_map(Sent::key).chain(model.and_then(Sent::model)).collect()
 }
 
 /// Fehler zu einem HTTP-Status mit Körper `body`. Bei 401/403 nur der Status: der Servertext kann Teile des
 /// Schlüssels oder interne Hinweise enthalten.
 /// Sonst fehlt darin, was die Anfrage aus der Konfiguration mitgeschickt hat (`sent`, [`sent_values`]).
-fn status_error(code: u16, body: &str, sent: &[String]) -> AiError {
+fn status_error(code: u16, body: &str, sent: &[Sent]) -> AiError {
     let message = if matches!(code, 401 | 403) { String::new() } else { error_message(body, sent) };
     AiError::Http { code, message }
 }
@@ -2252,15 +2227,18 @@ data: {\"type\":\"message_stop\"}\n\ndata: {\"type\":\"content_block_delta\",\"d
         let html = |f: &dyn Fn(u32) -> String| key.chars().map(|c| if c.is_alphanumeric() { c.to_string() } else { f(c as u32) }).collect::<String>();
         let percent = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() { char::from(b).to_string() } else { format!("%{b:02X}") }).collect::<String>();
         let json = |s: &str| serde_json::Value::from(s).to_string().trim_matches('"').to_string();
-        let wrapped = |by: &str| format!("{}{by}{}", &key[..9], &key[9..]);
         let mut forms =
             vec![key.to_string(), key.to_lowercase(), json(key), json(&json(key)), json(key).replace('/', "\\/"), percent(key), percent(key).to_lowercase()];
         forms.extend([percent(&percent(key)), html(&|c| format!("&#{c};")), html(&|c| format!("&#x{c:x};")), html(&|c| format!("\\u{c:04x}"))]);
         forms.push(key.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;").replace('+', "&plus;").replace('/', "&sol;").replace('=', "&equals;"));
-        forms.extend(["\n", " ", "\r\n    ", "\u{ad}", "\u{200b}", "\\n", "%0A", "&shy;", "-\n"].map(wrapped));
-        for form in &forms {
+        let mut cases: Vec<(&str, String)> = forms.into_iter().map(|form| (key, form)).collect();
+        let plain = "Tk7qLm9Xw2Rb5ZpYd8QhJ";
+        cases.extend(
+            ["\n", " ", "\r\n    ", "\u{ad}", "\u{200b}", "\\n", "%0A", "&shy;", "-\n"].map(|by| (plain, format!("{}{by}{}", &plain[..5], &plain[5..]))),
+        );
+        for (key, form) in &cases {
             for text in [format!("no model {form}: gone"), format!("https://a.example/?key={form}&x=1"), format!("Bearer {form}")] {
-                for (k, model) in [(key, "m"), ("k-1", key)] {
+                for (k, model) in [(*key, "m"), ("k-1", *key)] {
                     let sent = sent_values(&Provider::OpenAi.headers(Some(k)), Some(&serde_json::json!({ "model": model })));
                     let AiError::Http { message, .. } = status_error(400, &serde_json::json!({"error": text}).to_string(), &sent) else { panic!() };
                     let before = &text[..text.find(form.as_str()).unwrap()];
