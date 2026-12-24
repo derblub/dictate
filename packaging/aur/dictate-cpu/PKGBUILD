@@ -131,6 +131,10 @@ package() {
   if [[ -d crates/dictate-diagnose ]]; then
     install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-diagnose
   fi
+  # Its settings window is a program of its own since block 12c-3 (`dictate-diagnose settings` starts it).
+  if [[ -d crates/dictate-diagnose-settings ]]; then
+    install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-diagnose-settings
+  fi
   # Its window is a program of its own since block 11b (`dictate-diagnose open` starts it).
   if [[ -d crates/dictate-diagnose-panel ]]; then
     install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-diagnose-panel
