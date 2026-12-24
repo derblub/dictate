@@ -64,6 +64,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.add_space(12.0);
         open_button(app, ui, Tool::Palette, "Open the palette settings", "palette");
     });
+    group(ui, "Diagnosis", |ui| {
+        let what = "Reads the state and the logs of this computer and asks the AI for likely causes. Off until you turn it on. Mod+Shift+I opens it.";
+        ui.add(Label::new(secondary(what)).wrap());
+        ui.add_space(12.0);
+        open_button(app, ui, Tool::Diagnose, "Open the diagnosis settings", "diagnose");
+    });
 
     let (error, bad) = (app.err_under("actions.terminal_classes"), app.err_index("actions.terminal_classes"));
     group(ui, "Terminals", |ui| {

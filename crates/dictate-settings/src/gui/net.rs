@@ -44,7 +44,6 @@ pub enum Tag {
     Apply,
     Sources,
     Models,
-    AiModels,
     History,
     HistoryClear,
     HistoryDelete,
