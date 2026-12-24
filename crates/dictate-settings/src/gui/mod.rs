@@ -259,6 +259,8 @@ pub struct App {
     pub loaded: bool,
     pub online: bool,
     pub applying: bool,
+    /// What the running `set_config` asks for
+    sent: Option<Settings>,
     pub daemon_state: String,
     /// Runtime speech engine choice and reason reported by the daemon in `get_config` (E6)
     pub daemon_engine: Option<DaemonEngine>,
@@ -350,6 +352,7 @@ impl App {
             loaded: false,
             online: false,
             applying: false,
+            sent: None,
             daemon_state: String::new(),
             daemon_engine: None,
             encoder_upgrade: None,
@@ -402,9 +405,9 @@ impl App {
     }
 
     fn set_loaded(&mut self, s: Settings) {
-        if !self.dirty() || !self.loaded {
-            self.edited = s.clone();
-        }
+        let merged = self.loaded.then(|| crate::config::merge_changes(&self.saved.to_value(), &self.edited.to_value(), s.to_value()));
+        // what the user has changed and not saved yet stays, everything else follows the daemon
+        self.edited = merged.and_then(|v| Settings::from_value(v).ok()).unwrap_or_else(|| s.clone());
         self.saved = s;
         self.loaded = true;
     }
@@ -497,11 +500,12 @@ impl App {
         self.status = Status::None;
         if self.online {
             self.applying = true;
-            self.net.request(Tag::Apply, json!({"cmd":"set_config","config":self.edited.to_value()}));
+            self.sent = Some(self.edited.clone());
+            self.net.request(Tag::Apply, json!({"cmd":"set_config","config":self.edited.changes(&self.saved)}));
         } else {
-            match store::save(&self.config_path, &self.edited) {
-                Ok(()) => {
-                    self.saved = self.edited.clone();
+            match store::save(&self.config_path, &self.saved, &self.edited) {
+                Ok(now) => {
+                    (self.saved, self.edited) = (now.clone(), now);
                     self.status = Status::Ok("Saved to the config file. Applies on the next daemon start.".into());
                 }
                 Err(e) => self.fail(e.msg, e.field),
@@ -617,7 +621,9 @@ impl App {
                 match failure {
                     Some((m, f)) => self.fail(m, f),
                     None => {
-                        self.saved = self.edited.clone();
+                        self.saved = self.sent.take().unwrap_or_else(|| self.edited.clone());
+                        // the daemon may have taken over more, such as a change of the file by hand
+                        self.net.request(Tag::GetConfig, json!({"cmd":"get_config"}));
                         let model = v.get("reload").and_then(Value::as_str) == Some("model");
                         self.status = Status::Ok(if model { "Applied. The model is reloading." } else { "Applied." }.into());
                     }
@@ -1095,6 +1101,28 @@ mod tests {
         assert_eq!(Page::from_arg("palette"), Some(Page::Palette));
         assert_eq!(Page::from_arg("diagnose"), Some(Page::Diagnose));
         assert_eq!(Page::from_arg("voice"), Some(Page::Commands));
+    }
+
+    /// The answer of the daemon after a save may hold more than this window asked for (a file changed by hand): that is taken
+    /// over, and what the user has changed in the meantime stays unsaved in the form.
+    #[test]
+    fn a_new_state_of_the_daemon_keeps_only_unsaved_changes() {
+        let dir = TestDir::new("dictate-merge");
+        let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::General);
+        app.set_loaded(Settings::default());
+        app.edited.threads = 5;
+        app.sent = Some(app.edited.clone());
+        app.edited.typing.trailing_space = !app.saved.typing.trailing_space;
+        app.on_reply(Tag::Apply, Ok(json!({"ok": true, "reload": "live"})));
+        let mut now = app.saved.clone();
+        assert_eq!(now.threads, 5);
+        assert_eq!(app.edited.changes(&app.saved).keys().collect::<Vec<_>>(), ["typing"]);
+        now.typing.delay_ms = 9;
+        now.language = "en".into();
+        app.on_reply(Tag::GetConfig, Ok(json!({"ok": true, "config": now.to_value()})));
+        assert_eq!((app.edited.typing.delay_ms, app.edited.language.as_str(), app.edited.threads), (9, "en", 5));
+        assert_eq!(app.edited.changes(&app.saved).keys().collect::<Vec<_>>(), ["typing"]);
+        assert_ne!(app.edited.typing.trailing_space, app.saved.typing.trailing_space);
     }
 
     #[test]

@@ -68,7 +68,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let i = app.profile_sel;
     // `match_class` meldet der Daemon je Eintrag (`profiles[0].match_class[1]`)
     let errs: Vec<Option<String>> =
-        ["name", "match_class", "punctuation", "language", "model"].iter().map(|k| app.err_under(&format!("profiles.{i}.{k}"))).collect();
+        ["name", "match_class", "punctuation", "language", "model", "ai_mode"].iter().map(|k| app.err_under(&format!("profiles.{i}.{k}"))).collect();
     let bad_class = app.err_index(&format!("profiles.{i}.match_class"));
     let modes = app.edited.mode_names();
     let global_model = app.edited.model.clone();
@@ -168,7 +168,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         field(ui, "Space after the text", None, None, |ui, _| {
             toggle(ui, &mut p.trailing_space, "Yes", "No");
         });
-        field(ui, "AI mode", Some("Needs the AI feature."), None, |ui, _| {
+        // the window of a tool may have removed the mode (block 12)
+        let gone = (!p.ai_mode.is_empty() && !modes.contains(&p.ai_mode)).then(|| format!("The mode {} no longer exists. Text stays as dictated.", p.ai_mode));
+        field(ui, "AI mode", Some("Needs the AI feature."), errs[5].as_deref().or(gone.as_deref()), |ui, _| {
             let mut opts = vec![(String::new(), "None".to_string())];
             opts.extend(modes.iter().map(|m| (m.clone(), m.clone())));
             combo(ui, "prof_ai", &mut p.ai_mode, &opts, 240.0, false);

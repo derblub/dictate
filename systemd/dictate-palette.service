@@ -1,8 +1,8 @@
-# dictate-palette as a systemd user unit: the command palette (started by dictate-palette.socket). It has network access: it
-# reads the sections [palette], [diagnose] (enabled) and [ai] of ~/.config/dictate/config.toml and the API key file named
-# there, and talks to the AI provider over TCP for free-language input. It is the one tool that writes a file: its state
-# directory (frecency.json, counts of chosen targets, never input text). Which options were measured and why each one is in
-# or out: docs/systemd-hardening.md in the repository,
+# dictate-palette as a systemd user unit: the command palette (started by dictate-palette.socket). It has network access:
+# it reads palette.toml, ai.toml and the switch of diagnose.toml in ~/.config/dictate (or their sections in config.toml,
+# as long as a file is missing) and the API key file named there, and talks to the AI provider over TCP for free-language
+# input. It is the one tool that writes a file: its state directory (frecency.json, counts of chosen targets, never input
+# text). Which options were measured and why each one is in or out: docs/systemd-hardening.md in the repository,
 # https://github.com/derblub/dictate/blob/main/docs/systemd-hardening.md
 
 [Unit]

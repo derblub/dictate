@@ -48,7 +48,7 @@ use toml_edit::{DocumentMut, Item, Table};
 mod test_dir;
 
 pub use dictate_config_files::ConfigSet;
-use dictate_config_files::{File, Reader, SCHEMA_VERSION, SECTIONS};
+use dictate_config_files::{File, Lock, Reader, SCHEMA_VERSION, SECTIONS};
 
 /// Version des Konfigurationsschemas (`get_config` meldet sie).
 pub const SCHEMA: u32 = 2;
@@ -929,7 +929,10 @@ impl Config {
         }
         let own = set.has(File::Dictate).then_some(File::Dictate);
         let composed = set.compose_with(Reader::Dictation, text.map(|t| (own, t))).map_err(anyhow::Error::msg)?;
-        Config::from_table(composed.doc).map_err(|e| {
+        // the window of a tool may remove a mode that a profile still names: dictation goes on, and an AI call with that mode
+        // answers that it is unknown
+        let elsewhere = composed.has(File::Ai);
+        Config::from_table(composed.doc, &|_| elsewhere).map_err(|e| {
             let home = e.downcast_ref::<ConfigError>().map_or_else(|| set.dictation_file(), |c| set.home_of(&c.field));
             e.context(format!("parsing {}", home.display()))
         })
@@ -943,20 +946,25 @@ impl Config {
     /// (so schrieb sie das Einstellungsfenster bis Oktober 2026), liest sich daher gleich; Einträge, die wortgleich
     /// der heutigen Vorgabe sind, entfallen beim nächsten Speichern.
     pub fn from_toml(s: &str) -> Result<Config> {
-        Config::from_table(dictate_config_files::parse(s).map_err(anyhow::Error::msg)?)
+        Config::from_table(dictate_config_files::parse(s).map_err(anyhow::Error::msg)?, &|_| false)
     }
 
-    fn from_table(v: toml::Table) -> Result<Config> {
+    /// `unknown_mode_ok`: whether this profile may name a mode that `[ai.modes]` does not have.
+    fn from_table(v: toml::Table, unknown_mode_ok: &dyn Fn(&ProfileCfg) -> bool) -> Result<Config> {
         let mut json = serde_json::to_value(v).context("converting TOML")?;
         expand_modes(&mut json)?;
-        Ok(Config::from_value(json)?)
+        Ok(Config::from_value_in(json, unknown_mode_ok)?)
     }
 
     /// Aus einem JSON-Wertebaum (`get_config`/`set_config`, TOML-Zwischenform nach [`expand_modes`]); fehlende
     /// Schlüssel gelten als Default, der alte Top-Level-Schlüssel `trailing_space` als Alias für
     /// `typing.trailing_space`. `ai.modes` ist hier die vollständige Liste der Modi; fehlende eingebaute Aktions-
     /// Prompts werden mit der Vorgabe ergänzt (Aktionen lassen sich nicht entfernen).
-    pub fn from_value(mut v: Value) -> Result<Config, ConfigError> {
+    pub fn from_value(v: Value) -> Result<Config, ConfigError> {
+        Config::from_value_in(v, &|_| false)
+    }
+
+    fn from_value_in(mut v: Value, unknown_mode_ok: &dyn Fn(&ProfileCfg) -> bool) -> Result<Config, ConfigError> {
         migrate_alias(&mut v);
         normalize_region(&mut v);
         fill_action_prompts(&mut v);
@@ -964,7 +972,7 @@ impl Config {
             // bei unbekannten Schlüsseln steht der Schlüssel selbst schon im Pfad
             ConfigError { field: shown_path(e.path()), msg: dictate_ai_config::serde_message(&e.inner().to_string()) }
         })?;
-        c.validate()?;
+        c.validate_in(unknown_mode_ok)?;
         Ok(c)
     }
 
@@ -975,6 +983,10 @@ impl Config {
 
     /// Prüft Wertebereiche und Querverweise; der Fehler nennt den Feldpfad.
     pub fn validate(&self) -> Result<(), ConfigError> {
+        self.validate_in(&|_| false)
+    }
+
+    fn validate_in(&self, unknown_mode_ok: &dyn Fn(&ProfileCfg) -> bool) -> Result<(), ConfigError> {
         fn range<T: PartialOrd + fmt::Display>(field: &str, v: T, lo: T, hi: T) -> Result<(), ConfigError> {
             if v < lo || v > hi {
                 return err(field, format!("must be between {lo} and {hi}, got {v}"));
@@ -1146,7 +1158,7 @@ impl Config {
             if !p.language.is_empty() && !lang_ok(&p.language) {
                 return err(at("language"), "must be empty, \"auto\" or a language code");
             }
-            if !p.ai_mode.is_empty() && !self.ai.modes.contains_key(&p.ai_mode) {
+            if !p.ai_mode.is_empty() && !self.ai.modes.contains_key(&p.ai_mode) && !unknown_mode_ok(p) {
                 return err(at("ai_mode"), "unknown mode (see [ai.modes])");
             }
             if p.model.chars().any(char::is_control) {
@@ -1210,6 +1222,10 @@ impl Config {
     /// `validate` prüft das nicht, weil es auch beim Laden läuft und eine ältere Datei weiter laden muss.
     pub fn validate_save(&self, current: Option<&Config>) -> Result<(), ConfigError> {
         self.validate_new()?;
+        self.validate_speech_models(current)
+    }
+
+    fn validate_speech_models(&self, current: Option<&Config>) -> Result<(), ConfigError> {
         let chosen = self.model_path();
         if !onnx_available() && is_parakeet_path(&chosen) && current.is_none_or(|c| c.model_path() != chosen) {
             return err("model", no_onnx_message());
@@ -1231,6 +1247,29 @@ impl Config {
             }
         }
         Ok(())
+    }
+
+    /// The settings `v` that a user wants to save to the configuration at `path` (`None`: nowhere), checked against the ones in
+    /// effect, `current` (`None`: unknown). Once `ai.toml` exists, the window of a tool changes it without dictation: a mode
+    /// that a profile names and a model that a tool uses may be missing there. That blocks only a change of these settings.
+    pub fn from_request(v: Value, current: Option<&Config>, path: Option<&Path>) -> Result<Config, ConfigError> {
+        let known = current.filter(|_| path.is_some_and(|p| ConfigSet::of(p).has(File::Ai)));
+        let c = Config::from_value_in(v, &|p| known.is_some_and(|k| k.profiles.iter().any(|old| old.name == p.name && old.ai_mode == p.ai_mode)))?;
+        if known.is_some_and(|k| k.ai_choices() == c.ai_choices()) {
+            c.validate_speech_models(current)?;
+        } else {
+            c.validate_save(current)?;
+        }
+        if let (Some(current), Some(path)) = (current, path) {
+            c.check_ours(current, path)?;
+        }
+        Ok(c)
+    }
+
+    /// Everything that [`Config::validate_new`] looks at.
+    fn ai_choices(&self) -> impl PartialEq + '_ {
+        let on = (self.features.ai, self.features.actions, self.palette.enabled, self.diagnose.enabled);
+        (on, &self.ai, &self.actions.model, &self.palette.model, &self.diagnose.model)
     }
 
     /// Profil für die `app_id` `app`: das erste mit passender `match_class`, sonst das Profil `default`, sonst keins.
@@ -1400,7 +1439,12 @@ impl Config {
         for f in Config::not_ours(&set) {
             if self.clone().with_tools_of(current, &[f]) != *self {
                 let section = f.section().unwrap_or_default();
-                return err(section, format!("these settings are in {}, change them there", set.home_of(section).display()));
+                let home = set.path(f).unwrap_or_default();
+                return match set.has(f) {
+                    true => err(section, format!("these settings are in {}, change them there", home.display())),
+                    // not the old file: dictation does not write it any more
+                    false => err(section, format!("these settings belong in {}, which does not exist yet", home.display())),
+                };
             }
         }
         Ok(())
@@ -1433,13 +1477,37 @@ impl Config {
         }
     }
 
+    /// Saves `self`, made from `before`, the settings that the program had in effect, and returns what holds from then on. Once
+    /// `dictate.toml` exists, it is read again under its lock and only the fields that differ from `before` change: what
+    /// somebody has edited by hand meanwhile stays and takes effect with it. A list counts as one field. With the old file
+    /// alone the settings are written as they are, as before.
+    pub fn save_changes(self, before: &Config, path: &Path) -> Result<Config> {
+        let set = ConfigSet::of(path);
+        if !set.has(File::Dictate) {
+            self.save(path)?;
+            return Ok(self);
+        }
+        let lock = set.lock(File::Dictate).map_err(anyhow::Error::msg)?;
+        // without the field of a `ConfigError`: the mistake is in the file, not in what the user has just changed
+        let now = Config::from_set(&set, None).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        let merged = merge_changes(&before.to_json(), &self.to_json(), now.to_json());
+        let new = Config::from_request(merged, Some(&now), Some(path))?;
+        new.save_locked(path, &set, Some(lock))?;
+        Ok(new)
+    }
+
     /// Schreibt die Konfiguration atomar (temp + rename, Modus 0600) und erhält Kommentare der bestehenden Datei. Once
     /// `dictate.toml` exists, only that file is written; the settings of the tools are never written to it.
     pub fn save(&self, path: &Path) -> Result<()> {
         let set = ConfigSet::of(path);
-        let own_file = set.has(File::Dictate);
-        // before the content is read, so that the daemon and a settings window without a daemon lose nothing
-        let lock = own_file.then(|| set.lock(File::Dictate)).transpose().map_err(anyhow::Error::msg)?;
+        // before the content is read, so that no two writers mix their files
+        let lock = set.has(File::Dictate).then(|| set.lock(File::Dictate)).transpose().map_err(anyhow::Error::msg)?;
+        self.save_locked(path, &set, lock)
+    }
+
+    /// `lock`: the one of `dictate.toml`, `None` as long as the old file is the one to write.
+    fn save_locked(&self, path: &Path, set: &ConfigSet, lock: Option<Lock>) -> Result<()> {
+        let own_file = lock.is_some();
         let existing = if own_file {
             set.read(File::Dictate).map_err(anyhow::Error::msg)?.unwrap_or_default()
         } else {
@@ -1449,10 +1517,10 @@ impl Config {
                 Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
             }
         };
-        let not_ours = Config::not_ours(&set);
+        let not_ours = Config::not_ours(set);
         let text = self.render(&existing, own_file, &not_ours)?;
         // Rundlauf: was wir schreiben, muss sich wieder zur selben Konfiguration lesen lassen
-        let back = Config::from_set(&set, Some(&text)).context("the rendered config does not parse back, nothing written")?;
+        let back = Config::from_set(set, Some(&text)).context("the rendered config does not parse back, nothing written")?;
         if &back.with_tools_of(self, &not_ours) != self {
             anyhow::bail!("the rendered config differs from the settings after parsing, nothing written");
         }
@@ -1484,6 +1552,21 @@ fn normalize(t: &mut Table) {
             _ => {}
         }
     }
+}
+
+/// The changes from `before` to `wanted`, carried over to `now`: a field that is the same in both stays as it is in `now`.
+/// Everything but an object counts as one field.
+pub fn merge_changes(before: &Value, wanted: &Value, now: Value) -> Value {
+    let (Value::Object(old), Value::Object(new), Value::Object(mut out)) = (before, wanted, now) else { return wanted.clone() };
+    out.retain(|k, _| new.contains_key(k) || !old.contains_key(k));
+    for (k, v) in new.iter().filter(|(k, v)| old.get(*k) != Some(v)) {
+        let v = match (old.get(k), out.remove(k)) {
+            (Some(before), Some(now)) => merge_changes(before, v, now),
+            _ => v.clone(),
+        };
+        out.insert(k.clone(), v);
+    }
+    Value::Object(out)
 }
 
 /// Alter Schlüssel `trailing_space` → `typing.trailing_space` (der neue Schlüssel gewinnt, wenn beide dastehen).

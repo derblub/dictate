@@ -496,6 +496,14 @@ impl Settings {
         serde_json::to_value(self).expect("Settings serialisierbar")
     }
 
+    /// The sections (top-level keys) that differ from `saved`. Only these are saved, so this window never puts back an older
+    /// value of a section that something else has changed meanwhile (`ai.toml` by the window of a tool, phase 1, block 12).
+    pub fn changes(&self, saved: &Settings) -> serde_json::Map<String, Value> {
+        let (Value::Object(mut now), Value::Object(old)) = (self.to_value(), saved.to_value()) else { unreachable!("Settings is an object") };
+        now.retain(|k, v| old.get(k) != Some(v));
+        now
+    }
+
     /// Wählt das KI-Preset `id` (aus `config::AI_PRESETS`). Ein anderer Anbieter ist ein anderer Server: Endpoint leer
     /// (Basis des Presets), Schlüsseldatei leer (ein Schlüssel gehört zu einem Anbieter) und Modelle (`ai.model`,
     /// `ai.mode_models`, `actions.model`, `diagnose.model`, `palette.model`) nur, wenn der neue Server sie sicher anbietet (`AiCfg::serves_model`), sonst

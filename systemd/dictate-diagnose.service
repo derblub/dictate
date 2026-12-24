@@ -1,6 +1,7 @@
-# dictate-diagnose as a systemd user unit: read-only probes from a fixed catalogue, the report, and the AI explanation of a
-# report the user has seen and confirmed. Started by dictate-diagnose.socket. Which options were measured and why each one is
-# in or out: docs/systemd-hardening.md in the repository,
+# dictate-diagnose as a systemd user unit: read-only probes from a fixed catalogue, the report, and the AI explanation of
+# a report the user has seen and confirmed. Started by dictate-diagnose.socket. It reads diagnose.toml and ai.toml in
+# ~/.config/dictate (or their sections in config.toml, as long as a file is missing) and the API key file named there.
+# Which options were measured and why each one is in or out: docs/systemd-hardening.md in the repository,
 # https://github.com/derblub/dictate/blob/main/docs/systemd-hardening.md
 
 [Unit]

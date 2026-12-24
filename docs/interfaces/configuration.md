@@ -36,5 +36,12 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
 - A file that is a symbolic link is not written.
 - `config.toml` is written by dictation only, as before and without this lock. A section whose settings stand in a new file
   stays there as it is.
+- Dictation does not depend on what the window of a tool saves in `ai.toml`: a profile may name a mode that is gone (the text
+  stays as dictated), and a model of a tool that the server does not offer blocks only a change of the AI settings.
+- `set_config` replaces only the sections that the request names; the settings window sends only those its user changed.
+  Without a daemon the window reads the file again and writes only the changed fields.
+- Once `dictate.toml` exists, dictation reads it again under the lock before it saves and writes only the fields that the
+  request changes (a list is one field). A change made by hand without a `reload` stays and takes effect with the save. If the
+  file has a mistake, nothing is written and the answer names it. With `config.toml` alone the settings in effect are written.
 - Dictation refuses a changed setting of a tool once that setting has its own file (`set_config` answers with the name of
   the file).

@@ -49,16 +49,23 @@ pub fn load(path: &Path) -> Result<Settings, String> {
 }
 
 /// Prüft mit der Validierung aus `config.rs` (gegenüber der bisher gespeicherten Datei, siehe
-/// `Config::validate_save`) und schreibt die Datei.
-pub fn save(path: &Path, s: &Settings) -> Result<(), FieldError> {
-    use crate::config::Config;
+/// `Config::from_request`) und schreibt die Datei. Only the fields that differ from `saved` are taken from `s`. Returns the
+/// settings that the file holds then.
+pub fn save(path: &Path, saved: &Settings, s: &Settings) -> Result<Settings, FieldError> {
+    use crate::config::{merge_changes, Config};
     // Fehlt die Datei, gelten die Defaults; eine unlesbare Datei ist keine bekannte Konfiguration
     let current = Config::load_or_default(path).ok();
-    let cfg = Config::from_value(s.to_value())
-        .and_then(|c| c.validate_save(current.as_ref()).map(|()| c))
-        .and_then(|c| current.as_ref().map_or(Ok(()), |old| c.check_ours(old, path)).map(|()| c))
-        .map_err(|e| FieldError { field: (!e.field.is_empty()).then_some(e.field), msg: e.msg })?;
-    cfg.save(path).map_err(|e| FieldError { field: None, msg: format!("{e:#}") })
+    // what this window did not change is taken from the file as it is now
+    let wanted = current.as_ref().map_or_else(|| s.to_value(), |now| merge_changes(&saved.to_value(), &s.to_value(), now.to_json()));
+    let cfg =
+        Config::from_request(wanted, current.as_ref(), Some(path)).map_err(|e| FieldError { field: (!e.field.is_empty()).then_some(e.field), msg: e.msg })?;
+    let other = |msg| FieldError { field: None, msg };
+    let cfg = match current {
+        Some(current) => cfg.save_changes(&current, path),
+        None => cfg.save(path).map(|()| cfg),
+    }
+    .map_err(|e| other(format!("{e:#}")))?;
+    Settings::from_value(cfg.to_json()).map_err(|e| other(e.to_string()))
 }
 
 #[cfg(test)]
@@ -70,6 +77,54 @@ mod tests {
     fn tmp(name: &str) -> TestPath {
         let dir = TestDir::new(&format!("gui-{name}"));
         TestPath { path: dir.join("config.toml"), _dir: dir }
+    }
+
+    /// [`super::save`] for a window that loaded the file as it is now.
+    fn save(path: &Path, s: &Settings) -> Result<(), FieldError> {
+        super::save(path, &load(path).unwrap_or_default(), s).map(drop)
+    }
+
+    /// Another program changed the file after this window had loaded it: only what the user changed here is written, and the settings in `ai.toml` neither come back old nor block saving.
+    #[test]
+    fn saving_puts_back_nothing_that_changed_meanwhile() {
+        let p = tmp("meanwhile");
+        std::fs::write(&p, "threads = 4\n[vocabulary]\nterms = [\"old\"]\n[ai]\nprovider = \"anthropic\"\n").unwrap();
+        let loaded = load(&p).unwrap();
+        std::fs::write(&p, "threads = 5\n[vocabulary]\nterms = [\"new\"]\n[ai]\nprovider = \"anthropic\"\n").unwrap();
+        let ai = p.with_file_name("ai.toml");
+        std::fs::write(&ai, "schema_version = 2\nprovider = \"openai\"\nmodel = \"m\"\n").unwrap();
+        let mut s = loaded.clone();
+        s.language = "en".into();
+        assert_eq!(s.changes(&loaded).keys().collect::<Vec<_>>(), ["language"]);
+        super::save(&p, &loaded, &s).unwrap();
+        let now = load(&p).unwrap();
+        assert_eq!((now.language.as_str(), now.threads, now.vocabulary.terms[0].as_str(), now.ai.provider.as_str()), ("en", 5, "new", "openai"));
+        assert!(std::fs::read_to_string(&ai).unwrap().contains("model = \"m\""));
+        // a change of the moved section is refused with the name of its file
+        let mut s = now.clone();
+        s.ai.model = "other".into();
+        let e = super::save(&p, &now, &s).unwrap_err();
+        assert!(e.field.as_deref() == Some("ai") && e.msg.contains("ai.toml"), "{e:?}");
+    }
+
+    /// Without a daemon, too, a change of `dictate.toml` by hand stays, also in the section that the user changes here.
+    #[test]
+    fn saving_keeps_a_change_by_hand_in_the_same_section() {
+        let p = tmp("by-hand");
+        for own in ["config.toml", "dictate.toml"] {
+            let file = p.with_file_name(own);
+            let version = if own == "config.toml" { "" } else { "schema_version = 2\n" };
+            std::fs::write(&file, format!("{version}[typing]\ndelay_ms = 5\n")).unwrap();
+            let loaded = load(&p).unwrap();
+            let text = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(&file, text.replace("delay_ms = 5", "delay_ms = 9 # by hand")).unwrap();
+            let mut s = loaded.clone();
+            s.typing.trailing_space = !s.typing.trailing_space;
+            let now = super::save(&p, &loaded, &s).unwrap();
+            assert_eq!((now.typing.delay_ms, now.typing.trailing_space), (9, s.typing.trailing_space), "{own}");
+            assert_eq!(load(&p).unwrap(), now);
+            assert!(std::fs::read_to_string(&file).unwrap().contains("delay_ms = 9 # by hand"), "{own}");
+        }
     }
 
     #[test]

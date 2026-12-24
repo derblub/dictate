@@ -2166,17 +2166,16 @@ impl Core {
         if let (Some(v), Some(Value::Object(t))) = (legacy, obj.get_mut("typing")) {
             t.insert("trailing_space".into(), v);
         }
-        let new = match Config::from_value(base).and_then(|c| c.validate_save(Some(self.desired())).map(|()| c)).and_then(|c| {
-            // settings that stand in the file of a tool are changed there (block 12)
-            self.config_path.as_ref().map_or(Ok(()), |p| c.check_ours(self.desired(), p)).map(|()| c)
-        }) {
+        let mut new = match Config::from_request(base, Some(self.desired()), self.config_path.as_deref()) {
             Ok(c) => c,
             Err(e) => return Reply::field_err(e.to_string(), e.field),
         };
         if let Some(path) = &self.config_path {
-            if let Err(e) = new.save(path) {
-                return Reply::err(format!("cannot write {}: {e:#}", crate::config::ConfigSet::of(path).dictation_file().display()));
-            }
+            new = match new.save_changes(self.desired(), path) {
+                Ok(c) => c,
+                Err(e) if e.is::<crate::config::ConfigError>() => return Core::config_error(&e),
+                Err(e) => return Reply::err(format!("cannot write {}: {e:#}", crate::config::ConfigSet::of(path).dictation_file().display())),
+            };
         }
         self.install(new)
     }
