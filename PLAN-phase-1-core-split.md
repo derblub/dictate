@@ -1719,7 +1719,7 @@ Two pull requests: fixes (this section's first list), then the download of the P
 - **Risk:** migration and four page moves in one block; split into 12a (migration) and 12b (settings windows) before
   starting if the preflight estimate passes 1,500 changed lines.
 - **Rules:** never touch the real `~/.config/dictate/config.toml`; tests use `--config` and temporary directories.
-- **Preflight (24.12.2026): five pull requests, about 7,800 changed lines** (the four pages alone are 1,517 lines). The command
+- **Preflight (24.12.2026): five pull requests (eight after three splits), about 7,800 changed lines** (the four pages alone are 1,517 lines). The command
   comes after the windows: if a user could apply the migration earlier, the tool pages of `dictate-settings` would have no
   file left that they may write. Nothing creates a new file on its own: from 12b-2 on a window does when its user saves, and
   who never saves there keeps everything as before after every merge.
@@ -1728,7 +1728,9 @@ Two pull requests: fixes (this section's first list), then the download of the P
   |---|---|---:|
   | 12a | File set and its rules, readers of the new files in all programs, `ai.toml` with the locked writer, `dictate.toml` in the daemon | 1,400 |
   | 12b-1 | Dictation and `dictate-settings` get along with files that somebody else changes | 500 |
-  | 12b-2 | Frame of the tool windows, shared AI page, `dictate-text settings`; the AI page leaves `dictate-settings` | 1,500 |
+  | 12b-2a | Reading and saving the AI settings for a window: merge with changes on disk, conflicts, checks | 1,400 |
+  | 12b-2b | Frame of the tool windows, shared AI page, `dictate-text settings` | 1,800 |
+  | 12b-3 | The AI page leaves `dictate-settings`; switch and button stay | 700 |
   | 12c | `dictate-actions settings`, `dictate-palette settings`, `dictate-diagnose settings`; their pages leave (about 1,200 lines only move) | 2,500 |
   | 12d | `dictate config migrate` (`--preview`, `--apply`, `--rollback`), preview and apply button in the settings window | 1,500 |
   | 12e | Tool sections opaque in `dictate-config`, `dictate-ui` and `dictate-settings` deny `dictate-ai-config` (planted-edge check) | 900 |
@@ -1776,8 +1778,16 @@ Two pull requests: fixes (this section's first list), then the download of the P
   this applies.
   From the review of 12a: `set_config` reads `dictate.toml` again under its lock and writes only the changed fields, so a change
   by hand without a `reload` stays (`Config::save_changes`), and a refused change names the new file, also while it is missing.
-- **For 12b-2:** `features.ai` ("dictation uses AI") is a key of dictation, so its switch stays in `dictate-settings` when the AI
-  page leaves, with a button that opens `dictate-text settings`. The frame and the shared AI page go into a crate of their own
+- **12b-2, split again (24.12.2026):** the AI page leaves `dictate-settings` in a pull request of its own, 12b-3, and what is left
+  goes in two parts: reading and saving (12b-2a, no program uses it yet), then the window (12b-2b). In between both pages exist: as long as there is no `ai.toml`, the old one works as before;
+  after that dictation refuses a change there and names the file.
+- **12b-2a, result (24.12.2026):** the crate `dictate-tool-window` with reading and saving. The locked writer of `ai.toml` moved
+  there from `dictate-ai`, because the windows are its only callers and are to link no network. Provider, endpoint, key file and
+  model count as one setting when two sides changed the file. `scripts/deps-policy.txt` keeps the crate away from
+  `dictate-settings`, `dictate-ui` and `dictate-egui-kit`.
+- **For 12b-3:** `features.ai` ("dictation uses AI") is a key of dictation, so its switch stays in `dictate-settings` when the AI
+  page leaves, with a button that opens `dictate-text settings` and a clear notice when that program is missing.
+- **For 12b-2 (done):** the frame and the shared AI page go into a crate of their own
   and not into `dictate-egui-kit`: `dictate-settings` links the kit, and from 12e on it must link no AI crate. The window
   reaches no provider and reads no key file: model list and test go to `dictate-text.sock`. A path of a key file that is no path (a
   pasted key) is refused without being quoted. A change of the server names the tools whose own model it does not offer.
