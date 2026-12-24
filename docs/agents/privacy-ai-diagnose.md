@@ -16,6 +16,10 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
   nur über `Config::save` (toml_edit, Kommentare bleiben, 0600). Im Speicher und im JSON stehen alle wirksamen
   Modi/Prompts, in der Datei nur Abweichungen (`Config::from_toml`/`render_toml`). `ai.model` leer = Vorgabemodell des Anbieters (`AiCfg::effective_model`);
   Modellprüfung nur beim Speichern (`Config::validate_new`), nie beim Laden.
+- Seit Block 12 kann jede Einstellung in einer eigenen Datei stehen (`dictate.toml`, `ai.toml`, eine je Werkzeug;
+  [configuration.md](../interfaces/configuration.md)). Gelesen und geschrieben wird nur über `dictate-config-files`
+  (`ConfigSet`), `ai.toml` nur über `dictate_ai::file::update`: Sperre, neu lesen, prüfen, 0600, atomar, nie durch einen
+  Link. Fehlertexte nennen Datei, Zeile und Feld, nie einen Wert.
 
 - **Diktat nie loggen** (auch nicht mit `DICTATE_DEBUG`): weder Rohtext noch korrigierten oder eingefügten Text, weder
   Zwischenstände noch Antworten der KI-Korrektur; im Log nur Zeichen- und Wortzahlen, Zeiten, Engine, Fensterklasse.

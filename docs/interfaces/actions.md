@@ -74,13 +74,15 @@ run time, so that no secret scanner of the repository reports the example).
 
 ## Configuration
 
-Until block 12 the program reads, read-only and again for every request, these keys of the configuration file of
-dictation (`~/.config/dictate/config.toml`, or `dictate-actions serve --config PATH`): the section `[actions]`, the
+The program reads, read-only and again for every request, these keys of the configuration files
+([configuration.md](configuration.md) says which file holds which key; `~/.config/dictate/config.toml`, or
+`dictate-actions serve --config PATH`; the names here are those of `config.toml`): the section `[actions]`, the
 switch `features.actions`, the language of dictation `language` (the default answer language), `palette.enabled`,
-`palette.model` and the section `[ai]`. `[ai]` is read with the same function as `dictate-text` reads it
+`palette.model` (once `palette.toml` exists, the palette's two sources use the model of the text actions instead) and the
+section `[ai]`. `[ai]` is read with the same function as `dictate-text` reads it
 (`dictate_ai::ai_from_value`: the file form of the modes, the checks of the section); for the other keys the defaults,
 bounds and messages are those of dictation (`tests/actions_config_agreement.rs` reads sample files with both). The
-settings window writes the file through the daemon as before, so every section has one writer. A file the program
+settings window writes `config.toml` through the daemon as before, so every section has one writer. A file the program
 cannot read gives the error `configuration: <file>: <field>: <message>`; the messages never quote a key, an endpoint or
 a value of the wrong type. The key is read from `api_key_file` for each call, by this program only, and goes only to
 the provider.

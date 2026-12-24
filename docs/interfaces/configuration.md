@@ -1,0 +1,38 @@
+# Configuration files
+
+Which program reads and writes which configuration file (phase 1, block 12, decisions D5 and D6). The rules live in the
+crate `dictate-config-files`; every program asks it for its settings and checks only its own sections.
+
+## Files
+
+All files stand in one folder, `~/.config/dictate/` unless a program is started with `--config FILE`.
+
+| File | Holds | Written by |
+|---|---|---|
+| `config.toml` | all sections (the only file up to 0.4.0) | dictation, as long as `dictate.toml` does not exist |
+| `dictate.toml` | the settings of dictation, and `typing.terminal_classes` | dictation (`set_config`, or the settings window without a daemon) |
+| `ai.toml` | the keys of `[ai]` at the top level: provider, endpoint, `api_key_file`, default model, modes, limits | the settings windows of the tools |
+| `text.toml` | only `[ai] model` | the settings window of `dictate-text` |
+| `actions.toml`, `palette.toml`, `diagnose.toml` | the keys of `[actions]`, `[palette]`, `[diagnose]` at the top level, and `[ai] model` | the settings window of the tool |
+
+- **One rule for every reader:** a key comes from its new file if that file exists, otherwise from its section in
+  `config.toml`. Without new files everything is as before. No program creates the new files on its own.
+- Every new file starts with `schema_version = 2`; a file without it or with another number is refused.
+- A few keys moved to another name: `actions.model`, `palette.model` and `diagnose.model` are `[ai] model` in the file of
+  the tool; `features.actions` is `enabled` in `actions.toml`; `actions.terminal_classes` is `typing.terminal_classes` in
+  `dictate.toml`. A key in the wrong file is refused with its name.
+- `[ai]` in the file of a tool may hold `model` and nothing else.
+- The new files belong to a file named exactly `config.toml`. `--config FILE` with any other name means this one file with
+  all sections. The field `config` of the requests names `config.toml` as the name of the set, also if that file is gone.
+- An API key never stands in one of these files, only the path of its file (`api_key_file`).
+
+## Writing
+
+- A writer takes the lock `<file>.lock` next to the file (it stays there, empty), reads the file again under the lock,
+  changes only its own keys, checks the result as the readers do and replaces the file in one step (mode 0600). Two windows
+  at once lose nothing of each other. A lock held for more than five seconds is an error, and nothing is written.
+- A file that is a symbolic link is not written.
+- `config.toml` is written by dictation only, as before and without this lock. A section whose settings stand in a new file
+  stays there as it is.
+- Dictation refuses a changed setting of a tool once that setting has its own file (`set_config` answers with the name of
+  the file).

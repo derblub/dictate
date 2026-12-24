@@ -33,7 +33,7 @@
 //! - [`server`]: the socket (mode 0600, only connections of the owner's uid), the requests `rewrite`, `ai_models` and
 //!   `ai_test`, cancel when the client hangs up.
 //! - [`config`]: the section `[ai]` of the configuration file of dictation, read-only and again for every request, so
-//!   a change made in the settings window applies at once (plan section 2.4, until block 12).
+//!   a change made in the settings window applies at once (which file holds which key: `docs/interfaces/configuration.md`).
 //!
 //! No text reaches a log, also not with `DICTATE_DEBUG` or `DICTATE_LOG=debug`: only sizes, kinds and fixed messages. The
 //! text of a request is wiped after use. The provider key is read by the client of `dictate-ai` from `ai.api_key_file`

@@ -165,7 +165,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     });
 
     group(ui, "File", |ui| {
-        ui.label(mono(app.config_path.display().to_string()));
+        ui.label(mono(crate::config::ConfigSet::of(&app.config_path).dictation_file().display().to_string()));
     });
 }
 

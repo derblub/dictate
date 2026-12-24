@@ -96,10 +96,11 @@ in the prose of the answer where the panel may show the real name again.
 
 ## Configuration
 
-The program reads, read-only and again for every request, two sections of the configuration file of dictation
-(`~/.config/dictate/config.toml`, or `dictate-diagnose serve --config PATH`): `[diagnose]` and `[ai]` (read with
+The program reads, read-only and again for every request, two sections of the configuration files
+([configuration.md](configuration.md) says which file holds which key; `~/.config/dictate/config.toml`, or
+`dictate-diagnose serve --config PATH`; the names here are those of `config.toml`): `[diagnose]` and `[ai]` (read with
 `dictate_ai::ai_from_value`, as the other programs read it). The defaults, bounds and messages are those of dictation
-(`tests/diagnose_config_agreement.rs`). The settings window writes the file through the daemon as before, so every section
+(`tests/diagnose_config_agreement.rs`). The settings window writes `config.toml` through the daemon as before, so every section
 has one writer. A file the program cannot read gives the error `configuration: <file>: <field>: <message>`; the messages
 never quote a key, an endpoint or a value of the wrong type. The key is read from `api_key_file` for each call, by this
 program only, and goes only to the provider.

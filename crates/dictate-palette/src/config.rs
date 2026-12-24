@@ -25,8 +25,7 @@
 // Program grant you additional permission to convey the resulting work.
 
 //! The sections of the configuration file of dictation that the palette reads, read-only and again for every request
-//! (plan section 2.4: until block 12 every section has one writer, the daemon, and a change made in the settings window
-//! applies at once): `[palette]`, the one switch `[diagnose] enabled` (the intent `diagnose` is offered only then) and
+//! (so a change applies at once): `[palette]`, the one switch `[diagnose] enabled` (the intent `diagnose` is offered only then) and
 //! `[ai]` through [`dictate_ai::ai_from_value`], the reader that `dictate-text` and `dictate-actions` use too.
 //!
 //! The types are this program's own, so it does not link the configuration of dictation (plan block 9, proposal 2).
@@ -36,6 +35,7 @@
 //! or a value of the wrong type.
 
 use dictate_ai::AiCfg;
+use dictate_config_files::{ConfigSet, Reader};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::Value;
@@ -235,21 +235,22 @@ pub fn expand_tilde(p: &str) -> PathBuf {
 }
 
 impl Config {
-    /// Reads `path`. A missing file gives the defaults, as the daemon does with a missing file. Errors name the file
-    /// and the field.
+    /// Reads the set of files that `path` names (the new files, or the old one for what has no new file yet). Without any
+    /// file the defaults apply, as in the daemon. Errors name the file and the field.
     pub fn load(path: &Path) -> Result<Config, String> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(s) => s,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Config::default()),
-            Err(e) => return Err(format!("reading {}: {e}", path.display())),
-        };
-        Config::from_toml(&text).map_err(|e| format!("{}: {e}", path.display()))
+        let set = ConfigSet::of(path);
+        let composed = set.compose(Reader::Palette)?;
+        Config::from_table(&composed.doc).map_err(|e| format!("{}: {e}", set.home_of(&e).display()))
     }
 
     /// [`Config::load`] on the text of a file.
     pub fn from_toml(text: &str) -> Result<Config, String> {
         // `message()` instead of `Display`: the latter quotes the line of the file
         let doc: toml::Table = toml::from_str(text).map_err(|e| format!("not a valid TOML file ({})", e.message().trim()))?;
+        Config::from_table(&doc)
+    }
+
+    fn from_table(doc: &toml::Table) -> Result<Config, String> {
         let section = |key: &str| doc.get(key).map(serde_json::to_value).transpose().map_err(|e| format!("{key}: {e}"));
         // the order of dictation: the types of the sections first, then the checks, `[ai]` before `[palette]`
         let (palette, diagnose) = (typed("palette", section("palette")?)?, typed("diagnose", section("diagnose")?)?);

@@ -33,7 +33,7 @@
 //!
 //! - [`server`]: the socket (mode 0600, only connections of the owner's uid) and the five `act_*` requests.
 //! - [`config`]: the sections of the configuration file of dictation that the actions read, read-only and again for
-//!   every request (plan section 2.4, until block 12).
+//!   every request (which file holds which key: `docs/interfaces/configuration.md`).
 //! - [`catalog`]: the menu (built-in actions, then the AI modes) with the finished system prompts.
 //! - [`store`]: the one session (the grabbed text, its running call and its result) with its expiry.
 //! - [`diff`]: the word diff that marks the changes of a replacing action.

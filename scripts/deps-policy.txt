@@ -326,6 +326,42 @@ dictate-ai-config  allow  zerotrie
 dictate-ai-config  allow  zerovec
 dictate-ai-config  allow  zerovec-derive
 
+# --- dictate-config-files: which configuration file holds which key, and private locked writing (from block 12). Dictation and
+# every tool link it, so it links no crate of either side: only `dictate-socket` (private files) and what that brings
+# (`dictate-guard`), no configuration type, no AI type, no network, no UI and no audio server.
+dictate-config-files  deny  dictate
+dictate-config-files  deny  dictate-core
+dictate-config-files  deny  dictate-engines
+dictate-config-files  deny  dictate-finish
+dictate-config-files  deny  dictate-models
+dictate-config-files  deny  dictate-config
+dictate-config-files  deny  dictate-ai
+dictate-config-files  deny  dictate-ai-config
+dictate-config-files  deny  dictate-net
+dictate-config-files  deny  dictate-protocol
+dictate-config-files  deny  dictate-ui
+dictate-config-files  deny  dictate-settings
+dictate-config-files  deny  dictate-hotkey
+dictate-config-files  deny  dictate-text
+dictate-config-files  deny  dictate-actions*
+dictate-config-files  deny  dictate-palette*
+dictate-config-files  deny  dictate-diagnose*
+dictate-config-files  deny  dictate-gtk-*
+dictate-config-files  deny  dictate-egui-kit
+dictate-config-files  deny  whisper-rs*
+dictate-config-files  deny  ort
+dictate-config-files  deny  rustls*
+dictate-config-files  deny  socket2
+dictate-config-files  deny  httparse
+dictate-config-files  deny  url
+dictate-config-files  deny  webpki-roots
+dictate-config-files  deny  libpulse*
+dictate-config-files  deny  gtk4*
+dictate-config-files  deny  niri-ipc
+dictate-config-files  deny  wayland-*
+dictate-config-files  deny  eframe
+dictate-config-files  deny  egui
+
 # --- dictate-ai: the provider client (from block 8: ask, structured answer, model list, streamed deltas, capability caches)
 # over `dictate-net`; it re-exports `dictate-ai-config`. It never links the dictation core, the engines, the local text
 # finishing or the wire protocol (from block 3), and never the configuration of dictation or a UI crate (from block 8): a

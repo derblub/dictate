@@ -2166,13 +2166,16 @@ impl Core {
         if let (Some(v), Some(Value::Object(t))) = (legacy, obj.get_mut("typing")) {
             t.insert("trailing_space".into(), v);
         }
-        let new = match Config::from_value(base).and_then(|c| c.validate_save(Some(self.desired())).map(|()| c)) {
+        let new = match Config::from_value(base).and_then(|c| c.validate_save(Some(self.desired())).map(|()| c)).and_then(|c| {
+            // settings that stand in the file of a tool are changed there (block 12)
+            self.config_path.as_ref().map_or(Ok(()), |p| c.check_ours(self.desired(), p)).map(|()| c)
+        }) {
             Ok(c) => c,
             Err(e) => return Reply::field_err(e.to_string(), e.field),
         };
         if let Some(path) = &self.config_path {
             if let Err(e) = new.save(path) {
-                return Reply::err(format!("cannot write {}: {e:#}", path.display()));
+                return Reply::err(format!("cannot write {}: {e:#}", crate::config::ConfigSet::of(path).dictation_file().display()));
             }
         }
         self.install(new)
@@ -2182,8 +2185,7 @@ impl Core {
         let Some(path) = self.config_path.clone() else {
             return Reply::err("the daemon runs without a config file");
         };
-        let loaded = if path.exists() { Config::load(Some(&path)) } else { Ok(Config::default()) };
-        match loaded {
+        match Config::load_or_default(&path) {
             Ok(c) => self.install(c),
             Err(e) => Core::config_error(&e),
         }

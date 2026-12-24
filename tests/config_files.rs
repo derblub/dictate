@@ -1,0 +1,206 @@
+// Copyright (C) 2026 Daniel Kurdoghlian
+// Pushing Pixels, Vienna <https://pushingpixels.at>
+//
+// This program is free software; you can redistribute it and/or modify it
+// under the terms of the GNU General Public License as published by the Free
+// Software Foundation; either version 3 of the License, or (at your option)
+// any later version.
+//
+// This program is distributed in the hope that it will be useful, but
+// WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+// or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+// for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, see <https://www.gnu.org/licenses>.
+//
+// Additional permission under GNU GPL version 3 section 7
+//
+// If you modify this Program, or any covered work, by linking or combining
+// it with NVIDIA CUDA (the libraries of the NVIDIA CUDA Toolkit, such as
+// libcudart, libcublas and libcublasLt, and the CUDA driver library libcuda
+// of the NVIDIA driver) (or a modified version of that library), containing
+// parts covered by the terms of the NVIDIA CUDA Toolkit End User License
+// Agreement or the NVIDIA Driver License Agreement, the licensors of this
+// Program grant you additional permission to convey the resulting work.
+
+//! The new configuration files (phase 1, block 12) across the programs: dictation and the four tools read the same
+//! settings from the old `config.toml` and from the new files made of it, dictation writes only its own file, and what
+//! stands in the file of a tool is never lost or changed by it.
+
+mod daemon_common;
+
+use daemon_common::Harness;
+use dictate::config::Config;
+use dictate_config_files::{ConfigSet, File};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+/// Settings that differ from the defaults in every section (synthetic).
+fn rich() -> Config {
+    let mut c = Config { language: "en".into(), threads: 3, ..Config::default() };
+    (c.features.ai, c.features.actions, c.features.history) = (true, true, true);
+    c.typing.delay_ms = 7;
+    c.vocabulary.replacements.insert("post gress".into(), "PostgreSQL".into());
+    c.profiles.push(dictate::config::ProfileCfg { name: "mail".into(), ai_mode: "mine".into(), ..Default::default() });
+    (c.ai.preset, c.ai.provider, c.ai.api_key_file) = ("anthropic".into(), "anthropic".into(), "~/keys/ai".into());
+    (c.ai.model, c.ai.default_mode, c.ai.timeout_ms) = ("claude-haiku-5-5".into(), "mine".into(), 9000);
+    c.ai.modes.remove("email");
+    c.ai.modes.insert("mine".into(), "Do it.".into());
+    c.ai.mode_models.insert("to_de".into(), "claude-sonnet-5-5".into());
+    (c.actions.model, c.actions.max_chars, c.actions.terminal_classes) = ("claude-opus-5-5".into(), 500, vec!["foot".into(), "mine".into()]);
+    c.actions.prompts.insert("explain".into(), "Short.".into());
+    (c.palette.enabled, c.palette.model, c.palette.project_depth) = (false, "claude-sonnet-5-5".into(), 3);
+    (c.diagnose.enabled, c.diagnose.model, c.diagnose.rounds) = (true, "claude-haiku-5-5".into(), 2);
+    c.diagnose.ping_targets.push(dictate::config::PingTargetEntry { name: "nas".into(), address: "192.0.2.1".into() });
+    c
+}
+
+/// Fills `file` with its keys of the old file.
+fn split(set: &ConfigSet, file: File) {
+    std::fs::write(set.path(file).unwrap(), toml::to_string_pretty(&set.seed(file).unwrap()).unwrap()).unwrap();
+}
+
+fn files(dir: &Path) -> BTreeMap<String, String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| e.file_name().to_str().unwrap().ends_with(".toml"))
+        .map(|e| (e.file_name().into_string().unwrap(), std::fs::read_to_string(e.path()).unwrap()))
+        .collect()
+}
+
+#[test]
+fn every_program_reads_the_same_from_the_new_files() {
+    let dir = daemon_common::temp_dir();
+    let base = dir.path().join("config.toml");
+    rich().save(&base).unwrap();
+    let set = ConfigSet::of(&base);
+    let text = dictate_text::config::load(&base).unwrap();
+    let mut actions = dictate_actions::config::Config::load(&base).unwrap();
+    let palette = dictate_palette::config::Config::load(&base).unwrap();
+    let diagnose = dictate_diagnose::config::Config::load(&base).unwrap();
+    File::ALL.into_iter().for_each(|f| split(&set, f));
+    // the old file is not read any more
+    std::fs::remove_file(&base).unwrap();
+
+    assert_eq!(dictate_text::config::load(&base).unwrap(), text);
+    assert_eq!(dictate_palette::config::Config::load(&base).unwrap(), palette);
+    assert_eq!(dictate_diagnose::config::Config::load(&base).unwrap(), diagnose);
+    // decision D7: with a file of the palette, its two sources use the model of the text actions
+    actions.palette.model = actions.actions.model.clone();
+    assert_eq!(dictate_actions::config::Config::load(&base).unwrap(), actions);
+
+    // dictation: everything but the sections of the tools, which it does not read
+    let (got, d) = (Config::load(Some(&base)).unwrap(), Config::default());
+    let mut want = rich();
+    (want.palette, want.diagnose, want.features.actions) = (d.palette, d.diagnose, false);
+    want.actions = dictate::config::ActionsCfg { terminal_classes: want.actions.terminal_classes, ..d.actions };
+    assert_eq!(got, want);
+
+    // no key path and no server in the file of a tool
+    for f in [File::Text, File::Actions, File::Palette, File::Diagnose, File::Dictate] {
+        let t = std::fs::read_to_string(set.path(f).unwrap()).unwrap();
+        assert!(!t.contains("api_key_file") && !t.contains("keys/ai") && !t.contains("provider"), "{}", f.name());
+    }
+}
+
+#[test]
+fn a_tool_overrides_only_the_model() {
+    let dir = daemon_common::temp_dir();
+    let base = dir.path().join("config.toml");
+    rich().save(&base).unwrap();
+    let set = ConfigSet::of(&base);
+    std::fs::write(set.path(File::Text).unwrap(), "schema_version = 2\n[ai]\nmodel = \"claude-opus-5-5\"\n").unwrap();
+    let c = dictate_text::config::load(&base).unwrap();
+    // the model of a mode is more specific than the override
+    assert_eq!((c.model_for("clean"), c.model_for("to_de")), ("claude-opus-5-5", "claude-sonnet-5-5"));
+    assert_eq!((c.provider.as_str(), c.api_key_file.as_str()), ("anthropic", "~/keys/ai"));
+    assert_eq!(dictate_palette::config::Config::load(&base).unwrap().ai.model, "claude-haiku-5-5");
+}
+
+#[test]
+fn dictation_writes_only_its_own_file() {
+    let dir = daemon_common::temp_dir();
+    let base = dir.path().join("config.toml");
+    rich().save(&base).unwrap();
+    let set = ConfigSet::of(&base);
+    File::ALL.into_iter().for_each(|f| split(&set, f));
+    let own = set.path(File::Dictate).unwrap();
+    std::fs::write(&own, format!("# mine\n{}", std::fs::read_to_string(&own).unwrap())).unwrap();
+    let before = files(dir.path());
+    let mut c = Config::load(Some(&base)).unwrap();
+    c.save(&base).unwrap();
+    assert_eq!(files(dir.path()), before, "the same settings change no byte");
+    c.threads = 5;
+    c.actions.terminal_classes = vec!["kitty".into()];
+    c.save(&base).unwrap();
+    let mut after = files(dir.path());
+    let text = after.insert("dictate.toml".into(), before["dictate.toml"].clone()).unwrap();
+    assert_eq!(after, before, "another file changed");
+    assert!(text.starts_with("# mine\n") && text.contains("threads = 5") && text.contains("schema_version = 2"), "{text}");
+    assert_eq!(Config::load(Some(&base)).unwrap(), c);
+    assert_eq!(dictate_actions::config::Config::load(&base).unwrap().actions.terminal_classes, ["kitty"]);
+}
+
+/// Only some new files exist (a user saved the window of one tool): the old file is still the file of dictation, and its
+/// stale section stays as it is.
+#[test]
+fn the_old_file_keeps_the_sections_that_moved() {
+    let dir = daemon_common::temp_dir();
+    let base = dir.path().join("config.toml");
+    let old = "threads = 3\n[features]\nactions = true # on\n[ai]\nprovider = \"anthropic\" # stale\n[actions]\nmax_chars = 500 # stale\nterminal_classes = [\"foot\"]\n";
+    std::fs::write(&base, old).unwrap();
+    let set = ConfigSet::of(&base);
+    std::fs::write(set.path(File::Ai).unwrap(), "schema_version = 2\nprovider = \"openai\"\n[modes]\nmine = \"Do it.\"\n").unwrap();
+    std::fs::write(set.path(File::Actions).unwrap(), "schema_version = 2\nmax_chars = 900\n").unwrap();
+    let mut c = Config::load(Some(&base)).unwrap();
+    assert_eq!((c.ai.provider.as_str(), c.actions.terminal_classes.as_slice()), ("openai", ["foot".to_string()].as_slice()));
+    c.threads = 4;
+    c.actions.terminal_classes.push("kitty".into());
+    // a mode that only ai.toml knows
+    c.profiles.push(dictate::config::ProfileCfg { name: "mail".into(), ai_mode: "mine".into(), ..Default::default() });
+    c.save(&base).unwrap();
+    let text = std::fs::read_to_string(&base).unwrap();
+    for kept in
+        ["threads = 4", "actions = true # on", "provider = \"anthropic\" # stale", "max_chars = 500 # stale", "terminal_classes = [\"foot\", \"kitty\"]"]
+    {
+        assert!(text.contains(kept), "{kept}: {text}");
+    }
+    assert!(!text.contains("openai") && !text.contains("Do it."), "{text}");
+    assert_eq!(Config::load(Some(&base)).unwrap(), c);
+}
+
+/// The new files appear while the daemon runs: `reload` and `set_config` use them from then on, and a setting of a tool is
+/// refused with the name of its file.
+#[test]
+fn a_running_daemon_follows_the_files_and_refuses_the_settings_of_a_tool() {
+    let h = Harness::start_with_file(rich());
+    let base = h.req(r#"{"cmd":"get_config"}"#)["path"].as_str().unwrap().to_string();
+    let base = Path::new(&base);
+    rich().save(base).unwrap();
+    let set = ConfigSet::of(base);
+    File::ALL.into_iter().for_each(|f| split(&set, f));
+    assert_eq!(h.req(r#"{"cmd":"reload"}"#)["ok"], true);
+    let before = files(base.parent().unwrap());
+    assert_eq!(h.req(r#"{"cmd":"set_config","config":{"threads":6}}"#)["ok"], true);
+    let mut after = files(base.parent().unwrap());
+    let own = after.insert("dictate.toml".into(), before["dictate.toml"].clone()).unwrap();
+    assert!(own.contains("threads = 6"), "{own}");
+    assert_eq!(after, before);
+
+    let before = files(base.parent().unwrap());
+    for (patch, field, file) in [
+        (r#"{"ai":{"provider":"ollama"}}"#, "ai", "ai.toml"),
+        (r#"{"actions":{"max_chars":700}}"#, "actions", "actions.toml"),
+        (r#"{"features":{"actions":true}}"#, "actions", "actions.toml"),
+        (r#"{"palette":{"project_depth":1}}"#, "palette", "palette.toml"),
+        (r#"{"diagnose":{"rounds":5}}"#, "diagnose", "diagnose.toml"),
+    ] {
+        // the profile of the sample names a mode of ai.toml, which the first patch would drop
+        let r = h.req(&format!(r#"{{"cmd":"set_config","config":{patch}}}"#).replace(r#""provider":"ollama""#, r#""provider":"ollama","modes":{"mine":"x"}"#));
+        assert_eq!((r["ok"].as_bool(), r["field"].as_str()), (Some(false), Some(field)), "{patch}: {r}");
+        assert!(r["error"].as_str().unwrap().contains(file), "{r}");
+    }
+    assert_eq!(files(base.parent().unwrap()), before);
+}
