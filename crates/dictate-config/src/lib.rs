@@ -915,10 +915,13 @@ impl Config {
         // the window of a tool may remove a mode that a profile still names: dictation goes on, and an AI call with that mode
         // answers that it is unknown
         let elsewhere = composed.has(File::Ai) || composed.ai_off.is_some();
-        Config::from_table(std::mem::take(&mut composed.doc), &|_| elsewhere, &|key| composed.line_of(key)).map_err(|e| {
+        let mut config = Config::from_table(std::mem::take(&mut composed.doc), &|_| elsewhere, &|key| composed.line_of(key)).map_err(|e| {
             let home = e.downcast_ref::<ConfigError>().map_or_else(|| set.dictation_file(), |c| set.home_of(&c.field));
             e.context(format!("parsing {}", home.display()))
-        })
+        })?;
+        // the default mode is lost as well, so a dictation would not even ask for a correction: the daemon says it instead
+        config.ai.off = composed.ai_off.take().map(|why| format!("{why}, then restart dictation"));
+        Ok(config)
     }
 
     /// TOML lesen und prüfen. Fehler tragen den Feldpfad (`ConfigError` im anyhow-Fehler).
@@ -1246,7 +1249,10 @@ impl Config {
     pub fn from_request(v: Value, current: Option<&Config>, path: Option<&Path>) -> Result<Config, ConfigError> {
         let ai_elsewhere = |p: &Path| ConfigSet::of(p).has(File::Ai) || ConfigSet::of(p).lost(File::Ai);
         let known = current.filter(|_| path.is_some_and(ai_elsewhere));
-        let c = Config::from_value_in(v, &|p| known.is_some_and(|k| k.profiles.iter().any(|old| old.name == p.name && old.ai_mode == p.ai_mode)), &|_| None)?;
+        let mut c =
+            Config::from_value_in(v, &|p| known.is_some_and(|k| k.profiles.iter().any(|old| old.name == p.name && old.ai_mode == p.ai_mode)), &|_| None)?;
+        // in no request, and no change of the settings
+        c.ai.off = current.and_then(|k| k.ai.off.clone());
         if known.is_some_and(|k| k.ai_choices() == c.ai_choices()) || current.is_some_and(|k| c.only_switches_ai_off(k)) {
             c.validate_speech_models(current)?;
         } else {
@@ -1525,7 +1531,8 @@ impl Config {
         let not_ours = Config::not_ours(set);
         let text = self.render(&existing, own_file, &not_ours)?;
         // Rundlauf: was wir schreiben, muss sich wieder zur selben Konfiguration lesen lassen
-        let back = Config::from_set(set, Some(&text)).context("the rendered config does not parse back, nothing written")?;
+        let mut back = Config::from_set(set, Some(&text)).context("the rendered config does not parse back, nothing written")?;
+        back.ai.off = self.ai.off.clone();
         if &back.with_tools_of(self, &not_ours) != self {
             anyhow::bail!("the rendered config differs from the settings after parsing, nothing written");
         }

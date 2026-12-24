@@ -789,6 +789,13 @@ struct Worker {
     ai_cancel: CancelFlag,
     /// Where AI rewriting goes: the socket of `dictate-text`, the program for AI rewriting (phase 1, block 8), or why not
     text: crate::text_tool::Target,
+    /// The [`ai_notice`] that a dictation has already come with
+    ai_notice_told: Option<String>,
+}
+
+/// Why the AI settings are missing, for a user who has AI switched on.
+fn ai_notice(cfg: &Config) -> Option<&String> {
+    cfg.ai.off.as_ref().filter(|_| cfg.features.ai)
 }
 
 /// Readies a cached engine for a new session: nothing of the last one, the language of this one.
@@ -1329,7 +1336,13 @@ impl Worker {
     /// `app` ist die `app_id` aus `start`. Den Verlauf schreibt der Kern.
     fn postprocess(&mut self, raw: &str, app: Option<&str>) -> (String, Vec<String>, Option<String>) {
         let last = self.last_typed.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let out = crate::pipeline::process_with(&self.cfg, raw, app, last.as_ref(), Some(&self.ai_cancel), &self.text);
+        let mut out = crate::pipeline::process_with(&self.cfg, raw, app, last.as_ref(), Some(&self.ai_cancel), &self.text);
+        // without the AI settings no mode is left that would ask for a correction, so the first dictation says why, once
+        let notice = ai_notice(&self.cfg).cloned();
+        if notice.is_some() && notice != self.ai_notice_told && !raw.trim().is_empty() {
+            out.error = out.error.or_else(|| notice.clone());
+            self.ai_notice_told = notice;
+        }
         (out.text, out.keys, out.error)
     }
 
@@ -1368,6 +1381,7 @@ fn worker_main(
         last_typed,
         ai_cancel,
         text,
+        ai_notice_told: None,
     };
     while let Ok(job) = rx.recv() {
         let ends_session = matches!(job, Work::Finish | Work::Cancel);
@@ -2125,6 +2139,9 @@ impl Core {
         if let Some(hint) = res.overlay_hint {
             data["model_hint"] = json!(hint);
         }
+        if let Some(why) = &desired.ai.off {
+            data["ai_off"] = json!(why);
+        }
         if let Some(status) = engine_status {
             data["engine"] = json!(status);
             #[cfg(feature = "onnx")]
@@ -2183,7 +2200,17 @@ impl Core {
                 Err(e) => return Reply::err(format!("cannot write {}: {e:#}", crate::config::ConfigSet::of(path).dictation_file().display())),
             };
         }
+        let news = ai_notice(&new).filter(|n| ai_notice(self.desired()) != Some(n)).cloned();
+        self.report_ai_off(news);
         self.install(new)
+    }
+
+    /// Tells the log and every client that AI is off because its settings are missing.
+    fn report_ai_off(&mut self, notice: Option<String>) {
+        if let Some(msg) = notice {
+            warn!("{msg}");
+            self.emit(&Event::Error { msg, model_missing: false, profile: None });
+        }
     }
 
     fn reload(&mut self) -> Reply {
@@ -2191,7 +2218,15 @@ impl Core {
             return Reply::err("the daemon runs without a config file");
         };
         match Config::load_or_default(&path) {
-            Ok(c) => self.install(c),
+            Ok(c) => {
+                let off = c.ai.off.clone();
+                self.report_ai_off(ai_notice(&c).cloned());
+                let reply = self.install(c);
+                match off {
+                    Some(why) => reply.with("ai_off", json!(why)),
+                    None => reply,
+                }
+            }
             Err(e) => Core::config_error(&e),
         }
     }
@@ -3353,6 +3388,9 @@ fn serve(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps: Deps, tim
         last_typed,
         ai_cancel,
     };
+    if let Some(why) = ai_notice(&core.cfg) {
+        warn!("{why}");
+    }
     info!("daemon ready on {}", sock.display());
     core.sweep_history();
     core.run();

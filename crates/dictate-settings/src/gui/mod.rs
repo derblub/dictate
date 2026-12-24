@@ -426,6 +426,7 @@ impl App {
 
     fn load_offline(&mut self) {
         self.source = store::source(&self.config_path);
+        self.ai_off = store::ai_off(&self.config_path);
         match store::load(&self.config_path) {
             Ok(s) => self.set_loaded(s),
             Err(e) => {
@@ -520,6 +521,7 @@ impl App {
                 Ok(now) => {
                     (self.saved, self.edited) = (now.clone(), now);
                     self.source = store::source(&self.config_path);
+                    self.ai_off = store::ai_off(&self.config_path);
                     self.status = Status::Ok("Saved to the config file. Applies on the next daemon start.".into());
                 }
                 Err(e) => self.fail(e.msg, e.field),
@@ -624,6 +626,7 @@ impl App {
                             self.config_path = PathBuf::from(p);
                         }
                         self.update_engine_status(&v);
+                        self.ai_off = v.get("ai_off").and_then(Value::as_str).map(Into::into);
                         self.set_loaded(s);
                     }
                     Err(e) => self.status = Status::Err(format!("bad config from daemon: {e}")),
@@ -901,6 +904,16 @@ impl eframe::App for App {
                 ui.horizontal(|ui| {
                     pixel(ui, 8.0, th().soft);
                     ui.label(body("Daemon not running. Changes apply on the next start."));
+                });
+            });
+        }
+
+        if let Some(why) = self.ai_notice().map(str::to_string) {
+            Panel::top("ai_off").show_separator_line(false).frame(Frame::new().fill(th().raised).inner_margin(Margin::symmetric(48, 12))).show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    pixel(ui, 8.0, th().error);
+                    let text = ui.add(egui::Label::new(body(why)).wrap());
+                    layout_log::note(ui, || "ai_off".into(), &text);
                 });
             });
         }
