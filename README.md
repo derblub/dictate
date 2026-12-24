@@ -285,17 +285,17 @@ the [command line](#command-line).
 
 `typing.output` (default `paste`) decides how text reaches the field: first through the field's input method
 (`zwp_input_method_v2`, held only for the duration of one output), otherwise outside terminals through the clipboard
-(save, offer, Ctrl+V, restore; if the clipboard carries `x-kde-passwordManagerHint: secret`, the text is typed
-instead), otherwise through dictate's own virtual keyboard. Terminals (`actions.terminal_classes`) are never pasted
-into, because pasted multi-line text could run commands. A text with line breaks takes one way as a whole, so that no break
-can land behind the line that follows it: the input method gets it in one piece and no Enter key is sent; where it is
-typed, line breaks go as Return in terminals and as Shift+Return elsewhere (chat fields where Enter sends). The exception
-is Firefox and browsers built on it, where some editors on web pages lose the line breaks of the input method: there a text
-with line breaks is pasted. Text that follows backspaces or typed text in the same window within five seconds is typed, so
-that it cannot overtake them. `type` always types what does not go through the input method;
-`typing.keyboard_only_app_ids` lists programs that never get the input method.
-If niri does not answer, the target is unknown and a text is typed unless the field has an input method; if niri falls silent
-during an output, the output stops at the next check of the focus and says so.
+(save, offer, Ctrl+V, restore; if the clipboard carries `x-kde-passwordManagerHint: secret`, the text is typed instead),
+otherwise through dictate's own virtual keyboard. Terminals (`actions.terminal_classes`) are never pasted into, because
+pasted multi-line text could run commands. A text with line breaks takes one way as a whole, so that no break can land
+behind the line that follows it: the input method gets it in one piece and no Enter key is sent (only line breaks
+without any text go as Shift+Return); where it is typed, line breaks go as Return in terminals and as Shift+Return
+elsewhere (chat fields where Enter sends). The exception is Firefox and browsers built on it, where some editors on web
+pages lose the line breaks of the input method: there a text with line breaks is pasted. Text that follows backspaces or
+typed text in the same window within five seconds is typed, so that it cannot overtake them. `type` always types what
+does not go through the input method; `typing.keyboard_only_app_ids` lists programs that never get the input method. If
+niri does not answer, the target is unknown and a text is typed unless the field has an input method; if niri falls
+silent during an output, the output stops at the next check of the focus and says so.
 
 After a paste the clipboard gets its old content back once the text has been fetched: right away, or five seconds after the
 `Ctrl+V` if another program (a clipboard history) reads along. If the window does not fetch the text within five seconds

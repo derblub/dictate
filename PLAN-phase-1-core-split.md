@@ -1676,6 +1676,9 @@ Two pull requests: fixes (this section's first list), then the download of the P
   held while the letter is typed it was wrong before and is right now, as the GTK window, `tests/wayland/output.sh`).
   niri sends a map only if it differs from the last one it sent, so a program started since then would read an unchanged map
   with the one of the real keyboard; each upload therefore has a name of its own.
+  Considered and left out: holding every pasted text for five seconds in the clipboard would close one of the two remaining cases
+  (a history that reads late while the field is busy), but whoever pastes a copy by hand right after dictating would get the
+  dictated text instead.
   What remains: two different maps for a text with rare characters and the next one, and a real key pressed while the program
   is still behind, which brings the map of the real keyboard back.
 

@@ -75,9 +75,9 @@ const NOTICE: Duration = Duration::from_secs(3);
 /// Hinweis im Overlay, solange kein Modell geladen ist (klickbar -> dictate-settings --page model)
 const MODEL_HINT_TEXT: &str = "No speech model installed · Click or press Mod+E to download";
 const MODEL_HINT_SHOW: Duration = Duration::from_secs(20);
-/// Hinweis, wenn das Halten nicht erkannt wurde und die Aufnahme als Schalter weiterläuft (`hold::Out::Latched`)
 /// A pasted text nobody has fetched yet (`clip.rs`): it may still arrive, and until then it is what a paste by hand inserts
 const UNCONFIRMED: &str = "has not taken the text yet. It stays in the clipboard until it is pasted";
+/// Hinweis, wenn das Halten nicht erkannt wurde und die Aufnahme als Schalter weiterläuft (`hold::Out::Latched`)
 const LATCHED_TEXT: &str = "Key release not detected: press the dictate key again to stop";
 
 struct Notice {

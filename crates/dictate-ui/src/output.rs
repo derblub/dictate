@@ -281,10 +281,14 @@ pub fn one_commit(pieces: &[Piece], terminal: bool) -> bool {
 /// Browsers in which a field of a web page loses the line breaks of a text from the input method: Firefox and what is built
 /// on it hand the whole text to the page and put line breaks into the document that the editor Quill (used by chat programs)
 /// throws away, so `one\ntwo` becomes `onetwo` (measured with Firefox 162 and Quill 2.0.3, block 11c). Other fields of
-/// Firefox take it, but which one has the focus is not known here. A text with line breaks is pasted there
+/// Firefox take it, but which one has the focus is not known here. A text with line breaks is pasted there. The other names
+/// are those of their published desktop entries and Flatpak ids (`waterfox-default`, `Mullvad Browser`,
+/// `app.zen_browser.zen`), not measured
 fn loses_line_breaks(app_id: &str) -> bool {
+    const NAMES: [&str; 8] = ["firefox", "librewolf", "waterfox", "floorp", "icecat", "torbrowser", "mullvadbrowser", "zenbrowser"];
     let a = app_id.to_ascii_lowercase();
-    a.contains("firefox") || ["librewolf", "waterfox", "floorp", "zen"].contains(&a.as_str())
+    let plain = a.replace([' ', '-', '_'], "");
+    NAMES.iter().any(|n| plain.contains(n)) || a == "zen" || a.starts_with("zen-")
 }
 
 /// Way of the text of an output. `after_keys`: the output before it went to the same window by keys just now, and the
@@ -575,11 +579,30 @@ mod tests {
     #[test]
     fn firefox_gets_line_breaks_by_paste() {
         let mut c = cfg();
-        for app in ["firefox", "org.mozilla.firefox", "firefox-esr", "Firefox-Nightly", "librewolf"] {
+        for app in [
+            "firefox",
+            "org.mozilla.firefox",
+            "firefox-esr",
+            "Firefox-Nightly",
+            "librewolf",
+            "io.gitlab.librewolf-community",
+            "waterfox-default",
+            "net.waterfox.waterfox",
+            "floorp",
+            "one.ablaze.floorp",
+            "zen",
+            "zen-beta",
+            "app.zen_browser.zen",
+            "Tor Browser",
+            "org.torproject.torbrowser-launcher",
+            "Mullvad Browser",
+            "net.mullvad.MullvadBrowser",
+            "icecat-default",
+        ] {
             assert_eq!(route(&target(Some(app), true), &c, Mix::Lines, false), Route::Paste, "{app}");
             assert_eq!(route(&target(Some(app), true), &c, Mix::Single, false), Route::InputMethod, "{app}");
         }
-        for app in ["chromium", "zenity", "org.gnome.TextEditor", "thunderbird"] {
+        for app in ["chromium", "zenity", "org.nmap.Zenmap", "org.mozilla.vpn", "org.gnome.TextEditor", "thunderbird"] {
             assert_eq!(route(&target(Some(app), true), &c, Mix::Lines, false), Route::InputMethod, "{app}");
         }
         // the user wants no pasting: typed, never without its line breaks

@@ -19,7 +19,7 @@ Aus der früheren `CLAUDE.md` (Abschnitt „Arbeitsweise mit Agenten“ und Fall
   gemeinsame Reihenfolge, und kein `done` und kein `surrounding_text` belegt, dass das Feld eine Taste verarbeitet hat. Ein Text
   geht darum nie über beide: Umbrüche gehen im Commit mit (T3), mit Rücktasten dahinter wird alles getippt. Keine neue
   Wartefrist einbauen, die das umgeht. Ein Commit nur aus `\n` wird in Chromium zum Enter-Druck (sendet im Chat): einzelne
-  Umbrüche bleiben Shift+Return (`one_commit`, `commits`). Ausnahme Firefox (`loses_line_breaks`): Quill verliert dort die
+  Umbrüche bleiben Shift+Return (`one_commit`, `commits`). Ausnahme Firefox samt Ablegern und Flatpaks (`loses_line_breaks`): Quill verliert dort die
   Umbrüche eines Commits, darum einfügen. Gemessen, Tabelle in `PLAN-phase-1-core-split.md`, Block 11c.
   **Einfügen** (`clip.rs`): das Protokoll sagt nicht, wer abholt (Feld oder Verlauf). Den alten Inhalt nie nach Ablauf einer
   Frist zurücklegen, nur nach einer Abholung (`back_at`); sonst fügt ein beschäftigtes Feld ihn ein. Ein Feld, das beim Start

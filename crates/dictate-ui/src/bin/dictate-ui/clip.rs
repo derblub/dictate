@@ -42,7 +42,10 @@
 //!   [`READER_HOLD`]. The output thread does not wait for that, it calls [`tick`] while it is idle.
 //!
 //! What remains: a history that reads for the first time later than [`SETTLE`] while the field is busy at the same moment,
-//! or one that reads again while the field hangs for longer than [`READER_HOLD`].
+//! or one that reads again while the field hangs for longer than [`READER_HOLD`]. The field then inserts the old content, and
+//! the output counts as written. Holding every text for [`READER_HOLD`] would close the first case and is left out on purpose:
+//! who copies something, dictates and pastes the copy by hand would get the dictated text once more for five seconds, also
+//! with a history that skips the text because of the hint.
 //!
 //! **Nicht einfügen, sondern tippen** ([`Outcome::Fallback`]): wenn die Zwischenablage den Hinweis `secret` trägt
 //! (Entscheidung 10: gelesen werden dann nur die Typenliste und der Hinweis, das Passwort nie, der Passwortmanager
