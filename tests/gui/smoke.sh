@@ -14,7 +14,7 @@ BIN=$1
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
 gui_up || exit 1
-for p in general audio model recognition overlay voice vocabulary profiles ai tools palette diagnose history about; do
+for p in general audio model recognition overlay voice vocabulary profiles ai tools diagnose history about; do
   before=$fail
   if gui_start -- "$BIN" --page "$p"; then
     gshot "$LOGS/gui-$p.png"

@@ -12,25 +12,11 @@
 set -u
 BIN=$1
 SETTINGS=$(dirname "$BIN")/dictate-settings
+TOOL=actions
 WINDOW=dictate-actions-settings
 GUI_APP=$WINDOW GUI_W=860 GUI_H=860
-# shellcheck source=lib.sh
-source "$(dirname "$0")/lib.sh"
-gui_up || exit 1
-
-check() { if eval "$2"; then echo "PASS  $1"; else echo "FAIL  $1"; fail=$((fail + 1)); fi; }
-CONF=$XDG_CONFIG_HOME/dictate
-FILE=$CONF/actions.toml
-KEY=sk-ant-PRIVATE-0123456789abcdef
-mkdir -p "$CONF"
-[[ $CONF == "$NESTED_DIR"/* ]] || { echo "FAIL  configuration outside the harness"; exit 1; }
-focus() { awk '$2 == "focus" { f = $3 } END { print f }' "$GUI_LOG"; }
-# in view; of a prompt that is higher than the page its beginning
-in_view() { gui_spot "$1" | awk -v h="$GUI_H" '{ exit !($5 == "visible" || $4 > h - 150 && $2 >= 0 && $2 < h / 3) }'; }
-# as an editor or another window does it: a new file under the name
-replace() { printf 'schema_version = 2\n%s\n' "$1" >"$FILE.new" && mv "$FILE.new" "$FILE"; sleep 0.6; }
-window() { nmsg -j windows | python3 -c 'import json, sys
-print(*[w["pid"] for w in json.load(sys.stdin) if w.get("app_id") == sys.argv[1]])' "$WINDOW"; }
+# shellcheck source=tool-lib.sh
+source "$(dirname "$0")/tool-lib.sh"
 old_file() { # API_KEY_FILE
     printf '# mine\nlanguage = "de"\n[features]\nactions = true\n[ai]\npreset = "anthropic"\nprovider = "anthropic"\nmodel = "claude-haiku-5-5"\napi_key_file = "%s"\n[actions]\nmax_chars = 5000\nterminal_classes = ["foot", "mine"]\n' \
         "$1" >"$CONF/config.toml"
@@ -103,37 +89,12 @@ gui_fixtures
 replace $'enabled = true\n[ai]\nmodel = "m"\n[prompts]\nexplain = "Mine."'
 if gui_start -- "$BIN" settings; then
     gshot "$LOGS/actions-light.png"
-    # one key at a time: the window scrolls with the frame after the one that moved the focus
-    hidden=""
-    for _ in {1..40}; do
-        gkey tab
-        f=$(focus)
-        [[ $f == - ]] || gui_waitfor 'in_view "$f"' 3 || hidden+=" $f"
-        [[ $f == own.model ]] && gtype 2 # something to apply and to revert
-        [[ $f == max_chars ]] && gshot "$LOGS/actions-focus.png"
-        [[ $f == revert ]] && break
-    done
-    awk '$2 == "focus" && $3 != "-" { print $3 }' "$GUI_LOG" >"$NESTED_DIR/focus.txt"
-    order() { grep -nx "$1" "$NESTED_DIR/focus.txt" | head -1 | cut -d: -f1; }
-    last=0 sorted=1
-    for id in tab.own tab.ai feature_switch own.open_ai own.model timeout_ms max_chars include_ai_modes prompts.explain prompts.explain.reset apply revert; do
-        n=$(order "$id")
-        [[ -n $n && $n -gt $last ]] || { sorted=0; echo "      $id comes at ${n:-no place}, after $last"; }
-        last=${n:-$last}
-    done
-    check "Tab goes through the page from top to bottom and ends at the buttons" '((sorted))'
-    check "the element with the focus is in view (hidden: ${hidden:-none})" '[[ -z $hidden ]]'
-    for size in "420 640" "620 860"; do
-        # shellcheck disable=SC2086
-        gui_resize $size
-        gscroll -100
-        for part in 1 2 3 4 5 6; do
-            gshot "$LOGS/actions-narrow-${size% *}-$part.png"
-            gscroll 13
-        done
-        wide=$(awk -v w="$GUI_W" '$2 == "layout" && $4 != "gone" { x[$3] = $4 + $6 } $4 == "gone" { delete x[$3] } END { for (i in x) if (x[i] > w) print i }' "$GUI_LOG")
-        check "at ${size/ /x} nothing sticks out (${wide:-none})" '[[ -z $wide ]]'
-    done
+    at_focus() {
+        [[ $1 == own.model ]] && gtype 2 # something to apply and to revert
+        [[ $1 == max_chars ]] && gshot "$LOGS/actions-focus.png"
+    }
+    tab_through tab.own tab.ai feature_switch own.open_ai own.model timeout_ms max_chars include_ai_modes prompts.explain prompts.explain.reset apply revert
+    narrow 6
 fi
 gui_stop
 GUI_W=860 GUI_H=860
@@ -148,8 +109,7 @@ if gui_start -- "$BIN" settings; then
     gui_waitfor 'grep -qs "^enabled = false" "$FILE"' 5
     gshot "$LOGS/actions-key-applied.png"
     check "the actions are saved next to a key in the wrong place" 'grep -qs "^enabled = false" "$FILE"'
-    check "no key in the log or in a new file" '! grep -rq PRIVATE "$GUI_LOG" "$NESTED_DIR"/*.log* && [[ $(grep -rl PRIVATE "$CONF") == "$CONF/config.toml" ]]'
-    check "the old file stays as it is" 'cmp -s "$CONF/config.toml" "$NESTED_DIR/old.toml"'
+    no_key_leaks
 fi
 gui_stop
 
@@ -159,14 +119,7 @@ rm -f "$FILE" "$FILE.lock"
 old_file "~/no-such-key"
 if gui_start -- "$SETTINGS" --page actions; then
     gshot "$LOGS/tools-light.png"
-    check "nothing is missing" '[[ -z $(gui_spot actions.open.problem) ]]'
-    gclick_id actions.open
-    gui_waitfor '[[ -n $(window) ]]' 15
-    pid=$(window)
-    check "the button opens the window of dictate-actions" '[[ $pid =~ ^[0-9]+$ ]]'
-    check "it edits the files that dictation reads" '[[ $(tr "\0" " " <"/proc/$pid/cmdline") == *"--config $CONF/config.toml " ]]'
-    [[ $pid =~ ^[0-9]+$ ]] && kill -TERM "$pid"
-    gui_waitfor '[[ -z $(window) ]]' 5
+    opens_from_tools
     gui_resize 820 560
     gshot "$LOGS/tools-small.png"
 fi

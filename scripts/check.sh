@@ -110,7 +110,7 @@ step_wayland() {
     DICTATE_TEST_LOGS="$RUN/wayland" tests/wayland/run.sh
 }
 step_gui() {
-  need_nested && cargo build --release --bin dictate-settings --bin dictate-text --bin dictate-text-settings --bin dictate-actions --bin dictate-actions-settings &&
+  need_nested && cargo build --release --bin dictate-settings --bin dictate-text --bin dictate-text-settings --bin dictate-actions --bin dictate-actions-settings --bin dictate-palette --bin dictate-palette-settings &&
     LOGS="$RUN/gui" tests/gui/smoke.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/diagnose.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/history.sh "$ROOT/target/release/dictate-settings" &&
@@ -122,7 +122,8 @@ step_gui() {
     LOGS="$RUN/gui" tests/gui/theme.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/ai.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/text.sh "$ROOT/target/release/dictate-text" &&
-    LOGS="$RUN/gui" tests/gui/actions.sh "$ROOT/target/release/dictate-actions"
+    LOGS="$RUN/gui" tests/gui/actions.sh "$ROOT/target/release/dictate-actions" &&
+    LOGS="$RUN/gui" tests/gui/palette.sh "$ROOT/target/release/dictate-palette"
 }
 step_speech() {
   if ! compgen -G "$TESTSET_AUDIO/t*.wav" >/dev/null; then

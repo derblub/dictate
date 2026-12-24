@@ -361,7 +361,7 @@ def handle_cmd(conn, req):
     if cmd in ("pal_frecency_clear", "pal_sources_refresh"):
         log({"cmd": cmd})
         if not config["palette"]["enabled"]:
-            return {"ok": False, "error": "The command palette is off (Settings › Palette)"}
+            return {"ok": False, "error": "The command palette is off (Settings › Tools › Command palette)"}
         time.sleep(0.2)
         return {"ok": True}
     if cmd == "meter":
