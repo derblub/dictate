@@ -59,7 +59,9 @@ fn service(name: &str) -> Vec<(String, String)> {
 fn hardening(name: &str) -> Vec<String> {
     service(name)
         .into_iter()
-        .filter(|(k, _)| !["Type", "ExecStart", "Restart", "RestartSec", "RestartMode", "TimeoutStartSec", "TimeoutStopSec"].contains(&k.as_str()))
+        .filter(|(k, _)| {
+            !["Type", "ExecStart", "Restart", "RestartSec", "RestartMode", "RestartForceExitStatus", "TimeoutStartSec", "TimeoutStopSec"].contains(&k.as_str())
+        })
         .map(|(k, v)| format!("{k}={v}"))
         .collect()
 }
@@ -197,15 +199,24 @@ fn the_model_download_is_the_baseline_without_a_home_directory() {
     let mut expected = baseline();
     expected.retain(|l| !["ProcSubset=pid", "MemoryMax=256M", "InaccessiblePaths=%t", "InaccessiblePaths=-%S/dictate"].contains(&l.as_str()));
     let at = expected.iter().position(|l| l == "ProtectHome=read-only").unwrap();
-    expected
-        .splice(at..=at, ["ProtectHome=tmpfs", "BindReadOnlyPaths=-%h/.cargo/bin/dictate-model-download", "BindPaths=-%D/dictate/models"].map(String::from));
+    expected.splice(
+        at..=at,
+        [
+            "ProtectHome=tmpfs",
+            "BindReadOnlyPaths=-%h/.cargo/bin/dictate-model-download",
+            "BindPaths=-%D/dictate/models",
+            // for systemd before 256, which does not know %D
+            "BindPaths=-%h/.local/share/dictate/models",
+        ]
+        .map(String::from),
+    );
     let at = expected.iter().position(|l| l == "TasksMax=128").unwrap();
     expected[at] = "TasksMax=32".into();
     assert_eq!(hardening("dictate-model-download"), expected);
 }
 
 /// `Wants=` without an order: a missing, failing or endless download never delays dictation and never takes it down.
-/// `tests/systemd/restart_loop.py` shows it. The program gets no argument, so nothing outside it says what to download.
+/// `tests/systemd/restart_loop.py` and `tests/systemd/model_download.py` show it. The program gets no argument, so nothing outside it says what to download.
 #[test]
 fn dictation_pulls_the_model_download_in_and_never_waits_for_it() {
     let dictation = unit_section("dictate");
@@ -213,8 +224,20 @@ fn dictation_pulls_the_model_download_in_and_never_waits_for_it() {
     assert_eq!(named, ["Wants=dictate-model-download.service"]);
     let deps: Vec<String> = unit_section("dictate-model-download").into_iter().filter(|l| !l.starts_with("Description=")).collect();
     assert_eq!(deps, ["PartOf=dictate.service"]);
-    let start: Vec<String> = service("dictate-model-download").into_iter().take(4).map(|(k, v)| format!("{k}={v}")).collect();
-    assert_eq!(start, ["Type=oneshot", "ExecStart=%h/.cargo/bin/dictate-model-download", "TimeoutStartSec=infinity", "TimeoutStopSec=15"]);
+    let start: Vec<String> = service("dictate-model-download").into_iter().take(6).map(|(k, v)| format!("{k}={v}")).collect();
+    // the wait is longer than the 15 minutes of `RETRY_DELAY`, and no `Restart=`: only the exit status 75 leads to a retry
+    assert_eq!(
+        start,
+        [
+            "Type=oneshot",
+            "ExecStart=%h/.cargo/bin/dictate-model-download",
+            "TimeoutStartSec=infinity",
+            "TimeoutStopSec=15",
+            "RestartForceExitStatus=75",
+            "RestartSec=16min"
+        ]
+    );
+    assert!(!service("dictate-model-download").iter().any(|(k, _)| k == "Restart"));
     let text = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("systemd/dictate-model-download.service")).unwrap();
     assert!(!text.contains("[Install]"), "dictate.service pulls it in, nobody enables it");
 }

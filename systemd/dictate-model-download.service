@@ -17,6 +17,12 @@ ExecStart=%h/.cargo/bin/dictate-model-download
 TimeoutStartSec=infinity
 # A stop ends the transfer within moments and removes the unfinished file
 TimeoutStopSec=15
+# Exit status 75: this try ended before anything was transferred (no network yet at login, no free space, or the last failure is
+# less than 15 minutes old, which is why this is 16). Only then the unit tries again by itself. A transfer that broke off or a
+# wrong checksum waits for the next start of dictation instead of fetching 2.3 GiB over and over. While it waits, the
+# program does not run, and a stop of dictation ends the wait.
+RestartForceExitStatus=75
+RestartSec=16min
 
 # Hardening. The program reads no configuration, no key and no request, starts no other program and connects over
 # HTTPS to the address built into it and to the hosts that one redirects to; size and SHA-256 are built in as well (AF_INET,
@@ -29,10 +35,12 @@ SystemCallArchitectures=native
 ProtectSystem=strict
 # An empty home directory and an empty runtime directory (%t), with two holes: the program itself and the folder of the
 # models, the only place it may write to. The "-" ignores what does not exist: without the folder there is no model to
-# complete. %D needs systemd 256 or newer.
+# complete. %D follows XDG_DATA_HOME and needs systemd 256 or newer; an older one ignores that line and uses the second one, the
+# same folder at its usual place.
 ProtectHome=tmpfs
 BindReadOnlyPaths=-%h/.cargo/bin/dictate-model-download
 BindPaths=-%D/dictate/models
+BindPaths=-%h/.local/share/dictate/models
 PrivateTmp=yes
 PrivateUsers=yes
 PrivateDevices=yes

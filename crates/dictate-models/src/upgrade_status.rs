@@ -27,7 +27,7 @@
 //! What the download helper (`dictate-model-download`) tells dictation about the fp32 encoder: one small private file next to
 //! the model, `.dictate-fp32-status.json`, and a lock that the helper holds as long as it lives.
 //!
-//! The file crosses a border between two programs, so the reader takes nothing from it but one of the seven states and a
+//! The file crosses a border between two programs, so the reader takes nothing from it but one of the eight states and a
 //! number: no text, no path. It opens the file without following links, wants a private regular file of its own user with at
 //! most [`LIMIT`] bytes, and limits the number to the size of the encoder pair. The file never decides which encoder is
 //! loaded; only the verification receipt does.
@@ -61,6 +61,8 @@ pub enum State {
     /// A failure less than 15 minutes ago: the next start may try again.
     Deferred,
     Failed,
+    /// This try ended before anything was transferred (no network, no free space). The unit tries again by itself.
+    Retrying,
     /// Ended before it was done, by a stop or a crash. The next start goes on.
     Stopped,
 }

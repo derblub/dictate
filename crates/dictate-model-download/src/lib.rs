@@ -33,9 +33,10 @@ use dictate_models::{
 };
 use dictate_net as http;
 use sha2::{Digest, Sha256};
+use std::ffi::CString;
 use std::fs::{self, OpenOptions, TryLockError};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
@@ -228,7 +229,7 @@ pub fn upgrade(models_dir: &Path, cancel: &AtomicBool, mut progress: impl FnMut(
     if models::verification::encoder_records(&dir).is_some() {
         return Ok(Outcome::Ready);
     }
-    with_retry(&dir, SystemTime::now, || install_pair(&dir, &models::FP32_ENCODER, cancel, |bytes| progress(UpgradeProgress::Downloading(bytes))))
+    with_retry(&dir, SystemTime::now, || install_pair(&dir, &models::FP32_ENCODER, cancel, free_space, |bytes| progress(UpgradeProgress::Downloading(bytes))))
 }
 
 // The marker belongs to this bundle and is only inspected or replaced under its lock.
@@ -254,10 +255,46 @@ fn with_retry(dir: &Path, now: impl Fn() -> SystemTime, install: impl FnOnce() -
     result.map(|()| Outcome::Ready)
 }
 
-fn install_pair(dir: &Path, files: &[models::CatalogFile; 2], cancel: &AtomicBool, mut progress: impl FnMut(u64)) -> Result<(), DlError> {
+/// Left free on the disk of the models after the download: a full disk hurts every program, not only this one.
+const KEEP_FREE: u64 = 1 << 30;
+
+/// Free bytes for this user on the disk of `dir`. `None`: unknown, then the download goes ahead and may fail while writing.
+fn free_space(dir: &Path) -> Option<u64> {
+    let path = CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+    // SAFETY: a path that ends in NUL and room for one result, which is read only after success.
+    let stat = unsafe {
+        if libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) != 0 {
+            return None;
+        }
+        stat.assume_init()
+    };
+    Some(stat.f_bavail.saturating_mul(stat.f_frsize))
+}
+
+/// Refuses a download of `need` bytes that would leave less than [`KEEP_FREE`].
+fn check_space(need: u64, free: Option<u64>) -> Result<(), DlError> {
+    let gib = |bytes: u64| bytes as f64 / (1u64 << 30) as f64;
+    match free {
+        Some(free) if free < need.saturating_add(KEEP_FREE) => Err(DlError::Failed(format!(
+            "not enough free disk space for the models: the download needs {:.1} GiB and leaves 1 GiB free, {:.1} GiB are free",
+            gib(need),
+            gib(free)
+        ))),
+        _ => Ok(()),
+    }
+}
+
+fn install_pair(
+    dir: &Path,
+    files: &[models::CatalogFile; 2],
+    cancel: &AtomicBool,
+    free: impl Fn(&Path) -> Option<u64>,
+    mut progress: impl FnMut(u64),
+) -> Result<(), DlError> {
     let mut records = Vec::new();
     let mut done = 0;
-    for file in files {
+    for (i, file) in files.iter().enumerate() {
         check_cancel(cancel)?;
         let path = dir.join(file.name);
         // Only clean stale transfer files for this component, while holding the model lock.
@@ -282,6 +319,9 @@ fn install_pair(dir: &Path, files: &[models::CatalogFile; 2], cancel: &AtomicBoo
                 if path.symlink_metadata().is_ok_and(|m| !m.is_file()) {
                     return Err(fail("invalid encoder file"));
                 }
+                // This file and what is still missing after it; a file of the right size is only checked, not fetched
+                let missing = |f: &&models::CatalogFile| !dir.join(f.name).symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == f.size);
+                check_space(file.size + files[i + 1..].iter().filter(missing).map(|f| f.size).sum::<u64>(), free(dir))?;
                 download_file(file.url, file.sha256, file.size, &path, cancel, |bytes, _| progress(done + bytes.min(file.size)))?
             }
             Err(error) => return Err(fail(error.reason())),
@@ -339,16 +379,38 @@ mod tests {
         bad.sha256 = model.sha256;
         let cancel = AtomicBool::new(false);
         let receipt = dir.join(".dictate-fp32-verified.json");
-        assert!(matches!(install_pair(&dir,&[model,bad],&cancel,|_|{}), Err(DlError::Failed(m)) if m.contains("SHA-256")));
+        assert!(matches!(install_pair(&dir,&[model,bad],&cancel,|_|None,|_|{}), Err(DlError::Failed(m)) if m.contains("SHA-256")));
         assert!(!dir.join(bad.name).exists());
         assert!(!receipt.exists());
         let data = component(bad.name, b"data");
         let mut done = 0;
-        install_pair(&dir, &[model, data], &cancel, |n| done = n).unwrap();
+        install_pair(&dir, &[model, data], &cancel, |_| None, |n| done = n).unwrap();
         assert_eq!(done, 9);
         assert!(receipt.is_file());
         assert_eq!(fs::read(base).unwrap(), b"working");
         assert_eq!(fs::read(dir.join(data.name)).unwrap(), b"data");
+    }
+
+    /// Before the first connection: the addresses lead nowhere, so a try to connect would give another error.
+    #[test]
+    fn a_disk_without_room_is_refused_before_connecting() {
+        let dir = TestDir::new("space");
+        let nowhere = |name, size| models::CatalogFile { name, url: "https://127.0.0.1:1/x", sha256: "00", size };
+        let files = [nowhere("a", 1 << 30), nowhere("b", 1 << 31)];
+        let run = |free| match install_pair(&dir, &files, &AtomicBool::new(false), |_| free, |_| panic!("no transfer")) {
+            Err(DlError::Failed(message)) => message,
+            other => panic!("{other:?}"),
+        };
+        let message = run(Some((4 << 30) - 1));
+        assert!(message.starts_with("not enough free disk space") && message.contains("needs 3.0 GiB"), "{message}");
+        // enough or unknown: goes on to the transfer, which refuses the checksum of this fixture
+        assert!(run(Some(4 << 30)).contains("SHA-256"));
+        assert!(run(None).contains("SHA-256"));
+        // what is already there needs no room again, whatever its content
+        fs::File::create(dir.join("b")).unwrap().set_len(1 << 31).unwrap();
+        assert!(run(Some(2 << 30)).contains("SHA-256"));
+        assert_eq!(free_space(&dir.join("missing")), None);
+        assert!(free_space(&dir).is_some());
     }
 
     #[test]

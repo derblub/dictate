@@ -62,4 +62,5 @@ diagnosis (block 11b: `dictate-diagnose open --from-overlay`, `dictate-diagnose-
   `/proc/meminfo` und den Grenzen seiner cgroup, ob fp32 gewünscht ist, beides schaltet den Download stumm ab. `Wants=` in
   `dictate.service` bleibt ohne `After=` (Diktat wartet nie; `restart_loop.py`), das Programm bekommt keine Argumente. Seine
   Statusdatei ist für den Daemon fremde Eingabe: nur Zustand und Zahl, nie Text oder Pfad daraus anzeigen. Tests nie mit dem
-  echten Modellordner (`unit.py` ersetzt `BindPaths=`).
+  echten Modellordner (`unit.py` ersetzt `BindPaths=`). Nie `Restart=on-failure` ergänzen (lädt bei falscher Prüfsumme immer
+  wieder 2,3 GiB): wiederholt wird nur Exit 75, also ein Versuch ohne Übertragung (`tests/systemd/model_download.py`, 25 s).

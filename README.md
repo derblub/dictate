@@ -781,14 +781,16 @@ The catalog keeps the int8 base installed and adds 2.3 GiB for fp32 (about 3.15 
 Existing installations can dictate with int8 immediately. If the verification record of the two fp32 files is missing or
 out of date, a separate program, `dictate-model-download`, checks or downloads them. Its unit
 `dictate-model-download.service` starts together with `dictate.service`; you do not enable it
-(systemd 256 or newer, with an older one run the program by hand). Dictation itself has no
+(with systemd older than 256 only if `XDG_DATA_HOME` is not set; otherwise run the program by hand). Dictation itself has no
 network code and never waits for the download: it starts with int8 if the program is missing, fails or is still busy. Once
 both files pass SHA-256 verification, restart the daemon to use fp32. From then on nothing connects to the network any more.
 **Settings › Model** shows progress, installed size and the active encoder, or says that no download is running (for a daemon
 started by hand, or without the unit). In that case run `dictate-model-download` in a terminal; it shows its progress, takes no
 arguments and ends when it is done. If another installer is working, it waits for it. A stopped download leaves no unfinished
-file behind, and the next start goes on with the file that was not complete, from its beginning. After a download or checksum
-failure it tries again on a start at least 15 minutes later; `journalctl --user -u dictate-model-download` has the reason.
+file behind, and the next start goes on with the file that was not complete, from its beginning. If a try ends before anything
+was transferred (no network yet at login, or less than 1 GiB would stay free on the disk), the unit tries again by itself every
+16 minutes. After a transfer that broke off or a checksum failure it tries again on a start of dictate at least 15 minutes
+later, so it never fetches 2.3 GiB over and over; `journalctl --user -u dictate-model-download` has the reason.
 
 If the fp32 encoder fails to load or warm up, dictate uses int8 until restart. If the process dies during fp32
 startup, a restart within ten minutes uses int8. Settings also shows when another process is starting fp32 or the

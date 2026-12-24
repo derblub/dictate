@@ -49,7 +49,8 @@ All notable changes to this project are documented here. The format follows
   Failed loads or warm-up runs fall back to int8. A restart guard and a 15-minute download retry delay prevent
   repeated attempts after failures. Model downloads require HTTPS.
 - The download of the fp32 encoder left the dictation service and runs in a program of its own, `dictate-model-download`, with a
-  unit that `dictate.service` starts (systemd 256 or newer). The service has no network code any more, in no build. From source, install it with
+  unit that `dictate.service` starts. If the network is not up yet at login or the disk has too little room, the unit tries again
+  every 16 minutes. The service has no network code any more, in no build. From source, install it with
   `scripts/install.sh` and copy `systemd/dictate.service` and `systemd/dictate-model-download.service`; without them dictation
   keeps int8 and says so in the log and under **Settings › Model**, with the command that fetches fp32. The AUR packages
   contain both.

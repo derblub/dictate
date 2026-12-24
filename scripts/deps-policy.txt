@@ -374,7 +374,9 @@ dictate  deny  ring
 dictate  deny-src  std::net::Tcp
 dictate  deny-src  std::net::Udp
 dictate  deny-src  TcpStream
+dictate  deny-src  TcpListener
 dictate  deny-src  UdpSocket
+dictate  deny-src  ToSocketAddrs
 
 # --- dictate-models: the model catalogue and the checks of model files (from block 7). It links no other dictate crate and
 # nothing that loads, runs or downloads a model: no engine, no network, no UI, no audio server. The tree is closed (the

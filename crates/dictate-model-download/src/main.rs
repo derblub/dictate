@@ -38,6 +38,9 @@ Usage: dictate-model-download [--help | --version]
 
 It runs once and ends. Files, addresses and checksums are built in; the folder is ~/.local/share/dictate/models.";
 
+/// After an exit status of 75 (`End::exit_code`)
+const AGAIN: &str = "Its unit tries again in 16 minutes; started by hand, try again in 15 minutes";
+
 /// One line per state and per ten percent.
 fn say(state: State, told: &mut Option<u64>) {
     match state {
@@ -50,7 +53,7 @@ fn say(state: State, told: &mut Option<u64>) {
                 eprintln!("dictate-model-download: downloading, {} % of 2.3 GiB", tenth * 10);
             }
         }
-        State::Ready | State::Deferred | State::Failed | State::Stopped => {}
+        State::Ready | State::Deferred | State::Failed | State::Stopped | State::Retrying => {}
     }
 }
 
@@ -80,16 +83,18 @@ fn main() -> ExitCode {
         }
     }
     let mut told = None;
-    match helper::run(&models_dir(), &cancel, |state| say(state, &mut told)) {
+    let dir = models_dir();
+    let end = helper::run(&dir, &cancel, |state| say(state, &mut told));
+    match &end {
         End::Ready => eprintln!("dictate-model-download: the fp32 encoder is installed and verified. Dictation uses it from its next start"),
-        End::NotNeeded(reason) => eprintln!("dictate-model-download: nothing to do, {reason}"),
+        End::NotNeeded(reason) => eprintln!("dictate-model-download: nothing to do, {reason} (models in {})", dir.display()),
         End::Busy => eprintln!("dictate-model-download: another dictate-model-download is at work"),
-        End::Deferred => eprintln!("dictate-model-download: the last try failed less than 15 minutes ago, dictation keeps int8. Try again later"),
+        End::Deferred => eprintln!("dictate-model-download: the last try failed less than 15 minutes ago, dictation keeps int8. {AGAIN}"),
         End::Stopped => eprintln!("dictate-model-download: stopped, dictation keeps int8. The next start goes on"),
+        End::NotStarted(message) => eprintln!("dictate-model-download: nothing downloaded: {message}. Dictation keeps int8. {AGAIN}"),
         End::Failed(message) => {
-            eprintln!("dictate-model-download: failed: {message}. Dictation keeps int8. Try again in 15 minutes");
-            return ExitCode::FAILURE;
+            eprintln!("dictate-model-download: failed: {message}. Dictation keeps int8. Start it again in 15 minutes, or restart dictate then")
         }
     }
-    ExitCode::SUCCESS
+    ExitCode::from(end.exit_code())
 }

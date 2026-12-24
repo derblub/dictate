@@ -22,7 +22,7 @@ import subprocess
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 UNITS = ("dictate", "dictate-ui", "dictate-text", "dictate-actions", "dictate-palette", "dictate-diagnose", "dictate-model-download")
 # [Service]-Zeilen, die keine Härtung sind (Start, Neustart, Umgebung des echten Dienstes)
-NOT_HARDENING = {"Type", "ExecStart", "Restart", "RestartSec", "RestartMode", "TimeoutStartSec", "TimeoutStopSec", "Environment"}
+NOT_HARDENING = {"Type", "ExecStart", "Restart", "RestartSec", "RestartMode", "RestartForceExitStatus", "TimeoutStartSec", "TimeoutStopSec", "Environment"}
 DIRECTORY = re.compile(r"^(Runtime|State|Cache|Configuration|Logs)Directory$")
 
 
@@ -93,8 +93,8 @@ def service_options(unit, drop=(), dirs=None):
                 continue
         if key == "BindPaths":
             # the real models never take part in a test: a throwaway folder stands for them, or none
-            assert value == "-%D/dictate/models", f"{key}={value}"
-            if dirs is None:
+            assert value in ("-%D/dictate/models", "-%h/.local/share/dictate/models"), f"{key}={value}"
+            if dirs is None or value.startswith("-%h"):
                 continue
             value = f"-%D/{dirs}"
         if dirs is not None and key == "InaccessiblePaths" and value.lstrip("-") == "%S/dictate":

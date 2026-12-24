@@ -51,6 +51,21 @@ pub enum End {
     /// Stopped from outside. The next start goes on.
     Stopped,
     Failed(String),
+    /// Failed before anything was transferred: no network, no free space, a server that refuses. A retry costs nothing.
+    NotStarted(String),
+}
+
+impl End {
+    /// Exit status 75 (`EX_TEMPFAIL`): the unit tries again by itself (`RestartForceExitStatus=` in
+    /// `systemd/dictate-model-download.service`), 16 minutes later, so after the 15 minutes of the retry rule. Not after a
+    /// transfer that broke off or a wrong checksum: that would fetch 2.3 GiB again and again.
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            End::Ready | End::NotNeeded(_) | End::Busy | End::Stopped => 0,
+            End::Deferred | End::NotStarted(_) => 75,
+            End::Failed(_) => 1,
+        }
+    }
 }
 
 /// The conditions under which dictation wants the pair, without the installed model.
@@ -83,7 +98,9 @@ fn report(dir: &Path, mut progress: impl FnMut(State), work: impl FnOnce(&mut dy
         reporter.set(state);
         progress(state);
     };
+    let mut transferred = false;
     let result = work(&mut |event| {
+        transferred |= matches!(event, UpgradeProgress::Downloading(_));
         tell(match event {
             UpgradeProgress::Waiting => State::Waiting,
             UpgradeProgress::Checking => State::Checking,
@@ -94,7 +111,8 @@ fn report(dir: &Path, mut progress: impl FnMut(State), work: impl FnOnce(&mut dy
         Ok(Outcome::Ready) => (State::Ready, End::Ready),
         Ok(Outcome::Deferred) => (State::Deferred, End::Deferred),
         Err(DlError::Cancelled) => (State::Stopped, End::Stopped),
-        Err(DlError::Failed(message)) => (State::Failed, End::Failed(message)),
+        Err(DlError::Failed(message)) if transferred => (State::Failed, End::Failed(message)),
+        Err(DlError::Failed(message)) => (State::Retrying, End::NotStarted(message)),
     };
     tell(state);
     end
@@ -157,6 +175,27 @@ mod tests {
         fs::write(dir.join(".dictate-fp32-retry"), b"").unwrap();
         assert_eq!(run(&root, &AtomicBool::new(false), |_| ()), End::Deferred);
         assert_eq!(read(&dir, SystemTime::now()), Some(State::Deferred));
+    }
+
+    /// Only what costs no traffic is tried again without a start of dictation.
+    #[test]
+    fn a_try_that_transferred_nothing_is_repeated() {
+        let (_root, dir) = installed("helper-offline");
+        let end = report(
+            &dir,
+            |_| (),
+            |event| {
+                event(UpgradeProgress::Checking);
+                Err(DlError::Failed("no address".into()))
+            },
+        );
+        assert_eq!(end, End::NotStarted("no address".into()));
+        assert_eq!(read(&dir, SystemTime::now()), Some(State::Retrying));
+        assert_eq!([end.exit_code(), End::Deferred.exit_code()], [75, 75]);
+        for end in [End::Ready, End::NotNeeded(""), End::Busy, End::Stopped] {
+            assert_eq!(end.exit_code(), 0, "{end:?}");
+        }
+        assert_eq!(End::Failed("SHA-256 mismatch".into()).exit_code(), 1);
     }
 
     #[test]

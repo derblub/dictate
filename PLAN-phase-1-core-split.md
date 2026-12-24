@@ -1665,6 +1665,8 @@ Two pull requests: fixes (this section's first list), then the download of the P
   argument, no request. The daemon reads a private status file (`dictate_models::upgrade_status`) and links no
   `dictate-net` and no rustls in any feature set, which closes the conflict named in block 11 and the third acceptance point.
   Without the program or its unit the daemon keeps int8 and says once in the log and in the settings window how to get fp32.
+  After the review: a try without any transfer (no network at login, less than 1 GiB would stay free) is repeated after 16
+  minutes, the folder of the models is found with systemd before 256 as well, and the unchanged unit has a test.
   `AF_INET` stays in `dictate.service` until block 13 (a PulseAudio server over TCP needs it).
 - **Open, measured, not changed:** a program under XWayland reads keys with the map that is current when it gets to them. A
   typed text with more than 47 different characters changes the map on the way, and such a program then shows wrong characters

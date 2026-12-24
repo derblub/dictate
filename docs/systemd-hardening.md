@@ -160,7 +160,8 @@ ends with it (`PartOf=`). The program takes no argument, reads no configuration 
 compiled in. It has the options of `dictate-text`, with these differences:
 
 - `ProtectHome=tmpfs` instead of `read-only`: the home directory and `/run/user` are empty, with the program itself
-  (`BindReadOnlyPaths=`) and the folder of the models (`BindPaths=-%D/dictate/models`) put back. That folder is the only place it
+  (`BindReadOnlyPaths=`) and the folder of the models (`BindPaths=-%D/dictate/models`) put back. systemd before 256 does not
+  know `%D` and ignores that line; a second one names the usual place (`-%h/.local/share/dictate/models`). That folder is the only place it
   can write to, and nothing else in the home directory can be read. This includes `%t` and the state folder of the daemon,
   so their `InaccessiblePaths=` lines are not needed.
 - No `ProcSubset=pid` and no `MemoryMax=`. The program decides by the memory of the system and the limits of its control group
@@ -168,9 +169,14 @@ compiled in. It has the options of `dictate-text`, with these differences:
   the download would never run. It holds one network buffer at a time.
 - `TasksMax=32` (main thread, signals, name lookup).
 
+A try that ends before anything was transferred exits with 75, and only then the unit starts the program again
+(`RestartForceExitStatus=75`, `RestartSec=16min`, one minute more than the program's own rule after a failure). `Restart=on-failure`
+would also repeat a download with a wrong checksum, 2.3 GiB every time. `tests/systemd/model_download.py` runs the unchanged unit
+with the real program and without a network in a user manager of its own.
+
 Dictation reads what the program reports from a file next to the model, `.dictate-fp32-status.json`
 (`crates/dictate-models/src/upgrade_status.rs`): private (0600), opened without following links, refused if it belongs to
-another user, is shared, has a second name or is longer than 256 bytes. It contributes one of seven states and a number that is
+another user, is shared, has a second name or is longer than 256 bytes. It contributes one of eight states and a number that is
 limited to the size of the encoder; every text is written by the daemon. The file never decides which encoder is loaded, only
 the verification record does. Whether a download is running is told by a lock that ends with the program, so a killed one is
 not shown as running. Measured on 2026-12-24 with `tests/systemd/probe.py dictate-model-download` (every needed probe stays

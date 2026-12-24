@@ -91,11 +91,12 @@ impl Upgrade {
             None if self.started.elapsed() < self.grace => return Value::Null,
             None => NO_HELPER.into(),
             Some(State::Waiting) => "Waiting for another Parakeet download…".into(),
-            Some(State::Deferred) => "Keeping int8. The next start at least 15 minutes after the last failure can retry fp32.".into(),
+            Some(State::Deferred) => "Keeping int8. The last try for fp32 failed less than 15 minutes ago. The next one follows by itself within 16 minutes, or with a later start of dictate.".into(),
             Some(State::Checking) => "Checking Parakeet fp32 encoder…".into(),
             Some(State::Downloading(bytes)) => format!("Downloading Parakeet fp32 encoder: {}% (2.3 GiB)", bytes * 100 / models::FP32_BYTES),
             Some(State::Ready) => "Parakeet fp32 encoder verified. Restart dictate to use it.".into(),
             Some(State::Failed) => "Parakeet fp32 download failed. Keeping int8. Restart after 15 minutes to retry. The reason is in the log: journalctl --user -u dictate-model-download".into(),
+            Some(State::Retrying) => "The Parakeet fp32 download could not start. Keeping int8. The next try follows by itself in 16 minutes. The reason is in the log: journalctl --user -u dictate-model-download".into(),
             Some(State::Stopped) => "The Parakeet fp32 download was interrupted. Keeping int8. The next start of dictate goes on with it.".to_string(),
         };
         json!({"label": label, "running": state.is_some_and(State::running), "deferred": state == Some(State::Deferred)})
