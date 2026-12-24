@@ -78,8 +78,9 @@ pub struct AiCfg {
 }
 
 /// How the API keys of the providers begin, and from which length on a part of the rest is taken for a piece of a key (see
-/// [`contains_key`]). `sk-` is OpenAI, OpenRouter and DeepSeek. Mistral has no prefix.
-const KEY_PREFIXES: [(&str, usize); 6] = [("sk-ant-", 10), ("sk-", 16), ("AIza", 10), ("gsk_", 16), ("xai-", 16), ("hf_", 30)];
+/// [`contains_key`]). `sk-` is OpenAI, OpenRouter and DeepSeek. Google gives out `AQ.` since May 2026, before that `AIza`.
+/// Mistral has no prefix.
+const KEY_PREFIXES: [(&str, usize); 7] = [("sk-ant-", 10), ("sk-", 16), ("AIza", 10), ("AQ.", 10), ("gsk_", 16), ("xai-", 16), ("hf_", 30)];
 
 /// Whether an API key with a known prefix stands anywhere in `s`, also right behind other text: a key pasted without selecting the
 /// old content first. A name that only begins like a key (`sk-ant-backup-2026.txt`, `task-<uuid>`) is none: a key has a long part
@@ -97,9 +98,12 @@ pub fn contains_key(s: &str) -> bool {
             // "/mnt/disk-0123456789abcdef": in a whole word that ends in "sk", only small and capital letters together make it a key
             let before = s[..at].rsplit(|c: char| !c.is_alphabetic()).next().unwrap_or_default().to_ascii_lowercase();
             let word = prefix.starts_with("sk-") && ["ta", "subta", "ma", "fla", "de", "helpde", "di", "ramdi", "ri", "kio"].contains(&before.as_str());
+            if prefix == "AQ." && ["f", "nasd"].contains(&before.as_str()) {
+                return false; // "FAQ.…", "NASDAQ.…"
+            }
             rest[..end].split(['-', '_']).any(|part| {
                 let both = part.bytes().any(|c| c.is_ascii_lowercase()) && part.bytes().any(|c| c.is_ascii_uppercase());
-                random(part, min) && (!word || both)
+                random(part, min) && (both || !word && prefix != "AQ.")
             })
         })
     })
@@ -107,7 +111,7 @@ pub fn contains_key(s: &str) -> bool {
 
 /// Whether the name of a model is an API key. No model begins with `sk-`, so there the beginning is enough.
 pub fn is_key_model(s: &str) -> bool {
-    ["sk-", "gsk_", "AIza"].iter().any(|p| s.trim().starts_with(p)) || contains_key(s)
+    ["sk-", "gsk_", "AIza", "AQ."].iter().any(|p| s.trim().starts_with(p)) || contains_key(s)
 }
 
 /// Whether `s` can be the path of a key file, by the rule of the client that reads it (`/…` or `~/…`), and holds no key itself

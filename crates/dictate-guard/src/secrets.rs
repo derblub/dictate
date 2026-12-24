@@ -577,6 +577,10 @@ impl Scanner<'_> {
             let run = &self.b[i..end];
             if let Some(p) = PREFIXES.iter().find(|p| p.matches(run)) {
                 self.hit(p.kind, i, end);
+            } else if let Some(e) = self.google_auth_key(i, end) {
+                self.hit(Kind::GoogleApiKey, i, e);
+                i = e;
+                continue;
             } else if self.log {
                 if let Some(p) = LOG_PREFIXES.iter().find(|p| p.matches(run)) {
                     self.hit(p.kind, i, end);
@@ -588,6 +592,27 @@ impl Scanner<'_> {
             }
             i = end;
         }
+    }
+
+    /// Authorization key of Google, `AQ.` and an opaque rest (the run `run_start..run_end` is `AQ`): the end of the key. Google
+    /// documents no length; its own checker takes 20 characters and more. One part of the rest has small and capital letters and
+    /// digits and is no word with a number, so file names and hashes behind `AQ.` are none.
+    fn google_auth_key(&self, run_start: usize, run_end_at: usize) -> Option<usize> {
+        let b = self.b;
+        if &b[run_start..run_end_at] != b"AQ" || b.get(run_end_at) != Some(&b'.') || (run_start > 0 && is_key(b[run_start - 1])) {
+            return None;
+        }
+        let (start, mut end) = (run_end_at + 1, run_end(b, run_end_at + 1, is_key));
+        while end > start && b[end - 1] == b'.' {
+            end -= 1; // the end of a sentence
+        }
+        let random = |part: &[u8]| {
+            let number = part.iter().position(|c| !c.is_ascii_alphabetic()).map_or(&[][..], |at| &part[at..]);
+            part.len() >= 10
+                && !number.iter().all(u8::is_ascii_digit)
+                && [u8::is_ascii_lowercase, u8::is_ascii_uppercase, u8::is_ascii_digit].iter().all(|class| part.iter().any(class))
+        };
+        (end - start >= 20 && b[start..end].split(|c| matches!(c, b'-' | b'_' | b'.')).any(random)).then_some(end)
     }
 
     /// SendGrid `SG.<22 Zeichen>.<43 Zeichen>` (der Lauf `run_start..run_end` ist `SG`); Ende des Schlüssels
