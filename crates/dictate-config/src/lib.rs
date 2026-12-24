@@ -1488,22 +1488,23 @@ impl Config {
         }
     }
 
-    /// Saves `self`, made from `before`, the settings that the program had in effect, and returns what holds from then on. Once
-    /// `dictate.toml` exists, it is read again under its lock and only the fields that differ from `before` change: what
-    /// somebody has edited by hand meanwhile stays and takes effect with it. A list counts as one field. With the old file
-    /// alone the settings are written as they are, as before.
+    /// Saves `self`, made from `before`, the settings that the program had in effect, and returns what holds from then on. The
+    /// file of dictation is read again, `dictate.toml` under its lock, and only the fields that differ from `before` change:
+    /// what somebody has edited by hand meanwhile stays and takes effect with it. A list counts as one field. A file with a
+    /// mistake stays as it is. Without any file `self` is written as a whole.
     pub fn save_changes(self, before: &Config, path: &Path) -> Result<Config> {
         let set = ConfigSet::of(path);
-        if !set.has(File::Dictate) {
+        let own_file = set.has(File::Dictate);
+        if !own_file && std::fs::metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
             self.save(path)?;
             return Ok(self);
         }
-        let lock = set.lock(File::Dictate).map_err(anyhow::Error::msg)?;
+        let lock = own_file.then(|| set.lock(File::Dictate)).transpose().map_err(anyhow::Error::msg)?;
         // without the field of a `ConfigError`: the mistake is in the file, not in what the user has just changed
-        let now = Config::from_set(&set, None).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        let now = Config::from_set(&set, None).map_err(|e| anyhow::anyhow!("{e:#}. Nothing saved, correct the file first"))?;
         let merged = merge_changes(&before.to_json(), &self.to_json(), now.to_json());
         let new = Config::from_request(merged, Some(&now), Some(path))?;
-        new.save_locked(path, &set, Some(lock))?;
+        new.save_locked(path, &set, lock)?;
         Ok(new)
     }
 

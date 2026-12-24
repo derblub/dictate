@@ -793,6 +793,12 @@ struct Worker {
     ai_notice_told: Option<String>,
 }
 
+/// `dictate.toml` next to the configuration at `path`, if it exists.
+fn own_file(path: Option<&Path>) -> Option<PathBuf> {
+    let path = path?;
+    Some(crate::config::ConfigSet::of(path).dictation_file()).filter(|own| own != path)
+}
+
 /// Why the AI settings are missing, for a user who has AI switched on.
 fn ai_notice(cfg: &Config) -> Option<&String> {
     cfg.ai.off.as_ref().filter(|_| cfg.features.ai)
@@ -1454,6 +1460,8 @@ struct Core {
     /// Während einer Sitzung eingegangene Konfiguration; gilt ab dem Ende der Sitzung
     pending: Option<Config>,
     config_path: Option<PathBuf>,
+    /// `dictate.toml`, once the settings in effect came from it. When it is gone, the old `config.toml` is no substitute.
+    own_file: Option<PathBuf>,
     /// Zuletzt gemeldete Overlay-Einstellungen
     overlay: OverlayCfg,
     /// Zuletzt gemeldete Terminal-Klassen (`actions.terminal_classes`, Event `terminals`)
@@ -2167,8 +2175,18 @@ impl Core {
         }
     }
 
+    /// The refusal of a `reload` or a save while the file that the settings came from is gone.
+    fn lost_own_file(&self) -> Option<Reply> {
+        let own = self.own_file.as_ref()?;
+        let way = "Nothing read or saved. Put it back, or restart dictation to start from the files that are there";
+        std::fs::symlink_metadata(own).is_err().then(|| Reply::err(format!("{} is gone. {way}", own.display())))
+    }
+
     /// `known`: the sections of `patch` as the client had read them ([`Request::SetConfig`]).
     fn set_config(&mut self, patch: Value, known: Option<Value>) -> Reply {
+        if let Some(refusal) = self.lost_own_file() {
+            return refusal;
+        }
         // Schlüssel der obersten Ebene ersetzen die bisherigen ganz, fehlende bleiben wie sie sind
         let mut base = self.desired().to_json();
         let (Some(obj), Value::Object(p)) = (base.as_object_mut(), patch) else {
@@ -2200,6 +2218,7 @@ impl Core {
                 Err(e) => return Reply::err(format!("cannot write {}: {e:#}", crate::config::ConfigSet::of(path).dictation_file().display())),
             };
         }
+        self.own_file = own_file(self.config_path.as_deref());
         let news = ai_notice(&new).filter(|n| ai_notice(self.desired()) != Some(n)).cloned();
         self.report_ai_off(news);
         self.install(new)
@@ -2217,8 +2236,12 @@ impl Core {
         let Some(path) = self.config_path.clone() else {
             return Reply::err("the daemon runs without a config file");
         };
+        if let Some(refusal) = self.lost_own_file() {
+            return refusal;
+        }
         match Config::load_or_default(&path) {
             Ok(c) => {
+                self.own_file = own_file(Some(&path));
                 let off = c.ai.off.clone();
                 self.report_ai_off(ai_notice(&c).cloned());
                 let reply = self.install(c);
@@ -3342,6 +3365,7 @@ fn serve(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps: Deps, tim
         terminals: cfg.actions.terminal_classes.clone(),
         cfg,
         pending: None,
+        own_file: own_file(config_path.as_deref()),
         config_path,
         rx,
         tx,
