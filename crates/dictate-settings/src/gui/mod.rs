@@ -1837,7 +1837,8 @@ mod tests {
         }
         let mut out = String::new();
         let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 860.0)));
-        let full = app.ctx.clone().run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| app.draw(ui));
+        let mut full = app.ctx.clone().run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| app.draw(ui));
+        full.textures_delta.clear(); // nothing is painted here
         full.shapes.iter().for_each(|s| collect(&s.shape, &mut out));
         out
     }
@@ -1987,6 +1988,10 @@ mod tests {
             app.on_reply(Tag::Apply, Ok(json!({"ok": false, "error": format!("{field}: is wrong"), "field": field})));
             assert_eq!(app.status, Status::Err(format!("{name}: is wrong")));
         }
+        // the whole list, changed here and in the file
+        app.goto(Page::General);
+        app.on_reply(Tag::Apply, Ok(json!({"ok": false, "error": "profiles: is wrong", "field": "profiles"})));
+        assert_eq!((&app.status, app.page), (&Status::Err("Profiles: is wrong".into()), Page::Profiles));
         // no setting, only a message
         app.on_reply(Tag::Apply, Ok(json!({"ok": false, "error": "busy"})));
         assert_eq!(app.status, Status::Err("busy".into()));

@@ -2227,6 +2227,11 @@ impl Core {
             new = match new.save_changes(self.desired(), path) {
                 Ok(c) => c,
                 Err(e) if e.is::<crate::config::ConfigError>() => return Core::config_error(&e),
+                Err(e) if e.is::<crate::config::ChangedTwice>() => {
+                    let field = e.downcast_ref::<crate::config::ChangedTwice>().map(|twice| twice.field.clone()).unwrap_or_default();
+                    let way = "Restart dictation to use the file as it is (systemctl --user restart dictate), then make your change again";
+                    return Reply::field_err(format!("{field}: {e}. {way}"), field);
+                }
                 Err(e) => return Reply::err(format!("cannot write {}: {e:#}", crate::config::ConfigSet::of(path).dictation_file().display())),
             };
         }

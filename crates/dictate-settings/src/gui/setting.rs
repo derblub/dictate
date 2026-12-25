@@ -51,6 +51,7 @@ pub fn place(key: &str) -> Option<(Option<Page>, String)> {
     }
     let (key, entry) = entry(key);
     let (page, name) = match key {
+        "profiles" => (Page::Profiles, "Profiles"),
         "language" => (Page::General, "Spoken language"),
         "region" => (Page::General, "Region"),
         "typing.delay_ms" => (Page::General, "Delay between keystrokes"),

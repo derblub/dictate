@@ -515,6 +515,69 @@ fn a_running_daemon_saves_over_no_mistake_and_no_change_by_hand() {
     assert_eq!((c.typing.delay_ms, c.max_gain_db, c.threads, c.profiles.len()), (9, 8, 3, 1));
 }
 
+/// Entries added to lists by hand, without a `reload`, stay when a program changes the same list: both changes are in the file
+/// and take effect. What cannot go together changes nothing and is reported with its field; after a `reload` it is saved.
+#[test]
+fn a_list_changed_by_hand_is_never_replaced() {
+    for own_file in [false, true] {
+        let dir = temp_dir();
+        let base = dir.join("cfg/config.toml");
+        let mut c = rich();
+        c.vocabulary.terms = vec!["Alpha".into(), "Beta".into()];
+        c.save(&base).unwrap();
+        let set = ConfigSet::of(&base);
+        if own_file {
+            split(&set, File::Dictate);
+        }
+        let h = Harness::start_at(&base);
+        let path = set.dictation_file();
+        let read = || std::fs::read_to_string(&path).unwrap();
+        let config = || h.req(r#"{"cmd":"get_config"}"#)["config"].clone();
+        let save = |section: &str, value: &serde_json::Value| h.req(&serde_json::json!({"cmd": "set_config", "config": {section: value}}).to_string());
+        let by_hand = |change: &dyn Fn(&mut toml::Table)| {
+            let mut doc: toml::Table = read().parse().unwrap();
+            change(&mut doc);
+            std::fs::write(&path, doc.to_string()).unwrap();
+        };
+
+        let mut vocabulary = config()["vocabulary"].clone();
+        by_hand(&|doc| {
+            doc["vocabulary"]["terms"] = vec!["Beta", "Hand"].into();
+            doc["vocabulary"]["replacements"].as_table_mut().unwrap().insert("by hand".into(), "by-hand".into());
+        });
+        vocabulary["terms"] = serde_json::json!(["Alpha", "Beta", "Window"]);
+        vocabulary["replacements"]["window"] = "Window".into();
+        let r = save("vocabulary", &vocabulary);
+        assert_eq!(r["ok"], true, "{r}");
+        let saved = Config::load(Some(&base)).unwrap().vocabulary;
+        assert_eq!(saved.terms, ["Beta", "Hand", "Window"], "{own_file}");
+        assert_eq!(saved.replacements.keys().collect::<Vec<_>>(), ["by hand", "post gress", "window"]);
+        assert_eq!(config()["vocabulary"], serde_json::to_value(&saved).unwrap(), "both take effect");
+
+        // the same profile changed on both sides, and one number: no way to keep both
+        let before = config();
+        let mut profiles = before["profiles"].clone();
+        profiles[0]["name"] = "window".into();
+        by_hand(&|doc| {
+            doc["profiles"][0]["name"] = "hand".into();
+            doc["threads"] = 5.into();
+        });
+        let text = read();
+        for (field, value) in [("profiles", profiles), ("threads", 6.into())] {
+            let r = save(field, &value);
+            assert_eq!((r["ok"].as_bool(), r["field"].as_str()), (Some(false), Some(field)), "{r}");
+            let e = r["error"].as_str().unwrap();
+            assert!(e.contains(path.file_name().unwrap().to_str().unwrap()) && !e.contains("hand") && !e.contains("window"), "{e}");
+            assert_eq!(read(), text, "nothing is written");
+            assert_eq!(config(), before, "nothing takes effect");
+        }
+        assert_eq!(h.req(r#"{"cmd":"reload"}"#)["ok"], true);
+        assert_eq!(save("threads", &6.into())["ok"], true);
+        let c = Config::load(Some(&base)).unwrap();
+        assert_eq!((c.threads, c.profiles[0].name.as_str()), (6, "hand"));
+    }
+}
+
 /// An address with a query, saved by an older version, stops nobody from changing something else.
 #[test]
 fn an_old_address_with_a_query_blocks_only_itself() {

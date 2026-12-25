@@ -108,8 +108,8 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
 - A window compares under the lock what the file holds with what it has read. What the user has not touched follows the file.
   If both changed the same setting, nothing is written and the window asks which one holds. Provider, endpoint, key file and
   model are one setting there, so a key file never ends up next to the address of another provider.
-- `dictate-settings` without a running dictation: if the window and the file have both changed the same list since the window read it (terms, profiles, …),
-  nothing is written and the message names the list. So a window that found no file, or one half written, does not replace the list of the whole one.
+- `dictate-settings` without a running dictation reads the file under its lock and works its changes in by the same rules as dictation
+  (below). So a window that found no file, or one half written, does not replace a list of the whole one.
 - If `ai.toml` or the file of the tool is lost, an open window says so and keeps what it shows. Saving then writes all of it to a new file. A loss that
   the window has not shown yet stops the save, because somebody may have deleted the file on purpose. The window that has read
   the file knows this also without the mark (a file made by hand); the programs then use the old section, and the window says that.
@@ -167,7 +167,10 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
 - Switching a use of AI off is always possible, also while a model does not fit the server, except while the file has a mistake. Together with another change of the
   AI settings, everything is checked.
 - Dictation reads its file again before it saves, `dictate.toml` under the lock, and writes only the fields that the request
-  changes (a list is one field). A change made by hand without a `reload` stays and takes effect with the save. If the file has a
+  changes. A change made by hand without a `reload` stays and takes effect with the save. In the lists `blocklist`, `typing.keyboard_only_app_ids`,
+  `vocabulary.terms`, `actions.terminal_classes` and `palette.project_roots` the entries that either side has added or removed go together; every other
+  list is one field. If the request and the file have changed the same field in different ways, nothing is written, and the
+  answer names the field and the file. If the file has a
   mistake, nothing is written and the answer names it. With `config.toml` alone it is the same, and if that file is gone, all
   settings in effect are written.
 - If `dictate.toml` is gone after dictation has read it, a `reload` and `set_config` are refused with a message that names the
