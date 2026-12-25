@@ -283,8 +283,24 @@ fn a_held_lock_ends_in_an_error_and_not_in_a_write() {
     let e = s.lock_within(File::Ai, Duration::from_millis(50)).unwrap_err();
     assert!(e.contains("being saved by another program"), "{e}");
     s.lock_within(File::Actions, Duration::ZERO).unwrap();
+    // A process that is just starting has a copy of the lock until it runs its own program. Another test does that at times; here
+    // one always does, for half a second.
+    let starting = std::thread::spawn(|| {
+        use std::os::unix::process::CommandExt;
+        let mut c = std::process::Command::new("true");
+        // SAFETY: only sleeps, which is allowed between fork and exec
+        unsafe {
+            c.pre_exec(|| {
+                libc::usleep(500_000);
+                Ok(())
+            })
+        };
+        c.status()
+    });
+    std::thread::sleep(Duration::from_millis(200));
     drop(held);
-    s.lock_within(File::Ai, Duration::ZERO).unwrap();
+    s.lock_within(File::Ai, Duration::from_secs(5)).unwrap();
+    starting.join().unwrap().unwrap();
 }
 
 const CHILD: &str = "DICTATE_CONFIG_FILES_TEST_WRITER";
