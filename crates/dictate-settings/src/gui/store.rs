@@ -60,10 +60,11 @@ pub fn source(path: &Path) -> Option<PathBuf> {
 
 /// Prüft mit der Validierung aus `config.rs` (gegenüber der bisher gespeicherten Datei, siehe
 /// `Config::from_request`) und schreibt die Datei. Only the fields that differ from `saved` are taken from `s`. `from` is the
-/// file that `saved` was loaded from ([`source`]): if it is gone, all of `s` is written, or nothing. Returns the settings that
+/// file that `saved` was loaded from ([`source`]): if it is gone, all of `s` is written, or nothing. A list that both the window and
+/// the file have changed since stops the save. Returns the settings that
 /// the file holds then.
 pub fn save(path: &Path, from: Option<&Path>, saved: &Settings, s: &Settings) -> Result<Settings, FieldError> {
-    use crate::config::{merge_changes, Config};
+    use crate::config::{list_changed_twice, merge_changes, Config};
     let other = |msg| FieldError { field: None, msg };
     let checked = |wanted, current: &Config| {
         Config::from_request(wanted, Some(current), Some(path)).map_err(|e| FieldError { field: (!e.field.is_empty()).then_some(e.field), msg: e.msg })
@@ -87,8 +88,18 @@ pub fn save(path: &Path, from: Option<&Path>, saved: &Settings, s: &Settings) ->
         _ => {
             // a file with a mistake stays as it is: the defaults in its place would lose everything in it
             let current = Config::load_or_default(path).map_err(|e| other(format!("{e:#}. Nothing saved, correct the file first")))?;
+            let (before, wanted, now) = (saved.to_value(), s.to_value(), current.to_json());
+            // the window may have read no file, or one that was written only in part: its list lacks what stands there now
+            if let Some(field) = list_changed_twice(&before, &wanted, &now) {
+                let file = source(path).unwrap_or_else(|| path.into());
+                let msg = format!(
+                    "{} holds another list by now, nothing saved. Note your change, press Revert to see the list of the file, and make it there",
+                    file.display()
+                );
+                return Err(FieldError { field: Some(field), msg });
+            }
             // what this window did not change is taken from the file as it is now
-            let wanted = merge_changes(&saved.to_value(), &s.to_value(), current.to_json());
+            let wanted = merge_changes(&before, &wanted, now);
             checked(wanted, &current)?.save_changes(&current, path)
         }
     }
@@ -194,6 +205,72 @@ mod tests {
         let e = super::save(&p, Some(&own), &loaded, &gain(&loaded)).unwrap_err();
         assert!(e.msg.contains("dictate.toml is gone"), "{e:?}");
         assert!(!own.exists() && std::fs::read_to_string(&p).unwrap() == text);
+    }
+
+    /// The window read no file, or one that an editor had only half written, and the whole one is there before Apply. A list counts as
+    /// one field, so saving the one of the window would drop every entry that it has never seen.
+    #[test]
+    fn a_list_that_changed_on_both_sides_is_not_replaced() {
+        let p = tmp("list");
+        let whole = "threads = 4\n[vocabulary]\nterms = [\"one\", \"two\"]\n[[profiles]]\nname = \"mail\"\n[[profiles]]\nname = \"chat\"\n";
+        for own in ["config.toml", "dictate.toml"] {
+            let file = p.with_file_name(own);
+            let version = if own == "config.toml" { "" } else { "schema_version = 2\n" };
+            for seen in [None, Some("threads = 4\n[vocabulary]\nterms = [\"one\"]\n")] {
+                let _ = std::fs::remove_file(&file);
+                if let Some(half) = seen {
+                    std::fs::write(&file, format!("{version}{half}")).unwrap();
+                }
+                let (loaded, from) = (load(&p).unwrap(), super::source(&p));
+                std::fs::write(&file, format!("{version}{whole}")).unwrap();
+                let (mut terms, mut profiles) = (loaded.clone(), loaded.clone());
+                terms.vocabulary.terms.push("mine".into());
+                profiles.profiles.push(crate::gui::dto::Profile { name: "mine".into(), ..Default::default() });
+                for (s, field) in [(&terms, "vocabulary.terms"), (&profiles, "profiles")] {
+                    let e = super::save(&p, from.as_deref(), &loaded, s).unwrap_err();
+                    assert!(e.field.as_deref() == Some(field) && e.msg.contains("nothing saved") && e.msg.contains(own), "{own}, {field}: {e:?}");
+                    assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{version}{whole}"), "{own}, {field}");
+                }
+                // what is no list is saved, and the lists of the file stay
+                let now = super::save(&p, from.as_deref(), &loaded, &gain(&loaded)).unwrap();
+                assert_eq!((now.max_gain_db, now.vocabulary.terms.len(), now.profiles.len()), (7, 2, 2), "{own}");
+                // both sides made the same change
+                let mut same = loaded.clone();
+                same.vocabulary.terms = now.vocabulary.terms.clone();
+                super::save(&p, from.as_deref(), &loaded, &same).unwrap();
+            }
+            std::fs::remove_file(&file).unwrap();
+        }
+    }
+
+    /// The window and the file write the same list in the same form: with a file that nobody else has changed, every list can be saved.
+    #[test]
+    fn a_list_that_only_the_window_changed_is_saved() {
+        let p = tmp("list-alone");
+        let rest = "[vocabulary]\nterms = [\"one\"]\n[vocabulary.replacements]\n\"post gress\" = \"PostgreSQL\"\n[[profiles]]\nname = \"mail\"\nmatch_class = [\"thunderbird\"]\n[[profiles]]\nname = \"chat\"\nmatch_class = [\"a\", \"b\"]\nlanguage = \"en\"\n";
+        for (own, start) in
+            [("config.toml", "[actions]\nterminal_classes = [\"kitty\"]\n"), ("dictate.toml", "schema_version = 2\n[typing]\nterminal_classes = [\"kitty\"]\n")]
+        {
+            let file = p.with_file_name(own);
+            let text = format!("{start}{rest}");
+            let changes: [fn(&mut Settings); 5] = [
+                |s| s.vocabulary.terms.push("two".into()),
+                |s| s.vocabulary.replacements.push(("vue ex".into(), "Vuex".into())),
+                |s| s.profiles[1].match_class.push("c".into()),
+                |s| drop(s.profiles.remove(0)),
+                |s| s.actions.terminal_classes.push("foot".into()),
+            ];
+            for (i, change) in changes.into_iter().enumerate() {
+                std::fs::write(&file, &text).unwrap();
+                let loaded = load(&p).unwrap();
+                let mut s = loaded.clone();
+                change(&mut s);
+                assert_ne!(s, loaded, "{own}, {i}");
+                let now = super::save(&p, super::source(&p).as_deref(), &loaded, &s).unwrap_or_else(|e| panic!("{own}, {i}: {e:?}"));
+                assert_eq!(now, s, "{own}, {i}");
+            }
+            std::fs::remove_file(&file).unwrap();
+        }
     }
 
     /// Without a daemon, too, a change of `dictate.toml` by hand stays, also in the section that the user changes here.

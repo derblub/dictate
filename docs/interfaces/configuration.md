@@ -84,10 +84,10 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   provider never steps in by itself. The copy of `config.toml` still holds what stood there.
 - What only may be a secret is taken over, because the setting would not work without it: a model with a long word of letters and digits, and a
   `palette.web_search_url` with such a part or with a parameter like `token`. The command names the setting and its line, and the preview does not show the value.
-- A setting that this version does not know is not taken over, neither its value nor its name, because it may hold anything, a password under a misspelled
-  name included. The command names its section and line, and it still stands in `config.toml`.
-- An unknown setting in `[actions]`, `[features]` or `[history]`, or an unknown section, stops the split. It may be a misspelled protection, such as
-  `secret = "block"` instead of `secrets`: before the split no program starts with it, after it all would, without the protection.
+- A setting or section that this version does not know stops the split, wherever it stands. It may be a misspelled protection, such as
+  `secret = "block"` instead of `secrets` or `enabld = false`: before the split no program starts with it, after it all would, without the
+  protection. The message names its section and line, neither the name nor the value, because it may hold anything, a password included. In a section
+  whose program has its own file already it does not matter.
 - A save by dictation or the settings window during the split waits and then goes to `dictate.toml`. The lock is on the folder, so it leaves no file. Editors and
   dictate 0.4.0 or older do not know it: if they change `config.toml` before a new file is written, the split stops and says so; a change in the instant
   between that comparison and the last file stays in `config.toml` only.
@@ -108,6 +108,8 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
 - A window compares under the lock what the file holds with what it has read. What the user has not touched follows the file.
   If both changed the same setting, nothing is written and the window asks which one holds. Provider, endpoint, key file and
   model are one setting there, so a key file never ends up next to the address of another provider.
+- `dictate-settings` without a running dictation: if the window and the file have both changed the same list since the window read it (terms, profiles, …),
+  nothing is written and the message names the list. So a window that found no file, or one half written, does not replace the list of the whole one.
 - If `ai.toml` or the file of the tool is lost, an open window says so and keeps what it shows. Saving then writes all of it to a new file. A loss that
   the window has not shown yet stops the save, because somebody may have deleted the file on purpose. The window that has read
   the file knows this also without the mark (a file made by hand); the programs then use the old section, and the window says that.

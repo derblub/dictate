@@ -1547,7 +1547,7 @@ impl Config {
     /// the old file is split while this waits, it is the one of `dictate.toml`.
     fn lock(set: &ConfigSet) -> Result<SaveLock> {
         if !set.has(File::Dictate) {
-            Config::not_lost(set)?;
+            // whether it is lost shows only under the lock: a split marks the file before it writes it
             let old = set.lock_old().map_err(anyhow::Error::msg)?;
             if !set.has(File::Dictate) {
                 Config::not_lost(set)?;
@@ -1632,6 +1632,19 @@ pub fn merge_changes(before: &Value, wanted: &Value, now: Value) -> Value {
         out.insert(k.clone(), v);
     }
     Value::Object(out)
+}
+
+/// The first list, as the path of its field, that both `wanted` and `now` have changed since `before`, each in its own way.
+/// [`merge_changes`] would replace the one of `now` as a whole, with entries that whoever made `wanted` has never seen.
+pub fn list_changed_twice(before: &Value, wanted: &Value, now: &Value) -> Option<String> {
+    let (Value::Object(old), Value::Object(new), Value::Object(now)) = (before, wanted, now) else {
+        let list = before.is_array() || wanted.is_array() || now.is_array();
+        return (list && wanted != before && now != before && wanted != now).then(String::new);
+    };
+    new.iter().find_map(|(k, v)| {
+        let below = list_changed_twice(old.get(k).unwrap_or(&Value::Null), v, now.get(k).unwrap_or(&Value::Null))?;
+        Some(if below.is_empty() { k.clone() } else { format!("{k}.{below}") })
+    })
 }
 
 /// Alter Schlüssel `trailing_space` → `typing.trailing_space` (der neue Schlüssel gewinnt, wenn beide dastehen).

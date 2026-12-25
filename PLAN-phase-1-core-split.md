@@ -1873,6 +1873,19 @@ Two pull requests: fixes (this section's first list), then the download of the P
   the comparison with `config.toml` and the writing of `dictate.toml` went to the old file and was lost; both sides now lock the folder
   (`ConfigSet::lock_old`), which needs no new file. Editors and versions up to 0.4.0 do not take that lock, so for them the instant remains.
 
+- **12d, points left of the second review of #133 and #134 (25.12.2026)** (not part 12e of the table, which is still open):
+  - Every unknown setting stops the split now, in any section and at the top level, also when dictation has its own file already. The two
+    paragraphs above were narrower: `enabld = false` in `[palette]` was only reported and dropped.
+  - Without a daemon, `dictate-settings` does not save a list that the file has changed too since the window read it. Before, a window that had
+    found no file, or one half written, replaced the whole list. **Open:** a running dictation has the same gap in `Config::save_changes`: a
+    list counts as one field there, so a list edited by hand without a `reload` is replaced by the one of the window.
+  - `Config::lock` looks for a lost `dictate.toml` only under the lock. Before, a save between the mark and the file of a split was refused instead of waiting.
+  - The test of the tool window that failed now and then had "Text file busy": a child that another test forked (`fc-match`) held the new program open for
+    writing. The tests write it through a process of its own now. Other test modules that write a program and start it have the same gap or repeat the start.
+  - `t15` of the speech set ("Ignorier" for "Ignoriere") stays as it is. The word is wrong in the raw text of Whisper, without a prompt, in some runs only
+    (1 of 193, later 2 of 2, none in the runs of 25.12.), and the stage after it changes nothing. Only another recognition or a softer check would help. The
+    first is out of scope, the second would hide a swallowed start of a sentence.
+
 ### Block 13: Unit hardening and packaging
 
 - **Goal:** `dictate.service` without network (`IPAddressDeny=any`, `RestrictAddressFamilies=AF_UNIX`) and with the file

@@ -169,15 +169,44 @@ impl ToolWindow {
 mod tests {
     use super::*;
     use crate::test_dir::TestDir;
-    use std::os::unix::fs::PermissionsExt;
+    use std::io::Write;
     use std::sync::mpsc::channel;
     use std::time::Duration;
 
     const WINDOW: &str = "dictate-text-settings";
 
+    /// Writes a program through a process of its own: this one never has the file open for writing, so none of its children can.
     fn program(path: &Path, text: &str) {
-        std::fs::write(path, text).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut install = Command::new("install").args(["-m", "755", "/dev/stdin"]).arg(path).stdin(Stdio::piped()).spawn().unwrap();
+        install.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+        assert!(install.wait().unwrap().success());
+    }
+
+    /// The programs of these tests are written and started at once, while tests next to them start others (`fc-match` for the fonts of the
+    /// window): a child that forks while such a file is open for writing holds it open until it starts its own program, and nobody
+    /// can start the file until then ("Text file busy").
+    #[test]
+    fn a_program_of_a_test_starts_while_others_fork() {
+        let dir = TestDir::new("dictate-ai-window-busy");
+        let end = std::sync::atomic::AtomicBool::new(false);
+        let failed = std::thread::scope(|s| {
+            for _ in 0..3 {
+                s.spawn(|| {
+                    while !end.load(std::sync::atomic::Ordering::Relaxed) {
+                        let _ = Command::new("true").status();
+                    }
+                });
+            }
+            let start = |n: usize| {
+                let path = dir.join(format!("p{n}"));
+                program(&path, "#!/bin/sh\n");
+                Command::new(&path).status().err().map(|e| e.to_string())
+            };
+            let failed: Vec<String> = (0..300).filter_map(start).collect();
+            end.store(true, std::sync::atomic::Ordering::Relaxed);
+            failed
+        });
+        assert!(failed.is_empty(), "{} of 300: {}", failed.len(), failed[0]);
     }
 
     /// Each thing that can be missing is named, and a program that is installed later is found.
@@ -222,7 +251,7 @@ mod tests {
         assert!(w.problem().unwrap().contains("--config PATH"));
         let (tx, rx) = channel();
         w.open(Path::new("/x y/config.toml"), sock, move |ok| tx.send(ok).unwrap());
-        assert!(w.is_open() && w.problem().is_none());
+        assert!(w.is_open() && w.problem().is_none(), "{:?}", w.problem());
         w.open(Path::new("/x y/config.toml"), sock, |_| panic!("a second window was started"));
         std::fs::write(dir.join("dictate-text.end"), "").unwrap();
         let ok = rx.recv_timeout(Duration::from_secs(10)).unwrap();

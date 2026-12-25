@@ -566,7 +566,7 @@ key return
 nested_wait 5 more_ui 'palette: diagnose handed over to the diagnosis panel' "$h0" || bad "palette (diagnose off): handed over"
 # the panel is a program of its own since block 11b: wait for the drawn notice, then for a `pal_chosen` that must not come
 check "palette (diagnose off): the panel shows it" nested_wait 5 more_renders Error "$e0"
-check "palette (diagnose off): the panel is up" panel_up
+check "palette (diagnose off): the panel is up" nested_wait 3 panel_up
 sleep 0.8
 check "palette (diagnose off): no pal_chosen" test "$(count 'pal_chosen diagnose')" -eq "$c0"
 rm -f "$D/diag_off"
