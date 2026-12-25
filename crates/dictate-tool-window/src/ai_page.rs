@@ -27,7 +27,7 @@
 //! The AI page that the settings windows of the tools share (decision D6), and the model of the tool itself.
 
 use crate::form::default_prompt;
-use crate::parts::{at, guard_note, hint, model_field, model_notes, note, problem, shown_model, Models, WIDE};
+use crate::parts::{at, guard_note, hint, model_field, model_notes, note, problem, shown_model, Models, AI_OFF, WIDE};
 use crate::window::{Requests, State};
 use dictate_ai_config::{ai_preset, contains_key, hides_key, is_key_path, shown_mode, AI_PRESETS};
 use dictate_egui_kit::{layout_log, theme::*, widgets::*};
@@ -131,8 +131,11 @@ fn server(s: &mut State, ui: &mut Ui, ask: &mut Requests) {
     let (e_model, warning) = model_notes(&cfg, &cfg.model, s.err("ai.model"));
     field(ui, "Model", Some(&about), e_model.as_deref(), |ui, e| {
         model_field(ui, "ai.model", &mut s.form.model, &placeholder, &s.models, e, true, &mut ask.models);
-        if let Models::Failed(m) = &s.models {
-            hint(ui, &format!("Model list unavailable: {m}"));
+        // also what "Refresh" led to
+        match &s.models {
+            Models::Failed(m) => hint(ui, &format!("Model list unavailable: {m}")),
+            Models::AiOff => hint(ui, AI_OFF),
+            _ => {}
         }
         if let Some(w) = &warning {
             field_warning(ui, w);

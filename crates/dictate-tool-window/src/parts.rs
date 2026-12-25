@@ -85,6 +85,8 @@ pub enum Models {
     Failed(String),
 }
 
+pub const AI_OFF: &str = "AI is off, so the provider is not asked for its models. Turn AI on first, or type the name.";
+
 /// Text field for a model, next to it the list of the provider and, with `refresh`, the button that asks for it again. `ask` is set when
 /// the user opens a list that is not there yet, or wants it again.
 pub fn model_field(ui: &mut Ui, id: &str, model: &mut String, empty: &str, list: &Models, error: bool, refresh: bool, ask: &mut bool) {
@@ -122,7 +124,7 @@ fn model_list(ui: &mut Ui, id: &str, list: &Models, ask: &mut bool) -> Option<St
                 };
                 match list {
                     Models::NotAsked | Models::Loading => say("Loading…"),
-                    Models::AiOff => say("AI is off, so the provider is not asked for its models. Turn AI on first, or type the name."),
+                    Models::AiOff => say(AI_OFF),
                     Models::Failed(m) => say(&format!("Model list unavailable: {m}")),
                     Models::Loaded(names) if names.is_empty() => say("The provider names no models."),
                     Models::Loaded(names) => {
