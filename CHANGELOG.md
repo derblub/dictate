@@ -229,6 +229,12 @@ All notable changes to this project are documented here. The format follows
   › AI › Test still shows the full message). No setting changes, nothing to do after the update, except that journals
   written by earlier versions with `DICTATE_DEBUG` set can still contain dictated text.
 
+### Security
+
+- The service of the daemon (`dictate.service`) has no network any more, and it can write only its own folders and the one of the models. Copy the unit again if you
+  installed from source. Two setups need a drop-in now: a PulseAudio server on another machine (`PULSE_SERVER=tcp:…`), and saving through a `config.toml` that is
+  a link into another folder ([docs/systemd-hardening.md](docs/systemd-hardening.md), "If your setup needs more").
+
 ## [0.4.0] - 2026-12-13
 
 ### Added

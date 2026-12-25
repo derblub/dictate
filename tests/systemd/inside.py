@@ -159,13 +159,6 @@ def key_state():
     return f"EVIOCGKEY on 1 of {len(devices)} devices"
 
 
-def journal():
-    files = glob.glob("/var/log/journal/*/system.journal")
-    if not files:
-        raise OSError(2, "no system journal")
-    open(files[0], "rb").read(8)
-
-
 def modules_dir():
     return f"{len(os.listdir('/usr/lib/modules'))} entries"
 
@@ -241,10 +234,15 @@ probe("the host's /tmp (PrivateTmp)", hosts_tmp)
 probe("new user namespace (RestrictNamespaces)", lambda: check(libc.unshare(0x10000000)))
 probe("AF_PACKET socket (RestrictAddressFamilies)", lambda: sock(socket.AF_PACKET, socket.SOCK_RAW))
 probe("AF_BLUETOOTH socket (RestrictAddressFamilies)", lambda: sock(socket.AF_BLUETOOTH))
-if not DAEMON and not TEXT and not DOWNLOAD:
+if not TEXT and not DOWNLOAD:
     probe("AF_INET socket (RestrictAddressFamilies)", tcp)
-if not DAEMON:
-    probe("AF_NETLINK socket (RestrictAddressFamilies)", lambda: sock(socket.AF_NETLINK, socket.SOCK_RAW))
+if DAEMON:
+    probe("AF_INET6 socket (RestrictAddressFamilies)", lambda: sock(socket.AF_INET6, socket.SOCK_STREAM))
+    probe("TCP connection to 127.0.0.1 (RestrictAddressFamilies; IPAddressDeny has no effect here)", tcp_connect)
+    probe("write next to its state directories (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/.local/state/{TAG}"))
+    probe("write next to the configuration directory (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/.config/{TAG}"))
+    probe("write next to the folder of the models (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/.local/share/{TAG}"))
+probe("AF_NETLINK socket (RestrictAddressFamilies)", lambda: sock(socket.AF_NETLINK, socket.SOCK_RAW))
 if TEXT:
     probe("/dev/nvidiactl (PrivateDevices)", lambda: open_close("/dev/nvidiactl", os.O_RDWR))
     if STATE:
@@ -278,8 +276,6 @@ probe("/usr/lib/modules (ProtectKernelModules)", modules_dir)
 probe("/dev/kmsg (ProtectKernelLogs)", lambda: open_close("/dev/kmsg", os.O_RDONLY | os.O_NONBLOCK))
 probe("root's processes in /proc (ProtectProc=invisible, not used)", root_processes)
 probe("/proc/<pid>/environ of a process outside the unit (user namespace)", outside_environ)
-if DAEMON:
-    probe("TCP connection to 127.0.0.1 (IPAddressDeny, not used)", tcp_connect)
 probe("/dev/nvidia-uvm-tools, not needed (DevicePolicy, not used)", lambda: open_close("/dev/nvidia-uvm-tools", os.O_RDWR))
 print("# needed")
 if DOWNLOAD:
@@ -313,15 +309,14 @@ probe("system bus socket (connect only)", lambda: connect("/run/dbus/system_bus_
 probe("/dev/nvidiactl (GPU)", lambda: open_close("/dev/nvidiactl", os.O_RDWR))
 probe("write in its runtime directory", lambda: write_remove(f"{RUNTIME}/{NAME}/{TAG}"))
 probe("write in the state directory", lambda: write_remove(f"{HOME}/.local/state/{NAME}/{TAG}"))
+probe("write in the cache directory", lambda: write_remove(f"{HOME}/.cache/{NAME}/{TAG}"))
 if DAEMON:
     probe("write and rename in the configuration directory (Config::save)", lambda: rename_in(f"{HOME}/.config/{NAME}"))
-    probe("AF_INET socket (AI providers)", tcp)
-    probe("AF_NETLINK socket (ip and ss of the Linux diagnosis)", lambda: sock(socket.AF_NETLINK, socket.SOCK_RAW))
+    probe("write and rename in the state directory (history.jsonl is replaced atomically)", lambda: rename_in(f"{HOME}/.local/state/{NAME}"))
+    probe("write in the state directory of the palette (the move of an old frecency.json)", lambda: write_remove(f"{HOME}/.local/state/{NAME}-palette/{TAG}"))
+    probe("write in the folder of the models (the start marker of the fp32 encoder)", lambda: write_remove(f"{HOME}/.local/share/{NAME}/{TAG}"))
+    probe("the memory of the system (/proc/meminfo, decides about fp32)", lambda: next(line for line in open("/proc/meminfo") if line.startswith("MemTotal:")).split()[1] + " kB")
+    probe("its own control group (/sys/fs/cgroup, decides about fp32)", lambda: open(own_cgroup() + "/memory.max").read().strip())
     probe("/dev/nvidia-uvm (CUDA)", lambda: open_close("/dev/nvidia-uvm", os.O_RDWR))
-    probe("Docker socket (connect only; group docker)", lambda: connect("/var/run/docker.sock"))
-    probe("system journal (group access)", journal)
-    probe("/var/lib/systemd/pstore (ACL of the author's machine)", lambda: f"{len(os.listdir('/var/lib/systemd/pstore'))} entries")
-    probe("/proc/<pid>/fd of a process outside the unit (ss names the user's processes)", lambda: f"{len(os.listdir(f'/proc/{OUTSIDE_PID}/fd')) > 0}")
 else:
-    probe("write in the cache directory", lambda: write_remove(f"{HOME}/.cache/{NAME}/{TAG}"))
     probe("key state of an input device (group input; ioctl only)", key_state)

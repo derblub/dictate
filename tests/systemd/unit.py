@@ -86,13 +86,21 @@ def service_options(unit, drop=(), dirs=None):
         if DIRECTORY.match(key):
             if dirs is None:
                 continue
-            assert value in ("dictate", "dictate-palette", "dictate-diagnose"), f"{key}={value}"
-            value = dirs
+            # the folder of the unit itself, and for the daemon the one of the palette as well
+            names = value.split()
+            assert names in (["dictate"], ["dictate-palette"], ["dictate-diagnose"], ["dictate", "dictate-palette"]), f"{key}={value}"
+            value = " ".join([dirs, f"{dirs}-palette"][: len(names)])
         elif key.endswith(("DirectoryMode", "DirectoryPreserve")):
             if dirs is None:
                 continue
         if key == "BindPaths":
             # the real models never take part in a test: a throwaway folder stands for them, or none
+            assert value in ("-%D/dictate/models", "-%h/.local/share/dictate/models"), f"{key}={value}"
+            if dirs is None or value.startswith("-%h"):
+                continue
+            value = f"-%D/{dirs}"
+        if key == "ReadWritePaths":
+            # the real models never take part in a test, as with BindPaths
             assert value in ("-%D/dictate/models", "-%h/.local/share/dictate/models"), f"{key}={value}"
             if dirs is None or value.startswith("-%h"):
                 continue

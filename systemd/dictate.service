@@ -17,31 +17,60 @@ RestartSec=2
 # running while dictation crashes in a loop, which is when they are needed. A stop or restart by hand still ends them.
 RestartMode=direct
 
-# Hardening. Only options that need no namespace: in a user manager every file system option (ProtectSystem,
-# ProtectHome, PrivateTmp, ProtectKernel*, ...) and ProtectClock and ProtectHostname put the service into a mount or
-# user namespace of its own (CapabilityBoundingSet= does not even start without one), and until block 11a the programs of
-# the Linux diagnosis ran as children of the daemon and had to see the real system. They run under dictate-diagnose.service
-# now; the options here are unchanged until file system options for the daemon are measured on their own
-# (docs/systemd-hardening.md, "Open"). What is here limits which kernel interfaces a bug in the daemon reaches; it does not
-# limit which files the daemon can write.
+# The places the daemon writes: its socket and lock file, the history, the settings (with their lock files), and the cache of the
+# CUDA driver. The runtime and state directory are shared with the overlay and the settings window, with the same modes in both units,
+# and the runtime directory stays when this unit stops. The state directory of dictate-palette is here because the daemon moves an old
+# frecency.json there once (it only creates a file there and reads none).
+RuntimeDirectory=dictate
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+StateDirectory=dictate dictate-palette
+StateDirectoryMode=0700
+CacheDirectory=dictate
+CacheDirectoryMode=0700
+ConfigurationDirectory=dictate
+ConfigurationDirectoryMode=0700
+# The marker next to the Parakeet model that notices a start of the fp32 encoder that was killed. The "-" ignores a folder that is not
+# there. %D follows XDG_DATA_HOME and needs systemd 256 or newer; an older one ignores that line and uses the second one, the same
+# folder at its usual place.
+ReadWritePaths=-%D/dictate/models
+ReadWritePaths=-%h/.local/share/dictate/models
+# The driver keeps kernels that it compiles for the GPU; its usual place ~/.nv is read-only here
+Environment=CUDA_CACHE_PATH=%C/dictate/nv
+
+# Hardening. The daemon starts no other program and has no network code: models come from the settings window and from
+# dictate-model-download.service, AI from the programs of the tools over their sockets. So it gets the file system and kernel options
+# of dictate-ui.service and no network. It is no boundary against code running in the daemon, which keeps the session bus, the
+# PulseAudio socket and the GPU.
+# A PulseAudio server on another machine (PULSE_SERVER=tcp:...) needs a drop-in: docs/systemd-hardening.md, "If your setup needs more".
 NoNewPrivileges=yes
 UMask=0077
 LockPersonality=yes
 RestrictSUIDSGID=yes
 SystemCallArchitectures=native
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateUsers=yes
+RestrictAddressFamilies=AF_UNIX
+# Has no effect in a user manager, which may not set up a filter for addresses; the line above is what closes the network
+IPAddressDeny=any
 RestrictNamespaces=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
 KeyringMode=private
 RestrictRealtime=yes
+MemoryDenyWriteExecute=yes
+# No core dump: the memory holds audio and dictated text.
+LimitCORE=0
+CapabilityBoundingSet=
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
-# Calls the Linux diagnosis needed here although they are in the two groups above, until its probes moved to
-# dictate-diagnose.service (block 11a); kept with the rest of the options until they are measured again.
-SystemCallFilter=capset setuid setpriority ioprio_set
 SystemCallErrorNumber=EPERM
-MemoryDenyWriteExecute=yes
-# No core dump: the memory holds audio and dictated text and, during a call, the API key.
-LimitCORE=0
 
 [Install]
 WantedBy=default.target

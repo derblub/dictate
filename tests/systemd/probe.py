@@ -12,7 +12,7 @@ Härtung erlaubt und unter der Unit verweigert ist, zeigt eine wirksame Option; 
 User das Recht ohnehin nicht (die Probe kann die Option nicht zeigen); ist sie beide Male erlaubt, wirkt die Option im
 User-Manager nicht. Die Proben unter „needed“ müssen unter der Unit erlaubt bleiben, sonst endet das Skript mit 1.
 
-For the programs without children (`dictate-text`, `dictate-actions`, `dictate-palette`, `dictate-model-download`) every probe under "options" does
+For the programs without children (`dictate`, `dictate-text`, `dictate-actions`, `dictate-palette`, `dictate-model-download`) every probe under "options" does
 what the unit never does, so it must be denied under the unit as well (`STRICT_UNITS`); one that is allowed there also ends the
 script with 1, whether the option was weakened or dropped (`--drop`, `--add`) or a unit file was edited (review of block 10b-1,
 F2). The exceptions are listed in `MAY_BE_ALLOWED` with the reason. The table shows the same as before.
@@ -34,16 +34,17 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import unit as u  # noqa: E402
 
 NAME = "dictate-unit-probe"
-# Units whose "options" probes must all be denied (they start no program and need nothing the probes try)
-STRICT_UNITS = ("dictate-text", "dictate-actions", "dictate-palette", "dictate-model-download")
+# Units whose "options" probes must all be denied (they start no program and need nothing the probes try); the daemon since block 13a
+STRICT_UNITS = ("dictate", "dictate-text", "dictate-actions", "dictate-palette", "dictate-model-download")
 # "options" probes that may be allowed under a strict unit: ProtectProc=invisible has no effect in a user manager (docs/systemd-hardening.md)
-MAY_BE_ALLOWED = {"root's processes in /proc (ProtectProc=invisible, not used)"}
+# and neither has DevicePolicy, which no unit uses
+MAY_BE_ALLOWED = {"root's processes in /proc (ProtectProc=invisible, not used)", "/dev/nvidia-uvm-tools, not needed (DevicePolicy, not used)"}
 
 
 def probe_dirs():
     home = pathlib.Path.home()
     # the last stands for the folder of the models, the one before it for the daemon's state folder ~/.local/state/dictate, which the units hide (InaccessiblePaths)
-    return [home / ".config" / NAME, home / ".local/state" / NAME, home / ".cache" / NAME, pathlib.Path(u.runtime_dir()) / NAME, home / ".local/state" / f"{NAME}-daemon", home / ".local/share" / NAME]
+    return [home / ".config" / NAME, home / ".local/state" / NAME, home / ".cache" / NAME, pathlib.Path(u.runtime_dir()) / NAME, home / ".local/state" / f"{NAME}-daemon", home / ".local/share" / NAME, home / ".local/state" / f"{NAME}-palette"]
 
 
 def system_dir():
