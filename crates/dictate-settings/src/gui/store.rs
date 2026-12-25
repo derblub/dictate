@@ -243,6 +243,36 @@ mod tests {
         }
     }
 
+    /// The window and the file write the same list in the same form: with a file that nobody else has changed, every list can be saved.
+    #[test]
+    fn a_list_that_only_the_window_changed_is_saved() {
+        let p = tmp("list-alone");
+        let rest = "[vocabulary]\nterms = [\"one\"]\n[vocabulary.replacements]\n\"post gress\" = \"PostgreSQL\"\n[[profiles]]\nname = \"mail\"\nmatch_class = [\"thunderbird\"]\n[[profiles]]\nname = \"chat\"\nmatch_class = [\"a\", \"b\"]\nlanguage = \"en\"\n";
+        for (own, start) in
+            [("config.toml", "[actions]\nterminal_classes = [\"kitty\"]\n"), ("dictate.toml", "schema_version = 2\n[typing]\nterminal_classes = [\"kitty\"]\n")]
+        {
+            let file = p.with_file_name(own);
+            let text = format!("{start}{rest}");
+            let changes: [fn(&mut Settings); 5] = [
+                |s| s.vocabulary.terms.push("two".into()),
+                |s| s.vocabulary.replacements.push(("vue ex".into(), "Vuex".into())),
+                |s| s.profiles[1].match_class.push("c".into()),
+                |s| drop(s.profiles.remove(0)),
+                |s| s.actions.terminal_classes.push("foot".into()),
+            ];
+            for (i, change) in changes.into_iter().enumerate() {
+                std::fs::write(&file, &text).unwrap();
+                let loaded = load(&p).unwrap();
+                let mut s = loaded.clone();
+                change(&mut s);
+                assert_ne!(s, loaded, "{own}, {i}");
+                let now = super::save(&p, super::source(&p).as_deref(), &loaded, &s).unwrap_or_else(|e| panic!("{own}, {i}: {e:?}"));
+                assert_eq!(now, s, "{own}, {i}");
+            }
+            std::fs::remove_file(&file).unwrap();
+        }
+    }
+
     /// Without a daemon, too, a change of `dictate.toml` by hand stays, also in the section that the user changes here.
     #[test]
     fn saving_keeps_a_change_by_hand_in_the_same_section() {
