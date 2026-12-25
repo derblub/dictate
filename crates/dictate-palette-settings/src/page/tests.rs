@@ -133,13 +133,50 @@ fn a_mistake_is_shown_while_it_is_typed_and_never_saved() {
 /// The page names where the line goes, and no key, also where one stands in the place of the address.
 #[test]
 fn the_page_shows_the_server_and_no_key() {
-    let (_dir, mut w) = window(
-        "server",
-        "[ai]\npreset = \"custom\"\nprovider = \"openai\"\nmodel = \"sk-PRIVATE-3\"\napi_key_file = \"sk-PRIVATE-1\"\nendpoint = \"https://ai.example/v1?key=sk-PRIVATE-2\"\n",
-    );
+    let (dir, mut w) = window("server", "");
+    let ai = "schema_version = 2\npreset = \"custom\"\nprovider = \"openai\"\nmodel = \"sk-PRIVATE-3\"\napi_key_file = \"sk-PRIVATE-1\"\nendpoint = \"https://ai.example/v1?key=sk-PRIVATE-2\"\n";
+    std::fs::write(dir.join("ai.toml"), ai).unwrap();
+    w.read();
     let page = w.drawn();
     assert!(page.contains("ai.example") && page.contains("Cloud") && page.contains("The line goes to this provider"), "{page}");
     assert!(page.contains("(not shown, it looks like an API key)") && !page.contains("PRIVATE"), "{page}");
+}
+
+/// `palette.toml` disappears after a save: the old section, with the palette switched on, takes its place neither in the program nor in the
+/// window. Both pages are saved together then.
+#[test]
+fn a_lost_file_never_brings_the_old_section_back() {
+    let (dir, mut w) = window("lost", "[palette]\nenabled = true\nproject_depth = 3\n[ai]\nmodel = \"m\"\n");
+    let config = dir.join("config.toml");
+    w.set("enabled", json!(false));
+    w.set("project_depth", json!(4));
+    w.set_ai_timeout(9000);
+    assert_eq!(w.save(), Ok(vec!["ai.toml", "palette.toml"]));
+    std::fs::remove_file(dir.join("palette.toml")).unwrap();
+    let e = Config::load(&config).unwrap_err();
+    assert!(e.contains("palette.toml is missing") && e.contains("`dictate-palette settings`"), "{e}");
+    w.set("project_depth", json!(5));
+    assert!(w.save().unwrap_err().contains("changed on disk") && !dir.join("palette.toml").exists());
+    let said = w.notices().join("\n");
+    assert!(said.contains("palette.toml is missing") && said.contains("click Apply"), "{said}");
+    assert_eq!(w.save(), Ok(vec!["palette.toml"]));
+    assert!(w.notices().is_empty());
+    let c = Config::load(&config).unwrap().palette;
+    assert_eq!((c.enabled, c.project_depth), (false, 5));
+}
+
+/// A key that stands in the place of `palette.model` in the old file is not taken over, and the window says it without the key.
+#[test]
+fn a_key_in_the_place_of_the_old_model_stays_there() {
+    let old = concat!("[palette]\nenabled = true\nproject_depth = 3\nmodel = \"sk", "-ant-PRIVATE-Zz9xW8vU7tS6rQ5pO4nM3lK2\"\n[ai]\nmodel = \"m\"\n");
+    let (dir, mut w) = window("old-key", old);
+    let said = w.notices().join("\n");
+    assert!(said.contains("[palette]") && said.contains("looks like an API key") && !w.dirty(), "{said}");
+    assert!(!(said + &w.drawn()).contains("PRIVATE"));
+    assert_eq!(w.save(), Ok(vec!["palette.toml"]));
+    assert!(w.notices().is_empty() && !text(&dir).contains("PRIVATE") && text(&dir).contains("project_depth = 3"));
+    assert_eq!(std::fs::read_to_string(dir.join("config.toml")).unwrap(), old);
+    assert!(Config::load(&dir.join("config.toml")).unwrap().palette.model.is_empty());
 }
 
 #[test]

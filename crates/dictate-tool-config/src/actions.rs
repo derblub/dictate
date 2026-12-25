@@ -184,6 +184,10 @@ impl Config {
             // the palette has a file of its own now: its two sources use the model of this program (decision D7)
             c.palette.model = c.actions.model.clone();
         }
+        if composed.lost(File::Palette) {
+            // its switch is not known, so the clipboard and the questions of the palette stay closed
+            c.palette.enabled = false;
+        }
         Ok(c)
     }
 

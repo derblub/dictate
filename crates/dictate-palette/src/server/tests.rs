@@ -255,6 +255,26 @@ fn the_limits_of_the_lines_are_exact_with_and_without_the_config_field() {
     }
 }
 
+/// `palette.toml` was written once and is gone while the program runs: every request is refused with the way out, and the old
+/// section, which has the palette on, does not come back.
+#[test]
+fn a_lost_file_refuses_every_request() {
+    let dir = Dir::new();
+    let s = server(&dir, "[palette]\nproject_roots = [\"/nonexistent-projects\"]\n");
+    let resolve = json!({"cmd": "pal_resolve", "input": "lock"});
+    assert_eq!(run(&s, &resolve)["ok"], true);
+    std::fs::write(dir.0.join("palette.toml.lock"), "written\n").unwrap();
+    for req in [
+        resolve,
+        json!({"cmd": "pal_ask", "input": "lock"}),
+        json!({"cmd": "pal_chosen", "intent": "lock", "target_id": "x"}),
+        json!({"cmd": "pal_sources_refresh"}),
+    ] {
+        let r = run(&s, &req);
+        assert!(r["ok"] == false && r["error"].as_str().is_some_and(|e| e.contains("palette.toml is missing")), "{r}");
+    }
+}
+
 /// A hang-up of the client cancels the model call: the reply is `cancelled`, and soon.
 #[test]
 fn a_hang_up_cancels_the_model_call() {

@@ -28,6 +28,11 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
   Abschnitt `[ai]`: Wer die Konfiguration liest, übernimmt `Composed::ai_off` nach `AiCfg::off`, und `dictate_ai` lehnt damit
   jeden Aufruf ab. Ein neuer Leser muss das auch tun. Das Diktat verliert dabei den Vorgabemodus und fragt gar nicht erst: Es
   meldet den Grund darum selbst, beim Laden und beim ersten Diktat. Er nennt nur Auswege, die funktionieren.
+- Dasselbe Merkmal gilt für die Datei eines Werkzeugs: Fehlt sie nach einem Schreiben, liefert `ConfigSet::compose` für dieses
+  Werkzeug einen Fehler (`ConfigSet::why_lost`), nie den alten Abschnitt mit womöglich schwächeren Schutzschaltern. Für andere Leser ist
+  das Werkzeug aus (`Composed::lost`).
+- Ein Modell im alten Abschnitt, das wie ein Schlüssel aussieht (`is_key_model`), übernimmt das Fenster nie in eine neue Datei und
+  sagt es, ohne den Wert zu zeigen; `config.toml` bleibt unverändert.
 - Namen, die der Nutzer selbst wählt (`names_are_free`), zeigt eine Meldung nur bei Modi und eingebauten Aktionen, sonst Tabelle und
   Zeile. Eine neue Tabelle dieser Art gehört dort hinein (Test `every_table_with_free_names_is_known`).
 - Ein Feld für den Pfad der Schlüsseldatei zeigt Punkte, sobald der Inhalt kein Pfad ist (`hides_key`). Es ist immer ein

@@ -902,7 +902,7 @@ impl Config {
 
     /// The configuration of `set`, with `text` in the place of the file of dictation if there is one.
     fn from_set(set: &ConfigSet, text: Option<&str>) -> Result<Config> {
-        if text.is_none() && !set.lost(File::Ai) && !SECTIONS.iter().chain([&File::Dictate]).any(|f| set.has(*f)) {
+        if text.is_none() && !set.has(File::Dictate) && !SECTIONS.iter().any(|f| set.has(*f) || set.lost(*f)) {
             // nobody has new files: read the old one as ever, with the same messages
             return match std::fs::read_to_string(set.base()) {
                 Ok(s) => Config::from_toml(&s).with_context(|| format!("parsing {}", set.base().display())),
@@ -1434,9 +1434,9 @@ impl Config {
     }
 
     /// The tools whose settings dictation does not write: those with a file of their own, and all of them once dictation
-    /// has `dictate.toml` (the old file is not written any more). A lost `ai.toml` still owns the AI settings.
+    /// has `dictate.toml` (the old file is not written any more). A lost file still owns its settings.
     fn not_ours(set: &ConfigSet) -> Vec<File> {
-        SECTIONS.into_iter().filter(|f| set.has(File::Dictate) || set.has(*f) || *f == File::Ai && set.lost(*f)).collect()
+        SECTIONS.into_iter().filter(|f| set.has(File::Dictate) || set.has(*f) || set.lost(*f)).collect()
     }
 
     /// `self` with the settings of `files` taken from `from`; the list of terminals always stays that of `self`.
@@ -1466,7 +1466,7 @@ impl Config {
                 let home = set.path(f).unwrap_or_default();
                 return match set.has(f) {
                     true => err(section, format!("these settings are in {}, change them there", home.display())),
-                    false if f == File::Ai && set.lost(f) => err(section, set.why_no_ai()),
+                    false if set.lost(f) => err(section, set.why_lost(f)),
                     // not the old file: dictation does not write it any more
                     false => err(section, format!("these settings belong in {}, which does not exist yet", home.display())),
                 };

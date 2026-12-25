@@ -30,8 +30,9 @@
 //! **One rule for every key:** it comes from its new file if that file exists, otherwise from its section in the old
 //! file ([`ConfigSet::compose`]). The result has the shape of the old file, so each program keeps its own types, checks
 //! and messages, and a user who never migrates sees no difference. Nothing here creates a file on its own, and nothing
-//! ever writes the old file. The one exception is a lost `ai.toml` ([`ConfigSet::lost`]): there is no AI then, never the
-//! provider of the old section.
+//! ever writes the old file. The one exception is a file that a program has written and that is gone ([`ConfigSet::lost`]): its old
+//! section holds what the user has replaced, so it does not count any more. Without `ai.toml` there is no AI then, and a tool
+//! without its own file stops ([`ConfigSet::why_lost`]).
 //!
 //! This crate knows which file holds which key, not what a value means. It is a leaf, so dictation can read the shared
 //! `ai.toml` without linking the provider client, and the tools share it without linking the configuration of dictation.
@@ -129,6 +130,16 @@ impl Reader {
             other => other.reads(),
         }
     }
+
+    /// The file without which this reader stops once it is lost. Without the others it goes on.
+    fn own(self) -> Option<File> {
+        match self {
+            Reader::Actions => Some(File::Actions),
+            Reader::Palette => Some(File::Palette),
+            Reader::Diagnose => Some(File::Diagnose),
+            Reader::Dictation | Reader::Text => None,
+        }
+    }
 }
 
 /// The set as one document in the shape of the old file.
@@ -140,6 +151,7 @@ pub struct Composed {
     /// Why there is no AI: `ai.toml` is lost ([`ConfigSet::lost`]). [`Composed::doc`] has no section `[ai]` then.
     pub ai_off: Option<String>,
     present: Vec<File>,
+    gone: Vec<File>,
     texts: Texts,
 }
 
@@ -164,6 +176,11 @@ impl Composed {
     /// Whether the keys of `file` come from that file (`false`: from the old one).
     pub fn has(&self, file: File) -> bool {
         self.present.contains(&file)
+    }
+
+    /// Whether `file` was lost when this was read ([`ConfigSet::lost`]). [`Composed::doc`] holds nothing of its old section.
+    pub fn lost(&self, file: File) -> bool {
+        self.gone.contains(&file)
     }
 
     /// The line of the key at `path` of [`Composed::doc`] (an entry of a list by its number) in the file it comes from.
@@ -328,13 +345,24 @@ impl ConfigSet {
             old = table;
             texts.borrow_mut().push((None, text));
         }
-        // written once and gone: the old section holds what the user has replaced, maybe a cloud provider
+        // written once and gone: the old section holds what the user has replaced, maybe a cloud provider or a weaker safeguard
         // (not `lost`, which looks for the file again: it may be back by now, but this reading goes without it)
-        let ai_off = (!has(File::Ai) && self.was_written(File::Ai)).then(|| self.why_no_ai());
-        if ai_off.is_some() {
-            old.remove("ai");
+        let gone: Vec<File> = SECTIONS.into_iter().filter(|f| !has(*f) && self.was_written(*f)).collect();
+        if let Some(f) = reader.own().filter(|f| gone.contains(f)) {
+            return Err(self.why_lost(f));
         }
-        let mut out = Composed { present: present.clone(), ai_off, ..Composed::default() };
+        for f in &gone {
+            match (f, old.get_mut("actions")) {
+                (File::Actions, Some(Value::Table(t))) => t.retain(|k, _| k == "terminal_classes"),
+                (File::Actions, _) => {}
+                (f, _) => drop(f.section().and_then(|s| old.remove(s))),
+            }
+        }
+        if gone.contains(&File::Actions) {
+            take_in(&mut old, "features", "actions");
+        }
+        let ai_off = gone.contains(&File::Ai).then(|| self.why_lost(File::Ai));
+        let mut out = Composed { present: present.clone(), gone, ai_off, ..Composed::default() };
         if present.is_empty() {
             (out.doc, out.texts) = (old, Texts(texts.take()));
             return Ok(out);
@@ -376,12 +404,12 @@ impl ConfigSet {
     }
 
     /// The values that `file` would start with: its keys in the old file, in the new shape. Comments stay in the old file. A
-    /// lost `ai.toml` starts empty: its old section is what the user had replaced.
+    /// lost file starts empty: its old section is what the user had replaced.
     pub fn seed(&self, file: File) -> Result<Table, String> {
         let (mut old, _) = self.read_old(None)?;
         let mut out = Table::new();
         out.insert(SCHEMA_KEY.into(), Value::Integer(SCHEMA_VERSION));
-        if file == File::Ai && self.lost(file) {
+        if file.section().is_some() && self.lost(file) {
             return Ok(out);
         }
         let switch = take_in(&mut old, "features", "actions");

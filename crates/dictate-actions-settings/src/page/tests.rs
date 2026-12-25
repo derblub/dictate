@@ -131,10 +131,10 @@ fn a_value_that_the_program_refuses_is_shown_at_its_field() {
 /// The page names where the text goes, and no key, also where one stands in the place of the address.
 #[test]
 fn the_page_shows_the_server_and_no_key() {
-    let (_dir, mut w) = window(
-        "server",
-        "[ai]\npreset = \"custom\"\nprovider = \"openai\"\nmodel = \"sk-PRIVATE-3\"\napi_key_file = \"sk-PRIVATE-1\"\nendpoint = \"https://ai.example/v1?key=sk-PRIVATE-2\"\n",
-    );
+    let (dir, mut w) = window("server", "");
+    let ai = "schema_version = 2\npreset = \"custom\"\nprovider = \"openai\"\nmodel = \"sk-PRIVATE-3\"\napi_key_file = \"sk-PRIVATE-1\"\nendpoint = \"https://ai.example/v1?key=sk-PRIVATE-2\"\n";
+    std::fs::write(dir.join("ai.toml"), ai).unwrap();
+    w.read();
     let page = w.drawn();
     assert!(page.contains("ai.example") && page.contains("Cloud") && page.contains("is sent to this provider"), "{page}");
     assert!(page.contains("(not shown, it looks like an API key)") && !page.contains("PRIVATE"), "{page}");
@@ -146,4 +146,114 @@ fn every_setting_has_a_name() {
     for key in own.defaults().keys() {
         assert_ne!(own.name(key), *key);
     }
+}
+
+/// A setting of each page in one Apply, also while `ai.toml` is lost, when every Apply writes that file as well.
+#[test]
+fn both_pages_are_saved_together() {
+    let (dir, mut w) = window("both", OLD);
+    let ai = |dir: &TestDir| std::fs::read_to_string(dir.join("ai.toml")).unwrap();
+    w.set("max_chars", json!(900));
+    w.set_ai_timeout(9000);
+    assert_eq!(w.save(), Ok(vec!["ai.toml", "actions.toml"]));
+    assert!(ai(&dir).contains("timeout_ms = 9000") && text(&dir).contains("max_chars = 900"));
+
+    std::fs::remove_file(dir.join("ai.toml")).unwrap();
+    w.read();
+    w.set("max_chars", json!(1000));
+    assert_eq!(w.save(), Ok(vec!["ai.toml", "actions.toml"]));
+    assert!(ai(&dir).contains("timeout_ms = 9000") && text(&dir).contains("max_chars = 1000"));
+    w.set("max_chars", json!(1100));
+    w.set_ai_timeout(8000);
+    // somebody else's change of the same setting is still a conflict, and nothing of the tool is written
+    std::fs::write(dir.join("actions.toml"), "schema_version = 2\nmax_chars = 700\n").unwrap();
+    assert!(w.save().unwrap_err().contains("changed on disk"));
+    assert_eq!(w.conflicts(), ["Longest selection"]);
+    assert!(text(&dir).contains("max_chars = 700"));
+}
+
+/// `actions.toml` disappears after a save: the old section, with its weaker setting, takes its place neither in the program nor in
+/// the window. The window says so and writes what it shows.
+#[test]
+fn a_lost_file_never_brings_the_old_section_back() {
+    let old = "[features]\nactions = true\n[actions]\nsecrets = \"local_only\"\nmax_chars = 500\n[ai]\nmodel = \"m\"\n";
+    let (dir, mut w) = window("lost", old);
+    let config = dir.join("config.toml");
+    let remove = || std::fs::remove_file(dir.join("actions.toml")).unwrap();
+    w.set("secrets", json!("block"));
+    w.set("max_chars", json!(900));
+    assert!(w.save().is_ok() && w.notices().is_empty());
+
+    remove();
+    let e = Config::load(&config).unwrap_err();
+    assert!(e.contains("actions.toml is missing") && e.contains("`dictate-actions settings`") && e.contains("actions.toml.lock"), "{e}");
+    // the window has not noticed yet: the user hears of it before anything is written
+    w.set("timeout_ms", json!(5000));
+    assert!(w.save().unwrap_err().contains("changed on disk") && !dir.join("actions.toml").exists());
+    let said = w.notices().join("\n");
+    assert!(said.contains("actions.toml is missing") && said.contains("click Apply") && !said.contains("defaults"), "{said}");
+    assert!(w.conflicts().is_empty() && w.unreadable().is_none());
+    assert_eq!(w.save(), Ok(vec!["actions.toml"]));
+    let c = Config::load(&config).unwrap();
+    assert!(c.features.actions && w.notices().is_empty() && !w.dirty());
+    assert_eq!((c.actions.secrets.as_str(), c.actions.max_chars, c.actions.timeout_ms), ("block", 900, 5000));
+
+    // without a change as well, and a window that opens now has nothing but the defaults
+    remove();
+    let mut new = Window::open(TOOL, &config);
+    let said = new.notices().join("\n");
+    assert!(said.contains("actions.toml is missing") && said.contains("These are the defaults, not your former settings."), "{said}");
+    assert_eq!(new.save(), Ok(vec!["actions.toml"]));
+    let c = Config::load(&config).unwrap();
+    assert_eq!((c.features.actions, c.actions.max_chars), (false, 8000), "nothing of the old section");
+
+    // a file made by hand has no mark: the program uses the old section again, the open window says it and keeps what it shows
+    std::fs::remove_file(dir.join("actions.toml.lock")).unwrap();
+    std::fs::write(dir.join("actions.toml"), "schema_version = 2\nenabled = true\nsecrets = \"block\"\n").unwrap();
+    let mut w = Window::open(TOOL, &config);
+    remove();
+    assert_eq!(Config::load(&config).unwrap().actions.max_chars, 500);
+    w.read();
+    let said = w.notices().join("\n");
+    assert!(said.contains("actions.toml is gone, dictate-actions uses the section [actions] of config.toml instead"), "{said}");
+    assert_eq!(w.save(), Ok(vec!["actions.toml"]));
+    let c = Config::load(&config).unwrap();
+    assert_eq!((c.actions.secrets.as_str(), c.actions.max_chars), ("block", 8000));
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), old);
+}
+
+/// A key that stands in the place of a model in the old file is not taken over, and the window says it without the key.
+#[test]
+fn a_key_in_the_place_of_the_old_model_stays_there() {
+    const KEY: &str = concat!("sk", "-ant-PRIVATE-Zz9xW8vU7tS6rQ5pO4nM3lK2");
+    let old = |own: &str, ai: &str| format!("[features]\nactions = true\n[actions]\nmax_chars = 500\nmodel = \"{own}\"\n[ai]\nmodel = \"{ai}\"\n");
+    let said = |w: &mut Window| w.notices().join("\n") + &w.drawn();
+    for (name, own, ai, section, files) in [
+        ("own", KEY, "m", "[actions]", vec!["actions.toml"]),
+        ("ai", "m", KEY, "[ai]", vec!["ai.toml"]),
+        ("both", KEY, KEY, "[actions]", vec!["ai.toml", "actions.toml"]),
+    ] {
+        let old = old(own, ai);
+        let (dir, mut w) = window(&format!("old-key-{name}"), &old);
+        let page = said(&mut w);
+        assert!(!page.contains("PRIVATE") && page.contains(section) && page.contains("looks like an API key"), "{name}: {page}");
+        assert!(!w.dirty());
+        // Apply is all that the user has to do
+        assert_eq!(w.save(), Ok(files), "{name}");
+        assert!(w.notices().is_empty(), "{name}: {:?}", w.notices());
+        for entry in std::fs::read_dir(dir.path()).unwrap() {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(path == dir.join("config.toml") || !text.contains("PRIVATE"), "{name}: {}", path.display());
+        }
+        assert_eq!(std::fs::read_to_string(dir.join("config.toml")).unwrap(), old);
+        let c = Config::load(&dir.join("config.toml")).unwrap();
+        assert!(c.features.actions && c.actions.max_chars == 500, "the rest comes along");
+        assert!(!c.actions.model.contains("PRIVATE") && !c.ai.model.contains("PRIVATE"));
+    }
+    // a change of another setting leaves it out as well
+    let (dir, mut w) = window("old-key-change", &old(KEY, "m"));
+    w.set("max_chars", json!(900));
+    assert_eq!(w.save(), Ok(vec!["actions.toml"]));
+    assert!(text(&dir).contains("900") && !text(&dir).contains("PRIVATE"));
 }
