@@ -231,6 +231,22 @@ fn the_note_on_a_model_is_a_sentence() {
     assert!(page.lines().any(|l| l.starts_with("This is a Claude model, but ") && l.ends_with(" protocol.")), "{page}");
 }
 
+/// A message about a refused save calls the setting as the page does, not by the key in the file.
+#[test]
+fn a_refused_ai_setting_has_the_name_of_its_field() {
+    let (_dir, mut s) = state("field-names", "preset = \"anthropic\"\nprovider = \"anthropic\"\n");
+    s.form.model = "m2".into();
+    s.save();
+    assert_eq!(s.status, Status::Err("Not saved: Model: is not a Claude model: the Anthropic API only serves claude-… models".into()));
+    s.form.choose_preset("custom", &s.base.clone());
+    let page = drawn(&mut s);
+    for key in ["preset", "provider", "endpoint", "api_key_file", "model", "timeout_ms", "default_mode", "formality", "modes"] {
+        let name = s.name_of(&format!("ai.{key}"));
+        assert!(page.lines().any(|l| l == name) && name != key, "{key}: {name}");
+    }
+    assert_eq!((s.name_of("ai.mode_models.mine"), s.name_of("own.model")), ("Mode mine, model".into(), "Own model".into()));
+}
+
 /// The page in a window that gets real input. It keeps what each frame gives out: what it draws, what goes to the clipboard and to
 /// the PRIMARY selection, and what assistive programs hear.
 struct Window {

@@ -53,7 +53,8 @@ mod section;
 mod tests;
 
 pub use cfg::{
-    builtin_mode, call_timeout_ms, contains_key, hides_key, is_key_model, is_key_path, is_superseded_mode_prompt, mode_for_log, AiCfg, BUILTIN_MODES,
+    builtin_mode, call_timeout_ms, contains_key, field_label, hides_key, is_key_model, is_key_path, is_superseded_mode_prompt, mode_for_log, AiCfg,
+    BUILTIN_MODES,
 };
 pub use file::{expand_modes, names_are_free, refused, shown_mode, shown_name, unknown_key, FieldError, LineOf, Step};
 pub use preset::{ai_preset, parse_endpoint, AiPreset, Endpoint, AI_PRESETS, ANTHROPIC_DEFAULT_MODEL, OLLAMA_DEFAULT_MODEL};

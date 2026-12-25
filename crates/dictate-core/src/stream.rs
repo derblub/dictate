@@ -49,13 +49,17 @@ use std::time::Instant;
 /// Settings of a dictation session. The caller builds them from its configuration (`dictate::core_options::session`);
 /// the core reads no configuration file and no environment. The streamer reads the passes, the phrase cutting, the gain,
 /// the blocklist and the prompt; [`crate::session::Session`] also reads the language, the length limit and the queue.
+/// Shortest `max_phrase_ms`. The configuration checks the same number (`dictate::config::MAX_PHRASE_RANGE`; a test in
+/// `dictate::core_options` keeps both equal).
+pub const MIN_MAX_PHRASE_MS: u64 = 2000;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionOptions {
     /// Distance between two passes (at least 20 ms)
     pub step_ms: u64,
     /// Silence after speech that commits a phrase
     pub commit_silence_ms: u64,
-    /// Longest phrase before a forced cut (at least 2000 ms)
+    /// Longest phrase before a forced cut (at least [`MIN_MAX_PHRASE_MS`])
     pub max_phrase_ms: u64,
     /// Highest gain for quiet inputs (`gain.rs`)
     pub max_gain_db: u32,
@@ -288,7 +292,7 @@ impl Streamer {
             initial_prompt: opts.initial_prompt.clone(),
             step: ms(opts.step_ms).max(ms(20)),
             commit_silence: ms(opts.commit_silence_ms),
-            max_phrase: ms(opts.max_phrase_ms).max(ms(2000)),
+            max_phrase: ms(opts.max_phrase_ms.max(MIN_MAX_PHRASE_MS)),
             gain: InputGain::new(opts.max_gain_db),
             phrase: Vec::new(),
             phrase_origin: 0,
@@ -316,7 +320,7 @@ impl Streamer {
         self.initial_prompt = opts.initial_prompt.clone();
         self.step = ms(opts.step_ms).max(ms(20));
         self.commit_silence = ms(opts.commit_silence_ms);
-        self.max_phrase = ms(opts.max_phrase_ms).max(ms(2000));
+        self.max_phrase = ms(opts.max_phrase_ms.max(MIN_MAX_PHRASE_MS));
         self.tun.final_beam = opts.final_beam_size.max(1);
         self.gain.set_max_gain_db(opts.max_gain_db);
     }

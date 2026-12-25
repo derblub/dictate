@@ -95,9 +95,9 @@ def log(entry):
 
 def validate(c):
     if not 0 <= c["overlay"]["opacity"] <= 1:
-        return "opacity must be between 0 and 1", "overlay.opacity"
+        return "overlay.opacity: must be between 0 and 1", "overlay.opacity"
     if c["ai"]["timeout_ms"] > 60000:
-        return "timeout_ms must be at most 60000", "ai.timeout_ms"
+        return "ai.timeout_ms: must be at most 60000", "ai.timeout_ms"
     # Modell wie `Config::validate_new` (vereinfacht): Pflicht ohne Vorgabe, die Anthropic-API nur mit claude-…
     ai = c["ai"]
     if c["features"].get("ai") or c["features"].get("actions"):
@@ -126,7 +126,7 @@ def validate(c):
             return f"actions.prompts.{name}: must not be empty", f"actions.prompts.{name}"
     for i, p in enumerate(c["profiles"]):
         if not p["name"].strip():
-            return "profile name must not be empty", f"profiles[{i}].name"
+            return f"profiles[{i}].name: must not be empty", f"profiles[{i}].name"
         model = p.get("model", "")
         if any(ord(ch) < 32 or ord(ch) == 127 for ch in model):
             return f"profiles[{i}].model: must not contain control characters", f"profiles[{i}].model"

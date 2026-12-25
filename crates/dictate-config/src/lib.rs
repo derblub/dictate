@@ -171,7 +171,7 @@ pub use dictate_finish::{ProfileCfg, Region};
 // block 3c, split from `dictate-ai` in block 8: this crate must not link the provider client and its network crates); the
 // old paths stay.
 pub use dictate_ai_config::{
-    ai_preset, builtin_mode, call_timeout_ms, formality_line, is_superseded_mode_prompt, length_budget_note, parse_endpoint, refine_max_chars,
+    ai_preset, builtin_mode, call_timeout_ms, field_label, formality_line, is_superseded_mode_prompt, length_budget_note, parse_endpoint, refine_max_chars,
     refine_target_chars, with_guard, with_length_budget, AiCfg, AiPreset, Endpoint, ADDRESS_AUTO, AI_PRESETS, ANTHROPIC_DEFAULT_MODEL, ASK_FRAME,
     BUDGET_STATED_PERCENT, BUILTIN_MODES, FORMALITY, INPUT_GUARD, OLLAMA_DEFAULT_MODEL, PROMPT_CLEAN, PROMPT_EMAIL, PROMPT_REFINE, PROMPT_TO_DE, PROMPT_TO_EN,
     REFINE_GROWTH, REFINE_HARD_PERCENT, REFINE_MODE,
@@ -715,6 +715,8 @@ pub fn auto_region(locale: &str, timezone: Option<&str>, fallback: bool) -> Regi
 /// Standard und Obergrenze für `max_gain_db` (Verstärkung leiser Eingänge, `gain.rs`)
 pub const DEFAULT_MAX_GAIN_DB: u32 = 30;
 pub const MAX_GAIN_DB_LIMIT: u32 = 40;
+/// Shortest and longest `max_phrase_ms`; the settings window offers the same range
+pub const MAX_PHRASE_RANGE: (u32, u32) = (2000, 60_000);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -1016,7 +1018,7 @@ impl Config {
         range("max_gain_db", self.max_gain_db, 0, MAX_GAIN_DB_LIMIT)?;
         range("step_ms", self.step_ms, 20, 5000)?;
         range("commit_silence_ms", self.commit_silence_ms, 100, 10_000)?;
-        range("max_phrase_ms", self.max_phrase_ms, 2000, 60_000)?;
+        range("max_phrase_ms", self.max_phrase_ms, MAX_PHRASE_RANGE.0.into(), MAX_PHRASE_RANGE.1.into())?;
         range("idle_unload_s", self.idle_unload_s, 0, 604_800)?;
         range("final_beam_size", self.final_beam_size, 1, 8)?;
         range("max_listen_s", self.max_listen_s, 0, 86_400)?;

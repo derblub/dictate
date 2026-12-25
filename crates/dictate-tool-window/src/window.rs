@@ -33,7 +33,7 @@ use crate::net::{Msg, Net};
 use crate::own::{Answers, Own, Page};
 use crate::parts::note;
 use crate::{ai_page, Tool};
-use dictate_ai_config::is_key_path;
+use dictate_ai_config::{field_label, is_key_path};
 use dictate_config_files::{ConfigSet, File, OLD_NAME};
 use dictate_egui_kit::{layout_log, reveal::Reveal, theme, theme::*, watch::Watch, widgets::*};
 use egui::{pos2, vec2, FontFamily, Id, Key, Modifiers, Rect, Ui, UiBuilder};
@@ -322,7 +322,12 @@ impl State {
     /// The setting that was refused, as its page names it: `palette.project_roots[2]` is "Project roots, entry 3".
     fn name_of(&self, field: &str) -> String {
         let key = field.split_once('.').map_or(field, |(_, key)| key);
-        let Some(own) = self.own.as_ref().filter(|_| !field.starts_with("ai.") && !field.starts_with("own.")) else { return key.into() };
+        if field.starts_with("ai.") {
+            return field_label(key);
+        }
+        let Some(own) = self.own.as_ref().filter(|_| !field.starts_with("own.")) else {
+            return if self.own.is_some() { "Model" } else { "Own model" }.into();
+        };
         let Some((list, (entry, rest))) = key.split_once('[').and_then(|(list, at)| Some((list, at.split_once(']')?))) else { return own.name(key) };
         let entry = entry.parse::<usize>().map_or_else(|_| entry.into(), |i| (i + 1).to_string());
         format!("{}, entry {entry}{}", own.name(list), rest.replace('.', ", "))

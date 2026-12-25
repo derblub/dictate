@@ -24,6 +24,7 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
+use crate::config::MAX_PHRASE_RANGE;
 use crate::gui::pages::model as model_page;
 use crate::gui::theme::*;
 use crate::gui::{layout_log, widgets::*, App};
@@ -42,7 +43,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             number(ui, &mut s.commit_silence_ms, 100, 5000, " ms", e);
         });
         field(ui, "Longest phrase", Some("A phrase is cut after this long, even without a pause."), errs[1].as_deref(), |ui, e| {
-            number(ui, &mut s.max_phrase_ms, 1000, 60000, " ms", e);
+            number(ui, &mut s.max_phrase_ms, MAX_PHRASE_RANGE.0, MAX_PHRASE_RANGE.1, " ms", e);
         });
         field(ui, "Update interval", Some("How often the live text is recomputed."), errs[2].as_deref(), |ui, e| {
             number(ui, &mut s.step_ms, 50, 2000, " ms", e);

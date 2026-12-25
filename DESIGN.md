@@ -154,6 +154,7 @@ mit Rahmen `error`. Markdown aus KI-Antworten: Überschriften 1,1 em 600, Zitat 
   dem Zustand des Daemons bleibt unten stehen.
 - **Abgelehntes Speichern** (alle Einstellungsfenster): Das Fenster öffnet die Seite des betroffenen Felds und scrollt dorthin, bei einer
   Liste zum Eintrag. Danach bleibt die Seite, wo der User sie hinbewegt. Hinweise und Fehler unter dem Feld eines Modells sind ganze Sätze.
+  Die Meldung nennt das Feld so, wie es im Fenster heißt, bei Listen und Profilen mit der Nummer ab 1 („Terminal classes, entry 8: …“).
 - Hinweisleiste „Daemon not running …“ auf `surface_container`, Text `on_surface`; kein Gelb.
 
 ## Logo und Marke

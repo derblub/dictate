@@ -31,6 +31,9 @@ All notable changes to this project are documented here. The format follows
   focus is always in view, and in the smallest window no button "Remove" is cut off at the edge.
 - When settings are refused, the window opens the page of the field and scrolls to it. Empty entries under Terms, Replacements and
   Blocklist are marked now; before, only the line at the bottom told of them.
+- A message about refused settings calls the setting as the window does, such as "Terminal classes, entry 8: must not be empty", and no
+  longer by the key of the file (`actions.terminal_classes[7]`).
+- "Longest phrase" takes only values from 2000 ms on, like dictation. Smaller ones could be chosen before and were then refused.
 - The note on a model that does not fit the AI server is a whole sentence.
 - A line break no longer lands behind the line that follows it. Text through the field's input method and keys of the virtual
   keyboard have no common order, so a busy program could swap them, however quickly niri answered. A text with line breaks

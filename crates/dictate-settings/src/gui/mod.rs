@@ -31,6 +31,7 @@ pub mod dto;
 pub use dictate_models::verification as model_verification;
 pub mod net;
 pub mod pages;
+mod setting;
 pub mod store;
 pub mod tool_window;
 // theme, fonts and widgets of the settings window are shared through `dictate-egui-kit` (phase 1, block 7)
@@ -84,24 +85,6 @@ impl Page {
 
     /// Names of pages whose settings have a window of their own now. The panels and the palette still ask for them.
     const MOVED: [(&'static str, Page); 3] = [("actions", Page::Tools), ("palette", Page::Tools), ("diagnose", Page::Tools)];
-
-    /// The page that shows the setting `key` ([`normalize_path`]), for one that a save can refuse. The AI settings and those of the tools
-    /// have windows of their own; the page AI names what is wrong with the former.
-    fn of_field(key: &str) -> Option<Page> {
-        Some(match key.split('.').next()? {
-            "language" | "region" | "typing" | "support_url" => Page::General,
-            "source" | "max_gain_db" => Page::Audio,
-            "model" | "vad_model" | "threads" | "idle_unload_s" => Page::Model,
-            "commit_silence_ms" | "max_phrase_ms" | "step_ms" | "final_beam_size" | "max_listen_s" | "initial_prompt" | "blocklist" => Page::Recognition,
-            "overlay" => Page::Overlay,
-            "vocabulary" => Page::Vocabulary,
-            "profiles" => Page::Profiles,
-            "ai" => Page::Ai,
-            "actions" if key.starts_with("actions.terminal_classes") => Page::Tools,
-            "history" => Page::History,
-            _ => return None,
-        })
-    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -455,13 +438,7 @@ impl App {
 
     /// What dictation refused about the AI settings, each with its field. No page here shows these fields.
     pub fn ai_errors(&self) -> Vec<String> {
-        let mut out: Vec<String> = self
-            .errors
-            .iter()
-            .filter(|(k, _)| is_ai_field(k))
-            // the answer of the daemon begins with the field, a check without a daemon names it apart
-            .map(|(k, m)| if m.starts_with(&format!("{k}:")) { m.clone() } else { format!("{k}: {m}") })
-            .collect();
+        let mut out: Vec<String> = self.errors.iter().filter(|(k, _)| is_ai_field(k)).map(|(_, m)| m.clone()).collect();
         out.sort();
         out
     }
@@ -625,18 +602,23 @@ impl App {
     }
 
     fn fail(&mut self, msg: String, field: Option<String>) {
-        if let Some(f) = field {
-            let key = normalize_path(&f);
-            // the user may have gone to another page before Apply
-            if let Some(page) = Page::of_field(&key) {
-                self.goto(page);
-                if let Some(i) = key.strip_prefix("profiles.").and_then(|k| k.split('.').next()?.parse().ok()) {
-                    self.profile_sel = i;
-                }
-                self.reveal.refused();
+        let Some(field) = field.filter(|f| !f.is_empty()) else {
+            self.status = Status::Err(msg);
+            return;
+        };
+        let key = normalize_path(&field);
+        let (page, name) = setting::place(&key).unwrap_or_else(|| (None, field.clone()));
+        // the answer of the daemon begins with the key, a check without a daemon names it apart
+        let msg = format!("{name}: {}", msg.strip_prefix(&format!("{field}: ")).unwrap_or(&msg));
+        // the user may have gone to another page before Apply
+        if let Some(page) = page {
+            self.goto(page);
+            if let Some(i) = key.strip_prefix("profiles.").and_then(|k| k.split('.').next()?.parse().ok()) {
+                self.profile_sel = i;
             }
-            self.errors.insert(key, msg.clone());
+            self.reveal.refused();
         }
+        self.errors.insert(key, msg.clone());
         self.status = Status::Err(msg);
     }
 
@@ -1350,8 +1332,8 @@ mod tests {
         app.on_connected(false);
         app.edited.features.ai = true;
         app.fail("is required".into(), Some("ai.model".into()));
-        assert_eq!(app.ai_errors(), ["ai.model: is required"]);
-        assert!(drawn(&mut app, pages::ai::show).contains("ai.model: is required"));
+        assert_eq!(app.ai_errors(), ["AI settings, Model: is required"]);
+        assert!(drawn(&mut app, pages::ai::show).contains("AI settings, Model: is required"));
         app.refresh();
         assert_eq!(app.ai_errors().len(), 1, "nothing has changed yet");
 
@@ -1736,11 +1718,75 @@ mod tests {
                 _ => None,
             };
             let seen = on_the_page(&app, &shapes, if framed { &red } else { &message });
+            // the message calls the setting as the page does
+            let Status::Err(shown) = app.status.clone() else { panic!("{field}: {:?}", app.status) };
+            let name = shown.strip_suffix(": REFUSED").unwrap();
+            let label = name.split(", ").filter(|p| !p.starts_with("Profile ") && !p.starts_with("entry ")).collect::<Vec<_>>().join(", ");
+            let labelled = drawn(&mut app, |app, ui| app.page_content(ui)).lines().any(|l| l == label);
+            if page != Page::Ai && !labelled || app.err_under(&normalize_path(field)) != Some(shown.clone()) {
+                wrong.push(format!("{field}: {shown:?} names no field of the page"));
+            }
             if app.page != page || !seen || page == Page::Profiles && !field.contains(&format!("[{}]", app.profile_sel)) {
                 wrong.push(format!("{field}: page {:?}, in view: {seen}", app.page));
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A refusal reads the same from the daemon, which begins with the key of its file, and from the check without a daemon.
+    #[test]
+    fn a_refusal_names_the_field_and_counts_from_one() {
+        let dir = TestDir::new("dictate-refusal-names");
+        let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::General);
+        app.config_path = dir.join("config.toml");
+        std::fs::write(&app.config_path, "blocklist = [\"a\"]\n").unwrap();
+        app.on_connected(false);
+        app.edited.blocklist.push(String::new());
+        app.apply();
+        let expected = Status::Err("Blocklist, entry 2: must not be empty".into());
+        assert_eq!((&app.status, app.page), (&expected, Page::Recognition));
+        app.on_reply(Tag::Apply, Ok(json!({"ok": false, "error": "blocklist[1]: must not be empty", "field": "blocklist[1]"})));
+        assert_eq!(app.status, expected);
+        for (field, name) in [
+            ("profiles[2].match_class[0]", "Profile 3, App IDs, entry 1"),
+            ("profiles[0].name", "Profile 1, Name"),
+            ("actions.terminal_classes[7]", "Terminal classes, entry 8"),
+            ("ai.api_key_file", "AI settings, API key file"),
+            ("ai.mode_models.to_de", "AI settings, Mode to_de, model"),
+            ("palette.model", "Palette settings, Model"),
+            ("of.a.later.version[3]", "of.a.later.version[3]"),
+        ] {
+            app.on_reply(Tag::Apply, Ok(json!({"ok": false, "error": format!("{field}: is wrong"), "field": field})));
+            assert_eq!(app.status, Status::Err(format!("{name}: is wrong")));
+        }
+        // no setting, only a message
+        app.on_reply(Tag::Apply, Ok(json!({"ok": false, "error": "busy"})));
+        assert_eq!(app.status, Status::Err("busy".into()));
+    }
+
+    /// Whatever a number field can be set to, dictation takes: the lowest and the highest value of each.
+    #[test]
+    fn number_fields_offer_nothing_that_dictation_refuses() {
+        let dir = TestDir::new("dictate-number-limits");
+        for highest in [false, true] {
+            let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::General);
+            let mut s = serde_json::to_value(Settings::default()).unwrap();
+            let far = |v: &mut Value| *v = if highest { json!(4_000_000_000u32) } else { json!(0) };
+            let numbers = "threads max_gain_db step_ms commit_silence_ms max_phrase_ms idle_unload_s final_beam_size max_listen_s";
+            numbers.split(' ').for_each(|k| far(&mut s[k]));
+            for (section, k) in
+                [("typing", "delay_ms"), ("overlay", "max_width"), ("overlay", "bottom_margin"), ("history", "max_entries"), ("history", "retention_days")]
+            {
+                far(&mut s[section][k]);
+            }
+            app.set_loaded(serde_json::from_value(s).unwrap());
+            for page in [pages::general::show, pages::audio::show, pages::model::show, pages::recognition::show, pages::overlay::show, pages::history::show] {
+                drawn(&mut app, page); // a field takes a value beyond its limits to the nearest one
+            }
+            crate::config::Config::from_value(app.edited.to_value()).unwrap();
+            let limits = crate::config::MAX_PHRASE_RANGE;
+            assert_eq!(app.edited.max_phrase_ms, if highest { limits.1 } else { limits.0 });
+        }
     }
 
     /// In the smallest window the Tab key never leads out of sight, neither in the sidebar nor in a page, forwards or backwards.
