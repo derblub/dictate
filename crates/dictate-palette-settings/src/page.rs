@@ -41,6 +41,8 @@ const CLEAR: &str = "pal_frecency_clear";
 pub struct Palette {
     /// `palette.toml` is there. Before that, questions use the model of the palette, afterwards the one of the text actions (D7).
     split: bool,
+    /// It was there and is gone: the palette and what the text actions do for it are off
+    lost: bool,
     /// "Clear history" waits for the confirmation
     confirm: bool,
 }
@@ -63,6 +65,7 @@ impl Own for Palette {
 
     fn read(&mut self, set: &ConfigSet, text: Option<&str>) -> Result<Values, String> {
         self.split = set.has(File::Palette);
+        self.lost = set.lost(File::Palette);
         Ok(values(&Config::read(set, text)?.palette))
     }
 
@@ -128,7 +131,9 @@ impl Palette {
         hint(ui, "Questions (?) and Explain clipboard are text actions: they keep the timeout and the length limit set there (dictate-actions settings).");
         hint(
             ui,
-            if self.split {
+            if self.lost {
+                "They are off while palette.toml is missing. Once you click Apply they use the model of the text actions."
+            } else if self.split {
                 "They use the model of the text actions, too."
             } else {
                 "Until you save here for the first time they use the model above, afterwards the one of the text actions."

@@ -159,10 +159,17 @@ fn a_lost_file_never_brings_the_old_section_back() {
     assert!(w.save().unwrap_err().contains("changed on disk") && !dir.join("palette.toml").exists());
     let said = w.notices().join("\n");
     assert!(said.contains("palette.toml is missing") && said.contains("click Apply"), "{said}");
+    // what the text actions do for the palette is off as well, and a window that opens now says so beside the defaults
+    let page = Window::open(TOOL, &config).drawn();
+    assert!(page.contains("They are off while palette.toml is missing.") && !page.contains("Until you save here"), "{page}");
+    assert!(!dictate_tool_config::actions::Config::load(&config).unwrap().palette.enabled);
     assert_eq!(w.save(), Ok(vec!["palette.toml"]));
     assert!(w.notices().is_empty());
     let c = Config::load(&config).unwrap().palette;
     assert_eq!((c.enabled, c.project_depth), (false, 4));
+    assert!(Window::open(TOOL, &config).drawn().contains("The palette is off"));
+    w.set("enabled", json!(true));
+    assert!(w.save().is_ok() && w.drawn().contains("They use the model of the text actions, too."));
 }
 
 /// A key that stands in the place of `palette.model` in the old file is not taken over, and the window says it without the key.

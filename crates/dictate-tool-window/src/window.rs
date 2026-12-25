@@ -407,8 +407,13 @@ impl App {
     }
 
     fn save(&mut self) {
-        if self.state.save().contains(&File::Ai) {
+        let written = self.state.save();
+        if !written.is_empty() {
+            // also after the file of the tool: dictation takes the old section for the tool as long as it knows of no other file, and
+            // a mistake there keeps `dictate-settings` from saving anything
             self.net.reload();
+        }
+        if written.contains(&File::Ai) {
             self.net.models();
         }
     }

@@ -90,7 +90,8 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   letters and digits behind a folder or file named `ta`, `ma`, `de`, `di` or `ri`, which looks like `disk-…` or `task-…`.
 - With these exceptions the field of the key file gives a key to neither the clipboard nor PRIMARY, and undo does not bring it
   back. A path can be copied.
-- After saving `ai.toml` the window sends `reload` to dictation, which reads the mode names and limits only then. It opens a
+- After every save the window sends `reload` to dictation, which only then reads the mode names and limits and sees that a tool has a
+  file of its own: a wrong model in the old section of that tool then no longer stops a save in `dictate-settings`. The window opens a
   configuration file with another name than `config.toml` for reading only.
 - `config.toml` is written by dictation only, as before and without this lock. A section whose settings stand in a new file
   stays there as it is.

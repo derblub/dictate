@@ -35,6 +35,8 @@ if gui_start -- "$BIN" settings; then
     check "the switch is saved" 'grep -q "^enabled = true" "$FILE"'
     check "the settings of the old file come along" 'grep -q "^rounds = 2" "$FILE" && grep -q "192.0.2.1" "$FILE"'
     check "nothing that is not a setting of the diagnosis" '! grep -qE "provider|api_key|language" "$FILE"'
+    gui_waitfor 'grep -q "\"reload\"" "$MOCK_LOG"' 5
+    check "dictation is told to read again" 'grep -q "\"reload\"" "$MOCK_LOG"'
     check "diagnose.toml is private" '[[ $(stat -c %a "$FILE") == 600 ]]'
     check "no other file is written" 'cmp -s "$CONF/config.toml" "$NESTED_DIR/old.toml" && [[ ! -e $CONF/ai.toml && ! -e $CONF/dictate.toml ]]'
     gui_reveal own.model

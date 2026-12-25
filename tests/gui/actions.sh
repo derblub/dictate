@@ -37,6 +37,8 @@ if gui_start -- "$BIN" settings; then
     check "Ctrl+S saves the model as the own one of the actions" 'grep -q "^model = \"claude-sonnet-5-5\"" "$FILE"'
     check "the settings of the old file come along" 'grep -q "^enabled = true" "$FILE" && grep -q "^max_chars = 5000" "$FILE"'
     check "nothing that is not an action setting" '! grep -qE "terminal|provider|api_key|language" "$FILE"'
+    gui_waitfor 'grep -q "\"reload\"" "$MOCK_LOG"' 5
+    check "dictation is told to read again" 'grep -q "\"reload\"" "$MOCK_LOG"'
     check "actions.toml is private" '[[ $(stat -c %a "$FILE") == 600 ]]'
     check "no other file is written" 'cmp -s "$CONF/config.toml" "$NESTED_DIR/old.toml" && [[ ! -e $CONF/ai.toml && ! -e $CONF/dictate.toml ]]'
 
