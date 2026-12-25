@@ -505,7 +505,7 @@ fn a_written_file_of_a_tool_that_is_gone_stops_the_tool() {
         s.update(file, |_| Ok(()), |_| Ok(())).unwrap();
         s.compose(reader).unwrap();
         std::fs::remove_file(&path).unwrap();
-        std::fs::remove_file(d.join(&format!("{}.lock", file.name()))).unwrap();
+        std::fs::remove_file(d.join(format!("{}.lock", file.name()))).unwrap();
         std::fs::remove_file(s.path(File::Dictate).unwrap()).unwrap();
         assert_eq!(s.compose(reader).unwrap(), before);
     }
