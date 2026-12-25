@@ -48,9 +48,12 @@ diagnosis (block 11b: `dictate-diagnose open --from-overlay`, `dictate-diagnose-
   (8) `probe.py` für `dictate` (seit Block 13a), `dictate-text`, `dictate-actions`, `dictate-palette` und `dictate-model-download` endet mit 1, sobald eine Probe unter „options“
   unter der Unit erlaubt ist (Review 10b-1, F2; Ausnahme nur `ProtectProc`), nicht nur bei kaputten Pflichtproben;
   `tests/systemd_units.rs` hält die drei Unit-Dateien ohne User-Manager gegeneinander fest. Der Lauf ohne Härtung (Vergleich)
-  verbindet sich ohne Nachricht (`connect`, keine Anmeldung, kein Aufruf) mit den echten Sockets `%t/bus`, `%t/systemd/private`
+  verbindet sich mit den echten Sockets `%t/bus`, `%t/systemd/private`
   und `/run/dbus/system_bus_socket`: nur so zeigt die Probe, dass `InaccessiblePaths` wirkt (mit `DICTATE_PROBE_RUNTIME` wäre
-  `systemd/private` in beiden Läufen „nicht da“); das ist die eine bewusste Ausnahme von „System- und Session-Bus privat“.
+  `systemd/private` in beiden Läufen „nicht da“). Bei den Werkzeugen ohne Nachricht (`connect`, keine Anmeldung, kein Aufruf); bei `dictate-ui` ein lesendes
+  `ListNames`; bei `dictate` (Block 13a) bitten zwei Proben den User-Manager, einmal `/usr/bin/true` in einer Wegwerf-Unit zu starten
+  (`systemd-run --user` und `StartTransientUnit`): erst das belegt, dass die Unit den Start verhindert. Das sind die einzigen bewussten
+  Ausnahmen von „System- und Session-Bus privat“. Eine neue Sperr-Probe muss ohne Härtung „allowed“ sein („takes effect“), sonst beweist sie nichts.
   (9) `dictate-diagnose.service` (Phase 1, Block 11a) hat bewusst **nicht** die Härtung der drei Programme, sondern eine eigene
   Liste ohne Namespace-Optionen (bis Block 13a dieselbe wie `dictate.service`), dazu `PartOf=dictate.service` und einen eigenen Zustandsordner; `tests/systemd_units.rs`
   hält das fest. `RestartMode=direct` in `dictate.service` (Block 11c) gehört dazu: ohne die Zeile beendet jeder automatische
@@ -65,7 +68,8 @@ diagnosis (block 11b: `dictate-diagnose open --from-overlay`, `dictate-diagnose-
   echten Modellordner (`unit.py` ersetzt `BindPaths=`). Nie `Restart=on-failure` ergänzen (lädt bei falscher Prüfsumme immer
   wieder 2,3 GiB): wiederholt wird nur Exit 75, also ein Versuch ohne Übertragung (`tests/systemd/model_download.py`, 25 s).
   (11) `dictate.service` (Phase 1, Block 13a) hat kein Netz (`RestrictAddressFamilies=AF_UNIX`; `IPAddressDeny=any` wirkt im
-  User-Manager nicht) und die Optionen von `dictate-ui.service`. Der Daemon startet keine Programme und lädt nichts: Modelle laden das
+  User-Manager nicht), die Optionen von `dictate-ui.service` und keinen Bus (`InaccessiblePaths` für `%t/bus`, `%t/systemd`, `/run/dbus`;
+  nicht ganz `%t`, er braucht `pulse/native` und die Sockets der Werkzeuge). Kein D-Bus-Aufruf und kein `Type=notify` im Daemon: beides scheitert unter der Unit. Der Daemon startet keine Programme und lädt nichts: Modelle laden das
   Einstellungsfenster und `dictate-model-download`. Er schreibt nur in Laufzeit-, Zustands-, Cache- und Konfigurationsordner, den Zustandsordner der
   Palette (Umzug von `frecency.json`) und den Modellordner (Startmarke für fp32). Ein neuer Schreibpfad im Daemon braucht eine
   Zeile in der Unit und eine Probe in `inside.py`, sonst scheitert er erst beim User mit „Read-only file system“. Teilen sich Units einen Ordner,

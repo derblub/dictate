@@ -7,7 +7,8 @@ Probe, „name: allowed|denied (Detail)“.
 Die Proben unter „options“ tun, was die Unit nie tut, und zeigen, ob eine Option im User-Manager wirkt. Die Proben
 unter „needed“ tun, was die Unit braucht (je Unit verschieden), und müssen erlaubt bleiben. Nichts ändert das System: geschrieben wird nur unter
 Wegwerfnamen, die wieder entfernt werden; Geräte werden nur geöffnet und per ioctl gefragt, nie gelesen; Sockets nur
-verbunden, nie beschrieben. Den Wayland- und den niri-Socket der echten Sitzung fasst keine Probe an.
+verbunden, nie beschrieben. The exceptions are `bus_call` and the two probes that try to start a program through the user
+manager: without the hardening they ask it to run `/usr/bin/true` once in a throwaway unit. Den Wayland- und den niri-Socket der echten Sitzung fasst keine Probe an.
 """
 
 import ctypes
@@ -176,6 +177,36 @@ def bus_call():
     return f"answered ({len(r.stdout)} bytes, not shown)"
 
 
+def start_with_systemd_run():
+    """What code in the program could do: let the user manager start a program outside the sandbox. The program is
+    `/usr/bin/true` in a throwaway unit that is gone when it has ended."""
+    r = subprocess.run(
+        ["/usr/bin/systemd-run", "--user", "--quiet", "--wait", "--collect", f"--unit={NAME}-start-{os.getpid()}", "/usr/bin/true"],
+        env={"PATH": "/usr/bin", "XDG_RUNTIME_DIR": SESSION, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={SESSION}/bus"},
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    if r.returncode != 0:
+        raise OSError(f"systemd-run: {(r.stderr.strip().splitlines() or ['no message'])[0]}")
+    return "a program ran outside the unit"
+
+
+def start_over_the_bus():
+    """The same with a call of its own at the address of the session bus, without the fallbacks of `systemd-run`."""
+    r = subprocess.run(
+        ["/usr/bin/gdbus", "call", "--address", f"unix:path={SESSION}/bus", "--dest", "org.freedesktop.systemd1", "--object-path", "/org/freedesktop/systemd1",
+         "--method", "org.freedesktop.systemd1.Manager.StartTransientUnit", f"{NAME}-start-{os.getpid()}.service", "fail",
+         "[('ExecStart', <[('/usr/bin/true', ['/usr/bin/true'], false)]>), ('CollectMode', <'inactive-or-failed'>)]", "[]"],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    if r.returncode != 0:
+        raise OSError(f"gdbus: {(r.stderr.strip().splitlines() or ['no message'])[0]}")
+    return "the user manager took the job"
+
+
 def tcp_connect():
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.settimeout(3)
@@ -242,6 +273,13 @@ if DAEMON:
     probe("write next to its state directories (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/.local/state/{TAG}"))
     probe("write next to the configuration directory (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/.config/{TAG}"))
     probe("write next to the folder of the models (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/.local/share/{TAG}"))
+    # the daemon talks to no bus; over these sockets the user manager would start a program without the sandbox
+    probe("session bus socket (connect only; InaccessiblePaths=-%t/bus)", lambda: connect(f"{SESSION}/bus"))
+    probe("private socket of the user manager (connect only; InaccessiblePaths=-%t/systemd)", lambda: connect(f"{SESSION}/systemd/private"))
+    probe("varlink socket of the user manager (connect only; InaccessiblePaths=-%t/systemd)", lambda: connect(f"{SESSION}/systemd/io.systemd.Manager"))
+    probe("system bus socket (connect only; InaccessiblePaths=-/run/dbus)", lambda: connect("/run/dbus/system_bus_socket"))
+    probe("start a program with systemd-run --user (InaccessiblePaths)", start_with_systemd_run)
+    probe("start a program with StartTransientUnit on the session bus (InaccessiblePaths)", start_over_the_bus)
 probe("AF_NETLINK socket (RestrictAddressFamilies)", lambda: sock(socket.AF_NETLINK, socket.SOCK_RAW))
 if TEXT:
     probe("/dev/nvidiactl (PrivateDevices)", lambda: open_close("/dev/nvidiactl", os.O_RDWR))
@@ -302,10 +340,11 @@ if TEXT:
         probe("write and rename in the state directory (frecency.json is replaced atomically)", lambda: rename_in(f"{HOME}/.local/state/{NAME}"))
         probe("a private file in the state directory (mode 0600)", lambda: private_file_in(f"{HOME}/.local/state/{NAME}"))
     sys.exit(0)
-probe("session bus socket (connect only)", lambda: connect(f"{SESSION}/bus"))
-probe("session bus authenticated call ListNames (MPRIS needs it)", bus_call)
+if not DAEMON:
+    probe("session bus socket (connect only)", lambda: connect(f"{SESSION}/bus"))
+    probe("session bus authenticated call ListNames (MPRIS needs it)", bus_call)
+    probe("system bus socket (connect only)", lambda: connect("/run/dbus/system_bus_socket"))
 probe("PulseAudio socket (connect only)", lambda: connect(f"{SESSION}/pulse/native"))
-probe("system bus socket (connect only)", lambda: connect("/run/dbus/system_bus_socket"))
 probe("/dev/nvidiactl (GPU)", lambda: open_close("/dev/nvidiactl", os.O_RDWR))
 probe("write in its runtime directory", lambda: write_remove(f"{RUNTIME}/{NAME}/{TAG}"))
 probe("write in the state directory", lambda: write_remove(f"{HOME}/.local/state/{NAME}/{TAG}"))

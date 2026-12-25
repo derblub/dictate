@@ -40,8 +40,8 @@ Environment=CUDA_CACHE_PATH=%C/dictate/nv
 
 # Hardening. The daemon starts no other program and has no network code: models come from the settings window and from
 # dictate-model-download.service, AI from the programs of the tools over their sockets. So it gets the file system and kernel options
-# of dictate-ui.service and no network. It is no boundary against code running in the daemon, which keeps the session bus, the
-# PulseAudio socket and the GPU.
+# of dictate-ui.service and no network. It is no boundary against code running in the daemon, which keeps the PulseAudio
+# socket, the sockets of the compositor and the GPU.
 # A PulseAudio server on another machine (PULSE_SERVER=tcp:...) needs a drop-in: docs/systemd-hardening.md, "If your setup needs more".
 NoNewPrivileges=yes
 UMask=0077
@@ -55,6 +55,11 @@ PrivateUsers=yes
 RestrictAddressFamilies=AF_UNIX
 # Has no effect in a user manager, which may not set up a filter for addresses; the line above is what closes the network
 IPAddressDeny=any
+# The daemon talks to no bus and tells systemd nothing (Type=simple). Over the session bus and the sockets of the user manager, code
+# running in it could have a program started outside this sandbox.
+InaccessiblePaths=-%t/bus
+InaccessiblePaths=-%t/systemd
+InaccessiblePaths=-/run/dbus
 RestrictNamespaces=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

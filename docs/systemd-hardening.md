@@ -20,8 +20,8 @@ one that can be repeated on the unit files alone.
 
 It limits what a bug in dictate can reach: which kernel interfaces, and for the daemon and the overlay also which files. It is no
 boundary against code running in dictate. The daemon has no network and writes only its own folders, but it reads the whole home
-directory and keeps the session bus (over which a program can ask the user manager to start another one outside the sandbox), the
-sound server and the GPU. The overlay keeps the compositor's sockets (it types and pastes text), the session bus and
+directory and keeps the sound server, the sockets of the compositor and the GPU. The session bus, the sockets of the user manager and the system
+bus are closed for it, because a program could be started outside the sandbox over them. The overlay keeps the compositor's sockets (it types and pastes text), the session bus and
 the key state of the input devices. The exposure level of `systemd-analyze` counts options, not this.
 
 ## The two units
@@ -197,6 +197,16 @@ probes (`capset`, `setuid`, `setpriority`, `ioprio_set`) are gone. `IPAddressDen
 `RestrictAddressFamilies` a connection to 127.0.0.1 still goes through (`probe.py dictate --drop RestrictAddressFamilies`), and systemd says so in the journal
 once ("unit configures an IP firewall, but not running as root"). It counts where the unit runs with more rights.
 
+**No bus.** The daemon makes no D-Bus call and sends systemd no message: the unit is `Type=simple` with `NotifyAccess=none`, the program does not use
+`NOTIFY_SOCKET`, and it links no D-Bus code of its own (`libdbus` comes with `libpulse`, which does not connect to a bus here). A running daemon has no
+connection to one. Typing and pasting, the overlay, notices and the lock belong to `dictate-ui.service`, which keeps both buses. So `InaccessiblePaths=` closes
+three places: `%t/bus`, `%t/systemd` (`private`, `io.systemd.Manager`, `notify` and the others) and `/run/dbus`. Not all of `%t`, as in the units of the
+tools: the daemon needs `pulse/native`, its own folder and the sockets of the tools there. Measured with `probe.py dictate`: connecting to the four sockets,
+`systemd-run --user` and a `StartTransientUnit` call at the address of the session bus work without the hardening and are denied under the unit; with
+`--drop InaccessiblePaths` all six work again and the script ends with 1.
+
+This closes the buses, not every way out: see "Open" for the socket of the compositor.
+
 What the daemon may write, each with a probe in `tests/systemd/inside.py`:
 
 | Place | Option | For |
@@ -223,7 +233,14 @@ Measured on 2026-12-25 (systemd 262, NVIDIA RTX 3060):
 | `dictate daemon` with folders, socket and settings of its own | the model loads on the GPU from the read-only home directory, `set_config` saves and keeps the comment, an old `frecency.json` moves to the folder of the palette, no line about a denied call in the debug log |
 | `restart_loop.py`, `model_download.py`, `programs.py`, `probe.py dictate-ui`, `probe.py dictate-model-download` | as expected |
 
-Not measured: a start of the fp32 encoder of Parakeet under the unit (only that a file can be written in the folder of its marker), and the installed unit in a live session.
+With the buses closed, the runs with the GPU, with PulseAudio and with the real daemon were repeated and pass. The daemon ran with a runtime directory of its
+own, which shows that it needs no bus at all; the PulseAudio tests used the real `%t/pulse/native` next to the closed buses.
+
+The fp32 encoder of Parakeet starts under the unit (the real daemon, a folder of models of its own, the pair verified by `dictate-model-download`; ONNX runs on the
+CPU here, not on the GPU): ready after 3.6 s, without the hardening 3.3 s, two runs each, memory peak 2 GB both ways. The marker is written and empty again
+afterwards. Without write access to the folder of the models the daemon falls back to int8, as the table says.
+
+Not measured: the installed unit in a live session.
 
 What changes for a user:
 
@@ -307,9 +324,8 @@ more rights; `KeyringMode=private` has no probe.
 
 ### What stays allowed
 
-Under both units: reading the home directory, the session bus, the PulseAudio socket, the system bus,
-`/dev/nvidiactl`, the unit's runtime, state and cache directory. Under the daemon unit also the places of
-[its table](#the-daemon-since-block-13a), `/dev/nvidia-uvm`, `/proc/meminfo` and its own control group. Under the overlay unit also the
+Under both units: reading the home directory, the PulseAudio socket, `/dev/nvidiactl`, the unit's runtime, state and cache directory. Under the daemon unit also the places of
+[its table](#the-daemon-since-block-13a), `/dev/nvidia-uvm`, `/proc/meminfo` and its own control group. Under the overlay unit also the session bus, the system bus and the
 key state of an input device (`EVIOCGKEY`; the group `input` still applies inside the user namespace).
 
 ### Pausing media over the session bus (F2)
@@ -406,9 +422,10 @@ Add a drop-in with `systemctl --user edit dictate-ui.service` (or `dictate.servi
 
 ## Open
 
-- **The session bus and the socket of the user manager for the daemon.** It uses neither, and whoever runs code in it could start a program outside the
-  sandbox over them. `InaccessiblePaths=` for `%t/bus`, `%t/systemd` and `/run/dbus`, as in the units of the tools, would close that. It goes beyond the options of
-  the overlay, so it is a decision of its own.
+- **The socket of the compositor for the daemon.** The buses are closed since block 13a, but niri's IPC socket (`$XDG_RUNTIME_DIR/niri.*.sock`) stays in reach,
+  and niri starts programs on request. The daemon does not use it. Its name holds a process id, and `InaccessiblePaths=` takes no patterns. Closing it needs an empty
+  runtime directory with only the needed sockets bound in, which has to survive a restart of PipeWire and of the socket units, so it needs a design and a test of
+  its own. Abstract sockets such as the one of Xwayland stay in reach too, as for the tools.
 - **File system options for `dictate-diagnose.service`.** They need the probes outside the sandbox of the program (as
   transient units of the user manager, for example). That changes how the diagnosis starts, limits and stops programs, which
   is security-reviewed code (the catalog is the only gate, nothing runs through a shell), so it needs a design and a security

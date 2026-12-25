@@ -229,7 +229,7 @@ Both units are sandboxed with systemd's hardening options as far as dictate work
 (`dictate-ui.service`) sees the system and the home directory read-only, has no network and may write only its own
 state, cache and runtime directory; windows it opens for you (the settings window, programs from the command palette)
 are started by niri, outside that sandbox. The daemon (`dictate.service`) has the same options and no network either: it may write only
-its state, cache, runtime and configuration directory and the folder of the models. `dictate-diagnose.service` gets only the options that need
+its state, cache, runtime and configuration directory and the folder of the models, and it reaches neither the session bus nor the systemd user manager. `dictate-diagnose.service` gets only the options that need
 no namespace (system call filter, no new privileges, no writable and executable memory): the programs of the Linux diagnosis run as
 its children and would report the sandbox instead of the system. A PulseAudio server on another machine, or a `config.toml` that is a link into
 another folder, needs a drop-in for `dictate.service`.
