@@ -27,7 +27,7 @@
 //! The AI page that the settings windows of the tools share (decision D6), and the model of the tool itself.
 
 use crate::form::default_prompt;
-use crate::parts::{at, guard_note, hint, model_field, model_notes, note, problem, shown_model, Models, AI_OFF, WIDE};
+use crate::parts::{at, guard_note, hint, model_field, model_notes, note, problem, shown_model, ModelList, Models, AI_OFF, WIDE};
 use crate::window::{Requests, State};
 use dictate_ai_config::{ai_preset, contains_key, hides_key, is_key_path, shown_mode, AI_PRESETS};
 use dictate_egui_kit::{layout_log, theme::*, widgets::*};
@@ -47,7 +47,7 @@ pub fn show(s: &mut State, ui: &mut Ui, ask: &mut Requests) {
             let own = s.tool.own_model_hint;
             let (e, _) = model_notes(&s.form.cfg(), &s.form.own_model, s.err("own.model"));
             field(ui, "Own model", Some(own), e.as_deref(), |ui, e| {
-                model_field(ui, "own.model", &mut s.form.own_model, "The model above", &s.models, e, false, &mut ask.models)
+                model_field(ui, "own.model", &mut s.form.own_model, "The model above", e, ModelList { models: &s.models, refresh: false, ask: &mut ask.models })
             });
         });
     }
@@ -130,7 +130,7 @@ fn server(s: &mut State, ui: &mut Ui, ask: &mut Requests) {
     let about = format!("{about} The list comes from the provider with the saved settings, when you open it.");
     let (e_model, warning) = model_notes(&cfg, &cfg.model, s.err("ai.model"));
     field(ui, "Model", Some(&about), e_model.as_deref(), |ui, e| {
-        model_field(ui, "ai.model", &mut s.form.model, &placeholder, &s.models, e, true, &mut ask.models);
+        model_field(ui, "ai.model", &mut s.form.model, &placeholder, e, ModelList { models: &s.models, refresh: true, ask: &mut ask.models });
         // also what "Refresh" led to
         match &s.models {
             Models::Failed(m) => hint(ui, &format!("Model list unavailable: {m}")),
@@ -282,7 +282,7 @@ fn modes(s: &mut State, ui: &mut Ui, ask: &mut Requests) {
             ui.add_space(8.0);
             let (e_model, warning) = model_notes(&cfg, &m.model, e_model);
             field(ui, "Model", Some(&format!("Empty uses the model above ({main}).")), e_model.as_deref(), |ui, e| {
-                model_field(ui, &format!("mode-model.{}", m.row), &mut m.model, "", &s.models, e, false, &mut ask.models);
+                model_field(ui, &format!("mode-model.{}", m.row), &mut m.model, "", e, ModelList { models: &s.models, refresh: false, ask: &mut ask.models });
                 if let Some(w) = &warning {
                     field_warning(ui, w);
                 }

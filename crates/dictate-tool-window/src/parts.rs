@@ -87,9 +87,17 @@ pub enum Models {
 
 pub const AI_OFF: &str = "AI is off, so the provider is not asked for its models. Turn AI on first, or type the name.";
 
-/// Text field for a model, next to it the list of the provider and, with `refresh`, the button that asks for it again. `ask` is set when
-/// the user opens a list that is not there yet, or wants it again.
-pub fn model_field(ui: &mut Ui, id: &str, model: &mut String, empty: &str, list: &Models, error: bool, refresh: bool, ask: &mut bool) {
+/// The list of the provider beside a field.
+pub struct ModelList<'a> {
+    pub models: &'a Models,
+    /// With the button that asks for it again
+    pub refresh: bool,
+    /// Set when the user opens a list that is not there yet, or wants it again
+    pub ask: &'a mut bool,
+}
+
+/// Text field for a model, next to it the list of the provider.
+pub fn model_field(ui: &mut Ui, id: &str, model: &mut String, empty: &str, error: bool, list: ModelList) {
     at(ui, id, |ui| {
         // a list does not wrap by itself and would make the page wider than a narrow window
         let stacked = ui.available_width() < 280.0 + 200.0 + 40.0;
@@ -99,11 +107,11 @@ pub fn model_field(ui: &mut Ui, id: &str, model: &mut String, empty: &str, list:
             if stacked {
                 ui.end_row();
             }
-            if let Some(pick) = model_list(ui, id, list, ask) {
+            if let Some(pick) = model_list(ui, id, list.models, list.ask) {
                 *model = pick;
             }
-            if refresh {
-                *ask |= link_button(ui, "Refresh").clicked();
+            if list.refresh {
+                *list.ask |= link_button(ui, "Refresh").clicked();
             }
         });
     });
@@ -111,7 +119,7 @@ pub fn model_field(ui: &mut Ui, id: &str, model: &mut String, empty: &str, list:
 
 /// The list itself. Returns what the user has chosen.
 fn model_list(ui: &mut Ui, id: &str, list: &Models, ask: &mut bool) -> Option<String> {
-    let was_open = ui.id().with("model-list-open");
+    let was_open = ui.scope_id().with("model-list-open");
     let mut pick = None;
     let r = ui
         .scope(|ui| {

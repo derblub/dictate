@@ -27,7 +27,7 @@
 //! The settings that only one tool has: its own file without the model. The window program brings them as an [`Own`]; reading,
 //! the merge with a file that changes meanwhile, conflicts and saving are the same as for the AI settings.
 
-use crate::parts::{hint, model_field, model_notes, note, problem, Models};
+use crate::parts::{hint, model_field, model_notes, note, problem, ModelList, Models};
 use dictate_ai_config::{parse_endpoint, AiCfg};
 use dictate_config_files::ConfigSet;
 use dictate_egui_kit::{theme::*, widgets::*};
@@ -146,7 +146,14 @@ impl Page<'_> {
     pub fn model(&mut self, ui: &mut Ui, about: &str) {
         let (e, warning) = model_notes(&self.ai, self.model, self.err("own.model"));
         field(ui, "Model", Some(about), e.as_deref(), |ui, e| {
-            model_field(ui, "own.model", self.model, "The model of the AI settings", self.models, e, false, &mut self.ask_models);
+            model_field(
+                ui,
+                "own.model",
+                self.model,
+                "The model of the AI settings",
+                e,
+                ModelList { models: self.models, refresh: false, ask: &mut self.ask_models },
+            );
             if let Some(w) = &warning {
                 field_warning(ui, w);
             }
