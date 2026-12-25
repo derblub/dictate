@@ -120,6 +120,8 @@ pub fn model_field(ui: &mut Ui, id: &str, model: &mut String, empty: &str, error
 /// The list itself. Returns what the user has chosen.
 fn model_list(ui: &mut Ui, id: &str, list: &Models, ask: &mut bool) -> Option<String> {
     let was_open = ui.scope_id().with("model-list-open");
+    let before = ui.data(|d| d.get_temp::<bool>(was_open)).unwrap_or(false);
+    let there = matches!(list, Models::Loaded(_));
     let mut pick = None;
     let r = ui
         .scope(|ui| {
@@ -131,7 +133,12 @@ fn model_list(ui: &mut Ui, id: &str, list: &Models, ask: &mut bool) -> Option<St
                     hint(ui, m);
                 };
                 match list {
-                    Models::NotAsked | Models::Loading => say("Loading…"),
+                    // The popup keeps the height it opens with and only shrinks later, so it opens with room for the list.
+                    _ if !there && (!before || matches!(list, Models::NotAsked | Models::Loading)) => {
+                        say("Loading…");
+                        ui.set_min_height(ui.spacing().combo_height);
+                    }
+                    Models::NotAsked | Models::Loading => {}
                     Models::AiOff => say(AI_OFF),
                     Models::Failed(m) => say(&format!("Model list unavailable: {m}")),
                     Models::Loaded(names) if names.is_empty() => say("The provider names no models."),
@@ -149,8 +156,8 @@ fn model_list(ui: &mut Ui, id: &str, list: &Models, ask: &mut bool) -> Option<St
     note(ui, &format!("{id}.list"), &r.response);
     // the content is drawn only while the list is open
     let open = r.inner.is_some();
-    let before = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<bool>(was_open), open));
-    *ask |= open && !before && !matches!(list, Models::Loaded(_) | Models::Loading);
+    ui.data_mut(|d| d.insert_temp(was_open, open));
+    *ask |= open && !before && !there && *list != Models::Loading;
     pick
 }
 

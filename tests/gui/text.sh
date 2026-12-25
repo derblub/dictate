@@ -106,7 +106,7 @@ if open_window; then
     gkey escape
 
     # 3. The test runs through dictate-text, which is told the configuration
-    gui_reveal test.input && gclick_id test.input && gtype hello && gclick_id test
+    gui_reveal test.input && gclick_id test.input && gtype hello && gui_reveal test && gclick_id test
     gui_waitfor 'grep -q "\"ai_test\"" "$NESTED_DIR/text-mock.jsonl"' 5
     check "the test goes to dictate-text with the configuration" 'grep "\"ai_test\"" "$NESTED_DIR/text-mock.jsonl" | grep -q "$CONF/config.toml"'
     sleep 0.8

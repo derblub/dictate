@@ -655,9 +655,10 @@ fn the_models_are_asked_for_only_when_the_user_opens_the_list() {
     std::fs::write(dir.join("config.toml"), "[features]\nai = true\n").unwrap();
     s.read();
     assert!(s.ask_models() && s.models == Models::Loading);
-    s.take_in(Msg::Models(s.asked, Ok(vec!["claude-x".into()])));
+    s.take_in(Msg::Models(s.asked, Ok(["claude-x", "claude-y", "claude-z"].map(String::from).to_vec())));
     w.frame(&mut s, vec![]);
-    assert!(w.frame.contains("claude-x") && !w.asked);
+    w.frame(&mut s, vec![]);
+    assert!(!w.asked);
 }
 
 #[test]
@@ -682,4 +683,21 @@ fn the_list_of_another_server_is_dropped() {
     assert_eq!(s.models, Models::Loading);
     s.take_in(Msg::Models(s.asked, Err("no answer".into())));
     assert_eq!(s.models, Models::Failed("no answer".into()));
+}
+
+/// The list is opened before it is there. It then has the room for its entries, and not only for the line "Loading…".
+#[test]
+fn a_list_that_arrives_while_it_is_open_is_in_view() {
+    let (_dir, mut s) = state("models-room", "preset = \"custom\"\nprovider = \"openai\"\nendpoint = \"http://127.0.0.1:9/v1\"\nmodel = \"own\"\n");
+    let mut w = Window::open(&mut s);
+    let pos = w.list.unwrap().center();
+    let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    w.frame(&mut s, vec![egui::Event::PointerMoved(pos), button(true), button(false)]);
+    assert!(s.ask_models());
+    w.frame(&mut s, vec![]);
+    s.take_in(Msg::Models(s.asked, Ok((1..=4).map(|i| format!("m{i}")).collect())));
+    w.frame(&mut s, vec![]);
+    w.frame(&mut s, vec![]);
+    // what is outside of the popup is not painted
+    assert!((1..=4).all(|i| w.frame.lines().any(|l| l == format!("m{i}"))), "{}", w.frame);
 }
