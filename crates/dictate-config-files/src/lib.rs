@@ -31,16 +31,21 @@
 //! file ([`ConfigSet::compose`]). The result has the shape of the old file, so each program keeps its own types, checks
 //! and messages, and a user who never migrates sees no difference. Nothing here creates a file on its own, and nothing
 //! ever writes the old file. The one exception is a file that a program has written and that is gone ([`ConfigSet::lost`]): its old
-//! section holds what the user has replaced, so it does not count any more. Without `ai.toml` there is no AI then, and a tool
+//! section holds what the user has replaced, so it does not count any more. Without `ai.toml` there is no AI then, and a program
 //! without its own file stops ([`ConfigSet::why_lost`]).
+//!
+//! Splitting the old file (`dictate config migrate`) is [`ConfigSet::apply_split`] and [`ConfigSet::undo_split`]: the order of
+//! the steps, so that an interruption at any point changes no setting. What goes into the files is decided in `dictate-config`.
 //!
 //! This crate knows which file holds which key, not what a value means. It is a leaf, so dictation can read the shared
 //! `ai.toml` without linking the provider client, and the tools share it without linking the configuration of dictation.
 //!
 //! Errors name the file and the key. They never quote a value.
 
+mod split;
 mod write;
 
+pub use split::{Applied, Planned, Undone, MANIFEST_NAME};
 pub use write::{Lock, LOCK_WAIT};
 
 use std::io::ErrorKind;
@@ -109,6 +114,9 @@ pub enum Reader {
     /// Also whether the diagnosis is on
     Palette,
     Diagnose,
+    /// All settings, to compare them before and after the old file is split. A file whose first write was interrupted
+    /// ([`ConfigSet::unfinished`]) is not lost for it: its old section still holds.
+    Everything,
 }
 
 impl Reader {
@@ -119,6 +127,7 @@ impl Reader {
             Reader::Actions => &[File::Dictate, File::Ai, File::Actions, File::Palette],
             Reader::Palette => &[File::Ai, File::Palette, File::Diagnose],
             Reader::Diagnose => &[File::Ai, File::Diagnose],
+            Reader::Everything => &[File::Dictate, File::Ai, File::Actions, File::Palette, File::Diagnose],
         }
     }
 
@@ -131,13 +140,16 @@ impl Reader {
         }
     }
 
-    /// The file without which this reader stops once it is lost. Without the others it goes on.
-    fn own(self) -> Option<File> {
+    /// The files without which this reader stops once they are lost. Without the others it goes on. The text actions need the list
+    /// of terminals in `dictate.toml`: a text that replaces a selection there would run as a command.
+    fn needs(self) -> &'static [File] {
         match self {
-            Reader::Actions => Some(File::Actions),
-            Reader::Palette => Some(File::Palette),
-            Reader::Diagnose => Some(File::Diagnose),
-            Reader::Dictation | Reader::Text => None,
+            Reader::Dictation => &[File::Dictate],
+            Reader::Actions => &[File::Actions, File::Dictate],
+            Reader::Palette => &[File::Palette],
+            Reader::Diagnose => &[File::Diagnose],
+            Reader::Text => &[],
+            Reader::Everything => self.reads(),
         }
     }
 }
@@ -322,7 +334,12 @@ impl ConfigSet {
     /// [`ConfigSet::compose`] with `text` in the place of the content of one file (`None`: the old one), to check it before
     /// it is written.
     pub fn compose_with(&self, reader: Reader, replaced: Option<(Option<File>, &str)>) -> Result<Composed, String> {
-        let text_of = |f: Option<File>| replaced.filter(|(r, _)| *r == f).map(|(_, text)| text);
+        self.compose_over(reader, replaced.as_slice())
+    }
+
+    /// [`ConfigSet::compose_with`] for several files at once.
+    pub fn compose_over(&self, reader: Reader, replaced: &[(Option<File>, &str)]) -> Result<Composed, String> {
+        let text_of = |f: Option<File>| replaced.iter().find(|(r, _)| *r == f).map(|(_, text)| *text);
         let present: Vec<File> = File::ALL.into_iter().filter(|f| self.has(*f) || text_of(Some(*f)).is_some()).collect();
         let has = |f: File| present.contains(&f);
         let texts = std::cell::RefCell::new(Vec::new());
@@ -347,10 +364,11 @@ impl ConfigSet {
         }
         // written once and gone: the old section holds what the user has replaced, maybe a cloud provider or a weaker safeguard
         // (not `lost`, which looks for the file again: it may be back by now, but this reading goes without it)
-        let gone: Vec<File> = SECTIONS.into_iter().filter(|f| !has(*f) && self.was_written(*f)).collect();
-        if let Some(f) = reader.own().filter(|f| gone.contains(f)) {
-            return Err(self.why_lost(f));
+        let is_gone = |f: File| !has(f) && self.was_written(f) && !(reader == Reader::Everything && self.unfinished(f));
+        if let Some(f) = reader.needs().iter().find(|f| is_gone(**f)) {
+            return Err(self.why_lost(*f));
         }
+        let gone: Vec<File> = SECTIONS.into_iter().filter(|f| is_gone(*f)).collect();
         for f in &gone {
             match (f, old.get_mut("actions")) {
                 (File::Actions, Some(Value::Table(t))) => t.retain(|k, _| k == "terminal_classes"),
@@ -406,12 +424,16 @@ impl ConfigSet {
     /// The values that `file` would start with: its keys in the old file, in the new shape. Comments stay in the old file. A
     /// lost file starts empty: its old section is what the user had replaced.
     pub fn seed(&self, file: File) -> Result<Table, String> {
-        let (mut old, _) = self.read_old(None)?;
+        if file != File::Text && self.lost(file) && !self.unfinished(file) {
+            return self.seed_from(file, Table::new());
+        }
+        self.seed_from(file, self.read_old(None)?.0)
+    }
+
+    /// [`ConfigSet::seed`] from `old`, the document of the old file.
+    pub fn seed_from(&self, file: File, mut old: Table) -> Result<Table, String> {
         let mut out = Table::new();
         out.insert(SCHEMA_KEY.into(), Value::Integer(SCHEMA_VERSION));
-        if file.section().is_some() && self.lost(file) {
-            return Ok(out);
-        }
         let switch = take_in(&mut old, "features", "actions");
         if file == File::Dictate {
             let terminals = take_in(&mut old, "actions", "terminal_classes");

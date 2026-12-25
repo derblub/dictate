@@ -43,9 +43,18 @@ fn written(file: File) -> String {
         Some(s) => {
             format!("If only the settings file is deleted, dictate reports it as missing and does not use the section [{s}] of {OLD_NAME}. To go back to that section, delete both.\n")
         }
+        None if file == File::Dictate => {
+            format!("If only the settings file is deleted, dictation reports it as missing and does not use {OLD_NAME} instead. To go back to {OLD_NAME}, delete both.\n")
+        }
         None => String::new(),
     };
     format!("dictate has written {} next to this file.\n{then}", file.name())
+}
+
+/// What the lock file says while `file` is written for the first time. If that is interrupted before `file` is there, nobody has
+/// seen it, so the old file still holds all of its settings ([`ConfigSet::unfinished`]).
+fn begun(file: File) -> String {
+    format!("dictate has begun to write {} next to this file.\n", file.name())
 }
 
 /// The lock on one file, held until it drops (or the process ends). The lock file `<name>.lock` stays: removing it would
@@ -57,12 +66,28 @@ pub struct Lock {
 }
 
 impl Lock {
-    fn marked(&self) -> std::io::Result<bool> {
-        Ok(self.file.metadata()?.len() > 0)
+    /// Whether the lock file says that `file` was written ([`written`], or anything else but [`begun`]).
+    fn marked(&self, file: File) -> std::io::Result<bool> {
+        let text = begun(file);
+        let mut start = vec![0; text.len()];
+        let len = self.file.metadata()?.len();
+        let is_begun = len == text.len() as u64 && self.file.read_exact_at(&mut start, 0).is_ok() && start == text.as_bytes();
+        Ok(len > 0 && !is_begun)
     }
 
-    fn mark(&self, file: File) -> std::io::Result<()> {
-        self.file.write_all_at(written(file).as_bytes(), 0)?;
+    fn empty(&self) -> std::io::Result<bool> {
+        Ok(self.file.metadata()?.len() == 0)
+    }
+
+    /// Replaces the mark. In between the file is never empty.
+    fn mark(&self, text: &str) -> std::io::Result<()> {
+        self.file.write_all_at(text.as_bytes(), 0)?;
+        self.file.set_len(text.len() as u64)?;
+        self.file.sync_all()
+    }
+
+    fn clear(&self) -> std::io::Result<()> {
+        self.file.set_len(0)?;
         self.file.sync_all()
     }
 }
@@ -91,6 +116,7 @@ impl ConfigSet {
             return Err(format!("{} is a link or no regular file. Delete it, a program makes a new one{then}", lock.display()));
         }
         let f = OpenOptions::new()
+            .read(true)
             .write(true)
             .create(true)
             .truncate(false)
@@ -119,6 +145,11 @@ impl ConfigSet {
         !self.has(file) && self.was_written(file)
     }
 
+    /// The lock file that a user deletes to use the old file again, if `dictate.toml` is lost.
+    pub fn dictation_is_lost(&self) -> Option<PathBuf> {
+        self.lock_path(File::Dictate).filter(|_| self.lost(File::Dictate))
+    }
+
     /// Whether the lock file of `file` has the mark [`written`]. Only an empty regular file or none says that nothing was
     /// written yet. Anything else in its place, such as the link of a dotfile manager, counts as the mark: rather no AI and a
     /// message than an old section that sends to the wrong server.
@@ -129,11 +160,30 @@ impl ConfigSet {
         })
     }
 
+    /// Whether the first write of `file` was interrupted before the file was there ([`begun`]). It counts as lost for the
+    /// programs, but the old file still holds all of its settings.
+    pub fn unfinished(&self, file: File) -> bool {
+        let lock = self.lock_path(file).filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()));
+        !self.has(file) && lock.is_some() && self.begun_only(file)
+    }
+
     /// What a user reads about a lost `file` that has a section in the old one, with the ways out that work. Dictation and its
     /// window write none of these settings, the window of the tool does.
     pub fn why_lost(&self, file: File) -> String {
         let shown = |p: Option<PathBuf>| p.unwrap_or_default().display().to_string();
+        let (path, lock) = (shown(self.path(file)), shown(self.lock_path(file)));
         let section = file.section().unwrap_or_default();
+        if self.unfinished(file) {
+            let old = if file == File::Dictate { "the settings".into() } else { format!("the section [{section}]") };
+            return format!(
+                "{path} is missing: writing it was interrupted. `dictate config migrate --apply` finishes splitting {OLD_NAME}. Or delete {lock} to use {old} of {OLD_NAME} as before"
+            );
+        }
+        if file == File::Dictate {
+            return format!(
+                "{path} is missing. Put it back, or delete {lock} too to use the settings of dictation in {OLD_NAME}. Its old values then apply again, even a `history` that is switched on"
+            );
+        }
         let (before, what, tool) = if file == File::Ai { ("AI is off: ", "AI settings", "text") } else { ("", "settings", section) };
         // the old values may protect less than what was saved since
         let even = match file {
@@ -143,9 +193,7 @@ impl ConfigSet {
             _ => "",
         };
         format!(
-            "{before}{} is missing. Put it back, save the {what} in `dictate-{tool} settings`, or delete {} too to use the section [{section}] of {OLD_NAME}. Its old values then apply again{even}",
-            shown(self.path(file)),
-            shown(self.lock_path(file))
+            "{before}{path} is missing. Put it back, save the {what} in `dictate-{tool} settings`, or delete {lock} too to use the section [{section}] of {OLD_NAME}. Its old values then apply again{even}"
         )
     }
 
@@ -166,14 +214,60 @@ impl ConfigSet {
     pub fn write(&self, file: File, text: &str, lock: &Lock) -> Result<(), String> {
         let path = self.writable(file)?;
         let failed = |e: std::io::Error| format!("writing {}: {e}", path.display());
-        // before the file, so that there is never a file whose loss would go unnoticed
-        let first = !lock.marked().map_err(failed)?;
-        let written = if first { lock.mark(file) } else { Ok(()) }.and_then(|()| dictate_socket::private_file::write_atomic(&path, text.as_bytes()));
-        if written.is_err() && first && !self.has(file) {
+        // a mark before the file, so that there is never a file whose loss would go unnoticed
+        let first = lock.empty().map_err(failed)?;
+        let marked = lock.marked(file).map_err(failed)?;
+        let begin = if first { lock.mark(&begun(file)) } else { Ok(()) };
+        point("the mark");
+        let result = begin.and_then(|()| dictate_socket::private_file::write_atomic(&path, text.as_bytes()));
+        if result.is_err() && first && !self.has(file) {
             // nothing was written, so nothing can be lost
-            lock.file.set_len(0).map_err(failed)?;
+            lock.clear().map_err(failed)?;
         }
-        written.map_err(failed)
+        result.map_err(failed)?;
+        point("the file");
+        if !marked {
+            // the file is there; if this fails, the next write does it
+            let _ = lock.mark(&written(file));
+        }
+        Ok(())
+    }
+
+    /// Whether the lock file still says [`begun`]: with the file there, the program was interrupted right after writing it.
+    pub(crate) fn begun_only(&self, file: File) -> bool {
+        self.lock_path(file).is_some_and(|p| std::fs::read(p).is_ok_and(|text| text == begun(file).as_bytes()))
+    }
+
+    /// Completes the mark of such a file.
+    pub(crate) fn finish_mark(&self, file: File) -> Result<(), String> {
+        let lock = self.lock(file)?;
+        if !self.has(file) || !self.begun_only(file) {
+            return Ok(());
+        }
+        lock.mark(&written(file)).map_err(|e| format!("writing {}.lock: {e}", file.name()))
+    }
+
+    /// Removes `file` if it still holds `text`, together with its mark, so that the old file holds again.
+    pub(crate) fn withdraw(&self, file: File, text: &str, lock: &Lock) -> Result<(), String> {
+        let path = self.writable(file)?;
+        let failed = |e: std::io::Error| format!("removing {}: {e}", path.display());
+        match self.read(file)? {
+            Some(now) if now != text => return Err(format!("{} was changed meanwhile", path.display())),
+            Some(_) => {
+                // the mark first: a file without one is an ordinary file, a mark without its file would stop the program
+                lock.clear().map_err(failed)?;
+                point("the mark is gone");
+                if let Err(e) = std::fs::remove_file(&path) {
+                    let _ = lock.mark(&written(file));
+                    return Err(failed(e));
+                }
+                dictate_socket::private_file::sync_dir(path.parent().unwrap_or(Path::new(".")));
+            }
+            None if self.unfinished(file) => lock.clear().map_err(failed)?,
+            None if self.lost(file) => return Err(self.why_lost(file)),
+            None => {}
+        }
+        Ok(())
     }
 
     /// Changes `file`: takes its lock, reads it again, lets `change` edit the document, lets `check` judge the new text,
@@ -201,9 +295,15 @@ impl ConfigSet {
         }
         let after = doc.to_string();
         check(&after)?;
-        if before.as_deref() == Some(after.as_str()) && lock.marked().unwrap_or(false) {
+        if before.as_deref() == Some(after.as_str()) && lock.marked(file).unwrap_or(false) {
             return Ok(());
         }
         self.write(file, &after, &lock)
     }
 }
+
+/// A step of writing after which the tests interrupt the program.
+#[cfg(not(test))]
+pub(crate) fn point(_after: &str) {}
+#[cfg(test)]
+pub(crate) use crate::tests::point;

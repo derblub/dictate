@@ -600,6 +600,11 @@ fn a_running_daemon_does_not_fall_back_from_a_vanished_dictate_file() {
         assert_eq!(threads(), 6);
         assert_eq!(h.req(r#"{"cmd":"reload"}"#)["ok"], true);
         std::fs::remove_file(&own).unwrap();
+        // neither does the next start take the old values without a word, until the user deletes the lock file as well
+        let e = format!("{:#}", Config::load(Some(&base)).unwrap_err());
+        let said = h.req(r#"{"cmd":"reload"}"#)["error"].as_str().unwrap().to_string();
+        assert!([&e, &said].iter().all(|m| m.contains("dictate.toml.lock too")), "{e} / {said}");
+        std::fs::remove_file(own.with_file_name("dictate.toml.lock")).unwrap();
         drop(Harness::start_at(&base));
         assert_eq!(Config::load(Some(&base)).unwrap().threads, 3);
     }

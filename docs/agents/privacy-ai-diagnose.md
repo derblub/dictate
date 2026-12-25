@@ -31,6 +31,9 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
 - Dasselbe Merkmal gilt für die Datei eines Werkzeugs: Fehlt sie nach einem Schreiben, liefert `ConfigSet::compose` für dieses
   Werkzeug einen Fehler (`ConfigSet::why_lost`), nie den alten Abschnitt mit womöglich schwächeren Schutzschaltern. Für andere Leser ist
   das Werkzeug aus (`Composed::lost`).
+- Auch für `dictate.toml` gilt das Merkmal: Fehlt sie nach einem Schreiben, startet das Diktat nicht mit der alten `config.toml` (dort kann
+  der Verlauf noch eingeschaltet sein), und die Textaktionen halten an, weil ihnen die Liste der Terminals fehlt. Ein beim ersten Mal
+  unterbrochenes Schreiben hinterlässt einen eigenen Vermerk (`ConfigSet::unfinished`): Dann gilt inhaltlich noch der alte Abschnitt.
 - Ein Modell im alten Abschnitt, das wie ein Schlüssel aussieht (`is_key_model`), übernimmt das Fenster nie in eine neue Datei und
   sagt es, ohne den Wert zu zeigen; `config.toml` bleibt unverändert. Ebenso eine Adresse mit `?` oder `#`: Dann entsteht keine
   neue `ai.toml`, bis der User eine Adresse gewählt hat (`Form::hidden_address`), nie springt still die eines Anbieters ein.

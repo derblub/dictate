@@ -499,6 +499,14 @@ impl App {
         self.ai_off.as_deref().filter(|_| matches!(self.page, Page::Ai | Page::Tools) || f.ai || f.actions)
     }
 
+    /// What stands above every page: why the settings cannot be read, in full (the bar below cuts it), or why there is no AI.
+    fn notice(&self) -> Option<&str> {
+        match &self.status {
+            Status::Err(why) if self.unreadable => Some(why),
+            _ => self.ai_notice(),
+        }
+    }
+
     fn load_offline(&mut self) {
         self.read_files();
         self.catalog = CatalogItem::builtin();
@@ -575,7 +583,8 @@ impl App {
 
     pub fn apply(&mut self) {
         self.errors.clear();
-        (self.status, self.unreadable) = (Status::None, false);
+        self.status = Status::None;
+        let unreadable = std::mem::take(&mut self.unreadable);
         if self.online {
             self.applying = true;
             self.sent = Some(self.edited.clone());
@@ -588,7 +597,11 @@ impl App {
                     self.ai_off = store::ai_off(&self.config_path);
                     self.status = Status::Ok("Saved to the config file. Applies on the next daemon start.".into());
                 }
-                Err(e) => self.fail(e.msg, e.field),
+                Err(e) => {
+                    // the reason stays above the page as long as the file cannot be read
+                    self.unreadable = unreadable && e.field.is_none();
+                    self.fail(e.msg, e.field);
+                }
             }
         }
     }
@@ -970,7 +983,7 @@ impl App {
             });
         }
 
-        if let Some(why) = self.ai_notice().map(str::to_string) {
+        if let Some(why) = self.notice().map(str::to_string) {
             Panel::top("ai_off").show_separator_line(false).frame(Frame::new().fill(th().raised).inner_margin(Margin::symmetric(48, 12))).show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     // next to the first line
@@ -1751,6 +1764,28 @@ mod tests {
             assert_eq!(app.edited.vocabulary.replacements.len(), 2, "the row stays");
             assert_eq!(std::fs::read_to_string(&app.config_path).unwrap(), text);
         }
+    }
+
+    /// Dictation does not start without the `dictate.toml` that it has written. Whoever opens the window then reads all of the
+    /// reason, with the ways out, and a save does not write the old file again.
+    #[test]
+    fn a_lost_dictate_file_is_explained_in_full() {
+        let dir = TestDir::new("dictate-lost-own-file");
+        let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::General);
+        app.config_path = dir.join("config.toml");
+        std::fs::write(&app.config_path, "threads = 3\n").unwrap();
+        std::fs::write(dir.join("dictate.toml.lock"), "written once").unwrap();
+        app.on_connected(false);
+        let why = app.notice().unwrap().to_string();
+        assert!(why.contains("dictate.toml is missing. Put it back, or delete") && why.contains("dictate.toml.lock too"), "{why}");
+        app.edited.threads = 5;
+        app.apply();
+        assert!(matches!(&app.status, Status::Err(e) if e.contains("dictate.toml is missing") && e.contains("Nothing saved")), "{:?}", app.status);
+        assert!(app.notice().is_some(), "the reason stays in full after a refused save");
+        assert_eq!(std::fs::read_to_string(&app.config_path).unwrap(), "threads = 3\n");
+        std::fs::remove_file(dir.join("dictate.toml.lock")).unwrap();
+        app.revert();
+        assert_eq!((app.notice(), app.saved.threads), (None, 3));
     }
 
     /// A refusal reads the same from the daemon, which begins with the key of its file, and from the check without a daemon.

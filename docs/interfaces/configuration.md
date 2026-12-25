@@ -28,6 +28,13 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   names the missing file and the ways out: put it back, save again in the settings window of the tool, or delete the lock file as
   well to use the old section. For the last one it says that the old values then apply again, also a `pseudonymize` that is off there. For the other programs the tool is off then: dictation offers no text actions, and `dictate-actions` answers
   nothing for the palette. The list `terminal_classes` stays, it belongs to dictation. Where no program has ever written the file, nothing changes.
+- **A lost `dictate.toml` stops dictation at its start:** the same mark holds for it. `config.toml` may still have the history switched on
+  that the user has switched off since, so dictation does not start with it. The message names the missing file and the two ways out: put it back, or delete
+  `dictate.toml.lock` as well to use `config.toml` with its old values. The service tries again every two seconds, so it starts by itself once the file is back.
+  A running dictation keeps its settings and refuses to read or save (below). `dictate-actions` stops as well, because the list of terminals, in which it never
+  replaces a selection, stands in this file. A `dictate.toml` made by hand counts from the first save by dictation on.
+- A first write that is interrupted before the file is there leaves a different note in the lock file. The programs treat the file as lost, and the message says that
+  its writing was interrupted; the old section still holds every setting, so nothing is gone.
 - Dictation loses its default mode with `ai.toml`, so without a notice it would only stop correcting. With AI switched on it says
   why AI is off when it reads the files (in its log, after a `reload` also as an `error` event) and once with the first
   dictation, whose text comes as dictated. `get_config` and `reload` answer with the reason in `ai_off`, which is
@@ -121,8 +128,8 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   mistake, nothing is written and the answer names it. With `config.toml` alone it is the same, and if that file is gone, all
   settings in effect are written.
 - If `dictate.toml` is gone after dictation has read it, a `reload` and `set_config` are refused with a message that names the
-  file, and the settings stay in effect: `config.toml` still holds the state before the new file. A restart of dictation starts
-  from the files that are there. If `config.toml` alone is gone, a `reload` is refused as well and does not take the defaults;
+  file, and the settings stay in effect: `config.toml` still holds the state before the new file. A restart does not
+  start from `config.toml` either, as long as `dictate.toml.lock` has the mark; a file made by hand has none, then dictation starts from the files that are there. If `config.toml` alone is gone, a `reload` is refused as well and does not take the defaults;
   a save writes all settings in effect.
 - Dictation refuses a changed setting of a tool once that setting has its own file, also while that file is lost (`set_config`
   answers with the name of the file).

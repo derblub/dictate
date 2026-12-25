@@ -177,7 +177,13 @@ mod tests {
         fn scroll(&mut self, by: f32) {
             let phase = egui::TouchPhase::Move;
             self.frame(vec![Event::PointerMoved(pos2(300.0, 60.0))]);
-            self.frame(vec![Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, by), modifiers: Default::default(), phase, source: egui::MouseWheelSource::Wheel }]);
+            self.frame(vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, by),
+                modifiers: Default::default(),
+                phase,
+                source: egui::MouseWheelSource::Wheel,
+            }]);
             for _ in 0..60 {
                 self.frame(vec![]);
             }

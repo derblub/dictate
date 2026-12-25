@@ -512,3 +512,304 @@ fn a_written_file_of_a_tool_that_is_gone_stops_the_tool() {
         assert_eq!(s.compose(reader).unwrap(), before);
     }
 }
+
+thread_local! {
+    /// After how many more points ([`point`]) the program is interrupted
+    static STOP_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Called by the writer between two steps. The panic stands for a kill: nothing after it runs but the release of the locks.
+pub(crate) fn point(after: &str) {
+    match STOP_AFTER.get() {
+        Some(0) => {
+            STOP_AFTER.set(None);
+            std::panic::panic_any(format!("interrupted after {after}"));
+        }
+        n => STOP_AFTER.set(n.map(|n| n - 1)),
+    }
+}
+
+/// Runs `f` and interrupts it after `n` steps. Whether it came to its end before that.
+fn interrupted<T>(n: usize, f: impl FnOnce() -> T) -> Option<T> {
+    STOP_AFTER.set(Some(n));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok();
+    STOP_AFTER.set(None);
+    r
+}
+
+/// The files in the order of `dictate config migrate`, each with what its section says.
+fn planned(s: &ConfigSet) -> Vec<Planned> {
+    [File::Ai, File::Actions, File::Palette, File::Diagnose, File::Dictate]
+        .into_iter()
+        .filter(|f| !s.has(*f))
+        .map(|file| Planned { file, text: toml::to_string_pretty(&s.seed(file).unwrap()).unwrap() })
+        .collect()
+}
+
+/// Every file of the folder but the lock files, with its text.
+fn listing(dir: &Path) -> Vec<(String, String)> {
+    let mut all: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap()).collect();
+    all.retain(|e| !e.file_name().to_string_lossy().ends_with(".lock"));
+    let mut all: Vec<_> = all.iter().map(|e| (e.file_name().into_string().unwrap(), std::fs::read_to_string(e.path()).unwrap())).collect();
+    all.sort();
+    all
+}
+
+/// All settings as the programs see them.
+fn everything(s: &ConfigSet) -> Table {
+    s.compose(Reader::Everything).unwrap().doc
+}
+
+fn old_text(s: &ConfigSet) -> String {
+    std::fs::read_to_string(s.base()).unwrap()
+}
+
+#[test]
+fn a_split_changes_no_setting_and_the_way_back_restores_every_byte() {
+    let (d, s) = set("split", Some(OLD));
+    let before = listing(&d);
+    let done = s.apply_split(OLD, &planned(&s)).unwrap().unwrap();
+    assert_eq!(done.written, [File::Ai, File::Actions, File::Palette, File::Diagnose, File::Dictate]);
+    assert_eq!((everything(&s), old_text(&s).as_str()), (table(OLD), OLD));
+    assert_eq!(std::fs::read_to_string(&done.backup).unwrap(), OLD);
+    for e in std::fs::read_dir(d.path()).unwrap().map(|e| e.unwrap()).filter(|e| e.file_name() != OLD_NAME) {
+        assert_eq!(mode(&e.path()), 0o600, "{:?}", e.file_name());
+    }
+    // a second one has nothing to do and touches nothing, not even with a new backup
+    let after = listing(&d);
+    assert_eq!(after.len(), 8, "the old file, five new ones, backup and manifest");
+    assert_eq!(s.apply_split(OLD, &planned(&s)), Ok(None));
+    assert_eq!(listing(&d), after);
+
+    let undone = s.undo_split().unwrap().unwrap();
+    assert_eq!((undone.removed.first(), undone.removed.len(), undone.backup), (Some(&File::Dictate), 5, None));
+    assert_eq!(listing(&d), before);
+    for r in READERS {
+        assert_eq!(s.compose(r).unwrap().doc, table(OLD), "{r:?}: no mark is left that would stop a program");
+    }
+    assert_eq!(s.undo_split(), Ok(None));
+}
+
+/// The program is killed after every single step. At each point every setting holds or, for the moment between the mark and the
+/// file, the program that misses its file says so; never do other values hold. The next run finishes it.
+#[test]
+fn a_split_interrupted_at_any_step_loses_nothing_and_can_be_finished() {
+    let mut stops = 0;
+    for n in 0.. {
+        let (d, s) = set("interrupted", Some(OLD));
+        let before = listing(&d);
+        let done = interrupted(n, || s.apply_split(OLD, &planned(&s)).unwrap()).is_some();
+        assert_eq!((everything(&s), old_text(&s).as_str()), (table(OLD), OLD), "step {n}");
+        let half: Vec<File> = File::ALL.into_iter().filter(|f| s.unfinished(*f)).collect();
+        for r in READERS {
+            match s.compose(r) {
+                Ok(c) => {
+                    assert!(half.is_empty() || c.ai_off.is_some() == half.contains(&File::Ai), "step {n}, {r:?}");
+                    for f in SECTIONS.into_iter().filter(|f| r.reads().contains(f) && !half.contains(f)) {
+                        let (now, old) = (c.doc[f.section().unwrap()].clone(), table(OLD)[f.section().unwrap()].clone());
+                        let same = |k: &str| k == "terminal_classes" || now.get(k) == old.get(k);
+                        assert!(old.as_table().unwrap().keys().all(|k| same(k)), "step {n}, {r:?}, {f:?}");
+                    }
+                }
+                Err(e) => assert!(!half.is_empty() && e.contains("was interrupted. `dictate config migrate --apply` finishes"), "step {n}, {r:?}: {e}"),
+            }
+        }
+        if !done {
+            stops += 1;
+            s.apply_split(OLD, &planned(&s)).unwrap();
+        }
+        assert_eq!(everything(&s), table(OLD), "step {n}");
+        let names: Vec<String> = listing(&d).into_iter().map(|(name, _)| name).filter(|n| !n.contains(".tmp-")).collect();
+        assert_eq!(names.len(), 8, "step {n}: one backup only, {names:?}");
+        for f in [File::Ai, File::Actions, File::Palette, File::Diagnose, File::Dictate] {
+            let text = std::fs::read_to_string(d.join(format!("{}.lock", f.name()))).unwrap();
+            assert!(text.contains("dictate has written"), "step {n}, {f:?}: {text}");
+        }
+        // the way back covers what both runs have written
+        s.undo_split().unwrap().unwrap();
+        assert_eq!(listing(&d), before, "step {n}");
+        if done {
+            break;
+        }
+    }
+    assert_eq!(stops, 2 + 5 * 2, "backup, manifest, and mark and file of five files");
+}
+
+#[test]
+fn a_way_back_interrupted_at_any_step_can_be_finished() {
+    for n in 0.. {
+        let (d, s) = set("undo-interrupted", Some(OLD));
+        let before = listing(&d);
+        s.apply_split(OLD, &planned(&s)).unwrap();
+        let done = interrupted(n, || s.undo_split().unwrap()).is_some();
+        assert_eq!(old_text(&s), OLD);
+        for r in READERS {
+            let c = s.compose(r).unwrap_or_else(|e| panic!("step {n}, {r:?}: {e}"));
+            assert!(c.ai_off.is_none(), "step {n}, {r:?}");
+        }
+        assert_eq!(everything(&s), table(OLD), "step {n}");
+        if done {
+            assert!(n > 10);
+            break;
+        }
+        s.undo_split().unwrap();
+        // killed between the two last steps, the backup was gone and the manifest was not
+        assert_eq!(listing(&d), before, "step {n}");
+    }
+}
+
+/// Nothing that changed after the split is removed, and nothing at all then.
+#[test]
+fn the_way_back_removes_no_change() {
+    for lost in [false, true] {
+        let (d, s) = set("undo-changed", Some(OLD));
+        s.apply_split(OLD, &planned(&s)).unwrap();
+        s.update(File::Diagnose, |doc| set_key(doc, "rounds", 1), |_| Ok(())).unwrap();
+        if lost {
+            std::fs::remove_file(s.path(File::Diagnose).unwrap()).unwrap();
+        }
+        let before = listing(&d);
+        let e = s.undo_split().unwrap_err();
+        assert!(e.starts_with("Changed since the split: diagnose.toml. Nothing is removed"), "{e}");
+        assert_eq!(listing(&d), before);
+        // the way out of the message
+        let away = TestDir::new("config-files-away");
+        for name in ["diagnose.toml", "diagnose.toml.lock"] {
+            if d.join(name).exists() {
+                std::fs::rename(d.join(name), away.join(name)).unwrap();
+            }
+        }
+        assert_eq!(s.undo_split().unwrap().unwrap().removed.len(), 4);
+        assert_eq!(listing(&d), [(OLD_NAME.to_string(), OLD.to_string())]);
+    }
+    // the old file is another one by now: it stays as it is, and so does the backup. Without it nothing is removed
+    let (d, s) = set("undo-old", Some(OLD));
+    s.apply_split(OLD, &planned(&s)).unwrap();
+    std::fs::remove_file(s.base()).unwrap();
+    let before = listing(&d);
+    assert!(s.undo_split().unwrap_err().contains("without it the defaults would apply. The backup is config.toml.bak-"));
+    assert_eq!(listing(&d), before);
+    std::fs::write(s.base(), "threads = 1\n").unwrap();
+    let backup = s.undo_split().unwrap().unwrap().backup.unwrap();
+    assert_eq!((old_text(&s).as_str(), std::fs::read_to_string(backup).unwrap().as_str()), ("threads = 1\n", OLD));
+}
+
+/// What stands between the plan and the files: nothing that somebody else has written is replaced, and no lost file is filled
+/// with the values that the user had replaced.
+#[test]
+fn a_split_replaces_nothing_that_came_in_between() {
+    let (d, s) = set("between", Some(OLD));
+    let plan = planned(&s);
+    let refused = |want: &str| {
+        let before = listing(&d);
+        let e = s.apply_split(OLD, &plan).unwrap_err();
+        assert!(e.contains(want), "{e}");
+        assert_eq!(listing(&d), before);
+    };
+    std::fs::write(s.base(), "threads = 1\n").unwrap();
+    refused("config.toml was changed meanwhile");
+    std::fs::write(s.base(), OLD).unwrap();
+    s.update(File::Palette, |doc| set_key(doc, "project_depth", 1), |_| Ok(())).unwrap();
+    refused("palette.toml is there meanwhile");
+    std::fs::remove_file(s.path(File::Palette).unwrap()).unwrap();
+    refused("palette.toml is missing. Put it back");
+    std::fs::remove_file(d.join("palette.toml.lock")).unwrap();
+    symlink(d.join("nowhere"), s.path(File::Palette).unwrap()).unwrap();
+    let e = s.apply_split(OLD, &plan).unwrap_err();
+    assert!(e.contains("palette.toml is there meanwhile") && !d.join("nowhere").exists(), "{e}");
+    std::fs::remove_file(s.path(File::Palette).unwrap()).unwrap();
+
+    // the files that were there before the split stay after the way back, and a link in the place of the manifest is not followed
+    symlink(d.join("nowhere"), d.join(MANIFEST_NAME)).unwrap();
+    assert!(s.apply_split(OLD, &plan).unwrap_err().contains("is a link or no regular file"));
+    std::fs::remove_file(d.join(MANIFEST_NAME)).unwrap();
+    s.update(File::Ai, |doc| set_key(doc, "timeout_ms", 9000), |_| Ok(())).unwrap();
+    let before = listing(&d);
+    assert_eq!(s.apply_split(OLD, &planned(&s)).unwrap().unwrap().written.len(), 4);
+    s.undo_split().unwrap().unwrap();
+    assert_eq!(listing(&d), before);
+}
+
+const LIMITED: &str = "DICTATE_CONFIG_FILES_TEST_LIMITED";
+
+/// Not a test of its own: the process of `a_split_without_room_loses_nothing` that may write files of a few bytes only.
+#[test]
+fn limited_child() {
+    let Some(v) = std::env::var_os(LIMITED) else { return };
+    let (limit, base) = v.to_str().unwrap().split_once(':').unwrap();
+    let limit = limit.parse().unwrap();
+    // SAFETY: both calls change only this process, which runs this one test
+    unsafe {
+        libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+        libc::setrlimit(libc::RLIMIT_FSIZE, &libc::rlimit { rlim_cur: limit, rlim_max: limit });
+    }
+    let s = ConfigSet::of(Path::new(base));
+    let e = s.apply_split(OLD, &planned(&s)).unwrap_err();
+    assert!(e.contains("writing "), "{e}");
+}
+
+/// The disk gets full, or the folder cannot be written.
+#[test]
+fn a_split_without_room_loses_nothing() {
+    let (_d, whole) = set("room-size", Some(OLD));
+    let sizes = planned(&whole).iter().map(|p| p.text.len()).chain([OLD.len()]).collect::<Vec<_>>();
+    for limit in [0, 60, *sizes.iter().min().unwrap() - 1, OLD.len() + 10] {
+        let (d, s) = set("room", Some(OLD));
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["tests::limited_child", "--exact"])
+            .env(LIMITED, format!("{limit}:{}", s.base().display()))
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "limit {limit}: {}", String::from_utf8_lossy(&child.stdout));
+        assert_eq!((everything(&s), old_text(&s).as_str()), (table(OLD), OLD), "limit {limit}");
+        for r in READERS {
+            assert!(s.compose(r).unwrap().ai_off.is_none(), "limit {limit}, {r:?}");
+        }
+        s.apply_split(OLD, &planned(&s)).unwrap().unwrap();
+        s.undo_split().unwrap().unwrap();
+        assert_eq!(listing(&d), [(OLD_NAME.to_string(), OLD.to_string())], "limit {limit}");
+    }
+    // SAFETY: only asks for the user of this process
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root writes anywhere
+    }
+    let (d, s) = set("read-only", Some(OLD));
+    let plan = planned(&s);
+    std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    let r = s.apply_split(OLD, &plan);
+    std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(r.unwrap_err().contains("dictate.toml.lock"));
+    s.apply_split(OLD, &plan).unwrap().unwrap();
+    std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    let r = s.undo_split();
+    let same = everything(&s) == table(OLD) && READERS.into_iter().all(|r| s.compose(r).is_ok());
+    std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(r.unwrap_err().contains("removing ") && same && s.has(File::Dictate));
+    std::fs::remove_file(s.path(File::Dictate).unwrap()).unwrap();
+    assert!(s.lost(File::Dictate), "the mark is back after a removal that failed");
+}
+
+/// `dictate.toml` was written and is gone: dictation and the text actions, which take the list of terminals from it, stop with a
+/// message. A file made by hand leaves no mark, so without it everything is as before.
+#[test]
+fn a_lost_dictate_file_never_brings_the_old_settings_back() {
+    let (d, s) = set("lost-dictate", Some(OLD));
+    let own = s.path(File::Dictate).unwrap();
+    put_seed(&s, File::Dictate);
+    std::fs::remove_file(&own).unwrap();
+    assert_eq!(s.compose(Reader::Dictation).unwrap().doc, table(OLD));
+    s.update(File::Dictate, |_| Ok(()), |_| Ok(())).unwrap();
+    std::fs::remove_file(&own).unwrap();
+    for r in READERS {
+        let stops = matches!(r, Reader::Dictation | Reader::Actions);
+        match s.compose(r) {
+            Err(e) => {
+                assert!(stops && e.starts_with(&format!("{} is missing. Put it back, or delete {}.lock too", own.display(), own.display())), "{r:?}: {e}")
+            }
+            Ok(_) => assert!(!stops, "{r:?}"),
+        }
+    }
+    assert_eq!(s.seed(File::Dictate).unwrap(), table("schema_version = 2\n"));
+    std::fs::remove_file(d.join("dictate.toml.lock")).unwrap();
+    assert_eq!(s.compose(Reader::Dictation).unwrap().doc, table(OLD));
+}

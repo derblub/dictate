@@ -1851,6 +1851,15 @@ Two pull requests: fixes (this section's first list), then the download of the P
   `[palette]` and `[diagnose]` are unchanged copies that it never sends. It asks nothing about models of the provider either. In a
   window narrower than 600 px a ping target has two rows. `tests/gui/diagnose.sh` tests the new window, and the mock of dictation
   no longer checks settings that nobody sends.
+- **12d, preflight (25.12.2026):** about 2,300 lines with the tests, so it is two pull requests. 12d-1 has the rule for a lost `dictate.toml` and the
+  steps of splitting and of the way back, which no program uses yet. 12d-2 has what goes into the files, the command and the window.
+- **12d-1, result (25.12.2026):** a `dictate.toml` that a program has written and that is gone stops dictation at its start and the text
+  actions, each with a message; it was a silent way back to `config.toml` before. Stopping and not only a notice, because the old file may have
+  the history or the AI switched on, and because the other programs do the same. `ConfigSet::apply_split` writes the manifest `config.toml.migration`, the
+  backup, the files of the tools and `dictate.toml` last; each file holds what its section says, so every reader sees the same settings
+  at every point. The mark in the lock file has two stages now: "begun" before the first write and "written" after it. Without that an interruption between mark and
+  file would look like a file that was lost after changes, and running it again would have to refuse. `ConfigSet::undo_split` goes the other way round, removes
+  nothing if one of the files has changed, and empties the lock files.
 
 ### Block 13: Unit hardening and packaging
 

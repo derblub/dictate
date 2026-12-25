@@ -2185,7 +2185,13 @@ impl Core {
             true if save || crate::config::ConfigSet::of(path).dictation_file() != *path => return None,
             true => "The settings stay in effect. Put it back, save them in the settings window",
         };
-        gone.then(|| Reply::err(format!("{} is gone. {way}, or restart dictation to start from the files that are there", source.display())))
+        // after a restart the same rule as for every program: a file that a program has written is missed, not replaced
+        let set = crate::config::ConfigSet::of(path);
+        let restart = match set.dictation_is_lost() {
+            Some(lock) => format!("or delete {} too and restart dictation to use {} again, with its old values", lock.display(), path.display()),
+            None => "or restart dictation to start from the files that are there".into(),
+        };
+        gone.then(|| Reply::err(format!("{} is gone. {way}, {restart}", source.display())))
     }
 
     /// `known`: the sections of `patch` as the client had read them ([`Request::SetConfig`]).
