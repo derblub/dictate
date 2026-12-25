@@ -30,7 +30,7 @@
 use crate::file::{self, Files, Known, SaveError};
 use crate::form::{Form, Unit};
 use crate::net::{Msg, Net};
-use crate::own::{Own, Page};
+use crate::own::{Answers, Own, Page};
 use crate::parts::note;
 use crate::{ai_page, Tool};
 use dictate_ai_config::is_key_path;
@@ -59,6 +59,8 @@ pub struct Test {
 pub struct Requests {
     pub models: bool,
     pub test: bool,
+    /// A request to the program of the tool
+    pub call: Option<&'static str>,
 }
 
 /// The page in view, for a tool that has one of its own beside the AI settings.
@@ -138,6 +140,7 @@ pub struct State {
     pub status: Status,
     pub models: Result<Vec<String>, String>,
     pub test: Test,
+    pub answers: Answers,
 }
 
 impl State {
@@ -161,6 +164,7 @@ impl State {
             status: Status::None,
             models: Err(String::new()),
             test: Test::default(),
+            answers: Answers::new(),
         };
         s.read();
         s
@@ -270,7 +274,7 @@ impl State {
             Err(SaveError::Conflict) => Status::Err(format!("{saved}Not saved: the settings have changed on disk meanwhile.")),
             Err(SaveError::Other(m)) => Status::Err(format!("{saved}Not saved: {m}")),
             Err(SaveError::Field(field, m)) => {
-                let shown = format!("{saved}Not saved: {}: {m}", field.split_once('.').map_or(field.as_str(), |(_, key)| key));
+                let shown = format!("{saved}Not saved: {}: {m}", self.name_of(&field));
                 if self.own.is_some() {
                     self.tab = if field.starts_with("ai.") { Tab::Ai } else { Tab::Own };
                 }
@@ -315,14 +319,38 @@ impl State {
         }
     }
 
+    /// The setting that was refused, as its page names it: `palette.project_roots[2]` is "Project roots, entry 3".
+    fn name_of(&self, field: &str) -> String {
+        let key = field.split_once('.').map_or(field, |(_, key)| key);
+        let Some(own) = self.own.as_ref().filter(|_| !field.starts_with("ai.") && !field.starts_with("own.")) else { return key.into() };
+        let Some((list, (entry, rest))) = key.split_once('[').and_then(|(list, at)| Some((list, at.split_once(']')?))) else { return own.name(key) };
+        let entry = entry.parse::<usize>().map_or_else(|_| entry.into(), |i| (i + 1).to_string());
+        format!("{}, entry {entry}{}", own.name(list), rest.replace('.', ", "))
+    }
+
     /// The page in view.
     pub fn page(&mut self, ui: &mut Ui, ask: &mut Requests) {
         let Some(own) = self.own.as_mut().filter(|_| self.tab == Tab::Own) else { return ai_page::show(self, ui, ask) };
         let (ai, form) = (self.form.cfg(), &mut self.form);
-        let mut page = Page { values: &mut form.own, model: &mut form.own_model, ai, models: &self.models, error: self.error.as_ref(), open_ai: false };
+        let mut page = Page {
+            values: &mut form.own,
+            saved: &self.base.own,
+            model: &mut form.own_model,
+            ai,
+            models: &self.models,
+            error: self.error.as_ref(),
+            open_ai: false,
+            call: None,
+            answers: &self.answers,
+        };
         own.show(ui, &mut page);
-        if page.open_ai {
+        let (open_ai, call) = (page.open_ai, page.call);
+        if open_ai {
             self.tab = Tab::Ai;
+        }
+        if let Some(cmd) = call {
+            self.answers.insert(cmd, None);
+            ask.call = call;
         }
     }
 
@@ -341,6 +369,7 @@ impl State {
                 self.test.busy = false;
                 self.test.output = Some(r);
             }
+            Msg::Called(cmd, r) => drop(self.answers.insert(cmd, Some(r))),
             Msg::Reloaded(Some(Err(m))) => self.status = Status::Err(format!("Saved, but dictation did not take it over: {m}")),
             Msg::Reloaded(_) => {}
         }
@@ -411,6 +440,9 @@ impl App {
         self.state.page(ui, &mut ask);
         if ask.models {
             self.net.models();
+        }
+        if let Some(cmd) = ask.call {
+            self.net.call(self.state.tool.program, cmd);
         }
         if ask.test {
             let ai = self.state.base.cfg();

@@ -36,16 +36,18 @@ use std::process::{Command, Stdio};
 pub enum Tool {
     Text,
     Actions,
+    Palette,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 2] = [Tool::Text, Tool::Actions];
+    pub const ALL: [Tool; 3] = [Tool::Text, Tool::Actions, Tool::Palette];
 
     /// The program; it opens the window with `<program>-settings`, which stands next to it.
     pub fn program(self) -> &'static str {
         match self {
             Tool::Text => "dictate-text",
             Tool::Actions => "dictate-actions",
+            Tool::Palette => "dictate-palette",
         }
     }
 
@@ -54,6 +56,7 @@ impl Tool {
         match self {
             Tool::Text => "the AI settings",
             Tool::Actions => "the settings of the text actions",
+            Tool::Palette => "the settings of the palette",
         }
     }
 
@@ -62,6 +65,7 @@ impl Tool {
         match self {
             Tool::Text => "It is the program that calls the language model and has the window for these settings. Dictation works without it, but without AI.",
             Tool::Actions => "It is the program that explains, translates and rephrases selected text. Dictation works without it.",
+            Tool::Palette => "It is the program behind the command palette. Dictation works without it.",
         }
     }
 }

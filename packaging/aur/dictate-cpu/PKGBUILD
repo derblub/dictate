@@ -119,6 +119,10 @@ package() {
   if [[ -f crates/dictate-palette/src/server.rs ]]; then
     install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-palette
   fi
+  # Its settings window is a program of its own since block 12c-2 (`dictate-palette settings` starts it).
+  if [[ -d crates/dictate-palette-settings ]]; then
+    install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-palette-settings
+  fi
   # Its window and command executor are a program of their own since block 10c-2 (`dictate-palette open` starts it).
   if [[ -d crates/dictate-palette-panel ]]; then
     install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-palette-panel

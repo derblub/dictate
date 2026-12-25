@@ -24,7 +24,7 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! `scripts/install.sh` installs the fourteen programs with one feature set. `dictate`, `dictate-settings`
+//! `scripts/install.sh` installs the fifteen programs with one feature set. `dictate`, `dictate-settings`
 //! and `dictate-model-download` must always get the same features (they read the model catalogue that `cuda` and `onnx` shape), and `dictate-ui`, `dictate-hotkey`,
 //! `dictate-text` and `dictate-actions` get none. The test runs the script with `--dry-run`, which only prints the commands.
 
@@ -44,9 +44,9 @@ fn pick<'a>(lines: &'a [String], dir: &str) -> &'a str {
 }
 
 #[test]
-fn the_cuda_variant_installs_fourteen_packages_with_the_default_features() {
+fn the_cuda_variant_installs_fifteen_packages_with_the_default_features() {
     let lines = dry_run(&["--cuda"]);
-    assert_eq!(lines.len(), 14, "{lines:?}");
+    assert_eq!(lines.len(), 15, "{lines:?}");
     assert_eq!(dry_run(&[]), lines, "cuda is the default");
     for dir in [
         ".",
@@ -59,6 +59,7 @@ fn the_cuda_variant_installs_fourteen_packages_with_the_default_features() {
         "crates/dictate-actions-settings",
         "crates/dictate-actions-panel",
         "crates/dictate-palette",
+        "crates/dictate-palette-settings",
         "crates/dictate-palette-panel",
         "crates/dictate-diagnose",
         "crates/dictate-diagnose-panel",
@@ -71,7 +72,7 @@ fn the_cuda_variant_installs_fourteen_packages_with_the_default_features() {
 #[test]
 fn the_cpu_variant_gives_the_three_readers_of_the_catalogue_the_same_features() {
     let lines = dry_run(&["--cpu"]);
-    assert_eq!(lines.len(), 14, "{lines:?}");
+    assert_eq!(lines.len(), 15, "{lines:?}");
     let features = "--no-default-features --features onnx";
     assert_eq!(pick(&lines, "."), format!("cargo install --path . --locked {features}"));
     assert_eq!(pick(&lines, "crates/dictate-settings"), format!("cargo install --path crates/dictate-settings --locked {features}"));
@@ -83,6 +84,7 @@ fn the_cpu_variant_gives_the_three_readers_of_the_catalogue_the_same_features() 
     assert_eq!(pick(&lines, "crates/dictate-actions"), "cargo install --path crates/dictate-actions --locked");
     assert_eq!(pick(&lines, "crates/dictate-actions-settings"), "cargo install --path crates/dictate-actions-settings --locked");
     assert_eq!(pick(&lines, "crates/dictate-palette"), "cargo install --path crates/dictate-palette --locked");
+    assert_eq!(pick(&lines, "crates/dictate-palette-settings"), "cargo install --path crates/dictate-palette-settings --locked");
     assert_eq!(pick(&lines, "crates/dictate-palette-panel"), "cargo install --path crates/dictate-palette-panel --locked");
     assert_eq!(pick(&lines, "crates/dictate-diagnose"), "cargo install --path crates/dictate-diagnose --locked");
     assert_eq!(pick(&lines, "crates/dictate-diagnose-panel"), "cargo install --path crates/dictate-diagnose-panel --locked");
@@ -91,7 +93,7 @@ fn the_cpu_variant_gives_the_three_readers_of_the_catalogue_the_same_features() 
 #[test]
 fn the_cuda_variant_with_onnx_gives_the_three_readers_of_the_catalogue_the_same_features() {
     let lines = dry_run(&["--cuda", "--onnx"]);
-    assert_eq!(lines.len(), 14, "{lines:?}");
+    assert_eq!(lines.len(), 15, "{lines:?}");
     assert_eq!(pick(&lines, "."), "cargo install --path . --locked --features onnx");
     assert_eq!(pick(&lines, "crates/dictate-settings"), "cargo install --path crates/dictate-settings --locked --features onnx");
     assert_eq!(pick(&lines, "crates/dictate-model-download"), "cargo install --path crates/dictate-model-download --locked --features onnx");
@@ -111,5 +113,5 @@ fn arguments_after_the_separator_reach_every_command() {
         Command::new("bash").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/install.sh")).args(["--dry-run", "--", "--root", "/nowhere"]).output().unwrap();
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
-    assert_eq!(text.lines().filter(|l| l.ends_with("--root /nowhere ") || l.ends_with("--root /nowhere")).count(), 14, "{text}");
+    assert_eq!(text.lines().filter(|l| l.ends_with("--root /nowhere ") || l.ends_with("--root /nowhere")).count(), 15, "{text}");
 }

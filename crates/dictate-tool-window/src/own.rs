@@ -27,7 +27,7 @@
 //! The settings that only one tool has: its own file without the model. The window program brings them as an [`Own`]; reading,
 //! the merge with a file that changes meanwhile, conflicts and saving are the same as for the AI settings.
 
-use crate::parts::{hint, model_field, note};
+use crate::parts::{hint, model_field, note, problem};
 use dictate_ai_config::{parse_endpoint, AiCfg};
 use dictate_config_files::ConfigSet;
 use dictate_egui_kit::{theme::*, widgets::*};
@@ -38,6 +38,9 @@ use std::collections::BTreeMap;
 /// The settings by their key in the file (`max_chars`), an entry of a table as `table.entry` (`prompts.explain`). All of them,
 /// also those with their default value: which ones the file holds is the business of the writer.
 pub type Values = BTreeMap<String, Value>;
+
+/// The last answer of the program to each request without fields that the page has made; `None`: not there yet.
+pub type Answers = BTreeMap<&'static str, Option<Result<(), String>>>;
 
 /// The page of a tool in its window.
 pub trait Own {
@@ -56,6 +59,8 @@ pub trait Own {
 /// What a page works with in one frame.
 pub struct Page<'a> {
     pub values: &'a mut Values,
+    /// The settings as the files hold them
+    pub saved: &'a Values,
     /// `[ai] model` of the tool, empty: the shared one
     pub model: &'a mut String,
     /// The shared AI settings as this window shows them
@@ -65,12 +70,42 @@ pub struct Page<'a> {
     pub(crate) error: Option<&'a (String, String)>,
     /// Set by the page: go to the AI settings
     pub(crate) open_ai: bool,
+    /// Set by the page: the request that the program of the tool shall get
+    pub(crate) call: Option<&'static str>,
+    pub(crate) answers: &'a Answers,
 }
 
 impl Page<'_> {
     /// What was refused about `field` (`actions.max_chars`).
     pub fn err(&self, field: &str) -> Option<String> {
         self.error.filter(|(f, _)| f == field).map(|(_, m)| m.clone())
+    }
+
+    /// What was refused about the list `field` (`palette.terminal`), and which of its entries.
+    pub fn err_in(&self, field: &str) -> (Option<String>, Option<usize>) {
+        let inside = |f: &str| f.strip_prefix(field)?.strip_prefix('[')?.split_once(']')?.0.parse().ok();
+        match self.error {
+            Some((f, m)) if f == field || inside(f).is_some() => (Some(m.clone()), inside(f)),
+            _ => (None, None),
+        }
+    }
+
+    /// Sends the request `cmd` to the program of the tool.
+    pub fn call(&mut self, cmd: &'static str) {
+        self.call = Some(cmd);
+    }
+
+    /// Writes what the program answered to `cmd`, `done` if it did it.
+    pub fn answer(&self, ui: &mut Ui, cmd: &str, done: &str) {
+        let Some(answer) = self.answers.get(cmd) else { return };
+        let r = ui.scope(|ui| match answer {
+            None => hint(ui, "…"),
+            Some(Ok(())) => hint(ui, done),
+            Some(Err(m)) => problem(ui, m),
+        });
+        if let Some(answer) = answer {
+            note(ui, &format!("{cmd}.{}", if answer.is_ok() { "done" } else { "failed" }), &r.response);
+        }
     }
 
     /// Where the requests of the tool go, `cloud` or `local` says what that means, and the way to change it.

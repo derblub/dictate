@@ -405,7 +405,7 @@ fn errors_of_the_ai_and_of_the_daemon() {
     assert_eq!(t.p.cands.len(), 1, "the local list stays");
     let e = ask(&mut t, Err(CallErr::Timeout));
     assert_eq!((e.title.as_str(), e.body.as_deref()), ("No answer from the AI", Some(RETRY_AI)));
-    let e = ask(&mut t, Err(CallErr::Failed("The command palette is off (Settings › Palette)".into())));
+    let e = ask(&mut t, Err(CallErr::Failed("The command palette is off (Settings › Tools › Command palette)".into())));
     assert!(e.neutral && e.body.is_none());
     let e = ask(&mut t, Err(CallErr::Failed("AI error: HTTP 401 (check API key)".into())));
     assert!(!e.neutral);
@@ -417,7 +417,7 @@ fn errors_of_the_ai_and_of_the_daemon() {
     let mut t = T::open();
     let seq = last_seq(&t.type_text("x"));
     let g = t.p.gen();
-    t.p.resolve_reply(g, seq, Err(CallErr::Failed("The command palette is off (Settings › Palette)".into())), t.now);
+    t.p.resolve_reply(g, seq, Err(CallErr::Failed("The command palette is off (Settings › Tools › Command palette)".into())), t.now);
     let e = t.p.err.clone().unwrap();
     assert!(e.neutral);
     assert!(t.p.cands.is_empty());

@@ -58,6 +58,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.add_space(12.0);
         open_button(app, ui, Tool::Actions, "Open the text action settings", "actions");
     });
+    group(ui, "Command palette", |ui| {
+        let what = "One input line for windows, apps, projects, web searches and questions. Mod+Alt+Space opens it.";
+        ui.add(Label::new(secondary(what)).wrap());
+        ui.add_space(12.0);
+        open_button(app, ui, Tool::Palette, "Open the palette settings", "palette");
+    });
 
     let (error, bad) = (app.err_under("actions.terminal_classes"), app.err_index("actions.terminal_classes"));
     group(ui, "Terminals", |ui| {

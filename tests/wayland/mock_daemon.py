@@ -401,7 +401,7 @@ PAL_CMDS = {
 PAL_QUESTION = f"{PAL_MARK} Frage: was ist ein Monad?"
 # Suchbegriff der Diagnose (trifft backup.service in UNITS); nie im Log von dictate-ui
 PAL_UNIT = "backup"
-PAL_OFF = {"ok": False, "error": "The command palette is off (Settings › Palette)"}
+PAL_OFF = {"ok": False, "error": "The command palette is off (Settings › Tools › Command palette)"}
 WEB = "https://example.org/?q={query}"
 
 

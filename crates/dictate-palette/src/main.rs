@@ -42,11 +42,15 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 const USAGE: &str = "usage: dictate-palette open | [serve] [--socket PATH] [--config PATH]\n\
+       dictate-palette settings [--config PATH]   opens the settings of the palette\n\
 Command palette for dictate. Started by dictate-palette.socket; the overlay and dictation talk to it over its socket.\n\
 `open` is the shortcut: it asks the overlay to show the palette.";
 
 fn main() -> ExitCode {
     dictate_guard::panic_report::install();
+    if let Some(code) = dictate_socket::settings_window::take_over("dictate-palette", USAGE) {
+        return code;
+    }
     // The shortcut goes through the overlay so it can toggle or refuse before a window appears. The overlay launches the
     // panel as `open --from-overlay` with a private stdin pipe: the exec keeps the process id (`dictate_palette::open`).
     let argv: Vec<_> = std::env::args_os().skip(1).collect();

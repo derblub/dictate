@@ -19,6 +19,8 @@ All notable changes to this project are documented here. The format follows
   the page Actions: it opens that window and keeps the list of the terminals, which dictation needs too.
   If `actions.toml` is deleted later, the text actions stop with a message until you save there again; they never go back to older
   settings on their own. An API key that stands in the place of a model or in the address in `config.toml` is not taken over.
+- `dictate-palette settings`: the settings of the command palette in a window of their own, with the program
+  `dictate-palette-settings`. It saves to `palette.toml` in the same way, and the page Tools opens it in place of the page Palette.
 
 ### Fixed
 

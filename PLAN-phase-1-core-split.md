@@ -1842,9 +1842,11 @@ Two pull requests: fixes (this section's first list), then the download of the P
   a message, as a lost `ai.toml` stops the AI: the old section may have weaker safeguards. A key in the place of an old model is
   not taken over into a new file, and the window says so. An old address with a part behind `?` or `#` keeps the window from writing
   `ai.toml` until the user has chosen an address. 12c-2 and 12c-3 do the same for `palette.toml` and `diagnose.toml`.
-- **For 12c-2:** the hint "Also used to answer questions and explain the clipboard" at the model of the palette is wrong as soon as
-  `palette.toml` exists (D7). Rescan (`pal_sources_refresh`) and Clear history (`pal_frecency_clear`) need a way from the tool
-  window to `dictate-palette.sock`. The lists of commands and folders are wider than a window of 420 px.
+- **12c-2, result (24.12.2026):** the page of a tool can send its program a request without arguments (`Page::call`), which goes to the socket
+  of the program with the file that the window edits, and shows the answer. Rescan and Clear history use it instead of the
+  dictation socket. The hint at the model names the model that answers questions now: the one of the palette before
+  `palette.toml` exists, the one of the text actions afterwards (D7). Lists of folders and arguments fit a window of 420 px. In
+  `dictate-settings` the section `[palette]` is an unchanged copy of what it has read, like `[ai]`, and it never sends it.
 - **For 12c-3:** the rows of the ping targets are wider than a window of 420 px. `tests/gui/interact.sh` and
   `tests/gui/diagnose.sh` use the page that leaves.
 

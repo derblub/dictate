@@ -753,8 +753,8 @@ fn clipboard_is_only_sent_after_confirmation_with_limit_and_switch() {
     // Palette aus: weder greifen noch senden, die Sitzung ist danach weg
     let id = id_of(&pal_grab(&h, text, "clipboard"));
     assert_eq!(h.req(r#"{"cmd":"set_config","config":{"palette":{"enabled":false}}}"#)["ok"], true);
-    assert_eq!(run(&h, &id, "explain")["error"], "The command palette is off (Settings › Palette)");
-    assert_eq!(pal_grab(&h, text, "clipboard")["error"], "The command palette is off (Settings › Palette)");
+    assert_eq!(run(&h, &id, "explain")["error"], "The command palette is off (Settings › Tools › Command palette)");
+    assert_eq!(pal_grab(&h, text, "clipboard")["error"], "The command palette is off (Settings › Tools › Command palette)");
     assert_eq!(h.req(r#"{"cmd":"set_config","config":{"palette":{"enabled":true}}}"#)["ok"], true);
     assert_eq!(run(&h, &id, "explain")["error"], "Unknown or expired selection, select again");
     assert_eq!(m.requests().len(), 1);

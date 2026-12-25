@@ -1034,6 +1034,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "dictate-palette-settings"
+version = "0.4.0"
+dependencies = [
+ "dictate-config-files",
+ "dictate-egui-kit",
+ "dictate-guard",
+ "dictate-socket",
+ "dictate-tool-config",
+ "dictate-tool-window",
+ "egui",
+ "serde_json",
+]
+
+[[package]]
 name = "dictate-protocol"
 version = "0.4.0"
 dependencies = [

@@ -61,14 +61,13 @@ pub enum Page {
     Profiles,
     Ai,
     Tools,
-    Palette,
     Diagnose,
     History,
     About,
 }
 
 impl Page {
-    pub const ALL: [Page; 14] = [
+    pub const ALL: [Page; 13] = [
         Page::General,
         Page::Audio,
         Page::Model,
@@ -79,14 +78,13 @@ impl Page {
         Page::Profiles,
         Page::Ai,
         Page::Tools,
-        Page::Palette,
         Page::Diagnose,
         Page::History,
         Page::About,
     ];
 
     /// Names of pages whose settings have a window of their own now. The panels and the palette still ask for them.
-    const MOVED: [(&'static str, Page); 1] = [("actions", Page::Tools)];
+    const MOVED: [(&'static str, Page); 2] = [("actions", Page::Tools), ("palette", Page::Tools)];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -100,7 +98,6 @@ impl Page {
             Page::Profiles => "Profiles",
             Page::Ai => "AI",
             Page::Tools => "Tools",
-            Page::Palette => "Palette",
             Page::Diagnose => "Diagnose",
             Page::History => "History",
             Page::About => "About",
@@ -297,15 +294,12 @@ pub struct App {
     /// Nachweis waren
     pub verify: HashMap<&'static str, Verify>,
     /// The settings windows of the tools, which are other programs, in the order of [`Tool::ALL`]
-    tool_windows: [ToolWindow; 2],
+    tool_windows: [ToolWindow; 3],
     pub profile_sel: usize,
     pub confirm_clear: bool,
     /// Seite History: Suchfeld (geht nur an den Daemon, wird nie gespeichert) und Anzeige „text“ oder „raw“
     pub history_query: String,
     pub history_show: String,
-    /// Seite Palette: Verlauf löschen wartet auf die Bestätigung; Ergebnis des letzten Knopfdrucks
-    pub pal_confirm: bool,
-    pub pal_notice: Option<(Tag, Status)>,
     /// Palette und Schrift; färbt im laufenden Fenster um (L43)
     theme: theme::Live,
 }
@@ -396,8 +390,6 @@ impl App {
             confirm_clear: false,
             history_query: String::new(),
             history_show: "text".into(),
-            pal_confirm: false,
-            pal_notice: None,
             theme,
         }
     }
@@ -429,7 +421,7 @@ impl App {
             if self.errors.len() != before {
                 self.status = Status::None;
             }
-            if matches!(self.page, Page::Palette | Page::Diagnose) && self.online {
+            if self.page == Page::Diagnose && self.online {
                 self.net.request(Tag::AiModels, json!({"cmd":"ai_models"}));
             }
         }
@@ -567,14 +559,12 @@ impl App {
     /// Beim Betreten einer Seite nachladen, was sie braucht.
     pub fn enter_page(&mut self) {
         self.confirm_clear = false;
-        self.pal_confirm = false;
-        self.pal_notice = None;
         if !self.online {
             return;
         }
         match self.page {
             Page::History => self.request_history(),
-            Page::Palette | Page::Diagnose => self.net.request(Tag::AiModels, json!({"cmd":"ai_models"})),
+            Page::Diagnose => self.net.request(Tag::AiModels, json!({"cmd":"ai_models"})),
             Page::Model | Page::Profiles => self.net.request(Tag::Models, json!({"cmd":"list_models"})),
             Page::Commands => self.net.request(Tag::Commands, json!({"cmd":"commands"})),
             _ => {}
@@ -689,7 +679,6 @@ impl App {
                     }
                     Tag::EngineStatus => self.next_engine_poll = Some(Instant::now() + Duration::from_secs(5)),
                     Tag::AiModels => self.ai_models = Err(e),
-                    Tag::PalClear | Tag::PalRefresh => self.pal_notice = Some((tag.clone(), Status::Err(e))),
                     _ => {}
                 }
                 return;
@@ -799,15 +788,6 @@ impl App {
                     self.status = Status::Err(m);
                 }
                 self.request_history();
-            }
-            Tag::PalClear | Tag::PalRefresh => {
-                self.pal_confirm = false;
-                let status = match failure {
-                    Some((m, _)) => Status::Err(m),
-                    None if tag == Tag::PalClear => Status::Ok("History cleared.".into()),
-                    None => Status::Ok("Apps and projects will be read again.".into()),
-                };
-                self.pal_notice = Some((tag, status));
             }
         }
     }
@@ -1132,7 +1112,6 @@ impl App {
             Page::Profiles => pages::profiles::show(self, ui),
             Page::Ai => pages::ai::show(self, ui),
             Page::Tools => pages::tools::show(self, ui),
-            Page::Palette => pages::palette::show(self, ui),
             Page::Diagnose => pages::diagnose::show(self, ui),
             Page::History => pages::history::show(self, ui),
             Page::About => pages::about::show(self, ui),
@@ -1230,8 +1209,7 @@ mod tests {
             assert_eq!(Page::from_arg(p.label().to_lowercase().split(' ').next().unwrap()), Some(p));
         }
         assert_eq!(Page::from_arg("actions"), Some(Page::Tools));
-        // Bis W7 rief `palette_exec.lua` `dictate-settings --page palette` auf, unter niri ab W5 das Panel (Katalog: `SettingsPage::Palette`)
-        assert_eq!(Page::from_arg("palette"), Some(Page::Palette));
+        assert_eq!(Page::from_arg("palette"), Some(Page::Tools));
         assert_eq!(Page::from_arg("diagnose"), Some(Page::Diagnose));
         assert_eq!(Page::from_arg("voice"), Some(Page::Commands));
     }
@@ -1333,7 +1311,7 @@ mod tests {
         let wrong = "api_key_file = \"sk-PRIVATE-1\"\nendpoint = \"https://ai.example/v1?key=sk-PRIVATE-2\"\nmodel = \"sk-PRIVATE-3\"\n";
         std::fs::write(&app.config_path, format!("{ai}{wrong}[palette]\nenabled = true\n[diagnose]\nenabled = true\n")).unwrap();
         app.on_connected(false);
-        for page in [pages::ai::show, pages::palette::show, pages::diagnose::show] {
+        for page in [pages::ai::show, pages::diagnose::show] {
             let page = drawn(&mut app, page);
             assert!(page.contains("ai.example") && page.contains("looks like an API key") && !page.contains("PRIVATE"), "{page}");
         }

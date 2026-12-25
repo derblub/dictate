@@ -327,62 +327,6 @@ mod tests {
     }
 
     #[test]
-    fn palette_page_saves_only_changes_and_reads_them_back() {
-        let p = tmp("palette-ok");
-        std::fs::write(&p, "# mine\n[palette]\nproject_depth = 3 # deeper\n").unwrap();
-        let mut s = load(&p).unwrap();
-        assert_eq!(s.palette.project_depth, 3);
-        s.palette.project_roots = vec!["/home/git".into(), "~/work".into()];
-        s.palette.frecency = false;
-        s.palette.timeout_ms = 12_000;
-        s.palette.web_search_url = "https://example.org/?s={query}".into();
-        s.ai.preset = "anthropic".into();
-        s.ai.provider = "anthropic".into();
-        s.palette.model = "claude-sonnet-5-5".into();
-        save(&p, &s).unwrap();
-        let out = std::fs::read_to_string(&p).unwrap();
-        assert!(out.contains("# mine") && out.contains("project_depth = 3 # deeper"), "{out}");
-        for line in
-            ["frecency = false", "timeout_ms = 12000", "model = \"claude-sonnet-5-5\"", "web_search_url = \"https://example.org/?s={query}\"", "\"~/work\""]
-        {
-            assert!(out.contains(line), "{line}: {out}");
-        }
-        assert!(!out.contains("enabled"), "{out}");
-        assert_eq!(load(&p).unwrap(), s);
-        let _ = std::fs::remove_dir_all(p.parent().unwrap());
-    }
-
-    #[test]
-    fn palette_page_errors_name_their_field_and_write_nothing() {
-        let p = tmp("palette-bad");
-        let field = |f: &dyn Fn(&mut Settings)| {
-            let mut s = Settings::default();
-            f(&mut s);
-            save(&p, &s).unwrap_err().field
-        };
-        assert_eq!(field(&|s| s.palette.project_roots = vec!["/ok".into(), "relative".into()]).as_deref(), Some("palette.project_roots[1]"));
-        assert_eq!(field(&|s| s.palette.project_roots = vec![String::new()]).as_deref(), Some("palette.project_roots[0]"));
-        assert_eq!(field(&|s| s.palette.web_search_url = "http://example.org/?q={query}".into()).as_deref(), Some("palette.web_search_url"));
-        assert_eq!(field(&|s| s.palette.web_search_url = "https://example.org/".into()).as_deref(), Some("palette.web_search_url"));
-        assert_eq!(field(&|s| s.palette.timeout_ms = 500).as_deref(), Some("palette.timeout_ms"));
-        assert_eq!(field(&|s| s.palette.project_depth = 5).as_deref(), Some("palette.project_depth"));
-        // ein Modell, das der Server nicht anbietet, nur bei eingeschalteter Palette (`validate_new`)
-        let wrong_model = |s: &mut Settings| {
-            s.ai.preset = "anthropic".into();
-            s.ai.provider = "anthropic".into();
-            s.palette.model = "qwen2.5:7b-instruct".into();
-        };
-        assert_eq!(field(&wrong_model).as_deref(), Some("palette.model"));
-        assert_eq!(field(&|s| s.palette.project_depth = 0).as_deref(), Some("palette.project_depth"));
-        assert!(!p.exists(), "nothing is written for an invalid page");
-        let mut s = Settings::default();
-        wrong_model(&mut s);
-        s.palette.enabled = false;
-        save(&p, &s).unwrap();
-        let _ = std::fs::remove_dir_all(p.parent().unwrap());
-    }
-
-    #[test]
     fn diagnose_page_saves_only_changes_and_reads_them_back() {
         let p = tmp("diagnose-ok");
         std::fs::write(&p, "# mine\n[diagnose]\nrounds = 2 # fewer\n").unwrap();

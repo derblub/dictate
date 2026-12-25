@@ -35,8 +35,8 @@
 //! or a value of the wrong type.
 
 use dictate_ai_config::{AiCfg, LineOf};
-use dictate_config_files::{ConfigSet, Reader};
-use serde::Deserialize;
+use dictate_config_files::{ConfigSet, File, Reader};
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// Default of `palette.project_roots`: the home directory
@@ -78,7 +78,7 @@ pub struct DiagnoseCfg {
 }
 
 /// The section `[palette]`, as `PaletteCfg` of `dictate-config`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PaletteCfg {
     /// Off = every `pal_*` request is answered with `dictate_palette::DISABLED`; nothing is read or remembered
@@ -236,8 +236,12 @@ impl Config {
     /// Reads the set of files that `path` names (the new files, or the old one for what has no new file yet). Without any
     /// file the defaults apply, as in the daemon. Errors name the file and the field.
     pub fn load(path: &Path) -> Result<Config, String> {
-        let set = ConfigSet::of(path);
-        let composed = set.compose(Reader::Palette)?;
+        Config::read(&ConfigSet::of(path), None)
+    }
+
+    /// [`Config::load`] with `text` in the place of the content of `palette.toml`: what this program would read once it is written.
+    pub fn read(set: &ConfigSet, text: Option<&str>) -> Result<Config, String> {
+        let composed = set.compose_with(Reader::Palette, text.map(|t| (Some(File::Palette), t)))?;
         let mut c = Config::from_table(&composed.doc, &|key| composed.line_of(key)).map_err(|e| format!("{}: {e}", set.home_of(&e).display()))?;
         c.ai.off = composed.ai_off;
         Ok(c)

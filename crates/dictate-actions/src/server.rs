@@ -63,7 +63,7 @@ pub const BUSY: &str = "busy: dictate-actions serves too many connections";
 /// `features.actions` is off.
 pub const ACTIONS_OFF: &str = "Text actions are off (Settings › Tools › Text actions)";
 /// `palette.enabled` is off (the sources `clipboard` and `question`); the text of the palette in dictation.
-pub const PALETTE_OFF: &str = "The command palette is off (Settings › Palette)";
+pub const PALETTE_OFF: &str = "The command palette is off (Settings › Tools › Command palette)";
 /// An id that is not the one of the current session.
 pub const UNKNOWN_SELECTION: &str = "Unknown or expired selection, select again";
 
