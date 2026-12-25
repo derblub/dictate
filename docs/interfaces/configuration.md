@@ -82,8 +82,15 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
 - **API keys:** a model that is a key is left out, so the default model applies; the command says where it stands (section and line) and never shows it. An address with `?` or `#`,
   a key in the place of its file or in any other setting stops the split, because only the user can say what should stand there instead; an address of a
   provider never steps in by itself. The copy of `config.toml` still holds what stood there.
-- A setting that this version does not know goes to the end of its new file as a comment. If it may be a secret (its name says so, or it has a long
-  word) it is left out. Both are reported with section and line, not by name.
+- What only may be a secret is taken over, because the setting would not work without it: a model with a long word of letters and digits, and a
+  `palette.web_search_url` with such a part or with a parameter like `token`. The command names the setting and its line, and the preview does not show the value.
+- A setting that this version does not know is not taken over, neither its value nor its name, because it may hold anything, a password under a misspelled
+  name included. The command names its section and line, and it still stands in `config.toml`.
+- An unknown setting in `[actions]`, `[features]` or `[history]`, or an unknown section, stops the split. It may be a misspelled protection, such as
+  `secret = "block"` instead of `secrets`: before the split no program starts with it, after it all would, without the protection.
+- A save by dictation or the settings window during the split waits and then goes to `dictate.toml`. The lock is on the folder, so it leaves no file. Editors and
+  dictate 0.4.0 or older do not know it: if they change `config.toml` before a new file is written, the split stops and says so; a change in the instant
+  between that comparison and the last file stays in `config.toml` only.
 - Comments stay in `config.toml`. If `config.toml` is a link (stow, home-manager), it is read through the link; the new files are ordinary files, because a
   new file that is a link is read but not written.
 - The way back needs `config.toml` and removes nothing if one of the files has changed, because the changes are only there. The message says how to go back

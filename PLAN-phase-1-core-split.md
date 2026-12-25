@@ -1761,8 +1761,8 @@ Two pull requests: fixes (this section's first list), then the download of the P
   `explain_clipboard` with their own model (D7).
 - **Windows (proposal for 12b):** the policy denies `egui`, `eframe` and `wayland-*` for the four tool programs, and no rule
   is relaxed. So `<tool> settings` starts a window program of its own next to it, as `open` starts the panel.
-- **Unknown keys (12d):** the readers stay strict, so the migration keeps an unknown key as a comment in the file it belongs to
-  and names it in the report.
+- **Unknown keys (12d):** the readers stay strict, so the migration names an unknown key in the report by section and line. It does not take it
+  over (see the result of 12d-2).
 - **12a, result (24.12.2026):** the rules live in the new leaf crate `dictate-config-files`; it puts the new files together in the
   shape of the old one, so the types, checks and messages of every program stay. `docs/interfaces/configuration.md`
   describes files and writing. While no new file exists, dictation reads `config.toml` exactly as before, messages included.
@@ -1868,6 +1868,10 @@ Two pull requests: fixes (this section's first list), then the download of the P
   `dictate.toml` but no `ai.toml` the old section would go on holding unnoticed. Comments stay in the old file, so a key in a comment cannot
   get anywhere. No released version up to 0.4.0 has a setting that this one does not know, so unknown settings are mistakes or come from a later version; dictation does not start with
   such a file, but the split works.
+- **12d-2, after the review (25.12.2026):** unknown settings are reported with section and line and no longer kept as a comment, because no rule tells a short password
+  from a word. In `[actions]`, `[features]` and `[history]`, and as an unknown section, they stop the split: they may be a misspelled protection. A save by dictation between
+  the comparison with `config.toml` and the writing of `dictate.toml` went to the old file and was lost; both sides now lock the folder
+  (`ConfigSet::lock_old`), which needs no new file. Editors and versions up to 0.4.0 do not take that lock, so for them the instant remains.
 
 ### Block 13: Unit hardening and packaging
 

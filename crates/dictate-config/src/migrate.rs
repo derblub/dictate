@@ -42,7 +42,7 @@ use toml::{Table, Value};
 /// The new files in the order in which they are written. `text.toml` is none of them: the old file has nothing for it.
 const FILES: [File; 5] = [File::Ai, File::Actions, File::Palette, File::Diagnose, File::Dictate];
 
-/// What the preview shows in the place of the path of the key file, as no message names that path.
+/// What the preview shows in the place of the path of the key file, as no message names that path, and of what may be a secret.
 const HIDDEN: &str = "(as in config.toml, not shown here)";
 
 /// Whether there is an old file `path` with a section that has no file of its own yet. Looks at names only.
@@ -75,8 +75,8 @@ struct Unknown {
     section: String,
     line: Option<usize>,
     file: File,
-    /// `name = value` for the new file; `None`: it may be a secret
-    kept: Option<String>,
+    /// It may be a protection under a misspelled name: it stands in a section with such switches, or is a section itself
+    protects: bool,
 }
 
 impl Plan {
@@ -122,7 +122,14 @@ impl Plan {
                 in_line(line_of(&plan.old, &steps))
             ));
         }
-        let refused = misplaced_keys(&doc, &plan.old, &new);
+        let mut refused = misplaced_keys(&doc, &plan.old, &new);
+        refused.extend(unknown.iter().filter(|u| u.protects).map(|u| {
+            format!(
+                "- a setting {}{} is unknown to this version of dictate. It may be the misspelled name of one that protects you. Correct it in config.toml, or take it out",
+                u.place(),
+                in_line(u.line)
+            )
+        }));
         if !refused.is_empty() {
             return Err(format!("{} cannot be split yet, nothing is written:\n{}", path.display(), refused.join("\n")));
         }
@@ -131,10 +138,10 @@ impl Plan {
         for file in new {
             let mut table = set.seed_from(file, doc.clone())?;
             table.remove("schema_version");
-            let text = |t: &Table| Ok::<_, String>(format!("schema_version = {SCHEMA_VERSION}\n{}{}", as_text(t)?, comments(&unknown, file)));
+            let text = |t: &Table| Ok::<_, String>(format!("schema_version = {SCHEMA_VERSION}\n{}", as_text(t)?));
             plan.files.push(Planned { file, text: text(&table)? });
-            if let Some(p) = table.get_mut("api_key_file").filter(|p| file == File::Ai && p.as_str() != Some("")) {
-                *p = HIDDEN.into();
+            for v in hidden(&mut table, file) {
+                *v = HIDDEN.into();
             }
             plan.shown.push(text(&table)?);
         }
@@ -144,13 +151,21 @@ impl Plan {
             return Err("the new files would not hold the same settings, nothing is written. Please report this as a bug of dictate".into());
         }
 
+        for (path, file) in doubtful(&doc).into_iter().filter(|(_, f)| !set.has(*f)) {
+            let steps: Vec<&str> = path.iter().map(String::as_str).collect();
+            let shown = if steps.len() > 2 { steps[..2].join(".") } else { steps.join(".") };
+            plan.notes.push(format!(
+                "{shown}{} may be a secret. It is taken over into {}, and the value is not shown here. Everybody who gets that file can read it.",
+                in_line(line_of(&plan.old, &steps)),
+                file.name()
+            ));
+        }
         for u in &unknown {
-            let place = if u.section.is_empty() { "at the top level".into() } else { format!("in [{}]", u.section) };
-            let what = match &u.kept {
-                Some(_) => format!("It goes to {} as a comment.", u.file.name()),
-                None => "It is not taken over, because it may be a secret.".into(),
-            };
-            plan.notes.push(format!("A setting {place}{} is unknown to this version of dictate. {what}", in_line(u.line)));
+            plan.notes.push(format!(
+                "A setting {}{} is unknown to this version of dictate and is not taken over. It still stands in config.toml.",
+                u.place(),
+                in_line(u.line)
+            ));
         }
         if !set.has(File::Palette) && before.palette.enabled && before.palette.model != before.actions.model {
             plan.notes.push("Questions in the palette are answered by the model of the text actions from then on, no longer by the one of the palette.".into());
@@ -214,6 +229,16 @@ fn home(path: &[&str]) -> File {
     }
 }
 
+impl Unknown {
+    fn place(&self) -> String {
+        if self.section.is_empty() {
+            "at the top level".into()
+        } else {
+            format!("in [{}]", self.section)
+        }
+    }
+}
+
 /// Every setting that the old file may have, with an entry in each list of tables.
 fn known_settings() -> Json {
     let mut all = Config::default().to_json();
@@ -237,8 +262,10 @@ fn take_unknown(doc: &mut Table, text: &str) -> Vec<Unknown> {
             match (known.get(&name), t.get_mut(&name)) {
                 (None, Some(_)) => {
                     let steps: Vec<&str> = path.iter().map(String::as_str).collect();
-                    let v = t.remove(&name).unwrap_or(Value::Boolean(false));
-                    out.push(Unknown { section: section.clone(), line: line_of(text, &steps), file: home(&steps), kept: harmless(&name, v) });
+                    let is_section = |v: Value| v.is_table() || v.as_array().is_some_and(|a| a.iter().any(Value::is_table));
+                    let protects = t.remove(&name).is_some_and(is_section) && section.is_empty()
+                        || steps.len() > 1 && ["actions", "features", "history"].contains(&steps[0]);
+                    out.push(Unknown { section: section.clone(), line: line_of(text, &steps), file: home(&steps), protects });
                 }
                 (Some(k @ Json::Object(_)), Some(Value::Table(t))) => walk(t, k, path, text, out),
                 (Some(Json::Array(k)), Some(Value::Array(a))) if k.first().is_some_and(Json::is_object) => {
@@ -258,28 +285,64 @@ fn take_unknown(doc: &mut Table, text: &str) -> Vec<Unknown> {
     out
 }
 
-/// `name = value` in one line, unless it may hold a secret. Nobody knows what the setting is, so anything long or named like a
-/// secret counts, also a key without a known beginning.
-fn harmless(name: &str, v: Value) -> Option<String> {
-    let line = Value::Table([(name.to_string(), v)].into_iter().collect()).to_string();
-    let line = line.trim().strip_prefix('{')?.strip_suffix('}')?.trim().to_string();
-    let lower = line.to_lowercase();
-    let secret = ["key", "token", "secret", "passw", "auth", "credential"].iter().any(|w| lower.contains(w));
-    let long = line.split(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '+' | '/'))).any(|w| w.chars().count() >= 20);
-    (!secret && !long && !contains_key(&line) && !is_key_model(&line) && !line.contains(char::is_control)).then_some(line)
+/// The models of the old file: the paths and what stands there.
+fn models(doc: &Table) -> Vec<(Vec<String>, &str)> {
+    let mut out = vec![];
+    for section in FILES.iter().filter_map(|f| f.section()) {
+        let Some(t) = doc.get(section).and_then(Value::as_table) else { continue };
+        if let Some(m) = t.get("model").and_then(Value::as_str) {
+            out.push((vec![section.into(), "model".into()], m));
+        }
+        for (mode, m) in t.get("mode_models").and_then(Value::as_table).filter(|_| section == "ai").into_iter().flatten() {
+            out.extend(m.as_str().map(|m| (vec![section.into(), "mode_models".into(), mode.clone()], m)));
+        }
+    }
+    out
 }
 
-/// The unknown settings of `file` as comments at its end.
-fn comments(unknown: &[Unknown], file: File) -> String {
-    let lines: Vec<String> = unknown
-        .iter()
-        .filter(|u| u.file == file)
-        .filter_map(|u| Some(format!("#   {}{}\n", if u.section.is_empty() { String::new() } else { format!("[{}] ", u.section) }, u.kept.as_ref()?)))
-        .collect();
-    if lines.is_empty() {
-        return String::new();
+/// Settings that work as they stand and may be a secret all the same, each with the file it goes to.
+fn doubtful(doc: &Table) -> Vec<(Vec<String>, File)> {
+    let mut out: Vec<Vec<String>> = models(doc).into_iter().filter(|(_, m)| looks_random(m)).map(|(path, _)| path).collect();
+    if doc.get("palette").and_then(|p| p.get("web_search_url")).and_then(Value::as_str).is_some_and(has_token) {
+        out.push(vec!["palette".into(), "web_search_url".into()]);
     }
-    format!("\n# From config.toml, unknown to this version of dictate:\n{}", lines.concat())
+    out.into_iter()
+        .map(|path| {
+            let file = home(&path.iter().map(String::as_str).collect::<Vec<_>>());
+            (path, file)
+        })
+        .collect()
+}
+
+/// A long word of letters and digits, as keys without a known beginning are. A date in the name of a model is none.
+fn looks_random(s: &str) -> bool {
+    s.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w.len() >= 20 && w.bytes().any(|c| c.is_ascii_digit()) && w.bytes().any(|c| c.is_ascii_alphabetic()))
+}
+
+/// Whether an address has a parameter that is named like a secret, or a part that looks like one.
+fn has_token(url: &str) -> bool {
+    let name = |p: &str| {
+        let name = p.split('=').next().unwrap_or_default().to_lowercase();
+        ["key", "token", "secret", "pass", "pwd", "auth", "session", "sid", "sig", "credential", "jwt"].iter().any(|w| name.contains(w))
+    };
+    looks_random(url) || url.split(['?', '#']).skip(1).flat_map(|q| q.split(['&', ';'])).any(name)
+}
+
+/// The values in the table of `file` that the preview does not show.
+fn hidden(table: &mut Table, file: File) -> Vec<&mut Value> {
+    let mut out = vec![];
+    for (name, v) in table.iter_mut() {
+        match (file, name.as_str(), v) {
+            (File::Ai, "api_key_file", v) if v.as_str() != Some("") => out.push(v),
+            (File::Ai, "model", v) if v.as_str().is_some_and(looks_random) => out.push(v),
+            (File::Ai, "mode_models", Value::Table(t)) => out.extend(t.iter_mut().map(|(_, v)| v).filter(|v| v.as_str().is_some_and(looks_random))),
+            (File::Palette, "web_search_url", v) if v.as_str().is_some_and(has_token) => out.push(v),
+            // a tool has its model in a section of its own
+            (f, "ai", Value::Table(t)) if f != File::Ai => out.extend(t.get_mut("model").filter(|v| v.as_str().is_some_and(looks_random))),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Takes the models out that are API keys, for the files `new`, and returns where they stood.

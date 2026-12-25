@@ -52,7 +52,7 @@ mod test_dir;
 pub mod migrate;
 
 pub use dictate_config_files::ConfigSet;
-use dictate_config_files::{File, Lock, Reader, SCHEMA_VERSION, SECTIONS};
+use dictate_config_files::{File, Lock, OldLock, Reader, SCHEMA_VERSION, SECTIONS};
 
 /// Version des Konfigurationsschemas (`get_config` meldet sie).
 pub const SCHEMA: u32 = 2;
@@ -882,6 +882,14 @@ pub fn reload_kind(old: &Config, new: &Config) -> ReloadKind {
     }
 }
 
+/// Held while the settings of dictation are saved
+enum SaveLock {
+    /// `dictate.toml` is the file to write
+    Own(Lock),
+    /// The old file is, as long as there is no `dictate.toml`. `None`: it cannot be locked ([`ConfigSet::lock_old`])
+    Old(#[allow(dead_code)] Option<OldLock>),
+}
+
 impl Config {
     /// Standardpfad der Konfigurationsdatei.
     pub fn default_path() -> PathBuf {
@@ -1514,13 +1522,11 @@ impl Config {
     /// mistake stays as it is. Without any file `self` is written as a whole.
     pub fn save_changes(self, before: &Config, path: &Path) -> Result<Config> {
         let set = ConfigSet::of(path);
-        let own_file = set.has(File::Dictate);
-        Config::not_lost(&set)?;
-        if !own_file && std::fs::metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
-            self.save(path)?;
+        let lock = Config::lock(&set)?;
+        if matches!(lock, SaveLock::Old(_)) && std::fs::metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            self.save_locked(path, &set, lock)?;
             return Ok(self);
         }
-        let lock = own_file.then(|| set.lock(File::Dictate)).transpose().map_err(anyhow::Error::msg)?;
         // without the field of a `ConfigError`: the mistake is in the file, not in what the user has just changed
         let now = Config::from_set(&set, None).map_err(|e| anyhow::anyhow!("{e:#}. Nothing saved, correct the file first"))?;
         let merged = merge_changes(&before.to_json(), &self.to_json(), now.to_json());
@@ -1533,10 +1539,27 @@ impl Config {
     /// `dictate.toml` exists, only that file is written; the settings of the tools are never written to it.
     pub fn save(&self, path: &Path) -> Result<()> {
         let set = ConfigSet::of(path);
-        Config::not_lost(&set)?;
-        // before the content is read, so that no two writers mix their files
-        let lock = set.has(File::Dictate).then(|| set.lock(File::Dictate)).transpose().map_err(anyhow::Error::msg)?;
+        let lock = Config::lock(&set)?;
         self.save_locked(path, &set, lock)
+    }
+
+    /// The lock of the file that is to be written, taken before its content is read, so that no two writers mix their files. If
+    /// the old file is split while this waits, it is the one of `dictate.toml`.
+    fn lock(set: &ConfigSet) -> Result<SaveLock> {
+        if !set.has(File::Dictate) {
+            Config::not_lost(set)?;
+            let old = set.lock_old().map_err(anyhow::Error::msg)?;
+            if !set.has(File::Dictate) {
+                Config::not_lost(set)?;
+                return Ok(SaveLock::Old(old));
+            }
+        }
+        let own = set.lock(File::Dictate).map_err(anyhow::Error::msg)?;
+        Config::not_lost(set)?;
+        if !set.has(File::Dictate) {
+            anyhow::bail!("{} was removed meanwhile, nothing written", set.base().with_file_name(File::Dictate.name()).display());
+        }
+        Ok(SaveLock::Own(own))
     }
 
     /// A lost `dictate.toml` is no reason to write the old file again.
@@ -1547,9 +1570,8 @@ impl Config {
         }
     }
 
-    /// `lock`: the one of `dictate.toml`, `None` as long as the old file is the one to write.
-    fn save_locked(&self, path: &Path, set: &ConfigSet, lock: Option<Lock>) -> Result<()> {
-        let own_file = lock.is_some();
+    fn save_locked(&self, path: &Path, set: &ConfigSet, lock: SaveLock) -> Result<()> {
+        let own_file = matches!(lock, SaveLock::Own(_));
         let existing = if own_file {
             set.read(File::Dictate).map_err(anyhow::Error::msg)?.unwrap_or_default()
         } else {
@@ -1568,8 +1590,8 @@ impl Config {
             anyhow::bail!("the rendered config differs from the settings after parsing, nothing written");
         }
         match lock {
-            Some(lock) => set.write(File::Dictate, &text, &lock).map_err(anyhow::Error::msg),
-            None => write_atomic(path, text.as_bytes()),
+            SaveLock::Own(lock) => set.write(File::Dictate, &text, &lock).map_err(anyhow::Error::msg),
+            SaveLock::Old(_old) => write_atomic(path, text.as_bytes()),
         }
     }
 }
