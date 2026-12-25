@@ -149,20 +149,20 @@ fn a_lost_file_never_brings_the_old_section_back() {
     let (dir, mut w) = window("lost", "[palette]\nenabled = true\nproject_depth = 3\n[ai]\nmodel = \"m\"\n");
     let config = dir.join("config.toml");
     w.set("enabled", json!(false));
-    w.set("project_depth", json!(4));
+    w.set("project_depth", json!(2));
     w.set_ai_timeout(9000);
     assert_eq!(w.save(), Ok(vec!["ai.toml", "palette.toml"]));
     std::fs::remove_file(dir.join("palette.toml")).unwrap();
     let e = Config::load(&config).unwrap_err();
     assert!(e.contains("palette.toml is missing") && e.contains("`dictate-palette settings`"), "{e}");
-    w.set("project_depth", json!(5));
+    w.set("project_depth", json!(4));
     assert!(w.save().unwrap_err().contains("changed on disk") && !dir.join("palette.toml").exists());
     let said = w.notices().join("\n");
     assert!(said.contains("palette.toml is missing") && said.contains("click Apply"), "{said}");
     assert_eq!(w.save(), Ok(vec!["palette.toml"]));
     assert!(w.notices().is_empty());
     let c = Config::load(&config).unwrap().palette;
-    assert_eq!((c.enabled, c.project_depth), (false, 5));
+    assert_eq!((c.enabled, c.project_depth), (false, 4));
 }
 
 /// A key that stands in the place of `palette.model` in the old file is not taken over, and the window says it without the key.
