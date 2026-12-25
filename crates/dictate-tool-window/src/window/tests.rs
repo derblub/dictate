@@ -309,10 +309,7 @@ impl Window {
     /// Clicks into the field of the key file, which is below its label.
     fn click(&mut self, s: &mut State) {
         let label: Rect = self.ctx.data(|d| d.get_temp(egui::Id::NULL)).unwrap();
-        self.click_at(s, pos2(label.left() + 100.0, label.bottom() + 25.0));
-    }
-
-    fn click_at(&mut self, s: &mut State, pos: egui::Pos2) {
+        let pos = pos2(label.left() + 100.0, label.bottom() + 25.0);
         let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         self.frame(s, vec![egui::Event::PointerMoved(pos), button(true)]);
         self.frame(s, vec![button(false)]);
@@ -643,7 +640,10 @@ fn the_models_are_asked_for_only_when_the_user_opens_the_list() {
     let mut w = Window::open(&mut s);
     assert!(!w.asked && s.models == Models::NotAsked, "looking at the page asks for nothing");
     let list = w.list.expect("the list is there before it was loaded").center();
-    w.click_at(&mut s, list);
+    let button = |pressed| egui::Event::PointerButton { pos: list, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    // in one frame: the time between two frames here is too long for a click
+    w.frame(&mut s, vec![egui::Event::PointerMoved(list), button(true), button(false)]);
+    w.frame(&mut s, vec![]);
     assert!(w.asked);
     assert!(!s.ask_models() && s.models == Models::AiOff);
     w.frame(&mut s, vec![]);
