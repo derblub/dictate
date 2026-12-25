@@ -124,6 +124,9 @@ fn a_running_daemon_follows_the_split() {
     let old = std::fs::read_to_string(&base).unwrap();
     let h = Harness::start_at(&base);
     assert!(on(&dir, "--apply").0);
+    // what the button of the settings window asks for next
+    assert_eq!(h.req(r#"{"cmd":"reload"}"#)["ok"], true);
+    assert_eq!(h.req(r#"{"cmd":"get_config"}"#)["config"]["threads"], 3);
     assert_eq!(h.req(r#"{"cmd":"set_config","config":{"threads":4}}"#)["ok"], true);
     let own = ConfigSet::of(&base).path(File::Dictate).unwrap();
     assert!(std::fs::read_to_string(&own).unwrap().contains("threads = 4") && std::fs::read_to_string(&base).unwrap() == old);
