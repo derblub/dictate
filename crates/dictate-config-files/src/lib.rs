@@ -46,7 +46,7 @@ mod split;
 mod write;
 
 pub use split::{Applied, Planned, Undone, MANIFEST_NAME};
-pub use write::{Lock, LOCK_WAIT};
+pub use write::{Lock, OldLock, LOCK_WAIT};
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};

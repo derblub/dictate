@@ -65,6 +65,29 @@ pub struct Lock {
     file: std::fs::File,
 }
 
+/// The lock of the old file ([`ConfigSet::lock_old`]). Dropping it gives the file free.
+#[derive(Debug)]
+pub struct OldLock {
+    _dir: std::fs::File,
+}
+
+/// Waits for the lock on `f`: `false` if somebody else still has it after `wait`.
+fn wait_for(f: &std::fs::File, wait: Duration) -> std::io::Result<bool> {
+    let end = Instant::now() + wait;
+    loop {
+        match f.try_lock() {
+            Ok(()) => return Ok(true),
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < end => std::thread::sleep(Duration::from_millis(10)),
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(false),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
+}
+
+fn busy(path: &Path) -> String {
+    format!("{} is being saved by another program, nothing written", path.display())
+}
+
 impl Lock {
     /// Whether the lock file says that `file` was written ([`written`], or anything else but [`begun`]).
     fn marked(&self, file: File) -> std::io::Result<bool> {
@@ -124,14 +147,30 @@ impl ConfigSet {
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(&lock)
             .map_err(failed)?;
-        let end = Instant::now() + wait;
-        loop {
-            match f.try_lock() {
-                Ok(()) => return Ok(Lock { file: f }),
-                Err(std::fs::TryLockError::WouldBlock) if Instant::now() < end => std::thread::sleep(Duration::from_millis(10)),
-                Err(std::fs::TryLockError::WouldBlock) => return Err(format!("{} is being saved by another program, nothing written", path.display())),
-                Err(std::fs::TryLockError::Error(e)) => return Err(failed(e)),
-            }
+        match wait_for(&f, wait) {
+            Ok(true) => Ok(Lock { file: f }),
+            Ok(false) => Err(busy(&path)),
+            Err(e) => Err(failed(e)),
+        }
+    }
+
+    /// Keeps everybody else from writing the old file, or from splitting it meanwhile. The lock is on the folder itself: a lock file would
+    /// be new in the folder of a user who never splits the file. `None`: this file is never split, or its folder
+    /// does not exist or cannot be locked, so that a save goes on as it did before there was a split. Whoever wants the
+    /// lock of `dictate.toml` as well takes that one first.
+    pub fn lock_old(&self) -> Result<Option<OldLock>, String> {
+        self.lock_old_within(LOCK_WAIT)
+    }
+
+    pub(crate) fn lock_old_within(&self, wait: Duration) -> Result<Option<OldLock>, String> {
+        let dir = self.base().parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let Some(dir) = self.path(File::Dictate).and_then(|_| OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY).open(dir).ok()) else {
+            return Ok(None);
+        };
+        match wait_for(&dir, wait) {
+            Ok(true) => Ok(Some(OldLock { _dir: dir })),
+            Ok(false) => Err(busy(self.base())),
+            Err(_) => Ok(None),
         }
     }
 

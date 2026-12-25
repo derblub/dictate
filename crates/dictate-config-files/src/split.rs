@@ -124,7 +124,7 @@ impl ConfigSet {
         self.base().with_file_name(name)
     }
 
-    /// The old file must be as it was when the split was planned: dictation writes it until `dictate.toml` is there.
+    /// The old file must be as it was when the split was planned. Programs up to 0.4.0 and editors write it without the lock.
     fn unchanged(&self, old: &str) -> Result<(), String> {
         match std::fs::read(self.base()) {
             Ok(now) if now == old.as_bytes() => Ok(()),
@@ -145,6 +145,8 @@ impl ConfigSet {
         }
         // held to the end, so that there is one split at a time
         let own = self.lock(File::Dictate)?;
+        // dictation writes the old file until `dictate.toml` is there: a save in between waits and goes to the new file
+        let _old = self.lock_old()?;
         self.unchanged(old)?;
         for p in files {
             self.is_free(p.file)?;
@@ -220,6 +222,7 @@ impl ConfigSet {
             return Ok(None);
         }
         let own = self.lock(File::Dictate)?;
+        let _old = self.lock_old()?;
         let Some(manifest) = Manifest::read(&path)? else { return Ok(None) };
         let old = std::fs::read(self.base()).map_err(|e| {
             format!("reading {}: {e}. Nothing is removed: without it the defaults would apply. The backup is {}", self.base().display(), manifest.backup)
