@@ -251,6 +251,8 @@ pub struct App {
     pub page: Page,
     pub saved: Settings,
     pub edited: Settings,
+    /// Whether the settings were read at least once, from the files or from the daemon. Until then this window holds nobody's
+    /// configuration, only defaults, and nothing can be edited ([`App::set_loaded`])
     pub loaded: bool,
     pub online: bool,
     pub applying: bool,
@@ -260,8 +262,8 @@ pub struct App {
     sent: Option<Settings>,
     /// Why dictation works without the AI settings, from the daemon (`get_config`) or from the files
     ai_off: Option<String>,
-    /// Without a daemon: the files could not be read when they were last looked at, and `status` says why
-    unreadable: bool,
+    /// Why the settings could not be read when they were last asked for
+    unreadable: Option<String>,
     /// Whether this window had the focus in the last frame
     focused: bool,
     /// Height of the bar with Apply, as drawn last
@@ -363,7 +365,7 @@ impl App {
             source: None,
             sent: None,
             ai_off: None,
-            unreadable: false,
+            unreadable: None,
             focused: false,
             bar_height: 80.0,
             reveal: Reveal::default(),
@@ -427,6 +429,9 @@ impl App {
                 self.status = Status::None;
             }
         }
+        if self.unreadable.take().is_some() {
+            self.status = Status::None;
+        }
         if self.loaded {
             // what the user has changed and not saved yet stays, everything else follows the daemon
             Settings::take_over(&mut self.saved, &mut self.edited, s);
@@ -434,6 +439,12 @@ impl App {
             (self.saved, self.edited) = (s.clone(), s);
         }
         self.loaded = true;
+    }
+
+    /// Neither the files nor the daemon gave the settings. What was read before stays; without it the pages stay locked.
+    fn set_unreadable(&mut self, why: String) {
+        self.status = Status::Err(why.clone());
+        self.unreadable = Some(why);
     }
 
     /// What dictation refused about the AI settings, each with its field. No page here shows these fields.
@@ -460,7 +471,8 @@ impl App {
     /// Takes over what another window or an editor has changed meanwhile. Changes that are not saved yet stay.
     fn refresh(&mut self) {
         self.tool_windows.iter_mut().for_each(ToolWindow::look);
-        if !self.loaded || self.applying {
+        // nothing was asked for yet
+        if self.applying || !self.loaded && self.unreadable.is_none() {
             return;
         }
         if self.online {
@@ -481,15 +493,8 @@ impl App {
             Ok(s) => {
                 (self.source, self.ai_off) = (source, store::ai_off(&self.config_path));
                 self.set_loaded(s);
-                if std::mem::take(&mut self.unreadable) {
-                    self.status = Status::None;
-                }
             }
-            Err(e) => {
-                (self.status, self.unreadable) = (Status::Err(e), true);
-                self.source = self.source.take().or(source);
-                self.loaded = true;
-            }
+            Err(e) => self.set_unreadable(e),
         }
     }
 
@@ -501,10 +506,7 @@ impl App {
 
     /// What stands above every page: why the settings cannot be read, in full (the bar below cuts it), or why there is no AI.
     fn notice(&self) -> Option<&str> {
-        match &self.status {
-            Status::Err(why) if self.unreadable => Some(why),
-            _ => self.ai_notice(),
-        }
+        self.unreadable.as_deref().or_else(|| self.ai_notice())
     }
 
     fn load_offline(&mut self) {
@@ -582,9 +584,13 @@ impl App {
     }
 
     pub fn apply(&mut self) {
+        // there is no state yet that a change could be compared with
+        if !self.loaded {
+            return;
+        }
         self.errors.clear();
         self.status = Status::None;
-        let unreadable = std::mem::take(&mut self.unreadable);
+        let unreadable = self.unreadable.take().is_some();
         if self.online {
             self.applying = true;
             self.sent = Some(self.edited.clone());
@@ -599,7 +605,7 @@ impl App {
                 }
                 Err(e) => {
                     // the reason stays above the page as long as the file cannot be read
-                    self.unreadable = unreadable && e.field.is_none();
+                    self.unreadable = (unreadable && e.field.is_none()).then(|| e.msg.clone());
                     self.fail(e.msg, e.field);
                 }
             }
@@ -699,6 +705,7 @@ impl App {
                         self.fail(e, None);
                     }
                     Tag::EngineStatus => self.next_engine_poll = Some(Instant::now() + Duration::from_secs(5)),
+                    Tag::GetConfig if !self.loaded => self.set_unreadable(e),
                     _ => {}
                 }
                 return;
@@ -709,6 +716,7 @@ impl App {
             // Polling progress must never replace unsaved changes in the form.
             Tag::EngineStatus => self.update_engine_status(&v),
             Tag::GetConfig => match (failure, v.get("config")) {
+                (Some((m, _)), _) if !self.loaded => self.set_unreadable(m),
                 (Some((m, _)), _) => self.status = Status::Err(m),
                 (None, Some(c)) => match Settings::from_value(c.clone()) {
                     Ok(s) => {
@@ -719,8 +727,10 @@ impl App {
                         self.ai_off = v.get("ai_off").and_then(Value::as_str).map(Into::into);
                         self.set_loaded(s);
                     }
+                    Err(e) if !self.loaded => self.set_unreadable(format!("bad config from daemon: {e}")),
                     Err(e) => self.status = Status::Err(format!("bad config from daemon: {e}")),
                 },
+                _ if !self.loaded => self.set_unreadable("the daemon answers without its settings".into()),
                 _ => {}
             },
             Tag::Apply => {
@@ -978,7 +988,8 @@ impl App {
             Panel::top("banner").show_separator_line(false).frame(Frame::new().fill(th().raised).inner_margin(Margin::symmetric(48, 12))).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     pixel(ui, 8.0, th().soft);
-                    ui.label(body("Daemon not running. Changes apply on the next start."));
+                    let changes = if self.loaded { " Changes apply on the next start." } else { "" };
+                    ui.label(body(format!("Daemon not running.{changes}")));
                 });
             });
         }
@@ -1099,6 +1110,8 @@ impl App {
                 self.revert();
             }
             match self.status.clone() {
+                // stands above in full
+                Status::Err(_) if !self.loaded => {}
                 Status::Err(m) => {
                     ui.add(egui::Label::new(text(m, Size::Small, egui::FontFamily::Proportional, th().error)).truncate());
                 }
@@ -1116,8 +1129,18 @@ impl App {
     }
 
     fn page_content(&mut self, ui: &mut egui::Ui) {
-        if !self.loaded {
-            ui.label(secondary("Loading settings…"));
+        if !self.loaded && self.page != Page::About {
+            if self.unreadable.is_some() {
+                let intro = "The settings could not be read, so there is nothing to show or to change here. The reason is above. As soon as it is corrected, this page shows the settings when you come back to this window.";
+                page_header(ui, self.page.label(), intro);
+                let again = secondary_button(ui, "Try again");
+                layout_log::note(ui, || "unreadable.again".into(), &again);
+                if again.clicked() {
+                    self.refresh();
+                }
+            } else {
+                ui.label(secondary("Loading settings…"));
+            }
             return;
         }
         match self.page {
@@ -1766,7 +1789,7 @@ mod tests {
         }
     }
 
-    /// Dictation does not start without the `dictate.toml` that it has written. Whoever opens the window then reads all of the
+    /// Dictation does not start without the `dictate.toml` that it has written. Whoever has the window open then reads all of the
     /// reason, with the ways out, and a save does not write the old file again.
     #[test]
     fn a_lost_dictate_file_is_explained_in_full() {
@@ -1774,18 +1797,20 @@ mod tests {
         let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::General);
         app.config_path = dir.join("config.toml");
         std::fs::write(&app.config_path, "threads = 3\n").unwrap();
-        std::fs::write(dir.join("dictate.toml.lock"), "written once").unwrap();
         app.on_connected(false);
+        app.edited.threads = 5;
+        std::fs::write(dir.join("dictate.toml.lock"), "written once").unwrap();
+        app.refresh();
         let why = app.notice().unwrap().to_string();
         assert!(why.contains("dictate.toml is missing. Put it back, or delete") && why.contains("dictate.toml.lock too"), "{why}");
-        app.edited.threads = 5;
+        assert_eq!((app.saved.threads, app.edited.threads), (3, 5), "what was read and changed before stays");
         app.apply();
         assert!(matches!(&app.status, Status::Err(e) if e.contains("dictate.toml is missing") && e.contains("Nothing saved")), "{:?}", app.status);
         assert!(app.notice().is_some(), "the reason stays in full after a refused save");
         assert_eq!(std::fs::read_to_string(&app.config_path).unwrap(), "threads = 3\n");
         std::fs::remove_file(dir.join("dictate.toml.lock")).unwrap();
         app.revert();
-        assert_eq!((app.notice(), app.saved.threads), (None, 3));
+        assert_eq!((app.notice(), app.saved.threads, app.edited.threads), (None, 3, 3));
     }
 
     /// Text on the screen, one line for each piece.
@@ -1848,7 +1873,7 @@ mod tests {
             for daemon in [false, true] {
                 let what = format!("{case}, repaired {}", if daemon { "with the daemon running again" } else { "without a daemon" });
                 let dir = TestDir::new("dictate-read-nothing");
-                let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::Recognition);
+                let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::Vocabulary);
                 app.config_path = dir.join("config.toml");
                 damage(dir.path());
                 app.on_connected(false);
@@ -1856,7 +1881,7 @@ mod tests {
                 let shown = on_screen(&mut app);
                 assert!(!app.loaded && app.notice().is_some(), "{what}");
                 assert!(shown.contains("could not be read") && !shown.contains("Loading") && !shown.contains("Changes apply"), "{what}: {shown}");
-                assert!(!shown.contains("Blocklist"), "{what}: a field to edit");
+                assert!(!shown.contains("Replacements"), "{what}: a field to edit");
                 app.apply();
                 assert!(!matches!(app.status, Status::Ok(_)), "{what}: {:?}", app.status);
                 app.refresh();
@@ -1873,7 +1898,7 @@ mod tests {
                 }
                 assert!(app.loaded && app.notice().is_none() && !app.dirty(), "{what}");
                 assert_eq!((app.saved.blocklist.len(), app.saved.vocabulary.terms.len(), app.saved.profiles.len(), app.saved.threads), (2, 1, 1, 3), "{what}");
-                assert!(on_screen(&mut app).contains("Blocklist"), "{what}");
+                assert!(on_screen(&mut app).contains("Replacements"), "{what}");
 
                 app.edited.blocklist.push("three".into());
                 app.edited.vocabulary.terms.push("Serde".into());
@@ -1906,20 +1931,20 @@ mod tests {
         ];
         for answer in answers {
             let dir = TestDir::new("dictate-daemon-no-settings");
-            let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::Recognition);
+            let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::Vocabulary);
             app.config_path = dir.join("config.toml");
             app.on_connected(true);
             assert!(on_screen(&mut app).contains("Loading"));
             app.on_reply(Tag::GetConfig, answer.clone());
             let shown = on_screen(&mut app);
-            assert!(!app.loaded && app.notice().is_some() && shown.contains("could not be read") && !shown.contains("Blocklist"), "{answer:?}: {shown}");
+            assert!(!app.loaded && app.notice().is_some() && shown.contains("could not be read") && !shown.contains("Replacements"), "{answer:?}: {shown}");
             app.on_reply(Tag::GetConfig, Ok(json!({"ok": true, "config": {"blocklist": ["one"]}})));
             assert!(app.loaded && app.notice().is_none() && !app.dirty() && matches!(app.status, Status::None), "{answer:?}: {:?}", app.status);
             assert_eq!(app.saved.blocklist, ["one"]);
 
             // a window that has read them once keeps them
             app.on_reply(Tag::GetConfig, answer.clone());
-            assert!(app.loaded && on_screen(&mut app).contains("Blocklist"), "{answer:?}");
+            assert!(app.loaded && on_screen(&mut app).contains("Replacements"), "{answer:?}");
         }
     }
 
