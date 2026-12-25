@@ -28,6 +28,7 @@
 //! [`th`] (Rollen der Noctalia-Palette), Ecken nach Lesart L42 ([`CHIP`], [`CONTROL`]).
 
 use crate::theme::*;
+use egui::emath::Numeric;
 use egui::{pos2, vec2, Color32, CornerRadius, FontFamily, Layout, Margin, Rect, Response, RichText, Sense, Stroke, StrokeKind, TextStyle, Ui, Vec2};
 
 /// The languages that a user chooses from, for dictation and for answers: code and name.
@@ -181,8 +182,9 @@ pub fn text_area(ui: &mut Ui, val: &mut String, rows: usize, error: bool, width:
     error_scope(ui, error, |ui| ui.add(egui::TextEdit::multiline(val).desired_rows(rows).desired_width(width).margin(Margin::symmetric(16, 12))))
 }
 
-/// Zahlenfeld (Ziehen oder Tippen) mit Einheit.
-pub fn number<N: egui::emath::Numeric>(ui: &mut Ui, val: &mut N, min: N, max: N, suffix: &str, error: bool) -> Response {
+/// Zahlenfeld (Ziehen oder Tippen) mit Einheit. `limits` are those of the program that reads the setting, never narrower ones:
+/// the field moves a value outside of them to the nearest one as soon as it is drawn.
+pub fn number<N: Numeric, L: Numeric>(ui: &mut Ui, val: &mut N, (min, max): (L, L), suffix: &str, error: bool) -> Response {
     error_scope(ui, error, |ui| {
         ui.scope(|ui| {
             ui.spacing_mut().button_padding = vec2(16.0, 10.0);
@@ -280,7 +282,7 @@ pub fn chips(ui: &mut Ui, val: &mut String, options: &[(&str, String)]) -> bool 
 }
 
 /// Slider: Spur 8 px rund in Linienfarbe, Füllung Akzent, Daumen 24 px rund. Gibt `true` bei Änderung.
-pub fn slider(ui: &mut Ui, val: &mut f64, min: f64, max: f64, step: f64, width: f32) -> bool {
+pub fn slider(ui: &mut Ui, val: &mut f64, (min, max): (f64, f64), step: f64, width: f32) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click_and_drag());
     let mut changed = false;
     if resp.dragged() || resp.clicked() {

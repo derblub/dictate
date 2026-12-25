@@ -149,7 +149,7 @@ fn server(s: &mut State, ui: &mut Ui, ask: &mut Requests) {
         Some("After this long the raw text is typed instead. The mode prompt gets at least 20 s."),
         s.err("ai.timeout_ms").as_deref(),
         |ui, e| {
-            let r = at(ui, "ai.timeout_ms", |ui| number(ui, &mut s.form.timeout_ms, 100, 120_000, " ms", e));
+            let r = at(ui, "ai.timeout_ms", |ui| number(ui, &mut s.form.timeout_ms, dictate_ai_config::limits::AI_TIMEOUT_MS, " ms", e));
             note(ui, "ai.timeout_ms", &r);
         },
     );

@@ -44,13 +44,13 @@ pub const DEFAULT_TEMP_LOG_DIR: &str = "";
 pub const ANTHROPIC_DEFAULT_MODEL: &str = "claude-sonnet-5-5";
 /// Default and range of `diagnose.timeout_ms`
 pub const DEFAULT_TIMEOUT_MS: u64 = 90_000;
-pub const TIMEOUT_RANGE: (u64, u64) = (5_000, 300_000);
+pub const TIMEOUT_RANGE: (u64, u64) = dictate_ai_config::limits::DIAGNOSE_TIMEOUT_MS;
 /// Default and range of `diagnose.report_kib` (the numbers of `report::ReportBudget` of `dictate-diagnose`)
 pub const DEFAULT_REPORT_KIB: usize = 48;
-pub const REPORT_KIB_RANGE: (usize, usize) = (8, 192);
+pub const REPORT_KIB_RANGE: (usize, usize) = dictate_ai_config::limits::DIAGNOSE_REPORT_KIB;
 /// Default and range of `diagnose.rounds`
 pub const DEFAULT_ROUNDS: u32 = 3;
-pub const ROUNDS_RANGE: (u32, u32) = (1, 5);
+pub const ROUNDS_RANGE: (u32, u32) = dictate_ai_config::limits::DIAGNOSE_ROUNDS;
 /// At most this many `diagnose.ping_targets`
 pub const MAX_PING_TARGETS: usize = 16;
 /// Longest name of a ping target (as the search term `PingTarget` of the probe `net_reach`)

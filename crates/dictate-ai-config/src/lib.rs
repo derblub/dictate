@@ -46,6 +46,7 @@
 pub mod actions;
 mod cfg;
 mod file;
+pub mod limits;
 mod preset;
 mod prompts;
 mod section;

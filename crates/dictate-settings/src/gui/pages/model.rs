@@ -24,6 +24,7 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
+use crate::config::limits;
 use crate::gui::model_verification::Verdict;
 use crate::gui::{downloads, downloads::DlState, layout_log, theme::*, widgets::*, App, CatalogItem, DaemonEngine, Verify};
 use egui::Ui;
@@ -484,7 +485,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             mono_edit(ui, &mut s.vad_model, e, 520.0);
         });
         field(ui, "CPU threads", None, errs[2].as_deref(), |ui, e| {
-            number(ui, &mut s.threads, 1, 64, "", e);
+            number(ui, &mut s.threads, limits::THREADS, "", e);
         });
         field(
             ui,
@@ -492,7 +493,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             Some("Frees model memory (RAM and VRAM) after this long without use. 0 keeps it loaded."),
             errs[3].as_deref(),
             |ui, e| {
-                number(ui, &mut s.idle_unload_s, 0, 86400, " s", e);
+                number(ui, &mut s.idle_unload_s, limits::IDLE_UNLOAD_S, " s", e);
             },
         );
     });

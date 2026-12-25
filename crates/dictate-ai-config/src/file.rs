@@ -300,8 +300,9 @@ impl AiCfg {
         if let Err(m) = self.check_endpoint() {
             return err("ai.endpoint", m);
         }
-        if self.timeout_ms < 100 || self.timeout_ms > 120_000 {
-            return err("ai.timeout_ms", format!("must be between 100 and 120000, got {}", self.timeout_ms));
+        let (lo, hi) = crate::limits::AI_TIMEOUT_MS;
+        if self.timeout_ms < lo || self.timeout_ms > hi {
+            return err("ai.timeout_ms", format!("must be between {lo} and {hi}, got {}", self.timeout_ms));
         }
         for (name, text) in &self.modes {
             if name.trim().is_empty() {

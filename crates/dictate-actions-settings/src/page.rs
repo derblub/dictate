@@ -27,7 +27,8 @@
 //! The page of the text actions: everything in `actions.toml`. The terminals, in which nothing is ever replaced, are a setting of
 //! dictation (`typing.terminal_classes`) and stay in `dictate-settings`.
 
-use dictate_ai_config::actions::{covered_mode, Output, ACTIONS_MAX_CHARS, ACTIONS_MAX_TIMEOUT_MS, BUILTIN};
+use dictate_ai_config::actions::{covered_mode, Output, BUILTIN};
+use dictate_ai_config::limits::{ACTIONS_CHARS, ACTIONS_TIMEOUT_MS};
 use dictate_ai_config::AiCfg;
 use dictate_config_files::ConfigSet;
 use dictate_egui_kit::{layout_log, theme::*, widgets::*};
@@ -129,11 +130,11 @@ fn server(ui: &mut Ui, page: &mut Page, a: &mut ActionsCfg) {
     let shared = shown_model(page.ai.effective_model(), "not set yet");
     page.model(ui, &format!("Empty uses the model of the AI settings ({shared}). AI modes with their own model keep it."));
     field(ui, "Timeout", Some("The whole answer must arrive within this time."), page.err("actions.timeout_ms").as_deref(), |ui, e| {
-        let r = at(ui, "timeout_ms", |ui| number(ui, &mut a.timeout_ms, 1000, ACTIONS_MAX_TIMEOUT_MS, " ms", e));
+        let r = at(ui, "timeout_ms", |ui| number(ui, &mut a.timeout_ms, ACTIONS_TIMEOUT_MS, " ms", e));
         note(ui, "timeout_ms", &r);
     });
     field(ui, "Longest selection", Some("Longer selections are refused before anything is sent."), page.err("actions.max_chars").as_deref(), |ui, e| {
-        let r = at(ui, "max_chars", |ui| number(ui, &mut a.max_chars, 100, ACTIONS_MAX_CHARS, " chars", e));
+        let r = at(ui, "max_chars", |ui| number(ui, &mut a.max_chars, ACTIONS_CHARS, " chars", e));
         note(ui, "max_chars", &r);
     });
 }

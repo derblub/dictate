@@ -1764,28 +1764,121 @@ mod tests {
         assert_eq!(app.status, Status::Err("busy".into()));
     }
 
-    /// Whatever a number field can be set to, dictation takes: the lowest and the highest value of each.
+    /// Every number of the configuration at the lowest or at the highest value that dictation takes, found by asking its check.
+    fn numbers_at_their_limits(highest: bool) -> Vec<(String, Value)> {
+        let defaults = crate::config::Config::default().to_json();
+        let valid = |at: &str, v: &Value| {
+            let mut c = defaults.clone();
+            *c.pointer_mut(at).unwrap() = v.clone();
+            crate::config::Config::from_value(c).is_ok()
+        };
+        let mut found = vec![];
+        let mut open = vec![(String::new(), &defaults)];
+        while let Some((at, v)) = open.pop() {
+            if let Value::Object(m) = v {
+                open.extend(m.iter().map(|(k, v)| (format!("{at}/{k}"), v)));
+            } else if let Some(mut good) = v.as_u64() {
+                let mut refused = if highest { u64::from(u32::MAX) } else { 0 };
+                if valid(&at, &json!(refused)) {
+                    good = refused;
+                }
+                while good.abs_diff(refused) > 1 {
+                    let mid = good.min(refused) + good.abs_diff(refused) / 2;
+                    *(if valid(&at, &json!(mid)) { &mut good } else { &mut refused }) = mid;
+                }
+                assert!(good < u64::from(u32::MAX), "{at} has no upper limit");
+                found.push((at, json!(good)));
+            } else if v.is_number() {
+                let (end, beyond) = if highest { (1.0, 1.01) } else { (0.0, -0.01) };
+                assert!(valid(&at, &json!(end)) && !valid(&at, &json!(beyond)), "{at}");
+                found.push((at, json!(end)));
+            }
+        }
+        found
+    }
+
+    /// The fields offer exactly what dictation takes. A wider one would offer what is refused, and a narrower one would change a
+    /// valid number as soon as its page is drawn, which the next Apply saves.
     #[test]
-    fn number_fields_offer_nothing_that_dictation_refuses() {
-        let dir = TestDir::new("dictate-number-limits");
+    fn number_fields_offer_exactly_what_dictation_takes() {
         for highest in [false, true] {
+            let numbers = numbers_at_their_limits(highest);
+            let settings = serde_json::to_value(Settings::default()).unwrap();
+            // these have a field in this window; the others are only passed through
+            let fields = numbers.iter().filter(|(at, v)| {
+                settings.pointer(at).is_some() && v.is_u64() && !["/ai", "/actions", "/palette", "/diagnose"].iter().any(|p| at.starts_with(p))
+            });
+            let (dir, mut far) = (TestDir::new("dictate-number-limits"), settings.clone());
+            let fields: Vec<_> = fields.collect();
+            assert_eq!(fields.len(), 13, "{fields:?}");
+            for (at, _) in &fields {
+                *far.pointer_mut(at).unwrap() = if highest { json!(u32::MAX) } else { json!(0) };
+            }
             let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::General);
-            let mut s = serde_json::to_value(Settings::default()).unwrap();
-            let far = |v: &mut Value| *v = if highest { json!(4_000_000_000u32) } else { json!(0) };
-            let numbers = "threads max_gain_db step_ms commit_silence_ms max_phrase_ms idle_unload_s final_beam_size max_listen_s";
-            numbers.split(' ').for_each(|k| far(&mut s[k]));
-            for (section, k) in
-                [("typing", "delay_ms"), ("overlay", "max_width"), ("overlay", "bottom_margin"), ("history", "max_entries"), ("history", "retention_days")]
-            {
-                far(&mut s[section][k]);
+            app.set_loaded(serde_json::from_value(far).unwrap());
+            show_all_pages(&mut app);
+            let shown = app.edited.to_value(); // a field takes a value beyond its limits to the nearest one
+            for (at, v) in fields {
+                assert_eq!(shown.pointer(at), Some(v), "{at}");
             }
-            app.set_loaded(serde_json::from_value(s).unwrap());
-            for page in [pages::general::show, pages::audio::show, pages::model::show, pages::recognition::show, pages::overlay::show, pages::history::show] {
-                drawn(&mut app, page); // a field takes a value beyond its limits to the nearest one
+        }
+    }
+
+    fn show_all_pages(app: &mut App) {
+        for page in Page::ALL {
+            app.goto(page);
+            for _ in 0..2 {
+                let screen_rect = Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(860.0, 6000.0)));
+                let mut full = app.ctx.clone().run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| app.draw(ui));
+                full.textures_delta.clear();
             }
-            crate::config::Config::from_value(app.edited.to_value()).unwrap();
-            let limits = crate::config::MAX_PHRASE_RANGE;
-            assert_eq!(app.edited.max_phrase_ms, if highest { limits.1 } else { limits.0 });
+        }
+    }
+
+    /// Valid numbers at their limits stay as they are when all pages have been looked at and another setting is applied, without
+    /// the daemon (the window writes the file) and with it (the daemon merges what the window sends).
+    #[test]
+    fn looking_and_applying_changes_no_other_setting() {
+        use crate::config::Config;
+        for own in ["config.toml", "dictate.toml"] {
+            for highest in [false, true] {
+                let dir = TestDir::new("dictate-limits-apply");
+                let config = dir.join("config.toml");
+                let mut sections = std::collections::BTreeMap::<&str, String>::new();
+                let numbers = numbers_at_their_limits(highest);
+                for (at, v) in &numbers {
+                    let (section, key) = at[1..].split_once('/').unwrap_or(("", &at[1..]));
+                    *sections.entry(section).or_default() += &format!("{key} = {v}\n");
+                }
+                let mut text = if own == "config.toml" { String::new() } else { "schema_version = 2\n".into() };
+                for (section, lines) in &sections {
+                    // `dictate.toml` holds the settings of dictation only
+                    if own == "config.toml" || !["ai", "actions", "palette", "diagnose"].contains(section) {
+                        text += &if section.is_empty() { lines.clone() } else { format!("[{section}]\n{lines}") };
+                    }
+                }
+                std::fs::write(dir.join(own), text).unwrap();
+                let before = Config::load(Some(&config)).unwrap();
+                let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::General);
+                app.config_path = config.clone();
+                app.on_connected(false);
+                show_all_pages(&mut app);
+                assert!(!app.dirty(), "{own}: {:?}\n{:?}", app.saved, app.edited);
+
+                app.edited.typing.trailing_space ^= true;
+                let mut expected = before.clone();
+                expected.typing.trailing_space ^= true;
+                let r = app.edited.request(&app.saved);
+                assert_eq!(crate::config::merge_changes(&r["base"], &r["config"], before.to_json()), expected.to_json(), "{own}");
+                app.apply();
+                assert!(matches!(app.status, Status::Ok(_)), "{:?}", app.status);
+                let after = Config::load(Some(&config)).unwrap();
+                assert_eq!(after, expected, "{own}");
+                if own == "config.toml" {
+                    let json = after.to_json();
+                    numbers.iter().for_each(|(at, v)| assert_eq!(json.pointer(at), Some(v), "{at}"));
+                }
+            }
         }
     }
 

@@ -611,3 +611,9 @@ fn a_hidden_address_in_the_file_is_kept_and_not_shown() {
     assert_eq!(s.save(), [File::Ai], "{:?}", s.status);
     assert!(!std::fs::read_to_string(dir.join("ai.toml")).unwrap().contains("PRIVATE"));
 }
+
+/// The page AI alone, as in `dictate-text-settings`.
+#[test]
+fn the_timeout_at_its_limits_stays() {
+    crate::testing::numbers_at_their_limits_stay(TOOL, &TestDir::new("tool-state-limits"));
+}

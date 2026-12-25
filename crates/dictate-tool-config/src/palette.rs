@@ -50,11 +50,11 @@ pub const QUERY_PLACEHOLDER: &str = "{query}";
 /// At most this many `palette.project_roots` (every root costs `stat` calls at each check of the cache)
 pub const MAX_ROOTS: usize = 32;
 /// Range of `palette.project_depth`: 1 = repositories directly below the root, at most 4 levels
-pub const DEPTH_RANGE: (usize, usize) = (1, 4);
+pub const DEPTH_RANGE: (usize, usize) = dictate_ai_config::limits::PALETTE_DEPTH;
 /// Default of `palette.timeout_ms`: an intent is a short answer; a local model can need several seconds on its first load
 pub const DEFAULT_TIMEOUT_MS: u64 = 8000;
 /// Range of `palette.timeout_ms`
-pub const TIMEOUT_RANGE: (u64, u64) = (1000, 60_000);
+pub const TIMEOUT_RANGE: (u64, u64) = dictate_ai_config::limits::PALETTE_TIMEOUT_MS;
 /// At most this many entries in `palette.terminal`, `project_command`, `clipboard_command` and `emoji_command`
 pub const MAX_ARGV: usize = 32;
 /// At most this many bytes in one entry of those lists

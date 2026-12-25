@@ -125,7 +125,7 @@ impl Palette {
         page.model(ui, &format!("Empty uses the model of the AI settings ({shared})."));
         let about = "How long the AI may take to turn a line into a command.";
         field(ui, "Timeout", Some(about), page.err("palette.timeout_ms").as_deref(), |ui, e| {
-            let r = at(ui, "timeout_ms", |ui| number(ui, &mut p.timeout_ms, TIMEOUT_RANGE.0, TIMEOUT_RANGE.1, " ms", e));
+            let r = at(ui, "timeout_ms", |ui| number(ui, &mut p.timeout_ms, TIMEOUT_RANGE, " ms", e));
             note(ui, "timeout_ms", &r);
         });
         hint(ui, "Questions (?) and Explain clipboard are text actions: they keep the timeout and the length limit set there (dictate-actions settings).");

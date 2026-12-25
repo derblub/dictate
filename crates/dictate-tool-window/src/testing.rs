@@ -29,6 +29,7 @@
 use crate::form::Unit;
 use crate::window::{State, Status};
 use crate::Tool;
+use dictate_ai_config::AiCfg;
 use dictate_config_files::ConfigSet;
 use dictate_egui_kit::theme;
 use egui::{pos2, vec2, Rect};
@@ -101,6 +102,60 @@ impl Window {
     /// Everything that the page in view writes on the screen, in a window that is high enough to show all of it.
     pub fn drawn(&mut self) -> String {
         drawn(&mut self.0)
+    }
+}
+
+/// Every number of `tool` at the lowest and at the highest value that its program takes, in a `config.toml` in `dir`: looking at the
+/// pages changes none, and neither does saving another setting on each page (on the page of the tool its switch).
+pub fn numbers_at_their_limits_stay(tool: Tool, dir: &Path) {
+    /// The last value that is valid on the way from `v`, which is valid, to `end`.
+    fn limit(mut v: u64, end: u64, valid: &dyn Fn(u64) -> bool) -> u64 {
+        if valid(end) {
+            return end;
+        }
+        let mut refused = end;
+        while v.abs_diff(refused) > 1 {
+            let mid = v.min(refused) + v.abs_diff(refused) / 2;
+            *(if valid(mid) { &mut v } else { &mut refused }) = mid;
+        }
+        v
+    }
+    let section = tool.file.name().trim_end_matches(".toml");
+    for end in [0, u64::from(u32::MAX)] {
+        let timeout = limit(AiCfg::default().timeout_ms, end, &|v| AiCfg { timeout_ms: v, ..Default::default() }.check().is_ok());
+        let mut numbers = Vec::new();
+        if let Some(own) = tool.own.map(|page| page()) {
+            let all = own.defaults();
+            for (key, v) in all.iter().filter_map(|(k, v)| Some((k, v.as_u64()?))) {
+                let valid = |v: u64| own.check(&all.iter().map(|(k, x)| (k.clone(), if k == key { v.into() } else { x.clone() })).collect()).is_ok();
+                numbers.push((key.clone(), limit(v, end, &valid)));
+            }
+            assert!(!numbers.is_empty());
+        }
+        let lines: String = numbers.iter().map(|(k, v)| format!("{k} = {v}\n")).collect();
+        // a directory of its own: the lock files of the first run would mark the new files as lost
+        let config = dir.join(end.to_string()).join("config.toml");
+        std::fs::create_dir(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, format!("[ai]\ntimeout_ms = {timeout}\n[{section}]\n{lines}")).unwrap();
+        // once with the values in the old file, once with them in the new files
+        for formality in ["formal", "informal"] {
+            let mut w = Window::open(tool, &config);
+            w.drawn();
+            w.drawn_ai();
+            assert!(!w.dirty(), "looking at the pages changed a number: {numbers:?}, {timeout} became {:?}", w.0.form);
+            w.0.form.formality = formality.into();
+            let on = w.0.form.own.get("enabled").and_then(Value::as_bool);
+            if let Some(on) = on {
+                w.set("enabled", (!on).into());
+            }
+            w.save().unwrap();
+            let now = Window::open(tool, &config).0.form;
+            assert_eq!((now.timeout_ms, now.formality.as_str()), (timeout, formality));
+            assert_eq!(now.own.get("enabled").and_then(Value::as_bool), on.map(|on| !on));
+            for (key, v) in &numbers {
+                assert_eq!(now.own[key].as_u64(), Some(*v), "{key}");
+            }
+        }
     }
 }
 

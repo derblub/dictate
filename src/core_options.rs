@@ -115,7 +115,7 @@ mod tests {
     #[test]
     fn the_gain_limit_of_the_core_is_the_limit_of_the_configuration() {
         assert_eq!(crate::gain::MAX_GAIN_DB_LIMIT, crate::config::MAX_GAIN_DB_LIMIT);
-        assert_eq!(dictate_core::stream::MIN_MAX_PHRASE_MS, u64::from(crate::config::MAX_PHRASE_RANGE.0));
+        assert_eq!(dictate_core::stream::MIN_MAX_PHRASE_MS, crate::config::limits::MAX_PHRASE_MS.0);
     }
 
     /// Decision D12: the prompt of the German command words is off by default; on, German dictation passes it to the

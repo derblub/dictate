@@ -33,7 +33,9 @@ All notable changes to this project are documented here. The format follows
   Blocklist are marked now; before, only the line at the bottom told of them.
 - A message about refused settings calls the setting as the window does, such as "Terminal classes, entry 8: must not be empty", and no
   longer by the key of the file (`actions.terminal_classes[7]`).
-- "Longest phrase" takes only values from 2000 ms on, like dictation. Smaller ones could be chosen before and were then refused.
+- The settings windows no longer change a valid number on their own. Some fields of `dictate-settings` took less than dictation: a pause of
+  8000 ms in the file became 5000 ms as soon as the page was open, and the next Apply saved it. Every number field now takes exactly
+  what dictation and the tools take. "Longest phrase", which also offered values that were then refused, starts at 2000 ms.
 - The note on a model that does not fit the AI server is a whole sentence.
 - A line break no longer lands behind the line that follows it. Text through the field's input method and keys of the virtual
   keyboard have no common order, so a busy program could swap them, however quickly niri answered. A text with line breaks

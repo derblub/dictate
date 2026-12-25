@@ -193,3 +193,10 @@ fn every_setting_has_a_name() {
         assert_ne!(own.name(key), *key);
     }
 }
+
+/// The fields offer exactly what the program takes, so looking at a page never changes a valid number.
+#[test]
+fn numbers_at_their_limits_stay() {
+    let dir = TestDir::new("palette-settings-limits");
+    dictate_tool_window::testing::numbers_at_their_limits_stay(TOOL, &dir);
+}

@@ -49,7 +49,7 @@ use std::time::Instant;
 /// Settings of a dictation session. The caller builds them from its configuration (`dictate::core_options::session`);
 /// the core reads no configuration file and no environment. The streamer reads the passes, the phrase cutting, the gain,
 /// the blocklist and the prompt; [`crate::session::Session`] also reads the language, the length limit and the queue.
-/// Shortest `max_phrase_ms`. The configuration checks the same number (`dictate::config::MAX_PHRASE_RANGE`; a test in
+/// Shortest `max_phrase_ms`. The configuration checks the same number (`dictate::config::limits::MAX_PHRASE_MS`; a test in
 /// `dictate::core_options` keeps both equal).
 pub const MIN_MAX_PHRASE_MS: u64 = 2000;
 

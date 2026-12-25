@@ -24,6 +24,7 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
+use crate::config::limits;
 use crate::config::Region;
 use crate::gui::pages::model as model_page;
 use crate::gui::theme::*;
@@ -87,7 +88,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
     group(ui, "Typing", |ui| {
         field(ui, "Delay between keystrokes", Some("Raise it if an app drops characters."), e_delay.as_deref(), |ui, e| {
-            number(ui, &mut s.typing.delay_ms, 0, 500, " ms", e);
+            number(ui, &mut s.typing.delay_ms, limits::TYPING_DELAY_MS, " ms", e);
         });
         field(ui, "Space after each dictation", None, None, |ui, _| {
             toggle(ui, &mut s.typing.trailing_space, "Add a space", "No space");
