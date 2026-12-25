@@ -64,7 +64,7 @@ window-rule {
 
 // Einstellungsfenster (Mod+Ctrl+Shift+E, W7): schwebend wie ein Dialog statt als Spalte zwischen den Fenstern, in
 // seiner eigenen Größe (dictate-settings öffnet mit 1180×860, mindestens 820×560); die app_id setzt
-// `src/bin/dictate-settings.rs` (`with_app_id`). Ecken wie die Panels (12, W6 Lesart L42): egui zeichnet eine eckige
+// `crates/dictate-settings/src/main.rs` (`with_app_id`). Ecken wie die Panels (12, W6 Lesart L42): egui zeichnet eine eckige
 // Fläche, niri rundet und schneidet sie zu; nur zusammen mit einem dictate-settings ab W6 installieren
 window-rule {
     match app-id="^dictate-settings$"
