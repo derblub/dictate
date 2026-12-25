@@ -68,6 +68,8 @@ pub struct Reveal {
     refused: bool,
     /// The refused field was shown last, not the focus
     at_error: bool,
+    /// What was shown last was still in view in the last frame. Otherwise the user has scrolled away from it.
+    in_view: bool,
 }
 
 impl Reveal {
@@ -77,26 +79,27 @@ impl Reveal {
     }
 
     /// Call it inside the scroll area, after its content. `bar` is the height of what stands below the page. When that grows, it
-    /// must not cover what was in view.
+    /// must not cover what was in view, and nothing else moves the page.
     pub fn show(&mut self, ui: &Ui, bar: f32) {
         let error = ui.data_mut(|d| d.remove_temp::<Option<Rect>>(mark()).flatten());
         let focus = ui.memory(|m| m.focused());
         let grown = bar > std::mem::replace(&mut self.bar, bar) + 0.5;
         let moved = std::mem::replace(&mut self.focus, focus) != focus;
-        if std::mem::take(&mut self.refused) {
+        let refused = std::mem::take(&mut self.refused);
+        if refused {
             self.at_error = error.is_some();
         } else if moved {
             self.at_error = false;
-        } else if !grown {
-            return;
         }
-        let rect = match error.filter(|_| self.at_error) {
+        let error = error.filter(|_| self.at_error);
+        let shown = error.or_else(|| focus.and_then(|id| on_page(ui, id)));
+        let was_in_view = std::mem::replace(&mut self.in_view, shown.is_some_and(|r| ui.clip_rect().y_range().contains(r.center().y)));
+        let Some(shown) = shown.filter(|_| refused || moved || grown && was_in_view) else { return };
+        let rect = match error {
             Some(r) => Rect::from_min_max(r.min - vec2(0.0, AROUND_FOCUS), r.max + vec2(0.0, BELOW_ERROR)),
-            None => match focus.and_then(|id| on_page(ui, id)) {
-                Some(r) => r.expand(AROUND_FOCUS),
-                None => return,
-            },
+            None => shown.expand(AROUND_FOCUS),
         };
+        self.in_view = true;
         ui.scroll_to_rect_animation(rect, None, ScrollAnimation::none());
     }
 }
@@ -170,6 +173,22 @@ mod tests {
             self.settle();
         }
 
+        /// Turns the wheel over the page, up with a positive `by`.
+        fn scroll(&mut self, by: f32) {
+            let phase = egui::TouchPhase::Move;
+            self.frame(vec![Event::PointerMoved(pos2(300.0, 60.0))]);
+            self.frame(vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, by),
+                modifiers: Default::default(),
+                phase,
+                source: egui::MouseWheelSource::Wheel,
+            }]);
+            for _ in 0..60 {
+                self.frame(vec![]);
+            }
+        }
+
         /// The focus moves with one frame, the page after it.
         fn settle(&mut self) {
             for _ in 0..4 {
@@ -223,6 +242,36 @@ mod tests {
         w.bar = 260.0;
         w.settle();
         assert!(w.in_view(5));
+    }
+
+    /// The user reads another part of the page while the bar gets higher: the page stays where it is, for the refused field and
+    /// for the focus.
+    #[test]
+    fn a_growing_bar_does_not_pull_the_page_back() {
+        for refused in [true, false] {
+            let mut w = Window::new();
+            if refused {
+                w.bad = Some(30);
+                w.page.refused();
+            } else {
+                w.fields[30].request_focus();
+            }
+            w.settle();
+            assert!(w.in_view(30));
+            w.scroll(2000.0);
+            let top = w.offset;
+            assert!(!w.in_view(30));
+            w.bar = 200.0;
+            w.settle();
+            assert_eq!(w.offset, top, "refused: {refused}");
+            // back at the field, the bar must not cover it again
+            w.scroll(-2000.0);
+            w.fields[39].request_focus();
+            w.settle();
+            w.bar = 260.0;
+            w.settle();
+            assert!(w.in_view(39));
+        }
     }
 
     #[test]

@@ -111,11 +111,12 @@ mod tests {
         assert_eq!(service_session(&Config { max_listen_s: 0, ..Config::default() }, None).queue_ms, u64::MAX);
     }
 
-    /// The core keeps its own copy of the gain limit (it reads no configuration); both must stay the same number.
+    /// The core keeps its own copy of these limits (it reads no configuration); both must stay the same number.
     #[test]
-    fn the_gain_limit_of_the_core_is_the_limit_of_the_configuration() {
+    fn the_limits_of_the_core_are_the_limits_of_the_configuration() {
         assert_eq!(crate::gain::MAX_GAIN_DB_LIMIT, crate::config::MAX_GAIN_DB_LIMIT);
         assert_eq!(dictate_core::stream::MIN_MAX_PHRASE_MS, crate::config::limits::MAX_PHRASE_MS.0);
+        assert_eq!(dictate_core::stream::MIN_STEP_MS, crate::config::limits::STEP_MS.0);
     }
 
     /// Decision D12: the prompt of the German command words is off by default; on, German dictation passes it to the

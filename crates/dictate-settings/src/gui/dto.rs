@@ -35,14 +35,9 @@ pub mod pairs {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
     use std::collections::BTreeMap;
 
+    /// A pair without a name goes along: dictation refuses it, and the window marks the row.
     pub fn serialize<S: Serializer>(v: &[(String, String)], s: S) -> Result<S::Ok, S::Error> {
-        let mut m = BTreeMap::new();
-        for (k, val) in v {
-            if !k.trim().is_empty() {
-                m.insert(k.clone(), val.clone());
-            }
-        }
-        m.serialize(s)
+        v.iter().map(|(k, val)| (k, val)).collect::<BTreeMap<_, _>>().serialize(s)
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(String, String)>, D::Error> {

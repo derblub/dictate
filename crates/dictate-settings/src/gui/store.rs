@@ -71,8 +71,13 @@ pub fn save(path: &Path, from: Option<&Path>, saved: &Settings, s: &Settings) ->
     let gone = from.filter(|f| std::fs::symlink_metadata(f).is_err());
     let cfg = match gone {
         Some(f) if f != path => {
-            let e = "is gone, nothing saved. Put it back, or open this window again to start from the files that are there";
-            return Err(other(format!("{} {e}", f.display())));
+            // once a program has written it, the old file does not step in when the window is opened again either
+            let set = crate::config::ConfigSet::of(path);
+            let or = match set.dictation_is_lost() {
+                Some(lock) => format!("delete {} too and open this window again to use {} with its old values", lock.display(), path.display()),
+                None => "open this window again to start from the files that are there".into(),
+            };
+            return Err(other(format!("{} is gone, nothing saved. Put it back, or {or}", f.display())));
         }
         // the whole state of the window: the file held more than the last change
         Some(_) if source(path).is_none() => {

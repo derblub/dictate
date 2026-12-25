@@ -887,11 +887,12 @@ impl Config {
     }
 
     /// Lädt die Datei; fehlt sie, gelten die Defaults. `path = None` nimmt den Standardpfad. The new files next to it take
-    /// the place of their sections ([`ConfigSet`]); the file of a tool is not read here, its section has the defaults then.
+    /// the place of their sections ([`ConfigSet`]); the file of a tool is not read here, its section has the defaults then. A
+    /// `dictate.toml` that a program has written and that is gone is an error: the old file holds what the user has replaced.
     pub fn load(path: Option<&Path>) -> Result<Config> {
         let p = path.map(Path::to_path_buf).unwrap_or_else(Config::default_path);
         // Fehlt eine ausdrücklich angegebene Datei, ist das ein Fehler
-        if path.is_some() && !ConfigSet::of(&p).has(File::Dictate) {
+        if path.is_some() && !ConfigSet::of(&p).has(File::Dictate) && !ConfigSet::of(&p).lost(File::Dictate) {
             std::fs::metadata(&p).with_context(|| format!("reading {}", p.display()))?;
         }
         Config::load_or_default(&p)
@@ -904,7 +905,8 @@ impl Config {
 
     /// The configuration of `set`, with `text` in the place of the file of dictation if there is one.
     fn from_set(set: &ConfigSet, text: Option<&str>) -> Result<Config> {
-        if text.is_none() && !set.has(File::Dictate) && !SECTIONS.iter().any(|f| set.has(*f) || set.lost(*f)) {
+        let own_files = [File::Dictate].into_iter().chain(SECTIONS);
+        if text.is_none() && !own_files.into_iter().any(|f| set.has(f) || set.lost(f)) {
             // nobody has new files: read the old one as ever, with the same messages
             return match std::fs::read_to_string(set.base()) {
                 Ok(s) => Config::from_toml(&s).with_context(|| format!("parsing {}", set.base().display())),
@@ -1511,6 +1513,7 @@ impl Config {
     pub fn save_changes(self, before: &Config, path: &Path) -> Result<Config> {
         let set = ConfigSet::of(path);
         let own_file = set.has(File::Dictate);
+        Config::not_lost(&set)?;
         if !own_file && std::fs::metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
             self.save(path)?;
             return Ok(self);
@@ -1528,9 +1531,18 @@ impl Config {
     /// `dictate.toml` exists, only that file is written; the settings of the tools are never written to it.
     pub fn save(&self, path: &Path) -> Result<()> {
         let set = ConfigSet::of(path);
+        Config::not_lost(&set)?;
         // before the content is read, so that no two writers mix their files
         let lock = set.has(File::Dictate).then(|| set.lock(File::Dictate)).transpose().map_err(anyhow::Error::msg)?;
         self.save_locked(path, &set, lock)
+    }
+
+    /// A lost `dictate.toml` is no reason to write the old file again.
+    fn not_lost(set: &ConfigSet) -> Result<()> {
+        match set.lost(File::Dictate) {
+            true => Err(anyhow::anyhow!(set.why_lost(File::Dictate))),
+            false => Ok(()),
+        }
     }
 
     /// `lock`: the one of `dictate.toml`, `None` as long as the old file is the one to write.
@@ -3350,5 +3362,27 @@ format_numbers = \"yes\"
         assert_eq!(switched.validate_save(Some(&with_parakeet)).is_ok(), onnx_available());
         // Clearing back to the global model is always accepted.
         plain.validate_save(Some(&with_parakeet)).unwrap();
+    }
+
+    /// Dictation does not start with the old values, and no save puts them in the place of the new ones.
+    #[test]
+    fn a_lost_dictate_file_stops_dictation() {
+        let dir = TestDir::new("config-lost-dictate");
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "threads = 3\n[features]\nhistory = true\n").unwrap();
+        ConfigSet::of(&path).update(File::Dictate, |_| Ok(()), |_| Ok(())).unwrap();
+        let c = Config::load(Some(&path)).unwrap();
+        std::fs::remove_file(dir.join("dictate.toml")).unwrap();
+        let names = || std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect::<std::collections::BTreeSet<_>>();
+        for old_there in [true, false] {
+            if !old_there {
+                std::fs::remove_file(&path).unwrap();
+            }
+            let before = names();
+            for e in [Config::load(Some(&path)).unwrap_err(), c.save(&path).unwrap_err(), c.clone().save_changes(&c, &path).unwrap_err()] {
+                assert!(format!("{e:#}").contains("dictate.toml is missing. Put it back, or delete"), "{e:#}");
+            }
+            assert_eq!(names(), before, "nothing is written");
+        }
     }
 }

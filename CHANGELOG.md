@@ -37,6 +37,12 @@ All notable changes to this project are documented here. The format follows
   8000 ms in the file became 5000 ms as soon as the page was open, and the next Apply saved it. Every number field now takes exactly
   what dictation and the tools take. "Longest phrase", which also offered values that were then refused, starts at 2000 ms.
 - The note on a model that does not fit the AI server is a whole sentence.
+- A settings window that opens while the settings cannot be read (a mistake in the file, a missing file) says so and lets nothing be changed. Before,
+  it showed the defaults, and adding a term after the file was corrected replaced the whole list in it, just as with the blocklist and the profiles.
+- A replacement without a search text is refused with its place in the list. Before, the settings window dropped it silently.
+- When the bar with Apply grows, the page stays where you have scrolled to.
+- A `dictate.toml` that dictation has written and that is gone later never brings the old values of `config.toml` back, for example a history
+  that you have switched off since. Dictation does not start then, and the text actions stop; the message names the file and the two ways out.
 - A line break no longer lands behind the line that follows it. Text through the field's input method and keys of the virtual
   keyboard have no common order, so a busy program could swap them, however quickly niri answered. A text with line breaks
   now takes one way as a whole. Fields with an input method get it in one piece, line breaks included, so the clipboard stays
