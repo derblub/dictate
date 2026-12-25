@@ -79,7 +79,7 @@ pub const RUN_MAX: Duration = Duration::from_secs(2);
 pub const OFF_PREFIX: &str = "The command palette is off";
 /// Meldung, wenn `dictate-palette` fehlt (seit Block 10c-2 spricht das Panel das Programm direkt an, nicht den Daemon)
 pub const DAEMON_DOWN: &str = "The command palette program is not running";
-const DAEMON_DOWN_BODY: &str = "Start it with: systemctl --user start dictate-palette.socket";
+const DAEMON_DOWN_BODY: &str = "Start it with: systemctl --user enable --now dictate-palette.socket";
 const RETRY_AI: &str = "Edit the input, or press Enter to try again.";
 
 /// Ein Fehler im Panel: Titel, optional eine graue Zeile darunter; `neutral` = nicht rot (Palette aus)
@@ -470,10 +470,10 @@ impl CmdPal {
                     self.prefs.update(v);
                     self.sel = (!self.cands.is_empty()).then_some(0);
                 }
-                None => self.err = Some(Problem::new("dictate sent an invalid answer", None)),
+                None => self.err = Some(Problem::new("dictate-palette sent an invalid answer", None)),
             },
             Err(CallErr::DaemonDown) => self.err = Some(Problem::new(DAEMON_DOWN, Some(DAEMON_DOWN_BODY))),
-            Err(CallErr::Timeout) => self.err = Some(Problem::new("No answer from dictate", Some("Type to try again."))),
+            Err(CallErr::Timeout) => self.err = Some(Problem::new("No answer from dictate-palette", Some("Type to try again."))),
             Err(CallErr::Failed(m)) => {
                 let neutral = m.starts_with(OFF_PREFIX);
                 self.err = Some(Problem { title: m, body: None, neutral });
@@ -572,7 +572,7 @@ impl CmdPal {
                     // die Liste wechselt unter dem Finger: ein schnelles zweites Return führt nicht sofort aus
                     self.gate.changed(now);
                 }
-                None => self.ask_err = Some(Problem::new("dictate sent an invalid answer", Some(RETRY_AI))),
+                None => self.ask_err = Some(Problem::new("dictate-palette sent an invalid answer", Some(RETRY_AI))),
             },
             Err(CallErr::DaemonDown) => self.ask_err = Some(Problem::new(DAEMON_DOWN, Some(DAEMON_DOWN_BODY))),
             Err(CallErr::Timeout) => self.ask_err = Some(Problem::new("No answer from the AI", Some(RETRY_AI))),

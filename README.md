@@ -1144,7 +1144,8 @@ package and version you run (`dictate --version`).
   telemetry and no update check.
 - The default AI server is a local Ollama; a cloud provider is used only if you choose one, with your own key.
   Dictation post-processing (`features.ai`), text actions and the diagnosis are off by default; the command palette is
-  on, and asks the configured model only on request.
+  on, and asks the configured model only on request. The settings windows of the tools ask your provider for its list of models only when you
+  open that list, and a provider in the cloud only while one of these uses AI. The button Test there sends its sample text when you press it.
 - Text actions, palette input and the diagnosis report pass a secrets filter before a cloud request (private keys, API
   keys and tokens of known providers, JWTs, `Authorization` headers, passwords in URLs and assignments, random-looking
   tokens, possible passwords and passphrases). Text actions, the palette's clipboard explanation and the diagnosis show

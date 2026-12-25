@@ -182,6 +182,7 @@ fn modes_hint(ai: &AiCfg) -> String {
     let modes = || ai.modes.iter().filter(|(k, p)| !k.trim().is_empty() && !p.trim().is_empty());
     let mut out = match modes().filter(|(k, p)| !covered_mode(k, p)).count() {
         0 => "There are no AI modes yet. Add them in the AI settings.".to_string(),
+        1 => "The mode from the AI settings on the key 1, with its own prompt and model. It replaces the selection.".to_string(),
         n => format!("The {n} modes from the AI settings on the keys 1 to {}, with their own prompts and models. They replace the selection.", n.min(9)),
     };
     for (k, _) in modes().filter(|(k, p)| covered_mode(k, p)) {

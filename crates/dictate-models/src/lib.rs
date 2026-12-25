@@ -394,7 +394,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         vram_mib: None,
         license: "MIT",
         attribution: "Silero Team; GGML conversion by ggml-org",
-        note: "Silero voice activity detection (needed next to every Whisper model).",
+        note: "Silero voice activity detection (needed next to every speech model).",
     },
     CatalogEntry {
         id: PARAKEET_INT8_ID,

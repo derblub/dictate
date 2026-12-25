@@ -47,6 +47,7 @@ Command palette for dictate. Started by dictate-palette.socket; the overlay and 
 `open` is the shortcut: it asks the overlay to show the palette.";
 
 fn main() -> ExitCode {
+    dictate_socket::no_core_dump();
     dictate_guard::panic_report::install();
     if let Some(code) = dictate_socket::settings_window::take_over("dictate-palette", USAGE) {
         return code;

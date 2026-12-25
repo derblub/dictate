@@ -169,7 +169,7 @@ def handle_cmd(conn, req):
                 "catalog": [
                     {"id": "silero-v5.1.2", "url": "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin",
                      "sha256": "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf", "size": 885098,
-                     "note": "Silero voice activity detection (needed next to every Whisper model)."}]}
+                     "note": "Silero voice activity detection (needed next to every speech model)."}]}
     if cmd == "list_models":
         return {"ok": True,
                 "installed": [{"file": "ggml-large-v3-turbo-q5_0.bin", "size": 574041195}, {"file": "ggml-silero-v5.1.2.bin", "size": 885098}],
@@ -185,10 +185,13 @@ def handle_cmd(conn, req):
         n = len(history)
         history[:] = [e for e in history if e["id"] != req.get("id")]
         return {"ok": True, "deleted": len(history) != n}
+    if cmd == "history_clear" and os.environ.get("MOCK_CLEAR_FAILS"):
+        return {"ok": False, "error": "removing history.jsonl: Permission denied (os error 13)"}
     if cmd == "history_clear":
         history.clear()
         return {"ok": True}
     if cmd == "ai_models":
+        log({"cmd": cmd})
         return {"ok": True, "models": [{"name": "qwen2.5:7b-instruct"}, {"name": "llama3.1:8b"}, {"name": "gemma2:9b"}]}
     if cmd == "ai_test":
         # the text is what the user typed: not into the log

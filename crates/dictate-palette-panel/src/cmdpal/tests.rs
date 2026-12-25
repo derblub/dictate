@@ -424,10 +424,10 @@ fn errors_of_the_ai_and_of_the_daemon() {
     assert!(!t.p.enter_asks(), "no AI while an error stands");
     let seq = last_seq(&t.type_text("xy"));
     t.p.resolve_reply(g, seq, Err(CallErr::Timeout), t.now);
-    assert_eq!(t.p.err.as_ref().unwrap().title, "No answer from dictate");
+    assert_eq!(t.p.err.as_ref().unwrap().title, "No answer from dictate-palette");
     let seq = last_seq(&t.type_text("xyz"));
     t.p.resolve_reply(g, seq, Ok(&json!({"ok": true})), t.now);
-    assert_eq!(t.p.err.as_ref().unwrap().title, "dictate sent an invalid answer");
+    assert_eq!(t.p.err.as_ref().unwrap().title, "dictate-palette sent an invalid answer");
 }
 
 /// Review of PR 110, finding 4: each opening is a new process, so the inputs of earlier windows come from the overlay

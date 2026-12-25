@@ -1283,7 +1283,7 @@ fn model_intents_without_a_target_give_one_candidate() {
     assert_eq!((t.target_id.as_str(), t.class), ("explain", Class::Ai));
     assert!(t.display.ends_with("· Text action"), "{}", t.display);
     assert_eq!(one(Intent::ExplainClipboard {}).target_id, "explain_clipboard");
-    assert_eq!(one(Intent::DictateSettings { page: Some(SettingsPage::Ai) }).display, "Dictate settings › Ai");
+    assert_eq!(one(Intent::DictateSettings { page: Some(SettingsPage::Ai) }).display, "Dictate settings › AI");
     assert_eq!(one(Intent::PreviousWorkspace {}).intent, Intent::PreviousWorkspace {});
     assert_eq!(one(Intent::PreviousWorkspace {}).target_id, "previous_workspace");
 }

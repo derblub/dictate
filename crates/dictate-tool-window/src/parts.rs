@@ -72,8 +72,22 @@ pub fn shown_model<'a>(model: &'a str, empty: &'a str) -> &'a str {
     }
 }
 
-/// Text field for a model, next to it the list of the provider and, with `refresh`, the button that asks for it again.
-pub fn model_field(ui: &mut Ui, id: &str, model: &mut String, empty: &str, list: &Result<Vec<String>, String>, error: bool, refresh: Option<&mut bool>) {
+/// The models that the provider offers. Asking for them sends the API key to the provider, so it happens only on request of the
+/// user (the list is opened, or "Refresh") and, for a server on another machine, only while something uses AI.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Models {
+    #[default]
+    NotAsked,
+    /// Nothing uses AI, so nothing was asked
+    AiOff,
+    Loading,
+    Loaded(Vec<String>),
+    Failed(String),
+}
+
+/// Text field for a model, next to it the list of the provider and, with `refresh`, the button that asks for it again. `ask` is set when
+/// the user opens a list that is not there yet, or wants it again.
+pub fn model_field(ui: &mut Ui, id: &str, model: &mut String, empty: &str, list: &Models, error: bool, refresh: bool, ask: &mut bool) {
     at(ui, id, |ui| {
         // a list does not wrap by itself and would make the page wider than a narrow window
         let stacked = ui.available_width() < 280.0 + 200.0 + 40.0;
@@ -83,18 +97,51 @@ pub fn model_field(ui: &mut Ui, id: &str, model: &mut String, empty: &str, list:
             if stacked {
                 ui.end_row();
             }
-            if let Some(list) = list.as_ref().ok().filter(|l| !l.is_empty()) {
-                let options: Vec<(String, String)> = list.iter().map(|m| (m.clone(), m.clone())).collect();
-                let mut pick = String::new();
-                if combo(ui, "pick", &mut pick, &options, 200.0, false) {
-                    *model = pick;
-                }
+            if let Some(pick) = model_list(ui, id, list, ask) {
+                *model = pick;
             }
-            if let Some(refresh) = refresh {
-                *refresh |= link_button(ui, "Refresh").clicked();
+            if refresh {
+                *ask |= link_button(ui, "Refresh").clicked();
             }
         });
     });
+}
+
+/// The list itself. Returns what the user has chosen.
+fn model_list(ui: &mut Ui, id: &str, list: &Models, ask: &mut bool) -> Option<String> {
+    let was_open = ui.id().with("model-list-open");
+    let mut pick = None;
+    let r = ui
+        .scope(|ui| {
+            ui.spacing_mut().button_padding = egui::vec2(16.0, 10.0);
+            egui::ComboBox::from_id_salt("pick").width(200.0).selected_text(body("Choose…")).show_ui(ui, |ui| {
+                ui.spacing_mut().button_padding = egui::vec2(12.0, 6.0);
+                let mut say = |m: &str| {
+                    ui.set_max_width(320.0);
+                    hint(ui, m);
+                };
+                match list {
+                    Models::NotAsked | Models::Loading => say("Loading…"),
+                    Models::AiOff => say("AI is off, so the provider is not asked for its models. Turn AI on first, or type the name."),
+                    Models::Failed(m) => say(&format!("Model list unavailable: {m}")),
+                    Models::Loaded(names) if names.is_empty() => say("The provider names no models."),
+                    Models::Loaded(names) => {
+                        for name in names {
+                            if ui.selectable_label(false, body(name)).clicked() {
+                                pick = Some(name.clone());
+                            }
+                        }
+                    }
+                }
+            })
+        })
+        .inner;
+    note(ui, &format!("{id}.list"), &r.response);
+    // the content is drawn only while the list is open
+    let open = r.inner.is_some();
+    let before = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<bool>(was_open), open));
+    *ask |= open && !before && !matches!(list, Models::Loaded(_) | Models::Loading);
+    pick
 }
 
 /// The fixed rule in front of every prompt (`INPUT_GUARD`): `what` says what it is for, its wording comes on request.

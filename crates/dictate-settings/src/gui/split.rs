@@ -122,7 +122,7 @@ impl App {
         self.split = match plan.apply() {
             Ok(Some(done)) => {
                 let names: Vec<&str> = done.written.iter().map(|f| f.name()).collect();
-                Split::Done(format!("Written: {}. To go back, run `dictate config migrate --rollback` in a terminal.", names.join(", ")))
+                Split::Done(format!("Written: {}. To go back, run dictate config migrate --rollback in a terminal.", names.join(", ")))
             }
             Ok(None) => Split::Closed,
             Err(why) => Split::Refused(why),

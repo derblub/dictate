@@ -31,7 +31,7 @@ use crate::file::{self, Files, Known, SaveError};
 use crate::form::{Form, Unit};
 use crate::net::{Msg, Net};
 use crate::own::{Answers, Own, Page};
-use crate::parts::note;
+use crate::parts::{note, Models};
 use crate::{ai_page, Tool};
 use dictate_ai_config::{field_label, is_key_path};
 use dictate_config_files::{ConfigSet, File, OLD_NAME};
@@ -138,7 +138,11 @@ pub struct State {
     /// Field and message of the last refused save
     error: Option<(String, String)>,
     pub status: Status,
-    pub models: Result<Vec<String>, String>,
+    pub models: Models,
+    /// Number of the last request for `models`; the answer to an older one may come from another server
+    asked: u64,
+    /// Something that uses AI is switched on ([`file::Disk::uses_ai`])
+    uses_ai: bool,
     pub test: Test,
     pub answers: Answers,
 }
@@ -162,7 +166,9 @@ impl State {
             loaded: false,
             error: None,
             status: Status::None,
-            models: Err(String::new()),
+            models: Models::NotAsked,
+            asked: 0,
+            uses_ai: false,
             test: Test::default(),
             answers: Answers::new(),
         };
@@ -173,7 +179,10 @@ impl State {
     /// Reads the files again. What the user has not touched follows them, the rest stays as typed ([`Form::follow`]).
     pub fn read(&mut self) {
         match file::load(&self.set, self.tool.file, self.own.as_deref_mut()) {
-            Err(e) => self.unreadable = Some(e),
+            Err(e) => {
+                self.unreadable = Some(e);
+                self.uses_ai = false;
+            }
             Ok(mut disk) => {
                 self.unreadable = None;
                 let own = self.tool.file;
@@ -194,11 +203,17 @@ impl State {
                     }
                 }
                 self.others = disk.others;
+                self.uses_ai = disk.uses_ai;
                 if self.loaded {
                     self.form.follow(&self.base, &disk.form, &mut self.conflicts);
                 } else {
                     self.form = disk.form.clone();
                     self.loaded = true;
+                }
+                let server = |f: &Form| (f.cfg().resolved(), f.api_key_file.clone());
+                if server(&self.base) != server(&disk.form) {
+                    // the list of another server
+                    self.models = Models::NotAsked;
                 }
                 self.base = disk.form;
             }
@@ -343,6 +358,7 @@ impl State {
             model: &mut form.own_model,
             ai,
             models: &self.models,
+            ask_models: false,
             error: self.error.as_ref(),
             open_ai: false,
             call: None,
@@ -350,6 +366,7 @@ impl State {
         };
         own.show(ui, &mut page);
         let (open_ai, call) = (page.open_ai, page.call);
+        ask.models |= page.ask_models;
         if open_ai {
             self.tab = Tab::Ai;
         }
@@ -367,9 +384,19 @@ impl State {
         }
     }
 
+    /// The user wants the list of models. Whether the provider may be asked: a server on this machine always, another one only while
+    /// something uses AI.
+    fn ask_models(&mut self) -> bool {
+        let may = self.loaded && (self.uses_ai || !self.base.cfg().is_cloud());
+        self.models = if may { Models::Loading } else { Models::AiOff };
+        self.asked += 1;
+        may
+    }
+
     pub fn take_in(&mut self, m: Msg) {
         match m {
-            Msg::Models(r) => self.models = r,
+            Msg::Models(n, r) if n == self.asked && self.models == Models::Loading => self.models = r.map_or_else(Models::Failed, Models::Loaded),
+            Msg::Models(..) => {}
             Msg::Test(r) => {
                 self.test.busy = false;
                 self.test.output = Some(r);
@@ -408,7 +435,6 @@ impl App {
             .collect();
         let (tx, rx) = channel();
         let net = Net { ctx: ctx.clone(), tx, set: set.clone() };
-        net.models();
         App { state: State::new(tool, set), net, rx, watches, theme, bar_height: 80.0, reveal: Reveal::default() }
     }
 
@@ -421,9 +447,6 @@ impl App {
             // also after the file of the tool: dictation takes the old section for the tool as long as it knows of no other file, and
             // a mistake there keeps `dictate-settings` from saving anything
             self.net.reload();
-        }
-        if written.contains(&File::Ai) {
-            self.net.models();
         }
     }
 
@@ -452,8 +475,8 @@ impl App {
         }
         let mut ask = Requests::default();
         self.state.page(ui, &mut ask);
-        if ask.models {
-            self.net.models();
+        if ask.models && self.state.ask_models() {
+            self.net.models(self.state.asked);
         }
         if let Some(cmd) = ask.call {
             self.net.call(self.state.tool.program, cmd);

@@ -58,6 +58,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     });
     if !app.edited.features.history {
         if app.online {
+            history_error(app, ui);
             history_clear_row(app, ui);
         }
         return;
@@ -99,7 +100,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.add_space(8.0);
         history_clear_row(app, ui);
         ui.add_space(8.0);
-        if app.history.is_empty() {
+        history_error(app, ui);
+        if app.history.is_empty() && app.history_error.is_none() {
             ui.label(secondary(if app.history_query.trim().is_empty() { "Nothing here yet." } else { "No matches." }));
         }
         let mut copy = None;
@@ -138,6 +140,14 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             app.net.request(Tag::HistoryDelete, json!({"cmd":"history_delete","id":id}));
         }
     });
+}
+
+fn history_error(app: &App, ui: &mut Ui) {
+    if let Some(m) = &app.history_error {
+        let r = ui.add(egui::Label::new(text(m, Size::Small, egui::FontFamily::Proportional, th().error)).wrap());
+        layout_log::note(ui, || "history.error".into(), &r);
+        ui.add_space(8.0);
+    }
 }
 
 /// „Clear history“ mit Bestätigung und „Reload“

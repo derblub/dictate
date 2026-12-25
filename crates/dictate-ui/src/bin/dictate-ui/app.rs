@@ -1354,7 +1354,9 @@ fn apply_link(this: &Shared, effects: Vec<crate::ui::panel_link::Effect>) {
                     }
                 }
                 E::Settings => {
-                    open_settings(&a.programs, "actions");
+                    if !open_settings(&a.programs, "actions") {
+                        notices.push(("Cannot open the settings: dictate-settings is not installed".into(), NoticeKind::Error));
+                    }
                 }
                 E::StartRead { id, pid } => crate::panel_link::start_read(
                     id,

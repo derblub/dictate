@@ -255,6 +255,10 @@ struct Window {
     time: f64,
     frame: String,
     commands: Vec<egui::OutputCommand>,
+    /// The list beside the first field of a model
+    list: Option<Rect>,
+    /// The page has asked for the models
+    asked: bool,
 }
 
 impl Window {
@@ -262,33 +266,41 @@ impl Window {
         let ctx = egui::Context::default();
         let _theme = theme::Live::start(&ctx);
         ctx.enable_accesskit();
-        let mut w = Window { ctx, _theme, time: 0.0, frame: String::new(), commands: vec![] };
+        let mut w = Window { ctx, _theme, time: 0.0, frame: String::new(), commands: vec![], list: None, asked: false };
         w.frame(s, vec![]);
         w.frame(s, vec![]);
         w
     }
 
     fn frame(&mut self, s: &mut State, events: Vec<egui::Event>) {
-        fn collect(shape: &egui::Shape, field: &mut Option<Rect>, out: &mut String) {
+        fn collect(shape: &egui::Shape, field: &mut Option<Rect>, list: &mut Option<Rect>, out: &mut String) {
             match shape {
                 egui::Shape::Text(t) => {
                     *out += &format!("{}\n", t.galley.text());
                     if t.galley.text() == "API key file" {
                         *field = Some(t.visual_bounding_rect());
                     }
+                    if t.galley.text() == "Choose…" {
+                        list.get_or_insert(t.visual_bounding_rect());
+                    }
                 }
-                egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, field, out)),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, field, list, out)),
                 _ => {}
             }
         }
         self.time += 1.5; // what stays that long is a step for undo
         let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(860.0, 6000.0)));
         let input = egui::RawInput { screen_rect, time: Some(self.time), events, focused: true, ..Default::default() };
-        let mut full = self.ctx.clone().run_ui(input, |ui| ai_page::show(s, ui, &mut Requests::default()));
+        let mut full = self.ctx.clone().run_ui(input, |ui| {
+            let mut ask = Requests::default();
+            ai_page::show(s, ui, &mut ask);
+            self.asked |= ask.models;
+        });
         full.textures_delta.clear();
         let mut label = None;
+        self.list = None;
         self.frame.clear();
-        full.shapes.iter().for_each(|c| collect(&c.shape, &mut label, &mut self.frame));
+        full.shapes.iter().for_each(|c| collect(&c.shape, &mut label, &mut self.list, &mut self.frame));
         self.frame += &format!("{:?}\n{:?}\n", full.platform_output.events, full.platform_output.accesskit_update);
         self.commands = full.platform_output.commands;
         self.ctx.data_mut(|d| d.insert_temp(egui::Id::NULL, label.unwrap()));
@@ -297,7 +309,10 @@ impl Window {
     /// Clicks into the field of the key file, which is below its label.
     fn click(&mut self, s: &mut State) {
         let label: Rect = self.ctx.data(|d| d.get_temp(egui::Id::NULL)).unwrap();
-        let pos = pos2(label.left() + 100.0, label.bottom() + 25.0);
+        self.click_at(s, pos2(label.left() + 100.0, label.bottom() + 25.0));
+    }
+
+    fn click_at(&mut self, s: &mut State, pos: egui::Pos2) {
         let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         self.frame(s, vec![egui::Event::PointerMoved(pos), button(true)]);
         self.frame(s, vec![button(false)]);
@@ -616,4 +631,55 @@ fn a_hidden_address_in_the_file_is_kept_and_not_shown() {
 #[test]
 fn the_timeout_at_its_limits_stays() {
     crate::testing::numbers_at_their_limits_stay(TOOL, &TestDir::new("tool-state-limits"));
+}
+
+const CLOUD: &str = "preset = \"anthropic\"\nprovider = \"anthropic\"\napi_key_file = \"/run/key\"\n";
+
+/// Opening a window sends nothing to the provider. The user asks for the list by opening it, and with a server on another machine that
+/// has an effect only while something uses AI.
+#[test]
+fn the_models_are_asked_for_only_when_the_user_opens_the_list() {
+    let (dir, mut s) = state("models-asked", CLOUD);
+    let mut w = Window::open(&mut s);
+    assert!(!w.asked && s.models == Models::NotAsked, "looking at the page asks for nothing");
+    let list = w.list.expect("the list is there before it was loaded").center();
+    w.click_at(&mut s, list);
+    assert!(w.asked);
+    assert!(!s.ask_models() && s.models == Models::AiOff);
+    w.frame(&mut s, vec![]);
+    assert!(w.frame.contains("AI is off, so the provider is not asked"), "{}", w.frame);
+    // open is not opened again
+    w.asked = false;
+    w.frame(&mut s, vec![]);
+    assert!(!w.asked);
+    std::fs::write(dir.join("config.toml"), "[features]\nai = true\n").unwrap();
+    s.read();
+    assert!(s.ask_models() && s.models == Models::Loading);
+    s.take_in(Msg::Models(s.asked, Ok(vec!["claude-x".into()])));
+    w.frame(&mut s, vec![]);
+    assert!(w.frame.contains("claude-x") && !w.asked);
+}
+
+#[test]
+fn a_server_on_this_machine_may_always_be_asked() {
+    let (_dir, mut s) = state("models-local", "preset = \"ollama\"\nprovider = \"ollama\"\n");
+    assert!(!s.uses_ai && s.ask_models());
+}
+
+/// The list belongs to the saved server: another one empties it, and a late answer of the old one does not come in.
+#[test]
+fn the_list_of_another_server_is_dropped() {
+    let (dir, mut s) = state("models-server", "preset = \"ollama\"\nprovider = \"ollama\"\n");
+    assert!(s.ask_models());
+    let old = s.asked;
+    write(&dir, "preset = \"custom\"\nprovider = \"ollama\"\nendpoint = \"http://127.0.0.1:9\"\n");
+    s.read();
+    assert_eq!(s.models, Models::NotAsked);
+    s.take_in(Msg::Models(old, Ok(vec!["old".into()])));
+    assert_eq!(s.models, Models::NotAsked);
+    assert!(s.ask_models());
+    s.take_in(Msg::Models(old, Ok(vec!["old".into()])));
+    assert_eq!(s.models, Models::Loading);
+    s.take_in(Msg::Models(s.asked, Err("no answer".into())));
+    assert_eq!(s.models, Models::Failed("no answer".into()));
 }

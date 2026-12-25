@@ -27,7 +27,7 @@
 //! The AI page that the settings windows of the tools share (decision D6), and the model of the tool itself.
 
 use crate::form::default_prompt;
-use crate::parts::{at, guard_note, hint, model_field, model_notes, note, problem, shown_model, WIDE};
+use crate::parts::{at, guard_note, hint, model_field, model_notes, note, problem, shown_model, Models, WIDE};
 use crate::window::{Requests, State};
 use dictate_ai_config::{ai_preset, contains_key, hides_key, is_key_path, shown_mode, AI_PRESETS};
 use dictate_egui_kit::{layout_log, theme::*, widgets::*};
@@ -46,10 +46,12 @@ pub fn show(s: &mut State, ui: &mut Ui, ask: &mut Requests) {
         group(ui, &format!("Only {}", s.tool.program), |ui| {
             let own = s.tool.own_model_hint;
             let (e, _) = model_notes(&s.form.cfg(), &s.form.own_model, s.err("own.model"));
-            field(ui, "Own model", Some(own), e.as_deref(), |ui, e| model_field(ui, "own.model", &mut s.form.own_model, "The model above", &s.models, e, None));
+            field(ui, "Own model", Some(own), e.as_deref(), |ui, e| {
+                model_field(ui, "own.model", &mut s.form.own_model, "The model above", &s.models, e, false, &mut ask.models)
+            });
         });
     }
-    group(ui, "Modes", |ui| modes(s, ui));
+    group(ui, "Modes", |ui| modes(s, ui, ask));
     group(ui, "Test", |ui| test(s, ui, ask));
 }
 
@@ -125,14 +127,12 @@ fn server(s: &mut State, ui: &mut Ui, ask: &mut Requests) {
         "" => ("Required".to_string(), format!("{server} has no default model, enter one.")),
         d => (format!("{d} (default)"), format!("Empty uses the default of {server} and follows a change of provider.")),
     };
-    let about = format!("{about} The list comes from the provider with the saved settings.");
+    let about = format!("{about} The list comes from the provider with the saved settings, when you open it.");
     let (e_model, warning) = model_notes(&cfg, &cfg.model, s.err("ai.model"));
     field(ui, "Model", Some(&about), e_model.as_deref(), |ui, e| {
-        model_field(ui, "ai.model", &mut s.form.model, &placeholder, &s.models, e, Some(&mut ask.models));
-        if let Err(m) = &s.models {
-            if !m.is_empty() {
-                hint(ui, &format!("Model list unavailable: {m}"));
-            }
+        model_field(ui, "ai.model", &mut s.form.model, &placeholder, &s.models, e, true, &mut ask.models);
+        if let Models::Failed(m) = &s.models {
+            hint(ui, &format!("Model list unavailable: {m}"));
         }
         if let Some(w) = &warning {
             field_warning(ui, w);
@@ -207,7 +207,7 @@ pub fn key_state(path: &str) -> Option<String> {
     })
 }
 
-fn modes(s: &mut State, ui: &mut Ui) {
+fn modes(s: &mut State, ui: &mut Ui, ask: &mut Requests) {
     let none = (String::new(), "None".to_string());
     let names: Vec<(String, String)> =
         std::iter::once(none).chain(s.form.modes.iter().map(|m| m.name.trim().to_string()).filter(|n| !n.is_empty()).map(|n| (n.clone(), n))).collect();
@@ -279,7 +279,7 @@ fn modes(s: &mut State, ui: &mut Ui) {
             ui.add_space(8.0);
             let (e_model, warning) = model_notes(&cfg, &m.model, e_model);
             field(ui, "Model", Some(&format!("Empty uses the model above ({main}).")), e_model.as_deref(), |ui, e| {
-                model_field(ui, &format!("mode-model.{}", m.row), &mut m.model, "", &s.models, e, None);
+                model_field(ui, &format!("mode-model.{}", m.row), &mut m.model, "", &s.models, e, false, &mut ask.models);
                 if let Some(w) = &warning {
                     field_warning(ui, w);
                 }

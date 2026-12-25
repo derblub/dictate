@@ -43,7 +43,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use tracing::info;
+use tracing::{info, warn};
 
 struct PanelUi {
     shell: Shell<Msg>,
@@ -153,10 +153,14 @@ fn worker(secret: SecretText, tx: async_channel::Sender<Msg>, jobs: mpsc::Receiv
                 let _ = link.request(&Request::Chosen);
             }
             Effect::Settings(_) => {
-                let _ = link.request(&Request::Settings);
+                if let Err(e) = link.request(&Request::Settings) {
+                    warn!("the settings did not open: {}", reason(e));
+                }
             }
             Effect::Replace { text, window } => {
-                let _ = link.replace(window, SecretText::new(text));
+                if let Err(e) = link.replace(window, SecretText::new(text)) {
+                    warn!("nothing was replaced: {}", reason(e));
+                }
             }
             Effect::Clear => {}
             _ => unreachable!(),
@@ -286,6 +290,7 @@ async fn events(mut ui: PanelUi, rx: async_channel::Receiver<Msg>, jobs: mpsc::S
 }
 
 fn main() {
+    dictate_socket::no_core_dump();
     dictate_guard::panic_report::install();
     let filter = tracing_subscriber::EnvFilter::try_from_env("DICTATE_LOG").unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     tracing_subscriber::fmt().with_ansi(false).with_env_filter(filter).with_writer(std::io::stderr).init();

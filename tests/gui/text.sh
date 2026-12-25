@@ -40,6 +40,13 @@ if open_window; then
     gshot "$LOGS/text-dark.png"
     gclick_id apply
     check "opens without changes, Apply does nothing" '[[ ! -e $AI ]]'
+    asked() { grep -c '"ai_models"' "$NESTED_DIR/text-mock.jsonl" 2>/dev/null; }
+    check "opening the window does not ask for the models" '[[ $(asked) != [1-9]* ]]'
+    gclick_id ai.model.list
+    sleep 0.5
+    gshot "$LOGS/text-models-off.png"
+    check "with AI off, opening the list does not ask a provider in the cloud" '[[ $(asked) != [1-9]* ]]'
+    gkey escape
     gclick_id ai.model
     gtype claude-sonnet-5-5
     gkey ctrl+s
@@ -87,6 +94,16 @@ if open_window; then
     gclick_id apply
     gui_waitfor '[[ -s $AI && $(gui_spot notice) == gone ]]' 5
     check "Apply writes the shown settings again" 'grep -q "claude-haiku-5-5" "$AI" && [[ $(gui_spot notice) == gone ]]'
+
+    # 3a. A server on this machine is asked when the list is opened, not before
+    replace $'preset = "ollama"\nprovider = "ollama"'
+    check "a new server alone does not ask for the models" '[[ $(asked) != [1-9]* ]]'
+    gui_reveal ai.model.list && gclick_id ai.model.list
+    gui_waitfor '[[ $(asked) == 1 ]]' 5
+    sleep 0.5
+    gshot "$LOGS/text-models.png"
+    check "opening the list asks once" '[[ $(asked) == 1 ]]'
+    gkey escape
 
     # 3. The test runs through dictate-text, which is told the configuration
     gui_reveal test.input && gclick_id test.input && gtype hello && gclick_id test

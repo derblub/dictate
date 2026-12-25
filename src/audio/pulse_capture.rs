@@ -651,7 +651,11 @@ fn run(
         // auflösen. Der Rückruf setzt nur das Zeichen, alles Weitere geschieht in der Schleife.
         let c2 = core.clone();
         ctx.set_subscribe_callback(Some(Box::new(move |_, _, _| c2.borrow_mut().default_dirty = true)));
-        let _ = ctx.subscribe(InterestMaskSet::SERVER, |_| {});
+        let _ = ctx.subscribe(InterestMaskSet::SERVER, |ok| {
+            if !ok {
+                tracing::warn!("the audio server reports no changes: another default microphone is not followed");
+            }
+        });
     }
 
     let bytes = (fragment_samples * 4) as u32;

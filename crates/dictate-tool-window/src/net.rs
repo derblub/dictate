@@ -37,7 +37,8 @@ use std::time::Duration;
 
 /// An answer, in the words for the user.
 pub enum Msg {
-    Models(Result<Vec<String>, String>),
+    /// The list for the request with this number
+    Models(u64, Result<Vec<String>, String>),
     Test(Result<String, String>),
     /// The program of the tool has answered the request of this name
     Called(&'static str, Result<(), String>),
@@ -62,8 +63,9 @@ impl Net {
         });
     }
 
-    pub fn models(&self) {
-        self.spawn(|set| Msg::Models(tool(set, "dictate-text", json!({"cmd": "ai_models"}), Duration::from_secs(15)).map(|v| names(&v))));
+    /// Makes `dictate-text` send the key to the provider: only when the user asks for the list.
+    pub fn models(&self, number: u64) {
+        self.spawn(move |set| Msg::Models(number, tool(set, "dictate-text", json!({"cmd": "ai_models"}), Duration::from_secs(15)).map(|v| names(&v))));
     }
 
     /// `limit_ms` is the AI timeout of the mode, after which `dictate-text` answers itself.
