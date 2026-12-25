@@ -1811,10 +1811,11 @@ Two pull requests: fixes (this section's first list), then the download of the P
   mark is the content of the lock file, which stays anyway: no further file, and it is written under the lock and before the
   settings. `ConfigSet::lost` reads it, `compose` then leaves out the section `[ai]` and says why (`Composed::ai_off`), and
   `dictate_ai` refuses every call. Test for all programs: `a_lost_ai_file_turns_the_ai_off`.
-- **Must be done in 12d, before the migration is delivered:** the mark is written for every file but read only for `ai.toml`;
-  the rule for the others is decided there. For `dictate.toml` that is the restart: a running dictation refuses to read or save
+- **Must be done in 12d, before the migration is delivered:** the mark is written for every file but not read for `dictate.toml`
+  (for the files of the tools it is since 12c-1). The rule is decided there. It is about the restart: a running dictation refuses to read or save
   while the file it had read is gone, but one that starts then uses the old `config.toml` without a word. The migration writes through `ConfigSet::write`, so it sets the marks, and
-  its rollback has to empty the lock files (under the lock, not delete them), or AI stays off after it. The migration writes
+  its rollback has to empty the lock files (under the lock, not delete them), or AI stays off after it. `ConfigSet::seed` copies a key
+  that stands in the place of a model (only the windows leave it out), so the migration has to leave it out too. The migration writes
   `dictate.toml` last. The guide to the migration says what
   happens with links (stow, home-manager): `dictate.toml` as a link is read but not written, `config.toml` was written through
   the link.
@@ -1837,6 +1838,9 @@ Two pull requests: fixes (this section's first list), then the download of the P
   update sets what is missing to its default. As for the AI settings in 12b-3, a daemon with `--config FILE` of another name than `config.toml` has no
   window for its section `[actions]` any more. The page Tools shows no state of a tool: dictation does not know it once the tool
   has a file of its own.
+- **12c-1, decisions after the review (25.12.2026):** a file of a tool that a program has written and that is gone stops the tool with
+  a message, as a lost `ai.toml` stops the AI: the old section may have weaker safeguards. A key in the place of an old model is
+  not taken over into a new file, and the window says so. 12c-2 and 12c-3 do the same for `palette.toml` and `diagnose.toml`.
 - **12c-2, result (24.12.2026):** the page of a tool can send its program a request without arguments (`Page::call`), which goes to the socket
   of the program with the file that the window edits, and shows the answer. Rescan and Clear history use it instead of the
   dictation socket. The hint at the model names the model that answers questions now: the one of the palette before

@@ -454,3 +454,59 @@ fn everything_but_an_empty_lock_file_is_a_mark() {
     std::fs::create_dir(&lock).unwrap();
     assert!(s.lost(File::Ai) && !old_provider(), "a folder");
 }
+
+/// The same for the file of a tool: the tool stops and says why, instead of going back to values that the user has replaced. The
+/// other readers go on without that section.
+#[test]
+fn a_written_file_of_a_tool_that_is_gone_stops_the_tool() {
+    for (file, reader, program) in [
+        (File::Actions, Reader::Actions, "dictate-actions"),
+        (File::Palette, Reader::Palette, "dictate-palette"),
+        (File::Diagnose, Reader::Diagnose, "dictate-diagnose"),
+    ] {
+        let (d, s) = set(&format!("lost-{program}"), Some(OLD));
+        let (section, path) = (file.section().unwrap(), s.path(file).unwrap());
+        let before = s.compose(reader).unwrap();
+        // a write that fails, and a file made by hand, leave no mark
+        assert!(s.update(file, |_| Ok(()), |_| Err("bad".into())).is_err());
+        put_seed(&s, file);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(s.compose(reader).unwrap(), before, "{program}: nothing was written");
+
+        s.update(file, |_| Ok(()), |_| Ok(())).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        for own in [false, true] {
+            if own {
+                put_seed(&s, File::Dictate);
+            }
+            let e = s.compose(reader).unwrap_err();
+            let ways = format!(
+                "Put it back, save the settings in `{program} settings`, or delete {}.lock too to use the section [{section}] of {OLD_NAME}",
+                path.display()
+            );
+            assert!(e.starts_with(&format!("{} is missing", path.display())) && e.contains(&ways), "{e}");
+            for other in READERS.into_iter().filter(|r| *r != reader) {
+                let doc = s.compose(other).unwrap().doc;
+                let left: Vec<&str> = doc.get(section).and_then(Value::as_table).map(|t| t.keys().map(String::as_str).collect()).unwrap_or_default();
+                assert!(left.iter().all(|k| *k == "terminal_classes"), "{other:?}: {left:?}");
+                if file == File::Actions {
+                    assert!(doc.get("features").and_then(|f| f.get("actions")).is_none(), "{other:?}");
+                }
+            }
+            if !own && file == File::Actions {
+                let terminals = |c: &Composed| c.doc["actions"]["terminal_classes"].clone();
+                assert_eq!(terminals(&s.compose(Reader::Dictation).unwrap()), terminals(&before), "the terminals belong to dictation");
+            }
+        }
+        // the settings start anew, and the new text can be checked before it is written
+        assert_eq!(s.seed(file).unwrap(), table("schema_version = 2\n"));
+        s.compose_with(reader, Some((Some(file), "schema_version = 2\n"))).unwrap();
+        // both ways out
+        s.update(file, |_| Ok(()), |_| Ok(())).unwrap();
+        s.compose(reader).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(d.join(&format!("{}.lock", file.name()))).unwrap();
+        std::fs::remove_file(s.path(File::Dictate).unwrap()).unwrap();
+        assert_eq!(s.compose(reader).unwrap(), before);
+    }
+}

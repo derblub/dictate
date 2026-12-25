@@ -526,7 +526,8 @@ provider, sees the home directory read-only and cannot write anywhere; without i
 is not installed, not enabled or not running, and names the command that fixes it. A daemon started with
 `--config FILE` reaches it only through an instance of its own, as for [AI post-processing](#ai-post-processing):
 `dictate-actions serve --config FILE --socket PATH` and `DICTATE_ACTIONS_SOCKET=PATH` for the daemon and overlay. `dictate-actions settings` saves to
-`~/.config/dictate/actions.toml`; as with the AI settings, `config.toml` stays as it is, and nothing changes until you save there. Select text,
+`~/.config/dictate/actions.toml`; as with the AI settings, `config.toml` stays as it is, and nothing changes until you save there. If `actions.toml` is deleted later,
+the text actions stop with a message until you save there again. Select text,
 then press `Mod+I` or run `dictate-actions open`. The separate `dictate-actions-panel` window (`dictate-panel`, a floating window that takes the focus) shows length and source, the target ("Sends to
 <host> when you pick an action" for a cloud server, otherwise "Runs on <host>"), the first lines and the actions in
 two groups: **Answer in this panel** (`e` Explain, `a` Analyze error, `c` Explain code) and **Replace the selection**

@@ -27,7 +27,7 @@
 //! The frame of a settings window: it reads the files, follows them while they change, saves, and shows what is unsaved and
 //! what is in conflict. The parts with a decision in them ([`State`]) work without a window.
 
-use crate::file::{self, Known, SaveError};
+use crate::file::{self, Files, Known, SaveError};
 use crate::form::{Form, Unit};
 use crate::net::{Msg, Net};
 use crate::own::{Answers, Own, Page};
@@ -70,6 +70,52 @@ pub enum Tab {
     Ai,
 }
 
+/// A file that is not there any more.
+#[derive(Clone, Debug, Default)]
+pub struct Lost {
+    /// What the programs do now. The window keeps what it shows, and saving writes all of it to a new file.
+    pub why: Option<String>,
+    /// The window has read the file or has shown that it is lost. Without the file it is lost from then on, also without the mark
+    /// of a program ([`ConfigSet::lost`]): the old section is still not what the user had.
+    seen: bool,
+    /// What the window shows are the defaults, because the settings were lost before it opened
+    defaults: bool,
+}
+
+impl Lost {
+    /// `marked`: the files that were lost when they were read. `then_use`: who goes back to the old section without the mark.
+    fn look(&mut self, set: &ConfigSet, file: File, marked: &[File], loaded: bool, then_use: &str) {
+        let (there, marked) = (set.has(file), marked.contains(&file));
+        self.seen |= there || marked;
+        let path = set.path(file).unwrap_or_default();
+        let path = path.display();
+        self.why = if marked {
+            let off = if file == File::Ai { "AI is off: " } else { "" };
+            Some(format!("{off}{path} is missing"))
+        } else if self.seen && !there {
+            Some(format!("{path} is gone, {then_use} the section [{}] of {OLD_NAME} instead", file.section().unwrap_or_default()))
+        } else {
+            None
+        };
+        self.defaults = self.why.is_some() && (self.defaults || !loaded);
+    }
+
+    fn notice(&self, file: File) -> Option<String> {
+        let defaults = if self.defaults { " These are the defaults, not your former settings." } else { "" };
+        let m = self.why.as_ref()?;
+        Some(format!("{m}. Put it back, or click Apply. Apply writes what this window shows to a new {}.{defaults}", file.name()))
+    }
+
+    fn known(&self, stray_key: bool) -> Known {
+        match (&self.why, self.seen) {
+            (Some(_), _) => Known::Lost,
+            (None, true) => Known::There,
+            (None, false) if stray_key => Known::StrayKey,
+            (None, false) => Known::Missing,
+        }
+    }
+}
+
 /// The settings of one window: the state of the files as last seen, what the user has made of it, and where the two collide.
 pub struct State {
     pub tool: Tool,
@@ -82,15 +128,13 @@ pub struct State {
     pub others: Vec<file::Other>,
     /// Why the files cannot be read now. What the user has typed stays, saving waits until they can.
     pub unreadable: Option<String>,
-    /// `ai.toml` was there and is gone: what the programs do now. The window keeps what it shows, and saving writes all of it to
-    /// a new file.
-    pub lost: Option<String>,
-    /// The window has read `ai.toml` or has shown that it is lost. Without the file it is lost from then on, also without the mark
-    /// of a program ([`ConfigSet::lost`]).
-    seen_file: bool,
+    /// `ai.toml`
+    pub lost: Lost,
+    /// The file of the tool
+    pub lost_own: Lost,
+    /// The files whose old section has an API key in the place of a model ([`file::Disk::stray_key`])
+    pub stray_key: Vec<File>,
     loaded: bool,
-    /// What the window shows are the defaults, because the settings were lost before it opened
-    defaults: bool,
     /// Field and message of the last refused save
     error: Option<(String, String)>,
     pub status: Status,
@@ -112,10 +156,10 @@ impl State {
             conflicts: BTreeSet::new(),
             others: Vec::new(),
             unreadable: None,
-            lost: None,
-            seen_file: false,
+            lost: Lost::default(),
+            lost_own: Lost::default(),
+            stray_key: Vec::new(),
             loaded: false,
-            defaults: false,
             error: None,
             status: Status::None,
             models: Err(String::new()),
@@ -132,23 +176,22 @@ impl State {
             Err(e) => self.unreadable = Some(e),
             Ok(mut disk) => {
                 self.unreadable = None;
-                // a loss that was shown counts too: when its mark goes, the old section is still not what the user had
-                self.seen_file |= self.set.has(File::Ai) || disk.lost.is_some();
-                let path = self.set.path(File::Ai).unwrap_or_default();
-                self.lost = if disk.lost.is_some() {
-                    Some(format!("AI is off: {} is missing", path.display()))
-                } else if self.seen_file && !self.set.has(File::Ai) {
-                    Some(format!("{} is gone, the programs use the section [ai] of {OLD_NAME} instead", path.display()))
-                } else {
-                    None
-                };
-                self.defaults = self.lost.is_some() && (self.defaults || !self.loaded);
-                if self.lost.is_some() && self.loaded {
+                let own = self.tool.file;
+                self.lost.look(&self.set, File::Ai, &disk.lost, self.loaded, "the programs use");
+                if own.section().is_some() {
+                    self.lost_own.look(&self.set, own, &disk.lost, self.loaded, &format!("{} uses", self.tool.program));
+                }
+                self.stray_key = disk.stray_key;
+                self.stray_key.retain(|f| if *f == own { self.lost_own.why.is_none() } else { self.lost.why.is_none() });
+                if self.loaded {
                     // the defaults are no decision of anybody: they replace nothing that the window shows
-                    let mut shown = self.base.clone();
-                    shown.take(&disk.form, &Unit::OwnModel);
-                    shown.own = disk.form.own;
-                    disk.form = shown;
+                    if self.lost.why.is_some() {
+                        let own = std::mem::replace(&mut disk.form, self.base.clone());
+                        (disk.form.own, disk.form.own_model) = (own.own, own.own_model);
+                    }
+                    if self.lost_own.why.is_some() {
+                        (disk.form.own, disk.form.own_model) = (self.base.own.clone(), self.base.own_model.clone());
+                    }
                 }
                 self.others = disk.others;
                 if self.loaded {
@@ -160,16 +203,23 @@ impl State {
                 self.base = disk.form;
             }
         }
-        if (self.unreadable.is_some() || self.lost.is_some()) && matches!(self.status, Status::Ok(_)) {
+        if (self.unreadable.is_some() || !self.notices().is_empty()) && matches!(self.status, Status::Ok(_)) {
             self.status = Status::None; // "saved" beside the notice would contradict it
         }
     }
 
-    /// What the user reads while `ai.toml` is gone.
-    pub fn notice(&self) -> Option<String> {
-        let defaults = if self.defaults { " These are the defaults, not your former settings." } else { "" };
-        let m = self.lost.as_ref()?;
-        Some(format!("{m}. Put it back, or click Apply. Apply writes what this window shows to a new {}.{defaults}", File::Ai.name()))
+    /// What the user reads about files that are gone, and about keys in the wrong place of the old one.
+    pub fn notices(&self) -> Vec<String> {
+        let gone = [(File::Ai, &self.lost), (self.tool.file, &self.lost_own)].into_iter().filter_map(|(f, l)| l.notice(f));
+        let sections: Vec<String> = self.stray_key.iter().map(|f| format!("[{}]", f.section().unwrap_or_default())).collect();
+        let key = (!sections.is_empty()).then(|| {
+            format!(
+                "In {OLD_NAME} what looks like an API key stands in the place of a model, in {}. It is not taken over. Choose a model if you \
+                 need one and click Apply. {OLD_NAME} stays as it is: remove the key there and make a new one.",
+                sections.join(" and ")
+            )
+        });
+        gone.chain(key).collect()
     }
 
     /// Why this configuration cannot be written by a window at all.
@@ -191,7 +241,7 @@ impl State {
     }
 
     pub fn can_save(&self) -> bool {
-        (self.dirty() || self.lost.is_some()) && self.conflicts.is_empty() && self.unreadable.is_none() && self.read_only().is_none()
+        (self.dirty() || !self.notices().is_empty()) && self.conflicts.is_empty() && self.unreadable.is_none() && self.read_only().is_none()
     }
 
     /// Saves and returns the files that were written.
@@ -200,11 +250,8 @@ impl State {
             return Vec::new();
         }
         (self.error, self.status) = (None, Status::None);
-        let known = match (&self.lost, self.seen_file) {
-            (Some(_), _) => Known::Lost,
-            (None, true) => Known::There,
-            (None, false) => Known::Missing,
-        };
+        let stray = |f: File| self.stray_key.contains(&f);
+        let known = Files { ai: self.lost.known(stray(File::Ai)), own: self.lost_own.known(stray(self.tool.file)) };
         let (written, result) = file::save(&self.set, self.tool.file, self.own.as_deref_mut(), &self.base, &self.form, known);
         // also after an error: one file may be written, and after a conflict this shows what has changed
         self.read();
@@ -398,7 +445,7 @@ impl App {
     fn bar(&mut self, ui: &mut Ui) {
         hairline(ui);
         ui.add_space(12.0);
-        for m in [self.state.unreadable.clone(), self.state.notice()].into_iter().flatten() {
+        for m in self.state.unreadable.clone().into_iter().chain(self.state.notices()) {
             let r = ui.add(egui::Label::new(text(m, Size::Small, FontFamily::Proportional, th().error)).wrap());
             note(ui, "notice", &r);
             ui.add_space(12.0);

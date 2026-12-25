@@ -113,6 +113,45 @@ if gui_start -- "$BIN" settings; then
 fi
 gui_stop
 
+# 4b. A key in the place of both old models, then the file of the actions is gone: the narrow window has room for what it says
+rm -f "$FILE" "$FILE.lock"
+old_file "~/no-such-key"
+sed -i "s|^model = .*|model = \"$KEY\"|; s|^max_chars|model = \"$KEY\"\n&|" "$CONF/config.toml"
+cp "$CONF/config.toml" "$NESTED_DIR/old.toml"
+said() { for size in "420 640" "860 860"; do
+    # shellcheck disable=SC2086
+    gui_resize $size
+    gshot "$LOGS/actions-$1-$GUI_PALETTE-${size% *}.png"
+    check "$1, $GUI_PALETTE, ${size/ /x}: the window says so, next to the page and Apply" \
+        '[[ $(gui_spot notice) == *visible && $(gui_spot apply) == *visible && $(gui_spot tab.own) == *visible ]] && gui_spot notice | awk -v h="$GUI_H" "{ exit !(\$2 > h / 2) }"'
+done; }
+for palette in light dark; do
+    export GUI_PALETTE=$palette
+    gui_fixtures
+    rm -f "$FILE" "$FILE.lock" "$CONF"/ai.toml*
+    if gui_start -- "$BIN" settings; then
+        said old-key
+        gclick_id apply
+        gui_waitfor '[[ -s $FILE && -s $CONF/ai.toml ]]' 5
+        sleep 0.5
+        check "Apply writes both files without the key" '[[ -s $FILE && -s $CONF/ai.toml && $(grep -rl PRIVATE "$CONF") == "$CONF/config.toml" ]]'
+        check "nothing is left to say" '[[ -z $(gui_spot notice) || $(gui_spot notice) == *gone* ]]'
+        check "no key in the log" '! grep -rq PRIVATE "$GUI_LOG" "$NESTED_DIR"/*.log*'
+        rm -f "$FILE"
+        sleep 0.6
+        said lost
+        gclick_id apply
+        gui_waitfor '[[ -s $FILE ]]' 5
+        check "Apply writes the lost file again" 'grep -q "^max_chars = 5000" "$FILE"'
+        check "the old file stays as it is" 'cmp -s "$CONF/config.toml" "$NESTED_DIR/old.toml"'
+    fi
+    gui_stop
+    GUI_W=860 GUI_H=860
+done
+export GUI_PALETTE=light
+gui_fixtures
+rm -f "$CONF"/ai.toml*
+
 # 5. The page Tools of dictate-settings: `--page actions` still leads there, and its button opens this window for the same files
 GUI_APP=dictate-settings GUI_W=1180 GUI_H=860
 rm -f "$FILE" "$FILE.lock"

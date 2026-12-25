@@ -37,13 +37,20 @@ use toml_edit::DocumentMut;
 /// How long a writer waits for another one. A write takes milliseconds, so this only ends when something hangs.
 pub const LOCK_WAIT: Duration = Duration::from_secs(5);
 
-/// What the lock file says once its file was written. Only whether it says something counts ([`ConfigSet::lost`]).
-const WRITTEN: &str = "dictate has written the settings file next to this one.\n\
-If only the settings file is deleted, dictate reports it as missing. To go back to config.toml, delete both.\n";
+/// What the lock file says once `file` was written. Only whether it says something counts ([`ConfigSet::lost`]).
+fn written(file: File) -> String {
+    let then = match file.section() {
+        Some(s) => {
+            format!("If only the settings file is deleted, dictate reports it as missing and does not use the section [{s}] of {OLD_NAME}. To go back to that section, delete both.\n")
+        }
+        None => String::new(),
+    };
+    format!("dictate has written {} next to this file.\n{then}", file.name())
+}
 
 /// The lock on one file, held until it drops (or the process ends). The lock file `<name>.lock` stays: removing it would
 /// let two writers hold locks on two different files of the same name. It is empty until the file is written for the first
-/// time ([`WRITTEN`]).
+/// time ([`written`]).
 #[derive(Debug)]
 pub struct Lock {
     file: std::fs::File,
@@ -54,8 +61,8 @@ impl Lock {
         Ok(self.file.metadata()?.len() > 0)
     }
 
-    fn mark(&self) -> std::io::Result<()> {
-        self.file.write_all_at(WRITTEN.as_bytes(), 0)?;
+    fn mark(&self, file: File) -> std::io::Result<()> {
+        self.file.write_all_at(written(file).as_bytes(), 0)?;
         self.file.sync_all()
     }
 }
@@ -74,9 +81,12 @@ impl ConfigSet {
         let failed = |e: std::io::Error| format!("locking {}: {e}", lock.display());
         if std::fs::symlink_metadata(&lock).is_ok_and(|m| !m.is_file()) {
             // the lock file is the mark as well
-            let then = match file == File::Ai && self.lost(file) {
-                true => format!(". Until the next save the old section [ai] of {OLD_NAME} with its provider holds again"),
-                false => String::new(),
+            let then = match file.section().filter(|_| self.lost(file)) {
+                Some(s) => {
+                    let provider = if file == File::Ai { " with its provider" } else { "" };
+                    format!(". Until the next save the old section [{s}] of {OLD_NAME}{provider} holds again")
+                }
+                None => String::new(),
             };
             return Err(format!("{} is a link or no regular file. Delete it, a program makes a new one{then}", lock.display()));
         }
@@ -109,7 +119,7 @@ impl ConfigSet {
         !self.has(file) && self.was_written(file)
     }
 
-    /// Whether the lock file of `file` has the mark [`WRITTEN`]. Only an empty regular file or none says that nothing was
+    /// Whether the lock file of `file` has the mark [`written`]. Only an empty regular file or none says that nothing was
     /// written yet. Anything else in its place, such as the link of a dotfile manager, counts as the mark: rather no AI and a
     /// message than an old section that sends to the wrong server.
     pub(crate) fn was_written(&self, file: File) -> bool {
@@ -119,14 +129,16 @@ impl ConfigSet {
         })
     }
 
-    /// What a user reads about a lost `ai.toml`, with the ways out that work. Dictation and its window write no AI settings while
-    /// it is lost, the window of `dictate-text` does.
-    pub fn why_no_ai(&self) -> String {
+    /// What a user reads about a lost `file` that has a section in the old one, with the ways out that work. Dictation and its
+    /// window write none of these settings, the window of the tool does.
+    pub fn why_lost(&self, file: File) -> String {
         let shown = |p: Option<PathBuf>| p.unwrap_or_default().display().to_string();
+        let section = file.section().unwrap_or_default();
+        let (before, what, tool) = if file == File::Ai { ("AI is off: ", "AI settings", "text") } else { ("", "settings", section) };
         format!(
-            "AI is off: {} is missing. Put it back, save the AI settings in `dictate-text settings`, or delete {} too to use the section [ai] of {OLD_NAME}",
-            shown(self.path(File::Ai)),
-            shown(self.lock_path(File::Ai))
+            "{before}{} is missing. Put it back, save the {what} in `dictate-{tool} settings`, or delete {} too to use the section [{section}] of {OLD_NAME}",
+            shown(self.path(file)),
+            shown(self.lock_path(file))
         )
     }
 
@@ -149,7 +161,7 @@ impl ConfigSet {
         let failed = |e: std::io::Error| format!("writing {}: {e}", path.display());
         // before the file, so that there is never a file whose loss would go unnoticed
         let first = !lock.marked().map_err(failed)?;
-        let written = if first { lock.mark() } else { Ok(()) }.and_then(|()| dictate_socket::private_file::write_atomic(&path, text.as_bytes()));
+        let written = if first { lock.mark(file) } else { Ok(()) }.and_then(|()| dictate_socket::private_file::write_atomic(&path, text.as_bytes()));
         if written.is_err() && first && !self.has(file) {
             // nothing was written, so nothing can be lost
             lock.file.set_len(0).map_err(failed)?;

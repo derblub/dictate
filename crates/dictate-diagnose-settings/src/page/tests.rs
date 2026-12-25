@@ -152,15 +152,52 @@ fn the_page_names_the_model_that_applies() {
 /// The page names where the report goes, and no key, also where one stands in the place of the address.
 #[test]
 fn the_page_shows_the_server_and_no_key() {
-    let (_dir, mut w) = window(
-        "server",
-        "[ai]\npreset = \"custom\"\nprovider = \"openai\"\nmodel = \"sk-PRIVATE-3\"\napi_key_file = \"sk-PRIVATE-1\"\nendpoint = \"https://ai.example/v1?key=sk-PRIVATE-2\"\n",
-    );
+    let (dir, mut w) = window("server", "");
+    let ai = "schema_version = 2\npreset = \"custom\"\nprovider = \"openai\"\nmodel = \"sk-PRIVATE-3\"\napi_key_file = \"sk-PRIVATE-1\"\nendpoint = \"https://ai.example/v1?key=sk-PRIVATE-2\"\n";
+    std::fs::write(dir.join("ai.toml"), ai).unwrap();
+    w.read();
     w.set("pseudonymize", json!(false));
     let page = w.drawn();
     assert!(page.contains("Cloud") && page.contains("The report goes to this provider"), "{page}");
     assert!(page.contains("Off: these values go to ai.example as they are."), "{page}");
     assert!(page.contains("(not shown, it looks like an API key)") && !page.contains("PRIVATE"), "{page}");
+}
+
+/// `diagnose.toml` disappears after a save: the old section, with `pseudonymize = false`, takes its place neither in the program nor in the
+/// window. Both pages are saved together then.
+#[test]
+fn a_lost_file_never_brings_the_old_section_back() {
+    let (dir, mut w) = window("lost", "[diagnose]\nenabled = true\npseudonymize = false\nrounds = 2\n[ai]\nmodel = \"m\"\n");
+    let config = dir.join("config.toml");
+    w.set("pseudonymize", json!(true));
+    w.set("rounds", json!(4));
+    w.set_ai_timeout(9000);
+    assert_eq!(w.save(), Ok(vec!["ai.toml", "diagnose.toml"]));
+    std::fs::remove_file(dir.join("diagnose.toml")).unwrap();
+    let e = Config::load(&config).unwrap_err();
+    assert!(e.contains("diagnose.toml is missing") && e.contains("`dictate-diagnose settings`"), "{e}");
+    w.set("rounds", json!(5));
+    assert!(w.save().unwrap_err().contains("changed on disk") && !dir.join("diagnose.toml").exists());
+    let said = w.notices().join("\n");
+    assert!(said.contains("diagnose.toml is missing") && said.contains("click Apply"), "{said}");
+    assert_eq!(w.save(), Ok(vec!["diagnose.toml"]));
+    assert!(w.notices().is_empty());
+    let c = Config::load(&config).unwrap().diagnose;
+    assert_eq!((c.enabled, c.pseudonymize, c.rounds), (true, true, 5));
+}
+
+/// A key that stands in the place of `diagnose.model` in the old file is not taken over, and the window says it without the key.
+#[test]
+fn a_key_in_the_place_of_the_old_model_stays_there() {
+    let old = concat!("[diagnose]\nenabled = true\nrounds = 3\nmodel = \"sk", "-ant-PRIVATE-Zz9xW8vU7tS6rQ5pO4nM3lK2\"\n[ai]\nmodel = \"m\"\n");
+    let (dir, mut w) = window("old-key", old);
+    let said = w.notices().join("\n");
+    assert!(said.contains("[diagnose]") && said.contains("looks like an API key") && !w.dirty(), "{said}");
+    assert!(!(said + &w.drawn()).contains("PRIVATE"));
+    assert_eq!(w.save(), Ok(vec!["diagnose.toml"]));
+    assert!(w.notices().is_empty() && !text(&dir).contains("PRIVATE") && text(&dir).contains("rounds = 3"));
+    assert_eq!(std::fs::read_to_string(dir.join("config.toml")).unwrap(), old);
+    assert!(Config::load(&dir.join("config.toml")).unwrap().diagnose.model.is_empty());
 }
 
 #[test]
