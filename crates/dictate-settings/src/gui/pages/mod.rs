@@ -30,7 +30,6 @@ pub mod about;
 pub mod ai;
 pub mod audio;
 pub mod commands;
-pub mod diagnose;
 pub mod general;
 pub mod history;
 pub mod model;

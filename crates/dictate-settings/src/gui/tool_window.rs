@@ -37,10 +37,11 @@ pub enum Tool {
     Text,
     Actions,
     Palette,
+    Diagnose,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 3] = [Tool::Text, Tool::Actions, Tool::Palette];
+    pub const ALL: [Tool; 4] = [Tool::Text, Tool::Actions, Tool::Palette, Tool::Diagnose];
 
     /// The program; it opens the window with `<program>-settings`, which stands next to it.
     pub fn program(self) -> &'static str {
@@ -48,6 +49,7 @@ impl Tool {
             Tool::Text => "dictate-text",
             Tool::Actions => "dictate-actions",
             Tool::Palette => "dictate-palette",
+            Tool::Diagnose => "dictate-diagnose",
         }
     }
 
@@ -57,6 +59,7 @@ impl Tool {
             Tool::Text => "the AI settings",
             Tool::Actions => "the settings of the text actions",
             Tool::Palette => "the settings of the palette",
+            Tool::Diagnose => "the settings of the diagnosis",
         }
     }
 
@@ -66,6 +69,7 @@ impl Tool {
             Tool::Text => "It is the program that calls the language model and has the window for these settings. Dictation works without it, but without AI.",
             Tool::Actions => "It is the program that explains, translates and rephrases selected text. Dictation works without it.",
             Tool::Palette => "It is the program behind the command palette. Dictation works without it.",
+            Tool::Diagnose => "It is the program that looks for the cause when something on this computer broke. Dictation works without it.",
         }
     }
 }

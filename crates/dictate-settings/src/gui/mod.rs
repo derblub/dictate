@@ -61,13 +61,12 @@ pub enum Page {
     Profiles,
     Ai,
     Tools,
-    Diagnose,
     History,
     About,
 }
 
 impl Page {
-    pub const ALL: [Page; 13] = [
+    pub const ALL: [Page; 12] = [
         Page::General,
         Page::Audio,
         Page::Model,
@@ -78,13 +77,12 @@ impl Page {
         Page::Profiles,
         Page::Ai,
         Page::Tools,
-        Page::Diagnose,
         Page::History,
         Page::About,
     ];
 
     /// Names of pages whose settings have a window of their own now. The panels and the palette still ask for them.
-    const MOVED: [(&'static str, Page); 2] = [("actions", Page::Tools), ("palette", Page::Tools)];
+    const MOVED: [(&'static str, Page); 3] = [("actions", Page::Tools), ("palette", Page::Tools), ("diagnose", Page::Tools)];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -98,7 +96,6 @@ impl Page {
             Page::Profiles => "Profiles",
             Page::Ai => "AI",
             Page::Tools => "Tools",
-            Page::Diagnose => "Diagnose",
             Page::History => "History",
             Page::About => "About",
         }
@@ -279,7 +276,6 @@ pub struct App {
     pub sources: Vec<Source>,
     pub installed: Vec<Installed>,
     pub catalog: Vec<CatalogItem>,
-    pub ai_models: Result<Vec<String>, String>,
     pub history: Vec<HistoryEntry>,
     /// Befehlstabelle vom Daemon (de, en, effect); `None` = statische Tabelle der Seite
     pub commands: Option<Vec<[String; 3]>>,
@@ -294,7 +290,7 @@ pub struct App {
     /// Nachweis waren
     pub verify: HashMap<&'static str, Verify>,
     /// The settings windows of the tools, which are other programs, in the order of [`Tool::ALL`]
-    tool_windows: [ToolWindow; 3],
+    tool_windows: [ToolWindow; 4],
     pub profile_sel: usize,
     pub confirm_clear: bool,
     /// Seite History: Suchfeld (geht nur an den Daemon, wird nie gespeichert) und Anzeige „text“ oder „raw“
@@ -374,7 +370,6 @@ impl App {
             sources: Vec::new(),
             installed: Vec::new(),
             catalog: CatalogItem::builtin(),
-            ai_models: Err(String::new()),
             history: Vec::new(),
             commands: None,
             level_db: -80.0,
@@ -420,9 +415,6 @@ impl App {
             self.errors.retain(|k, _| !is_ai_field(k));
             if self.errors.len() != before {
                 self.status = Status::None;
-            }
-            if self.page == Page::Diagnose && self.online {
-                self.net.request(Tag::AiModels, json!({"cmd":"ai_models"}));
             }
         }
         if self.loaded {
@@ -564,7 +556,6 @@ impl App {
         }
         match self.page {
             Page::History => self.request_history(),
-            Page::Diagnose => self.net.request(Tag::AiModels, json!({"cmd":"ai_models"})),
             Page::Model | Page::Profiles => self.net.request(Tag::Models, json!({"cmd":"list_models"})),
             Page::Commands => self.net.request(Tag::Commands, json!({"cmd":"commands"})),
             _ => {}
@@ -678,7 +669,6 @@ impl App {
                         self.fail(e, None);
                     }
                     Tag::EngineStatus => self.next_engine_poll = Some(Instant::now() + Duration::from_secs(5)),
-                    Tag::AiModels => self.ai_models = Err(e),
                     _ => {}
                 }
                 return;
@@ -741,22 +731,6 @@ impl App {
                     .unwrap_or_default();
                 self.add_installed_bundles();
                 self.catalog = CatalogItem::from_reply(&v);
-            }
-            Tag::AiModels => {
-                self.ai_models = match failure {
-                    Some((m, _)) => Err(m),
-                    None => {
-                        let arr = ["models", "tags", "data"]
-                            .iter()
-                            .find_map(|k| v.get(*k))
-                            .and_then(|m| m.as_array().cloned().or_else(|| m.get("models").and_then(Value::as_array).cloned()));
-                        Ok(arr
-                            .unwrap_or_default()
-                            .iter()
-                            .filter_map(|m| m.get("name").or_else(|| m.get("model")).and_then(Value::as_str).map(str::to_string))
-                            .collect())
-                    }
-                };
             }
             Tag::History => {
                 self.history = v
@@ -1112,7 +1086,6 @@ impl App {
             Page::Profiles => pages::profiles::show(self, ui),
             Page::Ai => pages::ai::show(self, ui),
             Page::Tools => pages::tools::show(self, ui),
-            Page::Diagnose => pages::diagnose::show(self, ui),
             Page::History => pages::history::show(self, ui),
             Page::About => pages::about::show(self, ui),
         }
@@ -1210,7 +1183,7 @@ mod tests {
         }
         assert_eq!(Page::from_arg("actions"), Some(Page::Tools));
         assert_eq!(Page::from_arg("palette"), Some(Page::Tools));
-        assert_eq!(Page::from_arg("diagnose"), Some(Page::Diagnose));
+        assert_eq!(Page::from_arg("diagnose"), Some(Page::Tools));
         assert_eq!(Page::from_arg("voice"), Some(Page::Commands));
     }
 
@@ -1309,12 +1282,10 @@ mod tests {
         let ai = "[features]\nai = true\n[ai]\npreset = \"custom\"\nprovider = \"openai\"\n";
         // the model as well: an older version saved a key there
         let wrong = "api_key_file = \"sk-PRIVATE-1\"\nendpoint = \"https://ai.example/v1?key=sk-PRIVATE-2\"\nmodel = \"sk-PRIVATE-3\"\n";
-        std::fs::write(&app.config_path, format!("{ai}{wrong}[palette]\nenabled = true\n[diagnose]\nenabled = true\n")).unwrap();
+        std::fs::write(&app.config_path, format!("{ai}{wrong}")).unwrap();
         app.on_connected(false);
-        for page in [pages::ai::show, pages::diagnose::show] {
-            let page = drawn(&mut app, page);
-            assert!(page.contains("ai.example") && page.contains("looks like an API key") && !page.contains("PRIVATE"), "{page}");
-        }
+        let page = drawn(&mut app, pages::ai::show);
+        assert!(page.contains("ai.example") && page.contains("looks like an API key") && !page.contains("PRIVATE"), "{page}");
         assert!(app.err("ai").is_none() && matches!(app.status, Status::None));
     }
 

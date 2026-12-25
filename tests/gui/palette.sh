@@ -40,6 +40,8 @@ if gui_start -- "$BIN" settings; then
     check "Ctrl+S saves the model as the own one of the palette" 'grep -q "^model = \"claude-sonnet-5-5\"" "$FILE"'
     check "the settings of the old file come along" 'grep -q "^project_depth = 1" "$FILE" && grep -q "/srv/git" "$FILE" && grep -q "foot" "$FILE"'
     check "nothing that is not a setting of the palette" '! grep -qE "provider|api_key|language" "$FILE"'
+    gui_waitfor 'grep -q "\"reload\"" "$MOCK_LOG"' 5
+    check "dictation is told to read again" 'grep -q "\"reload\"" "$MOCK_LOG"'
     check "palette.toml is private" '[[ $(stat -c %a "$FILE") == 600 ]]'
     check "no other file is written" 'cmp -s "$CONF/config.toml" "$NESTED_DIR/old.toml" && [[ ! -e $CONF/ai.toml && ! -e $CONF/dictate.toml ]]'
 

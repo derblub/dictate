@@ -8,7 +8,7 @@ Aufruf: mock_daemon.py SOCKET LOGFILE [HTTP_PORT]
 Jede set_config-Anfrage (und die Anfragen history, history_delete, history_clear) wird als JSON-Zeile in LOGFILE protokolliert. Ein kleiner HTTP-Server liefert eine
 Testdatei für den Modell-Download (langsam, damit der Fortschritt sichtbar ist).
 """
-import hashlib, ipaddress, json, os, re, socket, sys, threading, time, http.server, socketserver, urllib.parse
+import hashlib, json, os, socket, sys, threading, time, http.server, socketserver
 
 sock_path, log_path = sys.argv[1], sys.argv[2]
 http_port = int(sys.argv[3]) if len(sys.argv) > 3 else 18765
@@ -60,7 +60,6 @@ config = {
                 "web_search_url": "https://duckduckgo.com/?q={query}", "model": "", "timeout_ms": 8000,
                 "terminal": [], "project_command": [], "clipboard_command": [], "emoji_command": []},
     # Linux-Diagnose wie `config::DiagnoseCfg` (alle Felder, `model` leer = Vorgabe: Sonnet 5.5 bei Claude, sonst `ai.model`).
-    # Eingeschaltet und mit zwei Zielen, damit die Seite gefüllt aussieht; MOCK_DIAGNOSE_OFF=1 zeigt die Vorgaben.
     "diagnose": {"enabled": True, "model": "", "timeout_ms": 90000, "report_kib": 48, "rounds": 3,
                  "temp_log_dir": "",
                  "ping_targets": [{"name": "gateway", "address": "192.0.2.1"}, {"name": "nas", "address": "nas.example.org"}],
@@ -72,21 +71,6 @@ if os.environ.get("MOCK_CLOUD"):
     config["ai"].update({"preset": "anthropic", "provider": "anthropic", "endpoint": "", "model": "",
                          "api_key_file": "~/.config/anthropic/api-key"})
     config["features"]["ai"] = False
-# MOCK_PALETTE_BAD=1: eine Datei mit unzulässigen Werten (Wurzeln, Suchadresse), die das Fenster schon beim Anzeigen rügt
-if os.environ.get("MOCK_PALETTE_BAD"):
-    config["palette"].update({"project_roots": ["/home/git", "relative/dir", "~user/x"], "web_search_url": "http://duckduckgo.com/?q={query}"})
-# MOCK_PALETTE_OFF=1: Palette ausgeschaltet (der Daemon antwortet auf pal_* mit der Meldung der echten Palette)
-if os.environ.get("MOCK_PALETTE_OFF"):
-    config["palette"]["enabled"] = False
-# MOCK_DIAGNOSE_OFF=1: Diagnose ausgeschaltet und alles auf den Vorgaben (so startet ein frisches Fenster)
-if os.environ.get("MOCK_DIAGNOSE_OFF"):
-    config["diagnose"] = {"enabled": False, "model": "", "timeout_ms": 90000, "report_kib": 48, "rounds": 3,
-                          "temp_log_dir": "", "ping_targets": [], "pseudonymize": True, "boot_hint": True}
-# MOCK_DIAGNOSE_BAD=1: eine Datei mit unzulässigen Werten (Ordner, Ziele), die das Fenster schon beim Anzeigen rügt
-if os.environ.get("MOCK_DIAGNOSE_BAD"):
-    config["diagnose"].update({"temp_log_dir": "relative/dir", "pseudonymize": False,
-                               "ping_targets": [{"name": "gateway", "address": "192.0.2.1"}, {"name": "-nas", "address": "not a host"},
-                                                {"name": "Gateway", "address": "192.0.2.2"}]})
 history = [
     {"id": "0000000000000001", "ts": "2026-10-22T09:14:03+02:00", "app": "Alacritty", "raw": "git status", "text": "git status"},
     {"id": "0000000000000002", "ts": "2026-10-22T09:41:55+02:00", "app": "thunderbird", "raw": "hallo anna danke für die schnelle antwort", "text": "Hallo Anna, danke für die schnelle Antwort."},
@@ -107,150 +91,6 @@ def send(conn, obj):
 def log(entry):
     with open(log_path, "a") as f:
         f.write(json.dumps(entry) + "\n")
-
-
-def argv_error(argv):
-    """Wie `PaletteCfg::check_argv`: (Index oder None, Meldung) oder None."""
-    if len(argv) > 32:
-        return None, f"at most 32 entries, got {len(argv)}"
-    for i, a in enumerate(argv):
-        if not a:
-            return i, "must not be empty"
-        if any(ord(ch) < 32 or 127 <= ord(ch) < 160 for ch in a):
-            return i, "must not contain control characters"
-        if len(a.encode()) > 1024:
-            return i, "at most 1024 bytes"
-    if argv:
-        first = argv[0]
-        if first.startswith("-"):
-            return 0, "must be a program, not an option"
-        if "/" in first and not first.startswith("/"):
-            return 0, f'must be a program name or an absolute path, got "{first}"'
-        if "/" not in first and any(ch.isspace() for ch in first):
-            return 0, "must be one program name; put each argument in its own entry"
-        if first.strip() != first:
-            return 0, "must not start or end with a space"
-    return None
-
-
-def search_url_error(url):
-    """Wie `PaletteCfg::check_search_url`: https, genau ein {query}, nicht im Schema, Host oder Port."""
-    if not url.startswith("https://"):
-        return "must start with https://"
-    n = url.count("{query}")
-    if n != 1:
-        return f"must contain {{query}} exactly once, found {n}"
-    a, b = (urllib.parse.urlsplit(url.replace("{query}", w)) for w in ("a", "bb"))
-    if (a.scheme, a.netloc) != (b.scheme, b.netloc):
-        return "{query} must be in the path, the query or the fragment, not in the host"
-    if not a.hostname:
-        return "needs a host name"
-    return None
-
-
-def validate_palette(c):
-    """Dieselben Felder und Meldungen wie `Config::validate` und `Config::validate_new` für [palette]."""
-    p = c.get("palette", {})
-    if not 1 <= p.get("project_depth", 2) <= 4:
-        return f"palette.project_depth: must be between 1 and 4, got {p['project_depth']}", "palette.project_depth"
-    roots = p.get("project_roots", [])
-    if len(roots) > 32:
-        return f"palette.project_roots: at most 32 roots, got {len(roots)}", "palette.project_roots"
-    for i, r in enumerate(roots):
-        msg = None
-        if not r.strip():
-            msg = "must not be empty"
-        elif not (r.startswith("/") or r == "~" or r.startswith("~/")):
-            msg = 'must be an absolute path or start with ~/'
-        if msg:
-            return f"palette.project_roots[{i}]: {msg}", f"palette.project_roots[{i}]"
-    msg = search_url_error(p.get("web_search_url", ""))
-    if msg:
-        return f"palette.web_search_url: {msg}", "palette.web_search_url"
-    if not 1000 <= p.get("timeout_ms", 8000) <= 60000:
-        return f"palette.timeout_ms: must be between 1000 and 60000, got {p['timeout_ms']}", "palette.timeout_ms"
-    for name in ("terminal", "project_command", "clipboard_command", "emoji_command"):
-        found = argv_error(p.get(name, []))
-        if found:
-            idx, msg = found
-            where = f"palette.{name}" if idx is None else f"palette.{name}[{idx}]"
-            return f"{where}: {msg}", where
-    model = p.get("model", "").strip()
-    ai = c["ai"]
-    if p.get("enabled") and model and ai["provider"] == "anthropic" and not ai.get("endpoint") and not model.lower().startswith("claude-"):
-        return "palette.model: is not a Claude model: the Anthropic API only serves claude-… models", "palette.model"
-    return None
-
-
-def ping_name_error(name):
-    """Wie `PingTargetEntry::check_name`: Buchstabe oder Ziffer vorn, dann Buchstaben, Ziffern und _ . : -, höchstens 64."""
-    if not name:
-        return "must not be empty"
-    if len(name) > 64:
-        return f"must be at most 64 characters, got {len(name)}"
-    if not re.match(r"[A-Za-z0-9]", name):
-        return "must start with a letter or digit"
-    bad = re.search(r"[^A-Za-z0-9_.:-]", name)
-    if bad:
-        return f"may only contain letters, digits and _ . : -, found {bad.group(0)!r}"
-    return None
-
-
-def ping_address_error(address):
-    """Wie `PingTargetEntry::check_address`: IP-Adresse oder Hostname nach RFC 1123."""
-    try:
-        ipaddress.ip_address(address)
-        return None
-    except ValueError:
-        pass
-    host = address[:-1] if address.endswith(".") else address
-    if not host:
-        return "must not be empty"
-    if len(host) > 253:
-        return f"must be at most 253 characters, got {len(host)}"
-    for label in host.split("."):
-        if not (1 <= len(label) <= 63 and re.fullmatch(r"[A-Za-z0-9-]+", label) and not label.startswith("-") and not label.endswith("-")):
-            return 'must be an IP address or a host name (letters, digits and -, dot-separated)'
-    return None
-
-
-def validate_diagnose(c):
-    """Dieselben Felder und Meldungen wie `Config::validate` und `Config::validate_new` für [diagnose]."""
-    d = c.get("diagnose", {})
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in d.get("model", "")):
-        return "diagnose.model: must not contain control characters", "diagnose.model"
-    for key, lo, hi in (("timeout_ms", 5000, 300000), ("report_kib", 8, 192), ("rounds", 1, 5)):
-        if not lo <= d.get(key, lo) <= hi:
-            return f"diagnose.{key}: must be between {lo} and {hi}, got {d[key]}", f"diagnose.{key}"
-    dirname = d.get("temp_log_dir", "")
-    msg = None
-    if not dirname.strip():
-        msg = None  # leer = kein Temperaturlogger
-    elif any(ord(ch) < 32 or ord(ch) == 127 for ch in dirname):
-        msg = "must not contain control characters"
-    elif not (dirname.startswith("/") or dirname == "~" or dirname.startswith("~/")):
-        msg = 'must be an absolute path or start with ~/'
-    elif ".." in dirname.split("/"):
-        msg = "must not contain .."
-    if msg:
-        return f"diagnose.temp_log_dir: {msg}", "diagnose.temp_log_dir"
-    targets = d.get("ping_targets", [])
-    if len(targets) > 16:
-        return f"diagnose.ping_targets: at most 16 targets, got {len(targets)}", "diagnose.ping_targets"
-    for i, t in enumerate(targets):
-        msg = ping_name_error(t["name"])
-        if not msg and any(o["name"].lower() == t["name"].lower() for o in targets[:i]):
-            msg = "duplicate target name"
-        if msg:
-            return f"diagnose.ping_targets[{i}].name: {msg}", f"diagnose.ping_targets[{i}].name"
-        msg = ping_address_error(t["address"])
-        if msg:
-            return f"diagnose.ping_targets[{i}].address: {msg}", f"diagnose.ping_targets[{i}].address"
-    model = d.get("model", "").strip()
-    ai = c["ai"]
-    if d.get("enabled") and model and ai["provider"] == "anthropic" and not ai.get("endpoint") and not model.lower().startswith("claude-"):
-        return "diagnose.model: is not a Claude model: the Anthropic API only serves claude-… models", "diagnose.model"
-    return None
 
 
 def validate(c):
@@ -284,9 +124,6 @@ def validate(c):
             return f"actions.prompts: unknown action, expected one of {known}", "actions.prompts"
         if not text.strip():
             return f"actions.prompts.{name}: must not be empty", f"actions.prompts.{name}"
-    bad = validate_palette(c) or validate_diagnose(c)
-    if bad:
-        return bad
     for i, p in enumerate(c["profiles"]):
         if not p["name"].strip():
             return "profile name must not be empty", f"profiles[{i}].name"

@@ -1588,5 +1588,5 @@ fn diagnose_from_the_model_resolves_without_a_probe_or_says_it_is_off() {
         assert_eq!(c[0].display, display, "{intent:?}");
         assert_eq!(resolve_model(Features { diagnose: false, ..Features::default() }, &intent), Err(NoTarget::DiagnosisOff));
     }
-    assert_eq!(NoTarget::DiagnosisOff.to_string(), "Diagnosis is off (Settings › Diagnose)");
+    assert_eq!(NoTarget::DiagnosisOff.to_string(), "Diagnosis is off (Settings › Tools › Diagnosis)");
 }

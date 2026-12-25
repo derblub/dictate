@@ -33,8 +33,8 @@
 //! field; they never quote a key, an endpoint or a value of the wrong type.
 
 use dictate_ai_config::{AiCfg, LineOf};
-use dictate_config_files::{ConfigSet, Reader};
-use serde::Deserialize;
+use dictate_config_files::{ConfigSet, File, Reader};
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// Default of `diagnose.temp_log_dir`: empty, no temperature log (the probe `temps_tail` reports "not set up")
@@ -87,7 +87,7 @@ pub struct Config {
 /// A target of the probe `net_reach`: the name under which the model and the panel know it, and the address that is pinged.
 /// Only targets of this list are ever pinged. **The name goes unchanged into the system prompt** (the address never does):
 /// the user chose it for this purpose, and the settings window says so next to the field.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PingTargetEntry {
     pub name: String,
@@ -142,7 +142,7 @@ impl PingTargetEntry {
 }
 
 /// The section `[diagnose]`, as `DiagnoseCfg` of `dictate-config`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DiagnoseCfg {
     /// Off = every `diag_*` request is refused with `service::DISABLED` of `dictate-diagnose`; nothing is collected
@@ -251,8 +251,12 @@ impl Config {
     /// Reads the set of files that `path` names (the new files, or the old one for what has no new file yet). Without any
     /// file the defaults apply, as in the daemon. Errors name the file and the field.
     pub fn load(path: &Path) -> Result<Config, String> {
-        let set = ConfigSet::of(path);
-        let composed = set.compose(Reader::Diagnose)?;
+        Config::read(&ConfigSet::of(path), None)
+    }
+
+    /// [`Config::load`] with `text` in the place of the content of `diagnose.toml`: what this program would read once it is written.
+    pub fn read(set: &ConfigSet, text: Option<&str>) -> Result<Config, String> {
+        let composed = set.compose_with(Reader::Diagnose, text.map(|t| (Some(File::Diagnose), t)))?;
         let mut c = Config::from_table(&composed.doc, &|key| composed.line_of(key)).map_err(|e| format!("{}: {e}", set.home_of(&e).display()))?;
         c.ai.off = composed.ai_off;
         Ok(c)

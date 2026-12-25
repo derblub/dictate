@@ -373,6 +373,30 @@ fn a_refused_change_never_points_to_the_old_file() {
     assert!(r["error"].as_str().unwrap().contains("ai.toml"), "{r}");
 }
 
+/// A model of a tool that does not fit the server stops every change of the AI switch. The window of the tool writes a file and sends
+/// `reload`: dictation then lets go of the old section.
+#[test]
+fn a_model_corrected_in_the_file_of_a_tool_counts_after_a_reload() {
+    for (file, section, on) in
+        [(File::Actions, "actions", ""), (File::Palette, "palette", "enabled = true\n"), (File::Diagnose, "diagnose", "enabled = true\n")]
+    {
+        let dir = daemon_common::temp_dir();
+        let base = dir.path().join("config.toml");
+        let old = format!("[ai]\npreset = \"anthropic\"\nprovider = \"anthropic\"\n[{section}]\n{on}model = \"llama3\"\n");
+        std::fs::write(&base, old).unwrap();
+        let h = Harness::start_at(&base);
+        h.wait_state("idle");
+        let save = || h.req(r#"{"cmd":"set_config","config":{"features":{"ai":true}}}"#);
+        let r = save();
+        assert!(r["ok"] == false && r["error"].as_str().unwrap().contains(&format!("{section}.model")), "{section}: {r}");
+        let set = ConfigSet::of(&base);
+        std::fs::write(set.path(file).unwrap(), format!("schema_version = 2\n{on}[ai]\nmodel = \"claude-sonnet-5-5\"\n")).unwrap();
+        assert_eq!(h.req(r#"{"cmd":"reload"}"#)["ok"], true, "{section}");
+        let r = save();
+        assert_eq!(r["ok"], true, "{section}: {r}");
+    }
+}
+
 /// `rich()` in a directory of its own, with an `ai.toml` that was written once and is gone.
 fn lost_ai() -> (TempDir, PathBuf, ConfigSet) {
     let dir = temp_dir();

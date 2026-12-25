@@ -239,8 +239,9 @@ impl AiCfg {
         Ok(())
     }
 
-    /// [`AiCfg::check_endpoint`] for an address that is to be used or saved: also without `?` and `#`. What stands behind them comes
-    /// before the path of the request, so it never worked, and it can be a key. A file that has it still loads, because
+    /// [`AiCfg::check_endpoint`] for an address that is to be used or saved: also without `?` and `#`. What stands behind them can
+    /// be a key, and the path of the request is appended after it: up to 0.4.0 an address that ended with `#` worked when it
+    /// was complete without that path, and one with `?` with some servers. A file that has it still loads, because
     /// dictation needs no AI.
     pub fn check_address(&self) -> Result<(), String> {
         self.check_endpoint()?;

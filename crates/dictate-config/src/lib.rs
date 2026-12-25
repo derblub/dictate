@@ -1895,7 +1895,7 @@ mod tests {
         }
     }
 
-    /// An address with a query never worked. It is refused when somebody saves it, but a file that has one still loads: dictation
+    /// An address with a query can hold a key. It is refused when somebody saves it, but a file that has one still loads: dictation
     /// goes on without AI, and every other setting can be changed.
     #[test]
     fn an_address_with_a_query_loads_and_is_not_saved() {

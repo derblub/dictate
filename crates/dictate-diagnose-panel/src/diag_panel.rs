@@ -850,7 +850,7 @@ pub fn diag_error(msg: &str, back: Option<View>, copy: bool) -> DiagErr {
         e.body = Some("Run systemctl --user restart dictate-diagnose.socket, then try again.".into());
         e.retry = Some("Try again");
     } else if msg.starts_with("Diagnosis is off") {
-        e.body = Some("Turn it on in Settings › Diagnose, then press Mod+Shift+I again.".into());
+        e.body = Some("Turn it on in Settings › Tools › Diagnosis, then press Mod+Shift+I again.".into());
         e.neutral = true;
         e.back = None;
     } else if msg.to_lowercase().contains(UNKNOWN_SESSION_MARK) {

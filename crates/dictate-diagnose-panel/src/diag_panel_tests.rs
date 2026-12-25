@@ -465,7 +465,7 @@ fn errors_have_guidance_and_a_way_back() {
         assert_eq!((e.title.as_str(), e.retry), (down, Some("Try again")));
         assert!(e.body.is_some_and(|b| b.contains(how) && b.contains("dictate-diagnose.socket")));
     }
-    let e = diag_error("Diagnosis is off (Settings › Diagnose)", Some(View::Items), false);
+    let e = diag_error("Diagnosis is off (Settings › Tools › Diagnosis)", Some(View::Items), false);
     assert!(e.neutral && e.back.is_none() && e.retry.is_none());
     let e = diag_error("Unknown or expired diagnosis, collect again", Some(View::Preview), true);
     assert_eq!((e.title.as_str(), e.retry, e.back, e.copy, e.expired), ("The diagnosis expired", Some("Start again"), None, false, true));

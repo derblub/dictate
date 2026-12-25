@@ -108,14 +108,19 @@ impl Page<'_> {
         }
     }
 
+    /// The host that gets the requests of the tool.
+    pub fn host(&self) -> String {
+        // an address that cannot be read may be a key in the wrong place
+        parse_endpoint(&self.ai.resolved().1).map_or_else(|_| "not a valid address".into(), |e| e.host)
+    }
+
     /// Where the requests of the tool go, `cloud` or `local` says what that means, and the way to change it.
     pub fn server(&mut self, ui: &mut Ui, cloud: &str, local: &str) {
         ui.scope(|ui| {
             // two words, not a row of controls
             ui.spacing_mut().interact_size.y = 20.0;
             ui.horizontal_wrapped(|ui| {
-                // an address that cannot be read may be a key in the wrong place
-                ui.label(mono(parse_endpoint(&self.ai.resolved().1).map_or_else(|_| "not a valid address".into(), |e| e.host)));
+                ui.label(mono(self.host()));
                 ui.label(small(if self.ai.is_cloud() { "Cloud" } else { "Local" }));
             });
         });

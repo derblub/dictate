@@ -11,9 +11,9 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
 |---|---|---|
 | `config.toml` | all sections (the only file up to 0.4.0) | dictation, as long as `dictate.toml` does not exist |
 | `dictate.toml` | the settings of dictation, and `typing.terminal_classes` | dictation (`set_config`, or the settings window without a daemon) |
-| `ai.toml` | the keys of `[ai]` at the top level: provider, endpoint, `api_key_file`, default model, modes, limits | the settings windows of the tools: `dictate-text settings`, `dictate-actions settings`, `dictate-palette settings` (diagnosis from block 12c-3) |
+| `ai.toml` | the keys of `[ai]` at the top level: provider, endpoint, `api_key_file`, default model, modes, limits | the settings windows of the tools: `dictate-text settings`, `dictate-actions settings`, `dictate-palette settings`, `dictate-diagnose settings` |
 | `text.toml` | only `[ai] model` | the settings window of `dictate-text` |
-| `actions.toml`, `palette.toml`, `diagnose.toml` | the keys of `[actions]`, `[palette]`, `[diagnose]` at the top level, and `[ai] model` | the settings window of the tool: `dictate-actions settings`, `dictate-palette settings`; the diagnosis still has its page in `dictate-settings` (until block 12c-3) |
+| `actions.toml`, `palette.toml`, `diagnose.toml` | the keys of `[actions]`, `[palette]`, `[diagnose]` at the top level, and `[ai] model` | the settings window of the tool: `dictate-actions settings`, `dictate-palette settings`, `dictate-diagnose settings` |
 
 - **One rule for every reader:** a key comes from its new file if that file exists, otherwise from its section in
   `config.toml`. Without new files everything is as before. No program creates the new files on its own.
@@ -90,7 +90,8 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   letters and digits behind a folder or file named `ta`, `ma`, `de`, `di` or `ri`, which looks like `disk-…` or `task-…`.
 - With these exceptions the field of the key file gives a key to neither the clipboard nor PRIMARY, and undo does not bring it
   back. A path can be copied.
-- After saving `ai.toml` the window sends `reload` to dictation, which reads the mode names and limits only then. It opens a
+- After every save the window sends `reload` to dictation, which only then reads the mode names and limits and sees that a tool has a
+  file of its own: a wrong model in the old section of that tool then no longer stops a save in `dictate-settings`. The window opens a
   configuration file with another name than `config.toml` for reading only.
 - `config.toml` is written by dictation only, as before and without this lock. A section whose settings stand in a new file
   stays there as it is.
@@ -103,10 +104,10 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   API key is not shown. The window of a tool sends `reload` to the dictation that `dictate-settings` is connected to.
 - The window of a tool checks its file with the reader of the tool itself (`dictate-tool-config`), so it saves nothing that the
   program would refuse. A key of its file that the window does not know stops the save, as it stops the program.
-- `dictate-settings` changes no setting of the palette, and of the text actions only `terminal_classes`, which belongs to dictation. When it
+- `dictate-settings` changes no setting of the palette or the diagnosis, and of the text actions only `terminal_classes`, which belongs to dictation. When it
   saves one of these sections, the switch and the other keys go along as it has read them, in `config` and in `base`: a daemon
   up to 0.4.0 does not know `base` and sets what is missing to its default. Its page Tools
-  opens `dictate-actions settings` and `dictate-palette settings`.
+  opens `dictate-actions settings`, `dictate-palette settings` and `dictate-diagnose settings`.
 - `set_config` replaces only the sections that the request names; the settings window sends only those its user changed. With
   the optional object `base`, the same sections as the client had read them, only the fields that differ between the two
   change. So a change made by hand and taken over with `reload` stays, also if an open window still shows the older state.

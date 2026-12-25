@@ -502,7 +502,7 @@ fn a_window_that_has_shown_the_loss_stays_with_it() {
     assert!(s.form.api_key_file.is_empty() && s.form.preset != "openai" && s.can_save());
 }
 
-/// An address can carry a key behind the question mark. It would never work, because the path of the request comes after it.
+/// An address can carry a key behind the question mark, and the path of the request would come after it.
 #[test]
 fn an_address_with_a_query_is_not_saved() {
     let (dir, mut s) = state("query", "");

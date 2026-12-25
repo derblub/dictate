@@ -208,26 +208,9 @@ impl Ai {
         model
     }
 
-    /// Vorgabemodell des gewählten Servers (leer = keins, dann ist `model` Pflicht).
-    pub fn default_model(&self) -> &'static str {
-        self.server().default_model()
-    }
-
     /// Modell, das ohne Modus-Modell gilt: `model`, leer = Vorgabe des Servers.
     pub fn effective_model(&self) -> String {
         self.server().effective_model().to_string()
-    }
-
-    /// Hinweis zum Modellnamen am Feld: was der Daemon beim Speichern ablehnen würde oder was vermutlich nicht passt.
-    pub fn model_note(&self, model: &str) -> Option<String> {
-        self.server().check_model(model).unwrap_or_else(Some)
-    }
-
-    /// Modell der Diagnose mit dem Eintrag `model` der Seite: leer = Sonnet 5.5 bei einem Claude-Server, sonst das
-    /// Modell von `ai` (dieselbe Regel wie im Daemon, [`crate::config::DiagnoseCfg::model_for`]).
-    pub fn diagnose_model(&self, model: &str) -> String {
-        let d = crate::config::DiagnoseCfg { model: model.to_string(), ..Default::default() };
-        d.model_for(&self.server()).to_string()
     }
 
     /// Geht der Text an einen Cloud-Anbieter? (gleiche Regel wie im Daemon)
@@ -312,11 +295,9 @@ pub struct Settings {
     pub profiles: Vec<Profile>,
     pub ai: Ai,
     pub actions: Actions,
-    /// `[palette]` as dictation reads it: changed in the window of `dictate-palette`, kept here as it was read
+    /// `[palette]` and `[diagnose]` as dictation reads them: changed in the windows of their programs, kept here as they were read
     pub palette: Value,
-    /// Diagnose (Baustein 4): der Typ der Config selbst (eine Quelle für Vorgaben, Bereiche und Prüfungen), damit jedes
-    /// Feld von `[diagnose]` beim Speichern aus dem Fenster erhalten bleibt; die Seite ist `pages/diagnose.rs`
-    pub diagnose: crate::config::DiagnoseCfg,
+    pub diagnose: Value,
     /// Alter Top-Level-Schlüssel (Alias): wird nur gelesen, nie zurückgeschrieben.
     #[serde(skip_serializing)]
     trailing_space: Option<bool>,
@@ -364,7 +345,7 @@ impl Default for Settings {
             ai: Ai::default(),
             actions: Actions::default(),
             palette: serde_json::to_value(crate::config::PaletteCfg::default()).expect("PaletteCfg serialisierbar"),
-            diagnose: crate::config::DiagnoseCfg::default(),
+            diagnose: serde_json::to_value(crate::config::DiagnoseCfg::default()).expect("DiagnoseCfg serialisierbar"),
             trailing_space: None,
             extra: Map::new(),
         }
@@ -396,6 +377,7 @@ impl Settings {
         let mut mine = self.clone();
         mine.ai = saved.ai.clone();
         mine.palette = saved.palette.clone();
+        mine.diagnose = saved.diagnose.clone();
         mine.features.actions = saved.features.actions;
         mine.actions.others = saved.actions.others.clone();
         let (Value::Object(mut now), old) = (mine.to_value(), saved.to_value()) else { unreachable!("Settings is an object") };
@@ -474,14 +456,15 @@ mod tests {
         }
     }
 
-    /// The AI settings belong to the windows of the tools: no request of this window names them.
+    /// These settings belong to the windows of the tools: no request of this window names them.
     #[test]
-    fn the_ai_settings_and_the_palette_are_never_sent() {
+    fn the_settings_of_the_ai_the_palette_and_the_diagnosis_are_never_sent() {
         let saved = Settings::default();
         let mut s = saved.clone();
         s.features.ai = true;
         s.ai.model = "other".into();
         s.palette["project_depth"] = 1.into();
+        s.diagnose["rounds"] = 1.into();
         let r = s.request(&saved);
         for part in ["config", "base"] {
             assert_eq!(r[part].as_object().unwrap().keys().collect::<Vec<_>>(), ["features"], "{part}");
@@ -593,76 +576,6 @@ mod tests {
         assert_eq!(out["actions"]["language"], "en");
         assert_eq!(out["actions"]["terminal_classes"][0], "Alacritty");
         assert!(out.get("extra").is_none());
-    }
-
-    #[test]
-    fn diagnose_section_mirrors_the_daemon_and_survives() {
-        let from_daemon = Settings::from_value(crate::config::Config::default().to_json()).unwrap();
-        assert_eq!(from_daemon.diagnose, crate::config::DiagnoseCfg::default());
-        let v = json!({"diagnose": {"enabled": true, "rounds": 2, "ping_targets": [{"name": "nas", "address": "nas.example.org"}]}});
-        let s = Settings::from_value(v).unwrap();
-        assert!(s.extra.is_empty());
-        let cfg = crate::config::Config::from_value(s.to_value()).unwrap();
-        assert_eq!((cfg.diagnose.enabled, cfg.diagnose.rounds, cfg.diagnose.ping_targets.len()), (true, 2, 1));
-    }
-
-    #[test]
-    fn diagnose_page_fields_survive_a_round_trip_through_the_daemon_config() {
-        // jedes Feld, das die Seite „Diagnose“ ändert, kommt unverändert beim Daemon an und wieder zurück
-        let s = Settings {
-            diagnose: crate::config::DiagnoseCfg {
-                enabled: true,
-                model: "claude-opus-5-5".into(),
-                timeout_ms: 120_000,
-                report_kib: 96,
-                rounds: 5,
-                temp_log_dir: "~/logs/temps".into(),
-                ping_targets: vec![
-                    crate::config::PingTargetEntry { name: "gateway".into(), address: "192.0.2.1".into() },
-                    crate::config::PingTargetEntry { name: "nas".into(), address: "nas.example.org".into() },
-                ],
-                pseudonymize: false,
-                boot_hint: false,
-            },
-            ..Settings::default()
-        };
-        let cfg = crate::config::Config::from_value(s.to_value()).unwrap();
-        assert_eq!(cfg.diagnose, s.diagnose);
-        assert_eq!(Settings::from_value(cfg.to_json()).unwrap().diagnose, s.diagnose);
-        // in die Datei kommen nur die Abweichungen von der Vorgabe
-        let out = cfg.render_toml("").unwrap();
-        for line in [
-            "enabled = true",
-            "model = \"claude-opus-5-5\"",
-            "timeout_ms = 120000",
-            "report_kib = 96",
-            "rounds = 5",
-            "pseudonymize = false",
-            "boot_hint = false",
-        ] {
-            assert!(out.contains(line), "{line}: {out}");
-        }
-        assert!(out.contains("name = \"nas\""), "{out}");
-    }
-
-    #[test]
-    fn diagnose_model_follows_the_server_like_the_daemon() {
-        // leer: Sonnet 5.5 bei einem Claude-Server, sonst das Modell von `ai` bzw. die Vorgabe des Servers
-        let claude = Ai { preset: "anthropic".into(), provider: "anthropic".into(), ..Ai::default() };
-        assert_eq!(claude.diagnose_model(""), crate::config::DIAGNOSE_ANTHROPIC_DEFAULT_MODEL);
-        assert_eq!(claude.diagnose_model("  "), crate::config::DIAGNOSE_ANTHROPIC_DEFAULT_MODEL);
-        assert_eq!(claude.diagnose_model("claude-opus-5-5"), "claude-opus-5-5");
-        let local = Ai::default();
-        assert_eq!(local.diagnose_model(""), local.effective_model());
-        let own = Ai { model: "llama3.1:8b".into(), ..Ai::default() };
-        assert_eq!(own.diagnose_model(""), "llama3.1:8b");
-        // ohne Vorgabe (OpenAI): leer, das Fenster zeigt dann „not set yet“
-        let openai = Ai { preset: "openai".into(), provider: "openai".into(), ..Ai::default() };
-        assert_eq!(openai.diagnose_model(""), "");
-        // dieselbe Antwort wie der Daemon
-        let s = Settings { ai: claude.clone(), ..Settings::default() };
-        let cfg = crate::config::Config::from_value(s.to_value()).unwrap();
-        assert_eq!(cfg.diagnose.model_for(&cfg.ai), claude.diagnose_model(""));
     }
 
     #[test]

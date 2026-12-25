@@ -21,6 +21,8 @@ All notable changes to this project are documented here. The format follows
   settings on their own. An API key that stands in the place of a model or in the address in `config.toml` is not taken over.
 - `dictate-palette settings`: the settings of the command palette in a window of their own, with the program
   `dictate-palette-settings`. It saves to `palette.toml` in the same way, and the page Tools opens it in place of the page Palette.
+- `dictate-diagnose settings`: the same for the diagnosis, with the program `dictate-diagnose-settings` and the file
+  `diagnose.toml`.
 
 ### Fixed
 
@@ -66,8 +68,11 @@ All notable changes to this project are documented here. The format follows
 - The secret filter of the text actions and the settings windows know the new keys of Google, which begin with `AQ.`.
 - A key in the place of an AI model is refused with a message and no longer sent to the server. If you have saved one there, make a
   new key.
-- An address of an AI server with `?` or `#` is refused, it can carry a key and never worked. One that an older version has saved
-  stops you from changing nothing but the server.
+- **AI address with `?` or `#`:** such an address is refused, because it can carry a key. Up to 0.4.0 one that ended with `#`
+  worked if it was complete (`http://host/v1/chat/completions#`), and one with `?` worked with some servers. After the update every AI request
+  to it fails with a message, and dictated text comes without AI. What to do: open `dictate-text settings` and enter the address
+  up to the version (`http://host/v1`; dictate appends the rest), and put a key that stood in the address into the API key file. A server that
+  takes the key only in the address cannot be used any more. Until then you can still change every other setting outside of the AI settings.
 - The error text of an AI server in the settings window hides the key and the model also when the server quotes them encoded,
   wrapped into lines or cut off, and pieces out of the middle or from the end of the key as well. A message about a wrong value
   no longer repeats a word of the vocabulary, only its line.

@@ -282,7 +282,7 @@ pub enum NoTarget {
 
 /// Message when the diagnosis is off; the same text as the diagnosis replies (`diagnose::service::DISABLED`, kept equal
 /// by `tests/palette_diagnose_agreement.rs`, so the palette does not link the diagnosis).
-pub const DIAGNOSIS_OFF: &str = "Diagnosis is off (Settings › Diagnose)";
+pub const DIAGNOSIS_OFF: &str = "Diagnosis is off (Settings › Tools › Diagnosis)";
 
 impl std::fmt::Display for NoTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

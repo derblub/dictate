@@ -130,7 +130,7 @@ fn ok(v: Value) -> Result<Value, String> {
     }
 }
 
-/// Dictation reads the names and the timeout of the modes at start and on `reload`.
+/// Dictation reads the names and the timeout of the modes, and which tool has a file of its own, at start and on `reload`.
 fn reload(set: &ConfigSet) -> Option<Result<(), String>> {
     let own = std::env::var_os("DICTATE_SOCKET").filter(|p| !p.is_empty());
     if own.is_none() && !is_default(set) {

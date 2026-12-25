@@ -61,7 +61,7 @@ left out on both sides before the comparison (seconds and milliseconds). `$TIME`
 
 Every request may carry `config` (below). The checks run before anything else: the line, the fields
 (`diag_collect needs "profile"`, `bad request: "skip"[1] must be a non-negative integer`; the messages never quote a value),
-the configuration, the switch. With `diagnose.enabled = false` every request gets `Diagnosis is off (Settings › Diagnose)`
+the configuration, the switch. With `diagnose.enabled = false` every request gets `Diagnosis is off (Settings › Tools › Diagnosis)`
 and an existing session is deleted; `diag_cancel` and `diag_clear` always answer `{"ok": true}`, also when the configuration
 cannot be read or the request names another configuration file (`config`) than the program reads: they delete and never read, and `diag_boot_hint` answers `{"ok": true, "show": false, "reason": "off"}`. Any other `cmd` gets
 `unknown request`; a line that is no JSON object gets a fixed error that names the position, never the content.
@@ -100,8 +100,7 @@ The program reads, read-only and again for every request, two sections of the co
 ([configuration.md](configuration.md) says which file holds which key; `~/.config/dictate/config.toml`, or
 `dictate-diagnose serve --config PATH`; the names here are those of `config.toml`): `[diagnose]` and `[ai]` (read with
 `dictate_ai::ai_from_value`, as the other programs read it). The defaults, bounds and messages are those of dictation
-(`tests/diagnose_config_agreement.rs`). The settings window writes `config.toml` through the daemon as before, so every section
-has one writer. A file the program cannot read gives the error `configuration: <file>: <field>: <message>`; the messages
+(`tests/diagnose_config_agreement.rs`). A file the program cannot read gives the error `configuration: <file>: <field>: <message>`; the messages
 never quote a key, an endpoint or a value of the wrong type. The key is read from `api_key_file` for each call, by this
 program only, and goes only to the provider.
 
@@ -115,6 +114,18 @@ Dictation and the program must read the same file:
   configuration file.
 - With `DICTATE_DIAGNOSE_SOCKET`, the caller names an instance of its own: `dictate-diagnose serve --config FILE --socket
   PATH` together with `DICTATE_DIAGNOSE_SOCKET=PATH dictate daemon --config FILE`.
+
+## The settings window
+
+`dictate-diagnose settings [--config PATH]` replaces itself with the program `dictate-diagnose-settings`, which stands next to it,
+because `dictate-diagnose` links no UI. It works as the window of `dictate-text` ([text.md](text.md#the-settings-window)), with
+two pages:
+
+- "Diagnose" edits `diagnose.toml`: every key of `[diagnose]`, and the model of the diagnosis. The first save fills the file from
+  the section of `config.toml`, which stays unchanged; until then nothing is written. The next request uses the new settings,
+  nothing has to be told to `dictate-diagnose`. The names of the ping targets go to the model, their addresses never do; the
+  page says so at the fields.
+- "AI" edits the shared `ai.toml`. Its model list and its test go to `dictate-text`; without it only these two are missing.
 
 ## Dictation's side
 
