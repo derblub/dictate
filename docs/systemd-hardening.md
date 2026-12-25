@@ -211,6 +211,19 @@ What the daemon may write, each with a probe in `tests/systemd/inside.py`:
 Two units name `~/.local/state/dictate` and two `~/.local/state/dictate-palette`; systemd sets the mode at every start, so all of them name 0700
 (`tests/systemd_units.rs`). An existing `~/.config/dictate` with another mode stays as it is, and systemd notes it in the journal.
 
+Measured on 2026-12-25 (systemd 262, NVIDIA RTX 3060, a build with CUDA and without ONNX):
+
+| Run under the options of the unit | Result |
+|---|---|
+| `probe.py dictate` | every needed probe stays allowed; every probe under "options" is denied but for the two without effect in a user manager. It ends with 1 without `ReadWritePaths=` and without `RestrictAddressFamilies=` |
+| `engine_real` (5 tests) | recognition and voice activity detection on the GPU pass |
+| `daemon_pulse_real` (2 tests) | a virtual PulseAudio source, a daemon that records it, recognizes on the GPU and answers on its socket: pass |
+| `daemon_preroll_pulse` (15 tests) | the standing recording against a PulseAudio server of its own: pass |
+| `dictate daemon` with folders, socket and settings of its own | the model loads on the GPU from the read-only home directory, `set_config` saves and keeps the comment, an old `frecency.json` moves to the folder of the palette, no line about a denied call in the debug log |
+| `restart_loop.py`, `model_download.py`, `programs.py`, `probe.py dictate-ui`, `probe.py dictate-model-download` | as expected |
+
+Not measured: a start of the fp32 encoder of Parakeet under the unit (only that its marker can be written), and the installed unit in a live session.
+
 What changes for a user:
 
 - A PulseAudio server on another machine (`PULSE_SERVER=tcp:…`) is out of reach, and so is a settings file that is a link to a place outside
