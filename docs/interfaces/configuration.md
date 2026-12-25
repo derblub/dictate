@@ -160,7 +160,8 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   opens `dictate-actions settings`, `dictate-palette settings` and `dictate-diagnose settings`.
 - `set_config` replaces only the sections that the request names; the settings window sends only those its user changed. With
   the optional object `base`, the same sections as the client had read them, only the fields that differ between the two
-  change. So a change made by hand and taken over with `reload` stays, also if an open window still shows the older state.
+  change. So a change made by hand and taken over with `reload` stays, also if an open window still shows the older state. A field that has changed on
+  both sides is treated as below: some lists go together, everything else is refused.
 - Without a daemon the window reads the file again and writes only the changed fields. If the file has a mistake, it writes
   nothing and names the mistake. If the file is gone since the window read it, the window writes all of its settings to
   `config.toml`; if `dictate.toml` is gone, it writes nothing and says so.
@@ -170,7 +171,7 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   changes. A change made by hand without a `reload` stays and takes effect with the save. In the lists `blocklist`, `typing.keyboard_only_app_ids`,
   `vocabulary.terms`, `actions.terminal_classes` and `palette.project_roots` the entries that either side has added or removed go together; every other
   list is one field. If the request and the file have changed the same field in different ways, nothing is written, and the
-  answer names the field and the file. If the file has a
+  answer names the field and the file. To a request with `base`, dictation then takes the file over as with `reload`, so that Revert in the window shows what stands there. If the file has a
   mistake, nothing is written and the answer names it. With `config.toml` alone it is the same, and if that file is gone, all
   settings in effect are written.
 - If `dictate.toml` is gone after dictation has read it, a `reload` and `set_config` are refused with a message that names the

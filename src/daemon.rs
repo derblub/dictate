@@ -2194,6 +2194,14 @@ impl Core {
         gone.then(|| Reply::err(format!("{} is gone. {way}, {restart}", source.display())))
     }
 
+    /// The refusal of a `set_config` whose `field` has changed since the client read it. The settings in effect hold the other change, so
+    /// Revert in the window shows it.
+    fn changed_twice(&self, field: String) -> Reply {
+        let place = self.config_path.as_ref().map_or_else(|| "dictation".into(), |p| crate::config::ConfigSet::of(p).home_of(&field));
+        let twice = crate::config::ChangedTwice { file: place, field };
+        Reply::field_err(format!("{}: {twice}. Note your change, press Revert to see the new value, and make your change there", twice.field), twice.field)
+    }
+
     /// `known`: the sections of `patch` as the client had read them ([`Request::SetConfig`]).
     fn set_config(&mut self, patch: Value, known: Option<Value>) -> Reply {
         if let Some(refusal) = self.lost_source(true) {
@@ -2207,13 +2215,22 @@ impl Core {
         // Alter Alias `trailing_space` in der Anfrage gilt nur, wenn sie `typing` nicht selbst mitbringt
         let legacy = (!p.contains_key("typing")).then(|| p.get("trailing_space").cloned()).flatten();
         for (k, v) in p {
-            if k != "trailing_space" {
-                // only what the client has changed: something else may have changed the section since it read it
-                let v = match (known.as_ref().and_then(|known| known.get(&k)), obj.remove(&k)) {
-                    (Some(before), Some(now)) => crate::config::merge_changes(before, &v, now),
-                    _ => v,
-                };
+            if k == "trailing_space" {
+                continue;
+            }
+            let Some(before) = known.as_ref().and_then(|known| known.get(&k)) else {
                 obj.insert(k, v);
+                continue;
+            };
+            // only what the client has changed: something else may have changed the section since it read it
+            let section = |v: Option<&Value>| Value::Object(v.map(|v| (k.clone(), v.clone())).into_iter().collect());
+            match crate::config::merge_changes(&section(Some(before)), &section(Some(&v)), &section(obj.get(&k))) {
+                Ok(Value::Object(merged)) => {
+                    obj.remove(&k);
+                    obj.extend(merged);
+                }
+                Ok(_) => {}
+                Err(field) => return self.changed_twice(field),
             }
         }
         if let (Some(v), Some(Value::Object(t))) = (legacy, obj.get_mut("typing")) {
@@ -2229,7 +2246,14 @@ impl Core {
                 Err(e) if e.is::<crate::config::ConfigError>() => return Core::config_error(&e),
                 Err(e) if e.is::<crate::config::ChangedTwice>() => {
                     let field = e.downcast_ref::<crate::config::ChangedTwice>().map(|twice| twice.field.clone()).unwrap_or_default();
-                    let way = "Restart dictation to use the file as it is (systemctl --user restart dictate), then make your change again";
+                    // Only a client that says what it had read can ask again without replacing the other change: for it, the file takes
+                    // effect as with every save, and Revert shows what stands there.
+                    if known.as_ref().is_some_and(|known| known.get(field.split('.').next().unwrap_or_default()).is_some()) {
+                        let read = self.reload();
+                        return if read.ok { self.changed_twice(field) } else { read };
+                    }
+                    let way =
+                        "Restart dictation to use the file as it is (systemctl --user restart dictate), open the settings again and make your change there";
                     return Reply::field_err(format!("{field}: {e}. {way}"), field);
                 }
                 Err(e) => return Reply::err(format!("cannot write {}: {e:#}", crate::config::ConfigSet::of(path).dictation_file().display())),

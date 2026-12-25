@@ -1290,7 +1290,7 @@ mod tests {
         let r = app.edited.request(&app.saved);
         assert_eq!(r["config"].as_object().unwrap().keys().collect::<Vec<_>>(), ["typing"]);
         assert_eq!(r["config"]["typing"]["delay_ms"], r["base"]["typing"]["delay_ms"]);
-        assert_eq!(crate::config::merge_changes(&r["base"], &r["config"], now.to_value())["typing"]["delay_ms"], 9);
+        assert_eq!(crate::config::merge_changes(&r["base"], &r["config"], &json!({"typing": now.typing})).unwrap()["typing"]["delay_ms"], 9);
         assert_ne!(app.edited.typing.trailing_space, app.saved.typing.trailing_space);
     }
 
@@ -2102,7 +2102,10 @@ mod tests {
                 let mut expected = before.clone();
                 expected.typing.trailing_space ^= true;
                 let r = app.edited.request(&app.saved);
-                assert_eq!(crate::config::merge_changes(&r["base"], &r["config"], before.to_json()), expected.to_json(), "{own}");
+                // the window writes every setting as dictation does, or a change would look like one on both sides
+                assert_eq!(Settings::from_value(before.to_json()).unwrap().to_value(), before.to_json(), "{own}");
+                let section = |c: &Config| json!({"typing": c.to_json()["typing"]});
+                assert_eq!(crate::config::merge_changes(&r["base"], &r["config"], &section(&before)), Ok(section(&expected)), "{own}");
                 app.apply();
                 assert!(matches!(app.status, Status::Ok(_)), "{:?}", app.status);
                 let after = Config::load(Some(&config)).unwrap();

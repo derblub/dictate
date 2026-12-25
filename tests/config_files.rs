@@ -578,6 +578,138 @@ fn a_list_changed_by_hand_is_never_replaced() {
     }
 }
 
+/// The request of a window that still shows `shown` for the sections in `wanted`.
+fn older_window(h: &Harness, shown: &serde_json::Value, wanted: serde_json::Value) -> serde_json::Value {
+    let base: serde_json::Map<_, _> = wanted.as_object().unwrap().keys().map(|k| (k.clone(), shown[k].clone())).collect();
+    h.req(&serde_json::json!({"cmd": "set_config", "config": wanted, "base": base}).to_string())
+}
+
+/// The daemon has taken over a change by hand (`reload`, the same after the window of the AI settings has saved, or a restart), and a
+/// window that still shows the older state saves. The entries of a set go together; a number or a profile that both have
+/// changed is refused, however often the window asks.
+#[test]
+fn an_older_window_replaces_nothing_after_a_reload() {
+    for way in ["reload", "ai window", "restart"] {
+        let dir = temp_dir();
+        let base = dir.join("cfg/config.toml");
+        let mut c = rich();
+        (c.vocabulary.terms, c.blocklist) = (vec!["Alpha".into(), "Beta".into()], vec!["old".into()]);
+        c.save(&base).unwrap();
+        let set = ConfigSet::of(&base);
+        if way == "ai window" {
+            File::ALL.into_iter().for_each(|f| split(&set, f));
+        }
+        let mut h = Harness::start_at(&base);
+        let shown = h.req(r#"{"cmd":"get_config"}"#)["config"].clone();
+
+        let path = set.dictation_file();
+        let read = || std::fs::read_to_string(&path).unwrap();
+        let mut doc: toml::Table = read().parse().unwrap();
+        doc["threads"] = 5.into();
+        doc["typing"]["delay_ms"] = 9.into();
+        doc["blocklist"] = vec!["old", "hand"].into();
+        doc["vocabulary"]["terms"] = vec!["Beta", "Hand"].into();
+        doc["profiles"][0]["name"] = "hand".into();
+        std::fs::write(&path, doc.to_string()).unwrap();
+        if way == "ai window" {
+            let ai = set.path(File::Ai).unwrap();
+            let text = std::fs::read_to_string(&ai).unwrap();
+            assert!(text.contains("timeout_ms = 9000"), "{text}");
+            std::fs::write(&ai, text.replacen("timeout_ms = 9000", "timeout_ms = 8000", 1)).unwrap();
+        }
+        if way == "restart" {
+            drop(h);
+            h = Harness::start_at(&base);
+        } else {
+            assert_eq!(h.req(r#"{"cmd":"reload"}"#)["ok"], true);
+        }
+        let now = h.req(r#"{"cmd":"get_config"}"#)["config"].clone();
+        assert_eq!(now["ai"]["timeout_ms"], if way == "ai window" { 8000 } else { 9000 });
+
+        let text = read();
+        let (mut typing, mut profiles) = (shown["typing"].clone(), shown["profiles"].clone());
+        typing["delay_ms"] = 8.into();
+        profiles.as_array_mut().unwrap().push(serde_json::json!({"name": "window"}));
+        for (section, field, value) in [("threads", "threads", 6.into()), ("typing", "typing.delay_ms", typing), ("profiles", "profiles", profiles)] {
+            for _ in 0..2 {
+                let r = older_window(&h, &shown, serde_json::json!({section: value}));
+                assert_eq!((r["ok"].as_bool(), r["field"].as_str()), (Some(false), Some(field)), "{way}: {r}");
+                let e = r["error"].as_str().unwrap();
+                assert!(e.contains("press Revert") && !e.contains("estart") && !e.contains("hand") && !e.contains("window"), "{e}");
+                assert_eq!(read(), text, "nothing is written");
+                assert_eq!(h.req(r#"{"cmd":"get_config"}"#)["config"], now, "nothing takes effect");
+            }
+        }
+
+        let (mut vocabulary, mut typing) = (shown["vocabulary"].clone(), shown["typing"].clone());
+        vocabulary["terms"] = serde_json::json!(["Alpha", "Beta", "Window"]);
+        typing["trailing_space"] = (!typing["trailing_space"].as_bool().unwrap()).into();
+        let r = older_window(&h, &shown, serde_json::json!({"vocabulary": vocabulary, "blocklist": ["window"], "typing": typing}));
+        assert_eq!(r["ok"], true, "{way}: {r}");
+        let c = Config::load(Some(&base)).unwrap();
+        assert_eq!((c.vocabulary.terms, c.blocklist), (vec!["Beta".into(), "Hand".into(), "Window".into()], vec!["hand".into(), "window".into()]), "{way}");
+        assert_eq!((c.threads, c.typing.delay_ms, c.profiles[0].name.as_str()), (5, 9, "hand"), "{way}");
+        assert_eq!(serde_json::json!(c.typing.trailing_space), typing["trailing_space"], "{way}");
+    }
+}
+
+/// The file has changed and nobody has told dictation. What the message of the refused save says works: Revert reads the new
+/// state, the change goes through there, and the one made by hand stays. Without Revert the save is refused again.
+#[test]
+fn the_advice_of_a_refused_save_loses_nothing() {
+    let dir = temp_dir();
+    let base = dir.join("cfg/config.toml");
+    rich().save(&base).unwrap();
+    let h = Harness::start_at(&base);
+    let config = || h.req(r#"{"cmd":"get_config"}"#)["config"].clone();
+    let shown = config();
+    let mut doc: toml::Table = std::fs::read_to_string(&base).unwrap().parse().unwrap();
+    doc["profiles"].as_array_mut().unwrap().push(toml::Table::from_iter([("name".to_string(), "hand".into())]).into());
+    std::fs::write(&base, doc.to_string()).unwrap();
+    let with_mine = |shown: &serde_json::Value| {
+        let mut profiles = shown["profiles"].clone();
+        profiles.as_array_mut().unwrap().push(serde_json::json!({"name": "window"}));
+        serde_json::json!({ "profiles": profiles })
+    };
+    for _ in 0..2 {
+        let r = older_window(&h, &shown, with_mine(&shown));
+        assert!(r["ok"] == false && r["field"] == "profiles" && r["error"].as_str().unwrap().contains("press Revert"), "{r}");
+    }
+    let shown = config();
+    assert_eq!(shown["profiles"][1]["name"], "hand");
+    assert_eq!(older_window(&h, &shown, with_mine(&shown))["ok"], true);
+    let names: Vec<String> = Config::load(Some(&base)).unwrap().profiles.into_iter().map(|p| p.name).collect();
+    assert_eq!(names, ["mail", "hand", "window"]);
+}
+
+/// A file with an AI server that has no default model, and without a model: everything else can be saved, AI can be switched off,
+/// and a change of the AI settings still asks for the model.
+#[test]
+fn a_missing_model_blocks_only_the_ai_settings() {
+    let dir = temp_dir();
+    let base = dir.join("cfg/config.toml");
+    std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+    std::fs::write(&base, "[features]\nai = true\n[ai]\nprovider = \"openai\"\n").unwrap();
+    let h = Harness::start_at(&base);
+    let r = h.req(r#"{"cmd":"set_config","config":{"max_gain_db":8}}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    let config = h.req(r#"{"cmd":"get_config"}"#)["config"].clone();
+    let save = |section: &str, value: &serde_json::Value| h.req(&serde_json::json!({"cmd": "set_config", "config": {section: value}}).to_string());
+    let (mut ai, mut features) = (config["ai"].clone(), config["features"].clone());
+    ai["timeout_ms"] = 9000.into();
+    features["actions"] = true.into();
+    for (section, value) in [("ai", &ai), ("features", &features)] {
+        let r = save(section, value);
+        assert!(r["ok"] == false && r["field"] == "ai.model", "{section}: {r}");
+    }
+    (features["ai"], features["actions"]) = (false.into(), false.into());
+    assert_eq!(save("features", &features)["ok"], true);
+    features["ai"] = true.into();
+    assert_eq!(save("features", &features)["field"], "ai.model", "switching it on again asks for the model");
+    let c = Config::load(Some(&base)).unwrap();
+    assert_eq!((c.max_gain_db, c.features.ai), (8, false));
+}
+
 /// An address with a query, saved by an older version, stops nobody from changing something else.
 #[test]
 fn an_old_address_with_a_query_blocks_only_itself() {

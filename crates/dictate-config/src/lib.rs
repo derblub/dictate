@@ -1211,8 +1211,8 @@ impl Config {
     }
 
     /// [`Config::validate_new`] next to `current`, the settings in effect: an address of an older version that is refused today
-    /// ([`AiCfg::check_address`]) stops only a change of itself, and so does a key in the place of a model. AI does not work with
-    /// it and says why.
+    /// ([`AiCfg::check_address`]) stops only a change of itself, and so do a key in the place of a model and a missing model. AI does
+    /// not work with it and says why.
     fn validate_ai(&self, current: Option<&Config>) -> Result<(), ConfigError> {
         let check_model = |model: &str, old: &dyn Fn(&Config) -> &str| match self.ai.check_model(model) {
             Err(_) if is_key_model(model) && current.is_some_and(|c| old(c).trim() == model.trim()) => Ok(None),
@@ -1235,7 +1235,9 @@ impl Config {
         if current.is_none_or(|c| c.ai.endpoint.trim() != ai.endpoint.trim()) {
             ai.check_address().or_else(|m| err("ai.endpoint", m))?;
         }
-        if ai.effective_model().is_empty() {
+        // a file without the model of a server that has no default loads, and its AI answers with that reason
+        let missing_before = |c: &Config| c.ai == *ai && (c.features.ai, c.features.actions) == (self.features.ai, self.features.actions);
+        if ai.effective_model().is_empty() && !current.is_some_and(missing_before) {
             return err("ai.model", format!("is required: {} has no default model, enter the name of one of its models", ai.server_name()));
         }
         if let Err(m) = check_model(ai.effective_model(), &|c| c.ai.effective_model()) {
@@ -1649,19 +1651,11 @@ fn normalize(t: &mut Table) {
     }
 }
 
-/// The changes from `before` to `wanted`, carried over to `now`: a field that is the same in both stays as it is in `now`.
-/// Everything but an object counts as one field.
-pub fn merge_changes(before: &Value, wanted: &Value, now: Value) -> Value {
-    let (Value::Object(old), Value::Object(new), Value::Object(mut out)) = (before, wanted, now) else { return wanted.clone() };
-    out.retain(|k, _| new.contains_key(k) || !old.contains_key(k));
-    for (k, v) in new.iter().filter(|(k, v)| old.get(*k) != Some(v)) {
-        let v = match (old.get(k), out.remove(k)) {
-            (Some(before), Some(now)) => merge_changes(before, v, now),
-            _ => v.clone(),
-        };
-        out.insert(k.clone(), v);
-    }
-    Value::Object(out)
+/// The changes that a client asks for, from `before` (the sections as it had read them) to `wanted`, worked into `now`, the settings
+/// in effect: the same rule as for a file changed by hand ([`Config::save_request`]). The error names the field that both have
+/// changed, each in its own way.
+pub fn merge_changes(before: &Value, wanted: &Value, now: &Value) -> Result<Value, String> {
+    merge::into_file(before, wanted, now)
 }
 
 /// Alter Schlüssel `trailing_space` → `typing.trailing_space` (der neue Schlüssel gewinnt, wenn beide dastehen).

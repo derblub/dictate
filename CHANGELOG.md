@@ -47,7 +47,9 @@ All notable changes to this project are documented here. The format follows
 - When the bar with Apply grows, the page stays where you have scrolled to.
 - A change that you make in the file by hand is not lost when the settings window saves next, with or without a running dictation: terms, blocklist
   entries, terminals and project folders from both sides stay. If both changed the same setting (or another list, such as the profiles) in different
-  ways, nothing is saved and the message names it.
+  ways, nothing is saved and the message names it. This also holds for a window that has been open since before the change, and Revert shows what the
+  file holds.
+- A `config.toml` with an AI server that needs a model, and without one, no longer stops the saving of every other setting.
 - The command palette says "No answer from niri in time" when niri is too busy to answer. Before, it said that niri refused the command.
 - A `dictate.toml` that dictation has written and that is gone later never brings the old values of `config.toml` back, for example a history
   that you have switched off since. Dictation does not start then, and the text actions stop; the message names the file and the two ways out.
