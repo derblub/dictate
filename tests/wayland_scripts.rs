@@ -57,3 +57,12 @@ fn the_scripts_that_open_the_diagnosis_clear_the_socket_of_the_caller_and_need_b
         assert!(text.contains("dictate-diagnose.sock"), "{name} does not wait for the socket of the mock diagnosis");
     }
 }
+
+/// The panel of the diagnosis is a program of its own, and the log line of the overlay about the drawn notice may come before the
+/// surface is up. A bare look at it right after that line fails now and then, so the script waits.
+#[test]
+fn the_palette_script_waits_for_the_panel_of_the_diagnosis() {
+    let text = include_str!("wayland/palette.sh");
+    let line = text.lines().find(|l| l.starts_with("check \"palette (diagnose off): the panel is up\"")).expect("the check is there");
+    assert!(line.ends_with(" nested_wait 3 panel_up"), "{line}");
+}

@@ -201,59 +201,22 @@ fn a_key_never_gets_into_a_new_file() {
     hidden(&dir, &format!("{:?}", plan.notes()));
 }
 
-/// Nobody knows what an unknown setting holds: a password under a misspelled name looks like any other word. So nothing of it is
-/// taken over, neither its value nor its name, and the section and the line say where it stands in `config.toml`.
+/// A misspelled protection such as `secret = "block"` instead of `secrets`, or `enabld = false`, can stand in any section. No program
+/// starts with such a file, so the user learns that the protection does not hold. After a split that only mentions it, everything
+/// would start, without the protection. And nobody knows what an unknown setting holds: a password under a misspelled name looks like
+/// any other word. So the message has the section and the line, neither the name nor the value.
 #[test]
-fn an_unknown_setting_is_reported_and_never_taken_over() {
-    let old = format!(
-        "threads = 3\nmargin = 5\n[overlay]\nshadow = \"PRIVATE\"\n[ai]\nprovider = \"anthropic\"\nadress = \"https://me:PRIVATE@ai.example/v1\"\n[palette]\nproject_depth = 1\n\
-         pwd = \"PRIVATE\"\nPRIVATE = 1\nmore.PRIVATE = [1, 2]\n[[profiles]]\nname = \"mail\"\n[[profiles]]\nname = \"chat\"\ncolour = \"PRIVATE\"\n[diagnose]\nid = 4711\n{KEY} = 1\n"
-    );
-    let (dir, path) = with("unknown", &old);
-    // no program reads such a file, and the message of the migration does not stop there
-    assert!(Config::load(Some(&path)).is_err());
-    let plan = Plan::new(&path).unwrap();
-    let notes = plan.notes().join("\n");
-    for (place, line) in [
-        ("at the top level", 2),
-        ("in [overlay]", 4),
-        ("in [ai]", 7),
-        ("in [palette]", 10),
-        ("in [palette]", 11),
-        ("in [palette]", 12),
-        ("in [profiles.…]", 17),
-        ("in [diagnose]", 19),
-        ("in [diagnose]", 20),
-    ] {
-        let note = format!("A setting {place} (line {line}) is unknown to this version of dictate and is not taken over. It still stands in config.toml.");
-        assert!(notes.contains(&note), "{note}: {notes}");
-        assert!(old.lines().nth(line - 1).is_some_and(|l| ["margin", "PRIVATE", "4711"].iter().any(|w| l.contains(w))), "line {line} is the one");
-    }
-    assert_eq!(notes.matches("is unknown").count(), 9, "{notes}");
-    let shown = format!("{notes}{:?}", plan.files().collect::<Vec<_>>());
-    plan.apply().unwrap();
-    for (name, text) in listing(&dir).into_iter().chain([("what the user reads".into(), shown)]) {
-        let copy_of_old = name == "config.toml" || name.starts_with("config.toml.bak-");
-        assert!(copy_of_old || !["PRIVATE", "4711", "margin", "colour", "me:"].iter().any(|w| text.contains(w)), "{name}: {text}");
-    }
-    let c = split_config(&path);
-    assert_eq!((c.threads, c.palette.project_depth, c.profiles.len(), c.ai.provider.as_str()), (3, 1, 2, "anthropic"));
-    // the forms that only a file has are no unknown settings
-    for text in ["trailing_space = false\nmargin = 1\n", "margin = 1\n[ai]\nremoved_modes = [\"email\"]\n", "margin = 1\n[overlay]\ntransparency = \"argb\"\n"]
-    {
-        std::fs::remove_dir_all(dir.path()).unwrap();
-        std::fs::create_dir(dir.path()).unwrap();
-        std::fs::write(&path, text).unwrap();
-        let notes = Plan::new(&path).unwrap().notes().join("\n");
-        assert_eq!(notes.matches("is unknown").count(), 1, "{text}: {notes}");
-    }
-}
-
-/// `secret = "block"` instead of `secrets`: no program starts with it, so the user learns that the protection does not hold. After
-/// a split that only mentions it, everything would start, without the protection.
-#[test]
-fn a_misspelled_protection_stops_the_split() {
+fn an_unknown_setting_stops_the_split_wherever_it_stands() {
+    let key = format!("[diagnose]\n{KEY} = 1\n");
     for (old, place) in [
+        ("threads = 3\nsecrets = \"block\"\n", "at the top level (line 2)"),
+        ("[ai]\nprovider = \"anthropic\"\nendpont = \"https://me:PRIVATE@ai.example/v1\"\n", "in [ai] (line 3)"),
+        ("[palette]\nenabld = false\n", "in [palette] (line 2)"),
+        ("[palette]\nproject_depth = 1\nmore.PRIVATE = [1, 2]\n", "in [palette] (line 3)"),
+        ("[diagnose]\npseudonymise = true\n", "in [diagnose] (line 2)"),
+        (&key, "in [diagnose] (line 2)"),
+        ("[overlay]\nshadow = \"PRIVATE\"\n", "in [overlay] (line 2)"),
+        ("[[profiles]]\nname = \"mail\"\n[[profiles]]\nname = \"chat\"\ncolour = \"PRIVATE\"\n", "in [profiles.…] (line 5)"),
         ("[actions]\nsecret = \"block\"\n", "in [actions] (line 2)"),
         ("[features]\nactions = true\nhistroy = false\n", "in [features] (line 3)"),
         ("[history]\nretention = 1\n", "in [history] (line 2)"),
@@ -262,19 +225,35 @@ fn a_misspelled_protection_stops_the_split() {
         // the name of the section itself
         ("threads = 3\n[action]\nsecrets = \"block\"\n", "at the top level (line 2)"),
         ("[[historie]]\nretention_days = 1\n", "at the top level (line 1)"),
+        // the forms that only a file has are no unknown settings, what stands next to them is
+        ("trailing_space = false\nmargin = 1\n", "at the top level (line 2)"),
+        ("margin = 1\n[ai]\nremoved_modes = [\"email\"]\n", "at the top level (line 1)"),
+        ("margin = 1\n[overlay]\ntransparency = \"argb\"\n", "at the top level (line 1)"),
     ] {
         let (dir, path) = with("misspelled", old);
         assert!(Config::load(Some(&path)).is_err(), "{old}");
-        let e = Plan::new(&path).unwrap_err();
-        assert!(e.contains("cannot be split yet, nothing is written:\n") && e.contains(&format!("- a setting {place} is unknown")), "{e}");
-        assert!(e.contains("protects you") && !e.contains("block") && e.lines().count() == 2, "{e}");
-        assert_eq!(listing(&dir).len(), 1);
+        let e = Plan::new(&path).expect_err(old);
+        assert!(e.contains("cannot be split yet, nothing is written:\n") && e.contains(&format!("- a setting {place} is unknown")), "{old}: {e}");
+        assert!(e.contains("protects you") && e.lines().count() == 2, "{e}");
+        let first = e.lines().nth(1).unwrap();
+        assert!(!["PRIVATE", "block", "margin", "enabld", "endpont", "colour", "me:"].iter().any(|w| first.contains(w)), "{e}");
+        assert_eq!(listing(&dir), [("config.toml".to_string(), old.to_string())]);
     }
+    // every one of them is named at once
+    let (_dir, path) = with("misspelled-all", "margin = 1\n[palette]\nenabld = false\n[ai]\nendpont = \"x\"\n");
+    assert_eq!(Plan::new(&path).unwrap_err().matches("is unknown").count(), 3);
     // in a section with a file of its own that is there already it does not matter any more
     let (dir, path) = with("misspelled-kept", "threads = 3\n[actions]\nsecret = \"block\"\n");
     std::fs::write(dir.join("actions.toml"), "schema_version = 2\nsecrets = \"block\"\n").unwrap();
     assert!(Plan::new(&path).unwrap().apply().unwrap().is_some());
     assert_eq!(split_config(&path).actions.secrets, "block");
+    // at the top level it may belong to any program, also if dictation has its own file already
+    for old in ["secrets = \"block\"\n", "[action]\nsecrets = \"block\"\n"] {
+        let (dir, path) = with("misspelled-top", old);
+        std::fs::write(dir.join("dictate.toml"), "schema_version = 2\nthreads = 3\n").unwrap();
+        assert!(Plan::new(&path).expect_err(old).contains("- a setting at the top level"), "{old}");
+        assert_eq!(listing(&dir).len(), 2);
+    }
 }
 
 /// What only may be a secret is taken over, because the setting would not work without it. The user learns of it, and the
@@ -341,12 +320,16 @@ fn what_cannot_be_split_says_why_and_writes_nothing() {
 /// on. It must not be written to the old file, which no program reads any more.
 #[test]
 fn a_save_during_the_split_is_not_lost() {
-    for whole in [false, true] {
+    for (whole, begun) in [(false, false), (true, false), (false, true), (true, true)] {
         let (_dir, path) = with("save-meanwhile", "threads = 3\n");
         let set = ConfigSet::of(&path);
         let before = Config::load(Some(&path)).unwrap();
         // the split has compared the old file and is about to write the last new one
         let split = set.lock_old().unwrap();
+        if begun {
+            // the mark comes before the file: in this moment the file looks like one that is lost
+            std::fs::write(path.with_file_name("dictate.toml.lock"), "dictate has begun to write dictate.toml next to this file.\n").unwrap();
+        }
         let saver = std::thread::spawn({
             let (path, before) = (path.clone(), before.clone());
             move || {
@@ -365,6 +348,6 @@ fn a_save_during_the_split_is_not_lost() {
         drop(split);
         assert_eq!(saver.join().unwrap().unwrap().threads, 4);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "threads = 3\n");
-        assert_eq!(Config::load(Some(&path)).unwrap().threads, 4, "whole: {whole}");
+        assert_eq!(Config::load(Some(&path)).unwrap().threads, 4, "whole: {whole}, begun: {begun}");
     }
 }

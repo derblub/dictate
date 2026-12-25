@@ -196,6 +196,42 @@ mod tests {
         assert!(!own.exists() && std::fs::read_to_string(&p).unwrap() == text);
     }
 
+    /// The window read no file, or one that an editor had only half written, and the whole one is there before Apply. A list counts as
+    /// one field, so saving the one of the window would drop every entry that it has never seen.
+    #[test]
+    fn a_list_that_changed_on_both_sides_is_not_replaced() {
+        let p = tmp("list");
+        let whole = "threads = 4\n[vocabulary]\nterms = [\"one\", \"two\"]\n[[profiles]]\nname = \"mail\"\n[[profiles]]\nname = \"chat\"\n";
+        for own in ["config.toml", "dictate.toml"] {
+            let file = p.with_file_name(own);
+            let version = if own == "config.toml" { "" } else { "schema_version = 2\n" };
+            for seen in [None, Some("threads = 4\n[vocabulary]\nterms = [\"one\"]\n")] {
+                let _ = std::fs::remove_file(&file);
+                if let Some(half) = seen {
+                    std::fs::write(&file, format!("{version}{half}")).unwrap();
+                }
+                let (loaded, from) = (load(&p).unwrap(), super::source(&p));
+                std::fs::write(&file, format!("{version}{whole}")).unwrap();
+                let (mut terms, mut profiles) = (loaded.clone(), loaded.clone());
+                terms.vocabulary.terms.push("mine".into());
+                profiles.profiles.push(crate::gui::dto::Profile { name: "mine".into(), ..Default::default() });
+                for (s, field) in [(&terms, "vocabulary.terms"), (&profiles, "profiles")] {
+                    let e = super::save(&p, from.as_deref(), &loaded, s).unwrap_err();
+                    assert!(e.field.as_deref() == Some(field) && e.msg.contains("nothing saved") && e.msg.contains(own), "{own}, {field}: {e:?}");
+                    assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{version}{whole}"), "{own}, {field}");
+                }
+                // what is no list is saved, and the lists of the file stay
+                let now = super::save(&p, from.as_deref(), &loaded, &gain(&loaded)).unwrap();
+                assert_eq!((now.max_gain_db, now.vocabulary.terms.len(), now.profiles.len()), (7, 2, 2), "{own}");
+                // both sides made the same change
+                let mut same = loaded.clone();
+                same.vocabulary.terms = now.vocabulary.terms.clone();
+                super::save(&p, from.as_deref(), &loaded, &same).unwrap();
+            }
+            std::fs::remove_file(&file).unwrap();
+        }
+    }
+
     /// Without a daemon, too, a change of `dictate.toml` by hand stays, also in the section that the user changes here.
     #[test]
     fn saving_keeps_a_change_by_hand_in_the_same_section() {
