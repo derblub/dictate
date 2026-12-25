@@ -23,6 +23,10 @@ All notable changes to this project are documented here. The format follows
   `dictate-palette-settings`. It saves to `palette.toml` in the same way, and the page Tools opens it in place of the page Palette.
 - `dictate-diagnose settings`: the same for the diagnosis, with the program `dictate-diagnose-settings` and the file
   `diagnose.toml`.
+- `dictate config migrate`: splits `config.toml` into one file for each program and the shared `ai.toml`, if you want that. It shows the new files
+  first, `--apply` writes them and `--rollback` takes them back; Settings › General has a button for the same. Nothing is split without you, and
+  `config.toml` is never changed. An API key that stands in the wrong place is not taken over. Restart dictation after the update
+  before you split.
 
 ### Fixed
 
