@@ -257,3 +257,47 @@ fn a_key_in_the_place_of_the_old_model_stays_there() {
     assert_eq!(w.save(), Ok(vec!["actions.toml"]));
     assert!(text(&dir).contains("900") && !text(&dir).contains("PRIVATE"));
 }
+
+/// An old address that may hold a key keeps nobody from saving the page of the tool. It is in no new file, and what the program
+/// reads is the old address, which it refuses, never the one of a provider that nobody has chosen.
+#[test]
+fn an_old_address_with_a_key_stays_there() {
+    const KEY: &str = concat!("sk", "-ant-PRIVATE-Zz9xW8vU7tS6rQ5pO4nM3lK2");
+    for (name, model) in [("model", "m"), ("key", KEY)] {
+        let old = format!("[actions]\nmax_chars = 500\n[ai]\npreset = \"openai\"\nprovider = \"openai\"\nmodel = \"{model}\"\nendpoint = \"https://ai.example/v1?key={KEY}\"\n");
+        let (dir, mut w) = window(&format!("old-address-{name}"), &old);
+        let config = dir.join("config.toml");
+        let said = w.notices().join("\n") + &w.drawn() + &w.drawn_ai();
+        assert!(said.contains("the address in [ai]") && said.contains("ai.example") && !said.contains("PRIVATE"), "{said}");
+        w.set("max_chars", json!(900));
+        assert_eq!(w.save(), Ok(vec!["actions.toml"]));
+        assert!(!text(&dir).contains("PRIVATE") && !dir.join("ai.toml").exists());
+        let c = Config::load(&config).unwrap();
+        assert!(c.ai.endpoint.starts_with("https://ai.example/v1?") && c.ai.check_address().is_err());
+        assert!(w.notices().join("\n").contains("the address in [ai]"));
+        w.set_ai_address("https://new.example/v1");
+        if name == "key" {
+            // the model that was left out has to be chosen, this server has no default
+            assert!(w.save().is_err() && !dir.join("ai.toml").exists());
+            continue;
+        }
+        assert_eq!(w.save(), Ok(vec!["ai.toml"]));
+        let c = Config::load(&config).unwrap();
+        assert_eq!((c.ai.endpoint.as_str(), c.ai.model.as_str()), ("https://new.example/v1", "m"));
+        assert!(w.notices().is_empty() && !std::fs::read_to_string(dir.join("ai.toml")).unwrap().contains("PRIVATE"));
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), old);
+    }
+}
+
+/// A name and a password in the address are refused by every reader, so the window cannot take them over.
+#[test]
+fn an_old_address_with_a_password_is_refused() {
+    let old = "[ai]\npreset = \"custom\"\nprovider = \"openai\"\nmodel = \"m\"\nendpoint = \"https://me:PRIVATE@ai.example/v1\"\n";
+    let (dir, mut w) = window("old-password", old);
+    let said = w.unreadable().unwrap().to_string();
+    assert!(said.contains("must not contain a user name or password") && !(said + &w.drawn() + &w.drawn_ai()).contains("PRIVATE"));
+    w.set("max_chars", json!(900));
+    assert!(w.save().is_err() && !dir.join("actions.toml").exists() && !dir.join("ai.toml").exists());
+    assert!(Config::load(&dir.join("config.toml")).unwrap_err().contains("must not contain a user name or password"));
+    assert_eq!(std::fs::read_to_string(dir.join("config.toml")).unwrap(), old);
+}

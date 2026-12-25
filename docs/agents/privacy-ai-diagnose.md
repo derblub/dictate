@@ -32,7 +32,8 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
   Werkzeug einen Fehler (`ConfigSet::why_lost`), nie den alten Abschnitt mit womöglich schwächeren Schutzschaltern. Für andere Leser ist
   das Werkzeug aus (`Composed::lost`).
 - Ein Modell im alten Abschnitt, das wie ein Schlüssel aussieht (`is_key_model`), übernimmt das Fenster nie in eine neue Datei und
-  sagt es, ohne den Wert zu zeigen; `config.toml` bleibt unverändert.
+  sagt es, ohne den Wert zu zeigen; `config.toml` bleibt unverändert. Ebenso eine Adresse mit `?` oder `#`: Dann entsteht keine
+  neue `ai.toml`, bis der User eine Adresse gewählt hat (`Form::hidden_address`), nie springt still die eines Anbieters ein.
 - Namen, die der Nutzer selbst wählt (`names_are_free`), zeigt eine Meldung nur bei Modi und eingebauten Aktionen, sonst Tabelle und
   Zeile. Eine neue Tabelle dieser Art gehört dort hinein (Test `every_table_with_free_names_is_known`).
 - Ein Feld für den Pfad der Schlüsseldatei zeigt Punkte, sobald der Inhalt kein Pfad ist (`hides_key`). Es ist immer ein

@@ -217,11 +217,18 @@ fn save_into(
         page.check(&mine.own).map_err(refused)?;
     }
     let (own_changes, changes): (BTreeSet<Unit>, BTreeSet<Unit>) = mine.changes(base).into_iter().partition(Unit::is_own);
-    if !changes.is_empty() || known.ai.is_written() {
+    // with a value left in the old section that must not come along, a new ai.toml waits for the user; the file of the tool does not
+    let left = mine.key_hidden || mine.hidden_address().is_some();
+    let new_ai = matches!(known.ai, Known::Missing | Known::StrayKey);
+    if new_ai && left && (!changes.is_empty() || own_changes.is_empty() && !known.own.is_written()) {
+        let e = mine.check_hidden_address().and_then(|()| mine.check_key_file());
+        e.map_err(|e| SaveError::Field(e.field, e.msg))?;
+    }
+    if !changes.is_empty() || known.ai.is_written() && !(new_ai && left) {
         let mut stop = None;
         let change = |doc: &mut DocumentMut| {
             start(set, File::Ai, known.ai, doc, &mut stop)?;
-            write_ai(doc, base, mine, &mut stop)
+            write_ai(doc, !set.has(File::Ai), base, mine, &mut stop)
         };
         let r = set.update(File::Ai, change, check_ai);
         finish(r, stop)?;
@@ -349,8 +356,9 @@ fn check_ai(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Carries the changes of the user over to `doc`, the file as it is under the lock. Only keys that change are touched.
-fn write_ai(doc: &mut DocumentMut, base: &Form, mine: &Form, stop: &mut Option<SaveError>) -> Result<(), String> {
+/// Carries the changes of the user over to `doc`, the file as it is under the lock. Only keys that change are touched. A `new_file`
+/// holds the old section, and no address with a hidden part out of it.
+fn write_ai(doc: &mut DocumentMut, new_file: bool, base: &Form, mine: &Form, stop: &mut Option<SaveError>) -> Result<(), String> {
     // the settings of the tool stand in another file, they are no change of anybody here
     let mut now = Form::new(&read_ai(&doc.to_string())?, &base.own_model);
     now.own = base.own.clone();
@@ -361,7 +369,7 @@ fn write_ai(doc: &mut DocumentMut, base: &Form, mine: &Form, stop: &mut Option<S
         return Err(String::new());
     }
     // together with what somebody else has saved meanwhile
-    if let Err(e) = new.check(&now) {
+    if let Err(e) = new.check(&now).and_then(|()| if new_file { new.check_hidden_address() } else { Ok(()) }) {
         *stop = Some(SaveError::Field(e.field, e.msg));
         return Err(String::new());
     }
