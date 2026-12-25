@@ -145,7 +145,7 @@ fn a_running_daemon_follows_the_split() {
 fn no_key_is_printed_or_written() {
     for (text, goes_on) in [
         (OLD.replace("claude-haiku-5-5", KEY), true),
-        (OLD.replace("[palette]\n", &format!("[palette]\napi_key = \"{KEY}\"\n{KEY} = 1\n")), true),
+        (OLD.replace("[palette]\n", &format!("[palette]\napi_key = \"{KEY}\"\n{KEY} = 1\n")), false),
         (OLD.replace("[actions]\n", &format!("[actions] # {KEY}\n")), true),
         (OLD.replace("~/.config/example/api-key", KEY), false),
         (OLD.replace("provider = \"anthropic\"\n", &format!("provider = \"anthropic\"\nendpoint = \"https://ai.example/v1?key={KEY}\"\n")), false),
