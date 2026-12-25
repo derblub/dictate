@@ -1788,6 +1788,141 @@ mod tests {
         assert_eq!((app.notice(), app.saved.threads), (None, 3));
     }
 
+    /// Text on the screen, one line for each piece.
+    fn on_screen(app: &mut App) -> String {
+        fn collect(shape: &egui::Shape, out: &mut String) {
+            match shape {
+                egui::Shape::Text(t) => *out += &format!("{}\n", t.galley.text()),
+                egui::Shape::Vec(all) => all.iter().for_each(|s| collect(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = String::new();
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 860.0)));
+        let full = app.ctx.clone().run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| app.draw(ui));
+        full.shapes.iter().for_each(|s| collect(&s.shape, &mut out));
+        out
+    }
+
+    /// The settings could not be read when the window was opened, neither from the files nor from the daemon: what it holds then is
+    /// nobody's configuration. Nothing can be edited, and the first state that is read counts as a whole. Before, the defaults
+    /// counted as read: a term added to the empty list replaced the list in the repaired file.
+    #[test]
+    fn a_window_that_has_read_nothing_replaces_nothing() {
+        const GOOD: &str =
+            "threads = 3\nblocklist = [\"one\", \"two\"]\n[vocabulary]\nterms = [\"Tokio\"]\n[[profiles]]\nname = \"mail\"\nmatch_class = [\"thunderbird\"]\n";
+        type Step = fn(&std::path::Path);
+        let cases: [(&str, Step, Step); 4] = [
+            (
+                "dictate.toml is missing",
+                |d| {
+                    std::fs::write(d.join("config.toml"), "threads = 1\n").unwrap();
+                    std::fs::write(d.join("dictate.toml.lock"), "written once").unwrap();
+                },
+                |d| std::fs::write(d.join("dictate.toml"), format!("schema_version = 2\n{GOOD}")).unwrap(),
+            ),
+            (
+                "dictate.toml has a mistake",
+                |d| {
+                    std::fs::write(d.join("config.toml"), "threads = 1\n").unwrap();
+                    std::fs::write(d.join("dictate.toml"), format!("schema_version = 2\n{GOOD}threads = = 1\n")).unwrap();
+                },
+                |d| std::fs::write(d.join("dictate.toml"), format!("schema_version = 2\n{GOOD}")).unwrap(),
+            ),
+            (
+                "config.toml has a mistake",
+                |d| std::fs::write(d.join("config.toml"), format!("{GOOD}threads = = 1\n")).unwrap(),
+                |d| std::fs::write(d.join("config.toml"), GOOD).unwrap(),
+            ),
+            (
+                // not `chmod 000`, which does not keep root out
+                "config.toml cannot be read",
+                |d| std::fs::create_dir(d.join("config.toml")).unwrap(),
+                |d| {
+                    std::fs::remove_dir(d.join("config.toml")).unwrap();
+                    std::fs::write(d.join("config.toml"), GOOD).unwrap();
+                },
+            ),
+        ];
+        for (case, damage, repair) in cases {
+            for daemon in [false, true] {
+                let what = format!("{case}, repaired {}", if daemon { "with the daemon running again" } else { "without a daemon" });
+                let dir = TestDir::new("dictate-read-nothing");
+                let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::Recognition);
+                app.config_path = dir.join("config.toml");
+                damage(dir.path());
+                app.on_connected(false);
+
+                let shown = on_screen(&mut app);
+                assert!(!app.loaded && app.notice().is_some(), "{what}");
+                assert!(shown.contains("could not be read") && !shown.contains("Loading") && !shown.contains("Changes apply"), "{what}: {shown}");
+                assert!(!shown.contains("Blocklist"), "{what}: a field to edit");
+                app.apply();
+                assert!(!matches!(app.status, Status::Ok(_)), "{what}: {:?}", app.status);
+                app.refresh();
+                assert!(!app.loaded && app.notice().is_some(), "{what}: a second look changes nothing");
+
+                repair(dir.path());
+                if daemon {
+                    let config = crate::config::Config::load(Some(&app.config_path)).unwrap().to_json();
+                    app.on_connected(true);
+                    let path = app.config_path.display().to_string();
+                    app.on_reply(Tag::GetConfig, Ok(json!({"ok": true, "config": config, "path": path, "schema": 2})));
+                } else {
+                    app.refresh();
+                }
+                assert!(app.loaded && app.notice().is_none() && !app.dirty(), "{what}");
+                assert_eq!((app.saved.blocklist.len(), app.saved.vocabulary.terms.len(), app.saved.profiles.len(), app.saved.threads), (2, 1, 1, 3), "{what}");
+                assert!(on_screen(&mut app).contains("Blocklist"), "{what}");
+
+                app.edited.blocklist.push("three".into());
+                app.edited.vocabulary.terms.push("Serde".into());
+                if daemon {
+                    let sent = app.edited.request(&app.saved)["config"].clone();
+                    assert_eq!((&sent["blocklist"], &sent["vocabulary"]["terms"]), (&json!(["one", "two", "three"]), &json!(["Tokio", "Serde"])), "{what}");
+                    assert!(sent.get("profiles").is_none(), "{what}: {sent}");
+                } else {
+                    app.apply();
+                    assert!(matches!(app.status, Status::Ok(_)), "{what}: {:?}", app.status);
+                    let now = store::load(&app.config_path).unwrap();
+                    assert_eq!(
+                        (now.blocklist.join(" "), now.vocabulary.terms.join(" "), now.profiles.len(), now.threads),
+                        ("one two three".into(), "Tokio Serde".into(), 1, 3),
+                        "{what}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The same when the daemon is there and does not give its settings, or something that this window cannot read.
+    #[test]
+    fn a_daemon_that_gives_no_settings_locks_the_window() {
+        let answers = [
+            Err("the daemon does not answer".to_string()),
+            Ok(json!({"ok": false, "error": "no settings here"})),
+            Ok(json!({"ok": true})),
+            Ok(json!({"ok": true, "config": {"threads": "many"}})),
+        ];
+        for answer in answers {
+            let dir = TestDir::new("dictate-daemon-no-settings");
+            let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::Recognition);
+            app.config_path = dir.join("config.toml");
+            app.on_connected(true);
+            assert!(on_screen(&mut app).contains("Loading"));
+            app.on_reply(Tag::GetConfig, answer.clone());
+            let shown = on_screen(&mut app);
+            assert!(!app.loaded && app.notice().is_some() && shown.contains("could not be read") && !shown.contains("Blocklist"), "{answer:?}: {shown}");
+            app.on_reply(Tag::GetConfig, Ok(json!({"ok": true, "config": {"blocklist": ["one"]}})));
+            assert!(app.loaded && app.notice().is_none() && !app.dirty() && matches!(app.status, Status::None), "{answer:?}: {:?}", app.status);
+            assert_eq!(app.saved.blocklist, ["one"]);
+
+            // a window that has read them once keeps them
+            app.on_reply(Tag::GetConfig, answer.clone());
+            assert!(app.loaded && on_screen(&mut app).contains("Blocklist"), "{answer:?}");
+        }
+    }
+
     /// A refusal reads the same from the daemon, which begins with the key of its file, and from the check without a daemon.
     #[test]
     fn a_refusal_names_the_field_and_counts_from_one() {
