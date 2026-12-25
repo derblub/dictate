@@ -1,0 +1,97 @@
+# Settings of dictate 0.4.0 with a value of every section (invented)
+model = "~/models/ggml-small.bin"
+language = "de"
+threads = 4
+step_ms = 300
+commit_silence_ms = 900
+initial_prompt = "Wien, Donau"
+support_url = "https://example.org/support"
+
+[features]
+voice_commands = true
+history = true
+ai = true
+actions = true
+preroll = true
+
+[overlay]
+position = "top"
+opacity = 0.9
+
+[typing]
+delay_ms = 7
+trailing_space = false
+
+[history]
+max_entries = 50
+retention_days = 1
+
+[vocabulary]
+terms = ["Tokio"]
+
+[vocabulary.replacements]
+"to kio" = "Tokio"
+
+[[profiles]]
+name = "terminal"
+match_class = ["foot", "kitty"]
+punctuation = "strip"
+model = "~/models/ggml-tiny.bin"
+
+[[profiles]]
+name = "mail"
+match_class = ["thunderbird"]
+ai_mode = "formal"
+language = "en"
+
+[ai]
+preset = "anthropic"
+provider = "anthropic"
+api_key_file = "~/.config/example/api-key"
+model = "claude-haiku-5-5"
+timeout_ms = 9000
+default_mode = "formal"
+formality = "formal"
+removed_modes = ["to_en"]
+
+[ai.modes]
+formal = """
+Write it in a formal tone.
+Keep "quotes" and \\ as they are.
+"""
+
+[ai.mode_models]
+to_de = "claude-sonnet-5-5"
+
+[actions]
+model = "claude-opus-5-5"
+timeout_ms = 40000
+max_chars = 5000
+secrets = "block"
+language = "de"
+include_ai_modes = false
+terminal_classes = ["foot", "org.example.Terminal"]
+
+[actions.prompts]
+explain = "Explain it in two sentences."
+
+[palette]
+enabled = true
+project_roots = ["~/src"]
+project_depth = 2
+frecency = false
+web_search_url = "https://search.example.org/?q={query}"
+model = "claude-sonnet-5-5"
+terminal = ["foot", "-e"]
+
+[diagnose]
+enabled = true
+model = "claude-opus-5-5"
+report_kib = 32
+rounds = 2
+pseudonymize = true
+boot_hint = false
+
+[[diagnose.ping_targets]]
+name = "nas"
+address = "192.0.2.10"

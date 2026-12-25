@@ -1,0 +1,24 @@
+# Written by hand for 0.1.0 (invented values)
+model = "ggml-large-v3-turbo-q5_0.bin"
+language = "de"
+trailing_space = false
+threads = 6
+
+[overlay]
+transparency = "none"   # the X11 mode
+max_width = 640
+
+[features]
+ai = true
+actions = true
+history = false
+
+[ai]
+preset = "anthropic"
+provider = "anthropic"
+api_key_file = "~/.config/example/key"
+timeout_ms = 6000
+
+[actions]
+secrets = "block"
+max_chars = 4000

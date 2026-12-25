@@ -86,6 +86,30 @@ enum Sub {
         #[arg(long)]
         no_preview_cap: bool,
     },
+    /// Work on the configuration files
+    Config {
+        #[command(subcommand)]
+        command: ConfigSub,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigSub {
+    /// Split config.toml into one file for each program and a shared ai.toml
+    #[command(
+        after_help = "config.toml itself is never changed. Nothing is split unless you ask for it, and everything works without it.\nAn older version of dictate reads only config.toml: before you go back to one, run --rollback, or take over by hand what you have changed since."
+    )]
+    Migrate {
+        /// Show what would be written, change nothing (this is the default)
+        #[arg(long, conflicts_with_all = ["apply", "rollback"])]
+        preview: bool,
+        /// Write the files that do not exist yet, and a backup of config.toml
+        #[arg(long, conflicts_with = "rollback")]
+        apply: bool,
+        /// Remove the files that the last --apply has written, if they are unchanged, so that config.toml holds again
+        #[arg(long)]
+        rollback: bool,
+    },
 }
 
 fn init_tracing() {
@@ -111,11 +135,60 @@ fn transcribe_batch(cfg: &Config, file: &std::path::Path, audio_ctx: Option<i32>
     Ok(())
 }
 
+/// `dictate config migrate`. It reads no configuration the usual way, because it also has to say why that fails.
+fn migrate(path: &std::path::Path, apply: bool, rollback: bool) -> Result<()> {
+    use dictate::config::{migrate::Plan, ConfigSet};
+    let dir = path.parent().unwrap_or(std::path::Path::new(".")).display().to_string();
+    if rollback {
+        match ConfigSet::of(path).undo_split().map_err(anyhow::Error::msg)? {
+            None => println!("There is no split to take back in {dir}."),
+            Some(done) => {
+                println!(
+                    "Removed from {dir}: {}\nconfig.toml holds again. Restart dictation: systemctl --user restart dictate",
+                    done.removed.iter().map(|f| f.name()).collect::<Vec<_>>().join(", ")
+                );
+                if let Some(b) = done.backup {
+                    println!("config.toml has changed since the split. The copy from then stays: {}", b.display());
+                }
+            }
+        }
+        return Ok(());
+    }
+    let plan = Plan::new(path).map_err(anyhow::Error::msg)?;
+    if !apply {
+        for (name, text) in plan.files() {
+            println!("----- {name} -----\n{text}");
+        }
+    }
+    let done = if apply { plan.apply().map_err(anyhow::Error::msg)? } else { None };
+    for note in plan.notes() {
+        println!("{note}");
+    }
+    match done {
+        Some(done) => {
+            println!(
+                "Written to {dir}: {}\nThe copy of config.toml is {}",
+                done.written.iter().map(|f| f.name()).collect::<Vec<_>>().join(", "),
+                done.backup.display()
+            );
+            println!("To go back: dictate config migrate --rollback");
+        }
+        None if plan.is_empty() => println!("Nothing to write."),
+        None => println!("This is a preview, nothing is written. To write these files to {dir}: dictate config migrate --apply"),
+    }
+    Ok(())
+}
+
 fn run(cli: Cli) -> Result<i32> {
+    if let Sub::Config { command: ConfigSub::Migrate { preview: _, apply, rollback } } = cli.command {
+        migrate(&cli.config.unwrap_or_else(Config::default_path), apply, rollback)?;
+        return Ok(0);
+    }
     let cfg = Config::load(cli.config.as_deref())?;
     // The only read of DICTATE_NO_FALLBACK: the engine reads no environment, it gets `allow_fallback` (52-M6)
     let env_allows_fallback = !dictate::engine::fallback_disabled_by(std::env::var("DICTATE_NO_FALLBACK").ok().as_deref());
     Ok(match cli.command {
+        Sub::Config { .. } => unreachable!("handled above, before the configuration is read"),
         Sub::Daemon => {
             daemon::run(cfg, Some(cli.config.unwrap_or_else(Config::default_path)), env_allows_fallback)?;
             0

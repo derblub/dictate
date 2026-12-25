@@ -49,6 +49,8 @@ use toml_edit::{DocumentMut, Item, Table};
 #[path = "../../../tests/test_dir/mod.rs"]
 mod test_dir;
 
+pub mod migrate;
+
 pub use dictate_config_files::ConfigSet;
 use dictate_config_files::{File, Lock, Reader, SCHEMA_VERSION, SECTIONS};
 
