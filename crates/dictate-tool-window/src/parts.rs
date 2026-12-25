@@ -29,9 +29,9 @@
 //! Every field sits in a scope with a fixed id ([`at`]), so a line that appears above a field (an error, a notice) never
 //! takes the focus away from what the user is typing in.
 
-use dictate_ai_config::{is_key_model, INPUT_GUARD};
+use dictate_ai_config::{is_key_model, AiCfg, INPUT_GUARD};
 use dictate_egui_kit::{layout_log, theme::*, widgets::*};
-use egui::{FontFamily, Id, Ui, UiBuilder};
+use egui::{Id, Ui, UiBuilder};
 
 /// Widest field; in a narrow window a field is as wide as the window lets it be.
 pub const WIDE: f32 = 520.0;
@@ -45,7 +45,17 @@ pub fn note(ui: &Ui, id: &str, r: &egui::Response) {
 }
 
 pub fn problem(ui: &mut Ui, msg: &str) {
-    ui.add(egui::Label::new(text(msg, Size::Small, FontFamily::Proportional, th().error)).wrap());
+    field_error(ui, msg);
+}
+
+/// What stands under the field of a model: the error after a refused save (`refused`), or else a warning. What the name in the field
+/// deserves now comes first, because the user may have typed another one since. The messages begin with "is not a Claude model", as
+/// behind the name of a field, and become whole sentences here.
+pub fn model_notes(cfg: &AiCfg, model: &str, refused: Option<String>) -> (Option<String>, Option<String>) {
+    let now = cfg.check_model(model).unwrap_or_else(Some);
+    let (error, warning) = if refused.is_some() { (now.or(refused), None) } else { (None, now) };
+    let sentence = |m: String| format!("This {m}{}", if m.ends_with('.') { "" } else { "." });
+    (error.map(sentence), warning.map(sentence))
 }
 
 pub fn hint(ui: &mut Ui, msg: &str) {

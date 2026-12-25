@@ -207,6 +207,30 @@ fn a_key_typed_in_place_of_its_file_is_never_readable() {
     assert!(!std::fs::read_to_string(dir.join("ai.toml")).unwrap().contains("PRIVATE"));
 }
 
+/// What stands under the field of a model is a whole sentence, as a warning while it is typed and after a refused save, and it
+/// stands there once.
+#[test]
+fn the_note_on_a_model_is_a_sentence() {
+    let anthropic = "preset = \"anthropic\"\nprovider = \"anthropic\"\n";
+    let (_dir, mut s) = state("model-note", anthropic);
+    let count = |page: &str, line: &str| page.lines().filter(|l| *l == line).count();
+    for (model, note) in [
+        ("m2", "This is not a Claude model: the Anthropic API only serves claude-… models."),
+        (KEY, "This looks like an API key, not like the name of a model. The key belongs in a file, and \"API key file\" takes the path of it."),
+    ] {
+        s.form.model = model.into();
+        let page = drawn(&mut s);
+        assert_eq!(count(&page, note), 1, "{page}");
+        assert!(s.save().is_empty() && s.err("ai.model").is_some());
+        let page = drawn(&mut s);
+        assert_eq!(count(&page, note), 1, "{page}");
+        assert!(!page.contains("Check:") && !page.lines().any(|l| l.starts_with("is ") || l.starts_with("looks ")), "{page}");
+    }
+    let (_dir, mut s) = state("model-note-local", "preset = \"ollama\"\nprovider = \"ollama\"\nmodel = \"claude-haiku-5-5\"\n");
+    let page = drawn(&mut s);
+    assert!(page.lines().any(|l| l.starts_with("This is a Claude model, but ") && l.ends_with(" protocol.")), "{page}");
+}
+
 /// The page in a window that gets real input. It keeps what each frame gives out: what it draws, what goes to the clipboard and to
 /// the PRIMARY selection, and what assistive programs hear.
 struct Window {

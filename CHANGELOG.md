@@ -27,6 +27,11 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - Text buttons of the settings window show the keyboard focus.
+- In a low settings window every page can be reached: the list of the pages scrolls. The page follows the Tab key, so what has the
+  focus is always in view, and in the smallest window no button "Remove" is cut off at the edge.
+- When settings are refused, the window opens the page of the field and scrolls to it. Empty entries under Terms, Replacements and
+  Blocklist are marked now; before, only the line at the bottom told of them.
+- The note on a model that does not fit the AI server is a whole sentence.
 - A line break no longer lands behind the line that follows it. Text through the field's input method and keys of the virtual
   keyboard have no common order, so a busy program could swap them, however quickly niri answered. A text with line breaks
   now takes one way as a whole. Fields with an input method get it in one piece, line breaks included, so the clipboard stays

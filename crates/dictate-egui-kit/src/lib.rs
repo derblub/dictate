@@ -29,10 +29,12 @@
 //! - [`theme`]: colours, corners and type scale from the Noctalia palette.
 //! - [`fonts`]: the fonts of the system, checked before egui loads them.
 //! - [`widgets`]: the controls every settings page draws.
+//! - [`reveal`]: a page that scrolls to the keyboard focus and to a refused field.
 //! - [`watch`]: the file watcher that re-colours a running window; [`layout_log`]: the layout trace of the tests.
 
 pub mod fonts;
 pub mod layout_log;
+pub mod reveal;
 pub mod theme;
 pub mod watch;
 pub mod widgets;

@@ -415,6 +415,7 @@ fn a_written_ai_file_that_is_gone_is_lost() {
         assert!(why.contains(&format!("{} is missing", ai.display())) && why.contains("ai.toml.lock"), "{why}");
         // only what works: dictation saves no AI settings while the file is missing, the window of dictate-text does
         assert!(why.contains("Put it back, save the AI settings in `dictate-text settings`, or delete"), "{why}");
+        assert!(why.ends_with("of config.toml. Its old values then apply again, even another provider"), "{why}");
     }
     // the settings start anew, without the old provider and its key file
     assert_eq!(s.seed(File::Ai).unwrap(), table("schema_version = 2\n"));
@@ -459,10 +460,10 @@ fn everything_but_an_empty_lock_file_is_a_mark() {
 /// other readers go on without that section.
 #[test]
 fn a_written_file_of_a_tool_that_is_gone_stops_the_tool() {
-    for (file, reader, program) in [
-        (File::Actions, Reader::Actions, "dictate-actions"),
-        (File::Palette, Reader::Palette, "dictate-palette"),
-        (File::Diagnose, Reader::Diagnose, "dictate-diagnose"),
+    for (file, reader, program, even) in [
+        (File::Actions, Reader::Actions, "dictate-actions", ", even a weaker `secrets`"),
+        (File::Palette, Reader::Palette, "dictate-palette", ""),
+        (File::Diagnose, Reader::Diagnose, "dictate-diagnose", ", even a `pseudonymize` that is switched off"),
     ] {
         let (d, s) = set(&format!("lost-{program}"), Some(OLD));
         let (section, path) = (file.section().unwrap(), s.path(file).unwrap());
@@ -481,10 +482,11 @@ fn a_written_file_of_a_tool_that_is_gone_stops_the_tool() {
             }
             let e = s.compose(reader).unwrap_err();
             let ways = format!(
-                "Put it back, save the settings in `{program} settings`, or delete {}.lock too to use the section [{section}] of {OLD_NAME}",
+                "Put it back, save the settings in `{program} settings`, or delete {}.lock too to use the section [{section}] of {OLD_NAME}. Its old values then \
+                 apply again{even}",
                 path.display()
             );
-            assert!(e.starts_with(&format!("{} is missing", path.display())) && e.contains(&ways), "{e}");
+            assert!(e.starts_with(&format!("{} is missing", path.display())) && e.ends_with(&ways), "{e}");
             for other in READERS.into_iter().filter(|r| *r != reader) {
                 let doc = s.compose(other).unwrap().doc;
                 let left: Vec<&str> = doc.get(section).and_then(Value::as_table).map(|t| t.keys().map(String::as_str).collect()).unwrap_or_default();

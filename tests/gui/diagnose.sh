@@ -58,6 +58,11 @@ if gui_start -- "$BIN" settings; then
     sleep 0.5
     check "a target with a wrong name is not saved" '! grep -q nas.example "$FILE"'
     gshot "$LOGS/diagnose-refused.png"
+    gscroll -100
+    check "the refused field is out of sight" '[[ $(gui_spot "ping_targets[1].name") == *hidden ]]'
+    gkey ctrl+s
+    gui_waitfor '[[ $(gui_spot "ping_targets[1].name") == *visible ]]' 3
+    check "a refused save scrolls to the field" '[[ $(gui_spot "ping_targets[1].name") == *visible && $(gui_spot field.error) == *visible ]]'
     gclick_id "ping_targets[1].name"
     gkey ctrl+a
     gtype nas

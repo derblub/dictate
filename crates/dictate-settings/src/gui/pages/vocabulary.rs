@@ -35,22 +35,31 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let profile_whisper = model_page::any_profile_uses_engine(&app.edited, Engine::Whisper);
     let profile_parakeet = model_page::any_profile_uses_engine(&app.edited, Engine::Parakeet);
     let terms_hint = model_page::vocabulary_terms_hint(&app.edited.model, profile_whisper, profile_parakeet);
+    let (e_terms, bad_term) = (app.err_under("vocabulary.terms"), app.err_index("vocabulary.terms"));
+    let e_replacements = app.err("vocabulary.replacements");
     let s = &mut app.edited;
     feature_switch(ui, &mut s.features.vocabulary, "Enabled", "Disabled");
     group(ui, "Terms", |ui| {
         ui.add(egui::Label::new(secondary(terms_hint)).wrap());
         ui.add_space(8.0);
-        string_list(ui, &mut s.vocabulary.terms, "Add term", "Remove", false, 360.0);
+        string_list_marked(ui, &mut s.vocabulary.terms, "Add term", "Remove", false, 360.0, bad_term);
+        if let Some(e) = &e_terms {
+            field_error(ui, e);
+        }
     });
     group(ui, "Replacements", |ui| {
         ui.add(egui::Label::new(secondary("Applied after recognition, on whole words, ignoring case.")).wrap());
         ui.add_space(8.0);
         let mut remove = None;
+        // two fields, the word between them and the button beside them, also in the smallest window
+        let width = ((ui.available_width() - 180.0) / 2.0).min(240.0);
         for (i, (from, to)) in s.vocabulary.replacements.iter_mut().enumerate() {
             ui.horizontal(|ui| {
-                text_edit(ui, from, false, 240.0);
+                // the only refusal of a replacement, and it does not say which one
+                let bad = e_replacements.is_some() && from.trim().is_empty();
+                text_edit(ui, from, bad, width);
                 ui.label(secondary("becomes"));
-                text_edit(ui, to, false, 240.0);
+                text_edit(ui, to, false, width);
                 if link_button(ui, "Remove").clicked() {
                     remove = Some(i);
                 }
@@ -61,6 +70,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
         if secondary_button(ui, "Add replacement").clicked() {
             s.vocabulary.replacements.push((String::new(), String::new()));
+        }
+        if let Some(e) = &e_replacements {
+            field_error(ui, e);
         }
     });
 }

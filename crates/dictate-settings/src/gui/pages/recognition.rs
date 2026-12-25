@@ -35,6 +35,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         .iter()
         .map(|k| app.err(k))
         .collect();
+    let (e_blocklist, bad_phrase) = (app.err_under("blocklist"), app.err_index("blocklist"));
     let s = &mut app.edited;
     group(ui, "Timing", |ui| {
         field(ui, "Pause that ends a phrase", Some("Silence after which a phrase is fixed in place."), errs[0].as_deref(), |ui, e| {
@@ -68,6 +69,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     group(ui, "Blocklist", |ui| {
         ui.add(egui::Label::new(secondary("Phrases the recognizer invents in silence. They are dropped when they are the whole result.")).wrap());
         ui.add_space(8.0);
-        string_list(ui, &mut s.blocklist, "Add phrase", "Remove", false, 440.0);
+        string_list_marked(ui, &mut s.blocklist, "Add phrase", "Remove", false, 440.0, bad_phrase);
+        if let Some(e) = &e_blocklist {
+            field_error(ui, e);
+        }
     });
 }

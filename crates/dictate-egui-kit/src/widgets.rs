@@ -66,7 +66,7 @@ pub fn group<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// Feld mit Label (1 em, Nebentext) darüber, optionalem Hinweis und Fehlermeldung (0,85 em) darunter.
 pub fn field<R>(ui: &mut Ui, label: &str, hint: Option<&str>, err: Option<&str>, add: impl FnOnce(&mut Ui, bool) -> R) -> R {
-    ui.label(secondary(label));
+    let top = ui.label(secondary(label)).rect;
     ui.add_space(0.0);
     let r = add(ui, err.is_some());
     if let Some(h) = hint {
@@ -74,15 +74,24 @@ pub fn field<R>(ui: &mut Ui, label: &str, hint: Option<&str>, err: Option<&str>,
     }
     if let Some(e) = err {
         ui.add_space(0.0);
-        ui.add(egui::Label::new(text(e, Size::Small, FontFamily::Proportional, th().error)).wrap());
+        let message = field_error(ui, e).rect;
+        crate::reveal::refused_field(ui, top, message);
     }
     ui.add_space(16.0);
     r
 }
 
+/// What is wrong with a field, in red below it. A refused save scrolls there ([`crate::reveal`]).
+pub fn field_error(ui: &mut Ui, msg: &str) -> Response {
+    let r = ui.add(egui::Label::new(text(msg, Size::Small, FontFamily::Proportional, th().error)).wrap());
+    crate::layout_log::note(ui, || "field.error".into(), &r);
+    crate::reveal::refused_at(ui, r.rect);
+    r
+}
+
 /// Rahmen eines Feldes wird rot, wenn ein Fehler anliegt.
 fn error_scope<R>(ui: &mut Ui, error: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.scope(|ui| {
+    let out = ui.scope(|ui| {
         if error {
             let w = &mut ui.style_mut().visuals.widgets;
             for s in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
@@ -91,8 +100,11 @@ fn error_scope<R>(ui: &mut Ui, error: bool, add: impl FnOnce(&mut Ui) -> R) -> R
             ui.style_mut().visuals.selection.stroke = Stroke::new(1.0, th().error);
         }
         add(ui)
-    })
-    .inner
+    });
+    if error {
+        crate::reveal::refused_at(ui, out.response.rect);
+    }
+    out.inner
 }
 
 pub fn text_edit(ui: &mut Ui, val: &mut String, error: bool, width: f32) -> Response {
@@ -156,9 +168,9 @@ fn dots(s: &str) -> String {
     "•".repeat(s.chars().count())
 }
 
-/// Warnung unter einem Feld: nicht blockierend, daher hellgrau statt rot.
+/// Warnung unter einem Feld: nicht blockierend, daher hellgrau statt rot. `msg` is a whole sentence.
 pub fn field_warning(ui: &mut Ui, msg: &str) {
-    ui.add(egui::Label::new(text(format!("Check: {msg}"), Size::Small, FontFamily::Proportional, th().text)).wrap());
+    ui.add(egui::Label::new(text(msg, Size::Small, FontFamily::Proportional, th().text)).wrap());
 }
 
 pub fn mono_edit(ui: &mut Ui, val: &mut String, error: bool, width: f32) -> Response {
@@ -460,6 +472,8 @@ pub fn string_list_flagged(
 ) -> bool {
     let mut changed = false;
     let mut remove = None;
+    // in the smallest window the button beside the field needs its place too
+    let width = width.min(ui.available_width() - 96.0);
     for (i, item) in items.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             let err = bad(i);
@@ -474,7 +488,9 @@ pub fn string_list_flagged(
         items.remove(i);
         changed = true;
     }
-    if secondary_button(ui, add_label).clicked() {
+    let add = secondary_button(ui, add_label);
+    crate::layout_log::note(ui, || "list.add".into(), &add);
+    if add.clicked() {
         items.push(String::new());
         changed = true;
     }
