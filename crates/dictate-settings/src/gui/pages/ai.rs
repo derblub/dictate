@@ -33,10 +33,6 @@ use crate::gui::tool_window::Tool;
 use crate::gui::{layout_log, theme::*, widgets::*, App};
 use egui::{FontFamily, Label, Ui};
 
-fn problem(ui: &mut Ui, msg: &str) -> egui::Response {
-    ui.add(Label::new(text(msg, Size::Small, FontFamily::Proportional, th().error)).wrap())
-}
-
 pub fn show(app: &mut App, ui: &mut Ui) {
     page_header(ui, "AI", "Optional clean-up of dictated text by a language model, on this computer or in the cloud.");
     feature_switch(ui, &mut app.edited.features.ai, "Enabled", "Disabled");
@@ -45,7 +41,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let errors = app.ai_errors();
     if !errors.is_empty() {
         for e in &errors {
-            let r = problem(ui, e);
+            let r = field_error(ui, e);
             layout_log::note(ui, || "ai.error".into(), &r);
         }
         ui.add(Label::new(small("Correct this in the AI settings, then click Apply here again.")).wrap());

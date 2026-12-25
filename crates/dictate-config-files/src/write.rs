@@ -135,8 +135,15 @@ impl ConfigSet {
         let shown = |p: Option<PathBuf>| p.unwrap_or_default().display().to_string();
         let section = file.section().unwrap_or_default();
         let (before, what, tool) = if file == File::Ai { ("AI is off: ", "AI settings", "text") } else { ("", "settings", section) };
+        // the old values may protect less than what was saved since
+        let even = match file {
+            File::Ai => ", even another provider",
+            File::Actions => ", even a weaker `secrets`",
+            File::Diagnose => ", even a `pseudonymize` that is switched off",
+            _ => "",
+        };
         format!(
-            "{before}{} is missing. Put it back, save the {what} in `dictate-{tool} settings`, or delete {} too to use the section [{section}] of {OLD_NAME}",
+            "{before}{} is missing. Put it back, save the {what} in `dictate-{tool} settings`, or delete {} too to use the section [{section}] of {OLD_NAME}. Its old values then apply again{even}",
             shown(self.path(file)),
             shown(self.lock_path(file))
         )

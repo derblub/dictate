@@ -24,6 +24,7 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
+use crate::config::limits;
 use crate::gui::pages::model as model_page;
 use crate::gui::theme::*;
 use crate::gui::{layout_log, widgets::*, App};
@@ -35,19 +36,20 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         .iter()
         .map(|k| app.err(k))
         .collect();
+    let (e_blocklist, bad_phrase) = (app.err_under("blocklist"), app.err_index("blocklist"));
     let s = &mut app.edited;
     group(ui, "Timing", |ui| {
         field(ui, "Pause that ends a phrase", Some("Silence after which a phrase is fixed in place."), errs[0].as_deref(), |ui, e| {
-            number(ui, &mut s.commit_silence_ms, 100, 5000, " ms", e);
+            number(ui, &mut s.commit_silence_ms, limits::COMMIT_SILENCE_MS, " ms", e);
         });
         field(ui, "Longest phrase", Some("A phrase is cut after this long, even without a pause."), errs[1].as_deref(), |ui, e| {
-            number(ui, &mut s.max_phrase_ms, 1000, 60000, " ms", e);
+            number(ui, &mut s.max_phrase_ms, limits::MAX_PHRASE_MS, " ms", e);
         });
         field(ui, "Update interval", Some("How often the live text is recomputed."), errs[2].as_deref(), |ui, e| {
-            number(ui, &mut s.step_ms, 50, 2000, " ms", e);
+            number(ui, &mut s.step_ms, limits::STEP_MS, " ms", e);
         });
         field(ui, "Longest recording", Some("0 means no limit."), errs[4].as_deref(), |ui, e| {
-            number(ui, &mut s.max_listen_s, 0, 3600, " s", e);
+            number(ui, &mut s.max_listen_s, limits::MAX_LISTEN_S, " s", e);
         });
     });
     group(ui, "Quality", |ui| {
@@ -55,7 +57,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         let prompt_hint = model_page::initial_prompt_hint(&s.model);
         let command_hint = model_page::command_prompt_hint(&s.model);
         field(ui, "Final pass beam size", Some(beam_hint), errs[3].as_deref(), |ui, e| {
-            number(ui, &mut s.final_beam_size, 1, 8, "", e);
+            number(ui, &mut s.final_beam_size, limits::FINAL_BEAM_SIZE, "", e);
         });
         field(ui, "Initial prompt", Some(prompt_hint), errs[5].as_deref(), |ui, e| {
             text_area(ui, &mut s.initial_prompt, 3, e, 520.0);
@@ -68,6 +70,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     group(ui, "Blocklist", |ui| {
         ui.add(egui::Label::new(secondary("Phrases the recognizer invents in silence. They are dropped when they are the whole result.")).wrap());
         ui.add_space(8.0);
-        string_list(ui, &mut s.blocklist, "Add phrase", "Remove", false, 440.0);
+        string_list_marked(ui, &mut s.blocklist, "Add phrase", "Remove", false, 440.0, bad_phrase);
+        if let Some(e) = &e_blocklist {
+            field_error(ui, e);
+        }
     });
 }

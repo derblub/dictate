@@ -35,7 +35,8 @@
 //! keys of the file are not read. Errors name the field; they never quote a key, an endpoint or a value of the wrong
 //! type.
 
-use dictate_ai_config::actions::{ACTIONS_MAX_CHARS, ACTIONS_MAX_TIMEOUT_MS, ACTION_PROMPTS};
+use dictate_ai_config::actions::ACTION_PROMPTS;
+use dictate_ai_config::limits::{ACTIONS_CHARS, ACTIONS_TIMEOUT_MS};
 use dictate_ai_config::{AiCfg, LineOf};
 use dictate_config_files::{ConfigSet, File, Reader};
 use serde::{Deserialize, Serialize};
@@ -219,7 +220,7 @@ impl Config {
         fn lang_ok(v: &str) -> bool {
             v == "auto" || ((2..=3).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_lowercase()))
         }
-        fn range<T: PartialOrd + std::fmt::Display>(field: &str, v: T, lo: T, hi: T) -> Result<(), String> {
+        fn range<T: PartialOrd + std::fmt::Display>(field: &str, v: T, (lo, hi): (T, T)) -> Result<(), String> {
             if v < lo || v > hi {
                 return Err(format!("{field}: must be between {lo} and {hi}, got {v}"));
             }
@@ -229,8 +230,8 @@ impl Config {
             return Err("language: must be \"auto\" or a language code like \"de\"".into());
         }
         let a = &self.actions;
-        range("actions.timeout_ms", a.timeout_ms, 1000, ACTIONS_MAX_TIMEOUT_MS)?;
-        range("actions.max_chars", a.max_chars, 100, ACTIONS_MAX_CHARS)?;
+        range("actions.timeout_ms", a.timeout_ms, ACTIONS_TIMEOUT_MS)?;
+        range("actions.max_chars", a.max_chars, ACTIONS_CHARS)?;
         if !["local_only", "block"].contains(&a.secrets.as_str()) {
             return Err("actions.secrets: must be one of local_only, block".into());
         }

@@ -33,6 +33,8 @@
 //! Fehlermeldungen den Feldpfad, z. B. `ai.timeout_ms`), geschrieben über `toml_edit` (Kommentare des Users bleiben
 //! erhalten, es landen nur Schlüssel in der Datei, die vom Default abweichen oder schon dort stehen).
 
+pub mod limits;
+
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -171,7 +173,7 @@ pub use dictate_finish::{ProfileCfg, Region};
 // block 3c, split from `dictate-ai` in block 8: this crate must not link the provider client and its network crates); the
 // old paths stay.
 pub use dictate_ai_config::{
-    ai_preset, builtin_mode, call_timeout_ms, formality_line, is_superseded_mode_prompt, length_budget_note, parse_endpoint, refine_max_chars,
+    ai_preset, builtin_mode, call_timeout_ms, field_label, formality_line, is_superseded_mode_prompt, length_budget_note, parse_endpoint, refine_max_chars,
     refine_target_chars, with_guard, with_length_budget, AiCfg, AiPreset, Endpoint, ADDRESS_AUTO, AI_PRESETS, ANTHROPIC_DEFAULT_MODEL, ASK_FRAME,
     BUDGET_STATED_PERCENT, BUILTIN_MODES, FORMALITY, INPUT_GUARD, OLLAMA_DEFAULT_MODEL, PROMPT_CLEAN, PROMPT_EMAIL, PROMPT_REFINE, PROMPT_TO_DE, PROMPT_TO_EN,
     REFINE_GROWTH, REFINE_HARD_PERCENT, REFINE_MODE,
@@ -274,12 +276,12 @@ pub const PALETTE_QUERY_PLACEHOLDER: &str = "{query}";
 /// Höchstzahl `palette.project_roots` (jede Wurzel kostet bei jeder Prüfung des Zwischenspeichers `stat`-Aufrufe)
 pub const PALETTE_MAX_ROOTS: usize = 32;
 /// Bereich von `palette.project_depth`: 1 = Repositories direkt unter der Wurzel, höchstens 4 Ebenen
-pub const PALETTE_DEPTH_RANGE: (usize, usize) = (1, 4);
+pub const PALETTE_DEPTH_RANGE: (usize, usize) = limits::PALETTE_DEPTH;
 /// Vorgabe für `palette.timeout_ms`: eine Absicht ist eine kurze Antwort (Haiku braucht etwa eine Sekunde), ein lokales
 /// Modell kann beim ersten Laden aber mehrere Sekunden brauchen
 pub const PALETTE_DEFAULT_TIMEOUT_MS: u64 = 8000;
 /// Bereich von `palette.timeout_ms`; das CLI wartet höchstens die Obergrenze plus eine Reserve
-pub const PALETTE_TIMEOUT_RANGE: (u64, u64) = (1000, 60_000);
+pub const PALETTE_TIMEOUT_RANGE: (u64, u64) = limits::PALETTE_TIMEOUT_MS;
 /// Höchstzahl der Einträge von `palette.terminal`, `palette.project_command`, `palette.clipboard_command` und
 /// `palette.emoji_command`
 pub const PALETTE_MAX_ARGV: usize = 32;
@@ -447,15 +449,15 @@ pub const DIAGNOSE_ANTHROPIC_DEFAULT_MODEL: &str = "claude-sonnet-5-5";
 /// Vorgabe und Bereich von `diagnose.timeout_ms`: ein großer Bericht und eine strukturierte Antwort brauchen länger als
 /// eine Textaktion
 pub const DIAGNOSE_DEFAULT_TIMEOUT_MS: u64 = 90_000;
-pub const DIAGNOSE_TIMEOUT_RANGE: (u64, u64) = (5_000, 300_000);
+pub const DIAGNOSE_TIMEOUT_RANGE: (u64, u64) = limits::DIAGNOSE_TIMEOUT_MS;
 /// Vorgabe und Bereich von `diagnose.report_kib` (dieselben Werte wie `diagnose::report::ReportBudget`, ein Test dort
 /// prüft es)
 pub const DIAGNOSE_DEFAULT_REPORT_KIB: usize = 48;
-pub const DIAGNOSE_REPORT_KIB_RANGE: (usize, usize) = (8, 192);
+pub const DIAGNOSE_REPORT_KIB_RANGE: (usize, usize) = limits::DIAGNOSE_REPORT_KIB;
 /// Vorgabe und Bereich von `diagnose.rounds` (Runden mit dem Modell je Sitzung: die erste und je eine nach bestätigten
 /// Prüfbefehlen)
 pub const DIAGNOSE_DEFAULT_ROUNDS: u32 = 3;
-pub const DIAGNOSE_ROUNDS_RANGE: (u32, u32) = (1, 5);
+pub const DIAGNOSE_ROUNDS_RANGE: (u32, u32) = limits::DIAGNOSE_ROUNDS;
 /// Höchstzahl `diagnose.ping_targets`
 pub const DIAGNOSE_MAX_PING_TARGETS: usize = 16;
 /// Längster Name eines Ping-Ziels (wie der Suchbegriff `PingTarget` der Probe `net_reach`)
@@ -714,7 +716,7 @@ pub fn auto_region(locale: &str, timezone: Option<&str>, fallback: bool) -> Regi
 
 /// Standard und Obergrenze für `max_gain_db` (Verstärkung leiser Eingänge, `gain.rs`)
 pub const DEFAULT_MAX_GAIN_DB: u32 = 30;
-pub const MAX_GAIN_DB_LIMIT: u32 = 40;
+pub const MAX_GAIN_DB_LIMIT: u32 = limits::MAX_GAIN_DB.1;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -980,7 +982,7 @@ impl Config {
     }
 
     fn validate_in(&self, unknown_mode_ok: &dyn Fn(&ProfileCfg) -> bool, line_of: LineOf) -> Result<(), ConfigError> {
-        fn range<T: PartialOrd + fmt::Display>(field: &str, v: T, lo: T, hi: T) -> Result<(), ConfigError> {
+        fn range<T: PartialOrd + fmt::Display>(field: &str, v: T, (lo, hi): (T, T)) -> Result<(), ConfigError> {
             if v < lo || v > hi {
                 return err(field, format!("must be between {lo} and {hi}, got {v}"));
             }
@@ -1012,14 +1014,14 @@ impl Config {
             return err("language", "must be \"auto\" or a language code like \"de\"");
         }
         one_of("region", &self.region, &REGIONS)?;
-        range("threads", self.threads, 1, 64)?;
-        range("max_gain_db", self.max_gain_db, 0, MAX_GAIN_DB_LIMIT)?;
-        range("step_ms", self.step_ms, 20, 5000)?;
-        range("commit_silence_ms", self.commit_silence_ms, 100, 10_000)?;
-        range("max_phrase_ms", self.max_phrase_ms, 2000, 60_000)?;
-        range("idle_unload_s", self.idle_unload_s, 0, 604_800)?;
-        range("final_beam_size", self.final_beam_size, 1, 8)?;
-        range("max_listen_s", self.max_listen_s, 0, 86_400)?;
+        range("threads", self.threads, limits::THREADS)?;
+        range("max_gain_db", self.max_gain_db, limits::MAX_GAIN_DB)?;
+        range("step_ms", self.step_ms, limits::STEP_MS)?;
+        range("commit_silence_ms", self.commit_silence_ms, limits::COMMIT_SILENCE_MS)?;
+        range("max_phrase_ms", self.max_phrase_ms, limits::MAX_PHRASE_MS)?;
+        range("idle_unload_s", self.idle_unload_s, limits::IDLE_UNLOAD_S)?;
+        range("final_beam_size", self.final_beam_size, limits::FINAL_BEAM_SIZE)?;
+        range("max_listen_s", self.max_listen_s, limits::MAX_LISTEN_S)?;
         if self.initial_prompt.chars().count() > 4000 {
             return err("initial_prompt", "must not be longer than 4000 characters");
         }
@@ -1033,21 +1035,21 @@ impl Config {
         }
 
         one_of("overlay.position", &self.overlay.position, &["bottom", "top"])?;
-        range("overlay.max_width", self.overlay.max_width, 120, 7680)?;
+        range("overlay.max_width", self.overlay.max_width, limits::OVERLAY_MAX_WIDTH)?;
         if !self.overlay.opacity.is_finite() {
             return err("overlay.opacity", "must be a number between 0 and 1");
         }
-        range("overlay.opacity", self.overlay.opacity, 0.0, 1.0)?;
-        range("overlay.bottom_margin", self.overlay.bottom_margin, 0, 4000)?;
-        range("typing.delay_ms", self.typing.delay_ms, 0, 1000)?;
+        range("overlay.opacity", self.overlay.opacity, limits::OVERLAY_OPACITY)?;
+        range("overlay.bottom_margin", self.overlay.bottom_margin, limits::OVERLAY_BOTTOM_MARGIN)?;
+        range("typing.delay_ms", self.typing.delay_ms, limits::TYPING_DELAY_MS)?;
         one_of("typing.output", &self.typing.output, &["paste", "type"])?;
         for (i, c) in self.typing.keyboard_only_app_ids.iter().enumerate() {
             if c.trim().is_empty() {
                 return err(format!("typing.keyboard_only_app_ids[{i}]"), "must not be empty");
             }
         }
-        range("history.max_entries", self.history.max_entries, 1, 100_000)?;
-        range("history.retention_days", self.history.retention_days as usize, 0, 3650)?;
+        range("history.max_entries", self.history.max_entries, limits::HISTORY_MAX_ENTRIES)?;
+        range("history.retention_days", self.history.retention_days, limits::HISTORY_RETENTION_DAYS)?;
 
         for (i, t) in self.vocabulary.terms.iter().enumerate() {
             if t.trim().is_empty() {
@@ -1064,8 +1066,8 @@ impl Config {
         self.ai.check().map_err(|e| ConfigError { field: e.field, msg: e.msg })?;
 
         let a = &self.actions;
-        range("actions.timeout_ms", a.timeout_ms, 1000, ACTIONS_MAX_TIMEOUT_MS)?;
-        range("actions.max_chars", a.max_chars, 100, ACTIONS_MAX_CHARS)?;
+        range("actions.timeout_ms", a.timeout_ms, limits::ACTIONS_TIMEOUT_MS)?;
+        range("actions.max_chars", a.max_chars, limits::ACTIONS_CHARS)?;
         one_of("actions.secrets", &a.secrets, &["local_only", "block"])?;
         if !a.language.is_empty() && !lang_ok(&a.language) {
             return err("actions.language", "must be empty, \"auto\" or a language code");
@@ -1086,7 +1088,7 @@ impl Config {
         }
 
         let pal = &self.palette;
-        range("palette.project_depth", pal.project_depth, PALETTE_DEPTH_RANGE.0, PALETTE_DEPTH_RANGE.1)?;
+        range("palette.project_depth", pal.project_depth, PALETTE_DEPTH_RANGE)?;
         if pal.project_roots.len() > PALETTE_MAX_ROOTS {
             return err("palette.project_roots", format!("at most {PALETTE_MAX_ROOTS} roots, got {}", pal.project_roots.len()));
         }
@@ -1098,7 +1100,7 @@ impl Config {
         if let Err(m) = PaletteCfg::check_search_url(&pal.web_search_url) {
             return err("palette.web_search_url", m);
         }
-        range("palette.timeout_ms", pal.timeout_ms, PALETTE_TIMEOUT_RANGE.0, PALETTE_TIMEOUT_RANGE.1)?;
+        range("palette.timeout_ms", pal.timeout_ms, PALETTE_TIMEOUT_RANGE)?;
         if pal.model.chars().any(char::is_control) {
             return err("palette.model", "must not contain control characters");
         }
@@ -1119,9 +1121,9 @@ impl Config {
         if d.model.chars().any(char::is_control) {
             return err("diagnose.model", "must not contain control characters");
         }
-        range("diagnose.timeout_ms", d.timeout_ms, DIAGNOSE_TIMEOUT_RANGE.0, DIAGNOSE_TIMEOUT_RANGE.1)?;
-        range("diagnose.report_kib", d.report_kib, DIAGNOSE_REPORT_KIB_RANGE.0, DIAGNOSE_REPORT_KIB_RANGE.1)?;
-        range("diagnose.rounds", d.rounds, DIAGNOSE_ROUNDS_RANGE.0, DIAGNOSE_ROUNDS_RANGE.1)?;
+        range("diagnose.timeout_ms", d.timeout_ms, DIAGNOSE_TIMEOUT_RANGE)?;
+        range("diagnose.report_kib", d.report_kib, DIAGNOSE_REPORT_KIB_RANGE)?;
+        range("diagnose.rounds", d.rounds, DIAGNOSE_ROUNDS_RANGE)?;
         if let Err(m) = DiagnoseCfg::check_temp_log_dir(&d.temp_log_dir) {
             return err("diagnose.temp_log_dir", m);
         }

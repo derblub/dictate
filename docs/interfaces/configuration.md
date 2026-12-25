@@ -26,7 +26,7 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   has written the file and it is gone, its section in `config.toml` does not count any more, because its safeguards (`secrets`,
   `pseudonymize` and others) may be weaker than what the user has saved since. The tool refuses every request with a message that
   names the missing file and the ways out: put it back, save again in the settings window of the tool, or delete the lock file as
-  well to use the old section. For the other programs the tool is off then: dictation offers no text actions, and `dictate-actions` answers
+  well to use the old section. For the last one it says that the old values then apply again, also a `pseudonymize` that is off there. For the other programs the tool is off then: dictation offers no text actions, and `dictate-actions` answers
   nothing for the palette. The list `terminal_classes` stays, it belongs to dictation. Where no program has ever written the file, nothing changes.
 - Dictation loses its default mode with `ai.toml`, so without a notice it would only stop correcting. With AI switched on it says
   why AI is off when it reads the files (in its log, after a `reload` also as an `error` event) and once with the first

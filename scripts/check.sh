@@ -120,6 +120,7 @@ step_gui() {
     LOGS="$RUN/gui" tests/gui/profiles.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/theme.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/ai.sh "$ROOT/target/release/dictate-settings" &&
+    LOGS="$RUN/gui" tests/gui/small.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/text.sh "$ROOT/target/release/dictate-text" &&
     LOGS="$RUN/gui" tests/gui/actions.sh "$ROOT/target/release/dictate-actions" &&
     LOGS="$RUN/gui" tests/gui/palette.sh "$ROOT/target/release/dictate-palette" &&

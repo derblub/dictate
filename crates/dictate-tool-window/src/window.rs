@@ -33,9 +33,9 @@ use crate::net::{Msg, Net};
 use crate::own::{Answers, Own, Page};
 use crate::parts::note;
 use crate::{ai_page, Tool};
-use dictate_ai_config::is_key_path;
+use dictate_ai_config::{field_label, is_key_path};
 use dictate_config_files::{ConfigSet, File, OLD_NAME};
-use dictate_egui_kit::{layout_log, theme, theme::*, watch::Watch, widgets::*};
+use dictate_egui_kit::{layout_log, reveal::Reveal, theme, theme::*, watch::Watch, widgets::*};
 use egui::{pos2, vec2, FontFamily, Id, Key, Modifiers, Rect, Ui, UiBuilder};
 use std::collections::BTreeSet;
 use std::sync::mpsc::{channel, Receiver};
@@ -322,7 +322,12 @@ impl State {
     /// The setting that was refused, as its page names it: `palette.project_roots[2]` is "Project roots, entry 3".
     fn name_of(&self, field: &str) -> String {
         let key = field.split_once('.').map_or(field, |(_, key)| key);
-        let Some(own) = self.own.as_ref().filter(|_| !field.starts_with("ai.") && !field.starts_with("own.")) else { return key.into() };
+        if field.starts_with("ai.") {
+            return field_label(key);
+        }
+        let Some(own) = self.own.as_ref().filter(|_| !field.starts_with("own.")) else {
+            return if self.own.is_some() { "Model" } else { "Own model" }.into();
+        };
         let Some((list, (entry, rest))) = key.split_once('[').and_then(|(list, at)| Some((list, at.split_once(']')?))) else { return own.name(key) };
         let entry = entry.parse::<usize>().map_or_else(|_| entry.into(), |i| (i + 1).to_string());
         format!("{}, entry {entry}{}", own.name(list), rest.replace('.', ", "))
@@ -382,9 +387,10 @@ pub struct App {
     rx: Receiver<Msg>,
     watches: Vec<Watch>,
     theme: theme::Live,
-    /// Height of the bar at the bottom as drawn last; the widget with the focus and the height when it was scrolled to
+    /// Height of the bar at the bottom as drawn last
     bar_height: f32,
-    focus: (Option<Id>, f32),
+    /// Keeps the focus and a refused field in view; a conflict in the bar must not cover them
+    reveal: Reveal,
 }
 
 impl App {
@@ -403,11 +409,14 @@ impl App {
         let (tx, rx) = channel();
         let net = Net { ctx: ctx.clone(), tx, set: set.clone() };
         net.models();
-        App { state: State::new(tool, set), net, rx, watches, theme, bar_height: 80.0, focus: (None, 0.0) }
+        App { state: State::new(tool, set), net, rx, watches, theme, bar_height: 80.0, reveal: Reveal::default() }
     }
 
     fn save(&mut self) {
         let written = self.state.save();
+        if self.state.error.is_some() {
+            self.reveal.refused();
+        }
         if !written.is_empty() {
             // also after the file of the tool: dictation takes the old section for the tool as long as it knows of no other file, and
             // a mistake there keeps `dictate-settings` from saving anything
@@ -545,7 +554,7 @@ impl eframe::App for App {
             egui::ScrollArea::vertical().id_salt(self.state.tab).auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(720.0));
                 self.page(ui);
-                self.show_focus(ui);
+                self.reveal.show(ui, self.bar_height);
                 ui.add_space(24.0);
             });
         });
@@ -561,26 +570,6 @@ impl eframe::App for App {
         }
         layout_log::flush();
         self.theme.painted(ui);
-    }
-}
-
-impl App {
-    /// Scrolls the page to the widget that has just got the focus: the Tab key would otherwise walk out of sight. Also when
-    /// the bar has grown, because a conflict must not cover the field in which the user is typing.
-    fn show_focus(&mut self, ui: &Ui) {
-        let focus = ui.memory(|m| m.focused());
-        let grown = self.bar_height > self.focus.1 + 0.5;
-        if focus == self.focus.0 && !grown {
-            self.focus.1 = self.bar_height;
-            return;
-        }
-        self.focus = (focus, self.bar_height);
-        let Some(r) = focus.and_then(|id| ui.ctx().read_response(id)) else { return };
-        // a button of the bar is always in view; what is drawn there keeps its place, a hidden field of the page does not
-        let in_bar = r.interact_rect.is_positive() && r.interact_rect.center().y > ui.clip_rect().bottom();
-        if !in_bar {
-            ui.scroll_to_rect_animation(r.rect.expand(24.0), None, egui::style::ScrollAnimation::none());
-        }
     }
 }
 

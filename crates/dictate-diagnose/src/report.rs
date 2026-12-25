@@ -151,9 +151,9 @@ pub struct ReportBudget {
 
 impl ReportBudget {
     /// Kleinste einstellbare Größe in KiB.
-    pub const MIN_KIB: usize = 8;
+    pub const MIN_KIB: usize = crate::config::REPORT_KIB_RANGE.0;
     /// Größte einstellbare Größe in KiB.
-    pub const MAX_KIB: usize = 192;
+    pub const MAX_KIB: usize = crate::config::REPORT_KIB_RANGE.1;
     /// Vorgabe in KiB.
     pub const DEFAULT_KIB: usize = 48;
     /// Die Vorgabe (48 KiB).

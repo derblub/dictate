@@ -27,7 +27,7 @@
 //! The AI page that the settings windows of the tools share (decision D6), and the model of the tool itself.
 
 use crate::form::default_prompt;
-use crate::parts::{at, guard_note, hint, model_field, note, problem, shown_model, WIDE};
+use crate::parts::{at, guard_note, hint, model_field, model_notes, note, problem, shown_model, WIDE};
 use crate::window::{Requests, State};
 use dictate_ai_config::{ai_preset, contains_key, hides_key, is_key_path, shown_mode, AI_PRESETS};
 use dictate_egui_kit::{layout_log, theme::*, widgets::*};
@@ -44,7 +44,8 @@ pub fn show(s: &mut State, ui: &mut Ui, ask: &mut Requests) {
     // a tool with a page of its own has its model there
     if s.own.is_none() {
         group(ui, &format!("Only {}", s.tool.program), |ui| {
-            let (own, e) = (s.tool.own_model_hint, s.err("own.model"));
+            let own = s.tool.own_model_hint;
+            let (e, _) = model_notes(&s.form.cfg(), &s.form.own_model, s.err("own.model"));
             field(ui, "Own model", Some(own), e.as_deref(), |ui, e| model_field(ui, "own.model", &mut s.form.own_model, "The model above", &s.models, e, None));
         });
     }
@@ -125,8 +126,8 @@ fn server(s: &mut State, ui: &mut Ui, ask: &mut Requests) {
         d => (format!("{d} (default)"), format!("Empty uses the default of {server} and follows a change of provider.")),
     };
     let about = format!("{about} The list comes from the provider with the saved settings.");
-    let warning = cfg.check_model(&cfg.model).unwrap_or_else(Some);
-    field(ui, "Model", Some(&about), s.err("ai.model").as_deref(), |ui, e| {
+    let (e_model, warning) = model_notes(&cfg, &cfg.model, s.err("ai.model"));
+    field(ui, "Model", Some(&about), e_model.as_deref(), |ui, e| {
         model_field(ui, "ai.model", &mut s.form.model, &placeholder, &s.models, e, Some(&mut ask.models));
         if let Err(m) = &s.models {
             if !m.is_empty() {
@@ -148,7 +149,7 @@ fn server(s: &mut State, ui: &mut Ui, ask: &mut Requests) {
         Some("After this long the raw text is typed instead. The mode prompt gets at least 20 s."),
         s.err("ai.timeout_ms").as_deref(),
         |ui, e| {
-            let r = at(ui, "ai.timeout_ms", |ui| number(ui, &mut s.form.timeout_ms, 100, 120_000, " ms", e));
+            let r = at(ui, "ai.timeout_ms", |ui| number(ui, &mut s.form.timeout_ms, dictate_ai_config::limits::AI_TIMEOUT_MS, " ms", e));
             note(ui, "ai.timeout_ms", &r);
         },
     );
@@ -168,7 +169,7 @@ fn key_file(s: &mut State, ui: &mut Ui) {
             s.form.key_hidden = false;
         }
         if s.form.key_hidden {
-            field_warning(ui, "the saved value may be the key itself. Move the key into a file and enter the path of that file.");
+            field_warning(ui, "The saved value may be the key itself. Move the key into a file and enter the path of that file.");
             if link_button(ui, "Remove the saved value").clicked() {
                 s.form.key_hidden = false;
             }
@@ -276,10 +277,11 @@ fn modes(s: &mut State, ui: &mut Ui) {
                 }
             }
             ui.add_space(8.0);
+            let (e_model, warning) = model_notes(&cfg, &m.model, e_model);
             field(ui, "Model", Some(&format!("Empty uses the model above ({main}).")), e_model.as_deref(), |ui, e| {
                 model_field(ui, &format!("mode-model.{}", m.row), &mut m.model, "", &s.models, e, None);
-                if let Some(w) = cfg.check_model(&m.model).unwrap_or_else(Some) {
-                    field_warning(ui, &w);
+                if let Some(w) = &warning {
+                    field_warning(ui, w);
                 }
             });
         });

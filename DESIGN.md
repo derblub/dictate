@@ -149,7 +149,12 @@ mit Rahmen `error`. Markdown aus KI-Antworten: Überschriften 1,1 em 600, Zitat 
   untereinander. Reihenfolge der Tabulatortaste von oben nach unten, zuletzt „Apply“ und „Revert“; hat ein Werkzeug eigene Einstellungen, stehen oben zwei Chips (seine Seite, „AI“), jede Seite behält ihre Stelle; das Element mit dem Fokus ist
   immer im Bild. Hat sich die Datei geändert, während jemand schreibt, steht die Wahl („Keep mine“, „Take the one on disk“)
   über den Knöpfen und verdeckt das Feld nicht.
-- **Einstellungsfenster, Tabulatortaste:** Seitenleiste, dann die Seite von oben nach unten, zuletzt „Apply“ und „Revert“.
+- **Einstellungsfenster, Tabulatortaste:** Seitenleiste, dann die Seite von oben nach unten, zuletzt „Apply“ und „Revert“. Das
+  Element mit dem Fokus ist immer im Bild, auch im kleinsten Fenster (820 × 560). Dort scrollt die Seitenleiste, die Zeile mit
+  dem Zustand des Daemons bleibt unten stehen.
+- **Abgelehntes Speichern** (alle Einstellungsfenster): Das Fenster öffnet die Seite des betroffenen Felds und scrollt dorthin, bei einer
+  Liste zum Eintrag. Danach bleibt die Seite, wo der User sie hinbewegt. Hinweise und Fehler unter dem Feld eines Modells sind ganze Sätze.
+  Die Meldung nennt das Feld so, wie es im Fenster heißt, bei Listen und Profilen mit der Nummer ab 1 („Terminal classes, entry 8: …“).
 - Hinweisleiste „Daemon not running …“ auf `surface_container`, Text `on_surface`; kein Gelb.
 
 ## Logo und Marke

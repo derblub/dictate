@@ -28,6 +28,7 @@
 //! [`th`] (Rollen der Noctalia-Palette), Ecken nach Lesart L42 ([`CHIP`], [`CONTROL`]).
 
 use crate::theme::*;
+use egui::emath::Numeric;
 use egui::{pos2, vec2, Color32, CornerRadius, FontFamily, Layout, Margin, Rect, Response, RichText, Sense, Stroke, StrokeKind, TextStyle, Ui, Vec2};
 
 /// The languages that a user chooses from, for dictation and for answers: code and name.
@@ -66,7 +67,7 @@ pub fn group<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// Feld mit Label (1 em, Nebentext) darüber, optionalem Hinweis und Fehlermeldung (0,85 em) darunter.
 pub fn field<R>(ui: &mut Ui, label: &str, hint: Option<&str>, err: Option<&str>, add: impl FnOnce(&mut Ui, bool) -> R) -> R {
-    ui.label(secondary(label));
+    let top = ui.label(secondary(label)).rect;
     ui.add_space(0.0);
     let r = add(ui, err.is_some());
     if let Some(h) = hint {
@@ -74,15 +75,24 @@ pub fn field<R>(ui: &mut Ui, label: &str, hint: Option<&str>, err: Option<&str>,
     }
     if let Some(e) = err {
         ui.add_space(0.0);
-        ui.add(egui::Label::new(text(e, Size::Small, FontFamily::Proportional, th().error)).wrap());
+        let message = field_error(ui, e).rect;
+        crate::reveal::refused_field(ui, top, message);
     }
     ui.add_space(16.0);
     r
 }
 
+/// What is wrong with a field, in red below it. A refused save scrolls there ([`crate::reveal`]).
+pub fn field_error(ui: &mut Ui, msg: &str) -> Response {
+    let r = ui.add(egui::Label::new(text(msg, Size::Small, FontFamily::Proportional, th().error)).wrap());
+    crate::layout_log::note(ui, || "field.error".into(), &r);
+    crate::reveal::refused_at(ui, r.rect);
+    r
+}
+
 /// Rahmen eines Feldes wird rot, wenn ein Fehler anliegt.
 fn error_scope<R>(ui: &mut Ui, error: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.scope(|ui| {
+    let out = ui.scope(|ui| {
         if error {
             let w = &mut ui.style_mut().visuals.widgets;
             for s in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
@@ -91,8 +101,11 @@ fn error_scope<R>(ui: &mut Ui, error: bool, add: impl FnOnce(&mut Ui) -> R) -> R
             ui.style_mut().visuals.selection.stroke = Stroke::new(1.0, th().error);
         }
         add(ui)
-    })
-    .inner
+    });
+    if error {
+        crate::reveal::refused_at(ui, out.response.rect);
+    }
+    out.inner
 }
 
 pub fn text_edit(ui: &mut Ui, val: &mut String, error: bool, width: f32) -> Response {
@@ -156,9 +169,9 @@ fn dots(s: &str) -> String {
     "•".repeat(s.chars().count())
 }
 
-/// Warnung unter einem Feld: nicht blockierend, daher hellgrau statt rot.
+/// Warnung unter einem Feld: nicht blockierend, daher hellgrau statt rot. `msg` is a whole sentence.
 pub fn field_warning(ui: &mut Ui, msg: &str) {
-    ui.add(egui::Label::new(text(format!("Check: {msg}"), Size::Small, FontFamily::Proportional, th().text)).wrap());
+    ui.add(egui::Label::new(text(msg, Size::Small, FontFamily::Proportional, th().text)).wrap());
 }
 
 pub fn mono_edit(ui: &mut Ui, val: &mut String, error: bool, width: f32) -> Response {
@@ -169,8 +182,9 @@ pub fn text_area(ui: &mut Ui, val: &mut String, rows: usize, error: bool, width:
     error_scope(ui, error, |ui| ui.add(egui::TextEdit::multiline(val).desired_rows(rows).desired_width(width).margin(Margin::symmetric(16, 12))))
 }
 
-/// Zahlenfeld (Ziehen oder Tippen) mit Einheit.
-pub fn number<N: egui::emath::Numeric>(ui: &mut Ui, val: &mut N, min: N, max: N, suffix: &str, error: bool) -> Response {
+/// Zahlenfeld (Ziehen oder Tippen) mit Einheit. `limits` are those of the program that reads the setting, never narrower ones:
+/// the field moves a value outside of them to the nearest one as soon as it is drawn.
+pub fn number<N: Numeric, L: Numeric>(ui: &mut Ui, val: &mut N, (min, max): (L, L), suffix: &str, error: bool) -> Response {
     error_scope(ui, error, |ui| {
         ui.scope(|ui| {
             ui.spacing_mut().button_padding = vec2(16.0, 10.0);
@@ -268,7 +282,7 @@ pub fn chips(ui: &mut Ui, val: &mut String, options: &[(&str, String)]) -> bool 
 }
 
 /// Slider: Spur 8 px rund in Linienfarbe, Füllung Akzent, Daumen 24 px rund. Gibt `true` bei Änderung.
-pub fn slider(ui: &mut Ui, val: &mut f64, min: f64, max: f64, step: f64, width: f32) -> bool {
+pub fn slider(ui: &mut Ui, val: &mut f64, (min, max): (f64, f64), step: f64, width: f32) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click_and_drag());
     let mut changed = false;
     if resp.dragged() || resp.clicked() {
@@ -460,6 +474,8 @@ pub fn string_list_flagged(
 ) -> bool {
     let mut changed = false;
     let mut remove = None;
+    // in the smallest window the button beside the field needs its place too
+    let width = width.min(ui.available_width() - 96.0);
     for (i, item) in items.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             let err = bad(i);
@@ -474,7 +490,9 @@ pub fn string_list_flagged(
         items.remove(i);
         changed = true;
     }
-    if secondary_button(ui, add_label).clicked() {
+    let add = secondary_button(ui, add_label);
+    crate::layout_log::note(ui, || "list.add".into(), &add);
+    if add.clicked() {
         items.push(String::new());
         changed = true;
     }

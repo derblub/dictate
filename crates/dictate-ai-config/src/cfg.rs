@@ -188,6 +188,28 @@ impl Default for AiCfg {
     }
 }
 
+/// What a user calls the field `key` of the AI settings (without `ai.`, as in [`FieldError`](crate::FieldError)): the name on the page AI of
+/// the settings windows, which a message about a refused save repeats.
+pub fn field_label(key: &str) -> String {
+    let name = match key {
+        "preset" => "Provider",
+        "provider" => "Protocol",
+        "endpoint" => "Endpoint",
+        "api_key_file" => "API key file",
+        "model" => "Model",
+        "timeout_ms" => "Timeout",
+        "default_mode" => "Default mode",
+        "formality" => "Address in German",
+        "modes" | "mode_models" => "Modes",
+        _ => match (key.strip_prefix("modes."), key.strip_prefix("mode_models.")) {
+            (Some(mode), _) => return format!("Mode {mode}"),
+            (_, Some(mode)) => return format!("Mode {mode}, model"),
+            _ => key,
+        },
+    };
+    name.into()
+}
+
 impl AiCfg {
     /// Protokoll und Basis-URL (ohne Schrägstrich am Ende). Ein Preset (außer `custom`) bestimmt Protokoll und
     /// Standard-Basis, sonst gilt `provider`. Ein ausdrücklich gesetzter `endpoint` überschreibt die Basis und wird

@@ -153,12 +153,12 @@ fn ai(ui: &mut Ui, page: &mut Page, d: &mut DiagnoseCfg) {
     };
     page.model(ui, &about);
     field(ui, "Timeout", Some("How long the AI may take for one round."), page.err("diagnose.timeout_ms").as_deref(), |ui, e| {
-        let r = at(ui, "timeout_ms", |ui| number(ui, &mut d.timeout_ms, TIMEOUT_RANGE.0, TIMEOUT_RANGE.1, " ms", e));
+        let r = at(ui, "timeout_ms", |ui| number(ui, &mut d.timeout_ms, TIMEOUT_RANGE, " ms", e));
         note(ui, "timeout_ms", &r);
     });
     let about = "The most the AI gets of the report. Every check has its own share, long logs are cut at the start and repeated lines are merged. A bigger report costs more and takes longer.";
     field(ui, "Report size", Some(about), page.err("diagnose.report_kib").as_deref(), |ui, e| {
-        let r = at(ui, "report_kib", |ui| number(ui, &mut d.report_kib, REPORT_KIB_RANGE.0, REPORT_KIB_RANGE.1, " KiB", e));
+        let r = at(ui, "report_kib", |ui| number(ui, &mut d.report_kib, REPORT_KIB_RANGE, " KiB", e));
         note(ui, "report_kib", &r);
     });
     let about = "The first answer, plus one more round each time you confirm checks the AI suggests. With 1 the AI answers once and suggests no checks.";

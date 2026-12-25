@@ -35,9 +35,9 @@ use crate::{builtin_mode, PROMPT_REFINE, REFINE_MODE};
 use serde::Serialize;
 
 /// Upper bound of `actions.max_chars`; the CLI reads the selection at most up to the matching number of bytes
-pub const ACTIONS_MAX_CHARS: usize = 30_000;
+pub const ACTIONS_MAX_CHARS: usize = crate::limits::ACTIONS_CHARS.1;
 /// Upper bound of `actions.timeout_ms`
-pub const ACTIONS_MAX_TIMEOUT_MS: u64 = 120_000;
+pub const ACTIONS_MAX_TIMEOUT_MS: u64 = crate::limits::ACTIONS_TIMEOUT_MS.1;
 
 /// Default system prompts of the built-in text actions (name, prompt), the default of `actions.prompts` in the
 /// configuration (`ActionsCfg::prompts` of `dictate-config`). The catalogue [`BUILTIN`] (key, label, output) takes name

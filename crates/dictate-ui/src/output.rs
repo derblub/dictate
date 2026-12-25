@@ -215,7 +215,7 @@ impl OutCfg {
             v.as_array().map(|a| a.iter().filter_map(|s| s.as_str()).map(str::to_string).filter(|s| !s.trim().is_empty()).collect())
         };
         if let Some(d) = c["typing"]["delay_ms"].as_u64() {
-            o.delay_ms = d.min(1000);
+            o.delay_ms = d.min(dictate_config::limits::TYPING_DELAY_MS.1);
         }
         if let Some(out) = c["typing"]["output"].as_str() {
             o.paste = out != "type";

@@ -301,3 +301,10 @@ fn an_old_address_with_a_password_is_refused() {
     assert!(Config::load(&dir.join("config.toml")).unwrap_err().contains("must not contain a user name or password"));
     assert_eq!(std::fs::read_to_string(dir.join("config.toml")).unwrap(), old);
 }
+
+/// The fields offer exactly what the program takes, so looking at a page never changes a valid number.
+#[test]
+fn numbers_at_their_limits_stay() {
+    let dir = TestDir::new("actions-settings-limits");
+    dictate_tool_window::testing::numbers_at_their_limits_stay(TOOL, &dir);
+}

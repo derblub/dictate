@@ -31,15 +31,17 @@ pub mod dto;
 pub use dictate_models::verification as model_verification;
 pub mod net;
 pub mod pages;
+mod setting;
 pub mod store;
 pub mod tool_window;
 // theme, fonts and widgets of the settings window are shared through `dictate-egui-kit` (phase 1, block 7)
-pub use dictate_egui_kit::{layout_log, theme, widgets};
+pub use dictate_egui_kit::{layout_log, reveal, theme, widgets};
 
 use dictate_models as models;
 use downloads::{DlState, Job, Progress};
 use dto::Settings;
 use net::{reply_error, Msg, Net, Tag};
+use reveal::Reveal;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -264,6 +266,11 @@ pub struct App {
     focused: bool,
     /// Height of the bar with Apply, as drawn last
     bar_height: f32,
+    /// Keeps the keyboard focus in view, in the page and in the sidebar, and brings a refused field into view
+    reveal: Reveal,
+    reveal_nav: Reveal,
+    /// The page whose entry in the sidebar was brought into view last
+    nav_shown: Option<Page>,
     pub daemon_state: String,
     /// Runtime speech engine choice and reason reported by the daemon in `get_config` (E6)
     pub daemon_engine: Option<DaemonEngine>,
@@ -359,6 +366,9 @@ impl App {
             unreadable: false,
             focused: false,
             bar_height: 80.0,
+            reveal: Reveal::default(),
+            reveal_nav: Reveal::default(),
+            nav_shown: None,
             daemon_state: String::new(),
             daemon_engine: None,
             encoder_upgrade: None,
@@ -428,13 +438,7 @@ impl App {
 
     /// What dictation refused about the AI settings, each with its field. No page here shows these fields.
     pub fn ai_errors(&self) -> Vec<String> {
-        let mut out: Vec<String> = self
-            .errors
-            .iter()
-            .filter(|(k, _)| is_ai_field(k))
-            // the answer of the daemon begins with the field, a check without a daemon names it apart
-            .map(|(k, m)| if m.starts_with(&format!("{k}:")) { m.clone() } else { format!("{k}: {m}") })
-            .collect();
+        let mut out: Vec<String> = self.errors.iter().filter(|(k, _)| is_ai_field(k)).map(|(_, m)| m.clone()).collect();
         out.sort();
         out
     }
@@ -598,10 +602,23 @@ impl App {
     }
 
     fn fail(&mut self, msg: String, field: Option<String>) {
-        if let Some(f) = field {
-            let key = normalize_path(&f);
-            self.errors.insert(key, msg.clone());
+        let Some(field) = field.filter(|f| !f.is_empty()) else {
+            self.status = Status::Err(msg);
+            return;
+        };
+        let key = normalize_path(&field);
+        let (page, name) = setting::place(&key).unwrap_or_else(|| (None, field.clone()));
+        // the answer of the daemon begins with the key, a check without a daemon names it apart
+        let msg = format!("{name}: {}", msg.strip_prefix(&format!("{field}: ")).unwrap_or(&msg));
+        // the user may have gone to another page before Apply
+        if let Some(page) = page {
+            self.goto(page);
+            if let Some(i) = key.strip_prefix("profiles.").and_then(|k| k.split('.').next()?.parse().ok()) {
+                self.profile_sel = i;
+            }
+            self.reveal.refused();
         }
+        self.errors.insert(key, msg.clone());
         self.status = Status::Err(msg);
     }
 
@@ -930,6 +947,12 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
+    }
+}
+
+impl App {
+    fn draw(&mut self, ui: &mut egui::Ui) {
         use egui::{Frame, Margin, Panel};
         Panel::left("sidebar")
             .exact_size(240.0)
@@ -976,6 +999,7 @@ impl eframe::App for App {
                     // not `set_max_width(720.0)`: in a narrower window that makes the page wider than its place
                     ui.set_width(ui.available_width().min(720.0));
                     self.page_content(ui);
+                    self.reveal.show(ui, bar);
                     ui.add_space(24.0);
                 });
             });
@@ -998,9 +1022,7 @@ impl eframe::App for App {
         layout_log::flush();
         self.theme.painted(ui);
     }
-}
 
-impl App {
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         ui.add_space(0.0);
         ui.horizontal(|ui| {
@@ -1011,13 +1033,23 @@ impl App {
         ui.add_space(24.0);
         ui.spacing_mut().item_spacing.y = 2.0;
         let mut go = None;
-        for p in Page::ALL {
-            let item = sidebar_item(ui, p.label(), self.page == p);
-            layout_log::note(ui, || format!("nav:{}", p.arg()), &item);
-            if item.clicked() {
-                go = Some(p);
+        // in a low window the pages scroll, and the line with the state of the daemon keeps its place below them
+        let height = (ui.available_height() - 36.0).max(40.0);
+        egui::ScrollArea::vertical().id_salt("nav").max_height(height).auto_shrink([false, true]).show(ui, |ui| {
+            for p in Page::ALL {
+                let item = sidebar_item(ui, p.label(), self.page == p);
+                layout_log::note(ui, || format!("nav:{}", p.arg()), &item);
+                if self.page == p && self.nav_shown.replace(p) != Some(p) {
+                    // clear of the edge, where the list fades out
+                    ui.scroll_to_rect_animation(item.rect.expand(16.0), None, egui::style::ScrollAnimation::none());
+                }
+                if item.clicked() {
+                    go = Some(p);
+                }
             }
-        }
+            self.reveal_nav.show(ui, 0.0);
+            ui.add_space(6.0);
+        });
         if let Some(p) = go {
             self.goto(p);
         }
@@ -1300,8 +1332,8 @@ mod tests {
         app.on_connected(false);
         app.edited.features.ai = true;
         app.fail("is required".into(), Some("ai.model".into()));
-        assert_eq!(app.ai_errors(), ["ai.model: is required"]);
-        assert!(drawn(&mut app, pages::ai::show).contains("ai.model: is required"));
+        assert_eq!(app.ai_errors(), ["AI settings, Model: is required"]);
+        assert!(drawn(&mut app, pages::ai::show).contains("AI settings, Model: is required"));
         app.refresh();
         assert_eq!(app.ai_errors().len(), 1, "nothing has changed yet");
 
@@ -1590,5 +1622,309 @@ mod tests {
         let entry = &app.downloads[models::PARAKEET_INT8_ID];
         assert!(entry.job.is_none());
         assert!(matches!(&entry.progress.state, DlState::Failed(m) if m.contains("no ONNX support")));
+    }
+
+    /// One frame of the smallest window. Returns what is drawn: each shape and the part of the window in which it shows.
+    fn frame(app: &mut App, events: Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape> {
+        let screen_rect = Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(820.0, 560.0)));
+        let input = egui::RawInput { screen_rect, events, focused: true, ..Default::default() };
+        let mut full = app.ctx.clone().run_ui(input, |ui| app.draw(ui));
+        full.textures_delta.clear();
+        full.shapes
+    }
+
+    /// The focus moves with one frame, the page after it.
+    fn settle(app: &mut App) -> Vec<egui::epaint::ClippedShape> {
+        (0..4).map(|_| frame(app, vec![])).last().unwrap()
+    }
+
+    fn small_window(page: Page) -> (TestDir, App) {
+        let dir = TestDir::new(&format!("dictate-small-{}", page.arg()));
+        let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), page);
+        let mut s = Settings::default();
+        s.vocabulary.terms = (0..40).map(|i| format!("term {i}")).collect();
+        s.vocabulary.replacements = vec![("a".into(), "b".into()), ("".into(), "c".into())];
+        s.blocklist = (0..20).map(|i| format!("phrase {i}")).collect();
+        s.typing.keyboard_only_app_ids = vec!["one".into(), "two".into()];
+        s.actions.terminal_classes = (0..20).map(|i| format!("terminal-{i}")).collect();
+        s.profiles = (0..3).map(|i| dto::Profile { name: format!("p{i}"), match_class: vec!["a".into(), "b".into()], ..Default::default() }).collect();
+        app.set_loaded(s);
+        settle(&mut app);
+        (dir, app)
+    }
+
+    /// Whether something is drawn in view, inside the page, for which `find` gives a place.
+    fn on_the_page(app: &App, shapes: &[egui::epaint::ClippedShape], find: &dyn Fn(&egui::Shape) -> Option<egui::Rect>) -> bool {
+        fn any(s: &egui::Shape, ok: &dyn Fn(&egui::Shape) -> bool) -> bool {
+            ok(s) || matches!(s, egui::Shape::Vec(v) if v.iter().any(|s| any(s, ok)))
+        }
+        let page = egui::Rect::from_min_max(egui::pos2(240.0, 0.0), egui::pos2(820.0, 560.0 - app.bar_height));
+        shapes.iter().any(|c| any(&c.shape, &|s| find(s).is_some_and(|r| page.intersect(c.clip_rect).contains_rect(r))))
+    }
+
+    /// Whatever dictation refuses, Apply leads to the field: to its page, to the profile and to the entry of a list. Also when the
+    /// user has gone to another page meanwhile.
+    #[test]
+    fn a_refused_save_shows_the_field_in_the_smallest_window() {
+        // the setting, and whether a field with a red frame has to be in view (a choice between chips has none)
+        let fields = [
+            ("language", Page::General, false),
+            ("region", Page::General, false),
+            ("typing.delay_ms", Page::General, true),
+            ("typing.output", Page::General, false),
+            ("typing.keyboard_only_app_ids[1]", Page::General, true),
+            ("support_url", Page::General, true),
+            ("max_gain_db", Page::Audio, true),
+            ("model", Page::Model, true),
+            ("vad_model", Page::Model, true),
+            ("threads", Page::Model, true),
+            ("idle_unload_s", Page::Model, true),
+            ("step_ms", Page::Recognition, true),
+            ("commit_silence_ms", Page::Recognition, true),
+            ("max_phrase_ms", Page::Recognition, true),
+            ("final_beam_size", Page::Recognition, true),
+            ("max_listen_s", Page::Recognition, true),
+            ("initial_prompt", Page::Recognition, true),
+            ("blocklist[15]", Page::Recognition, true),
+            ("overlay.position", Page::Overlay, false),
+            ("overlay.max_width", Page::Overlay, true),
+            ("overlay.opacity", Page::Overlay, false),
+            ("overlay.bottom_margin", Page::Overlay, true),
+            ("history.max_entries", Page::History, true),
+            ("history.retention_days", Page::History, true),
+            ("vocabulary.terms[25]", Page::Vocabulary, true),
+            ("vocabulary.replacements", Page::Vocabulary, true),
+            ("profiles[2].name", Page::Profiles, true),
+            ("profiles[1].match_class[1]", Page::Profiles, true),
+            ("profiles[2].punctuation", Page::Profiles, false),
+            ("profiles[2].language", Page::Profiles, true),
+            ("profiles[2].model", Page::Profiles, true),
+            ("profiles[2].ai_mode", Page::Profiles, false),
+            ("ai.model", Page::Ai, false),
+            ("actions.terminal_classes[12]", Page::Tools, true),
+        ];
+        let mut wrong = vec![];
+        for (field, page, framed) in fields {
+            let from = if page == Page::Vocabulary { Page::General } else { Page::Vocabulary };
+            let (_dir, mut app) = small_window(from);
+            app.on_reply(Tag::Apply, Ok(json!({"ok": false, "error": format!("{field}: REFUSED"), "field": field})));
+            let shapes = settle(&mut app);
+            let message = |s: &egui::Shape| match s {
+                egui::Shape::Text(t) if t.galley.text().ends_with("REFUSED") => Some(t.visual_bounding_rect()),
+                _ => None,
+            };
+            let red = |s: &egui::Shape| match s {
+                egui::Shape::Rect(r) if r.stroke.color == th().error => Some(r.rect),
+                _ => None,
+            };
+            let seen = on_the_page(&app, &shapes, if framed { &red } else { &message });
+            // the message calls the setting as the page does
+            let Status::Err(shown) = app.status.clone() else { panic!("{field}: {:?}", app.status) };
+            let name = shown.strip_suffix(": REFUSED").unwrap();
+            let label = name.split(", ").filter(|p| !p.starts_with("Profile ") && !p.starts_with("entry ")).collect::<Vec<_>>().join(", ");
+            let labelled = drawn(&mut app, |app, ui| app.page_content(ui)).lines().any(|l| l == label);
+            if page != Page::Ai && !labelled || app.err_under(&normalize_path(field)) != Some(shown.clone()) {
+                wrong.push(format!("{field}: {shown:?} names no field of the page"));
+            }
+            if app.page != page || !seen || page == Page::Profiles && !field.contains(&format!("[{}]", app.profile_sel)) {
+                wrong.push(format!("{field}: page {:?}, in view: {seen}", app.page));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A refusal reads the same from the daemon, which begins with the key of its file, and from the check without a daemon.
+    #[test]
+    fn a_refusal_names_the_field_and_counts_from_one() {
+        let dir = TestDir::new("dictate-refusal-names");
+        let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::General);
+        app.config_path = dir.join("config.toml");
+        std::fs::write(&app.config_path, "blocklist = [\"a\"]\n").unwrap();
+        app.on_connected(false);
+        app.edited.blocklist.push(String::new());
+        app.apply();
+        let expected = Status::Err("Blocklist, entry 2: must not be empty".into());
+        assert_eq!((&app.status, app.page), (&expected, Page::Recognition));
+        app.on_reply(Tag::Apply, Ok(json!({"ok": false, "error": "blocklist[1]: must not be empty", "field": "blocklist[1]"})));
+        assert_eq!(app.status, expected);
+        for (field, name) in [
+            ("profiles[2].match_class[0]", "Profile 3, App IDs, entry 1"),
+            ("profiles[0].name", "Profile 1, Name"),
+            ("actions.terminal_classes[7]", "Terminal classes, entry 8"),
+            ("ai.api_key_file", "AI settings, API key file"),
+            ("ai.mode_models.to_de", "AI settings, Mode to_de, model"),
+            ("palette.model", "Palette settings, Model"),
+            ("of.a.later.version[3]", "of.a.later.version[3]"),
+        ] {
+            app.on_reply(Tag::Apply, Ok(json!({"ok": false, "error": format!("{field}: is wrong"), "field": field})));
+            assert_eq!(app.status, Status::Err(format!("{name}: is wrong")));
+        }
+        // no setting, only a message
+        app.on_reply(Tag::Apply, Ok(json!({"ok": false, "error": "busy"})));
+        assert_eq!(app.status, Status::Err("busy".into()));
+    }
+
+    /// Every number of the configuration at the lowest or at the highest value that dictation takes, found by asking its check.
+    fn numbers_at_their_limits(highest: bool) -> Vec<(String, Value)> {
+        let defaults = crate::config::Config::default().to_json();
+        let valid = |at: &str, v: &Value| {
+            let mut c = defaults.clone();
+            *c.pointer_mut(at).unwrap() = v.clone();
+            crate::config::Config::from_value(c).is_ok()
+        };
+        let mut found = vec![];
+        let mut open = vec![(String::new(), &defaults)];
+        while let Some((at, v)) = open.pop() {
+            if let Value::Object(m) = v {
+                open.extend(m.iter().map(|(k, v)| (format!("{at}/{k}"), v)));
+            } else if let Some(mut good) = v.as_u64() {
+                let mut refused = if highest { u64::from(u32::MAX) } else { 0 };
+                if valid(&at, &json!(refused)) {
+                    good = refused;
+                }
+                while good.abs_diff(refused) > 1 {
+                    let mid = good.min(refused) + good.abs_diff(refused) / 2;
+                    *(if valid(&at, &json!(mid)) { &mut good } else { &mut refused }) = mid;
+                }
+                assert!(good < u64::from(u32::MAX), "{at} has no upper limit");
+                found.push((at, json!(good)));
+            } else if v.is_number() {
+                let (end, beyond) = if highest { (1.0, 1.01) } else { (0.0, -0.01) };
+                assert!(valid(&at, &json!(end)) && !valid(&at, &json!(beyond)), "{at}");
+                found.push((at, json!(end)));
+            }
+        }
+        found
+    }
+
+    /// The fields offer exactly what dictation takes. A wider one would offer what is refused, and a narrower one would change a
+    /// valid number as soon as its page is drawn, which the next Apply saves.
+    #[test]
+    fn number_fields_offer_exactly_what_dictation_takes() {
+        for highest in [false, true] {
+            let numbers = numbers_at_their_limits(highest);
+            let settings = serde_json::to_value(Settings::default()).unwrap();
+            // these have a field in this window; the others are only passed through
+            let fields = numbers.iter().filter(|(at, v)| {
+                settings.pointer(at).is_some() && v.is_u64() && !["/ai", "/actions", "/palette", "/diagnose"].iter().any(|p| at.starts_with(p))
+            });
+            let (dir, mut far) = (TestDir::new("dictate-number-limits"), settings.clone());
+            let fields: Vec<_> = fields.collect();
+            assert_eq!(fields.len(), 13, "{fields:?}");
+            for (at, _) in &fields {
+                *far.pointer_mut(at).unwrap() = if highest { json!(u32::MAX) } else { json!(0) };
+            }
+            let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::General);
+            app.set_loaded(serde_json::from_value(far).unwrap());
+            show_all_pages(&mut app);
+            let shown = app.edited.to_value(); // a field takes a value beyond its limits to the nearest one
+            for (at, v) in fields {
+                assert_eq!(shown.pointer(at), Some(v), "{at}");
+            }
+        }
+    }
+
+    fn show_all_pages(app: &mut App) {
+        for page in Page::ALL {
+            app.goto(page);
+            for _ in 0..2 {
+                let screen_rect = Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(860.0, 6000.0)));
+                let mut full = app.ctx.clone().run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| app.draw(ui));
+                full.textures_delta.clear();
+            }
+        }
+    }
+
+    /// Valid numbers at their limits stay as they are when all pages have been looked at and another setting is applied, without
+    /// the daemon (the window writes the file) and with it (the daemon merges what the window sends).
+    #[test]
+    fn looking_and_applying_changes_no_other_setting() {
+        use crate::config::Config;
+        for own in ["config.toml", "dictate.toml"] {
+            for highest in [false, true] {
+                let dir = TestDir::new("dictate-limits-apply");
+                let config = dir.join("config.toml");
+                let mut sections = std::collections::BTreeMap::<&str, String>::new();
+                let numbers = numbers_at_their_limits(highest);
+                for (at, v) in &numbers {
+                    let (section, key) = at[1..].split_once('/').unwrap_or(("", &at[1..]));
+                    *sections.entry(section).or_default() += &format!("{key} = {v}\n");
+                }
+                let mut text = if own == "config.toml" { String::new() } else { "schema_version = 2\n".into() };
+                for (section, lines) in &sections {
+                    // `dictate.toml` holds the settings of dictation only
+                    if own == "config.toml" || !["ai", "actions", "palette", "diagnose"].contains(section) {
+                        text += &if section.is_empty() { lines.clone() } else { format!("[{section}]\n{lines}") };
+                    }
+                }
+                std::fs::write(dir.join(own), text).unwrap();
+                let before = Config::load(Some(&config)).unwrap();
+                let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::General);
+                app.config_path = config.clone();
+                app.on_connected(false);
+                show_all_pages(&mut app);
+                assert!(!app.dirty(), "{own}: {:?}\n{:?}", app.saved, app.edited);
+
+                app.edited.typing.trailing_space ^= true;
+                let mut expected = before.clone();
+                expected.typing.trailing_space ^= true;
+                let r = app.edited.request(&app.saved);
+                assert_eq!(crate::config::merge_changes(&r["base"], &r["config"], before.to_json()), expected.to_json(), "{own}");
+                app.apply();
+                assert!(matches!(app.status, Status::Ok(_)), "{:?}", app.status);
+                let after = Config::load(Some(&config)).unwrap();
+                assert_eq!(after, expected, "{own}");
+                if own == "config.toml" {
+                    let json = after.to_json();
+                    numbers.iter().for_each(|(at, v)| assert_eq!(json.pointer(at), Some(v), "{at}"));
+                }
+            }
+        }
+    }
+
+    /// In the smallest window the Tab key never leads out of sight, neither in the sidebar nor in a page, forwards or backwards.
+    #[test]
+    fn the_focus_stays_in_view_in_the_smallest_window() {
+        let mut hidden = vec![];
+        for page in Page::ALL {
+            let (_dir, mut app) = small_window(page);
+            for shift in [false, true] {
+                let modifiers = if shift { egui::Modifiers::SHIFT } else { Default::default() };
+                let mut seen = std::collections::HashSet::new();
+                for step in 0..150 {
+                    frame(&mut app, vec![egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers }]);
+                    settle(&mut app);
+                    let Some(r) = app.ctx.memory(|m| m.focused()).and_then(|id| app.ctx.read_response(id)) else { continue };
+                    if !seen.insert(r.id) {
+                        break;
+                    }
+                    if !r.interact_rect.contains_rect(r.rect.shrink(1.0)) {
+                        hidden.push(format!("{page:?}, shift {shift}, step {step}: {:?} shows {:?}", r.rect, r.interact_rect));
+                    }
+                }
+                assert!(seen.len() >= Page::ALL.len(), "{page:?}: {} elements", seen.len());
+            }
+        }
+        assert!(hidden.is_empty(), "{hidden:#?}");
+    }
+
+    /// The window can open with a page whose entry is below the edge: it is in view all the same, above the line with the state.
+    #[test]
+    fn the_entry_of_the_open_page_is_in_view() {
+        for page in [Page::General, Page::History, Page::About] {
+            let (_dir, mut app) = small_window(page);
+            let shapes = settle(&mut app);
+            let place = |text: &str| {
+                shapes.iter().find_map(|c| match &c.shape {
+                    egui::Shape::Text(t) if t.galley.text() == text && t.pos.x < 240.0 => {
+                        let r = t.visual_bounding_rect();
+                        c.clip_rect.contains_rect(r).then_some(r)
+                    }
+                    _ => None,
+                })
+            };
+            let (entry, state) = (place(page.label()), place("Daemon stopped"));
+            assert!(entry.is_some_and(|e| state.is_some_and(|s| e.bottom() < s.top() && s.bottom() <= 560.0)), "{page:?}: {entry:?} {state:?}");
+        }
     }
 }

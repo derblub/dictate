@@ -24,6 +24,7 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
+use crate::config::limits;
 use crate::gui::{layout_log, theme::*, widgets::*, App};
 use egui::Ui;
 
@@ -50,7 +51,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             Some("Raises a quiet microphone to a normal speech level before speech detection and recognition. Never lowers loud input or lifts pure noise. 0 turns it off."),
             e_gain.as_deref(),
             |ui, e| {
-                number(ui, &mut app.edited.max_gain_db, 0, 40, " dB", e);
+                number(ui, &mut app.edited.max_gain_db, limits::MAX_GAIN_DB, " dB", e);
             },
         );
     });

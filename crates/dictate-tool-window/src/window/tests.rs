@@ -207,6 +207,46 @@ fn a_key_typed_in_place_of_its_file_is_never_readable() {
     assert!(!std::fs::read_to_string(dir.join("ai.toml")).unwrap().contains("PRIVATE"));
 }
 
+/// What stands under the field of a model is a whole sentence, as a warning while it is typed and after a refused save, and it
+/// stands there once.
+#[test]
+fn the_note_on_a_model_is_a_sentence() {
+    let anthropic = "preset = \"anthropic\"\nprovider = \"anthropic\"\n";
+    let (_dir, mut s) = state("model-note", anthropic);
+    let count = |page: &str, line: &str| page.lines().filter(|l| *l == line).count();
+    for (model, note) in [
+        ("m2", "This is not a Claude model: the Anthropic API only serves claude-… models."),
+        (KEY, "This looks like an API key, not like the name of a model. The key belongs in a file, and \"API key file\" takes the path of it."),
+    ] {
+        s.form.model = model.into();
+        let page = drawn(&mut s);
+        assert_eq!(count(&page, note), 1, "{page}");
+        assert!(s.save().is_empty() && s.err("ai.model").is_some());
+        let page = drawn(&mut s);
+        assert_eq!(count(&page, note), 1, "{page}");
+        assert!(!page.contains("Check:") && !page.lines().any(|l| l.starts_with("is ") || l.starts_with("looks ")), "{page}");
+    }
+    let (_dir, mut s) = state("model-note-local", "preset = \"ollama\"\nprovider = \"ollama\"\nmodel = \"claude-haiku-5-5\"\n");
+    let page = drawn(&mut s);
+    assert!(page.lines().any(|l| l.starts_with("This is a Claude model, but ") && l.ends_with(" protocol.")), "{page}");
+}
+
+/// A message about a refused save calls the setting as the page does, not by the key in the file.
+#[test]
+fn a_refused_ai_setting_has_the_name_of_its_field() {
+    let (_dir, mut s) = state("field-names", "preset = \"anthropic\"\nprovider = \"anthropic\"\n");
+    s.form.model = "m2".into();
+    s.save();
+    assert_eq!(s.status, Status::Err("Not saved: Model: is not a Claude model: the Anthropic API only serves claude-… models".into()));
+    s.form.choose_preset("custom", &s.base.clone());
+    let page = drawn(&mut s);
+    for key in ["preset", "provider", "endpoint", "api_key_file", "model", "timeout_ms", "default_mode", "formality", "modes"] {
+        let name = s.name_of(&format!("ai.{key}"));
+        assert!(page.lines().any(|l| l == name) && name != key, "{key}: {name}");
+    }
+    assert_eq!((s.name_of("ai.mode_models.mine"), s.name_of("own.model")), ("Mode mine, model".into(), "Own model".into()));
+}
+
 /// The page in a window that gets real input. It keeps what each frame gives out: what it draws, what goes to the clipboard and to
 /// the PRIMARY selection, and what assistive programs hear.
 struct Window {
@@ -570,4 +610,10 @@ fn a_hidden_address_in_the_file_is_kept_and_not_shown() {
     s.form.endpoint = "https://llm.example/v1".into();
     assert_eq!(s.save(), [File::Ai], "{:?}", s.status);
     assert!(!std::fs::read_to_string(dir.join("ai.toml")).unwrap().contains("PRIVATE"));
+}
+
+/// The page AI alone, as in `dictate-text-settings`.
+#[test]
+fn the_timeout_at_its_limits_stays() {
+    crate::testing::numbers_at_their_limits_stay(TOOL, &TestDir::new("tool-state-limits"));
 }

@@ -24,6 +24,7 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
+use crate::config::limits;
 use crate::gui::theme::*;
 use crate::gui::{layout_log, net::Tag, widgets::*, App};
 use egui::Ui;
@@ -47,12 +48,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             Some("Older entries are deleted automatically. 0 keeps entries until the limit below pushes them out."),
             e_days.as_deref(),
             |ui, e| {
-                let r = number(ui, &mut app.edited.history.retention_days, 0, 3650, " days", e);
+                let r = number(ui, &mut app.edited.history.retention_days, limits::HISTORY_RETENTION_DAYS, " days", e);
                 layout_log::note(ui, || "history.retention_days".into(), &r);
             },
         );
         field(ui, "Entries to keep", None, e_max.as_deref(), |ui, e| {
-            number(ui, &mut app.edited.history.max_entries, 1, 100000, "", e);
+            number(ui, &mut app.edited.history.max_entries, limits::HISTORY_MAX_ENTRIES, "", e);
         });
     });
     if !app.edited.features.history {
