@@ -32,6 +32,7 @@ pub use dictate_models::verification as model_verification;
 pub mod net;
 pub mod pages;
 mod setting;
+pub mod split;
 pub mod store;
 pub mod tool_window;
 // theme, fonts and widgets of the settings window are shared through `dictate-egui-kit` (phase 1, block 7)
@@ -280,6 +281,8 @@ pub struct App {
     pub errors: HashMap<String, String>,
     pub status: Status,
     pub config_path: PathBuf,
+    /// The preview of the new files on the page General
+    split: split::Split,
     pub sources: Vec<Source>,
     pub installed: Vec<Installed>,
     pub catalog: Vec<CatalogItem>,
@@ -377,6 +380,7 @@ impl App {
             errors: HashMap::new(),
             status: Status::None,
             config_path: store::config_path(),
+            split: split::Split::default(),
             sources: Vec::new(),
             installed: Vec::new(),
             catalog: CatalogItem::builtin(),
@@ -698,6 +702,7 @@ impl App {
                         self.applying = false;
                         self.fail(e, None);
                     }
+                    Tag::Reload => self.status = Status::Err(e),
                     Tag::EngineStatus => self.next_engine_poll = Some(Instant::now() + Duration::from_secs(5)),
                     _ => {}
                 }
@@ -723,6 +728,14 @@ impl App {
                 },
                 _ => {}
             },
+            // a refusal stays in view, and the window shows what dictation still has
+            Tag::Reload => {
+                if let Some((m, _)) = failure {
+                    self.status = Status::Err(m);
+                } else {
+                    self.net.request(Tag::GetConfig, json!({"cmd":"get_config"}));
+                }
+            }
             Tag::Apply => {
                 self.applying = false;
                 match failure {

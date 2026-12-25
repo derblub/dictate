@@ -28,7 +28,7 @@ use crate::config::limits;
 use crate::config::Region;
 use crate::gui::pages::model as model_page;
 use crate::gui::theme::*;
-use crate::gui::{layout_log, widgets::*, App};
+use crate::gui::{layout_log, split, widgets::*, App};
 use dictate_models::Engine;
 use egui::Ui;
 
@@ -149,6 +149,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
     group(ui, "File", |ui| {
         ui.label(mono(crate::config::ConfigSet::of(&app.config_path).dictation_file().display().to_string()));
+        split::show(app, ui);
     });
 }
 

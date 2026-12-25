@@ -961,6 +961,25 @@ rows in another format are skipped, the other columns are passed on as they are.
 Overlay, `[overlay]`: `position` (`bottom` or `top`), `bottom_margin` (48), `max_width` (720), `transparency` (`true`:
 background with `opacity`, default 0.8; `false`: opaque).
 
+### One file for each program
+
+*Since the next release.* All settings can stay in `config.toml`; you do not have to do anything. If you prefer a file for each program, split it:
+
+```bash
+dictate config migrate            # shows the new files, writes nothing
+dictate config migrate --apply    # writes them
+dictate config migrate --rollback # takes it back, as long as you have not changed them
+```
+
+You get `dictate.toml` (dictation), `actions.toml`, `palette.toml`, `diagnose.toml` and `ai.toml` (the AI server, shared by the tools) in the same folder. Settings › General
+has a button for the same. `config.toml` is not changed, but no program reads it any more; comments and a copy stay there. An API key
+that stands in the wrong place is never copied: the command names the line, so that you can take it out. If dictation has been running since before the update, restart it
+first (`systemctl --user restart dictate`).
+
+Before you go back to dictate 0.4.0 or older, run `--rollback`: these versions read only `config.toml`, without what you have changed since the split. If you
+delete `dictate.toml` later, dictation does not start with the old values but names the missing file; delete `dictate.toml.lock` as well if you want them.
+Details: [docs/interfaces/configuration.md](docs/interfaces/configuration.md#splitting-the-old-file).
+
 ## Command line
 
 | Command | What it does |
@@ -968,6 +987,7 @@ background with `opacity`, default 0.8; `false`: opaque).
 | `dictate daemon` | the speech daemon (the user service `dictate.service`); `--config FILE` works with every `dictate` command and reads another configuration file |
 | `dictate transcribe FILE` | transcribes an audio file offline, see [below](#transcribing-audio-files) |
 | `dictate bench MODEL` | benchmarks a model on your own recordings (`--list` shows catalog models), see [below](#benchmarking-models) |
+| `dictate config migrate` | shows how `config.toml` would be split into one file for each program; `--apply` writes the files, `--rollback` takes it back (since the next release), see [One file for each program](#one-file-for-each-program) |
 | `dictate-ui run` | the overlay and the panels (the user service `dictate-ui.service`, Wayland session only) |
 | `dictate-ui hold`, `toggle`, `cancel` | what `Mod+E`, `Mod+Shift+E` and `Mod+Ctrl+E` do; `cancel` also works without a running `dictate-ui` and goes straight to the daemon |
 | `dictate-actions open` (also `dictate-ui actions`), `dictate-diagnose open` (also `dictate-ui diagnose`), `dictate-palette open` (also `dictate-ui palette`) | open or close the text actions panel, the diagnosis and the command palette |

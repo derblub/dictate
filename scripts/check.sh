@@ -31,7 +31,7 @@
 #           tests/wayland/nested/harness.sh, Laufzeitordner unter $DICTATE_TEST_ROOT/wl-run)
 #   gui     Einstellungsfenster im verschachtelten niri gegen den Mock, jede Seite schwebend in voller Größe
 #           (tests/gui/smoke.sh), dazu die Fenster der Werkzeuge und der Weg dorthin (tests/gui/ai.sh,
-#           text.sh, actions.sh, palette.sh, diagnose.sh), die Seite History mit Suche, Löschen und Aufbewahrung (tests/gui/history.sh), den Schalter für Medien (tests/gui/media.sh), den Schalter für Zahlen (tests/gui/numbers.sh), die Liste „Download“ der Seite Model (tests/gui/model.sh), den Schalter für den Vorlauf-Puffer (tests/gui/preroll.sh) und das Thema aus der Noctalia-Palette, dunkel und hell (tests/gui/theme.sh;
+#           text.sh, actions.sh, palette.sh, diagnose.sh), das Aufteilen von config.toml auf der Seite General (tests/gui/split.sh), die Seite History mit Suche, Löschen und Aufbewahrung (tests/gui/history.sh), den Schalter für Medien (tests/gui/media.sh), den Schalter für Zahlen (tests/gui/numbers.sh), die Liste „Download“ der Seite Model (tests/gui/model.sh), den Schalter für den Vorlauf-Puffer (tests/gui/preroll.sh) und das Thema aus der Noctalia-Palette, dunkel und hell (tests/gui/theme.sh;
 #           gemeinsame Teile tests/gui/lib.sh, Harness wie bei wayland)
 #   speech  Vorlese-Testsatz über eine virtuelle Pulse-Quelle mit echtem Modell (tests/speech_testset.rs,
 #           Schwellen und Mehrheitsregel in tests/speech/thresholds.tsv); ohne Aufnahmen übersprungen (Aufnahmen unter
@@ -120,6 +120,7 @@ step_gui() {
     LOGS="$RUN/gui" tests/gui/profiles.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/theme.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/ai.sh "$ROOT/target/release/dictate-settings" &&
+    LOGS="$RUN/gui" tests/gui/split.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/small.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/text.sh "$ROOT/target/release/dictate-text" &&
     LOGS="$RUN/gui" tests/gui/actions.sh "$ROOT/target/release/dictate-actions" &&

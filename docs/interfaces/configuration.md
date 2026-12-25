@@ -16,7 +16,8 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
 | `actions.toml`, `palette.toml`, `diagnose.toml` | the keys of `[actions]`, `[palette]`, `[diagnose]` at the top level, and `[ai] model` | the settings window of the tool: `dictate-actions settings`, `dictate-palette settings`, `dictate-diagnose settings` |
 
 - **One rule for every reader:** a key comes from its new file if that file exists, otherwise from its section in
-  `config.toml`. Without new files everything is as before. No program creates the new files on its own.
+  `config.toml`. Without new files everything is as before. No program creates the new files on its own; the user splits the old file
+  with a command or a button ([below](#splitting-the-old-file)).
 - **A lost `ai.toml` is no way back:** if a program has written `ai.toml` and the file is gone, no program reads the section
   `[ai]` of `config.toml`, which may name another provider. Every call to a provider then fails with a message that names the
   missing file; what needs no AI goes on. The next save of AI settings starts from the defaults. The mark is the lock
@@ -57,6 +58,39 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   speech model and the microphone, which are chosen from a list. The settings window (`ai_test`, `ai_models`)
   shows the error text of the server without the key and the model that went to it, and without anything else that looks like
   a key.
+
+## Splitting the old file
+
+`dictate config migrate` splits `config.toml` into `ai.toml`, `actions.toml`, `palette.toml`, `diagnose.toml` and `dictate.toml`. Only the user starts it: with
+`--apply`, or with the button on the page General of the settings window. Who never does keeps one file, and everything works as before.
+
+| Call | What it does |
+|---|---|
+| `dictate config migrate`, `--preview` | prints what would be written, and writes nothing |
+| `--apply` | writes the files that are missing, a copy `config.toml.bak-<time>` and `config.toml.migration`, the list of what it has written |
+| `--rollback` | removes what the last `--apply` has written, if none of it has changed, so that `config.toml` holds again |
+
+- `config.toml` is never changed. Afterwards no program reads it any more, except where a later file is missing that no program has written.
+- What is written is what the preview shows, but for the path of the key file, which the preview does not name. If `config.toml` or one of the
+  new files changes between the look and the button, nothing is written.
+- A new file that is there already stays as it is and counts. A file that a program had written and that is lost stops the split with the message of the
+  program: the old section holds what the user has replaced since. `text.toml` is not created, `config.toml` has nothing for it.
+- Every new file holds exactly the settings of its section, and before anything is written the result is read again and compared with `config.toml` as a whole, the switches
+  that protect the user included. The files of the tools come first and `dictate.toml` last, so at every point in between all settings
+  hold. After an interruption (power, a full disk, a folder that cannot be written) the same call writes the rest.
+  Interrupted in the moment between the note in the lock file and the new file, the program of that file stops and says so until then.
+- **API keys:** a model that is a key is left out, so the default model applies; the command says where it stands (section and line) and never shows it. An address with `?` or `#`,
+  a key in the place of its file or in any other setting stops the split, because only the user can say what should stand there instead; an address of a
+  provider never steps in by itself. The copy of `config.toml` still holds what stood there.
+- A setting that this version does not know goes to the end of its new file as a comment. If it may be a secret (its name says so, or it has a long
+  word) it is left out. Both are reported with section and line, not by name.
+- Comments stay in `config.toml`. If `config.toml` is a link (stow, home-manager), it is read through the link; the new files are ordinary files, because a
+  new file that is a link is read but not written.
+- The way back needs `config.toml` and removes nothing if one of the files has changed, because the changes are only there. The message says how to go back
+  without them. The lock files stay, emptied, so that no file counts as lost. A running dictation has to be restarted then.
+- **Back to dictate 0.4.0 or older:** these versions read only `config.toml`, which is as it was before the split. Changes made since are not in it. Run `--rollback` before (or remove
+  the new files and their `.lock` files), otherwise the new files hold again as soon as a later version is installed.
+- A dictation that has been running since before the update to this version does not know the new files and goes on writing `config.toml`: restart it before the split.
 
 ## Writing
 

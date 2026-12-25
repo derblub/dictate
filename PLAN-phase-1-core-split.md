@@ -1860,6 +1860,14 @@ Two pull requests: fixes (this section's first list), then the download of the P
   at every point. The mark in the lock file has two stages now: "begun" before the first write and "written" after it. Without that an interruption between mark and
   file would look like a file that was lost after changes, and running it again would have to refuse. `ConfigSet::undo_split` goes the other way round, removes
   nothing if one of the files has changed, and empties the lock files.
+- **12d-2, result (25.12.2026):** `dictate config migrate` and, on the page General of `dictate-settings`, the same preview with a button. **What triggers it:** only the user,
+  with `--apply` or that button; no program, no update and no package does it, and nothing asks for it. **The way back to the version before:** `config.toml` is never written, so 0.4.0
+  finds it as it was at the split; `--rollback` removes the new files as long as they are unchanged, and afterwards the message says how to go back without the
+  changes. The rules of the content are in `dictate_config::migrate`: it takes the old document apart, reads the result as every program would and refuses if the two configurations differ.
+  A key in the place of a model is left out. An address with `?` or `#`, or a key anywhere else, stops the whole split and not only `ai.toml`: with a
+  `dictate.toml` but no `ai.toml` the old section would go on holding unnoticed. Comments stay in the old file, so a key in a comment cannot
+  get anywhere. No released version up to 0.4.0 has a setting that this one does not know, so unknown settings are mistakes or come from a later version; dictation does not start with
+  such a file, but the split works.
 
 ### Block 13: Unit hardening and packaging
 
