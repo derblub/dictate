@@ -169,15 +169,17 @@ impl ToolWindow {
 mod tests {
     use super::*;
     use crate::test_dir::TestDir;
-    use std::os::unix::fs::PermissionsExt;
+    use std::io::Write;
     use std::sync::mpsc::channel;
     use std::time::Duration;
 
     const WINDOW: &str = "dictate-text-settings";
 
+    /// Writes a program through a process of its own: this one never has the file open for writing, so none of its children can.
     fn program(path: &Path, text: &str) {
-        std::fs::write(path, text).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut install = Command::new("install").args(["-m", "755", "/dev/stdin"]).arg(path).stdin(Stdio::piped()).spawn().unwrap();
+        install.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+        assert!(install.wait().unwrap().success());
     }
 
     /// The programs of these tests are written and started at once, while tests next to them start others (`fc-match` for the fonts of the

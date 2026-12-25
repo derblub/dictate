@@ -69,14 +69,12 @@ impl std::fmt::Debug for Plan {
     }
 }
 
-/// A setting that this version does not know.
+/// A setting that this version does not know. It may be a protection under a misspelled name, so each one stops the split.
 struct Unknown {
     /// The section it stands in, empty at the top level
     section: String,
     line: Option<usize>,
     file: File,
-    /// It may be a protection under a misspelled name: it stands in a section with such switches, or is a section itself
-    protects: bool,
 }
 
 impl Plan {
@@ -107,7 +105,8 @@ impl Plan {
         let at = |e: String| format!("{}: {e}", path.display());
         let mut doc = parse(&plan.old).map_err(at)?;
         let mut unknown = if Config::from_toml(&plan.old).is_ok() { vec![] } else { take_unknown(&mut doc, &plan.old) };
-        unknown.retain(|u| new.contains(&u.file));
+        // at the top level nobody can say which program it was meant for
+        unknown.retain(|u| u.section.is_empty() || new.contains(&u.file));
 
         for f in FILES.into_iter().filter(|f| set.has(*f)) {
             let what = f.section().map_or("the settings of dictation".into(), |s| format!("section [{s}]"));
@@ -123,7 +122,7 @@ impl Plan {
             ));
         }
         let mut refused = misplaced_keys(&doc, &plan.old, &new);
-        refused.extend(unknown.iter().filter(|u| u.protects).map(|u| {
+        refused.extend(unknown.iter().map(|u| {
             format!(
                 "- a setting {}{} is unknown to this version of dictate. It may be the misspelled name of one that protects you. Correct it in config.toml, or take it out",
                 u.place(),
@@ -158,13 +157,6 @@ impl Plan {
                 "{shown}{} may be a secret. It is taken over into {}, and the value is not shown here. Everybody who gets that file can read it.",
                 in_line(line_of(&plan.old, &steps)),
                 file.name()
-            ));
-        }
-        for u in &unknown {
-            plan.notes.push(format!(
-                "A setting {}{} is unknown to this version of dictate and is not taken over. It still stands in config.toml.",
-                u.place(),
-                in_line(u.line)
             ));
         }
         if !set.has(File::Palette) && before.palette.enabled && before.palette.model != before.actions.model {
@@ -262,10 +254,8 @@ fn take_unknown(doc: &mut Table, text: &str) -> Vec<Unknown> {
             match (known.get(&name), t.get_mut(&name)) {
                 (None, Some(_)) => {
                     let steps: Vec<&str> = path.iter().map(String::as_str).collect();
-                    let is_section = |v: Value| v.is_table() || v.as_array().is_some_and(|a| a.iter().any(Value::is_table));
-                    let protects = t.remove(&name).is_some_and(is_section) && section.is_empty()
-                        || steps.len() > 1 && ["actions", "features", "history"].contains(&steps[0]);
-                    out.push(Unknown { section: section.clone(), line: line_of(text, &steps), file: home(&steps), protects });
+                    t.remove(&name);
+                    out.push(Unknown { section: section.clone(), line: line_of(text, &steps), file: home(&steps) });
                 }
                 (Some(k @ Json::Object(_)), Some(Value::Table(t))) => walk(t, k, path, text, out),
                 (Some(Json::Array(k)), Some(Value::Array(a))) if k.first().is_some_and(Json::is_object) => {

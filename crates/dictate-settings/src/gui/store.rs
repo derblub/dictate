@@ -60,10 +60,11 @@ pub fn source(path: &Path) -> Option<PathBuf> {
 
 /// Prüft mit der Validierung aus `config.rs` (gegenüber der bisher gespeicherten Datei, siehe
 /// `Config::from_request`) und schreibt die Datei. Only the fields that differ from `saved` are taken from `s`. `from` is the
-/// file that `saved` was loaded from ([`source`]): if it is gone, all of `s` is written, or nothing. Returns the settings that
+/// file that `saved` was loaded from ([`source`]): if it is gone, all of `s` is written, or nothing. A list that both the window and
+/// the file have changed since stops the save. Returns the settings that
 /// the file holds then.
 pub fn save(path: &Path, from: Option<&Path>, saved: &Settings, s: &Settings) -> Result<Settings, FieldError> {
-    use crate::config::{merge_changes, Config};
+    use crate::config::{list_changed_twice, merge_changes, Config};
     let other = |msg| FieldError { field: None, msg };
     let checked = |wanted, current: &Config| {
         Config::from_request(wanted, Some(current), Some(path)).map_err(|e| FieldError { field: (!e.field.is_empty()).then_some(e.field), msg: e.msg })
@@ -87,8 +88,18 @@ pub fn save(path: &Path, from: Option<&Path>, saved: &Settings, s: &Settings) ->
         _ => {
             // a file with a mistake stays as it is: the defaults in its place would lose everything in it
             let current = Config::load_or_default(path).map_err(|e| other(format!("{e:#}. Nothing saved, correct the file first")))?;
+            let (before, wanted, now) = (saved.to_value(), s.to_value(), current.to_json());
+            // the window may have read no file, or one that was written only in part: its list lacks what stands there now
+            if let Some(field) = list_changed_twice(&before, &wanted, &now) {
+                let file = source(path).unwrap_or_else(|| path.into());
+                let msg = format!(
+                    "{} holds another list by now, nothing saved. Note your change, press Revert to see the list of the file, and make it there",
+                    file.display()
+                );
+                return Err(FieldError { field: Some(field), msg });
+            }
             // what this window did not change is taken from the file as it is now
-            let wanted = merge_changes(&saved.to_value(), &s.to_value(), current.to_json());
+            let wanted = merge_changes(&before, &wanted, now);
             checked(wanted, &current)?.save_changes(&current, path)
         }
     }
