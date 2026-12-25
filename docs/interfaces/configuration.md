@@ -22,6 +22,12 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   missing file; what needs no AI goes on. The next save of AI settings starts from the defaults. The mark is the lock
   file `ai.toml.lock`, which is not empty any more once the file was written: whoever wants the old section back deletes both
   files. Anything in its place that is no regular file, such as a link of a dotfile manager, counts as the mark. An `ai.toml` made by hand counts from the first save by a program on.
+- **A lost file of a tool stops the tool:** the same mark holds for `actions.toml`, `palette.toml` and `diagnose.toml`. If a program
+  has written the file and it is gone, its section in `config.toml` does not count any more, because its safeguards (`secrets`,
+  `pseudonymize` and others) may be weaker than what the user has saved since. The tool refuses every request with a message that
+  names the missing file and the ways out: put it back, save again in the settings window of the tool, or delete the lock file as
+  well to use the old section. For the other programs the tool is off then: dictation offers no text actions, and `dictate-actions` answers
+  nothing for the palette. The list `terminal_classes` stays, it belongs to dictation. Where no program has ever written the file, nothing changes.
 - Dictation loses its default mode with `ai.toml`, so without a notice it would only stop correcting. With AI switched on it says
   why AI is off when it reads the files (in its log, after a `reload` also as an `error` event) and once with the first
   dictation, whose text comes as dictated. `get_config` and `reload` answer with the reason in `ai_off`, which is
@@ -54,9 +60,11 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
 - A window compares under the lock what the file holds with what it has read. What the user has not touched follows the file.
   If both changed the same setting, nothing is written and the window asks which one holds. Provider, endpoint, key file and
   model are one setting there, so a key file never ends up next to the address of another provider.
-- If `ai.toml` is lost, an open window says so and keeps what it shows. Saving then writes all of it to a new file. A loss that
+- If `ai.toml` or the file of the tool is lost, an open window says so and keeps what it shows. Saving then writes all of it to a new file. A loss that
   the window has not shown yet stops the save, because somebody may have deleted the file on purpose. The window that has read
   the file knows this also without the mark (a file made by hand); the programs then use the old section, and the window says that.
+  A window that opens after the loss shows the defaults and says that as well.
+- A list such as `ping_targets` counts as one setting: if both sides changed it, the window asks about the whole list.
 - A window writes a mode only where it differs from the built-in ones, keeps comments, and refuses an `api_key_file` that is
   no path (it may be the key), also one that comes from the old file. While it is typed, everything but a path and its beginning
   is shown as dots, and a refused save takes it out of the field. A key next to a
@@ -68,6 +76,9 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
 - A model that begins like such a key is refused when it is saved and when it is used, so it is no longer sent to the provider. The
   field "Model" says so at once, but the key stays readable there. A file that has one still loads, and it stops only a change of
   the model itself (in `dictate-text settings` one of the server). Whoever has saved a key there makes a new one.
+- A new file never starts with such a key: if one stands in the place of a model in the old section (`[ai] model`, a model of a
+  mode, or the model of the tool), the window leaves it out, says so without showing it, and Apply writes the new file without
+  it. `config.toml` stays as it is, so the key has to be taken out there by hand.
 - What cannot be told from a right entry: a key without a known beginning (Mistral, an own server) behind `/` or `~/` or in the
   field "Model", and the first or last characters of a key alone, as while it is typed behind a path or deleted.
 - With these exceptions the field of the key file gives a key to neither the clipboard nor PRIMARY, and undo does not bring it
@@ -104,5 +115,5 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   file, and the settings stay in effect: `config.toml` still holds the state before the new file. A restart of dictation starts
   from the files that are there. If `config.toml` alone is gone, a `reload` is refused as well and does not take the defaults;
   a save writes all settings in effect.
-- Dictation refuses a changed setting of a tool once that setting has its own file (`set_config` answers with the name of
-  the file).
+- Dictation refuses a changed setting of a tool once that setting has its own file, also while that file is lost (`set_config`
+  answers with the name of the file).

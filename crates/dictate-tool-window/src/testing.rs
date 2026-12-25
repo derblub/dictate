@@ -47,6 +47,16 @@ impl Window {
         self.0.form.own.insert(key.into(), v);
     }
 
+    /// The timeout on the page AI, which stands in `ai.toml`.
+    pub fn set_ai_timeout(&mut self, ms: u64) {
+        self.0.form.timeout_ms = ms;
+    }
+
+    /// What the window says about the files in the bar at the bottom.
+    pub fn notices(&self) -> Vec<String> {
+        self.0.notices()
+    }
+
     pub fn dirty(&self) -> bool {
         self.0.dirty()
     }
@@ -94,7 +104,9 @@ pub(crate) fn drawn(s: &mut State) -> String {
     let mut out = String::new();
     for _ in 0..2 {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(860.0, 6000.0))), ..Default::default() };
-        let full = ctx.run_ui(input, |ui| s.page(ui, &mut Default::default()));
+        let mut full = ctx.run_ui(input, |ui| s.page(ui, &mut Default::default()));
+        // nothing is painted here; egui insists on it in a debug build
+        full.textures_delta.clear();
         out.clear();
         full.shapes.iter().for_each(|c| collect(&c.shape, &mut out));
     }

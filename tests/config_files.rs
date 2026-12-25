@@ -626,3 +626,59 @@ fn a_reload_without_the_file_does_not_take_the_defaults() {
     };
     assert_eq!(h.req(r#"{"cmd":"reload"}"#)["ok"], true);
 }
+
+/// A safeguard that the user has made stronger never falls back to the weaker value of the old file: the tool refuses instead, and
+/// what another program reads of it counts as off.
+#[test]
+fn a_lost_file_of_a_tool_never_weakens_a_safeguard() {
+    let dir = daemon_common::temp_dir();
+    let base = dir.path().join("config.toml");
+    let old = "[features]\nactions = true\n[actions]\nsecrets = \"local_only\"\n[palette]\nenabled = true\n[diagnose]\nenabled = true\npseudonymize = false\n";
+    std::fs::write(&base, old).unwrap();
+    let set = ConfigSet::of(&base);
+    let h = Harness::start_at(&base);
+    h.wait_state("idle");
+    let write = |file: File, line: &str| {
+        set.update(
+            file,
+            |doc| {
+                for key in ["enabled", "secrets", "pseudonymize"] {
+                    doc.remove(key);
+                }
+                *doc = format!("{line}\n{doc}").parse().map_err(|_| "no TOML")?;
+                Ok(())
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        std::fs::remove_file(set.path(file).unwrap()).unwrap();
+    };
+    let actions = || dictate_actions::config::Config::load(&base);
+    let palette = || dictate_palette::config::Config::load(&base);
+    let diagnose = || dictate_diagnose::config::Config::load(&base);
+    assert!(actions().unwrap().palette.enabled && palette().unwrap().diagnose.enabled && !diagnose().unwrap().diagnose.pseudonymize);
+
+    write(File::Diagnose, "enabled = false\npseudonymize = true");
+    assert!(diagnose().unwrap_err().contains("diagnose.toml is missing"));
+    assert!(!palette().unwrap().diagnose.enabled);
+    write(File::Palette, "enabled = false");
+    assert!(palette().unwrap_err().contains("palette.toml is missing"));
+    assert!(!actions().unwrap().palette.enabled, "the clipboard and the questions of the palette");
+    write(File::Actions, "secrets = \"block\"");
+    assert!(actions().unwrap_err().contains("actions.toml is missing"));
+
+    // dictation goes on, writes none of it and names the file
+    assert_eq!(h.req(r#"{"cmd":"reload"}"#)["ok"], true);
+    assert_eq!(h.req(r#"{"cmd":"set_config","config":{"threads":2,"actions":{"terminal_classes":["foot"]}}}"#)["ok"], true);
+    for (config, name) in [
+        (r#"{"palette":{"enabled":true,"project_depth":3}}"#, "palette.toml"),
+        (r#"{"features":{"actions":true}}"#, "actions.toml"),
+        (r#"{"diagnose":{"enabled":true}}"#, "diagnose.toml"),
+    ] {
+        let r = h.req(&format!(r#"{{"cmd":"set_config","config":{config}}}"#));
+        assert!(r["error"].as_str().is_some_and(|e| e.contains(&format!("{name} is missing"))), "{r}");
+    }
+    let text = std::fs::read_to_string(&base).unwrap();
+    assert!(text.contains("secrets = \"local_only\"") && text.contains("pseudonymize = false") && text.contains("actions = true"), "{text}");
+    assert!(text.contains("terminal_classes = [\"foot\"]"), "the list belongs to dictation: {text}");
+}

@@ -17,6 +17,8 @@ All notable changes to this project are documented here. The format follows
 - `dictate-actions settings`: the settings of the text actions in a window of their own, with the program
   `dictate-actions-settings`. It saves to `actions.toml` in the same way. In `dictate-settings` the page Tools takes the place of
   the page Actions: it opens that window and keeps the list of the terminals, which dictation needs too.
+  If `actions.toml` is deleted later, the text actions stop with a message until you save there again; they never go back to older
+  settings on their own. An API key that stands in the place of a model in `config.toml` is not taken over.
 
 ### Fixed
 

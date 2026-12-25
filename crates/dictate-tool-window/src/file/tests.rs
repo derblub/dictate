@@ -38,7 +38,7 @@ fn load(set: &ConfigSet, own: File) -> Result<Disk, String> {
 }
 
 fn save(set: &ConfigSet, own: File, base: &Form, mine: &Form, known: Known) -> (Vec<File>, Result<(), SaveError>) {
-    super::save(set, own, None, base, mine, known)
+    super::save(set, own, None, base, mine, Files { ai: known, own: Known::Missing })
 }
 
 fn set(name: &str, old: &str) -> (TestDir, ConfigSet) {
@@ -249,14 +249,14 @@ fn a_lost_file_never_brings_the_old_provider_back() {
     let base = load(&set, File::Text).unwrap().form;
     std::fs::remove_file(dir.join("ai.toml")).unwrap();
     let disk = load(&set, File::Text).unwrap();
-    assert!(disk.lost.is_some() && disk.form.preset.is_empty() && disk.form.provider == "ollama");
+    assert!(disk.lost == [File::Ai] && disk.form.preset.is_empty() && disk.form.provider == "ollama");
     let mut mine = base.clone();
     mine.timeout_ms = 9000;
     assert_eq!(save(&set, File::Text, &base, &mine, Known::Missing), (vec![], Err(SaveError::Conflict)));
     assert!(!dir.join("ai.toml").exists());
     assert_eq!(save(&set, File::Text, &base, &mine, Known::Lost), (vec![File::Ai], Ok(())));
     let now = load(&set, File::Text).unwrap();
-    assert!(now.lost.is_none() && now.form.changes(&mine).is_empty());
+    assert!(now.lost.is_empty() && now.form.changes(&mine).is_empty());
     // in the meantime another program has written the file: its settings are not replaced
     let mut other = mine.clone();
     other.timeout_ms = 7000;

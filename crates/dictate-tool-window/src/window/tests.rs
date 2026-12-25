@@ -111,17 +111,17 @@ fn a_lost_file_empties_nothing_and_can_be_written_again() {
     std::fs::remove_file(dir.join("ai.toml")).unwrap();
     // the watch has not fired yet: the user hears of it before anything is written
     assert!(s.save().is_empty() && !dir.join("ai.toml").exists());
-    assert!(s.lost.is_some() && s.conflicts.is_empty() && s.can_save());
+    assert!(s.lost.why.is_some() && s.conflicts.is_empty() && s.can_save());
     assert_eq!((s.form.timeout_ms, s.form.formality.as_str()), (9000, "formal"));
     s.revert();
     assert!(!s.dirty() && s.can_save());
     assert_eq!(s.save(), [File::Ai]);
-    assert!(s.lost.is_none() && !s.can_save());
+    assert!(s.lost.why.is_none() && !s.can_save());
     assert_eq!((s.base.timeout_ms, s.base.formality.as_str()), (5000, "formal"));
     // a window that opens without the file starts with the defaults and can write them too
     std::fs::remove_file(dir.join("ai.toml")).unwrap();
     let mut new = State::new(TOOL, s.set.clone());
-    assert!(new.lost.is_some() && new.form.formality == "auto");
+    assert!(new.lost.why.is_some() && new.form.formality == "auto");
     assert_eq!(new.save(), [File::Ai]);
     // an editor that deletes and writes again is no conflict
     std::fs::remove_file(dir.join("ai.toml")).unwrap();
@@ -130,7 +130,7 @@ fn a_lost_file_empties_nothing_and_can_be_written_again() {
     assert!(matches!(s.status, Status::None), "\"saved\" is no longer true");
     write(&dir, "timeout_ms = 7000\n");
     s.read();
-    assert!(s.lost.is_none() && s.conflicts.is_empty() && !s.dirty());
+    assert!(s.lost.why.is_none() && s.conflicts.is_empty() && !s.dirty());
     assert_eq!(s.form.timeout_ms, 7000);
 }
 
@@ -244,7 +244,8 @@ impl Window {
         self.time += 1.5; // what stays that long is a step for undo
         let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(860.0, 6000.0)));
         let input = egui::RawInput { screen_rect, time: Some(self.time), events, focused: true, ..Default::default() };
-        let full = self.ctx.clone().run_ui(input, |ui| ai_page::show(s, ui, &mut Requests::default()));
+        let mut full = self.ctx.clone().run_ui(input, |ui| ai_page::show(s, ui, &mut Requests::default()));
+        full.textures_delta.clear();
         let mut label = None;
         self.frame.clear();
         full.shapes.iter().for_each(|c| collect(&c.shape, &mut label, &mut self.frame));
@@ -435,7 +436,7 @@ fn a_file_that_the_window_has_seen_never_turns_into_the_old_section() {
         let (dir, mut s) = state(&format!("seen-{link}"), ai);
         std::fs::write(dir.join("config.toml"), "[ai]\npreset = \"anthropic\"\nprovider = \"anthropic\"\napi_key_file = \"/run/old\"\n").unwrap();
         s.read();
-        assert!(s.notice().is_none() && !s.dirty());
+        assert!(s.notices().is_empty() && !s.dirty());
         s.form.timeout_ms = 9000;
         std::fs::remove_file(dir.join("ai.toml")).unwrap();
         if link {
@@ -444,7 +445,7 @@ fn a_file_that_the_window_has_seen_never_turns_into_the_old_section() {
         // saved before the watch has fired: the user hears of it before anything is written
         assert!(s.save().is_empty() && !dir.join("ai.toml").exists());
         for _ in 0..2 {
-            let notice = s.notice().unwrap();
+            let notice = s.notices().join("\n");
             assert!(notice.contains("ai.toml is ") && notice.contains("Apply writes what this window shows") && !notice.contains("defaults"), "{notice}");
             assert_eq!((s.form.preset.as_str(), s.form.api_key_file.as_str(), s.form.timeout_ms), ("openai", "/run/openai", 9000));
             assert!(s.conflicts.is_empty() && s.can_save());
@@ -458,7 +459,7 @@ fn a_file_that_the_window_has_seen_never_turns_into_the_old_section() {
         assert_eq!(s.save(), [File::Ai]);
         let text = std::fs::read_to_string(dir.join("ai.toml")).unwrap();
         assert!(text.contains("/run/openai") && text.contains("9000") && !text.contains("anthropic") && !text.contains("/run/old"), "{text}");
-        assert!(s.notice().is_none() && !s.dirty() && s.base.preset == "openai");
+        assert!(s.notices().is_empty() && !s.dirty() && s.base.preset == "openai");
     }
 }
 
@@ -470,10 +471,10 @@ fn defaults_in_place_of_lost_settings_are_named() {
     assert_eq!(s.save(), [File::Ai]);
     std::fs::remove_file(dir.join("ai.toml")).unwrap();
     s.read();
-    assert!(!s.notice().unwrap().contains("defaults"));
+    assert!(!s.notices().join("\n").contains("defaults"));
     let mut new = State::new(TOOL, s.set.clone());
     for _ in 0..2 {
-        assert!(new.notice().unwrap().contains("These are the defaults, not your former settings."), "{:?}", new.notice());
+        assert!(new.notices().join("\n").contains("These are the defaults, not your former settings."), "{:?}", new.notices());
         new.read();
     }
 }
@@ -490,12 +491,12 @@ fn a_window_that_has_shown_the_loss_stays_with_it() {
     std::fs::remove_file(dir.join("ai.toml.lock")).unwrap();
     std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("ai.toml.lock")).unwrap();
     let mut s = State::new(TOOL, first.set.clone());
-    assert!(s.notice().is_some() && s.form.api_key_file.is_empty());
+    assert!(!s.notices().is_empty() && s.form.api_key_file.is_empty());
     assert!(s.save().is_empty());
     assert!(matches!(&s.status, Status::Err(m) if m.contains("the old section [ai] of config.toml with its provider holds again")), "{:?}", s.status);
     std::fs::remove_file(dir.join("ai.toml.lock")).unwrap();
     s.read();
-    let notice = s.notice().unwrap();
+    let notice = s.notices().join("\n");
     assert!(notice.contains("use the section [ai] of config.toml instead") && notice.contains("These are the defaults"), "{notice}");
     assert!(s.form.api_key_file.is_empty() && s.form.preset != "openai" && s.can_save());
 }

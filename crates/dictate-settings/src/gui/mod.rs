@@ -1314,7 +1314,8 @@ mod tests {
         let mut out = String::new();
         for _ in 0..2 {
             let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(860.0, 6000.0));
-            let full = app.ctx.clone().run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| page(app, ui));
+            let mut full = app.ctx.clone().run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| page(app, ui));
+            full.textures_delta.clear(); // nothing is painted here
             out.clear();
             full.shapes.iter().for_each(|c| collect(&c.shape, &mut out));
         }
