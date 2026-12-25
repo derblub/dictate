@@ -96,6 +96,19 @@ fn server(s: &mut State, ui: &mut Ui, ask: &mut Requests) {
             note(ui, "ai.endpoint", &r);
         });
     });
+    if s.form.hidden_address().is_some() {
+        field_warning(ui, "The saved address has a part behind ? or #, which may be a key. It is not shown, and nothing is sent to this address.");
+        if !custom {
+            ui.horizontal_wrapped(|ui| {
+                let r = link_button(ui, "Use the address of the provider");
+                note(ui, "ai.endpoint.drop", &r);
+                if r.clicked() {
+                    s.form.address_hidden = None;
+                }
+            });
+        }
+        ui.add_space(16.0);
+    }
     let cfg = s.form.cfg();
     if cfg.resolved().0 != "ollama" {
         key_file(s, ui);

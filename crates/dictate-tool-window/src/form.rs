@@ -51,6 +51,9 @@ pub struct Form {
     pub preset: String,
     pub provider: String,
     pub endpoint: String,
+    /// The file holds an address with a part behind `?` or `#`, which may be a key: this is the address without that part, and
+    /// `endpoint` is empty. It counts as long as the user enters no other one ([`Form::hidden_address`]).
+    pub address_hidden: Option<String>,
     pub model: String,
     pub api_key_file: String,
     /// The file holds something that is no path (a pasted key, perhaps): it is not shown, and `api_key_file` is empty.
@@ -107,10 +110,12 @@ fn err<T>(field: impl Into<String>, msg: impl Into<String>) -> Result<T, FieldEr
 impl Form {
     pub fn new(ai: &AiCfg, own_model: &str) -> Form {
         let hidden = !is_key_path(&ai.api_key_file);
+        let address_hidden = ai.endpoint.split_once(['?', '#']).map(|(address, _)| address.trim().to_string());
         let mut f = Form {
             preset: ai.preset.clone(),
             provider: ai.provider.clone(),
-            endpoint: ai.endpoint.clone(),
+            endpoint: if address_hidden.is_some() { String::new() } else { ai.endpoint.clone() },
+            address_hidden,
             model: ai.model.clone(),
             api_key_file: if hidden { String::new() } else { ai.api_key_file.clone() },
             key_hidden: hidden,
@@ -141,12 +146,14 @@ impl Form {
     }
 
     /// The settings as the programs see them, without spaces around the values of single lines.
+    ///
+    /// A hidden address stands in it without its hidden part, so that the pages name the server that is meant.
     pub fn cfg(&self) -> AiCfg {
         let t = |s: &str| s.trim().to_string();
         AiCfg {
             preset: self.preset.clone(),
             provider: self.provider.clone(),
-            endpoint: t(&self.endpoint),
+            endpoint: t(self.hidden_address().unwrap_or(&self.endpoint)),
             model: t(&self.model),
             api_key_file: t(&self.api_key_file),
             timeout_ms: self.timeout_ms,
@@ -157,6 +164,12 @@ impl Form {
             // says that a file is lost, and stands in none
             off: None,
         }
+    }
+
+    /// The saved address without the part that is not shown, as long as the user has entered no other one. It is never saved by
+    /// itself: requests would go to an address that nobody has chosen.
+    pub fn hidden_address(&self) -> Option<&str> {
+        self.address_hidden.as_deref().filter(|_| self.endpoint.trim().is_empty())
     }
 
     /// Gives the mode in row `i` another name. The default mode follows, unless another row still has the old name.
@@ -189,6 +202,7 @@ impl Form {
         }
         (self.preset, self.provider) = (p.id.into(), p.protocol.into());
         self.endpoint.clear();
+        self.address_hidden = None;
         self.api_key_file.clear();
         self.key_hidden = false;
         let server = self.cfg();
@@ -205,6 +219,7 @@ impl Form {
                     && self.provider == other.provider
                     && self.key_hidden == other.key_hidden
                     && eq(&self.endpoint, &other.endpoint)
+                    && self.hidden_address() == other.hidden_address()
                     && eq(&self.api_key_file, &other.api_key_file)
                     && eq(&self.model, &other.model)
             }
@@ -225,6 +240,7 @@ impl Form {
         match unit {
             Unit::Server => {
                 (self.preset, self.provider, self.endpoint) = (other.preset.clone(), other.provider.clone(), other.endpoint.clone());
+                self.address_hidden = other.address_hidden.clone();
                 (self.api_key_file, self.key_hidden, self.model) = (other.api_key_file.clone(), other.key_hidden, other.model.clone());
             }
             Unit::Timeout => self.timeout_ms = other.timeout_ms,
@@ -285,13 +301,14 @@ impl Form {
         }
         let changes = self.changes(disk);
         // the file of the tool holds no key file, so its model can be saved whatever stands there
-        if changes.iter().any(|u| !u.is_own()) && (self.key_hidden || !is_key_path(&self.api_key_file)) {
-            return err("ai.api_key_file", "must be only the path of a file, starting with / or ~/, without the key itself");
+        if changes.iter().any(|u| !u.is_own()) {
+            self.check_key_file()?;
         }
         let cfg = self.cfg();
         cfg.check()?;
         let server = changes.contains(&Unit::Server);
         if server {
+            self.check_hidden_address()?;
             cfg.check_address().or_else(|m| err("ai.endpoint", m))?;
             if cfg.effective_model().is_empty() {
                 return err("ai.model", format!("is required: {} has no default model, enter the name of one of its models", cfg.server_name()));
@@ -307,6 +324,21 @@ impl Form {
             cfg.check_model(&self.own_model).or_else(|m| err("own.model", m))?;
         }
         Ok(())
+    }
+
+    pub fn check_key_file(&self) -> Result<(), FieldError> {
+        match self.key_hidden || !is_key_path(&self.api_key_file) {
+            true => err("ai.api_key_file", "must be only the path of a file, starting with / or ~/, without the key itself"),
+            false => Ok(()),
+        }
+    }
+
+    /// An address with a hidden part is not taken over into another file, and not changed by the way.
+    pub fn check_hidden_address(&self) -> Result<(), FieldError> {
+        match self.hidden_address() {
+            Some(_) => err("ai.endpoint", "enter the address without the part behind ? or #, which may be a key"),
+            None => Ok(()),
+        }
     }
 
     /// The value of `unit` in a few words, for the choice between two versions. A key file that is no path stays hidden.

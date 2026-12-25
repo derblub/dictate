@@ -52,6 +52,19 @@ impl Window {
         self.0.form.timeout_ms = ms;
     }
 
+    /// The address on the page AI.
+    pub fn set_ai_address(&mut self, address: &str) {
+        self.0.form.endpoint = address.into();
+    }
+
+    /// Everything on the page AI, as [`Window::drawn`].
+    pub fn drawn_ai(&mut self) -> String {
+        let tab = std::mem::replace(&mut self.0.tab, crate::window::Tab::Ai);
+        let out = drawn(&mut self.0);
+        self.0.tab = tab;
+        out
+    }
+
     /// What the window says about the files in the bar at the bottom.
     pub fn notices(&self) -> Vec<String> {
         self.0.notices()
