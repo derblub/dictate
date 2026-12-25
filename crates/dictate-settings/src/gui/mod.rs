@@ -1733,6 +1733,26 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    /// A replacement without a search text is refused as any other empty entry, with and without a daemon, and nothing is saved.
+    #[test]
+    fn a_replacement_without_a_search_text_is_refused() {
+        let dir = TestDir::new("dictate-empty-replacement");
+        for empty in ["", "  "] {
+            let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::General);
+            app.config_path = dir.join("config.toml");
+            let text = "[vocabulary.replacements]\na = \"b\"\n";
+            std::fs::write(&app.config_path, text).unwrap();
+            app.on_connected(false);
+            app.edited.vocabulary.replacements.push((empty.into(), "c".into()));
+            let sent = app.edited.request(&app.saved);
+            assert_eq!(sent["config"]["vocabulary"]["replacements"][empty], "c", "the daemon gets the row and refuses it");
+            app.apply();
+            assert_eq!((app.page, app.err("vocabulary.replacements").is_some()), (Page::Vocabulary, true), "{:?}", app.status);
+            assert_eq!(app.edited.vocabulary.replacements.len(), 2, "the row stays");
+            assert_eq!(std::fs::read_to_string(&app.config_path).unwrap(), text);
+        }
+    }
+
     /// A refusal reads the same from the daemon, which begins with the key of its file, and from the check without a daemon.
     #[test]
     fn a_refusal_names_the_field_and_counts_from_one() {

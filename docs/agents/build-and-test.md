@@ -104,6 +104,7 @@ die Schritte laufen, die ihre Änderung berührt; die volle Suite (ca. 25 min, g
 
 ## Fallen
 
+- Jeder Worktree braucht sein eigenes cargo-target-Verzeichnis: Teilen sich mehrere eines, übernehmen sie gegenseitig ihre gleichnamigen Kisten, und die Ergebnisse stimmen nicht.
 - CUDA-Erstbau dauert ~10 min, nie `cargo clean`. Keine CUDA-Einstellungen im Repo (seit O3): whisper.cpp baut mit
   `GGML_NATIVE` für die eingebaute GPU (auf dem Rechner des Autors 86, gemessen per CMake-Configure), nvcc über `PATH`/`CUDA_PATH` aus
   `/etc/profile.d/cuda.sh`. `build.rs` von whisper-rs-sys beobachtet `CMAKE_*`/`CUDA*` nicht: eine Änderung wirkt

@@ -53,9 +53,12 @@ use std::time::Instant;
 /// `dictate::core_options` keeps both equal).
 pub const MIN_MAX_PHRASE_MS: u64 = 2000;
 
+/// Shortest `step_ms`, kept equal to `limits::STEP_MS` in the same way.
+pub const MIN_STEP_MS: u64 = 20;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionOptions {
-    /// Distance between two passes (at least 20 ms)
+    /// Distance between two passes (at least [`MIN_STEP_MS`])
     pub step_ms: u64,
     /// Silence after speech that commits a phrase
     pub commit_silence_ms: u64,
@@ -290,7 +293,7 @@ impl Streamer {
             tun,
             blocklist: opts.blocklist.clone(),
             initial_prompt: opts.initial_prompt.clone(),
-            step: ms(opts.step_ms).max(ms(20)),
+            step: ms(opts.step_ms.max(MIN_STEP_MS)),
             commit_silence: ms(opts.commit_silence_ms),
             max_phrase: ms(opts.max_phrase_ms.max(MIN_MAX_PHRASE_MS)),
             gain: InputGain::new(opts.max_gain_db),
@@ -299,7 +302,7 @@ impl Streamer {
             ranges: Vec::new(),
             vad_upto: 0,
             since_tick: 0,
-            next_due: ms(opts.step_ms).max(ms(20)),
+            next_due: ms(opts.step_ms.max(MIN_STEP_MS)),
             committed: String::new(),
             confirmed: Vec::new(),
             prev_tail: Vec::new(),
@@ -318,7 +321,7 @@ impl Streamer {
     pub fn apply_options(&mut self, opts: &SessionOptions) {
         self.blocklist = opts.blocklist.clone();
         self.initial_prompt = opts.initial_prompt.clone();
-        self.step = ms(opts.step_ms).max(ms(20));
+        self.step = ms(opts.step_ms.max(MIN_STEP_MS));
         self.commit_silence = ms(opts.commit_silence_ms);
         self.max_phrase = ms(opts.max_phrase_ms.max(MIN_MAX_PHRASE_MS));
         self.tun.final_beam = opts.final_beam_size.max(1);
