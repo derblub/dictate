@@ -188,6 +188,44 @@ for palette in light dark; do
     gui_stop
     GUI_W=860 GUI_H=860
 done
+# 4c. An old address that may hold a key: the actions can be saved, the AI settings only with another address
+for palette in light dark; do
+    export GUI_PALETTE=$palette
+    gui_fixtures
+    rm -f "$FILE" "$FILE.lock" "$CONF"/ai.toml*
+    old_file "~/no-such-key"
+    sed -i "s|^preset = .*|preset = \"custom\"|; s|^provider = .*|&\nendpoint = \"https://ai.example/v1?key=$KEY\"|" "$CONF/config.toml"
+    cp "$CONF/config.toml" "$NESTED_DIR/old.toml"
+    if gui_start -- "$BIN" settings; then
+        said old-address
+        gclick_id feature_switch
+        gclick_id apply
+        gui_waitfor '[[ -s $FILE ]]' 5
+        check "the actions are saved, no ai.toml is made" 'grep -q "^enabled = false" "$FILE" && [[ ! -e $CONF/ai.toml ]]'
+        gui_resize 420 640
+        gclick_id tab.ai
+        gclick_id apply
+        sleep 0.5
+        gshot "$LOGS/actions-old-address-ai-$palette.png"
+        check "Apply without another address says what is missing" '[[ $(gui_spot status.error) == *visible && ! -e $CONF/ai.toml ]]'
+        gui_resize 420 860 # the wheel turns in the middle of the window, which has to be on the page
+        gui_reveal ai.endpoint
+        gshot "$LOGS/actions-old-address-field-$palette.png"
+        check "the field of the address is in view" '[[ $(gui_spot ai.endpoint) == *visible ]]'
+        gclick_id ai.endpoint
+        gtype https
+        gkey "shift+;"
+        gtype //new.example/v1
+        gkey ctrl+s
+        gui_waitfor '[[ -s $CONF/ai.toml ]]' 5
+        gshot "$LOGS/actions-old-address-saved-$palette.png"
+        check "the address that was entered is saved" 'grep -q "^endpoint = \"https://new.example/v1\"" "$CONF/ai.toml"'
+        check "no key in the log or in a new file" '! grep -rq PRIVATE "$GUI_LOG" "$NESTED_DIR"/*.log* && [[ $(grep -rl PRIVATE "$CONF") == "$CONF/config.toml" ]]'
+        check "the old file stays as it is" 'cmp -s "$CONF/config.toml" "$NESTED_DIR/old.toml"'
+    fi
+    gui_stop
+    GUI_W=860 GUI_H=860
+done
 export GUI_PALETTE=light
 gui_fixtures
 rm -f "$CONF"/ai.toml*

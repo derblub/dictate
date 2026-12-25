@@ -245,6 +245,31 @@ fn a_lost_file_refuses_every_selection() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
+/// The old address may hold a key, and only `actions.toml` is new: nothing is sent, neither there nor to the provider's own address,
+/// and the answer says why without the key.
+#[test]
+fn an_address_that_may_hold_a_key_sends_nothing() {
+    let dir = Dir::new();
+    let (url, calls) = no_call_expected();
+    let config = dir.0.join("config.toml");
+    std::fs::write(&config, format!("[ai]\nprovider = \"ollama\"\nendpoint = \"{url}/?key=PRIVATE\"\nmodel = \"m1\"\n")).unwrap();
+    std::fs::write(dir.0.join("actions.toml"), "schema_version = 2\nenabled = true\n").unwrap();
+    let a = Actions::new(Options::new(config.clone())).unwrap();
+    let ask = |req: Value| handle(req.to_string().as_bytes(), &a, &|| None);
+    // selected while the address was still right
+    let bad = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, bad.replace("/?key=PRIVATE", "")).unwrap();
+    let grab = json!({"cmd": "act_grab", "text": "hallo", "app": "firefox"});
+    let id = ask(grab.clone())["id"].as_str().unwrap().to_string();
+    std::fs::write(&config, bad).unwrap();
+    for req in [json!({"cmd": "act_run", "id": id, "action": "explain"}), json!({"cmd": "act_run", "id": id, "action": "mode:clean"}), grab] {
+        let r = ask(req);
+        assert!(r["ok"] == false && r["error"].as_str().is_some_and(|e| e.contains("must not contain ? or #")), "{r}");
+        assert!(!r.to_string().contains("PRIVATE"));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
 #[test]
 fn a_hang_up_cancels_the_provider_call() {
     let dir = Dir::new();

@@ -72,7 +72,13 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   DeepSeek, Google, Groq, xAI or Hugging Face and has a long random part. A file whose name is made like that has to be renamed.
 - An `endpoint` with `?` or `#` is refused when it is saved and when it is used: what stands behind it can be a key, and it would come
   before the path of the request. A file that has one still loads, so dictation without AI goes on. It stops only a change of the
-  address itself, and in `dictate-text settings` one of the server, never another setting.
+  address itself, and in the settings windows of the tools one of the server, never another setting. These windows show the
+  address without that part.
+- Such an address never gets into a new `ai.toml`: while the old section has it, the window says so without showing that part, and
+  writes no `ai.toml` until the user has entered an address or chosen another provider. It never falls back to the address of a
+  provider by itself. Until then the old address stays in effect and every request to it is refused. The settings of the tool itself can be saved
+  all the same. An address with a user name or password (`https://user:password@…`) is refused when the file is read, by the
+  programs and by the window.
 - A model that begins like such a key is refused when it is saved and when it is used, so it is no longer sent to the provider. The
   field "Model" says so at once, but the key stays readable there. A file that has one still loads, and it stops only a change of
   the model itself (in `dictate-text settings` one of the server). Whoever has saved a key there makes a new one.

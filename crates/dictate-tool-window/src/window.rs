@@ -215,7 +215,18 @@ impl State {
                 sections.join(" and ")
             )
         });
-        gone.chain(key).collect()
+        let address = self.old_address_hidden().then(|| {
+            format!(
+                "In {OLD_NAME} the address in [ai] has a part behind ? or #, which may be a key. It is not taken over, and nothing is sent \
+                 there. Enter an address on the page AI, then remove the key from {OLD_NAME} and make a new one."
+            )
+        });
+        gone.chain(key).chain(address).collect()
+    }
+
+    /// The old section has an address that no new file takes over ([`Form::hidden_address`]).
+    fn old_address_hidden(&self) -> bool {
+        self.base.hidden_address().is_some() && !self.lost.seen
     }
 
     /// Why this configuration cannot be written by a window at all.
@@ -277,7 +288,8 @@ impl State {
             return;
         }
         let (f, b) = (&self.form, &self.base);
-        let same_server = f.preset == b.preset && f.provider == b.provider && f.endpoint.trim() == b.endpoint.trim();
+        let same_server =
+            f.preset == b.preset && f.provider == b.provider && f.endpoint.trim() == b.endpoint.trim() && f.hidden_address() == b.hidden_address();
         (self.form.api_key_file, self.form.key_hidden) = if same_server { (b.api_key_file.clone(), b.key_hidden) } else { (String::new(), false) };
     }
 

@@ -1815,7 +1815,7 @@ Two pull requests: fixes (this section's first list), then the download of the P
   (for the files of the tools it is since 12c-1). The rule is decided there. It is about the restart: a running dictation refuses to read or save
   while the file it had read is gone, but one that starts then uses the old `config.toml` without a word. The migration writes through `ConfigSet::write`, so it sets the marks, and
   its rollback has to empty the lock files (under the lock, not delete them), or AI stays off after it. `ConfigSet::seed` copies a key
-  that stands in the place of a model (only the windows leave it out), so the migration has to leave it out too. The migration writes
+  that stands in the place of a model or in the address (only the windows leave it out), so the migration has to look at both too. The migration writes
   `dictate.toml` last. The guide to the migration says what
   happens with links (stow, home-manager): `dictate.toml` as a link is read but not written, `config.toml` was written through
   the link.
@@ -1840,7 +1840,8 @@ Two pull requests: fixes (this section's first list), then the download of the P
   has a file of its own.
 - **12c-1, decisions after the review (25.12.2026):** a file of a tool that a program has written and that is gone stops the tool with
   a message, as a lost `ai.toml` stops the AI: the old section may have weaker safeguards. A key in the place of an old model is
-  not taken over into a new file, and the window says so. 12c-2 and 12c-3 do the same for `palette.toml` and `diagnose.toml`.
+  not taken over into a new file, and the window says so. An old address with a part behind `?` or `#` keeps the window from writing
+  `ai.toml` until the user has chosen an address. 12c-2 and 12c-3 do the same for `palette.toml` and `diagnose.toml`.
 - **For 12c-2:** the hint "Also used to answer questions and explain the clipboard" at the model of the palette is wrong as soon as
   `palette.toml` exists (D7). Rescan (`pal_sources_refresh`) and Clear history (`pal_frecency_clear`) need a way from the tool
   window to `dictate-palette.sock`. The lists of commands and folders are wider than a window of 420 px.

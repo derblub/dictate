@@ -517,3 +517,57 @@ fn an_address_with_a_query_is_not_saved() {
     s.form.endpoint = "https://llm.example/v1".into();
     assert_eq!(s.save(), [File::Ai]);
 }
+
+/// The old address has what may be a key. No new file holds it, and none is written that would send to another address by itself.
+#[test]
+fn an_old_address_with_a_query_is_not_taken_over() {
+    for (name, part) in [("query", "?key=PRIVATE"), ("fragment", "#PRIVATE")] {
+        for preset in ["custom", "openai"] {
+            let dir = TestDir::new(&format!("tool-state-old-{name}-{preset}"));
+            let old = format!("[ai]\npreset = \"{preset}\"\nprovider = \"openai\"\nmodel = \"m\"\nendpoint = \"https://llm.example/v1{part}\"\n");
+            std::fs::write(dir.join("config.toml"), &old).unwrap();
+            let open = || State::new(TOOL, ConfigSet::of(&dir.join("config.toml")));
+            let mut s = open();
+            let said = s.notices().join("\n");
+            assert!(said.contains("the address in [ai]") && !said.contains("PRIVATE") && !s.dirty(), "{said}");
+            let page = drawn(&mut s);
+            assert!(page.contains("The saved address has a part behind") && page.contains("https://llm.example/v1") && !page.contains("PRIVATE"), "{page}");
+            assert!(!format!("{:?}", s.form).contains("PRIVATE") && !s.form.summary(&Unit::Server).contains("PRIVATE"));
+            // neither Apply alone nor another setting nor another model of the same server
+            for change in [|_: &mut Form| {}, |f: &mut Form| f.timeout_ms = 9000, |f: &mut Form| f.model = "other".into()] {
+                change(&mut s.form);
+                assert!(s.save().is_empty() && s.err("ai.endpoint").is_some(), "{:?}", s.status);
+                assert!(!dir.join("ai.toml").exists());
+            }
+            // the user decides: an address, or another provider with its own
+            let ai = || std::fs::read_to_string(dir.join("ai.toml")).unwrap();
+            s.form.endpoint = "https://new.example/v1".into();
+            assert_eq!(s.save(), [File::Ai], "{:?}", s.status);
+            assert!(ai().contains("https://new.example/v1") && ai().contains("timeout_ms = 9000") && !ai().contains("PRIVATE"), "{}", ai());
+            assert!(s.notices().is_empty() && !s.dirty());
+            std::fs::remove_file(dir.join("ai.toml")).unwrap();
+            std::fs::remove_file(dir.join("ai.toml.lock")).unwrap();
+            let mut s = open();
+            s.form.choose_preset("anthropic", &s.base.clone());
+            assert_eq!(s.save(), [File::Ai], "{:?}", s.status);
+            assert!(ai().contains("anthropic") && ai().contains("endpoint = \"\"") && !ai().contains("PRIVATE"), "{}", ai());
+            assert_eq!(std::fs::read_to_string(dir.join("config.toml")).unwrap(), old);
+        }
+    }
+}
+
+/// In an `ai.toml` made by hand such an address stays as it is: other settings can be saved, the server only with another address.
+#[test]
+fn a_hidden_address_in_the_file_is_kept_and_not_shown() {
+    let line = "endpoint = \"https://llm.example/v1?key=PRIVATE\"";
+    let (dir, mut s) = state("hidden-address", &format!("preset = \"custom\"\nprovider = \"openai\"\nmodel = \"m\"\n{line}\n"));
+    assert!(s.notices().is_empty() && !drawn(&mut s).contains("PRIVATE"));
+    s.form.timeout_ms = 9000;
+    assert_eq!(s.save(), [File::Ai], "{:?}", s.status);
+    assert!(std::fs::read_to_string(dir.join("ai.toml")).unwrap().contains(line));
+    s.form.model = "other".into();
+    assert!(s.save().is_empty() && s.err("ai.endpoint").is_some());
+    s.form.endpoint = "https://llm.example/v1".into();
+    assert_eq!(s.save(), [File::Ai], "{:?}", s.status);
+    assert!(!std::fs::read_to_string(dir.join("ai.toml")).unwrap().contains("PRIVATE"));
+}
