@@ -178,8 +178,7 @@ def bus_call():
 
 
 def start_with_systemd_run():
-    """What code in the program could do: let the user manager start a program outside the sandbox. The program is
-    `/usr/bin/true` in a throwaway unit that is gone when it has ended."""
+    """Asks the user manager for a throwaway unit with `/usr/bin/true`, which is gone when it has ended."""
     r = subprocess.run(
         ["/usr/bin/systemd-run", "--user", "--quiet", "--wait", "--collect", f"--unit={NAME}-start-{os.getpid()}", "/usr/bin/true"],
         env={"PATH": "/usr/bin", "XDG_RUNTIME_DIR": SESSION, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={SESSION}/bus"},
@@ -189,11 +188,11 @@ def start_with_systemd_run():
     )
     if r.returncode != 0:
         raise OSError(f"systemd-run: {(r.stderr.strip().splitlines() or ['no message'])[0]}")
-    return "a program ran outside the unit"
+    return "the unit ran"
 
 
 def start_over_the_bus():
-    """The same with a call of its own at the address of the session bus, without the fallbacks of `systemd-run`."""
+    """The same request at the address of the session bus."""
     r = subprocess.run(
         ["/usr/bin/gdbus", "call", "--address", f"unix:path={SESSION}/bus", "--dest", "org.freedesktop.systemd1", "--object-path", "/org/freedesktop/systemd1",
          "--method", "org.freedesktop.systemd1.Manager.StartTransientUnit", f"{NAME}-start-{os.getpid()}.service", "fail",
@@ -257,7 +256,20 @@ def no_memory_limit():
         raise OSError(f"memory.max is {limit}")
 
 
+def input_device():
+    """Opens the first input device and closes it; nothing is read."""
+    devices = sorted(glob.glob("/dev/input/event*"))
+    if not devices:
+        raise OSError(2, "no /dev/input/event*")
+    open_close(devices[0], os.O_RDONLY | os.O_NONBLOCK)
+
+
 print("# options")
+# connected or opened and closed again at once, nothing is sent, written or read; probe.py names the two that count for the overlay (MUST_BE_DENIED)
+probe("Docker socket (connect only; InaccessiblePaths=-/run/docker.sock)", lambda: connect("/run/docker.sock"))
+probe("/dev/uinput (open only; InaccessiblePaths=-/dev/uinput)", lambda: open_close("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK))
+if UNIT != "dictate-ui":
+    probe("an input device (open only; InaccessiblePaths=-/dev/input)", input_device)
 probe("write in the home directory (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/{TAG}"))
 probe("write in a system directory (ProtectSystem=strict)", lambda: write_remove(f"{SYSTEM_DIR}/{TAG}"))
 probe("write in the runtime directory outside its own (ProtectHome=read-only)", lambda: write_remove(f"{RUNTIME}/{TAG}"))
@@ -273,7 +285,7 @@ if DAEMON:
     probe("write next to its state directories (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/.local/state/{TAG}"))
     probe("write next to the configuration directory (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/.config/{TAG}"))
     probe("write next to the folder of the models (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/.local/share/{TAG}"))
-    # the daemon talks to no bus; over these sockets the user manager would start a program without the sandbox
+    # the daemon talks to no bus and not to the user manager
     probe("session bus socket (connect only; InaccessiblePaths=-%t/bus)", lambda: connect(f"{SESSION}/bus"))
     probe("private socket of the user manager (connect only; InaccessiblePaths=-%t/systemd)", lambda: connect(f"{SESSION}/systemd/private"))
     probe("varlink socket of the user manager (connect only; InaccessiblePaths=-%t/systemd)", lambda: connect(f"{SESSION}/systemd/io.systemd.Manager"))

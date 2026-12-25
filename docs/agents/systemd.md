@@ -51,8 +51,9 @@ diagnosis (block 11b: `dictate-diagnose open --from-overlay`, `dictate-diagnose-
   verbindet sich mit den echten Sockets `%t/bus`, `%t/systemd/private`
   und `/run/dbus/system_bus_socket`: nur so zeigt die Probe, dass `InaccessiblePaths` wirkt (mit `DICTATE_PROBE_RUNTIME` wäre
   `systemd/private` in beiden Läufen „nicht da“). Bei den Werkzeugen ohne Nachricht (`connect`, keine Anmeldung, kein Aufruf); bei `dictate-ui` ein lesendes
-  `ListNames`; bei `dictate` (Block 13a) bitten zwei Proben den User-Manager, einmal `/usr/bin/true` in einer Wegwerf-Unit zu starten
-  (`systemd-run --user` und `StartTransientUnit`): erst das belegt, dass die Unit den Start verhindert. Das sind die einzigen bewussten
+  `ListNames`; bei `dictate` (Block 13a) bitten zwei Proben den User-Manager um eine Wegwerf-Unit mit `/usr/bin/true`. Der Docker-Socket wird
+  nur verbunden, `/dev/uinput` und ein Eingabegerät werden nur geöffnet und sofort geschlossen, nie beschrieben oder gelesen. Für `dictate-ui` (nicht streng) nennt
+  `MUST_BE_DENIED` in `probe.py` die Proben, die verweigert bleiben müssen. Das sind die einzigen bewussten
   Ausnahmen von „System- und Session-Bus privat“. Eine neue Sperr-Probe muss ohne Härtung „allowed“ sein („takes effect“), sonst beweist sie nichts.
   (9) `dictate-diagnose.service` (Phase 1, Block 11a) hat bewusst **nicht** die Härtung der drei Programme, sondern eine eigene
   Liste ohne Namespace-Optionen (bis Block 13a dieselbe wie `dictate.service`), dazu `PartOf=dictate.service` und einen eigenen Zustandsordner; `tests/systemd_units.rs`
@@ -68,7 +69,7 @@ diagnosis (block 11b: `dictate-diagnose open --from-overlay`, `dictate-diagnose-
   echten Modellordner (`unit.py` ersetzt `BindPaths=`). Nie `Restart=on-failure` ergänzen (lädt bei falscher Prüfsumme immer
   wieder 2,3 GiB): wiederholt wird nur Exit 75, also ein Versuch ohne Übertragung (`tests/systemd/model_download.py`, 25 s).
   (11) `dictate.service` (Phase 1, Block 13a) hat kein Netz (`RestrictAddressFamilies=AF_UNIX`; `IPAddressDeny=any` wirkt im
-  User-Manager nicht), die Optionen von `dictate-ui.service` und keinen Bus (`InaccessiblePaths` für `%t/bus`, `%t/systemd`, `/run/dbus`;
+  User-Manager nicht), die Optionen von `dictate-ui.service` und keinen Bus (`InaccessiblePaths` für `%t/bus`, `%t/systemd`, `/run/dbus`, dazu Docker, Podman, `/dev/uinput`, `/dev/input`;
   nicht ganz `%t`, er braucht `pulse/native` und die Sockets der Werkzeuge). Kein D-Bus-Aufruf und kein `Type=notify` im Daemon: beides scheitert unter der Unit. Der Daemon startet keine Programme und lädt nichts: Modelle laden das
   Einstellungsfenster und `dictate-model-download`. Er schreibt nur in Laufzeit-, Zustands-, Cache- und Konfigurationsordner, den Zustandsordner der
   Palette (Umzug von `frecency.json`) und den Modellordner (Startmarke für fp32). Ein neuer Schreibpfad im Daemon braucht eine

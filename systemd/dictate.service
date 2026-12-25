@@ -55,11 +55,17 @@ PrivateUsers=yes
 RestrictAddressFamilies=AF_UNIX
 # Has no effect in a user manager, which may not set up a filter for addresses; the line above is what closes the network
 IPAddressDeny=any
-# The daemon talks to no bus and tells systemd nothing (Type=simple). Over the session bus and the sockets of the user manager, code
-# running in it could have a program started outside this sandbox.
+# System services and input devices that the daemon does not use: it talks to no bus, tells systemd nothing (Type=simple) and leaves
+# typing to dictate-ui.service
 InaccessiblePaths=-%t/bus
 InaccessiblePaths=-%t/systemd
 InaccessiblePaths=-/run/dbus
+InaccessiblePaths=-/run/docker.sock
+InaccessiblePaths=-/run/podman
+InaccessiblePaths=-%t/docker.sock
+InaccessiblePaths=-%t/podman
+InaccessiblePaths=-/dev/uinput
+InaccessiblePaths=-/dev/input
 RestrictNamespaces=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

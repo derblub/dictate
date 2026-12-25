@@ -97,6 +97,10 @@ const BASELINE: &[&str] = &[
     "MemoryDenyWriteExecute=yes",
     "InaccessiblePaths=%t",
     "InaccessiblePaths=-/run/dbus",
+    "InaccessiblePaths=-/run/docker.sock",
+    "InaccessiblePaths=-/run/podman",
+    "InaccessiblePaths=-/dev/uinput",
+    "InaccessiblePaths=-/dev/input",
     "InaccessiblePaths=-%S/dictate",
     "TasksMax=128",
     "MemoryMax=256M",
@@ -192,6 +196,12 @@ const DICTATION: &[&str] = &[
     "InaccessiblePaths=-%t/bus",
     "InaccessiblePaths=-%t/systemd",
     "InaccessiblePaths=-/run/dbus",
+    "InaccessiblePaths=-/run/docker.sock",
+    "InaccessiblePaths=-/run/podman",
+    "InaccessiblePaths=-%t/docker.sock",
+    "InaccessiblePaths=-%t/podman",
+    "InaccessiblePaths=-/dev/uinput",
+    "InaccessiblePaths=-/dev/input",
     "RestrictNamespaces=yes",
     "ProtectKernelTunables=yes",
     "ProtectKernelModules=yes",
@@ -214,6 +224,14 @@ fn dictation_has_no_network_and_writes_only_its_own_folders() {
     assert_eq!(hardening("dictate"), DICTATION);
     // the usual place of this cache, ~/.nv, is read-only in the unit
     assert!(service("dictate").contains(&("Environment".into(), "CUDA_CACHE_PATH=%C/dictate/nv".into())));
+}
+
+/// The overlay reads the key state for hold-to-speak from `/dev/input`, so that folder is not in its list.
+#[test]
+fn the_overlay_closes_what_it_does_not_use_and_keeps_the_key_state() {
+    let closed: Vec<String> = hardening("dictate-ui").into_iter().filter(|l| l.starts_with("InaccessiblePaths=")).collect();
+    let expected = ["-/run/docker.sock", "-/run/podman", "-%t/docker.sock", "-%t/podman", "-/dev/uinput"];
+    assert_eq!(closed, expected.map(|p| format!("InaccessiblePaths={p}")));
 }
 
 /// Every option of `dictate-ui.service` holds for the daemon as well, but for the folders that a unit writes.

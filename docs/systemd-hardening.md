@@ -20,8 +20,8 @@ one that can be repeated on the unit files alone.
 
 It limits what a bug in dictate can reach: which kernel interfaces, and for the daemon and the overlay also which files. It is no
 boundary against code running in dictate. The daemon has no network and writes only its own folders, but it reads the whole home
-directory and keeps the sound server, the sockets of the compositor and the GPU. The session bus, the sockets of the user manager and the system
-bus are closed for it, because a program could be started outside the sandbox over them. The overlay keeps the compositor's sockets (it types and pastes text), the session bus and
+directory and keeps the sound server, the desktop session and the GPU. System services and input devices that a program does not use are closed for it
+(`InaccessiblePaths=`). The overlay keeps the compositor's sockets (it types and pastes text), the session bus and
 the key state of the input devices. The exposure level of `systemd-analyze` counts options, not this.
 
 ## The two units
@@ -197,15 +197,16 @@ probes (`capset`, `setuid`, `setpriority`, `ioprio_set`) are gone. `IPAddressDen
 `RestrictAddressFamilies` a connection to 127.0.0.1 still goes through (`probe.py dictate --drop RestrictAddressFamilies`), and systemd says so in the journal
 once ("unit configures an IP firewall, but not running as root"). It counts where the unit runs with more rights.
 
-**No bus.** The daemon makes no D-Bus call and sends systemd no message: the unit is `Type=simple` with `NotifyAccess=none`, the program does not use
+**Services and devices it does not use.** The daemon makes no D-Bus call and sends systemd no message: the unit is `Type=simple` with `NotifyAccess=none`, the program does not use
 `NOTIFY_SOCKET`, and it links no D-Bus code of its own (`libdbus` comes with `libpulse`, which does not connect to a bus here). A running daemon has no
 connection to one. Typing and pasting, the overlay, notices and the lock belong to `dictate-ui.service`, which keeps both buses. So `InaccessiblePaths=` closes
-three places: `%t/bus`, `%t/systemd` (`private`, `io.systemd.Manager`, `notify` and the others) and `/run/dbus`. Not all of `%t`, as in the units of the
-tools: the daemon needs `pulse/native`, its own folder and the sockets of the tools there. Measured with `probe.py dictate`: connecting to the four sockets,
-`systemd-run --user` and a `StartTransientUnit` call at the address of the session bus work without the hardening and are denied under the unit; with
-`--drop InaccessiblePaths` all six work again and the script ends with 1.
+`%t/bus`, `%t/systemd` and `/run/dbus`, the sockets of Docker and Podman, `/dev/uinput` and `/dev/input`. Not all of `%t`, as in the units of the
+tools: the daemon needs `pulse/native`, its own folder and the sockets of the tools there. Measured with `probe.py dictate`: each of these probes is allowed without
+the hardening and denied under the unit; with `--drop InaccessiblePaths` they are allowed again and the script ends with 1.
 
-This closes the buses, not every way out: see "Open" for the socket of the compositor.
+The other units close the same sockets and devices. The tools and the model download have no `/dev/uinput` and `/dev/input` anyway (`PrivateDevices=yes`); the lines
+keep that if the option ever goes. The overlay closes `/dev/uinput` and keeps `/dev/input`: hold-to-speak asks there for the key state, and text goes out through
+the compositor. A line with `-` applies to what exists when the unit starts.
 
 What the daemon may write, each with a probe in `tests/systemd/inside.py`:
 
@@ -422,10 +423,8 @@ Add a drop-in with `systemctl --user edit dictate-ui.service` (or `dictate.servi
 
 ## Open
 
-- **The socket of the compositor for the daemon.** The buses are closed since block 13a, but niri's IPC socket (`$XDG_RUNTIME_DIR/niri.*.sock`) stays in reach,
-  and niri starts programs on request. The daemon does not use it. Its name holds a process id, and `InaccessiblePaths=` takes no patterns. Closing it needs an empty
-  runtime directory with only the needed sockets bound in, which has to survive a restart of PipeWire and of the socket units, so it needs a design and a test of
-  its own. Abstract sockets such as the one of Xwayland stay in reach too, as for the tools.
+- **Tighten the unit of the daemon further**: name what it may reach in the runtime directory instead of what it may not. This has to survive a restart of PipeWire
+  and of the socket units, so it needs a design and a test of its own.
 - **File system options for `dictate-diagnose.service`.** They need the probes outside the sandbox of the program (as
   transient units of the user manager, for example). That changes how the diagnosis starts, limits and stops programs, which
   is security-reviewed code (the catalog is the only gate, nothing runs through a shell), so it needs a design and a security

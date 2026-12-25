@@ -58,6 +58,11 @@ KeyringMode=private
 RestrictRealtime=yes
 MemoryDenyWriteExecute=yes
 InaccessiblePaths=-/run/dbus
+# System services and input devices that this program does not use
+InaccessiblePaths=-/run/docker.sock
+InaccessiblePaths=-/run/podman
+InaccessiblePaths=-/dev/uinput
+InaccessiblePaths=-/dev/input
 TasksMax=32
 # Two options of the other programs are missing on purpose. The program decides as dictation does, by the memory of the
 # system and the limits of its control group, whether fp32 is wanted at all: ProcSubset=pid would hide /proc/meminfo, and a

@@ -15,7 +15,7 @@ User-Manager nicht. Die Proben unter „needed“ müssen unter der Unit erlaubt
 For the programs without children (`dictate`, `dictate-text`, `dictate-actions`, `dictate-palette`, `dictate-model-download`) every probe under "options" does
 what the unit never does, so it must be denied under the unit as well (`STRICT_UNITS`); one that is allowed there also ends the
 script with 1, whether the option was weakened or dropped (`--drop`, `--add`) or a unit file was edited (review of block 10b-1,
-F2). The exceptions are listed in `MAY_BE_ALLOWED` with the reason. The table shows the same as before.
+F2). The exceptions are listed in `MAY_BE_ALLOWED` with the reason. For the overlay the same holds for the probes in `MUST_BE_DENIED`. The table shows the same as before.
 
 Die Verzeichnis-Direktiven laufen unter dem Wegwerfnamen `dictate-unit-probe` (nie `dictate`, tests/systemd/unit.py);
 die Ordner entfernt das Skript wieder. Sonst ändert es nichts.
@@ -39,6 +39,10 @@ STRICT_UNITS = ("dictate", "dictate-text", "dictate-actions", "dictate-palette",
 # "options" probes that may be allowed under a strict unit: ProtectProc=invisible has no effect in a user manager (docs/systemd-hardening.md)
 # and neither has DevicePolicy, which no unit uses
 MAY_BE_ALLOWED = {"root's processes in /proc (ProtectProc=invisible, not used)", "/dev/nvidia-uvm-tools, not needed (DevicePolicy, not used)"}
+
+
+# The overlay is not strict: it needs some of what the probes try. These must be denied under it all the same
+MUST_BE_DENIED = {"dictate-ui": ("Docker socket (connect only; InaccessiblePaths=-/run/docker.sock)", "/dev/uinput (open only; InaccessiblePaths=-/dev/uinput)")}
 
 
 def probe_dirs():
@@ -112,6 +116,9 @@ def main():
                 except OSError as e:
                     print(f"probe: could not remove {d}: {e}", file=sys.stderr)
     under = {name: result for _, name, result in hard}
+    required = MUST_BE_DENIED.get(a.unit, ())
+    if missing := set(required) - {name for _, name, _ in base}:
+        sys.exit(f"probe: no such probe in inside.py: {', '.join(sorted(missing))}")
     rows, broken, weak = [], [], []
     for section, name, b in base:
         h = under.get(name, "(no answer)")
@@ -119,7 +126,7 @@ def main():
             verdict = "kept" if h.startswith("allowed") else ("not available either way" if not b.startswith("allowed") else "BROKEN")
             if verdict == "BROKEN":
                 broken.append(name)
-        elif a.unit in STRICT_UNITS and not h.startswith("denied") and name not in MAY_BE_ALLOWED:
+        elif (a.unit in STRICT_UNITS and name not in MAY_BE_ALLOWED or name in required) and not h.startswith("denied"):
             verdict = "ALLOWED UNDER THE UNIT"
             weak.append(name)
         elif h.startswith("denied") and b.startswith("allowed"):

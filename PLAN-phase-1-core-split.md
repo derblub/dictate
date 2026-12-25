@@ -1905,9 +1905,8 @@ Two pull requests: fixes (this section's first list), then the download of the P
   `IPAddressDeny=any` is in the unit as planned but has no effect in a user manager; `RestrictAddressFamilies=AF_UNIX` closes the network. Two places that the plan
   did not name have to stay writable: the folder of the models (marker of a killed fp32 start) and the state folder of the palette (move of an old
   `frecency.json`). The CUDA driver gets its cache below `~/.cache/dictate`. `dictate-diagnose.service` keeps its options and has its own pinned list now.
-  A PulseAudio server over TCP and settings that are a link into another folder need a drop-in. The session bus, the sockets of
-  the user manager and the system bus are closed for the daemon, which uses none (`InaccessiblePaths=`; `probe.py dictate` tries to start a program over them).
-  **Open:** niri's IPC socket is still in reach of it. **13b** (packaging) is not started.
+  A PulseAudio server over TCP and settings that are a link into another folder need a drop-in. System services
+  and input devices that a program does not use are closed in all units but the one of the diagnosis (`InaccessiblePaths=`, probes in `inside.py`). **13b** (packaging) is not started.
 
 ### Block 14: Phase 1 acceptance
 
