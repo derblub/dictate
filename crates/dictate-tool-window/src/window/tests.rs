@@ -294,7 +294,8 @@ fn a_key_behind_a_path_is_given_away_nowhere() {
             vec![vec![paste()], vec![all()], vec![Event::Copy], vec![Event::Cut], vec![ctrl(Key::Z)], vec![], vec![ctrl(Key::Y)], vec![ctrl(Key::Z)]],
         ),
         ("all in one frame", vec![vec![paste(), all(), Event::Copy, Event::Cut], vec![ctrl(Key::Z)], vec![]]),
-        ("from the input method", vec![vec![write(), all(), Event::Cut], vec![]]),
+        ("from the input method", vec![vec![write()], vec![all()], vec![Event::Cut]]),
+        ("from the input method in one frame", vec![vec![write(), all(), Event::Cut], vec![]]),
         ("behind a space", vec![vec![Event::Text(" ".into()), paste()], vec![all()], vec![Event::Copy]]),
         ("before the path", vec![vec![key(Key::Home)], vec![key(Key::ArrowRight)], vec![paste()], vec![all()], vec![Event::Copy]]),
     ];
@@ -305,7 +306,7 @@ fn a_key_behind_a_path_is_given_away_nowhere() {
         let mut w = Window::open(&mut s);
         w.click(&mut s);
         w.frame(&mut s, vec![key(Key::End)]);
-        let mut arrived = way == "all in one frame" || way == "from the input method";
+        let mut arrived = way.ends_with("in one frame");
         for (i, events) in frames.into_iter().enumerate() {
             w.frame(&mut s, events);
             arrived |= s.form.api_key_file.contains(KEY) && s.form.api_key_file.starts_with('/') && s.form.api_key_file.contains("run/openai");

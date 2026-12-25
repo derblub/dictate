@@ -61,6 +61,7 @@ All notable changes to this project are documented here. The format follows
 - An API key typed or pasted into the field "API key file" of a settings window is shown as dots, is not saved and leaves the field
   when you click Apply. Cut, copy and undo give it to neither the clipboard nor the selection for the middle mouse button.
   This also holds for a key pasted behind the path that stands there, if it begins like the keys of a known provider.
+- The secret filter of the text actions and the settings windows know the new keys of Google, which begin with `AQ.`.
 - A key in the place of an AI model is refused with a message and no longer sent to the server. If you have saved one there, make a
   new key.
 - An address of an AI server with `?` or `#` is refused, it can carry a key and never worked. One that an older version has saved

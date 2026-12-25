@@ -80,7 +80,8 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   mode, or the model of the tool), the window leaves it out, says so without showing it, and Apply writes the new file without
   it. `config.toml` stays as it is, so the key has to be taken out there by hand.
 - What cannot be told from a right entry: a key without a known beginning (Mistral, an own server) behind `/` or `~/` or in the
-  field "Model", and the first or last characters of a key alone, as while it is typed behind a path or deleted.
+  field "Model", the first or last characters of a key alone, as while it is typed behind a path or deleted, and a key of small
+  letters and digits behind a folder or file named `ta`, `ma`, `de`, `di` or `ri`, which looks like `disk-…` or `task-…`.
 - With these exceptions the field of the key file gives a key to neither the clipboard nor PRIMARY, and undo does not bring it
   back. A path can be copied.
 - After saving `ai.toml` the window sends `reload` to dictation, which reads the mode names and limits only then. It opens a

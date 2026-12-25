@@ -173,14 +173,15 @@ fn length_budget_comes_after_the_guard_and_the_prompt() {
     assert!(PROMPT_REFINE.contains("limit for your answer comes at the end"));
 }
 
-/// Invented keys in the forms of the providers: Anthropic, OpenAI (old and new), OpenRouter, DeepSeek, Google, Groq, xAI, Hugging Face
-const KEYS: [&str; 9] = [
+/// Invented keys in the forms of the providers: Anthropic, OpenAI (old and new), OpenRouter, DeepSeek, Google (old and new), Groq, xAI, Hugging Face
+const KEYS: [&str; 10] = [
     concat!("sk", "-ant-api03-Zz9xW8vU7tS6rQ5pO4nM3lK2jI1h-G0fE9dC8bA7_zY6xW5vU4tS3-AA"),
     concat!("sk", "-PRIVATEa1B2c3D4e5F6g7H8i9J0kKlLmMnNoOpPqQrRsS"),
     concat!("sk", "-proj-Zz9xW8vU7tS6rQ5pO4nM3lK2_jI1hG0fE9dC8bA7zY6xW5-vU4tS3"),
     concat!("sk", "-or-v1-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
     concat!("sk", "-0123456789abcdef0123456789abcdef"),
     concat!("AI", "zaSyZz9xW8vU7tS6rQ5pO4nM3lK2jI1hG0fE9"),
+    concat!("A", "Q.Zz9xW8vU7tS6rQ5pO4nM3lK2_jI1hG0fE9dC8bA7zY6xW5-vU4tS3"),
     concat!("gs", "k_Zz9xW8vU7tS6rQ5pO4nM3lK2jI1hG0fE9dC8bA7zY6xW5vU4tS3r"),
     concat!("xa", "i-Zz9xW8vU7tS6rQ5pO4nM3lK2jI1hG0fE9dC8bA7zY6xW5vU4tS3r"),
     concat!("h", "f_ZzYyXxWwVvUuTtSsRrQqPpOoNnMmLlKkJj"),
@@ -194,6 +195,8 @@ fn a_key_next_to_a_path_is_no_path() {
         for with in [
             format!("/run/openai{key}"),
             format!("~/.config/openai/key{key}"),
+            format!("~/keys/claude{key}"),
+            format!("~/secrets/data{key}"),
             format!("/run/openai {key}"),
             format!("/run/secrets/{key}"),
             format!("~/{key}"),
@@ -239,6 +242,11 @@ fn names_that_only_resemble_a_key_are_paths() {
         "/mnt/disk-WD40EFRX68N32N0WCC7K0AB1234/key",
         "/run/media/x/0f3b5c1e-7a2d-4d7b-9f63-2b1c0d9e8f7a/key",
         "/nix/store/0c1b2a3d4f5g6h7i8j9k0l1m2n3p4q5r-openai-key",
+        "/home/x/FAQ.md",
+        "/home/x/FAQ.iPhone15ProMax-Handbuch-2026.pdf",
+        "/home/x/NASDAQ.Report2026Q4Final-Entwurf.xlsx",
+        "/home/x/AQ.Backup20261224.key",
+        "/home/x/AQ.0123456789abcdef0123456789abcdef.key",
         "/home/x/.ssh/id_ed25519_sk-laptop-2026-12-24",
         "/home/x/Schlüssel für die KI/anthropic.key",
     ]
@@ -278,6 +286,7 @@ fn a_key_is_no_model() {
             "hf.co/x/multitask-bert-base-uncased-2024",
             "meta-llama/llama-4-scout-17b-16e-instruct",
             "accounts/x/models/disk-0123456789abcdef0123",
+            "hf.co/x/FAQ.iPhone15ProMax-7b-instruct-2026",
             "ft:gpt-4o-mini-2024-07-18:x::AbCdEfGh12",
         ] {
             if matches!(cfg.check_model(model), Err(m) | Ok(Some(m)) if m.contains("API key")) {
