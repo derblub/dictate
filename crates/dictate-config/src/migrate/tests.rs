@@ -201,45 +201,43 @@ fn a_key_never_gets_into_a_new_file() {
     hidden(&dir, &format!("{:?}", plan.notes()));
 }
 
+/// Nobody knows what an unknown setting holds: a password under a misspelled name looks like any other word. So nothing of it is
+/// taken over, neither its value nor its name, and the section and the line say where it stands in `config.toml`.
 #[test]
-fn an_unknown_setting_is_kept_as_a_comment_and_reported() {
+fn an_unknown_setting_is_reported_and_never_taken_over() {
     let old = format!(
-        "threads = 3\nmargin = 5\n[overlay]\nshadow = \"soft\"\n[ai]\nprovider = \"anthropic\"\napi_key = \"PRIVATE\"\n[palette]\nproject_depth = 1\nrecent = [1, 2]\n\
-         [[profiles]]\nname = \"mail\"\ncolour = \"red\"\n[later]\na = true\n[diagnose]\nid = \"PRIVATE0123456789abcdef\"\n{KEY} = 1\n"
+        "threads = 3\nmargin = 5\n[overlay]\nshadow = \"PRIVATE\"\n[ai]\nprovider = \"anthropic\"\nadress = \"https://me:PRIVATE@ai.example/v1\"\n[palette]\nproject_depth = 1\n\
+         pwd = \"PRIVATE\"\nPRIVATE = 1\nmore.PRIVATE = [1, 2]\n[[profiles]]\nname = \"mail\"\n[[profiles]]\nname = \"chat\"\ncolour = \"PRIVATE\"\n[diagnose]\nid = 4711\n{KEY} = 1\n"
     );
     let (dir, path) = with("unknown", &old);
     // no program reads such a file, and the message of the migration does not stop there
     assert!(Config::load(Some(&path)).is_err());
     let plan = Plan::new(&path).unwrap();
-    for (file, comment) in [
-        (File::Dictate, "#   margin = 5\n"),
-        (File::Dictate, "#   [overlay] shadow = \"soft\"\n"),
-        (File::Dictate, "#   [profiles.…] colour = \"red\"\n"),
-        (File::Dictate, "#   later = { a = true }\n"),
-        (File::Palette, "#   recent = [1, 2]\n"),
-    ] {
-        let text = text_of(&plan, file);
-        let comment = if file == File::Palette { comment.replace("#   ", "#   [palette] ") } else { comment.into() };
-        assert!(text.contains("# From config.toml, unknown to this version of dictate:\n") && text.contains(&comment), "{comment}: {text}");
-    }
     let notes = plan.notes().join("\n");
-    for note in [
-        "A setting at the top level (line 2) is unknown to this version of dictate. It goes to dictate.toml as a comment.",
-        "A setting in [overlay] (line 4) is unknown",
-        "A setting in [ai] (line 7) is unknown to this version of dictate. It is not taken over, because it may be a secret.",
-        "A setting in [palette] (line 10) is unknown to this version of dictate. It goes to palette.toml as a comment.",
-        "A setting in [diagnose] (line 17) is unknown to this version of dictate. It is not taken over",
-        "A setting in [diagnose] (line 18) is unknown to this version of dictate. It is not taken over",
+    for (place, line) in [
+        ("at the top level", 2),
+        ("in [overlay]", 4),
+        ("in [ai]", 7),
+        ("in [palette]", 10),
+        ("in [palette]", 11),
+        ("in [palette]", 12),
+        ("in [profiles.…]", 17),
+        ("in [diagnose]", 19),
+        ("in [diagnose]", 20),
     ] {
-        assert!(notes.contains(note), "{note}: {notes}");
+        let note = format!("A setting {place} (line {line}) is unknown to this version of dictate and is not taken over. It still stands in config.toml.");
+        assert!(notes.contains(&note), "{note}: {notes}");
+        assert!(old.lines().nth(line - 1).is_some_and(|l| ["margin", "PRIVATE", "4711"].iter().any(|w| l.contains(w))), "line {line} is the one");
     }
+    assert_eq!(notes.matches("is unknown").count(), 9, "{notes}");
+    let shown = format!("{notes}{:?}", plan.files().collect::<Vec<_>>());
     plan.apply().unwrap();
-    let c = split_config(&path);
-    assert_eq!((c.threads, c.palette.project_depth, c.profiles[0].name.as_str(), c.ai.provider.as_str()), (3, 1, "mail", "anthropic"));
-    for (name, text) in listing(&dir) {
-        assert!(name.starts_with("config.toml") && name != "config.toml.migration" || !text.contains("PRIVATE"), "{name}: {text}");
+    for (name, text) in listing(&dir).into_iter().chain([("what the user reads".into(), shown)]) {
+        let copy_of_old = name == "config.toml" || name.starts_with("config.toml.bak-");
+        assert!(copy_of_old || !["PRIVATE", "4711", "margin", "colour", "me:"].iter().any(|w| text.contains(w)), "{name}: {text}");
     }
-    assert!(!notes.contains("PRIVATE"));
+    let c = split_config(&path);
+    assert_eq!((c.threads, c.palette.project_depth, c.profiles.len(), c.ai.provider.as_str()), (3, 1, 2, "anthropic"));
     // the forms that only a file has are no unknown settings
     for text in ["trailing_space = false\nmargin = 1\n", "margin = 1\n[ai]\nremoved_modes = [\"email\"]\n", "margin = 1\n[overlay]\ntransparency = \"argb\"\n"]
     {
@@ -248,6 +246,66 @@ fn an_unknown_setting_is_kept_as_a_comment_and_reported() {
         std::fs::write(&path, text).unwrap();
         let notes = Plan::new(&path).unwrap().notes().join("\n");
         assert_eq!(notes.matches("is unknown").count(), 1, "{text}: {notes}");
+    }
+}
+
+/// `secret = "block"` instead of `secrets`: no program starts with it, so the user learns that the protection does not hold. After
+/// a split that only mentions it, everything would start, without the protection.
+#[test]
+fn a_misspelled_protection_stops_the_split() {
+    for (old, place) in [
+        ("[actions]\nsecret = \"block\"\n", "in [actions] (line 2)"),
+        ("[features]\nactions = true\nhistroy = false\n", "in [features] (line 3)"),
+        ("[history]\nretention = 1\n", "in [history] (line 2)"),
+        ("features.histroy = false\n", "in [features] (line 1)"),
+        ("actions = { secret = \"block\" }\n", "in [actions] (line 1)"),
+        // the name of the section itself
+        ("threads = 3\n[action]\nsecrets = \"block\"\n", "at the top level (line 2)"),
+        ("[[historie]]\nretention_days = 1\n", "at the top level (line 1)"),
+    ] {
+        let (dir, path) = with("misspelled", old);
+        assert!(Config::load(Some(&path)).is_err(), "{old}");
+        let e = Plan::new(&path).unwrap_err();
+        assert!(e.contains("cannot be split yet, nothing is written:\n") && e.contains(&format!("- a setting {place} is unknown")), "{e}");
+        assert!(e.contains("protects you") && !e.contains("block") && e.lines().count() == 2, "{e}");
+        assert_eq!(listing(&dir).len(), 1);
+    }
+    // in a section with a file of its own that is there already it does not matter any more
+    let (dir, path) = with("misspelled-kept", "threads = 3\n[actions]\nsecret = \"block\"\n");
+    std::fs::write(dir.join("actions.toml"), "schema_version = 2\nsecrets = \"block\"\n").unwrap();
+    assert!(Plan::new(&path).unwrap().apply().unwrap().is_some());
+    assert_eq!(split_config(&path).actions.secrets, "block");
+}
+
+/// What only may be a secret is taken over, because the setting would not work without it. The user learns of it, and the
+/// preview does not show it.
+#[test]
+fn what_may_be_a_secret_is_named_and_not_shown() {
+    for (old, field, file) in [
+        ("[palette]\nweb_search_url = \"https://search.example/?token=PRIVATE&q={query}\"\n", "palette.web_search_url (line 2)", File::Palette),
+        ("[palette]\nweb_search_url = \"https://search.example/s?q={query}#session_id=PRIVATE\"\n", "palette.web_search_url (line 2)", File::Palette),
+        ("[palette]\nweb_search_url = \"https://search.example/PRIVATE0a1b2c3d4e5f6a7b/?q={query}\"\n", "palette.web_search_url (line 2)", File::Palette),
+        ("[ai]\nprovider = \"openai\"\nmodel = \"PRIVATE0a1b2c3d4e5f6a7b8c9d\"\n", "ai.model (line 3)", File::Ai),
+        ("[ai.mode_models]\nclean = \"PRIVATE0a1b2c3d4e5f6a7b8c9d\"\n", "ai.mode_models (line 2)", File::Ai),
+        ("[actions]\nmodel = \"PRIVATE0a1b2c3d4e5f6a7b8c9d\"\n", "actions.model (line 2)", File::Actions),
+        ("[diagnose]\nmodel = \"PRIVATE0a1b2c3d4e5f6a7b8c9d\"\n", "diagnose.model (line 2)", File::Diagnose),
+    ] {
+        let (_dir, path) = with("maybe", old);
+        let plan = Plan::new(&path).unwrap();
+        let said = format!("{:?} {:?}", plan.notes(), plan.files().collect::<Vec<_>>());
+        assert!(said.contains(&format!("{field} may be a secret. It is taken over into {}", file.name())), "{said}");
+        assert!(!said.contains("PRIVATE") && said.contains(HIDDEN), "{said}");
+        assert!(text_of(&plan, file).contains("PRIVATE"), "the setting itself stays");
+    }
+    for harmless in [
+        "[palette]\nweb_search_url = \"https://www.example.com/search?hl=de&q={query}&source=keyboard\"\n",
+        "[ai]\nmodel = \"claude-haiku-4-5-20251001\"\n",
+        "[ai]\nmodel = \"hf.co/bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M\"\n",
+    ] {
+        let (_dir, path) = with("no-secret", harmless);
+        let plan = Plan::new(&path).unwrap();
+        assert!(!plan.notes().join("\n").contains("may be a secret"), "{harmless}: {:?}", plan.notes());
+        assert!(!format!("{:?}", plan.files().collect::<Vec<_>>()).contains(HIDDEN));
     }
 }
 
@@ -277,4 +335,36 @@ fn what_cannot_be_split_says_why_and_writes_nothing() {
     Plan::new(&path).unwrap().apply().unwrap();
     std::fs::remove_file(dir.join("diagnose.toml")).unwrap();
     assert!(Plan::new(&path).unwrap_err().contains("diagnose.toml is missing. Put it back"));
+}
+
+/// Dictation saves while the split is running: it waits, and what the user has changed lands in the file that counts from then
+/// on. It must not be written to the old file, which no program reads any more.
+#[test]
+fn a_save_during_the_split_is_not_lost() {
+    for whole in [false, true] {
+        let (_dir, path) = with("save-meanwhile", "threads = 3\n");
+        let set = ConfigSet::of(&path);
+        let before = Config::load(Some(&path)).unwrap();
+        // the split has compared the old file and is about to write the last new one
+        let split = set.lock_old().unwrap();
+        let saver = std::thread::spawn({
+            let (path, before) = (path.clone(), before.clone());
+            move || {
+                let mut now = before.clone();
+                now.threads = 4;
+                if whole {
+                    now.save(&path).map(|()| now)
+                } else {
+                    now.save_changes(&before, &path)
+                }
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "threads = 3\n", "the save waits");
+        std::fs::write(path.with_file_name("dictate.toml"), "schema_version = 2\nthreads = 3\n").unwrap();
+        drop(split);
+        assert_eq!(saver.join().unwrap().unwrap().threads, 4);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "threads = 3\n");
+        assert_eq!(Config::load(Some(&path)).unwrap().threads, 4, "whole: {whole}");
+    }
 }

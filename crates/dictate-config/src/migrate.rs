@@ -43,7 +43,7 @@ use toml::{Table, Value};
 const FILES: [File; 5] = [File::Ai, File::Actions, File::Palette, File::Diagnose, File::Dictate];
 
 /// What the preview shows in the place of the path of the key file, as no message names that path.
-const HIDDEN_PATH: &str = "(as in config.toml, not shown here)";
+const HIDDEN: &str = "(as in config.toml, not shown here)";
 
 /// Whether there is an old file `path` with a section that has no file of its own yet. Looks at names only.
 pub fn is_possible(path: &Path) -> bool {
@@ -134,7 +134,7 @@ impl Plan {
             let text = |t: &Table| Ok::<_, String>(format!("schema_version = {SCHEMA_VERSION}\n{}{}", as_text(t)?, comments(&unknown, file)));
             plan.files.push(Planned { file, text: text(&table)? });
             if let Some(p) = table.get_mut("api_key_file").filter(|p| file == File::Ai && p.as_str() != Some("")) {
-                *p = HIDDEN_PATH.into();
+                *p = HIDDEN.into();
             }
             plan.shown.push(text(&table)?);
         }

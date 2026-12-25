@@ -516,6 +516,8 @@ fn a_written_file_of_a_tool_that_is_gone_stops_the_tool() {
 thread_local! {
     /// After how many more points ([`point`]) the program is interrupted
     static STOP_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// The configuration whose old file has to be locked at the interruption. Taken if it is
+    static BUSY_OLD: std::cell::Cell<Option<ConfigSet>> = const { std::cell::Cell::new(None) };
 }
 
 /// Called by the writer between two steps. The panic stands for a kill: nothing after it runs but the release of the locks.
@@ -523,6 +525,7 @@ pub(crate) fn point(after: &str) {
     match STOP_AFTER.get() {
         Some(0) => {
             STOP_AFTER.set(None);
+            BUSY_OLD.set(BUSY_OLD.take().filter(|s| s.lock_old_within(Duration::ZERO).is_ok()));
             std::panic::panic_any(format!("interrupted after {after}"));
         }
         n => STOP_AFTER.set(n.map(|n| n - 1)),
@@ -728,6 +731,29 @@ fn a_split_replaces_nothing_that_came_in_between() {
     assert_eq!(s.apply_split(OLD, &planned(&s)).unwrap().unwrap().written.len(), 4);
     s.undo_split().unwrap().unwrap();
     assert_eq!(listing(&d), before);
+}
+
+/// From the comparison with the old file to the last new one nobody can write the old file ([`ConfigSet::lock_old`]), and nothing
+/// but the split makes a file for that: an installation that is never split keeps its folder as it is.
+#[test]
+fn the_old_file_is_locked_while_it_is_split() {
+    let (d, s) = set("locked-old", Some(OLD));
+    drop(s.lock_old().unwrap().unwrap());
+    assert_eq!(listing(&d).len(), 1, "no lock file");
+    let held = s.lock_old().unwrap();
+    assert!(s.lock_old_within(Duration::from_millis(50)).unwrap_err().contains("config.toml is being saved by another program"));
+    drop(held);
+    for (n, undo) in [(1, false), (4, false), (1, true)] {
+        if undo {
+            s.apply_split(OLD, &planned(&s)).unwrap();
+        }
+        BUSY_OLD.set(Some(s.clone()));
+        let done = interrupted(n, || if undo { s.undo_split().map(drop) } else { s.apply_split(OLD, &planned(&s)).map(drop) });
+        assert!(done.is_none() && BUSY_OLD.take().is_none(), "step {n}, undo {undo}: the old file could be written");
+    }
+    // a file of another name is never split, and one in a folder that is not there yet neither
+    assert!(ConfigSet::of(&d.join("mine.toml")).lock_old().unwrap().is_none());
+    assert!(ConfigSet::of(&d.join("none/config.toml")).lock_old().unwrap().is_none());
 }
 
 const LIMITED: &str = "DICTATE_CONFIG_FILES_TEST_LIMITED";
