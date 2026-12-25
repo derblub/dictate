@@ -13,7 +13,7 @@ BIN=$1
 source "$(dirname "$0")/lib.sh"
 PFX=${2:-${DICTATE_TEST_ROOT:-}/logs/v2b-pp}
 gui_up || exit 1
-for p in general audio model recognition overlay voice vocabulary profiles ai actions palette diagnose history about; do
+for p in general audio model recognition overlay voice vocabulary profiles ai tools palette diagnose history about; do
   if gui_start -- "$BIN" --page "$p"; then
     gshot "$PFX-$p.png"
     gscroll 15

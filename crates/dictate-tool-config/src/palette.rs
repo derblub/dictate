@@ -26,7 +26,7 @@
 
 //! The sections of the configuration file of dictation that the palette reads, read-only and again for every request
 //! (so a change applies at once): `[palette]`, the one switch `[diagnose] enabled` (the intent `diagnose` is offered only then) and
-//! `[ai]` through [`dictate_ai::ai_section`], the reader that `dictate-text` and `dictate-actions` use too.
+//! `[ai]` through [`dictate_ai_config::ai_section`], the reader that `dictate-text` and `dictate-actions` use too.
 //!
 //! The types are this program's own, so it does not link the configuration of dictation (plan block 9, proposal 2).
 //! Defaults, bounds and messages are those of `dictate-config`; a test of the root package
@@ -34,7 +34,7 @@
 //! of the file are not read (of `[diagnose]` only `enabled`). Errors name the field; they never quote a key, an endpoint
 //! or a value of the wrong type.
 
-use dictate_ai::{AiCfg, LineOf};
+use dictate_ai_config::{AiCfg, LineOf};
 use dictate_config_files::{ConfigSet, Reader};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -81,7 +81,7 @@ pub struct DiagnoseCfg {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PaletteCfg {
-    /// Off = every `pal_*` request is answered with [`crate::DISABLED`]; nothing is read or remembered
+    /// Off = every `pal_*` request is answered with `dictate_palette::DISABLED`; nothing is read or remembered
     pub enabled: bool,
     /// Roots below which Git repositories are searched as projects (absolute, a leading `~` stands for the home
     /// directory); empty = no projects
@@ -253,8 +253,8 @@ impl Config {
         let section = |key: &str| doc.get(key).map(serde_json::to_value).transpose().map_err(|e| format!("{key}: {e}"));
         // the order of dictation: the types of the sections first, then the checks, `[ai]` before `[palette]`
         let (palette, diagnose) =
-            (dictate_ai::section("palette", section("palette")?, line_of)?, dictate_ai::section("diagnose", section("diagnose")?, line_of)?);
-        let c = Config { palette, diagnose, ai: dictate_ai::ai_section(section("ai")?, line_of)? };
+            (dictate_ai_config::section("palette", section("palette")?, line_of)?, dictate_ai_config::section("diagnose", section("diagnose")?, line_of)?);
+        let c = Config { palette, diagnose, ai: dictate_ai_config::ai_section(section("ai")?, line_of)? };
         c.check()?;
         Ok(c)
     }

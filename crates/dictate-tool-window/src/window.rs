@@ -27,9 +27,11 @@
 //! The frame of a settings window: it reads the files, follows them while they change, saves, and shows what is unsaved and
 //! what is in conflict. The parts with a decision in them ([`State`]) work without a window.
 
-use crate::file::{self, Known, SaveError, WATCHED};
+use crate::file::{self, Files, Known, SaveError};
 use crate::form::{Form, Unit};
 use crate::net::{Msg, Net};
+use crate::own::{Own, Page};
+use crate::parts::note;
 use crate::{ai_page, Tool};
 use dictate_ai_config::is_key_path;
 use dictate_config_files::{ConfigSet, File, OLD_NAME};
@@ -59,9 +61,64 @@ pub struct Requests {
     pub test: bool,
 }
 
+/// The page in view, for a tool that has one of its own beside the AI settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tab {
+    Own,
+    Ai,
+}
+
+/// A file that is not there any more.
+#[derive(Clone, Debug, Default)]
+pub struct Lost {
+    /// What the programs do now. The window keeps what it shows, and saving writes all of it to a new file.
+    pub why: Option<String>,
+    /// The window has read the file or has shown that it is lost. Without the file it is lost from then on, also without the mark
+    /// of a program ([`ConfigSet::lost`]): the old section is still not what the user had.
+    seen: bool,
+    /// What the window shows are the defaults, because the settings were lost before it opened
+    defaults: bool,
+}
+
+impl Lost {
+    /// `marked`: the files that were lost when they were read. `then_use`: who goes back to the old section without the mark.
+    fn look(&mut self, set: &ConfigSet, file: File, marked: &[File], loaded: bool, then_use: &str) {
+        let (there, marked) = (set.has(file), marked.contains(&file));
+        self.seen |= there || marked;
+        let path = set.path(file).unwrap_or_default();
+        let path = path.display();
+        self.why = if marked {
+            let off = if file == File::Ai { "AI is off: " } else { "" };
+            Some(format!("{off}{path} is missing"))
+        } else if self.seen && !there {
+            Some(format!("{path} is gone, {then_use} the section [{}] of {OLD_NAME} instead", file.section().unwrap_or_default()))
+        } else {
+            None
+        };
+        self.defaults = self.why.is_some() && (self.defaults || !loaded);
+    }
+
+    fn notice(&self, file: File) -> Option<String> {
+        let defaults = if self.defaults { " These are the defaults, not your former settings." } else { "" };
+        let m = self.why.as_ref()?;
+        Some(format!("{m}. Put it back, or click Apply. Apply writes what this window shows to a new {}.{defaults}", file.name()))
+    }
+
+    fn known(&self, stray_key: bool) -> Known {
+        match (&self.why, self.seen) {
+            (Some(_), _) => Known::Lost,
+            (None, true) => Known::There,
+            (None, false) if stray_key => Known::StrayKey,
+            (None, false) => Known::Missing,
+        }
+    }
+}
+
 /// The settings of one window: the state of the files as last seen, what the user has made of it, and where the two collide.
 pub struct State {
     pub tool: Tool,
+    pub own: Option<Box<dyn Own>>,
+    pub tab: Tab,
     pub set: ConfigSet,
     pub base: Form,
     pub form: Form,
@@ -69,15 +126,13 @@ pub struct State {
     pub others: Vec<file::Other>,
     /// Why the files cannot be read now. What the user has typed stays, saving waits until they can.
     pub unreadable: Option<String>,
-    /// `ai.toml` was there and is gone: what the programs do now. The window keeps what it shows, and saving writes all of it to
-    /// a new file.
-    pub lost: Option<String>,
-    /// The window has read `ai.toml` or has shown that it is lost. Without the file it is lost from then on, also without the mark
-    /// of a program ([`ConfigSet::lost`]).
-    seen_file: bool,
+    /// `ai.toml`
+    pub lost: Lost,
+    /// The file of the tool
+    pub lost_own: Lost,
+    /// The files whose old section has an API key in the place of a model ([`file::Disk::stray_key`])
+    pub stray_key: Vec<File>,
     loaded: bool,
-    /// What the window shows are the defaults, because the settings were lost before it opened
-    defaults: bool,
     /// Field and message of the last refused save
     error: Option<(String, String)>,
     pub status: Status,
@@ -87,18 +142,21 @@ pub struct State {
 
 impl State {
     pub fn new(tool: Tool, set: ConfigSet) -> State {
+        let own = tool.own.map(|page| page());
         let mut s = State {
             tool,
+            tab: if own.is_some() { Tab::Own } else { Tab::Ai },
+            own,
             set,
             base: Form::default(),
             form: Form::default(),
             conflicts: BTreeSet::new(),
             others: Vec::new(),
             unreadable: None,
-            lost: None,
-            seen_file: false,
+            lost: Lost::default(),
+            lost_own: Lost::default(),
+            stray_key: Vec::new(),
             loaded: false,
-            defaults: false,
             error: None,
             status: Status::None,
             models: Err(String::new()),
@@ -110,26 +168,26 @@ impl State {
 
     /// Reads the files again. What the user has not touched follows them, the rest stays as typed ([`Form::follow`]).
     pub fn read(&mut self) {
-        match file::load(&self.set, self.tool.file) {
+        match file::load(&self.set, self.tool.file, self.own.as_deref_mut()) {
             Err(e) => self.unreadable = Some(e),
             Ok(mut disk) => {
                 self.unreadable = None;
-                // a loss that was shown counts too: when its mark goes, the old section is still not what the user had
-                self.seen_file |= self.set.has(File::Ai) || disk.lost.is_some();
-                let path = self.set.path(File::Ai).unwrap_or_default();
-                self.lost = if disk.lost.is_some() {
-                    Some(format!("AI is off: {} is missing", path.display()))
-                } else if self.seen_file && !self.set.has(File::Ai) {
-                    Some(format!("{} is gone, the programs use the section [ai] of {OLD_NAME} instead", path.display()))
-                } else {
-                    None
-                };
-                self.defaults = self.lost.is_some() && (self.defaults || !self.loaded);
-                if self.lost.is_some() && self.loaded {
+                let own = self.tool.file;
+                self.lost.look(&self.set, File::Ai, &disk.lost, self.loaded, "the programs use");
+                if own.section().is_some() {
+                    self.lost_own.look(&self.set, own, &disk.lost, self.loaded, &format!("{} uses", self.tool.program));
+                }
+                self.stray_key = disk.stray_key;
+                self.stray_key.retain(|f| if *f == own { self.lost_own.why.is_none() } else { self.lost.why.is_none() });
+                if self.loaded {
                     // the defaults are no decision of anybody: they replace nothing that the window shows
-                    let mut shown = self.base.clone();
-                    shown.take(&disk.form, &Unit::OwnModel);
-                    disk.form = shown;
+                    if self.lost.why.is_some() {
+                        let own = std::mem::replace(&mut disk.form, self.base.clone());
+                        (disk.form.own, disk.form.own_model) = (own.own, own.own_model);
+                    }
+                    if self.lost_own.why.is_some() {
+                        (disk.form.own, disk.form.own_model) = (self.base.own.clone(), self.base.own_model.clone());
+                    }
                 }
                 self.others = disk.others;
                 if self.loaded {
@@ -141,22 +199,44 @@ impl State {
                 self.base = disk.form;
             }
         }
-        if (self.unreadable.is_some() || self.lost.is_some()) && matches!(self.status, Status::Ok(_)) {
+        if (self.unreadable.is_some() || !self.notices().is_empty()) && matches!(self.status, Status::Ok(_)) {
             self.status = Status::None; // "saved" beside the notice would contradict it
         }
     }
 
-    /// What the user reads while `ai.toml` is gone.
-    pub fn notice(&self) -> Option<String> {
-        let defaults = if self.defaults { " These are the defaults, not your former settings." } else { "" };
-        let m = self.lost.as_ref()?;
-        Some(format!("{m}. Put it back, or click Apply. Apply writes what this window shows to a new {}.{defaults}", File::Ai.name()))
+    /// What the user reads about files that are gone, and about keys in the wrong place of the old one.
+    pub fn notices(&self) -> Vec<String> {
+        let gone = [(File::Ai, &self.lost), (self.tool.file, &self.lost_own)].into_iter().filter_map(|(f, l)| l.notice(f));
+        let sections: Vec<String> = self.stray_key.iter().map(|f| format!("[{}]", f.section().unwrap_or_default())).collect();
+        let key = (!sections.is_empty()).then(|| {
+            format!(
+                "In {OLD_NAME} what looks like an API key stands in the place of a model, in {}. It is not taken over. Choose a model if you \
+                 need one and click Apply. {OLD_NAME} stays as it is: remove the key there and make a new one.",
+                sections.join(" and ")
+            )
+        });
+        let address = self.old_address_hidden().then(|| {
+            format!(
+                "In {OLD_NAME} the address in [ai] has a part behind ? or #, which may be a key. It is not taken over, and nothing is sent \
+                 there. Enter an address on the page AI, then remove the key from {OLD_NAME} and make a new one."
+            )
+        });
+        gone.chain(key).chain(address).collect()
+    }
+
+    /// The old section has an address that no new file takes over ([`Form::hidden_address`]).
+    fn old_address_hidden(&self) -> bool {
+        self.base.hidden_address().is_some() && !self.lost.seen
     }
 
     /// Why this configuration cannot be written by a window at all.
     pub fn read_only(&self) -> Option<String> {
         let one = self.set.path(File::Ai).is_none();
-        one.then(|| format!("{} is a single file with every section. Its section [ai] is changed there, not in this window.", self.set.base().display()))
+        let sections = match self.tool.file.section() {
+            Some(s) => format!("Its sections [{s}] and [ai] are"),
+            None => "Its section [ai] is".into(),
+        };
+        one.then(|| format!("{} is a single file with every section. {sections} changed there, not in this window.", self.set.base().display()))
     }
 
     pub fn err(&self, field: &str) -> Option<String> {
@@ -168,7 +248,7 @@ impl State {
     }
 
     pub fn can_save(&self) -> bool {
-        (self.dirty() || self.lost.is_some()) && self.conflicts.is_empty() && self.unreadable.is_none() && self.read_only().is_none()
+        (self.dirty() || !self.notices().is_empty()) && self.conflicts.is_empty() && self.unreadable.is_none() && self.read_only().is_none()
     }
 
     /// Saves and returns the files that were written.
@@ -177,12 +257,9 @@ impl State {
             return Vec::new();
         }
         (self.error, self.status) = (None, Status::None);
-        let known = match (&self.lost, self.seen_file) {
-            (Some(_), _) => Known::Lost,
-            (None, true) => Known::There,
-            (None, false) => Known::Missing,
-        };
-        let (written, result) = file::save(&self.set, self.tool.file, &self.base, &self.form, known);
+        let stray = |f: File| self.stray_key.contains(&f);
+        let known = Files { ai: self.lost.known(stray(File::Ai)), own: self.lost_own.known(stray(self.tool.file)) };
+        let (written, result) = file::save(&self.set, self.tool.file, self.own.as_deref_mut(), &self.base, &self.form, known);
         // also after an error: one file may be written, and after a conflict this shows what has changed
         self.read();
         self.drop_typed_key();
@@ -193,7 +270,10 @@ impl State {
             Err(SaveError::Conflict) => Status::Err(format!("{saved}Not saved: the settings have changed on disk meanwhile.")),
             Err(SaveError::Other(m)) => Status::Err(format!("{saved}Not saved: {m}")),
             Err(SaveError::Field(field, m)) => {
-                let shown = format!("{saved}Not saved: {}: {m}", field.strip_prefix("ai.").unwrap_or(&field));
+                let shown = format!("{saved}Not saved: {}: {m}", field.split_once('.').map_or(field.as_str(), |(_, key)| key));
+                if self.own.is_some() {
+                    self.tab = if field.starts_with("ai.") { Tab::Ai } else { Tab::Own };
+                }
                 self.error = Some((field, m));
                 Status::Err(shown)
             }
@@ -208,7 +288,8 @@ impl State {
             return;
         }
         let (f, b) = (&self.form, &self.base);
-        let same_server = f.preset == b.preset && f.provider == b.provider && f.endpoint.trim() == b.endpoint.trim();
+        let same_server =
+            f.preset == b.preset && f.provider == b.provider && f.endpoint.trim() == b.endpoint.trim() && f.hidden_address() == b.hidden_address();
         (self.form.api_key_file, self.form.key_hidden) = if same_server { (b.api_key_file.clone(), b.key_hidden) } else { (String::new(), false) };
     }
 
@@ -224,6 +305,25 @@ impl State {
             self.form.take(&self.base, unit);
         }
         self.conflicts.remove(unit);
+    }
+
+    /// What a user calls `unit`.
+    pub fn label(&self, unit: &Unit) -> String {
+        match (&self.own, unit) {
+            (Some(own), Unit::Own(key)) => own.name(key),
+            _ => unit.label(),
+        }
+    }
+
+    /// The page in view.
+    pub fn page(&mut self, ui: &mut Ui, ask: &mut Requests) {
+        let Some(own) = self.own.as_mut().filter(|_| self.tab == Tab::Own) else { return ai_page::show(self, ui, ask) };
+        let (ai, form) = (self.form.cfg(), &mut self.form);
+        let mut page = Page { values: &mut form.own, model: &mut form.own_model, ai, models: &self.models, error: self.error.as_ref(), open_ai: false };
+        own.show(ui, &mut page);
+        if page.open_ai {
+            self.tab = Tab::Ai;
+        }
     }
 
     /// Forgets a conflict whose two versions have become equal by typing.
@@ -263,7 +363,7 @@ impl App {
         let theme = theme::Live::start(ctx);
         // before the first read, so that no change falls in between
         let mut paths = vec![set.base().to_path_buf()];
-        paths.extend(WATCHED.into_iter().filter_map(|f| set.path(f)));
+        paths.extend(File::ALL.into_iter().filter_map(|f| set.path(f)));
         let watches = paths
             .iter()
             .map(|p| {
@@ -287,6 +387,19 @@ impl App {
     fn page(&mut self, ui: &mut Ui) {
         logo(ui, 16.0);
         ui.add_space(24.0);
+        if let Some(own) = &self.state.own {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for (tab, label, id) in [(Tab::Own, own.label(), "tab.own"), (Tab::Ai, "AI", "tab.ai")] {
+                    let r = chip(ui, label, self.state.tab == tab);
+                    note(ui, id, &r);
+                    if r.clicked() {
+                        self.state.tab = tab;
+                    }
+                }
+            });
+            ui.add_space(24.0);
+        }
         if let Some(m) = self.state.read_only() {
             ui.add(egui::Label::new(text(m, Size::Body, FontFamily::Proportional, th().error)).wrap());
             ui.add_space(24.0);
@@ -295,7 +408,7 @@ impl App {
             return;
         }
         let mut ask = Requests::default();
-        ai_page::show(&mut self.state, ui, &mut ask);
+        self.state.page(ui, &mut ask);
         if ask.models {
             self.net.models();
         }
@@ -312,9 +425,9 @@ impl App {
     fn bar(&mut self, ui: &mut Ui) {
         hairline(ui);
         ui.add_space(12.0);
-        for m in [self.state.unreadable.clone(), self.state.notice()].into_iter().flatten() {
+        for m in self.state.unreadable.clone().into_iter().chain(self.state.notices()) {
             let r = ui.add(egui::Label::new(text(m, Size::Small, FontFamily::Proportional, th().error)).wrap());
-            layout_log::note(ui, || "notice".into(), &r);
+            note(ui, "notice", &r);
             ui.add_space(12.0);
         }
         if !self.state.conflicts.is_empty() {
@@ -322,7 +435,7 @@ impl App {
             egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
                 for (i, unit) in self.state.conflicts.clone().iter().enumerate() {
                     ui.add_space(8.0);
-                    ui.add(egui::Label::new(small(format!("{}: on disk {}", unit.label(), self.state.base.summary(unit)))).wrap());
+                    ui.add(egui::Label::new(small(format!("{}: on disk {}", self.state.label(unit), self.state.base.summary(unit)))).wrap());
                     ui.horizontal_wrapped(|ui| {
                         for (keep, label, id) in [(true, "Keep mine", "mine"), (false, "Take the one on disk", "disk")] {
                             let r = secondary_button(ui, label);
@@ -338,19 +451,19 @@ impl App {
         }
         if let Status::Err(m) = &self.state.status {
             let r = ui.add(egui::Label::new(text(m, Size::Small, FontFamily::Proportional, th().error)).wrap());
-            layout_log::note(ui, || "status.error".into(), &r);
+            note(ui, "status.error", &r);
             ui.add_space(8.0);
         }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 16.0;
             let apply = primary_button(ui, "Apply", self.state.can_save());
-            layout_log::note(ui, || "apply".into(), &apply);
+            note(ui, "apply", &apply);
             if apply.clicked() {
                 self.save();
             }
             let dirty = self.state.dirty();
             let revert = ui.add_enabled_ui(dirty, |ui| secondary_button(ui, "Revert")).inner;
-            layout_log::note(ui, || "revert".into(), &revert);
+            note(ui, "revert", &revert);
             if revert.clicked() {
                 self.state.revert();
             }
@@ -391,7 +504,8 @@ impl eframe::App for App {
         };
         ui.scope_builder(area("page", full.top() + 24.0, split), |ui| {
             ui.set_clip_rect(ui.max_rect().expand2(vec2(side, 0.0)));
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            // each page keeps its own place
+            egui::ScrollArea::vertical().id_salt(self.state.tab).auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(720.0));
                 self.page(ui);
                 self.show_focus(ui);

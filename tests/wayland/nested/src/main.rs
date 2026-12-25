@@ -136,6 +136,8 @@ fn key(name: &str) -> Option<u32> {
         match c {
             '-' => return Some(12),
             '.' => return Some(52),
+            '/' => return Some(53),
+            ';' => return Some(39),
             _ => {}
         }
     }

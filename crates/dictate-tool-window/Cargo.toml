@@ -10,6 +10,10 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# a window without a screen, for the tests of the programs that bring a page
+testing = []
+
 [dependencies]
 # the types and checks of the AI settings, without the provider client: a window reaches no provider
 dictate-ai-config = { path = "../dictate-ai-config" }

@@ -1,0 +1,136 @@
+// Copyright (C) 2026 Daniel Kurdoghlian
+// Pushing Pixels, Vienna <https://pushingpixels.at>
+//
+// This program is free software; you can redistribute it and/or modify it
+// under the terms of the GNU General Public License as published by the Free
+// Software Foundation; either version 3 of the License, or (at your option)
+// any later version.
+//
+// This program is distributed in the hope that it will be useful, but
+// WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+// or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+// for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, see <https://www.gnu.org/licenses>.
+//
+// Additional permission under GNU GPL version 3 section 7
+//
+// If you modify this Program, or any covered work, by linking or combining
+// it with NVIDIA CUDA (the libraries of the NVIDIA CUDA Toolkit, such as
+// libcudart, libcublas and libcublasLt, and the CUDA driver library libcuda
+// of the NVIDIA driver) (or a modified version of that library), containing
+// parts covered by the terms of the NVIDIA CUDA Toolkit End User License
+// Agreement or the NVIDIA Driver License Agreement, the licensors of this
+// Program grant you additional permission to convey the resulting work.
+
+//! The parts from which the pages of the settings windows are built.
+//!
+//! Every field sits in a scope with a fixed id ([`at`]), so a line that appears above a field (an error, a notice) never
+//! takes the focus away from what the user is typing in.
+
+use dictate_ai_config::{is_key_model, INPUT_GUARD};
+use dictate_egui_kit::{layout_log, theme::*, widgets::*};
+use egui::{FontFamily, Id, Ui, UiBuilder};
+
+/// Widest field; in a narrow window a field is as wide as the window lets it be.
+pub const WIDE: f32 = 520.0;
+
+pub fn at<R>(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope_builder(UiBuilder::new().scope_id(Id::unique(("tool-window", id))), add).inner
+}
+
+pub fn note(ui: &Ui, id: &str, r: &egui::Response) {
+    layout_log::note(ui, || id.into(), r);
+}
+
+pub fn problem(ui: &mut Ui, msg: &str) {
+    ui.add(egui::Label::new(text(msg, Size::Small, FontFamily::Proportional, th().error)).wrap());
+}
+
+pub fn hint(ui: &mut Ui, msg: &str) {
+    ui.add(egui::Label::new(small(msg)).wrap());
+}
+
+/// The model of the AI settings in a text of a page, `empty` when there is none. A key that an older version has saved in its place
+/// is not shown.
+pub fn shown_model<'a>(model: &'a str, empty: &'a str) -> &'a str {
+    match model.trim() {
+        "" => empty,
+        m if is_key_model(m) => "not shown, it looks like an API key",
+        m => m,
+    }
+}
+
+/// Text field for a model, next to it the list of the provider and, with `refresh`, the button that asks for it again.
+pub fn model_field(ui: &mut Ui, id: &str, model: &mut String, empty: &str, list: &Result<Vec<String>, String>, error: bool, refresh: Option<&mut bool>) {
+    at(ui, id, |ui| {
+        // a list does not wrap by itself and would make the page wider than a narrow window
+        let stacked = ui.available_width() < 280.0 + 200.0 + 40.0;
+        ui.horizontal_wrapped(|ui| {
+            let r = text_edit_hint(ui, model, empty, error, 280.0);
+            note(ui, id, &r);
+            if stacked {
+                ui.end_row();
+            }
+            if let Some(list) = list.as_ref().ok().filter(|l| !l.is_empty()) {
+                let options: Vec<(String, String)> = list.iter().map(|m| (m.clone(), m.clone())).collect();
+                let mut pick = String::new();
+                if combo(ui, "pick", &mut pick, &options, 200.0, false) {
+                    *model = pick;
+                }
+            }
+            if let Some(refresh) = refresh {
+                *refresh |= link_button(ui, "Refresh").clicked();
+            }
+        });
+    });
+}
+
+/// The fixed rule in front of every prompt (`INPUT_GUARD`): `what` says what it is for, its wording comes on request.
+pub fn guard_note(ui: &mut Ui, what: &str) {
+    let id = Id::unique("tool-window-guard");
+    let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    hint(ui, what);
+    ui.scope(|ui| {
+        // in line with the text above it
+        ui.spacing_mut().button_padding.x = 0.0;
+        if link_button(ui, if open { "Hide the rule" } else { "Show the rule" }).clicked() {
+            open = !open;
+            ui.data_mut(|d| d.insert_temp(id, open));
+        }
+    });
+    if open {
+        ui.add(egui::Label::new(mono(INPUT_GUARD)).wrap());
+        ui.add_space(8.0);
+    }
+}
+
+/// A list with a small square in front of each line.
+pub fn bullets(ui: &mut Ui, lines: &[&str]) {
+    ui.scope(|ui| {
+        // as high as the text and not as a control, so that the list stands close
+        let row = ui.text_style_height(&egui::TextStyle::Body);
+        ui.spacing_mut().interact_size.y = row;
+        for line in lines {
+            ui.horizontal_top(|ui| {
+                // the square is in the middle of the first line
+                ui.vertical(|ui| {
+                    ui.add_space((row - 6.0) / 2.0);
+                    pixel(ui, 6.0, th().soft);
+                });
+                ui.add(egui::Label::new(secondary(*line)).wrap());
+            });
+        }
+    });
+}
+
+/// A row of a table of keys: the key and what it does.
+pub fn key_row(ui: &mut Ui, key: &str, what: &str) {
+    hairline(ui);
+    ui.horizontal(|ui| {
+        let width = if ui.available_width() < 480.0 { 104.0 } else { 160.0 };
+        cell(ui, egui::vec2(width, 32.0), egui::Layout::left_to_right(egui::Align::Center), |ui| ui.label(mono(key)));
+        ui.add(egui::Label::new(body(what)).wrap());
+    });
+}

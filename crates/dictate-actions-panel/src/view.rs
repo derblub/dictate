@@ -128,7 +128,7 @@ impl PanelUi {
                     g.host
                 ),
                 (TextSource::Selection, false) => {
-                    "Actions are off for selections with secrets (Settings › Actions › Privacy). Select the text without the secret.".to_string()
+                    "Actions are off for selections with secrets (text action settings, Privacy). Select the text without the secret.".to_string()
                 }
             };
             b.append(&label(&why, &["dp-soft"]));
@@ -159,7 +159,7 @@ impl PanelUi {
         }
         self.body.append(&pv);
         if g.actions.is_empty() {
-            self.body.append(&label("No actions configured. Open Settings › Actions.", &["dp-soft"]));
+            self.body.append(&label("No actions configured. Open Settings › Tools › Text actions.", &["dp-soft"]));
         }
         let items = p.items();
         for (replace, head) in [(false, "Answer in this panel"), (true, "Replace the selection")] {

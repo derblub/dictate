@@ -695,6 +695,14 @@ mod tests {
             args.push(label.to_lowercase().split(' ').next().unwrap_or_default().to_string());
         }
         assert!(args.len() >= 12, "could not read the pages from crates/dictate-settings/src/gui/mod.rs: {args:?}");
-        assert_eq!(args, SettingsPage::NAMES, "SettingsPage and gui::Page differ");
+        // settings that have a window of their own: the page Tools leads there under the old name
+        let moved = src.split("const MOVED").nth(1).and_then(|m| m.split_once(" = [")).expect("Page::MOVED").1;
+        let moved = &moved[..moved.find("];").expect("end of Page::MOVED")];
+        args.extend(moved.split("(\"").skip(1).filter_map(|m| m.split('"').next()).map(str::to_string));
+        args.retain(|a| a != "tools");
+        let mut names = SettingsPage::NAMES.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        args.sort();
+        names.sort();
+        assert_eq!(args, names, "SettingsPage and gui::Page differ");
     }
 }

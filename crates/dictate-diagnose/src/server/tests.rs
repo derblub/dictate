@@ -352,6 +352,20 @@ fn a_broken_configuration_ends_a_session_but_starts_nothing() {
     }
 }
 
+/// `diagnose.toml` was written once and is gone while the program runs: nothing is collected with the weaker settings of the old
+/// section, such as `pseudonymize = false`.
+#[test]
+fn a_lost_file_collects_nothing() {
+    let dir = Dir::new();
+    let s = dir.server(ON);
+    assert_eq!(ask(&s, &json!({"cmd": "diag_plan"}))["ok"], true);
+    std::fs::write(dir.0.join("diagnose.toml.lock"), "written\n").unwrap();
+    for req in [json!({"cmd": "diag_plan"}), json!({"cmd": "diag_units"}), json!({"cmd": "diag_collect", "profile": "now"})] {
+        let r = ask(&s, &req);
+        assert!(r["ok"] == false && r["error"].as_str().is_some_and(|e| e.contains("diagnose.toml is missing")), "{r}");
+    }
+}
+
 /// Security review of PR 111: the two requests that only end work are accepted whatever configuration file is named, and
 /// every other one is still refused.
 #[test]

@@ -25,7 +25,7 @@
 // Program grant you additional permission to convey the resulting work.
 
 //! Seite Palette: Befehlspalette (`[palette]`, `PLAN-palette.md`). Server und Schlüssel kommen von der Seite AI, Frist
-//! und Längengrenze von `ask` und `explain_clipboard` von der Seite Actions (Entscheidung: gemeinsam, keine eigenen
+//! und Längengrenze von `ask` und `explain_clipboard` von den Textaktionen (Entscheidung: gemeinsam, keine eigenen
 //! Felder); hier stehen Schalter, Modell, Frist der Absichten, Projektwurzeln, Suchmaschine und die Häufigkeit.
 //! Wurzeln und Suchadresse prüft das Fenster schon beim Tippen mit denselben Funktionen wie `Config::validate`
 //! ([`PaletteCfg::check_root`], [`PaletteCfg::check_search_url`]); beim Speichern meldet der Daemon dasselbe.
@@ -154,7 +154,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let confirm = app.pal_confirm;
     let notice_for = |tag: Tag| app.pal_notice.as_ref().filter(|(t, _)| *t == tag).map(|(_, s)| s.clone());
     let (refresh_notice, clear_notice) = (notice_for(Tag::PalRefresh), notice_for(Tag::PalClear));
-    let (mut open_ai, mut open_actions, mut clear, mut refresh) = (false, false, false, false);
+    let (mut open_ai, mut open_tools, mut clear, mut refresh) = (false, false, false, false);
     let mut set_confirm = None;
 
     let ai = &app.edited.ai;
@@ -206,9 +206,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             number(ui, &mut p.timeout_ms, PALETTE_TIMEOUT_RANGE.0 as u32, PALETTE_TIMEOUT_RANGE.1 as u32, " ms", e);
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label(small("Questions (?) and Explain clipboard keep the timeout and the length limit of the Actions page."));
-            if link_button(ui, "Open the Actions page").clicked() {
-                open_actions = true;
+            ui.label(small("Questions (?) and Explain clipboard keep the timeout and the length limit of the text actions."));
+            if link_button(ui, "Open the page Tools").clicked() {
+                open_tools = true;
             }
         });
     });
@@ -402,8 +402,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     if open_ai {
         app.goto(Page::Ai);
     }
-    if open_actions {
-        app.goto(Page::Actions);
+    if open_tools {
+        app.goto(Page::Tools);
     }
 }
 

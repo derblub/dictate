@@ -61,7 +61,7 @@ pub const OTHER_CONFIG: &str = "refused: dictate-actions reads another configura
 /// Fixed answer when [`MAX_CONNECTIONS`] are open.
 pub const BUSY: &str = "busy: dictate-actions serves too many connections";
 /// `features.actions` is off.
-pub const ACTIONS_OFF: &str = "Text actions are off (Settings › Actions)";
+pub const ACTIONS_OFF: &str = "Text actions are off (Settings › Tools › Text actions)";
 /// `palette.enabled` is off (the sources `clipboard` and `question`); the text of the palette in dictation.
 pub const PALETTE_OFF: &str = "The command palette is off (Settings › Palette)";
 /// An id that is not the one of the current session.
@@ -282,7 +282,7 @@ fn too_long(source: Source, chars: usize, max: usize) -> Value {
         Source::Clipboard => "Clipboard text",
         Source::Question => "Question",
     };
-    field_err(format!("{what} too long: {chars} characters, at most {max} (Settings › Actions)"), "actions.max_chars")
+    field_err(format!("{what} too long: {chars} characters, at most {max} (Settings › Tools › Text actions)"), "actions.max_chars")
 }
 
 /// The kinds for messages: "Private key, GitHub token"

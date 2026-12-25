@@ -223,6 +223,53 @@ fn a_blocked_selection_is_not_kept_for_a_later_run() {
     assert_eq!(grab()["blocked"], false);
 }
 
+/// `actions.toml` was written once and is gone while the program runs: a selection that `block` kept back is refused as a whole,
+/// also with a local server, and not measured by the weaker setting of the old section.
+#[test]
+fn a_lost_file_refuses_every_selection() {
+    let dir = Dir::new();
+    let (url, calls) = no_call_expected();
+    let config = dir.0.join("config.toml");
+    let old = format!("[features]\nactions = true\n[actions]\nsecrets = \"local_only\"\n[ai]\nprovider = \"ollama\"\nendpoint = \"{url}\"\nmodel = \"m1\"\n");
+    std::fs::write(&config, old).unwrap();
+    std::fs::write(dir.0.join("actions.toml"), "schema_version = 2\nenabled = true\nsecrets = \"block\"\n").unwrap();
+    std::fs::write(dir.0.join("actions.toml.lock"), "written\n").unwrap();
+    let a = Actions::new(Options::new(config)).unwrap();
+    let ask = |req: Value| handle(req.to_string().as_bytes(), &a, &|| None);
+    let grab = |text: &str| ask(json!({"cmd": "act_grab", "text": text, "app": "firefox"}));
+    let id = grab("hallo")["id"].clone();
+    std::fs::remove_file(dir.0.join("actions.toml")).unwrap();
+    for r in [grab(&example_secret()), grab("hallo"), ask(json!({"cmd": "act_run", "id": id, "action": "explain"}))] {
+        assert!(r["ok"] == false && r["error"].as_str().is_some_and(|e| e.contains("actions.toml is missing")), "{r}");
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+/// The old address may hold a key, and only `actions.toml` is new: nothing is sent, neither there nor to the provider's own address,
+/// and the answer says why without the key.
+#[test]
+fn an_address_that_may_hold_a_key_sends_nothing() {
+    let dir = Dir::new();
+    let (url, calls) = no_call_expected();
+    let config = dir.0.join("config.toml");
+    std::fs::write(&config, format!("[ai]\nprovider = \"ollama\"\nendpoint = \"{url}/?key=PRIVATE\"\nmodel = \"m1\"\n")).unwrap();
+    std::fs::write(dir.0.join("actions.toml"), "schema_version = 2\nenabled = true\n").unwrap();
+    let a = Actions::new(Options::new(config.clone())).unwrap();
+    let ask = |req: Value| handle(req.to_string().as_bytes(), &a, &|| None);
+    // selected while the address was still right
+    let bad = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, bad.replace("/?key=PRIVATE", "")).unwrap();
+    let grab = json!({"cmd": "act_grab", "text": "hallo", "app": "firefox"});
+    let id = ask(grab.clone())["id"].as_str().unwrap().to_string();
+    std::fs::write(&config, bad).unwrap();
+    for req in [json!({"cmd": "act_run", "id": id, "action": "explain"}), json!({"cmd": "act_run", "id": id, "action": "mode:clean"}), grab] {
+        let r = ask(req);
+        assert!(r["ok"] == false && r["error"].as_str().is_some_and(|e| e.contains("must not contain ? or #")), "{r}");
+        assert!(!r.to_string().contains("PRIVATE"));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
 #[test]
 fn a_hang_up_cancels_the_provider_call() {
     let dir = Dir::new();

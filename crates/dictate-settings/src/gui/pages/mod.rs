@@ -27,7 +27,6 @@
 //! Seiten des Einstellungsfensters. `ai.rs` gehört der KI-Aufgabe (E) und kann dort erweitert werden.
 
 pub mod about;
-pub mod actions;
 pub mod ai;
 pub mod audio;
 pub mod commands;
@@ -39,4 +38,5 @@ pub mod overlay;
 pub mod palette;
 pub mod profiles;
 pub mod recognition;
+pub mod tools;
 pub mod vocabulary;

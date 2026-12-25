@@ -28,6 +28,8 @@
 //! 12b-2 of `PLAN-phase-1-core-split.md`, decision D6). A tool brings a small program of its own that calls [`run`]
 //! (`dictate-text-settings`), so the services stay free of any window library.
 //!
+//! - [`own`]: the settings that only one tool has, which its program brings along with their page; [`parts`]: what pages are
+//!   built from.
 //! - `form`: the values, the merge with a file that changes meanwhile, the checks before saving.
 //! - `file`: reading, and saving through the locked writer of `dictate-config-files`.
 //! - `net`: the requests to `dictate-text` and to the daemon.
@@ -40,9 +42,13 @@ mod ai_page;
 mod file;
 mod form;
 mod net;
+pub mod own;
+pub mod parts;
 #[cfg(test)]
 #[path = "../../../tests/test_dir/mod.rs"]
 mod test_dir;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 mod window;
 
 use dictate_config_files::File;
@@ -60,7 +66,10 @@ pub struct Tool {
     pub title: &'static str,
     /// The file of the tool, with the model of its own
     pub file: File,
+    /// What the AI page says about that model. A tool with a page of its own has it there.
     pub own_model_hint: &'static str,
+    /// The page for the other settings of that file
+    pub own: Option<fn() -> Box<dyn own::Own>>,
 }
 
 /// The lock that keeps a second window of the same tool away, held while the process lives.

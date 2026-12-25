@@ -23,17 +23,14 @@ path = "src/main.rs"
 [dependencies]
 # the provider client and, through it, the catalogue of the built-in actions and the reader of [ai] (dictate-ai-config)
 dictate-ai = { path = "../dictate-ai" }
-# which file holds which key: the new files next to the old `config.toml` (block 12)
-dictate-config-files = { path = "../dictate-config-files" }
+# the configuration this program reads, shared with its settings window (block 12c)
+dictate-tool-config = { path = "../dictate-tool-config" }
 # the secret filter, SecretText and wipe, the panic hook without content
 dictate-guard = { path = "../dictate-guard" }
 # the shared socket server of the tools: private directory, uid check, limits, socket activation, hang-up watch
 dictate-socket = { path = "../dictate-socket" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# reads [actions], features.actions, language, palette.enabled, palette.model and [ai] of the configuration file of
-# dictation (read-only, plan section 2.4)
-toml = "1.2"
 dirs = "7"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

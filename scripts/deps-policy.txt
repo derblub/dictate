@@ -362,6 +362,48 @@ dictate-config-files  deny  wayland-*
 dictate-config-files  deny  eframe
 dictate-config-files  deny  egui
 
+# --- dictate-tool-config: what the text actions, the palette and the diagnosis read of the configuration, with limits and
+# messages (from block 12c). The program of a tool and its settings window link it, so it links neither of them, no network and no UI;
+# of the AI only the types of `dictate-ai-config`. (No rule for `std::net`: the check of a ping target parses an `IpAddr`.)
+dictate-tool-config  deny  dictate
+dictate-tool-config  deny  dictate-core
+dictate-tool-config  deny  dictate-engines
+dictate-tool-config  deny  dictate-finish
+dictate-tool-config  deny  dictate-models
+dictate-tool-config  deny  dictate-config
+dictate-tool-config  deny  dictate-ai
+dictate-tool-config  deny  dictate-net
+dictate-tool-config  deny  dictate-protocol
+dictate-tool-config  deny  dictate-ui
+dictate-tool-config  deny  dictate-settings
+dictate-tool-config  deny  dictate-hotkey
+dictate-tool-config  deny  dictate-text*
+dictate-tool-config  deny  dictate-actions*
+dictate-tool-config  deny  dictate-palette*
+dictate-tool-config  deny  dictate-diagnose*
+dictate-tool-config  deny  dictate-tool-window
+dictate-tool-config  deny  dictate-gtk-*
+dictate-tool-config  deny  dictate-egui-kit
+dictate-tool-config  deny  whisper-rs*
+dictate-tool-config  deny  ort
+dictate-tool-config  deny  rustls*
+dictate-tool-config  deny  socket2
+dictate-tool-config  deny  httparse
+dictate-tool-config  deny  webpki-roots
+dictate-tool-config  deny  libpulse*
+dictate-tool-config  deny  gtk4*
+dictate-tool-config  deny  niri-ipc
+dictate-tool-config  deny  wayland-*
+dictate-tool-config  deny  eframe
+dictate-tool-config  deny  egui
+dictate-tool-config  deny-src  TcpStream
+dictate-tool-config  deny-src  TcpListener
+dictate-tool-config  deny-src  UdpSocket
+dictate-tool-config  deny-src  SocketAddr
+dictate-tool-config  deny-src  ToSocketAddrs
+dictate-tool-config  deny-src  Command::new
+dictate-tool-config  deny-src  process::Command
+
 # --- dictate-ai: the provider client (from block 8: ask, structured answer, model list, streamed deltas, capability caches)
 # over `dictate-net`; it re-exports `dictate-ai-config`. It never links the dictation core, the engines, the local text
 # finishing or the wire protocol (from block 3), and never the configuration of dictation or a UI crate (from block 8): a
@@ -647,6 +689,8 @@ dictate-settings  deny  gtk4*
 dictate-settings  deny  niri-ipc
 dictate-settings  deny  dictate-text
 dictate-settings  deny  dictate-actions
+dictate-settings  deny  dictate-actions-settings
+dictate-settings  deny  dictate-tool-config
 dictate-settings  deny  dictate-palette
 dictate-settings  deny  dictate-diagnose
 dictate-settings  deny  dictate-gtk-panel
@@ -765,6 +809,48 @@ dictate-text-settings  deny-src  File::open
 dictate-text-settings  deny-src  Command::new
 dictate-text-settings  deny-src  process::Command
 
+# dictate-actions-settings: the window of `dictate-actions settings` (block 12c): that frame and the page of the text actions. The same
+# limits.
+dictate-actions-settings  deny  dictate
+dictate-actions-settings  deny  dictate-core
+dictate-actions-settings  deny  dictate-engines
+dictate-actions-settings  deny  dictate-finish
+dictate-actions-settings  deny  dictate-models
+dictate-actions-settings  deny  dictate-config
+dictate-actions-settings  deny  dictate-protocol
+dictate-actions-settings  deny  dictate-ai
+dictate-actions-settings  deny  dictate-net
+dictate-actions-settings  deny  dictate-ui
+dictate-actions-settings  deny  dictate-settings
+dictate-actions-settings  deny  dictate-hotkey
+dictate-actions-settings  deny  dictate-palette*
+dictate-actions-settings  deny  dictate-diagnose*
+dictate-actions-settings  deny  dictate-model-download
+dictate-actions-settings  deny  dictate-gtk-panel
+dictate-actions-settings  deny  whisper-rs*
+dictate-actions-settings  deny  ort
+dictate-actions-settings  deny  rustls*
+dictate-actions-settings  deny  socket2
+dictate-actions-settings  deny  httparse
+dictate-actions-settings  deny  webpki-roots
+dictate-actions-settings  deny  libpulse*
+dictate-actions-settings  deny  gtk4*
+dictate-actions-settings  deny  niri-ipc
+dictate-actions-settings  deny-src  std::net
+dictate-actions-settings  deny-src  TcpStream
+dictate-actions-settings  deny-src  TcpListener
+dictate-actions-settings  deny-src  UdpSocket
+dictate-actions-settings  deny-src  SocketAddr
+dictate-actions-settings  deny-src  ToSocketAddrs
+dictate-actions-settings  deny-src  fs::read
+dictate-actions-settings  deny-src  read_to_string
+dictate-actions-settings  deny-src  File::open
+dictate-actions-settings  deny-src  Command::new
+dictate-actions-settings  deny-src  process::Command
+dictate-actions-settings  deny  dictate-text*
+dictate-actions-settings  deny  dictate-actions
+dictate-actions-settings  deny  dictate-actions-panel
+
 # --- dictate-text: the program for AI rewriting (from block 8). A tool links the shared leaf crates (`dictate-ai`,
 # `dictate-guard`, later the kits) and never dictation, its internals or another tool (section 2.1). No UI, no audio
 # server: `dictate-text settings` starts the window program next to it (block 12b-2), as `open` of the other tools starts
@@ -780,6 +866,7 @@ dictate-text  deny  dictate-ui
 dictate-text  deny  dictate-settings
 dictate-text  deny  dictate-tool-window
 dictate-text  deny  dictate-text-settings
+dictate-text  deny  dictate-actions-settings
 dictate-text  deny  dictate-egui-kit
 dictate-text  deny  dictate-hotkey
 dictate-text  deny  dictate-actions
@@ -823,6 +910,9 @@ dictate-actions  deny  egui
 # Only the presentation process links GTK and niri. Neither process links the other.
 dictate-actions  deny  dictate-gtk-panel
 dictate-actions  deny  dictate-actions-panel
+dictate-actions  deny  dictate-actions-settings
+dictate-actions  deny  dictate-tool-window
+dictate-actions  deny  dictate-egui-kit
 dictate-ui  deny  dictate-actions-panel
 dictate-gtk-panel  deny  dictate-actions-panel
 dictate-actions-panel  deny  dictate

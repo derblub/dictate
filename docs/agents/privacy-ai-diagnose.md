@@ -18,7 +18,7 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
   Modellprüfung nur beim Speichern (`Config::validate_new`), nie beim Laden.
 - Seit Block 12 kann jede Einstellung in einer eigenen Datei stehen (`dictate.toml`, `ai.toml`, eine je Werkzeug;
   [configuration.md](../interfaces/configuration.md)). Gelesen und geschrieben wird nur über `dictate-config-files`
-  (`ConfigSet::update`), `ai.toml` nur vom Fenster eines Werkzeugs (`crates/dictate-tool-window/src/file.rs`): Sperre, neu lesen, prüfen, 0600, atomar, nie durch einen
+  (`ConfigSet::update`), `ai.toml` und die Datei eines Werkzeugs nur von dessen Fenster (`crates/dictate-tool-window/src/file.rs`): Sperre, neu lesen, prüfen, 0600, atomar, nie durch einen
   Link. Fehlertexte nennen Datei, Zeile und Feld, nie einen Text aus der Datei
   (ein falsch eingefügter Schlüssel stünde sonst in Antwort und Journal): Zahlen dürfen darin stehen, Namen von Modi nur über
   `dictate_ai_config::shown_name` (am Feld `shown_mode`), Fehler von serde nur über `refused`. Eine unbekannte Einstellung wird
@@ -28,6 +28,12 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
   Abschnitt `[ai]`: Wer die Konfiguration liest, übernimmt `Composed::ai_off` nach `AiCfg::off`, und `dictate_ai` lehnt damit
   jeden Aufruf ab. Ein neuer Leser muss das auch tun. Das Diktat verliert dabei den Vorgabemodus und fragt gar nicht erst: Es
   meldet den Grund darum selbst, beim Laden und beim ersten Diktat. Er nennt nur Auswege, die funktionieren.
+- Dasselbe Merkmal gilt für die Datei eines Werkzeugs: Fehlt sie nach einem Schreiben, liefert `ConfigSet::compose` für dieses
+  Werkzeug einen Fehler (`ConfigSet::why_lost`), nie den alten Abschnitt mit womöglich schwächeren Schutzschaltern. Für andere Leser ist
+  das Werkzeug aus (`Composed::lost`).
+- Ein Modell im alten Abschnitt, das wie ein Schlüssel aussieht (`is_key_model`), übernimmt das Fenster nie in eine neue Datei und
+  sagt es, ohne den Wert zu zeigen; `config.toml` bleibt unverändert. Ebenso eine Adresse mit `?` oder `#`: Dann entsteht keine
+  neue `ai.toml`, bis der User eine Adresse gewählt hat (`Form::hidden_address`), nie springt still die eines Anbieters ein.
 - Namen, die der Nutzer selbst wählt (`names_are_free`), zeigt eine Meldung nur bei Modi und eingebauten Aktionen, sonst Tabelle und
   Zeile. Eine neue Tabelle dieser Art gehört dort hinein (Test `every_table_with_free_names_is_known`).
 - Ein Feld für den Pfad der Schlüsseldatei zeigt Punkte, sobald der Inhalt kein Pfad ist (`hides_key`). Es ist immer ein

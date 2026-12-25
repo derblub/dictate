@@ -24,16 +24,35 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! `dictate-text settings [--config PATH]`: opens the settings window. This program takes no window library into the service,
-//! so it replaces itself with `dictate-text-settings`, which stands next to it. No shell, and no program name from the
-//! arguments.
+//! `<tool> settings [--config PATH]`: opens the settings window of a tool. A tool takes no window library into its service, so it
+//! replaces itself with `<tool>-settings`, which stands next to it. No shell, and no program name from the arguments.
 
 use std::ffi::OsString;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
-/// The window program and its arguments, for `argv` without the program name. `None`: `argv` is not about the window;
+/// `<program> settings`: the window takes the place of this process. Returns only when that is not what was asked for, or when
+/// it failed.
+pub fn take_over(program: &str, usage: &str) -> Option<ExitCode> {
+    let argv: Vec<_> = std::env::args_os().skip(1).collect();
+    let exe = std::env::current_exe().unwrap_or_default();
+    match window_for(program, &argv, &exe)? {
+        Ok((window, args)) => {
+            let e = std::process::Command::new(&window).args(args).exec();
+            eprintln!("{program}: cannot start {}: {e}; install {program}-settings next to {program}", window.display());
+            Some(ExitCode::FAILURE)
+        }
+        Err(e) => {
+            eprintln!("{program}: {e}\n{usage}");
+            Some(ExitCode::from(2))
+        }
+    }
+}
+
+/// The window of `program` and its arguments, for `argv` without the program name. `None`: `argv` is not about the window;
 /// `Some(Err)`: it is, with arguments that it does not take.
-pub fn window_for(argv: &[OsString], exe: &Path) -> Option<Result<(PathBuf, Vec<OsString>), &'static str>> {
+fn window_for(program: &str, argv: &[OsString], exe: &Path) -> Option<Result<(PathBuf, Vec<OsString>), &'static str>> {
     let (first, rest) = argv.split_first()?;
     if first != "settings" {
         return None;
@@ -42,9 +61,10 @@ pub fn window_for(argv: &[OsString], exe: &Path) -> Option<Result<(PathBuf, Vec<
         // a bare name would be looked up in PATH
         return Some(Err("cannot find out where this program is (/proc), and so not the window next to it"));
     }
+    let window = exe.with_file_name(format!("{program}-settings"));
     Some(match rest {
-        [] => Ok((exe.with_file_name("dictate-text-settings"), Vec::new())),
-        [flag, _] if flag == "--config" => Ok((exe.with_file_name("dictate-text-settings"), rest.to_vec())),
+        [] => Ok((window, Vec::new())),
+        [flag, _] if flag == "--config" => Ok((window, rest.to_vec())),
         _ => Err("settings takes only --config PATH"),
     })
 }
@@ -54,7 +74,7 @@ mod tests {
     use super::*;
 
     fn run(a: &[&str]) -> Option<Result<(PathBuf, Vec<OsString>), &'static str>> {
-        window_for(&a.iter().map(OsString::from).collect::<Vec<_>>(), Path::new("/usr/bin/dictate-text"))
+        window_for("dictate-text", &a.iter().map(OsString::from).collect::<Vec<_>>(), Path::new("/usr/bin/dictate-text"))
     }
 
     #[test]
@@ -66,7 +86,7 @@ mod tests {
             assert_eq!(run(other), None, "{other:?}");
         }
         // without its own place it would look for the window in PATH
-        assert!(matches!(window_for(&["settings".into()], Path::new("")), Some(Err(_))));
+        assert!(matches!(window_for("dictate-text", &["settings".into()], Path::new("")), Some(Err(_))));
         for bad in [&["settings", "--config"][..], &["settings", "x"], &["settings", "--socket", "/x"], &["settings", "--config", "/x", "y"]] {
             assert!(matches!(run(bad), Some(Err(_))), "{bad:?}");
         }

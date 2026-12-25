@@ -26,8 +26,9 @@
 
 use super::*;
 use crate::test_dir::TestDir;
+use crate::testing::drawn;
 
-const TOOL: Tool = Tool { program: "dictate-text", program_window: "dictate-text-settings", title: "", file: File::Text, own_model_hint: "" };
+const TOOL: Tool = Tool { program: "dictate-text", program_window: "dictate-text-settings", title: "", file: File::Text, own_model_hint: "", own: None };
 
 fn state(name: &str, ai: &str) -> (TestDir, State) {
     let dir = TestDir::new(&format!("tool-state-{name}"));
@@ -110,17 +111,17 @@ fn a_lost_file_empties_nothing_and_can_be_written_again() {
     std::fs::remove_file(dir.join("ai.toml")).unwrap();
     // the watch has not fired yet: the user hears of it before anything is written
     assert!(s.save().is_empty() && !dir.join("ai.toml").exists());
-    assert!(s.lost.is_some() && s.conflicts.is_empty() && s.can_save());
+    assert!(s.lost.why.is_some() && s.conflicts.is_empty() && s.can_save());
     assert_eq!((s.form.timeout_ms, s.form.formality.as_str()), (9000, "formal"));
     s.revert();
     assert!(!s.dirty() && s.can_save());
     assert_eq!(s.save(), [File::Ai]);
-    assert!(s.lost.is_none() && !s.can_save());
+    assert!(s.lost.why.is_none() && !s.can_save());
     assert_eq!((s.base.timeout_ms, s.base.formality.as_str()), (5000, "formal"));
     // a window that opens without the file starts with the defaults and can write them too
     std::fs::remove_file(dir.join("ai.toml")).unwrap();
     let mut new = State::new(TOOL, s.set.clone());
-    assert!(new.lost.is_some() && new.form.formality == "auto");
+    assert!(new.lost.why.is_some() && new.form.formality == "auto");
     assert_eq!(new.save(), [File::Ai]);
     // an editor that deletes and writes again is no conflict
     std::fs::remove_file(dir.join("ai.toml")).unwrap();
@@ -129,7 +130,7 @@ fn a_lost_file_empties_nothing_and_can_be_written_again() {
     assert!(matches!(s.status, Status::None), "\"saved\" is no longer true");
     write(&dir, "timeout_ms = 7000\n");
     s.read();
-    assert!(s.lost.is_none() && s.conflicts.is_empty() && !s.dirty());
+    assert!(s.lost.why.is_none() && s.conflicts.is_empty() && !s.dirty());
     assert_eq!(s.form.timeout_ms, 7000);
 }
 
@@ -177,27 +178,6 @@ fn the_key_state_never_needs_the_content() {
     let behind = key_state(&format!("/run/openai{KEY}")).unwrap();
     assert!(!behind.contains("PRIVATE") && behind.contains("looks like an API key"), "{behind}");
     assert_eq!(key_state(" "), None);
-}
-
-/// Everything that the page writes on the screen, in a window that is high enough to show all of it.
-fn drawn(s: &mut State) -> String {
-    fn collect(shape: &egui::Shape, out: &mut String) {
-        match shape {
-            egui::Shape::Text(t) => *out += &format!("{}\n", t.galley.text()),
-            egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
-            _ => {}
-        }
-    }
-    let ctx = egui::Context::default();
-    let _theme = theme::Live::start(&ctx);
-    let mut out = String::new();
-    for _ in 0..2 {
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(860.0, 6000.0))), ..Default::default() };
-        let full = ctx.run_ui(input, |ui| ai_page::show(s, ui, &mut Requests::default()));
-        out.clear();
-        full.shapes.iter().for_each(|c| collect(&c.shape, &mut out));
-    }
-    out
 }
 
 /// The obvious mistake: the key itself goes into the field of its file. It is dots from the first character on that begins no
@@ -264,7 +244,8 @@ impl Window {
         self.time += 1.5; // what stays that long is a step for undo
         let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(860.0, 6000.0)));
         let input = egui::RawInput { screen_rect, time: Some(self.time), events, focused: true, ..Default::default() };
-        let full = self.ctx.clone().run_ui(input, |ui| ai_page::show(s, ui, &mut Requests::default()));
+        let mut full = self.ctx.clone().run_ui(input, |ui| ai_page::show(s, ui, &mut Requests::default()));
+        full.textures_delta.clear();
         let mut label = None;
         self.frame.clear();
         full.shapes.iter().for_each(|c| collect(&c.shape, &mut label, &mut self.frame));
@@ -456,7 +437,7 @@ fn a_file_that_the_window_has_seen_never_turns_into_the_old_section() {
         let (dir, mut s) = state(&format!("seen-{link}"), ai);
         std::fs::write(dir.join("config.toml"), "[ai]\npreset = \"anthropic\"\nprovider = \"anthropic\"\napi_key_file = \"/run/old\"\n").unwrap();
         s.read();
-        assert!(s.notice().is_none() && !s.dirty());
+        assert!(s.notices().is_empty() && !s.dirty());
         s.form.timeout_ms = 9000;
         std::fs::remove_file(dir.join("ai.toml")).unwrap();
         if link {
@@ -465,7 +446,7 @@ fn a_file_that_the_window_has_seen_never_turns_into_the_old_section() {
         // saved before the watch has fired: the user hears of it before anything is written
         assert!(s.save().is_empty() && !dir.join("ai.toml").exists());
         for _ in 0..2 {
-            let notice = s.notice().unwrap();
+            let notice = s.notices().join("\n");
             assert!(notice.contains("ai.toml is ") && notice.contains("Apply writes what this window shows") && !notice.contains("defaults"), "{notice}");
             assert_eq!((s.form.preset.as_str(), s.form.api_key_file.as_str(), s.form.timeout_ms), ("openai", "/run/openai", 9000));
             assert!(s.conflicts.is_empty() && s.can_save());
@@ -479,7 +460,7 @@ fn a_file_that_the_window_has_seen_never_turns_into_the_old_section() {
         assert_eq!(s.save(), [File::Ai]);
         let text = std::fs::read_to_string(dir.join("ai.toml")).unwrap();
         assert!(text.contains("/run/openai") && text.contains("9000") && !text.contains("anthropic") && !text.contains("/run/old"), "{text}");
-        assert!(s.notice().is_none() && !s.dirty() && s.base.preset == "openai");
+        assert!(s.notices().is_empty() && !s.dirty() && s.base.preset == "openai");
     }
 }
 
@@ -491,10 +472,10 @@ fn defaults_in_place_of_lost_settings_are_named() {
     assert_eq!(s.save(), [File::Ai]);
     std::fs::remove_file(dir.join("ai.toml")).unwrap();
     s.read();
-    assert!(!s.notice().unwrap().contains("defaults"));
+    assert!(!s.notices().join("\n").contains("defaults"));
     let mut new = State::new(TOOL, s.set.clone());
     for _ in 0..2 {
-        assert!(new.notice().unwrap().contains("These are the defaults, not your former settings."), "{:?}", new.notice());
+        assert!(new.notices().join("\n").contains("These are the defaults, not your former settings."), "{:?}", new.notices());
         new.read();
     }
 }
@@ -511,12 +492,12 @@ fn a_window_that_has_shown_the_loss_stays_with_it() {
     std::fs::remove_file(dir.join("ai.toml.lock")).unwrap();
     std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("ai.toml.lock")).unwrap();
     let mut s = State::new(TOOL, first.set.clone());
-    assert!(s.notice().is_some() && s.form.api_key_file.is_empty());
+    assert!(!s.notices().is_empty() && s.form.api_key_file.is_empty());
     assert!(s.save().is_empty());
     assert!(matches!(&s.status, Status::Err(m) if m.contains("the old section [ai] of config.toml with its provider holds again")), "{:?}", s.status);
     std::fs::remove_file(dir.join("ai.toml.lock")).unwrap();
     s.read();
-    let notice = s.notice().unwrap();
+    let notice = s.notices().join("\n");
     assert!(notice.contains("use the section [ai] of config.toml instead") && notice.contains("These are the defaults"), "{notice}");
     assert!(s.form.api_key_file.is_empty() && s.form.preset != "openai" && s.can_save());
 }
@@ -535,4 +516,58 @@ fn an_address_with_a_query_is_not_saved() {
     }
     s.form.endpoint = "https://llm.example/v1".into();
     assert_eq!(s.save(), [File::Ai]);
+}
+
+/// The old address has what may be a key. No new file holds it, and none is written that would send to another address by itself.
+#[test]
+fn an_old_address_with_a_query_is_not_taken_over() {
+    for (name, part) in [("query", "?key=PRIVATE"), ("fragment", "#PRIVATE")] {
+        for preset in ["custom", "openai"] {
+            let dir = TestDir::new(&format!("tool-state-old-{name}-{preset}"));
+            let old = format!("[ai]\npreset = \"{preset}\"\nprovider = \"openai\"\nmodel = \"m\"\nendpoint = \"https://llm.example/v1{part}\"\n");
+            std::fs::write(dir.join("config.toml"), &old).unwrap();
+            let open = || State::new(TOOL, ConfigSet::of(&dir.join("config.toml")));
+            let mut s = open();
+            let said = s.notices().join("\n");
+            assert!(said.contains("the address in [ai]") && !said.contains("PRIVATE") && !s.dirty(), "{said}");
+            let page = drawn(&mut s);
+            assert!(page.contains("The saved address has a part behind") && page.contains("https://llm.example/v1") && !page.contains("PRIVATE"), "{page}");
+            assert!(!format!("{:?}", s.form).contains("PRIVATE") && !s.form.summary(&Unit::Server).contains("PRIVATE"));
+            // neither Apply alone nor another setting nor another model of the same server
+            for change in [|_: &mut Form| {}, |f: &mut Form| f.timeout_ms = 9000, |f: &mut Form| f.model = "other".into()] {
+                change(&mut s.form);
+                assert!(s.save().is_empty() && s.err("ai.endpoint").is_some(), "{:?}", s.status);
+                assert!(!dir.join("ai.toml").exists());
+            }
+            // the user decides: an address, or another provider with its own
+            let ai = || std::fs::read_to_string(dir.join("ai.toml")).unwrap();
+            s.form.endpoint = "https://new.example/v1".into();
+            assert_eq!(s.save(), [File::Ai], "{:?}", s.status);
+            assert!(ai().contains("https://new.example/v1") && ai().contains("timeout_ms = 9000") && !ai().contains("PRIVATE"), "{}", ai());
+            assert!(s.notices().is_empty() && !s.dirty());
+            std::fs::remove_file(dir.join("ai.toml")).unwrap();
+            std::fs::remove_file(dir.join("ai.toml.lock")).unwrap();
+            let mut s = open();
+            s.form.choose_preset("anthropic", &s.base.clone());
+            assert_eq!(s.save(), [File::Ai], "{:?}", s.status);
+            assert!(ai().contains("anthropic") && ai().contains("endpoint = \"\"") && !ai().contains("PRIVATE"), "{}", ai());
+            assert_eq!(std::fs::read_to_string(dir.join("config.toml")).unwrap(), old);
+        }
+    }
+}
+
+/// In an `ai.toml` made by hand such an address stays as it is: other settings can be saved, the server only with another address.
+#[test]
+fn a_hidden_address_in_the_file_is_kept_and_not_shown() {
+    let line = "endpoint = \"https://llm.example/v1?key=PRIVATE\"";
+    let (dir, mut s) = state("hidden-address", &format!("preset = \"custom\"\nprovider = \"openai\"\nmodel = \"m\"\n{line}\n"));
+    assert!(s.notices().is_empty() && !drawn(&mut s).contains("PRIVATE"));
+    s.form.timeout_ms = 9000;
+    assert_eq!(s.save(), [File::Ai], "{:?}", s.status);
+    assert!(std::fs::read_to_string(dir.join("ai.toml")).unwrap().contains(line));
+    s.form.model = "other".into();
+    assert!(s.save().is_empty() && s.err("ai.endpoint").is_some());
+    s.form.endpoint = "https://llm.example/v1".into();
+    assert_eq!(s.save(), [File::Ai], "{:?}", s.status);
+    assert!(!std::fs::read_to_string(dir.join("ai.toml")).unwrap().contains("PRIVATE"));
 }

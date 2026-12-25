@@ -762,13 +762,12 @@ name = "dictate-actions"
 version = "0.4.0"
 dependencies = [
  "dictate-ai",
- "dictate-config-files",
  "dictate-guard",
  "dictate-socket",
+ "dictate-tool-config",
  "dirs",
  "serde",
  "serde_json",
- "toml",
  "tracing",
  "tracing-subscriber",
 ]
@@ -787,6 +786,21 @@ dependencies = [
  "serde_json",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "dictate-actions-settings"
+version = "0.4.0"
+dependencies = [
+ "dictate-ai-config",
+ "dictate-config-files",
+ "dictate-egui-kit",
+ "dictate-guard",
+ "dictate-socket",
+ "dictate-tool-config",
+ "dictate-tool-window",
+ "egui",
+ "serde_json",
 ]
 
 [[package]]
@@ -852,14 +866,13 @@ name = "dictate-diagnose"
 version = "0.4.0"
 dependencies = [
  "dictate-ai",
- "dictate-config-files",
  "dictate-guard",
  "dictate-socket",
+ "dictate-tool-config",
  "dirs",
  "libc",
  "serde",
  "serde_json",
- "toml",
  "tracing",
  "tracing-subscriber",
 ]
@@ -990,14 +1003,13 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "dictate-ai",
- "dictate-config-files",
  "dictate-guard",
  "dictate-socket",
+ "dictate-tool-config",
  "dirs",
  "libc",
  "serde",
  "serde_json",
- "toml",
  "tracing",
  "tracing-subscriber",
  "url",
@@ -1089,6 +1101,19 @@ dependencies = [
  "dictate-guard",
  "dictate-socket",
  "dictate-tool-window",
+]
+
+[[package]]
+name = "dictate-tool-config"
+version = "0.4.0"
+dependencies = [
+ "dictate-ai-config",
+ "dictate-config-files",
+ "dirs",
+ "serde",
+ "serde_json",
+ "toml",
+ "url",
 ]
 
 [[package]]

@@ -49,6 +49,7 @@ pub mod clock;
 pub mod panel;
 pub mod private_file;
 pub mod server;
+pub mod settings_window;
 pub mod watch;
 // the guard of the test directories, shared by the tests of every crate (only for tests, std only)
 #[cfg(test)]

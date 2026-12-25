@@ -29,6 +29,8 @@
 //! A [`Form`] is compared by [`Unit`], the smallest part that makes sense on its own. The server, its key file and its model
 //! are one unit: merged field by field, the key of one provider could end up at the address of another.
 
+use crate::own::{self, short, Values};
+use crate::parts::shown_model;
 use dictate_ai_config::{ai_preset, builtin_mode, is_key_path, shown_name, AiCfg, FieldError, BUILTIN_MODES};
 use std::collections::BTreeSet;
 
@@ -49,6 +51,9 @@ pub struct Form {
     pub preset: String,
     pub provider: String,
     pub endpoint: String,
+    /// The file holds an address with a part behind `?` or `#`, which may be a key: this is the address without that part, and
+    /// `endpoint` is empty. It counts as long as the user enters no other one ([`Form::hidden_address`]).
+    pub address_hidden: Option<String>,
     pub model: String,
     pub api_key_file: String,
     /// The file holds something that is no path (a pasted key, perhaps): it is not shown, and `api_key_file` is empty.
@@ -59,6 +64,8 @@ pub struct Form {
     pub modes: Vec<Mode>,
     /// `[ai] model` in the file of the tool itself, empty: the model of `ai.toml`
     pub own_model: String,
+    /// The other settings of the file of the tool ([`crate::own::Own`])
+    pub own: Values,
     next_row: u64,
 }
 
@@ -73,9 +80,16 @@ pub enum Unit {
     /// Prompt and model of the mode of this name; a mode that is missing counts as a value too
     Mode(String),
     OwnModel,
+    /// A setting of the tool itself, by its key
+    Own(String),
 }
 
 impl Unit {
+    /// Whether it stands in the file of the tool, not in `ai.toml`.
+    pub fn is_own(&self) -> bool {
+        matches!(self, Unit::OwnModel | Unit::Own(_))
+    }
+
     pub fn label(&self) -> String {
         match self {
             Unit::Server => "Server, key file and model".into(),
@@ -84,6 +98,7 @@ impl Unit {
             Unit::Formality => "Address in German".into(),
             Unit::Mode(name) => format!("Mode {}", shown_name(name)),
             Unit::OwnModel => "Own model".into(),
+            Unit::Own(key) => key.clone(),
         }
     }
 }
@@ -95,10 +110,12 @@ fn err<T>(field: impl Into<String>, msg: impl Into<String>) -> Result<T, FieldEr
 impl Form {
     pub fn new(ai: &AiCfg, own_model: &str) -> Form {
         let hidden = !is_key_path(&ai.api_key_file);
+        let address_hidden = ai.endpoint.split_once(['?', '#']).map(|(address, _)| address.trim().to_string());
         let mut f = Form {
             preset: ai.preset.clone(),
             provider: ai.provider.clone(),
-            endpoint: ai.endpoint.clone(),
+            endpoint: if address_hidden.is_some() { String::new() } else { ai.endpoint.clone() },
+            address_hidden,
             model: ai.model.clone(),
             api_key_file: if hidden { String::new() } else { ai.api_key_file.clone() },
             key_hidden: hidden,
@@ -129,12 +146,14 @@ impl Form {
     }
 
     /// The settings as the programs see them, without spaces around the values of single lines.
+    ///
+    /// A hidden address stands in it without its hidden part, so that the pages name the server that is meant.
     pub fn cfg(&self) -> AiCfg {
         let t = |s: &str| s.trim().to_string();
         AiCfg {
             preset: self.preset.clone(),
             provider: self.provider.clone(),
-            endpoint: t(&self.endpoint),
+            endpoint: t(self.hidden_address().unwrap_or(&self.endpoint)),
             model: t(&self.model),
             api_key_file: t(&self.api_key_file),
             timeout_ms: self.timeout_ms,
@@ -145,6 +164,12 @@ impl Form {
             // says that a file is lost, and stands in none
             off: None,
         }
+    }
+
+    /// The saved address without the part that is not shown, as long as the user has entered no other one. It is never saved by
+    /// itself: requests would go to an address that nobody has chosen.
+    pub fn hidden_address(&self) -> Option<&str> {
+        self.address_hidden.as_deref().filter(|_| self.endpoint.trim().is_empty())
     }
 
     /// Gives the mode in row `i` another name. The default mode follows, unless another row still has the old name.
@@ -177,6 +202,7 @@ impl Form {
         }
         (self.preset, self.provider) = (p.id.into(), p.protocol.into());
         self.endpoint.clear();
+        self.address_hidden = None;
         self.api_key_file.clear();
         self.key_hidden = false;
         let server = self.cfg();
@@ -193,6 +219,7 @@ impl Form {
                     && self.provider == other.provider
                     && self.key_hidden == other.key_hidden
                     && eq(&self.endpoint, &other.endpoint)
+                    && self.hidden_address() == other.hidden_address()
                     && eq(&self.api_key_file, &other.api_key_file)
                     && eq(&self.model, &other.model)
             }
@@ -200,6 +227,7 @@ impl Form {
             Unit::DefaultMode => self.default_mode == other.default_mode,
             Unit::Formality => self.formality == other.formality,
             Unit::OwnModel => eq(&self.own_model, &other.own_model),
+            Unit::Own(key) => self.own.get(key) == other.own.get(key),
             Unit::Mode(n) => match (self.mode(n), other.mode(n)) {
                 (Some(a), Some(b)) => a.prompt == b.prompt && eq(&a.model, &b.model),
                 (a, b) => a.is_none() && b.is_none(),
@@ -212,12 +240,17 @@ impl Form {
         match unit {
             Unit::Server => {
                 (self.preset, self.provider, self.endpoint) = (other.preset.clone(), other.provider.clone(), other.endpoint.clone());
+                self.address_hidden = other.address_hidden.clone();
                 (self.api_key_file, self.key_hidden, self.model) = (other.api_key_file.clone(), other.key_hidden, other.model.clone());
             }
             Unit::Timeout => self.timeout_ms = other.timeout_ms,
             Unit::DefaultMode => self.default_mode = other.default_mode.clone(),
             Unit::Formality => self.formality = other.formality.clone(),
             Unit::OwnModel => self.own_model = other.own_model.clone(),
+            Unit::Own(key) => match other.own.get(key) {
+                Some(v) => drop(self.own.insert(key.clone(), v.clone())),
+                None => drop(self.own.remove(key)),
+            },
             Unit::Mode(n) => match (self.modes.iter().position(|m| m.name.trim() == n), other.mode(n)) {
                 (Some(i), Some(m)) => (self.modes[i].prompt, self.modes[i].model) = (m.prompt.clone(), m.model.clone()),
                 (Some(i), None) => drop(self.modes.remove(i)),
@@ -268,13 +301,14 @@ impl Form {
         }
         let changes = self.changes(disk);
         // the file of the tool holds no key file, so its model can be saved whatever stands there
-        if changes.iter().any(|u| *u != Unit::OwnModel) && (self.key_hidden || !is_key_path(&self.api_key_file)) {
-            return err("ai.api_key_file", "must be only the path of a file, starting with / or ~/, without the key itself");
+        if changes.iter().any(|u| !u.is_own()) {
+            self.check_key_file()?;
         }
         let cfg = self.cfg();
         cfg.check()?;
         let server = changes.contains(&Unit::Server);
         if server {
+            self.check_hidden_address()?;
             cfg.check_address().or_else(|m| err("ai.endpoint", m))?;
             if cfg.effective_model().is_empty() {
                 return err("ai.model", format!("is required: {} has no default model, enter the name of one of its models", cfg.server_name()));
@@ -292,6 +326,21 @@ impl Form {
         Ok(())
     }
 
+    pub fn check_key_file(&self) -> Result<(), FieldError> {
+        match self.key_hidden || !is_key_path(&self.api_key_file) {
+            true => err("ai.api_key_file", "must be only the path of a file, starting with / or ~/, without the key itself"),
+            false => Ok(()),
+        }
+    }
+
+    /// An address with a hidden part is not taken over into another file, and not changed by the way.
+    pub fn check_hidden_address(&self) -> Result<(), FieldError> {
+        match self.hidden_address() {
+            Some(_) => err("ai.endpoint", "enter the address without the part behind ? or #, which may be a key"),
+            None => Ok(()),
+        }
+    }
+
     /// The value of `unit` in a few words, for the choice between two versions. A key file that is no path stays hidden.
     pub fn summary(&self, unit: &Unit) -> String {
         let or = |s: &str, empty: &str| if s.trim().is_empty() { empty.to_string() } else { s.trim().to_string() };
@@ -302,20 +351,16 @@ impl Form {
                 let name = ai_preset(&self.preset).map_or("Custom", |p| p.name);
                 let address = cfg.resolved().1;
                 let address = address.split(['?', '#']).next().unwrap_or_default();
-                format!("{name}, {address}, model {}, key file {key}", or(cfg.effective_model(), "not set"))
+                format!("{name}, {address}, model {}, key file {key}", shown_model(cfg.effective_model(), "not set"))
             }
             Unit::Timeout => format!("{} ms", self.timeout_ms),
             Unit::DefaultMode => or(&self.default_mode, "None"),
             Unit::Formality => self.formality.clone(),
-            Unit::OwnModel => or(&self.own_model, "the model of ai.toml"),
+            Unit::OwnModel => shown_model(&self.own_model, "the model of ai.toml").into(),
+            Unit::Own(key) => own::summary(self.own.get(key)),
             Unit::Mode(n) => match self.mode(n) {
                 None => "removed".into(),
-                Some(m) => {
-                    let line = m.prompt.split_whitespace().collect::<Vec<_>>().join(" ");
-                    let short: String = line.chars().take(80).collect();
-                    let dots = if short.len() < line.len() { "…" } else { "" };
-                    format!("“{short}{dots}”, model {}", or(&m.model, "as above"))
-                }
+                Some(m) => format!("{}, model {}", short(&m.prompt), shown_model(&m.model, "as above")),
             },
         }
     }
@@ -333,7 +378,8 @@ pub fn default_prompt(name: &str) -> Option<&'static str> {
 
 fn units(forms: &[&Form]) -> BTreeSet<Unit> {
     let modes = forms.iter().flat_map(|f| &f.modes).map(|m| Unit::Mode(m.name.trim().into()));
-    [Unit::Server, Unit::Timeout, Unit::DefaultMode, Unit::Formality, Unit::OwnModel].into_iter().chain(modes).collect()
+    let own = forms.iter().flat_map(|f| f.own.keys()).map(|k| Unit::Own(k.clone()));
+    [Unit::Server, Unit::Timeout, Unit::DefaultMode, Unit::Formality, Unit::OwnModel].into_iter().chain(modes).chain(own).collect()
 }
 
 #[cfg(test)]

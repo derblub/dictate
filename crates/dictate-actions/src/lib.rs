@@ -44,7 +44,7 @@
 //! client of `dictate-ai` from `ai.api_key_file` for each call and goes nowhere but to the provider.
 
 pub mod catalog;
-pub mod config;
+pub use dictate_tool_config::actions as config;
 pub mod diff;
 pub mod server;
 pub mod store;

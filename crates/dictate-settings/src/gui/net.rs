@@ -65,7 +65,7 @@ pub enum Msg {
     /// Ergebnis der Selbstprüfung eines vorhandenen Katalogeintrags (Katalog-ID)
     Verified(&'static str, super::model_verification::Verdict),
     /// The window of the AI settings that was started here is closed, `false`: with an error
-    AiWindowClosed(bool),
+    ToolWindowClosed(super::tool_window::Tool, bool),
 }
 
 #[derive(Clone)]

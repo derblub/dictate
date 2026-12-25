@@ -27,6 +27,7 @@
 //! `dictate-actions`: the program of the units `dictate-actions.socket` and `dictate-actions.service`.
 //!
 //!     dictate-actions [serve] [--socket PATH] [--config PATH]
+//!     dictate-actions settings [--config PATH]
 //!
 //! With socket activation it serves the socket systemd passes; otherwise it binds `--socket` (default
 //! `$XDG_RUNTIME_DIR/dictate-actions.sock`, or `DICTATE_ACTIONS_SOCKET`; without either it exits with an error).
@@ -41,10 +42,14 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 const USAGE: &str = "usage: dictate-actions open | [serve] [--socket PATH] [--config PATH]\n\
+       dictate-actions settings [--config PATH]   opens the settings of the text actions\n\
 Text actions on the selection for dictate. Started by dictate-actions.socket; dictation and the overlay talk to it over its socket.";
 
 fn main() -> ExitCode {
     dictate_guard::panic_report::install();
+    if let Some(code) = dictate_socket::settings_window::take_over("dictate-actions", USAGE) {
+        return code;
+    }
     // The shortcut goes through the overlay so it can toggle or refuse before a window appears.
     // The overlay launches us with a private stdin pipe. Keep the PID across exec.
     let argv: Vec<_> = std::env::args_os().skip(1).collect();

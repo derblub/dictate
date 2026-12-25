@@ -137,6 +137,7 @@ The forbidden column is the end state. Rules marked with a block number become a
 | `dictate-ai-config` | lib | The network-free part of the AI: `AiCfg` (the section `[ai]`), presets, `INPUT_GUARD`, `ASK_FRAME`, the default prompts of the modes, `BUILTIN_MODES` and the list of superseded prompts (PR #76). Split from `dictate-ai` in block 8 (see the decision there), so that the configuration and the front ends link the AI types without the network. Since block 9 also the reader of `[ai]` for the separate programs (`ai_from_value`) and the catalogue of the built-in text actions (`actions::BUILTIN`, `ACTION_PROMPTS`, the bounds of `[actions]`), which `dictate-config` re-exports | `serde`, `serde_json` (`expand_modes`, since block 8), `url` | every `dictate-*` crate, network, UI, Pulse; allow list (from block 8) |
 | `dictate-protocol` | lib | Wire types of the dictation socket (JSON lines), socket path, client, the control socket of the overlay (`ctl`, shared with `dictate-hotkey`); also the wire types `Source` (`act_grab`) and `OverlayCfg` (the `overlay` event), which block 7 moved here; the peer checks `peer` re-export those of `dictate-socket` (block 9) | `serde`, `serde_json`, `anyhow`, `dictate-guard`, `dictate-socket` (from block 9; brings `libc` and `tracing`, also into `dictate-hotkey` through this crate) | network (`dictate-net`, `url`, TLS crates), UI, engines, the core, the configuration, every tool crate (from block 7) |
 | `dictate-socket` | lib | The socket server and the peer checks that every program shares (from block 9, decision of 18.12.2026): the private directory of a socket or lock file, the uid of the other end (`SO_PEERCRED`), and the server of the tools (mode 0600 from the start, lock file, socket activation, uid check, connection slots, one deadline per line); since block 9c-2b also the wire types and the panel's client of the panel session on the overlay's `ui.sock` (`panel`), and the process id of the other end; from block 10 also `private_file` (owner-only atomic file writes, moved from `src/private_file.rs` for `frecency.json` and the diagnosis boot hint) and the palette panel session messages (`kind = "palette"`). `dictate-protocol` re-exports its checks; `dictate-text` serves on it, the later tools too | `dictate-guard`, `serde_json`, `libc`, `tracing` | everything else: no program, configuration, network, UI or audio server (allow list, from block 9) |
+| `dictate-tool-config` | lib | The settings of the tools as their programs read them (from block 12c-1): types, defaults, bounds and messages of `[actions]`, `[palette]` and `[diagnose]`, moved out of the service programs so that the settings windows check with the same code | `dictate-config-files`, `dictate-ai-config`, `dictate-guard`, `serde`, `serde_json`, `toml`, `url` | network, UI, `dictate-ai`, `dictate-config`, `dictate-protocol`, every program crate (from block 12c-1) |
 | `dictate-config-files` | lib | The set of configuration files (block 12): which file holds which key, the composed document in the shape of the old `config.toml`, and private locked writing. It knows no setting of a program | `dictate-socket` (private files), `toml`, `toml_edit`, `libc` | every other `dictate-*` crate, network, UI, Pulse (from block 12) |
 | `dictate-config` | lib | Dictation configuration: types, defaults, validation, reload kinds, file location, migration logic; it re-exports the catalogue of the built-in text actions (`actions::BUILTIN`, `ACTION_PROMPTS`), which lives in `dictate-ai-config` since block 9. Tool sections stay typed as before until their tool block, then opaque TOML (block 12 at the latest); the `[ai]` section is typed through `dictate-ai-config` until block 12 (see the decisions in blocks 7 and 8) | `serde`, `serde_json`, `toml`, `toml_edit`, `serde_path_to_error`, `dirs`, `url`, `dictate-models`, `dictate-protocol`, `dictate-finish` (profile type), `dictate-ai-config` (until block 12) | network (`dictate-net`, TLS crates), `dictate-ai` (from block 8), UI, engines, the core, Pulse, every tool crate (from block 7) |
 | `dictate-models` | lib | Model catalogue and file checks without loading anything (`CATALOG`, `Engine`, `find`, `default_vad_entry`, `Accepts`: what an engine kind takes, the one table behind the hints of the settings window and the capabilities of the engines); features `cuda` and `onnx` say how the build was made. The SHA-256 check stays in `dictate-settings` | `serde_json`, `dirs` | every other `dictate-*` crate, `whisper-rs`, `ort`, network, UI, Pulse (from block 7) |
@@ -1719,7 +1720,7 @@ Two pull requests: fixes (this section's first list), then the download of the P
 - **Risk:** migration and four page moves in one block; split into 12a (migration) and 12b (settings windows) before
   starting if the preflight estimate passes 1,500 changed lines.
 - **Rules:** never touch the real `~/.config/dictate/config.toml`; tests use `--config` and temporary directories.
-- **Preflight (24.12.2026): five pull requests (eight after three splits), about 7,800 changed lines** (the four pages alone are 1,517 lines). The command
+- **Preflight (24.12.2026): five pull requests (ten after four splits), about 9,000 changed lines** (the four pages alone are 1,517 lines). The command
   comes after the windows: if a user could apply the migration earlier, the tool pages of `dictate-settings` would have no
   file left that they may write. Nothing creates a new file on its own: from 12b-2 on a window does when its user saves, and
   who never saves there keeps everything as before after every merge.
@@ -1731,7 +1732,9 @@ Two pull requests: fixes (this section's first list), then the download of the P
   | 12b-2a | Reading and saving the AI settings for a window: merge with changes on disk, conflicts, checks | 1,400 |
   | 12b-2b | Frame of the tool windows, shared AI page, `dictate-text settings` | 1,800 |
   | 12b-3 | The AI page leaves `dictate-settings`; switch and button stay | 700 |
-  | 12c | `dictate-actions settings`, `dictate-palette settings`, `dictate-diagnose settings`; their pages leave (about 1,200 lines only move) | 2,500 |
+  | 12c-1 | `dictate-tool-config`, a page of its own for each tool window, `dictate-actions settings`; the actions page leaves | 1,400 |
+  | 12c-2 | `dictate-palette settings`; the palette page leaves | 1,000 |
+  | 12c-3 | `dictate-diagnose settings`; the diagnosis page leaves | 1,000 |
   | 12d | `dictate config migrate` (`--preview`, `--apply`, `--rollback`), preview and apply button in the settings window | 1,500 |
   | 12e | Tool sections opaque in `dictate-config`, `dictate-ui` and `dictate-settings` deny `dictate-ai-config` (planted-edge check) | 900 |
 
@@ -1808,14 +1811,42 @@ Two pull requests: fixes (this section's first list), then the download of the P
   mark is the content of the lock file, which stays anyway: no further file, and it is written under the lock and before the
   settings. `ConfigSet::lost` reads it, `compose` then leaves out the section `[ai]` and says why (`Composed::ai_off`), and
   `dictate_ai` refuses every call. Test for all programs: `a_lost_ai_file_turns_the_ai_off`.
-- **Must be done in 12d, before the migration is delivered:** the mark is written for every file but read only for `ai.toml`;
-  the rule for the others is decided there. For `dictate.toml` that is the restart: a running dictation refuses to read or save
+- **Must be done in 12d, before the migration is delivered:** the mark is written for every file but not read for `dictate.toml`
+  (for the files of the tools it is since 12c-1). The rule is decided there. It is about the restart: a running dictation refuses to read or save
   while the file it had read is gone, but one that starts then uses the old `config.toml` without a word. The migration writes through `ConfigSet::write`, so it sets the marks, and
-  its rollback has to empty the lock files (under the lock, not delete them), or AI stays off after it. The migration writes
+  its rollback has to empty the lock files (under the lock, not delete them), or AI stays off after it. `ConfigSet::seed` copies a key
+  that stands in the place of a model or in the address (only the windows leave it out), so the migration has to look at both too. The migration writes
   `dictate.toml` last. The guide to the migration says what
   happens with links (stow, home-manager): `dictate.toml` as a link is read but not written, `config.toml` was written through
   the link.
 - **For 12c:** `features.actions` moves to `actions.toml`, so `dictate-settings` must not send it inside `features` any more.
+- **12c, decisions (24.12.2026):** three pull requests, one for each tool, because the pages, their checks and the shared part come to
+  about 3,400 lines. The readers of `[actions]`, `[palette]` and `[diagnose]` move out of the service programs into a crate without
+  network, `dictate-tool-config`, so that a settings window applies exactly the bounds and messages of the program that reads the
+  file, and links neither the program nor a provider client. The move changes no message, no bound and no default, and the tests
+  move unchanged. No rule of `scripts/deps-policy.txt` is relaxed for it. `dictate-settings` keeps one short page "Tools" with a
+  button for each tool; `--page actions`, `--page palette` and `--page diagnose` lead there. The terminal classes stay in
+  `dictate-settings` on that page: they are a setting of dictation (`typing.terminal_classes`), which needs them without the text
+  actions too.
+- **12c-1, result (24.12.2026):** a window program brings its settings as `dictate_tool_window::own::Own` (read, defaults, check,
+  names, page). Reading, the merge with a changed file, conflicts and saving are the same code as for the AI settings, and the last
+  check before a file is replaced is the reader of the program itself. The window has two pages then, the one of the tool and the
+  shared AI settings, and the model of the tool stands on its own page. `<tool> settings` is one function for all tools
+  (`dictate_socket::settings_window`). `dictate-settings` changes neither `features.actions` nor anything of `[actions]` but the
+  terminal classes. Unlike planned under "For 12c", it still sends them with a section that it saves, as it has read them, in `config` and in
+  `base`, so the daemon changes nothing there: a daemon of 0.4.0 that runs on after an
+  update sets what is missing to its default. As for the AI settings in 12b-3, a daemon with `--config FILE` of another name than `config.toml` has no
+  window for its section `[actions]` any more. The page Tools shows no state of a tool: dictation does not know it once the tool
+  has a file of its own.
+- **12c-1, decisions after the review (25.12.2026):** a file of a tool that a program has written and that is gone stops the tool with
+  a message, as a lost `ai.toml` stops the AI: the old section may have weaker safeguards. A key in the place of an old model is
+  not taken over into a new file, and the window says so. An old address with a part behind `?` or `#` keeps the window from writing
+  `ai.toml` until the user has chosen an address. 12c-2 and 12c-3 do the same for `palette.toml` and `diagnose.toml`.
+- **For 12c-2:** the hint "Also used to answer questions and explain the clipboard" at the model of the palette is wrong as soon as
+  `palette.toml` exists (D7). Rescan (`pal_sources_refresh`) and Clear history (`pal_frecency_clear`) need a way from the tool
+  window to `dictate-palette.sock`. The lists of commands and folders are wider than a window of 420 px.
+- **For 12c-3:** the rows of the ping targets are wider than a window of 420 px. `tests/gui/interact.sh` and
+  `tests/gui/diagnose.sh` use the page that leaves.
 
 ### Block 13: Unit hardening and packaging
 
