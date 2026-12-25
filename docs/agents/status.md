@@ -80,10 +80,9 @@ Phase 1 (Kern abtrennen, Werkzeuge als eigene Programme; Messung und 14 Blöcke,
    `org.gnome.Settings.GlobalShortcutsProvider` fehlt); niri hat am 07.11.2026 nur die Tastenbelegung gemergt (#4744), noch in
    keinem Release: Wiedervorlage K1b beim nächsten niri-Release (erst ohne, dann mit `gnome-control-center`), bis dahin
    bleibt die Gruppe `input` Voraussetzung.
-4. **Voller Schutz für `dictate.service`** (Entscheidung in Daniels Auftrag, 25.11.: festhalten, nicht bauen): Der Daemon
-   behielt Schreibzugriff auf den Heimatordner, weil die Programme der Diagnose als seine Kinder liefen und im
-   Namespace Falsches melden. Seit Block 11a laufen sie in `dictate-diagnose`; damit sind Dateisystem-Optionen für
-   `dictate.service` möglich, aber noch nicht gemessen (Config-Schreiben, Verlauf, Pulse, GPU). Offen bleibt der Schutz von
+4. **Voller Schutz für `dictate.service`**: gebaut in Phase 1, Block 13a (25.12.2026): kein Netz, Dateisystem-Optionen wie
+   `dictate-ui.service`, `systemd-analyze` offline 5.9 → 1.2 (`docs/systemd-hardening.md`). Offen bleiben: Session-Bus und Socket des
+   User-Managers sind für den Daemon noch erreichbar, obwohl er sie nicht braucht. Der Schutz von
    `dictate-diagnose.service` selbst: Proben außerhalb der Sandbox starten (etwa als flüchtige Units) ändert den Probenstarter
    (`crates/dictate-diagnose/src/run.rs`: Drossel, Frist, Abholen, Katalog als einzige Schranke) und braucht Entwurf und
    Security-Review. Dazu `MemoryDenyWriteExecute` für

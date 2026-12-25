@@ -158,7 +158,8 @@ fn a_shared_state_folder_has_one_mode_and_the_palette_never_owns_the_daemons() {
             }
         }
     }
-    let expected = [("dictate", vec!["dictate", "dictate-ui"]), ("dictate-diagnose", vec!["dictate-diagnose"]), ("dictate-palette", vec!["dictate", "dictate-palette"])];
+    let expected =
+        [("dictate", vec!["dictate", "dictate-ui"]), ("dictate-diagnose", vec!["dictate-diagnose"]), ("dictate-palette", vec!["dictate", "dictate-palette"])];
     assert_eq!(owners, expected.map(|(k, v)| (k.to_string(), v)).into());
 }
 

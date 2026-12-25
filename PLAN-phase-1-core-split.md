@@ -1900,6 +1900,14 @@ Two pull requests: fixes (this section's first list), then the download of the P
 - **Rules:** installing units, tag, release and AUR only with Daniel's approval; this block prepares, it publishes
   nothing. The forward of section 2.4 stays for one release after this block (D5).
 
+- **13a, result (25.12.2026):** `dictate.service` has no network and the options of `dictate-ui.service`; `systemd-analyze --user security --offline=yes` went
+  from 5.9 to 1.2. No unit had to take a download over: since block 11c the daemon loads no model, the settings window and `dictate-model-download` do.
+  `IPAddressDeny=any` is in the unit as planned but has no effect in a user manager; `RestrictAddressFamilies=AF_UNIX` closes the network. Two places that the plan
+  did not name have to stay writable: the folder of the models (marker of a killed fp32 start) and the state folder of the palette (move of an old
+  `frecency.json`). The CUDA driver gets its cache below `~/.cache/dictate`. `dictate-diagnose.service` keeps its options and has its own pinned list now.
+  A PulseAudio server over TCP and settings that are a link into another folder need a drop-in. **Open:** the session bus and the socket of the user
+  manager are still in reach of the daemon, which uses neither. **13b** (packaging) is not started.
+
 ### Block 14: Phase 1 acceptance
 
 - **Goal:** prove the done criteria. Full suite once in the main session; dictation in nested niri on CPU and on CUDA
