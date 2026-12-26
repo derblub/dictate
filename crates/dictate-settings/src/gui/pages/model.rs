@@ -455,19 +455,27 @@ fn default_model_banner(app: &mut App, ui: &mut Ui) {
     ui.add_space(24.0);
 }
 
-fn automatic_download(app: &mut App, ui: &mut Ui) {
+fn save_automatic_download(root: &std::path::Path, requested: bool) -> (bool, Option<&'static str>) {
     use dictate_model_download::helper;
+    let result = helper::set_automatic(root, requested);
+    let enabled = helper::automatic(root);
+    let error = if result.is_ok() && enabled == requested {
+        None
+    } else if root.is_symlink() {
+        Some("Automatic downloads are unavailable because the models folder is a symbolic link.")
+    } else {
+        Some("Could not save this setting. Check that the models folder is writable.")
+    };
+    (enabled, error)
+}
+
+fn automatic_download(app: &mut App, ui: &mut Ui) {
     let hint = "At startup, add the more accurate encoder (2.3 GiB) to an installed Parakeet model on systems with at least 16 GiB of RAM. Changes are saved immediately. Turning this off keeps installed files and lets current downloads finish.";
-    let error = app.automatic_download_error.then_some("Could not save this setting. Check the permissions of the models folder.");
-    field(ui, "Download the larger model automatically", Some(hint), error, |ui, _| {
+    field(ui, "Download the larger model automatically", Some(hint), app.automatic_download_error, |ui, _| {
         let response = toggle_chip(ui, &mut app.automatic_download, "On", "Off");
         layout_log::note(ui, || "model.automatic".into(), &response);
         if response.clicked() {
-            let root = models::models_dir();
-            let requested = app.automatic_download;
-            let result = helper::set_automatic(&root, requested);
-            app.automatic_download = helper::automatic(&root);
-            app.automatic_download_error = result.is_err() || app.automatic_download != requested;
+            (app.automatic_download, app.automatic_download_error) = save_automatic_download(&models::models_dir(), app.automatic_download);
         }
     });
 }
@@ -700,6 +708,22 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 mod tests {
     use super::*;
     use crate::test_dir::TestDir;
+
+    #[test]
+    fn automatic_download_explains_a_linked_models_folder_without_writing_through_it() {
+        let dir = TestDir::new("linked-models");
+        let target = dir.join("target");
+        let link = dir.join("models");
+        std::fs::create_dir(&target).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let (enabled, error) = save_automatic_download(&link, true);
+        assert!(!enabled);
+        assert!(error.unwrap().contains("symbolic link"));
+        assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
+        assert_eq!(save_automatic_download(&target, true), (true, None));
+        assert_eq!(save_automatic_download(&target, false), (false, None));
+    }
 
     #[test]
     fn installed_model_selection_uses_the_matching_config_field() {
