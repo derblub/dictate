@@ -44,6 +44,7 @@ use dictate_socket::panel::{self as wire, Closed, Event, Outcome, Request};
 use dictate_socket::server::{err, write_line, Lines, Next};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -128,6 +129,8 @@ pub struct Writer {
     tx: mpsc::Sender<Out>,
     /// Pushed events in the queue that the writer thread has not written yet
     queued: Arc<AtomicUsize>,
+    /// The connection itself, for [`Writer::hung_up`]
+    peer: Arc<UnixStream>,
 }
 
 impl Writer {
@@ -146,6 +149,14 @@ impl Writer {
         }
         self.queued.fetch_add(1, Ordering::SeqCst);
         let _ = self.tx.send(Out::Event(event.to_value()));
+    }
+
+    /// Has the panel hung up, although its last request comes only now (this program hung meanwhile)?
+    fn hung_up(&self) -> bool {
+        let mut b = 0u8;
+        // SAFETY: the descriptor belongs to `peer`, and one byte is written into `b` at most
+        let n = unsafe { libc::recv(self.peer.as_raw_fd(), (&raw mut b).cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) };
+        n == 0
     }
 
     /// Send the event `closed` and hang up
@@ -232,7 +243,13 @@ impl Sessions {
             }
             LinkMsg::Req { id, req } => {
                 debug!("panel session {id}: {}", req.name());
-                self.link.request(id, req)
+                if matches!(req, Request::Replace { .. }) && self.writers.get(&id).is_some_and(Writer::hung_up) {
+                    // it gave up waiting and offers the text for Copy: written now, it could be there twice
+                    info!("panel session {id}: the panel hung up before its replace began, nothing is written");
+                    self.link.gone(id, false)
+                } else {
+                    self.link.request(id, req)
+                }
             }
             LinkMsg::Gone { id, idle } => {
                 let effects = self.link.gone(id, idle);
@@ -392,10 +409,10 @@ pub fn accept(stream: UnixStream, line: &mut String, tx: &async_channel::Sender<
             return;
         }
     };
-    let (Ok(read), Ok(write)) = (stream.try_clone(), stream.try_clone()) else { return };
+    let (Ok(read), Ok(write), Ok(peer)) = (stream.try_clone(), stream.try_clone(), stream.try_clone()) else { return };
     let id = NEXT.fetch_add(1, Ordering::Relaxed) + 1;
     let (otx, orx) = mpsc::channel();
-    let out = Writer { tx: otx, queued: Arc::default() };
+    let out = Writer { tx: otx, queued: Arc::default(), peer: Arc::new(peer) };
     let queued = out.queued.clone();
     if let Err(e) = std::thread::Builder::new().name("panel-out".into()).spawn(move || writer(write, orx, queued)) {
         warn!("panel session: cannot start a thread: {e}");

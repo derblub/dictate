@@ -219,13 +219,16 @@ server by its tests (`panel_link/tests.rs`); the tests of the program and of dic
   | `nothing` | certain: nothing was written (the focus did not come back, a terminal field, stopped before the first key) | shows the text and the reason, for Copy |
   | `unclear` | it ended after the first key, the first piece or the `Ctrl+V` | shows the text and says that it may be in the window, whole or in part |
 
-  Before `nothing` and `unclear` the overlay blocks the text output again, because the panel comes back. If the session ends
-  without that event because the overlay crashed, restarted or gave no reply, the panel shows the text and says that it may
-  already be in the window; if the session was over before `replace` was sent, it says that nothing was replaced. Replace is not
-  offered a second time, so the text is never inserted twice. Until the text is copied or the panel is closed, losing the
-  focus does not close it: the user may look into the window first. The reasons `locked`, `another_panel`, `idle` and `no_window` close the panel as
-  ever. `dictate-ui.service` has `KillMode=process`, so systemd does not end the panel together with a crashed overlay. A
-  shortcut of a panel while the Replace runs ends the hidden session and opens its own panel; the job goes on.
+  Before `nothing` and `unclear` the overlay blocks the text output again, because the panel comes back. If the session
+  ends without that event because the overlay crashed, restarted or gave no reply, the panel shows the text and says
+  that it may already be in the window; if the session was over before `replace` was sent, it says that nothing was
+  replaced. If the panel hangs up while its Replace runs (it got no reply for 25 seconds), the overlay stops the job,
+  and a `replace` that it reads only after the panel hung up is not carried out. Replace is not offered a second time,
+  so the text is never inserted twice. Until the text is copied or the panel is closed, losing the focus does not close
+  it: the user may look into the window first. The reasons `locked`, `another_panel`, `idle` and `no_window` close the
+  panel as ever. `dictate-ui.service` has `KillMode=process`, so systemd does not end the panel together with a crashed
+  overlay. A shortcut of a panel while the Replace runs ends the hidden session and opens its own panel; the job goes
+  on.
 - The texts (the selection, the text of `replace` and `copy`) cross only this socket, are wiped after use and never
   logged; the logs name requests, session numbers, sizes and durations only.
 - The niri check compares the focused window's app ID and PID with the PID captured at connection time

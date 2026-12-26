@@ -31,7 +31,7 @@
 //!
 //! Zeile: `dictate-settings: layout <id> <x> <y> <w> <h> visible|hidden`, Koordinaten in logischen Pixeln relativ zur
 //! linken oberen Ecke des Fensterinhalts (egui-Punkte; `tests/gui/lib.sh` rechnet wie bisher in diese Koordinaten),
-//! `visible`, wenn das Element ganz im sichtbaren Ausschnitt seines Bereichs liegt (sonst muss der Test erst scrollen).
+//! `visible`, wenn das Element ganz im sichtbaren Ausschnitt seines Bereichs liegt (auf einen halben Punkt genau; sonst muss der Test erst scrollen).
 //! Verschwindet ein Element, folgt `dictate-settings: layout <id> gone`. Geschrieben wird nur, was sich gegenüber dem
 //! vorigen Frame geändert hat; ohne `DICTATE_DEBUG` kostet [`note`] nur eine Abfrage.
 //!

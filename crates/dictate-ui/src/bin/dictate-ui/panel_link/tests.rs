@@ -458,7 +458,7 @@ fn a_hang_up_of_the_palette_cancels_its_recording_and_an_actions_session_gets_no
 #[test]
 fn a_panel_that_does_not_read_cannot_grow_the_queue_without_a_bound() {
     let (otx, orx) = mpsc::channel();
-    let w = Writer { tx: otx, queued: Arc::default() };
+    let w = Writer { tx: otx, queued: Arc::default(), peer: Arc::new(UnixStream::pair().unwrap().0) };
     for i in 0..1000 {
         w.event(&PanelEvent::VoiceLevel(i as f32 / 1000.0));
         w.event(&PanelEvent::VoicePartial { stable: SecretText::new("a".into()), tail: SecretText::new("b".into()) });
@@ -487,7 +487,7 @@ fn the_question_of_a_handoff_is_wiped_when_the_session_ends() {
             pid: 10,
             kind: KIND_ACTIONS.into(),
             secret: SecretText::new(TEST_SECRET.into()),
-            out: Writer { tx: otx, queued: Arc::default() },
+            out: Writer { tx: otx, queued: Arc::default(), peer: Arc::new(UnixStream::pair().unwrap().0) },
         };
         assert_eq!(s.admit(&mut slot, open, false).0, Some(1));
         assert_eq!(s.start.question.as_str(), "secret q");
@@ -548,6 +548,29 @@ fn the_end_of_a_replace_is_pushed_to_the_panel() {
     link.request(&Request::Alive).unwrap();
     link.copy(SecretText::new("neu".into())).unwrap();
     wait_for(&log, &["output blocked true", "output blocked false", "replace 8 neu", "Output { blocked: true }", "copy neu"]);
+}
+
+/// This program hung, the panel gave up waiting for the answer to `replace` and shows the text: whatever comes late is not
+/// written, neither a request that is read after the panel hung up nor a job that has not begun
+#[test]
+fn a_replace_is_not_carried_out_once_its_panel_has_hung_up() {
+    for hung_up in [false, true] {
+        let mut s = Sessions::default();
+        let (otx, _orx) = std::sync::mpsc::channel();
+        let (panel, here) = UnixStream::pair().unwrap();
+        let out = Writer { tx: otx, queued: Arc::default(), peer: Arc::new(here) };
+        s.handle(LinkMsg::Open { id: 1, pid: 10, kind: KIND_ACTIONS.into(), secret: SecretText::default(), out }, false);
+        s.handle(LinkMsg::Req { id: 1, req: Request::Read }, false);
+        s.handle(LinkMsg::ReadDone { id: 1, res: Ok(SecretText::new("alt".into())) }, false);
+        if hung_up {
+            panel.shutdown(std::net::Shutdown::Both).unwrap();
+        }
+        let effects = s.handle(LinkMsg::Req { id: 1, req: Request::Replace { window: 7, text: SecretText::new("neu".into()) } }, false);
+        assert_eq!(effects.iter().any(|e| matches!(e, Effect::Replace { .. })), !hung_up);
+        let effects = s.handle(LinkMsg::Gone { id: 1, idle: false }, false);
+        assert_eq!(effects.iter().any(|e| matches!(e, Effect::StopReplace { id: 1 })), !hung_up);
+        assert!(!s.is_open());
+    }
 }
 
 #[test]
@@ -950,7 +973,7 @@ fn a_failed_read_preserves_the_question_for_a_retry() {
             pid: 10,
             kind: KIND_ACTIONS.into(),
             secret: SecretText::new(TEST_SECRET.into()),
-            out: Writer { tx: otx, queued: Arc::default() },
+            out: Writer { tx: otx, queued: Arc::default(), peer: Arc::new(UnixStream::pair().unwrap().0) },
         },
         false,
     );

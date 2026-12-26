@@ -219,6 +219,11 @@ pub enum Effect {
     /// The palette hands over to another panel. The session has ended already (in the same step), so the overlay may
     /// open the other panel at once
     Handoff(Handover),
+    /// The panel of connection `id` hung up while its Replace runs: it no longer waits for the end and offers the text for Copy,
+    /// so a Replace that comes now could insert it a second time. Stop it
+    StopReplace {
+        id: u64,
+    },
     /// The Replace of connection `id` has ended: push the event
     Replaced {
         id: u64,
@@ -556,7 +561,13 @@ impl PanelLink {
         if self.current() != Some(id) {
             return vec![];
         }
-        let mut out = self.cur.take().map(|s| s.released()).unwrap_or_default();
+        let mut out = vec![];
+        if let Some(s) = self.cur.take() {
+            if s.replacing {
+                out.push(Effect::StopReplace { id });
+            }
+            out.extend(s.released());
+        }
         if idle {
             out.push(Effect::Close { id, reason: Closed::Idle });
         }
@@ -620,6 +631,7 @@ mod tests {
                 Effect::Chosen => "chosen".into(),
                 Effect::Settings => "settings".into(),
                 Effect::Replace { text, window, .. } => format!("replace {window} {}", text.as_str()),
+                Effect::StopReplace { id } => format!("stop replace {id}"),
                 Effect::Replaced { id, outcome, reason } => format!("replaced {id} {} {reason}", outcome.as_str()),
                 Effect::StartShown { id, pid } => format!("start shown {id} {pid}"),
                 Effect::Notice { text, error } => format!("notice {} {}", if *error { "error" } else { "info" }, text.as_str()),
@@ -680,6 +692,17 @@ mod tests {
         l.request(1, Request::Replace { window: 7, text: text("neu") });
         l.lock();
         assert!(l.replace_done(1, Outcome::Nothing, String::new()).is_empty());
+        // the panel gave up waiting: it shows the text, so the job must not write it any more. After the end nothing is stopped
+        for (ended, wanted) in [(false, "stop replace 1"), (true, "output blocked false")] {
+            let mut l = opened();
+            l.request(1, Request::Read);
+            l.read_done(1, Ok(text("hallo")));
+            l.request(1, Request::Replace { window: 7, text: text("neu") });
+            if ended {
+                l.replace_done(1, Outcome::Nothing, String::new());
+            }
+            assert_eq!(names(&l.gone(1, false))[0], wanted);
+        }
     }
 
     /// Review of block 9c-2b-1, N5: as the built-in panel, a Replace with an empty text queues no job

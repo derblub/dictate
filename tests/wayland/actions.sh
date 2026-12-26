@@ -354,6 +354,31 @@ set_config '{"typing": {"output": "paste"}, "actions": {"terminal_classes": ["Al
 nested_spawn crash python3 "$HERE/target.py" text dictate-test-crash "$OLD"
 nested_wait 10 has_win dictate-test-crash || bad "actions: window of the crash"
 nested_wait 5 grep -q '^selected' "$NESTED_DIR/crash.log"
+# the overlay hangs for longer than the panel waits for an answer, then goes on: the panel shows the text meanwhile, and the late
+# request writes nothing, or the text could be there twice
+check "actions: panel before the overlay hangs" open_panel dictate-test-crash
+settle
+r0=$(runs) l0=$(copies)
+key r
+check "actions: a result before the overlay hangs" result_shown "$r0" "$l0"
+settle
+l0=$(copies)
+kill -STOP "$UI_PID"
+key return
+check "actions: the panel stops waiting for an overlay that hangs" nested_wait 40 bash -c "(( \$(grep -c 'panel: layout copy ' '$UI_LOG') > $l0 ))"
+# the window could take the text at once
+focus dictate-test-crash
+kill -CONT "$UI_PID"
+check "actions: the late Replace is not carried out" nested_wait 5 grep -q 'hung up before its replace began' "$UI_LOG"
+sleep 1
+check "actions: the late Replace wrote nothing" text_is crash "$OLD"
+check "actions: the panel stays while the user looks into the window" panel_up
+focus "$PANEL"
+settle
+key return
+check "actions: Copy after the overlay hung closes the panel" nested_wait 5 panel_down
+check "actions: CLIPBOARD holds the text after the overlay hung" clip_is_replaced
+
 check "actions: panel before the crash" open_panel dictate-test-crash
 settle
 r0=$(runs) l0=$(copies)

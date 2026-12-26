@@ -889,6 +889,21 @@ impl App {
     }
 }
 
+impl App {
+    /// The panel of `session` no longer waits for its Replace: take the job back, or stop it if it runs (then `OutputDone`
+    /// tells its end)
+    fn stop_replace(&mut self, session: u64) {
+        let Some(id) = self.replaces.iter().find(|(_, r)| r.session == session).map(|(id, _)| *id) else { return };
+        info!("text actions: the panel hung up, output job {id} is stopped");
+        if self.queue.take_back(id) {
+            self.replaces.remove(&id);
+            self.clear_notice();
+        } else if let Some(out) = &self.out {
+            out.cancel(id);
+        }
+    }
+}
+
 /// A Replace in the output queue
 struct Replacing {
     chars: u64,
@@ -1414,6 +1429,7 @@ fn apply_link(this: &Shared, effects: Vec<crate::ui::panel_link::Effect>) {
                 // without the output thread nothing would ever tell the end
                 E::Replace { id, .. } if a.out.is_none() => no_output = Some(id),
                 E::Replace { id, text, window } => notices.push(queue_replace(a, id, text.as_str().to_string(), window)),
+                E::StopReplace { id } => a.stop_replace(id),
                 // the palette's panel on `ui.sock` (block 10c-1)
                 E::StartShown { id, pid } => crate::panel_link::start_shown(id, pid, a.tx.clone()),
                 E::Notice { text, error } => notices.push((text.as_str().to_string(), if error { NoticeKind::Error } else { NoticeKind::Info })),
