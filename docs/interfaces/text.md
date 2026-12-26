@@ -42,7 +42,7 @@ Every reply has `ok`. With `"ok": false` it has `error`, a text for the user; wi
 |---|---|---|---|
 | `rewrite` | `mode` (name of an AI mode), `text` (the local final text), optional `config` | `text`: the rewritten text | dictation, once per session with an AI mode |
 | `ai_test` | `mode`, `text`, optional `config` | `text` | the window of `dictate-text settings`; older settings windows ask dictation, which forwards it |
-| `ai_models` | optional `config` | `models`: list of `{"name": ...}`; optional `note` when the list is the static one of the preset | the window of `dictate-text settings`, and `dictate-settings` (the model lists of the tools), forwarded by dictation |
+| `ai_models` | optional `config` | `models`: list of `{"name": ...}`; optional `note` when the list is the static one of the preset | the settings windows of the four tools; older settings windows ask dictation, which forwards it |
 
 `config` is the configuration file of the caller (see "Configuration" below); in `text.jsonl`, `$CONFIG` stands for the
 file the program reads.
