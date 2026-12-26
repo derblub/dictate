@@ -234,8 +234,9 @@ Measured on 2026-12-25 (systemd 262, NVIDIA RTX 3060):
 | `dictate daemon` with folders, socket and settings of its own | the model loads on the GPU from the read-only home directory, `set_config` saves and keeps the comment, an old `frecency.json` moves to the folder of the palette, no line about a denied call in the debug log |
 | `restart_loop.py`, `model_download.py`, `programs.py`, `probe.py dictate-ui`, `probe.py dictate-model-download` | as expected |
 
-With the buses closed, the runs with the GPU, with PulseAudio and with the real daemon were repeated and pass. The daemon ran with a runtime directory of its
-own, which shows that it needs no bus at all; the PulseAudio tests used the real `%t/pulse/native` next to the closed buses.
+With all of this closed, every run in the table was repeated on 2026-12-26 and passes, `engine_parakeet_real` with its limits on the time as well. The PulseAudio
+tests used the real `%t/pulse/native`. The whole Wayland suite passes with the overlay under its unit (`DICTATE_UI_UNDER_UNIT=1`): text output, pasting and the
+shortcuts work without `/dev/uinput`.
 
 The fp32 encoder of Parakeet starts under the unit (the real daemon, a folder of models of its own, the pair verified by `dictate-model-download`; ONNX runs on the
 CPU here, not on the GPU): ready after 3.6 s, without the hardening 3.3 s, two runs each, memory peak 2 GB both ways. The marker is written and empty again
