@@ -85,7 +85,8 @@ pub fn note(ui: &Ui, id: impl FnOnce() -> String, resp: &Response) {
     if !enabled() {
         return;
     }
-    let spot = Spot { rect: resp.rect, visible: ui.clip_rect().contains_rect(resp.rect) };
+    // half a point: egui rounds text to whole pixels, but not the area that it stands in
+    let spot = Spot { rect: resp.rect, visible: ui.clip_rect().expand(0.5).contains_rect(resp.rect) };
     LOG.with(|l| {
         let (mut l, id) = (l.borrow_mut(), id());
         if resp.has_focus() {
