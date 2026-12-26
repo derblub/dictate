@@ -314,7 +314,16 @@ fn unit_section(name: &str) -> Vec<String> {
 fn the_model_download_is_the_baseline_without_a_home_directory() {
     let mut expected = baseline();
     expected.retain(|l| {
-        !["ProcSubset=pid", "MemoryMax=256M", "InaccessiblePaths=-%t", "InaccessiblePaths=-%S/dictate", "BindReadOnlyPaths=-/run/media"].contains(&l.as_str())
+        ![
+            "ProcSubset=pid",
+            "MemoryMax=256M",
+            "InaccessiblePaths=-%t",
+            "InaccessiblePaths=-%S/dictate",
+            // no key file on a drive, and no server with a name in .local
+            "BindReadOnlyPaths=-/run/media",
+            "BindReadOnlyPaths=-/run/avahi-daemon",
+        ]
+        .contains(&l.as_str())
     });
     let at = expected.iter().position(|l| l == "ProtectHome=read-only").unwrap();
     expected.splice(
