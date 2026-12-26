@@ -80,6 +80,8 @@ Phase 1 (Kern abtrennen, Werkzeuge als eigene Programme; Messung und 14 Blöcke,
    `org.gnome.Settings.GlobalShortcutsProvider` fehlt); niri hat am 07.11.2026 nur die Tastenbelegung gemergt (#4744), noch in
    keinem Release: Wiedervorlage K1b beim nächsten niri-Release (erst ohne, dann mit `gnome-control-center`), bis dahin
    bleibt die Gruppe `input` Voraussetzung.
+   **Pakete der Werkzeuge** (Phase 1, Block 13b, 26.12.2026): Rezepte, CI-Bau und Release-Workflow sind im Repo, veröffentlicht ist nichts. Mit dem nächsten
+   Release gelten die Schritte in [release](release.md).
 4. **Voller Schutz für `dictate.service`**: gebaut in Phase 1, Block 13a (25.12.2026): kein Netz, Dateisystem-Optionen wie
    `dictate-ui.service`, `systemd-analyze` offline 5.9 → 1.2 (`docs/systemd-hardening.md`). Nicht benutzte Systemdienste
    und Eingabegeräte sind in allen Units außer der Diagnose gesperrt. In `/run` sieht jede dieser Units nur, was sie nennt (26.12.2026). Offen bleiben: eine Erlaubnisliste für das Laufzeitverzeichnis des Daemons (eigener Entwurf). Der Schutz von

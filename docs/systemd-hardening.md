@@ -114,8 +114,8 @@ and nothing else), `pal_frecency_clear` and the refusal of another configuration
 of the server (`server::`, the examples of `docs/interfaces/palette.jsonl` among them) pass in the unit. The unit starts no program: the window and the commands the palette
 chooses run in the child of `dictate-ui.service` (`dictate-palette-panel`, since block 10c-2: `dictate-ui` launches it through `dictate-palette open --from-overlay`, which replaces itself with the panel, so the panel keeps the hardening of the overlay's unit and runs no short command or niri spawn the overlay did not run before). The panel runs the launch command of an application (`argv` of a desktop entry) that the palette names; it cannot check it (no file I/O in its sources), so **the palette is trusted for argv**: a compromised `dictate-palette` could name a shell as the program. The panel starts the program only through the session's search path, as separate arguments and never through a shell (`docs/interfaces/palette.md`); this is the residual risk that the security review of block 10c-2 looks at. The same two remaining limits as for
 `dictate-text` apply (key file outside `%t` and `/tmp`, abstract sockets reachable). The unit files are in the repository; `scripts/install.sh` installs
-the programs and no unit, the user copies the units from the repository as the README says; the AUR packages install the units of
-all four tools as well (block 11c). Nothing enables a unit by itself.
+the programs and no unit, the user copies the units from the repository as the README says; in the AUR each tool is a package with its
+own units (block 13b). Nothing enables a unit by itself.
 
 **`dictate-diagnose.service`** (with `dictate-diagnose.socket`, phase 1, block 11a) runs the Linux diagnosis. It is **not**
 hardened like the three programs above, on purpose: its probes (`systemctl`, `journalctl`, `ss`, `findmnt`, `docker`, …) are its
@@ -259,7 +259,7 @@ socket anew, does not show up there.
 | `dictate.service` | `%t`, `/run/media` | the sound server, its own socket, the sockets of the tools; a model on a mounted drive |
 | `dictate-ui.service` | `%t`, `/run/dbus`, `/run/systemd/system` | the compositor, both buses, the sound server; `loginctl` and `systemctl` ask by the last one whether systemd runs, and refuse without it |
 | `dictate-text`, `dictate-actions`, `dictate-palette` | `/run/systemd/resolve`, `/run/NetworkManager`, `/run/resolvconf`, `/run/avahi-daemon`, `/run/media` | name lookups (`/etc/resolv.conf` may be a link into one of the first three, Avahi answers names in `.local`); a key file or projects on a mounted drive |
-| `dictate-model-download` | the same without `/run/media` | name lookups |
+| `dictate-model-download` | `/run/systemd/resolve`, `/run/NetworkManager`, `/run/resolvconf` | name lookups; its servers are fixed, none is in `.local` |
 
 Folders and not single files are put back, so a socket that its owner makes anew in one of them is there at once. They are read-only: connecting to a socket
 works, and the only writable place is `RuntimeDirectory=`. (`BindPaths=%t` would make all of the runtime directory writable, `probe.py` shows it.) A folder with
@@ -439,6 +439,8 @@ Add a drop-in with `systemctl --user edit dictate-ui.service` (or `dictate.servi
 - Something else in `/run`: a key file of a secret manager (`BindReadOnlyPaths=/run/secrets` for `dictate-text.service`, `dictate-actions.service` and
   `dictate-palette.service`), a PulseAudio server for the whole system (`BindReadOnlyPaths=/run/pulse` for `dictate.service` and `dictate-ui.service`), or the
   graphics driver of NixOS (`BindReadOnlyPaths=/run/opengl-driver /run/current-system`, both units).
+- A mounted drive: a unit sees drives below `/run/media`, also those that are mounted later, if that folder was there when the unit started. On Arch,
+  udisks2 makes it when the system boots. If you have just installed udisks2, restart the units once.
 
 - The overlay finds its color file through a symbolic link that leaves `~/.local/state/dictate`, or your XDG
   directories are links to another disk: reading works everywhere, writing only in the three directories above. Add
@@ -466,6 +468,8 @@ the binaries), so the hardened units ship with the first release after 0.1.0; `d
 without hardening. For that release the PKGBUILD should also install this page as
 `/usr/share/doc/dictate/docs/systemd-hardening.md`, next to the README that links to it (the unit files name the page
 in the repository). Since `0.2.0`, both AUR PKGBUILDs install the hardened units and this documentation page.
+The units of the tools are in the packages of the tools (`packaging/aur/dictate-tools/PKGBUILD`, same change of the path); no unit of a package
+starts or pulls in something of another package, which `scripts/aur-build.sh` checks.
 
 The unit file of the overlay and the `dictate-ui` binary belong together: a `dictate-ui` from before this change
 under the new unit would start the settings window inside the sandbox.

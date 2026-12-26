@@ -131,8 +131,11 @@ fn missing(kind: Kind, dir: &std::path::Path) -> Vec<&'static str> {
 #[derive(Debug)]
 pub enum LaunchError {
     /// Programs that are not installed next to the overlay (block 11c): without this check a missing window program only showed
-    /// as a panel that "ended before it opened", with the reason in the journal
-    Missing(Vec<&'static str>),
+    /// as a panel that "ended before it opened", with the reason in the journal. `package` has them (block 13b)
+    Missing {
+        package: &'static str,
+        programs: Vec<&'static str>,
+    },
     Io(std::io::Error),
 }
 
@@ -146,10 +149,10 @@ impl LaunchError {
     /// The notice for the user; `panel` is what the panel is called
     pub fn notice(&self, panel: &str) -> String {
         match self {
-            LaunchError::Missing(names) => format!(
-                "Cannot open the {panel}: {} {} not installed. Run scripts/install.sh, or reinstall the package",
-                names.join(" and "),
-                if names.len() == 1 { "is" } else { "are" }
+            LaunchError::Missing { package, programs } => format!(
+                "Cannot open the {panel}: {} {} not installed. Install the package {package}, or run scripts/install.sh",
+                programs.join(" and "),
+                if programs.len() == 1 { "is" } else { "are" }
             ),
             LaunchError::Io(_) => format!("Cannot open the {panel}. The reason is in the log: journalctl --user -u dictate-ui"),
         }
@@ -162,7 +165,7 @@ pub fn launch(start: Start, fake_programs: Option<&std::path::Path>, tx: async_c
     let exe = std::env::current_exe()?.with_file_name(program(start.kind));
     let missing = missing(start.kind, exe.parent().unwrap_or(std::path::Path::new("/")));
     if !missing.is_empty() {
-        return Err(LaunchError::Missing(missing));
+        return Err(LaunchError::Missing { package: program(start.kind), programs: missing });
     }
     let mut random = vec![0u8; 32];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
@@ -242,7 +245,7 @@ fn a_missing_program_is_named_with_the_way_to_install_it() {
     install("dictate-diagnose-panel", 0o755);
     assert!(missing(Kind::Diagnose, &dir).is_empty());
     assert_eq!(missing(Kind::Palette, &dir).len() + missing(Kind::Actions, &dir).len(), 4);
-    let text = LaunchError::Missing(vec!["dictate-diagnose-panel"]).notice("diagnosis");
-    assert_eq!(text, "Cannot open the diagnosis: dictate-diagnose-panel is not installed. Run scripts/install.sh, or reinstall the package");
-    assert!(LaunchError::Missing(vec!["a", "b"]).notice("diagnosis").contains("a and b are not installed"));
+    let text = LaunchError::Missing { package: "dictate-diagnose", programs: vec!["dictate-diagnose-panel"] }.notice("diagnosis");
+    assert_eq!(text, "Cannot open the diagnosis: dictate-diagnose-panel is not installed. Install the package dictate-diagnose, or run scripts/install.sh");
+    assert!(LaunchError::Missing { package: "a", programs: vec!["a", "b"] }.notice("diagnosis").contains("a and b are not installed"));
 }

@@ -38,6 +38,7 @@ die Schritte laufen, die ihre Änderung berührt; die volle Suite (ca. 25 min, g
 | Änderung | Schritte |
 |---|---|
 | Rust-Logik (Daemon, Pipeline, Protokoll, Aktionen) | `fmt,clippy,unit` |
+| Pakete (`packaging/`, `scripts/aur-build.sh`, `scripts/release-source.sh`, `.github/workflows/release.yml`) oder ein neues Programm, eine neue Unit | `scripts/aur-build.sh` je betroffenem Rezept im Container ([release](release.md), Bau-Test der Rezepte); `unit` (Lizenzkopf) |
 | Workspace, Kisten unter `crates/` oder Abhängigkeiten zwischen ihnen (`scripts/deps-policy.txt`, `scripts/check-deps.sh`) | `fmt,xref,deps,licenses,clippy,unit`; `deps` allein: `scripts/check.sh --only deps` oder `scripts/check-deps.sh --list` für die Regeln |
 | Abhängigkeiten (`Cargo.toml`, `Cargo.lock`, Features) oder Toolchain; Drittlizenzen (`licenses/`, `deny.toml`) | vorher `scripts/third-party-licenses.py`, dann `fmt,licenses,clippy,unit` (bei `crates/dictate-settings`, `crates/dictate-egui-kit` oder egui/eframe dazu `gui` und `--bin dictate-settings`) |
 | Einstellungsfenster (`crates/dictate-settings/src/gui/` und `crates/dictate-egui-kit/`: Seiten, Thema, Schrift, Beobachter, Logo) | `fmt,clippy,gui`, dazu `cargo test --release --bin dictate-settings` (Kontrast, Schrift, `watch.rs`, Logo, Vorschau; `gui` baut nur und klickt) |
