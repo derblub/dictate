@@ -635,7 +635,10 @@ fn an_older_window_replaces_nothing_after_a_reload() {
                 let r = older_window(&h, &shown, serde_json::json!({section: value}));
                 assert_eq!((r["ok"].as_bool(), r["field"].as_str()), (Some(false), Some(field)), "{way}: {r}");
                 let e = r["error"].as_str().unwrap();
-                assert!(e.contains("press Revert") && !e.contains("estart") && !e.contains("hand") && !e.contains("window"), "{e}");
+                assert!(
+                    e.contains("press Revert") && !e.contains("in effect now") && !e.contains("estart") && !e.contains("hand") && !e.contains("window"),
+                    "{e}"
+                );
                 assert_eq!(read(), text, "nothing is written");
                 assert_eq!(h.req(r#"{"cmd":"get_config"}"#)["config"], now, "nothing takes effect");
             }
@@ -671,9 +674,12 @@ fn the_advice_of_a_refused_save_loses_nothing() {
         profiles.as_array_mut().unwrap().push(serde_json::json!({"name": "window"}));
         serde_json::json!({ "profiles": profiles })
     };
-    for _ in 0..2 {
+    // the first refusal has read the file, and says so
+    for read in [true, false] {
         let r = older_window(&h, &shown, with_mine(&shown));
-        assert!(r["ok"] == false && r["field"] == "profiles" && r["error"].as_str().unwrap().contains("press Revert"), "{r}");
+        let e = r["error"].as_str().unwrap();
+        assert!(r["ok"] == false && r["field"] == "profiles" && e.contains("press Revert") && e.contains("not saved yet"), "{r}");
+        assert_eq!(e.contains("The file is in effect now."), read, "{e}");
     }
     let shown = config();
     assert_eq!(shown["profiles"][1]["name"], "hand");

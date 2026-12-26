@@ -44,16 +44,19 @@ ProcSubset=pid
 KeyringMode=private
 RestrictRealtime=yes
 MemoryDenyWriteExecute=yes
-# The runtime directory holds the session bus, the socket of the systemd manager, agents (ssh, gpg) and the sockets of
-# the desktop. The program needs none of them, its own socket comes as descriptor 3, so it cannot reach them; neither the
-# system bus. Name lookups through systemd-resolved (/run/systemd/resolve) stay reachable. Abstract sockets (for example
-# @/tmp/.X11-unix/X0) are not paths and stay reachable; see docs/systemd-hardening.md. The API key file must therefore
-# also lie outside %t.
-InaccessiblePaths=%t
-InaccessiblePaths=-/run/dbus
-# System services and input devices that this program does not use
-InaccessiblePaths=-/run/docker.sock
-InaccessiblePaths=-/run/podman
+# /run is empty but for what looking up names needs: the folders that /etc/resolv.conf may lead to (systemd-resolved, NetworkManager,
+# resolvconf) and Avahi for names ending in .local. A "-" ignores a folder that this system does not have.
+TemporaryFileSystem=/run:ro
+BindReadOnlyPaths=-/run/systemd/resolve
+BindReadOnlyPaths=-/run/NetworkManager
+BindReadOnlyPaths=-/run/resolvconf
+BindReadOnlyPaths=-/run/avahi-daemon
+# Drives that the desktop has mounted: a key file or a folder of projects may be there
+BindReadOnlyPaths=-/run/media
+# The program needs nothing in the runtime directory, its own socket comes as descriptor 3. So the API key file must lie outside of it.
+# Abstract sockets (for example @/tmp/.X11-unix/X0) are not paths; see docs/systemd-hardening.md.
+InaccessiblePaths=-%t
+# Input devices that this program does not use
 InaccessiblePaths=-/dev/uinput
 InaccessiblePaths=-/dev/input
 # The state folder of the daemon and the overlay holds the dictation history (history.jsonl): the program has no business
