@@ -43,7 +43,6 @@ All notable changes to this project are documented here. The format follows
   text was lost.
 - "Test" in the settings windows of the tools sends nothing while AI is off, and says so.
 - A long message at the bottom of `dictate-settings` is shown in full. Before, it was cut off, often before the part that says what to do.
-- A symbolic link in place of `history.jsonl` is not followed when the history is read or trimmed either: the page says that it is a link.
 - The diagnosis is called "Diagnosis" everywhere. Its panel, its settings window and the palette called it "Diagnose" in some places.
 - Every program that holds texts or keys switches core dumps off, also when it is started by hand and not by its unit.
 - Settings › Model says that Silero VAD is needed next to every speech model, not only Whisper. The palette calls the pages "AI" and "Voice commands" as

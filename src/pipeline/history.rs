@@ -40,7 +40,7 @@
 
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -69,17 +69,6 @@ impl Policy {
     fn cutoff(&self, now: SystemTime) -> Option<i64> {
         (self.retention_days > 0).then(|| epoch_secs(now) - i64::from(self.retention_days) * 86_400)
     }
-}
-
-/// The text of the file at `path`, never through a symlink in its place: what is behind one is not the history, and may be anywhere.
-fn read_file(path: &Path) -> std::io::Result<String> {
-    let mut f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).map_err(|e| match e.raw_os_error() {
-        Some(libc::ELOOP) => std::io::Error::other("it is a symbolic link, which dictate does not follow. Put a regular file in its place"),
-        _ => e,
-    })?;
-    let mut s = String::new();
-    f.read_to_string(&mut s)?;
-    Ok(s)
 }
 
 fn epoch_secs(t: SystemTime) -> i64 {
@@ -206,7 +195,7 @@ impl History {
         // Beim ersten Mal die vorhandenen Einträge zählen (vor dem Anhängen)
         let (count, oldest) = match known {
             Some(k) => k,
-            None => self.scan().unwrap_or_default(),
+            None => self.scan(),
         };
         // `O_NOFOLLOW`: a symlink in place of the file is an error, never a write to its target (review of block 10b-1, F1: the
         // folder is shared with other units and this daemon is not sandboxed)
@@ -226,10 +215,10 @@ impl History {
         self.prune(policy, now)
     }
 
-    /// Zahl und ältester Zeitpunkt der gültigen Einträge in der Datei; `None`, wenn sie fehlt oder nicht lesbar ist.
-    fn scan(&self) -> Option<(usize, Option<i64>)> {
-        let Ok(s) = read_file(&self.path) else {
-            return None;
+    /// Zahl und ältester Zeitpunkt der gültigen Einträge in der Datei (fehlt sie: 0).
+    fn scan(&self) -> (usize, Option<i64>) {
+        let Ok(s) = std::fs::read_to_string(&self.path) else {
+            return (0, None);
         };
         let mut oldest: Option<i64> = None;
         let mut n = 0;
@@ -239,7 +228,7 @@ impl History {
             let t = ts.unwrap_or(i64::MIN);
             oldest = Some(oldest.map_or(t, |o| o.min(t)));
         }
-        Some((n, oldest))
+        (n, oldest)
     }
 
     /// Entfernt abgelaufene Einträge und kürzt auf `max_entries`; schreibt nur, wenn sich etwas ändert. Eine
@@ -256,17 +245,16 @@ impl History {
         let (count, oldest) = match known {
             Some(k) => k,
             None => {
-                // what could not be read is counted again the next time
                 let k = self.scan();
-                self.state().known = k;
-                k.unwrap_or_default()
+                self.state().known = Some(k);
+                k
             }
         };
         let expired = cutoff.is_some_and(|c| oldest.is_some_and(|o| o < c));
         if count <= max && !expired {
             return Ok(());
         }
-        let s = read_file(&self.path).with_context(|| format!("reading {}", self.path.display()))?;
+        let s = std::fs::read_to_string(&self.path).with_context(|| format!("reading {}", self.path.display()))?;
         let mut keep: Vec<&str> = s
             .lines()
             .filter_map(|l| {
@@ -351,7 +339,7 @@ impl History {
 
     /// The text of the file, `None` if there is none.
     fn read(&self) -> Result<Option<String>> {
-        match read_file(&self.path) {
+        match std::fs::read_to_string(&self.path) {
             Ok(s) => Ok(Some(s)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => {
@@ -676,15 +664,6 @@ mod tests {
         std::os::unix::fs::symlink(&real, h.path()).unwrap();
         assert!(h.clear().unwrap_err().to_string().contains("symbolic link"));
         assert!(real.exists() && h.path().is_symlink());
-        // nothing behind the link is shown, deleted or trimmed either
-        std::fs::write(&real, "{\"ts\":\"2020-01-01T00:00:00Z\",\"raw\":\"other\",\"text\":\"other\"}\n").unwrap();
-        for h in [&h, &History::new(h.path().to_path_buf())] {
-            let e = format!("{:#}", h.entries("", 10, pol(200, 7), now).unwrap_err());
-            assert!(e.contains("symbolic link") && !e.contains("other"), "{e}");
-            assert!(h.delete("0000000000000000").is_err());
-            h.prune(pol(1, 1), now).unwrap();
-        }
-        assert!(std::fs::read_to_string(&real).unwrap().contains("other") && h.path().is_symlink());
     }
 
     #[test]
