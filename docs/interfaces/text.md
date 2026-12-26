@@ -41,11 +41,11 @@ Every reply has `ok`. With `"ok": false` it has `error`, a text for the user; wi
 | Request | Fields | Reply | Used by |
 |---|---|---|---|
 | `rewrite` | `mode` (name of an AI mode), `text` (the local final text), optional `config` | `text`: the rewritten text | dictation, once per session with an AI mode |
-| `ai_test` | `mode`, `text`, optional `config` | `text` | the window of `dictate-text settings`; older settings windows ask dictation, which forwards it |
+| `ai_test` | `mode`, `text`, optional `config`, `tool` (the program whose window asks) | `text` | the window of `dictate-text settings`; older settings windows ask dictation, which forwards it |
 | `ai_models` | optional `config` | `models`: list of `{"name": ...}`; optional `note` when the list is the static one of the preset | the settings windows of the four tools; older settings windows ask dictation, which forwards it |
 
 `config` is the configuration file of the caller (see "Configuration" below); in `text.jsonl`, `$CONFIG` stands for the
-file the program reads.
+file the program reads, and `"ai": true` beside a case means that dictation uses AI.
 
 - `rewrite` and `ai_test` make the same provider call, which ends at the AI timeout of the mode for all its attempts
   together (a retry after a refused parameter included); then the reply is the timeout error. They differ only in the
@@ -53,6 +53,11 @@ file the program reads.
   text of dictation's error event, which never quotes the provider (`AI timeout, raw text typed`, `AI error: HTTP 404
   (model or address not found)`); `ai_test` and `ai_models` answer with the text of the server for the
   settings windows, without the API key and the model of the request (`(not shown)`) and without any other key in it.
+- `ai_test` sends nothing while nothing uses AI: neither dictation (`features.ai`), the text actions (`features.actions` or
+  `enabled` in `actions.toml`) nor the diagnosis (`enabled` in `diagnose.toml`, `diagnose.enabled`). One of them is enough. With `tool` `dictate-palette` the
+  switch of the palette counts as well. The reply is then `AI is off, so nothing was sent. Turn on AI for dictation, the text actions or the
+  diagnosis first.` The windows say so before the button is pressed; `dictate-text` and dictation check it themselves, so an older window
+  sends nothing either. `ai_models` sends no text and is not refused.
 - Any other `cmd` gets `unknown request`; a missing `mode` or `text` gets `<cmd> needs the string fields mode and text`; a
   line that is no JSON object gets a fixed error that names the position, never the content.
 - Cancel: if the client closes the connection while a provider call runs, the program cancels the call and answers

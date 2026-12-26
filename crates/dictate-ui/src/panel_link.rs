@@ -54,7 +54,8 @@
 
 use dictate_guard::SecretText;
 use dictate_socket::panel::{
-    valid_history_entry, Closed, HandoffKind, Request, DIAG_PROFILES, HISTORY_MAX, KIND_ACTIONS, KIND_DIAGNOSE, KIND_PALETTE, NOT_ALLOWED, TEXT_ACTIONS,
+    valid_history_entry, Closed, HandoffKind, Outcome, Request, DIAG_PROFILES, HISTORY_MAX, KIND_ACTIONS, KIND_DIAGNOSE, KIND_PALETTE, NOT_ALLOWED,
+    TEXT_ACTIONS,
 };
 
 /// The kind of a panel session
@@ -98,6 +99,8 @@ pub enum Reply {
     /// `panel_open` accepted, with the session's number
     Opened(u64),
     Ok,
+    /// `replace` accepted; its end follows ([`Effect::Replaced`])
+    Replacing,
     /// The answer to a verified `shown` of the palette: the remembered inputs, oldest first
     History(Vec<SecretText>),
     /// The text of the source
@@ -216,8 +219,16 @@ pub enum Effect {
     /// The palette hands over to another panel. The session has ended already (in the same step), so the overlay may
     /// open the other panel at once
     Handoff(Handover),
-    /// Type `text` into `window` (an output job, as the Replace of the built-in panel)
+    /// The Replace of connection `id` has ended: push the event
+    Replaced {
+        id: u64,
+        outcome: Outcome,
+        reason: String,
+    },
+    /// Type `text` into `window` (an output job, as the Replace of the built-in panel); its end goes to
+    /// [`PanelLink::replace_done`]
     Replace {
+        id: u64,
         text: SecretText,
         window: u64,
     },
@@ -246,6 +257,8 @@ struct Session {
     read: Read,
     copying: bool,
     replaced: bool,
+    /// The output job of its Replace has not ended: the panel is hidden and waits for the end
+    replacing: bool,
     seen: bool,
     /// Palette and diagnosis: the window was shown and verified
     shown: Shown,
@@ -334,6 +347,12 @@ impl PanelLink {
         self.cur.as_ref().is_some_and(|s| s.kind == Kind::Palette && s.leaving)
     }
 
+    /// Is the window of the open session gone while it waits for an end: the result of a command, or the Replace of the text
+    /// actions? Then it is no window that a shortcut could close
+    pub fn hidden(&self) -> bool {
+        self.palette_leaving() || self.cur.as_ref().is_some_and(|s| s.replacing)
+    }
+
     /// Is a palette session open whose window is not verified yet (and not leaving)? A recording that starts now belongs
     /// to nobody: the output is blocked while a session is open, and the palette does not take it yet, so the overlay
     /// refuses to start it, with a notice (review of 10c-1, N1)
@@ -355,8 +374,19 @@ impl PanelLink {
         if self.cur.is_some() {
             return vec![Effect::Refuse { id, error: "a panel is open already".into() }];
         }
-        self.cur =
-            Some(Session { id, pid, kind, read: Read::No, copying: false, replaced: false, seen: false, shown: Shown::No, leaving: false, remembered: false });
+        self.cur = Some(Session {
+            id,
+            pid,
+            kind,
+            read: Read::No,
+            copying: false,
+            replaced: false,
+            replacing: false,
+            seen: false,
+            shown: Shown::No,
+            leaving: false,
+            remembered: false,
+        });
         vec![Effect::Output { blocked: true }, Effect::Reply { id, reply: Reply::Opened(id) }]
     }
 
@@ -432,12 +462,13 @@ impl PanelLink {
             Request::Replace { window, text } => {
                 s.replaced = true;
                 // the panel hides as soon as it has the reply: its Replace and later dictation may type again. The Replace itself waits
-                // for the focus of its window
+                // for the focus of its window. The session stays: the panel keeps the text until it knows the end
                 if text.as_str().is_empty() {
                     // as the built-in panel: an empty text only closes it, nothing is queued or typed
                     return vec![Effect::Output { blocked: false }, Effect::Reply { id, reply: Reply::Ok }];
                 }
-                vec![Effect::Output { blocked: false }, Effect::Replace { text, window }, Effect::Reply { id, reply: Reply::Ok }]
+                s.replacing = true;
+                vec![Effect::Output { blocked: false }, Effect::Replace { id, text, window }, Effect::Reply { id, reply: Reply::Replacing }]
             }
             Request::Copy { .. } if s.copying => error("a copy is running"),
             Request::Copy { text } => {
@@ -507,6 +538,19 @@ impl PanelLink {
         vec![Effect::Reply { id, reply: res.map_or_else(Reply::Error, |()| Reply::Ok) }]
     }
 
+    /// The output job of the Replace of connection `id` has ended. If the text is not in the window, the panel shows itself
+    /// again, so the text output is blocked first. No effects: the session is over, nobody waits for the end
+    pub fn replace_done(&mut self, id: u64, outcome: Outcome, reason: String) -> Vec<Effect> {
+        let Some(s) = self.cur.as_mut().filter(|s| s.id == id && s.replacing) else { return vec![] };
+        s.replacing = false;
+        let mut out = match outcome {
+            Outcome::Written | Outcome::Clipboard => vec![],
+            Outcome::Nothing | Outcome::Unclear => vec![Effect::Output { blocked: true }],
+        };
+        out.push(Effect::Replaced { id, outcome, reason });
+        out
+    }
+
     /// Connection `id` was closed by the panel (`idle`: no request for `IDLE`, the server hangs it up)
     pub fn gone(&mut self, id: u64, idle: bool) -> Vec<Effect> {
         if self.current() != Some(id) {
@@ -562,6 +606,7 @@ mod tests {
                         Reply::Opened(n) => format!("opened {n}"),
                         Reply::Ok => "ok".into(),
                         Reply::History(h) => format!("history {}", h.iter().map(SecretText::as_str).collect::<Vec<_>>().join("|")),
+                        Reply::Replacing => "replacing".into(),
                         Reply::Read { source, text } => format!("read {source} {}", text.as_str()),
                         Reply::Error(e) => format!("error {e}"),
                     }
@@ -574,7 +619,8 @@ mod tests {
                 Effect::StartCopy { id, text } => format!("start copy {id} {}", text.as_str()),
                 Effect::Chosen => "chosen".into(),
                 Effect::Settings => "settings".into(),
-                Effect::Replace { text, window } => format!("replace {window} {}", text.as_str()),
+                Effect::Replace { text, window, .. } => format!("replace {window} {}", text.as_str()),
+                Effect::Replaced { id, outcome, reason } => format!("replaced {id} {} {reason}", outcome.as_str()),
                 Effect::StartShown { id, pid } => format!("start shown {id} {pid}"),
                 Effect::Notice { text, error } => format!("notice {} {}", if *error { "error" } else { "info" }, text.as_str()),
                 Effect::VoiceCancel => "voice cancel".into(),
@@ -601,11 +647,39 @@ mod tests {
         assert_eq!(names(&l.request(1, Request::Copy { text: text("a") })), ["start copy 1 a"]);
         assert_eq!(names(&l.request(1, Request::Copy { text: text("b") })), ["reply 1 error a copy is running"]);
         assert_eq!(names(&l.copy_done(1, Err("busy".into()))), ["reply 1 error busy"]);
-        assert_eq!(names(&l.request(1, Request::Replace { window: 7, text: text("neu") })), ["output blocked false", "replace 7 neu", "reply 1 ok"]);
+        assert_eq!(names(&l.request(1, Request::Replace { window: 7, text: text("neu") })), ["output blocked false", "replace 7 neu", "reply 1 replacing"]);
         assert_eq!(names(&l.request(1, Request::Replace { window: 7, text: text("neu") })), ["reply 1 error replaced already"]);
         assert_eq!(names(&l.request(1, Request::Close)), ["output blocked false", "reply 1 ok", "end 1"]);
         assert!(!l.is_open());
         assert_eq!(names(&l.request(1, Request::Read)), ["refuse 1 no panel session"]);
+    }
+
+    /// The panel hears once how its Replace ended. Before it shows the text again, the text output is blocked
+    #[test]
+    fn the_end_of_a_replace_goes_to_its_session_once() {
+        for (outcome, blocked) in [(Outcome::Written, false), (Outcome::Clipboard, false), (Outcome::Nothing, true), (Outcome::Unclear, true)] {
+            let mut l = opened();
+            l.request(1, Request::Read);
+            l.read_done(1, Ok(text("hallo")));
+            assert!(l.replace_done(1, outcome, String::new()).is_empty(), "nothing runs yet");
+            assert!(!l.hidden());
+            l.request(1, Request::Replace { window: 7, text: text("neu") });
+            assert!(l.hidden() && !l.palette_leaving(), "a shortcut has no window to close");
+            assert_eq!(names(&l.request(1, Request::Alive)), ["reply 1 ok"]);
+            assert!(l.replace_done(2, outcome, String::new()).is_empty(), "another session");
+            let mut wanted = vec!["output blocked true".to_string(); usize::from(blocked)];
+            wanted.push(format!("replaced 1 {} why", outcome.as_str()));
+            assert_eq!(names(&l.replace_done(1, outcome, "why".into())), wanted);
+            assert!(!l.hidden() && l.is_open());
+            assert!(l.replace_done(1, outcome, String::new()).is_empty(), "only once");
+        }
+        // the session ended meanwhile (lock, another panel): nobody waits
+        let mut l = opened();
+        l.request(1, Request::Read);
+        l.read_done(1, Ok(text("hallo")));
+        l.request(1, Request::Replace { window: 7, text: text("neu") });
+        l.lock();
+        assert!(l.replace_done(1, Outcome::Nothing, String::new()).is_empty());
     }
 
     /// Review of block 9c-2b-1, N5: as the built-in panel, a Replace with an empty text queues no job
@@ -692,6 +766,7 @@ mod palette_tests {
                         Reply::Opened(n) => format!("opened {n}"),
                         Reply::Ok => "ok".into(),
                         Reply::History(h) => format!("history {}", h.iter().map(SecretText::as_str).collect::<Vec<_>>().join("|")),
+                        Reply::Replacing => "replacing".into(),
                         Reply::Read { .. } => "read".into(),
                         Reply::Error(e) => format!("error {e}"),
                     }
@@ -790,12 +865,10 @@ mod palette_tests {
             assert_eq!(names(&l.copy_done(1, Ok(()))), ["reply 1 ok"]);
         }
         assert_eq!(names(&l.lock()), ["close 1 locked", "output blocked false"]);
-        // a sign of life belongs to the diagnosis alone
-        for kind in [KIND_ACTIONS, KIND_PALETTE] {
-            let mut l = PanelLink::new();
-            l.open(1, 100, kind, false);
-            assert_eq!(names(&l.request(1, Request::Alive)), [format!("reply 1 error {NOT_ALLOWED}")], "{kind}");
-        }
+        // a sign of life belongs to the panels that stay open for long, and the palette is none of them
+        let mut l = PanelLink::new();
+        l.open(1, 100, KIND_PALETTE, false);
+        assert_eq!(names(&l.request(1, Request::Alive)), [format!("reply 1 error {NOT_ALLOWED}")]);
     }
 
     /// Review of 10c-1, N1: the recording of the palette is routed to a session only after its window is verified; before

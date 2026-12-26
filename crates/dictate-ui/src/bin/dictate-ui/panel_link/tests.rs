@@ -136,7 +136,15 @@ fn main_thread_pushing(
                         }
                         let _ = tx.send_blocking(Msg::Link(LinkMsg::CopyDone { id, res, chars: 0 }));
                     }
-                    Effect::Replace { text, window } => rec.push(format!("replace {window} {}", text.as_str())),
+                    Effect::Replace { id, text, window } => {
+                        rec.push(format!("replace {window} {}", text.as_str()));
+                        // window 8 has gone: the output job fails
+                        if window == 8 {
+                            for e in s.replace_done(id, Outcome::Nothing, "gone".into()).1 {
+                                rec.push(format!("{e:?}"));
+                            }
+                        }
+                    }
                     Effect::StartShown { id, pid } => {
                         let res = shown_task(pid, &|app, p| Ok(app == dictate_gtk_panel::APP_ID && p == focused_pid.load(Ordering::SeqCst)));
                         let _ = tx.send_blocking(Msg::Link(LinkMsg::ShownDone { id, res }));
@@ -392,6 +400,7 @@ fn the_voice_events_are_pushed_until_the_panel_is_leaving() {
             PanelEvent::VoicePartial { stable, tail } => format!("partial {}|{}", stable.as_str(), tail.as_str()),
             PanelEvent::VoiceLevel(l) => format!("level {l}"),
             PanelEvent::VoiceFinal { text } => format!("final {}", text.as_str()),
+            PanelEvent::Replaced { .. } => "replaced".into(),
         });
     };
     let mut link = open_palette(&path, &ticket, |_| {}, on_event).unwrap();
@@ -521,6 +530,24 @@ fn a_session_reads_copies_replaces_and_closes() {
     link.replace(7, SecretText::new("neu".into())).unwrap();
     link.close();
     wait_for(&log, &["output blocked true", "copy kopie", "output blocked false", "replace 7 neu", "output blocked false"]);
+}
+
+/// The answer to `replace` says that the end follows, and the end comes as an event on the same connection
+#[test]
+fn the_end_of_a_replace_is_pushed_to_the_panel() {
+    let (_d, path, _server, tx, rx) = server("replaced", dictate_socket::own_uid());
+    let ticket: TicketSlot = Arc::default();
+    let log = main_thread(rx, tx, std::process::id(), ticket.clone());
+    issue_ticket(&ticket, std::process::id(), TEST_SECRET, Instant::now() + crate::launch::WAIT);
+    let (ended, end) = std::sync::mpsc::channel();
+    let mut link = Link::launched_as(&path, wire::KIND_ACTIONS, SecretText::new(TEST_SECRET.into()), |_| {}, move |e| drop(ended.send(e))).unwrap();
+    link.read().unwrap();
+    assert_eq!(link.replace(8, SecretText::new("neu".into())), Ok(true));
+    assert_eq!(end.recv_timeout(Duration::from_secs(5)).unwrap(), PanelEvent::Replaced { outcome: Outcome::Nothing, reason: "gone".into() });
+    // the output is blocked again, and the text can be copied
+    link.request(&Request::Alive).unwrap();
+    link.copy(SecretText::new("neu".into())).unwrap();
+    wait_for(&log, &["output blocked true", "output blocked false", "replace 8 neu", "Output { blocked: true }", "copy neu"]);
 }
 
 #[test]

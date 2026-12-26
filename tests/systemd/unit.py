@@ -22,7 +22,7 @@ import subprocess
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 UNITS = ("dictate", "dictate-ui", "dictate-text", "dictate-actions", "dictate-palette", "dictate-diagnose", "dictate-model-download")
 # [Service]-Zeilen, die keine Härtung sind (Start, Neustart, Umgebung des echten Dienstes)
-NOT_HARDENING = {"Type", "ExecStart", "Restart", "RestartSec", "RestartMode", "RestartForceExitStatus", "TimeoutStartSec", "TimeoutStopSec", "Environment"}
+NOT_HARDENING = {"Type", "ExecStart", "KillMode", "Restart", "RestartSec", "RestartMode", "RestartForceExitStatus", "TimeoutStartSec", "TimeoutStopSec", "Environment"}
 DIRECTORY = re.compile(r"^(Runtime|State|Cache|Configuration|Logs)Directory$")
 
 

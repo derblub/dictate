@@ -1043,8 +1043,10 @@ impl App {
                         ui.add_space(6.0);
                         pixel(ui, 8.0, th().error);
                     });
-                    let text = ui.add(egui::Label::new(body(why)).wrap());
-                    layout_log::note(ui, || "ai_off".into(), &text);
+                    messages(ui, why.clone(), |ui| {
+                        let text = ui.add(egui::Label::new(body(why)).wrap());
+                        layout_log::note(ui, || "ai_off".into(), &text);
+                    });
                 });
             });
         }
@@ -1139,8 +1141,10 @@ impl App {
     fn action_bar(&mut self, ui: &mut egui::Ui) {
         // in full and above the buttons: its end often says what to do. While nothing is loaded, it stands above the page
         if let (Status::Err(m), true) = (&self.status, self.loaded) {
-            let r = ui.add(egui::Label::new(text(m, Size::Small, egui::FontFamily::Proportional, th().error)).wrap());
-            layout_log::note(ui, || "status.error".into(), &r);
+            messages(ui, m, |ui| {
+                let r = ui.add(egui::Label::new(text(m, Size::Small, egui::FontFamily::Proportional, th().error)).wrap());
+                layout_log::note(ui, || "status.error".into(), &r);
+            });
             ui.add_space(8.0);
         }
         ui.horizontal(|ui| {
@@ -1777,6 +1781,60 @@ mod tests {
             let (_, elided, place) = found.iter().find(|(t, ..)| t == wanted).expect(wanted);
             assert!(!elided && place.bottom() <= 560.0 && place.right() <= 820.0, "{wanted}: {place:?}");
         }
+    }
+
+    /// However long the messages are, above the page and below it: the page keeps its place and the buttons stay in the window. The
+    /// message scrolls by itself, and the next one starts at its top.
+    #[test]
+    fn a_very_long_message_leaves_the_page_usable() {
+        fn texts(s: &egui::Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rect, egui::Rect)>) {
+            match s {
+                egui::Shape::Text(t) => out.push((t.galley.text().into(), t.visual_bounding_rect(), clip)),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, clip, out)),
+                _ => {}
+            }
+        }
+        let drawn = |shapes: &[egui::epaint::ClippedShape], wanted: &str| {
+            let mut found = Vec::new();
+            shapes.iter().for_each(|c| texts(&c.shape, c.clip_rect, &mut found));
+            let (_, place, clip) = found.into_iter().find(|(t, ..)| t.starts_with(wanted)).expect(wanted);
+            (place, clip)
+        };
+        let (_dir, mut app) = small_window(Page::General);
+        app.ai_off = Some(format!("above {}", "word ".repeat(2000)));
+        app.page = Page::Ai;
+        app.status = Status::Err(format!("below {}", "word ".repeat(2000)));
+        let shapes = settle(&mut app);
+        let most = 560.0 / 4.0;
+        for wanted in ["above", "below"] {
+            let (place, clip) = drawn(&shapes, wanted);
+            assert!(place.height() > 560.0 && clip.height() <= most + 8.0, "{wanted}: {place:?} in {clip:?}");
+            assert!(place.top() >= clip.top() - 1.0, "{wanted} starts at its top");
+        }
+        let (apply, _) = drawn(&shapes, "Apply");
+        assert!(apply.bottom() <= 560.0, "{apply:?}");
+        assert!(app.bar_height < 560.0 / 2.0, "the page keeps more than half of the window: {}", app.bar_height);
+        // the wheel over the message moves the message
+        let top = drawn(&shapes, "below").0.top();
+        let at = egui::pos2(500.0, 560.0 - app.bar_height + 60.0);
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -120.0),
+            modifiers: Default::default(),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        };
+        frame(&mut app, vec![egui::Event::PointerMoved(at)]);
+        frame(&mut app, vec![wheel]);
+        // egui spreads the wheel over several frames, and the rest would move the next message
+        (0..10).for_each(|_| drop(settle(&mut app)));
+        let shapes = settle(&mut app);
+        assert!(drawn(&shapes, "below").0.top() < top - 50.0);
+        // another message starts at its top
+        app.status = Status::Err(format!("other {}", "word ".repeat(2000)));
+        let shapes = settle(&mut app);
+        let (place, clip) = drawn(&shapes, "other");
+        assert!(place.top() >= clip.top() - 1.0);
     }
 
     /// Whether something is drawn in view, inside the page, for which `find` gives a place.

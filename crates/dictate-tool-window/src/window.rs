@@ -47,8 +47,6 @@ pub enum Status {
     Err(String),
 }
 
-const TEST_OFF: &str = "AI is off, so nothing was sent. Turn AI on first.";
-
 #[derive(Default)]
 pub struct Test {
     pub input: String,
@@ -143,8 +141,8 @@ pub struct State {
     pub models: Models,
     /// Number of the last request for `models`; the answer to an older one may come from another server
     asked: u64,
-    /// Something that uses AI is switched on ([`file::Disk::uses_ai`])
-    uses_ai: bool,
+    /// What is switched on and uses AI ([`file::Disk::ai_users`]); nothing: AI is off
+    pub ai_users: Vec<&'static str>,
     pub test: Test,
     pub answers: Answers,
 }
@@ -170,7 +168,7 @@ impl State {
             status: Status::None,
             models: Models::NotAsked,
             asked: 0,
-            uses_ai: false,
+            ai_users: Vec::new(),
             test: Test::default(),
             answers: Answers::new(),
         };
@@ -183,7 +181,7 @@ impl State {
         match file::load(&self.set, self.tool.file, self.own.as_deref_mut()) {
             Err(e) => {
                 self.unreadable = Some(e);
-                self.uses_ai = false;
+                self.ai_users.clear();
             }
             Ok(mut disk) => {
                 self.unreadable = None;
@@ -205,7 +203,7 @@ impl State {
                     }
                 }
                 self.others = disk.others;
-                self.uses_ai = disk.uses_ai;
+                self.ai_users = disk.ai_users;
                 if self.loaded {
                     self.form.follow(&self.base, &disk.form, &mut self.conflicts);
                 } else {
@@ -389,7 +387,7 @@ impl State {
     /// The user wants the list of models. Whether the provider may be asked: a server on this machine always, another one only while
     /// something uses AI.
     fn ask_models(&mut self) -> bool {
-        let may = self.loaded && (self.uses_ai || !self.base.cfg().is_cloud());
+        let may = self.loaded && (!self.ai_users.is_empty() || !self.base.cfg().is_cloud());
         self.models = if may { Models::Loading } else { Models::AiOff };
         self.asked += 1;
         may
@@ -398,8 +396,8 @@ impl State {
     /// The user wants to test the saved settings: mode, text and time limit of the request. `None` while nothing uses AI: then nothing is
     /// sent, also not to a server on this machine, and the page says why.
     fn ask_test(&mut self) -> Option<(String, String, u64)> {
-        if !self.uses_ai {
-            self.test.output = Some(Err(TEST_OFF.into()));
+        if self.ai_users.is_empty() {
+            self.test.output = Some(Err(dictate_config_files::AI_OFF.into()));
             return None;
         }
         let ai = self.base.cfg();
@@ -498,42 +496,49 @@ impl App {
             self.net.call(self.state.tool.program, cmd);
         }
         if let Some((mode, input, limit)) = ask.test.then(|| self.state.ask_test()).flatten() {
-            self.net.test(mode, input, limit);
+            self.net.test(self.state.tool.program, mode, input, limit);
         }
     }
 
-    /// What is wrong with the files, conflicts and buttons: always in view, wherever the user is on the page.
-    fn bar(&mut self, ui: &mut Ui) {
-        hairline(ui);
-        ui.add_space(12.0);
-        for m in self.state.unreadable.clone().into_iter().chain(self.state.notices()) {
+    /// What the user has just run into first, then what needs a choice, then what is wrong with the files.
+    fn messages(&mut self, ui: &mut Ui, failed: Option<String>, notices: Vec<String>) {
+        if let Some(m) = failed {
+            let r = ui.add(egui::Label::new(text(m, Size::Small, FontFamily::Proportional, th().error)).wrap());
+            note(ui, "status.error", &r);
+            ui.add_space(8.0);
+        }
+        if !self.state.conflicts.is_empty() {
+            ui.add(egui::Label::new(body("Changed on disk while you were editing. Choose for each what holds:")).wrap());
+            for (i, unit) in self.state.conflicts.clone().iter().enumerate() {
+                ui.add_space(8.0);
+                ui.add(egui::Label::new(small(format!("{}: on disk {}", self.state.label(unit), self.state.base.summary(unit)))).wrap());
+                ui.horizontal_wrapped(|ui| {
+                    for (keep, label, id) in [(true, "Keep mine", "mine"), (false, "Take the one on disk", "disk")] {
+                        let r = secondary_button(ui, label);
+                        layout_log::note(ui, || format!("conflict.{i}.{id}"), &r);
+                        if r.clicked() {
+                            self.state.resolve(unit, keep);
+                        }
+                    }
+                });
+            }
+            ui.add_space(12.0);
+        }
+        for m in notices {
             let r = ui.add(egui::Label::new(text(m, Size::Small, FontFamily::Proportional, th().error)).wrap());
             note(ui, "notice", &r);
             ui.add_space(12.0);
         }
-        if !self.state.conflicts.is_empty() {
-            ui.add(egui::Label::new(body("Changed on disk while you were editing. Choose for each what holds:")).wrap());
-            egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-                for (i, unit) in self.state.conflicts.clone().iter().enumerate() {
-                    ui.add_space(8.0);
-                    ui.add(egui::Label::new(small(format!("{}: on disk {}", self.state.label(unit), self.state.base.summary(unit)))).wrap());
-                    ui.horizontal_wrapped(|ui| {
-                        for (keep, label, id) in [(true, "Keep mine", "mine"), (false, "Take the one on disk", "disk")] {
-                            let r = secondary_button(ui, label);
-                            layout_log::note(ui, || format!("conflict.{i}.{id}"), &r);
-                            if r.clicked() {
-                                self.state.resolve(unit, keep);
-                            }
-                        }
-                    });
-                }
-            });
-            ui.add_space(12.0);
-        }
-        if let Status::Err(m) = &self.state.status {
-            let r = ui.add(egui::Label::new(text(m, Size::Small, FontFamily::Proportional, th().error)).wrap());
-            note(ui, "status.error", &r);
-            ui.add_space(8.0);
+    }
+
+    /// Messages and buttons: always in view, wherever the user is on the page.
+    fn bar(&mut self, ui: &mut Ui) {
+        hairline(ui);
+        ui.add_space(12.0);
+        let notices: Vec<_> = self.state.unreadable.clone().into_iter().chain(self.state.notices()).collect();
+        let failed = if let Status::Err(m) = &self.state.status { Some(m.clone()) } else { None };
+        if !notices.is_empty() || failed.is_some() || !self.state.conflicts.is_empty() {
+            messages(ui, (failed.clone(), notices.clone()), |ui| self.messages(ui, failed, notices));
         }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 16.0;

@@ -664,7 +664,7 @@ fn the_models_are_asked_for_only_when_the_user_opens_the_list() {
 #[test]
 fn a_server_on_this_machine_may_always_be_asked() {
     let (_dir, mut s) = state("models-local", "preset = \"ollama\"\nprovider = \"ollama\"\n");
-    assert!(!s.uses_ai && s.ask_models());
+    assert!(s.ai_users.is_empty() && s.ask_models());
 }
 
 /// The test sends the sample text: nothing while AI is off, wherever the server is.
@@ -674,7 +674,7 @@ fn the_test_sends_nothing_while_ai_is_off() {
         let (dir, mut s) = state("test-off", ai);
         s.test.input = "hello".into();
         assert!(s.ask_test().is_none() && !s.test.busy);
-        assert_eq!(s.test.output, Some(Err(TEST_OFF.into())));
+        assert_eq!(s.test.output, Some(Err(dictate_config_files::AI_OFF.into())));
         std::fs::write(dir.join("config.toml"), "[features]\nai = true\n").unwrap();
         s.read();
         assert_eq!(s.ask_test().unwrap().1, "hello");

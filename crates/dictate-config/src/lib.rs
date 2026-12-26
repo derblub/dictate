@@ -52,7 +52,7 @@ mod test_dir;
 mod merge;
 pub mod migrate;
 
-pub use dictate_config_files::ConfigSet;
+pub use dictate_config_files::{ConfigSet, AI_OFF};
 use dictate_config_files::{File, Lock, OldLock, Reader, SCHEMA_VERSION, SECTIONS};
 
 /// Version des Konfigurationsschemas (`get_config` meldet sie).

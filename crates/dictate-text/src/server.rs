@@ -32,6 +32,7 @@
 //! rewrite ends at the AI timeout of the call, for all its attempts together.
 
 use dictate_ai::{AiError, CancelFlag};
+use dictate_config_files::{ConfigSet, File};
 use dictate_socket::server::{err, Handler, Service};
 pub use dictate_socket::server::{IDLE, MAX_CONNECTIONS, MAX_LINE};
 use dictate_socket::watch::Watch;
@@ -153,7 +154,11 @@ pub fn handle(line: &[u8], opts: &Options, peer: &dyn Fn() -> Option<UnixStream>
             let mode = take_str(&mut req, "mode");
             let mut text = take_str(&mut req, "text");
             let r = match (mode, text.as_deref()) {
-                (Some(mode), Some(t)) => rewrite(&cmd, &mode, t, opts, peer),
+                (Some(mode), Some(t)) => {
+                    // the window of the palette counts the palette's own switch
+                    let own = (req["tool"] == "dictate-palette").then_some(File::Palette);
+                    rewrite(&cmd, &mode, t, own, opts, peer)
+                }
                 _ => Some(err(format!("{cmd} needs the string fields mode and text"))),
             };
             if let Some(t) = text.as_mut() {
@@ -188,13 +193,17 @@ pub fn handle(line: &[u8], opts: &Options, peer: &dyn Fn() -> Option<UnixStream>
 /// before the split (`rewrite_with`), with the error text each caller showed: the event text without server text for
 /// `rewrite`, the full text for the settings window. The AI timeout of the call ([`dictate_ai::call_timeout_ms`]) is one
 /// deadline for all attempts together (a retry after a refused parameter included), so the answer comes before dictation
-/// stops waiting (review of block 8, N5).
-fn rewrite(cmd: &str, mode: &str, text: &str, opts: &Options, peer: &dyn Fn() -> Option<UnixStream>) -> Option<Value> {
+/// stops waiting (review of block 8, N5). A test is refused while nothing uses AI ([`ConfigSet::ai_users`] for the window `own`):
+/// checked here as well, because an older window sends it anyway. A `rewrite` comes only from a dictation with AI on.
+fn rewrite(cmd: &str, mode: &str, text: &str, own: Option<File>, opts: &Options, peer: &dyn Fn() -> Option<UnixStream>) -> Option<Value> {
     let cfg = match crate::config::load(&opts.config) {
         Ok(c) => c,
         Err(e) if cmd == "rewrite" => return Some(err(format!("AI error: configuration: {e}"))),
         Err(e) => return Some(err(format!("configuration: {e}"))),
     };
+    if cmd == "ai_test" && ConfigSet::of(&opts.config).ai_users(own).is_empty() {
+        return Some(err(dictate_config_files::AI_OFF));
+    }
     let cancel: CancelFlag = Arc::new(AtomicBool::new(false));
     let timeout_ms = dictate_ai::call_timeout_ms(&cfg, mode);
     let started = Instant::now();

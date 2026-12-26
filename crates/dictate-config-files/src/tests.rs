@@ -855,3 +855,29 @@ fn a_lost_dictate_file_never_brings_the_old_settings_back() {
     std::fs::remove_file(d.join("dictate.toml.lock")).unwrap();
     assert_eq!(s.compose(Reader::Dictation).unwrap().doc, table(OLD));
 }
+
+/// Which switches count as "AI is on", in the old file and in the new ones.
+#[test]
+fn who_uses_ai() {
+    let dir = TestDir::new("ai-users");
+    let set = ConfigSet::of(&dir.join("config.toml"));
+    assert!(set.ai_users(Some(File::Text)).is_empty(), "nothing is on from the start");
+    assert_eq!(set.ai_users(Some(File::Palette)), ["the command palette"], "the palette in its own window");
+    assert!(set.ai_users(None).is_empty(), "a request that names no window");
+    for (old, new, text, who) in [
+        ("[features]\nai = true\n", "dictate.toml", "[features]\nai = true\n", "dictation"),
+        ("[features]\nactions = true\n", "actions.toml", "enabled = true\n", "the text actions"),
+        ("[diagnose]\nenabled = true\n", "diagnose.toml", "enabled = true\n", "the diagnosis"),
+    ] {
+        std::fs::write(set.base(), old).unwrap();
+        assert_eq!(set.ai_users(None), [who], "{old}");
+        std::fs::remove_file(set.base()).unwrap();
+        std::fs::write(dir.join(new), format!("schema_version = 2\n{text}")).unwrap();
+        assert_eq!(set.ai_users(None), [who], "{new}");
+        std::fs::remove_file(dir.join(new)).unwrap();
+    }
+    std::fs::write(set.base(), "[palette]\nenabled = false\n").unwrap();
+    assert!(set.ai_users(Some(File::Palette)).is_empty());
+    std::fs::write(set.base(), "[features\n").unwrap();
+    assert!(set.ai_users(Some(File::Palette)).is_empty() && set.ai_users(Some(File::Text)).is_empty(), "what cannot be read is off");
+}

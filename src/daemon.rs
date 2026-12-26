@@ -461,8 +461,9 @@ enum Msg {
     Panicked(String),
     /// Die Engine scheitert dauerhaft (mehrere Durchläufe in Folge bzw. unkontrolliert wachsende Phrase)
     EngineFailed(String),
-    /// KI-Einstellungen für `ai_models`/`ai_test` (die Verbindung ruft selbst, damit der Kern nicht wartet)
-    AiCfg(Sender<crate::config::AiCfg>),
+    /// KI-Einstellungen für `ai_models`/`ai_test` (die Verbindung ruft selbst, damit der Kern nicht wartet), and whether anything
+    /// uses AI
+    AiCfg(Sender<(crate::config::AiCfg, bool)>),
     Quit,
 }
 
@@ -2526,12 +2527,23 @@ impl Core {
         }
     }
 
+    /// Whether anything uses AI: dictation as it runs, or a tool whose switch stands in the files. A daemon without a file has
+    /// only its own settings.
+    fn uses_ai(&self) -> bool {
+        let c = self.desired();
+        c.features.ai
+            || match &self.config_path {
+                Some(p) => !crate::config::ConfigSet::of(p).ai_users(None).is_empty(),
+                None => c.features.actions || c.diagnose.enabled,
+            }
+    }
+
     /// `true` = Kern beenden
     fn handle(&mut self, msg: Msg) -> bool {
         match msg {
             Msg::Quit => return true,
             Msg::AiCfg(tx) => {
-                let _ = tx.send(self.desired().ai.clone());
+                let _ = tx.send((self.desired().ai.clone(), self.uses_ai()));
             }
             Msg::WindowCapture { toggle, focus, reply } => {
                 debug!(target: "dictate_capture", stage = "daemon_dispatch");
@@ -2954,13 +2966,18 @@ fn execute(
         // connection, the core only hands over the settings for the waiting time
         Request::AiModels => match ai_cfg(core) {
             Err(r) => r,
-            Ok(cfg) => {
+            Ok((cfg, _)) => {
                 forward_text(&tools.text, &json!({"cmd": "ai_models"}), Duration::from_millis(cfg.timeout_ms.max(10_000)) + crate::text_tool::GRACE, peer)
             }
         },
-        Request::AiTest { mode, text: input } => match ai_cfg(core) {
+        Request::AiTest { mode, text: mut input } => match ai_cfg(core) {
             Err(r) => r,
-            Ok(cfg) => {
+            // an older settings window sends the test whatever the switches say
+            Ok((_, false)) => {
+                dictate_guard::wipe(&mut input);
+                Reply::err(crate::config::AI_OFF)
+            }
+            Ok((cfg, true)) => {
                 let wait = crate::text_tool::rewrite_wait(&cfg, &mode);
                 let mut req = json!({"cmd": "ai_test", "mode": mode, "text": input});
                 let r = forward_text(&tools.text, &req, wait, peer);
@@ -3013,7 +3030,7 @@ fn execute(
 /// Schreibt eine Zeile (ohne `\n`) auf die Verbindung einer Anfrage, vor deren Antwort
 type LineOut = Box<dyn FnMut(&str) -> std::io::Result<()> + Send>;
 
-fn ai_cfg(core: &Sender<Msg>) -> Result<crate::config::AiCfg, Reply> {
+fn ai_cfg(core: &Sender<Msg>) -> Result<(crate::config::AiCfg, bool), Reply> {
     let (tx, rx) = mpsc::channel();
     if core.send(Msg::AiCfg(tx)).is_err() {
         return Err(Reply::err("daemon is shutting down"));

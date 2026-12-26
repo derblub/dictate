@@ -56,6 +56,7 @@ use dictate_gtk_kit::gate::{Gate, IDLE};
 use dictate_gtk_kit::markdown::DiffPiece;
 pub use dictate_gtk_kit::panel::{plural, Item, ItemKind, Mods, Scroll, SHOW_DELAY};
 use dictate_guard::wipe;
+pub use dictate_socket::panel::Outcome;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Source {
     Selection,
@@ -274,8 +275,14 @@ pub enum Effect {
         id: String,
         block: Option<usize>,
     },
+    /// Put the text into the clipboard from this process, without the overlay; the end goes to [`Panel::copied`]
+    CopyHere {
+        gen: u64,
+        text: String,
+    },
     /// Hand the text to the overlay, which types it into the window that was remembered when the panel opened. The panel stays until the
-    /// answer ([`Panel::replaced`]): only then does it close and give the focus back
+    /// answer ([`Panel::replaced`]): only then does it hide and give the focus back, and it keeps the text until it knows the end
+    /// ([`Panel::replace_ended`])
     Replace {
         gen: u64,
         text: String,
@@ -299,6 +306,39 @@ pub enum Effect {
     /// Aus der Palette geöffnet: das erste Ergebnis ist da (`pal_chosen`, einmal je Öffnung; Ziel kennt das Binary)
     Chosen,
 }
+
+/// The answer to [`Effect::Replace`]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// The overlay has the text and will tell the end
+    Follows,
+    /// It has the text and tells nothing more (an older overlay)
+    Taken,
+    /// Certain: it has not taken the text
+    Refused(String),
+    /// It did not answer, so it may have taken the text
+    Lost,
+}
+
+/// How far the one Replace of an opening is. It is offered once: a second one could insert the text twice
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Replace {
+    No,
+    /// Handed to the overlay, no answer yet: nothing else starts meanwhile
+    Asked,
+    /// The overlay has it. The window is hidden, so that the target gets the focus back, and the text is still here
+    Waiting,
+    /// It ended without the text being (surely and fully) in the window: the text is shown for Copy
+    Tried,
+}
+
+/// Why the overlay ended the session, when it did so on purpose: the desktop was locked, a shortcut closed the panel, or
+/// nobody used it. Any other end means that the overlay is gone or hangs
+const ON_PURPOSE: [&str; 4] = ["locked", "another_panel", "idle", "no_window"];
+
+/// The overlay was lost while it had the text
+const LOST: &str =
+    "The text may already be in the window: the connection to dictate-ui broke before it said so. Look there first, and copy the text only if it is missing.";
 
 fn item(id: &str, label: &str, key: Option<&str>, kind: ItemKind, left: bool) -> Item {
     Item { id: id.into(), label: label.into(), key: key.map(str::to_string), kind, enabled: true, left }
@@ -356,8 +396,9 @@ pub struct Panel {
     pub run_started: Option<Instant>,
     /// Copy läuft (kein zweites)
     copying: bool,
-    /// The overlay has the text of Replace and has not answered yet: nothing else starts meanwhile
-    replacing: bool,
+    replace: Replace,
+    /// The session with the overlay broke while the text was at stake: Copy goes without it
+    link_lost: bool,
     /// Ein `act_run` läuft (beim Abbruch `act_cancel`)
     running: bool,
     opened_at: Option<Instant>,
@@ -400,7 +441,8 @@ impl Panel {
             visible: false,
             run_started: None,
             copying: false,
-            replacing: false,
+            replace: Replace::No,
+            link_lost: false,
             running: false,
             opened_at: None,
             gate: Gate::new(),
@@ -473,7 +515,8 @@ impl Panel {
         self.target = Target::default();
         self.active = None;
         self.copying = false;
-        self.replacing = false;
+        self.replace = Replace::No;
+        self.link_lost = false;
         self.opened_at = None;
         self.gate.clear();
         wipe(&mut self.question);
@@ -543,6 +586,8 @@ impl Panel {
                 vec![Effect::Show, Effect::Render]
             }
             Phase::Closed | Phase::Working | Phase::Grabbing => vec![],
+            // an overlay that answers but never tells the end: the text comes back instead of being lost
+            _ if self.replace == Replace::Waiting && self.gate.idle(now) => self.keep_text(LOST.into(), now),
             _ if self.gate.idle(now) => self.close(),
             _ => vec![],
         }
@@ -673,6 +718,15 @@ impl Panel {
 
     /// Ergebnis von Copy
     pub fn copied(&mut self, gen: u64, block: Option<usize>, res: Result<u64, String>) -> Vec<Effect> {
+        self.copy_done(gen, block, res, false)
+    }
+
+    /// The end of [`Effect::CopyHere`]
+    pub fn copied_here(&mut self, gen: u64, res: Result<u64, String>) -> Vec<Effect> {
+        self.copy_done(gen, None, res, true)
+    }
+
+    fn copy_done(&mut self, gen: u64, block: Option<usize>, res: Result<u64, String>, here: bool) -> Vec<Effect> {
         if gen != self.gen {
             return vec![];
         }
@@ -686,6 +740,11 @@ impl Panel {
                 out
             }
             (Ok(_), Some(_)) => vec![],
+            // after a Replace the text must stay within reach, whatever is wrong with the overlay or dictate-actions
+            (Err(_), None) if self.replace == Replace::Tried && !here => {
+                self.copying = true;
+                vec![Effect::CopyHere { gen, text: self.text.clone() }]
+            }
             (Err(e), _) => {
                 self.notice = Some(e);
                 vec![Effect::Render]
@@ -693,20 +752,84 @@ impl Panel {
         }
     }
 
-    /// The answer of the overlay to Replace. It has taken the text: close, so that the window gets the focus back. It has not: the panel stays
-    /// with the text and says why.
-    pub fn replaced(&mut self, gen: u64, res: Result<(), String>) -> Vec<Effect> {
-        if gen != self.gen || !self.replacing {
+    /// The answer of the overlay to Replace. It has the text: hide, so that the window gets the focus back, and wait for the end.
+    /// It has not, or that is not known: the panel stays with the text and says so
+    pub fn replaced(&mut self, gen: u64, res: Answer, now: Instant) -> Vec<Effect> {
+        if gen != self.gen || self.replace != Replace::Asked {
             return vec![];
         }
-        self.replacing = false;
         match res {
-            Ok(()) => self.close(),
-            Err(e) => {
-                self.notice = Some(format!("Nothing was replaced: {e}. Copy the text instead."));
-                vec![Effect::Render]
+            Answer::Taken => self.close(),
+            Answer::Follows if !self.link_lost => {
+                self.replace = Replace::Waiting;
+                self.gate.touch(now);
+                self.visible = false;
+                vec![Effect::Hide]
+            }
+            Answer::Follows | Answer::Lost => self.keep_text(LOST.into(), now),
+            Answer::Refused(e) => self.keep_text(format!("Nothing was replaced: {e}. Copy the text instead."), now),
+        }
+    }
+
+    /// The overlay says how the Replace ended (it may do so before the panel has seen the answer to the request)
+    pub fn replace_ended(&mut self, outcome: Outcome, reason: &str, now: Instant) -> Vec<Effect> {
+        if !self.waits() {
+            return vec![];
+        }
+        match outcome {
+            // `Clipboard`: the overlay says that the window has not fetched it yet, and Copy could add nothing
+            Outcome::Written | Outcome::Clipboard => self.close(),
+            Outcome::Nothing => self.keep_text(format!("Nothing was replaced: {reason}. Copy the text instead."), now),
+            Outcome::Unclear => {
+                self.keep_text(format!("The text may be in the window, whole or in part: {reason}. Look there first, and copy it only if it is missing."), now)
             }
         }
+    }
+
+    /// Shows the text (again) after a Replace that did not surely write it: with the reason, for Copy
+    fn keep_text(&mut self, notice: String, now: Instant) -> Vec<Effect> {
+        self.replace = Replace::Tried;
+        self.notice = Some(notice);
+        // a Return that is still held copies nothing
+        self.gate.changed(now);
+        self.gate.touch(now);
+        self.active = self.default_active();
+        let mut out = vec![];
+        if !self.visible {
+            self.visible = true;
+            // a new window: the release of a key that was held when it hid never came
+            self.gate.open(now);
+            out.push(Effect::Show);
+        }
+        out.push(Effect::Render);
+        out
+    }
+
+    /// The overlay ended the session (`reason` of `dictate_socket::panel::Link`). On purpose, or with no text at stake: close.
+    /// If it is gone while it has the text of Replace, or after that, the text stays: it is nowhere else
+    pub fn link_closed(&mut self, reason: &str, now: Instant) -> Vec<Effect> {
+        if self.replace == Replace::No || ON_PURPOSE.contains(&reason) {
+            return self.close();
+        }
+        self.link_lost = true;
+        match self.replace {
+            Replace::Waiting => self.keep_text(LOST.into(), now),
+            // the answer to the request follows and says more ([`Panel::replaced`])
+            Replace::Asked => vec![],
+            // the buttons change
+            _ => vec![Effect::Render],
+        }
+    }
+
+    /// Does a Replace run whose end is not known?
+    pub fn waits(&self) -> bool {
+        matches!(self.replace, Replace::Asked | Replace::Waiting)
+    }
+
+    /// Does the panel stay when it loses the focus? While a Replace runs the focus goes to the target, and after one that did
+    /// not surely write the text the user looks there. The text is nowhere else until it is copied
+    pub fn stays(&self) -> bool {
+        self.replace != Replace::No
     }
 
     /// Fokus des Panels verloren (anderes Fenster gewählt): schließen
@@ -718,6 +841,9 @@ impl Panel {
     pub fn replace_blocker(&self) -> Option<&'static str> {
         if self.result_output.as_deref() != Some("replace") {
             return Some("Not a replace action.");
+        }
+        if self.replace == Replace::Tried {
+            return Some("Replace runs only once, so that the text is never inserted twice.");
         }
         if !self.grab.as_ref().is_some_and(|g| g.replace_ok) {
             return Some("Replace is off in terminals. Copy the text instead.");
@@ -776,7 +902,8 @@ impl Panel {
             Phase::Working => v.push(item("stop", "Stop", Some("Esc"), ItemKind::Secondary, false)),
             Phase::Result => {
                 let replace = self.result_output.as_deref() == Some("replace");
-                if self.source != Source::Question {
+                // without the overlay the panel is only there for its text
+                if self.source != Source::Question && !self.link_lost {
                     v.push(item("back", "Back", Some("⌫"), ItemKind::Ghost, true));
                 }
                 if replace && !self.diff.is_empty() {
@@ -823,7 +950,7 @@ impl Panel {
         if !self.gate.click(now) {
             return vec![];
         }
-        if !self.enabled(id) || self.replacing && !matches!(id, "close" | "close_btn") {
+        if !self.enabled(id) || self.waits() && !matches!(id, "close" | "close_btn") {
             return vec![];
         }
         self.gate.touch(now);
@@ -837,6 +964,9 @@ impl Panel {
         match id {
             "copy" if !self.copying => {
                 self.copying = true;
+                if self.link_lost {
+                    return vec![Effect::CopyHere { gen: self.gen, text: self.text.clone() }];
+                }
                 vec![Effect::Copy { gen: self.gen, id: gid, block: None }]
             }
             "replace" => {
@@ -844,7 +974,7 @@ impl Panel {
                 if self.text.is_empty() {
                     return self.close();
                 }
-                self.replacing = true;
+                self.replace = Replace::Asked;
                 self.notice = None;
                 vec![Effect::Replace { gen: self.gen, text: self.text.clone(), window }, Effect::Render]
             }
@@ -1277,6 +1407,122 @@ mod tests {
         assert!(matches!(out.last(), Some(Effect::Run { action, .. }) if action == "explain"));
     }
 
+    /// A panel that has just handed the text `Neu` to the overlay
+    fn asked(t0: Instant) -> (Panel, Instant) {
+        let mut p = Panel::new();
+        let t = opened(&mut p, t0, true);
+        p.key_press("r", no_mods(), t);
+        p.run_event(1, 1, RunEv::Result { output: "replace".into(), truncated: false, note: None, text: "Neu".into(), diff: vec![] }, t);
+        let t = t + DEADTIME;
+        assert!(matches!(p.key_press("Return", no_mods(), t)[0], Effect::Replace { .. }));
+        assert!(p.waits());
+        (p, t)
+    }
+
+    /// The text is there for Copy, with a reason that contains `why`, and Replace is not offered again
+    fn kept(p: &Panel, why: &str) {
+        assert_eq!((p.phase, p.text.as_str(), p.visible), (Phase::Result, "Neu", true));
+        assert!(p.notice.as_ref().unwrap().contains(why), "{:?}", p.notice);
+        assert!(!p.waits() && !p.items().iter().any(|i| i.id == "replace"));
+        assert_eq!(p.active.as_deref(), Some("copy"));
+    }
+
+    /// The window hides so that its target gets the focus back, but the text stays until the overlay says how it ended
+    #[test]
+    fn the_text_stays_until_the_end_of_the_replace_is_known() {
+        let t0 = Instant::now();
+        for (outcome, notice) in [
+            (Outcome::Written, None),
+            (Outcome::Clipboard, None),
+            (Outcome::Nothing, Some("Nothing was replaced: why.")),
+            (Outcome::Unclear, Some("The text may be in the window, whole or in part: why. Look there first")),
+        ] {
+            let (mut p, t) = asked(t0);
+            assert_eq!(p.replaced(1, Answer::Follows, t), [Effect::Hide]);
+            assert!(!p.visible && p.waits() && p.text == "Neu");
+            let out = p.replace_ended(outcome, "why", t);
+            match notice {
+                None => assert!(p.phase == Phase::Closed && p.text.is_empty() && out.contains(&Effect::Clear), "{outcome:?}"),
+                Some(why) => {
+                    assert_eq!(out, [Effect::Show, Effect::Render]);
+                    kept(&p, why);
+                    // the Return that is still held or comes too soon does nothing, a later one copies through the overlay
+                    assert!(p.key_press("Return", no_mods(), t).is_empty());
+                    p.key_release("Return", t);
+                    assert!(matches!(p.key_press("Return", no_mods(), t + DEADTIME * 3)[0], Effect::Copy { block: None, .. }));
+                }
+            }
+            assert!(p.replace_ended(Outcome::Nothing, "late", t).is_empty(), "only once");
+        }
+        // the end may be told before the answer to the request is seen
+        let (mut p, t) = asked(t0);
+        assert_eq!(p.replace_ended(Outcome::Nothing, "why", t), [Effect::Render]);
+        assert!(p.replaced(1, Answer::Follows, t).is_empty());
+        kept(&p, "Nothing was replaced");
+        // refused: certainly nothing was written
+        let (mut p, t) = asked(t0);
+        p.replaced(1, Answer::Refused("the session is locked".into()), t);
+        kept(&p, "Nothing was replaced: the session is locked.");
+        // an overlay that answers and never tells the end
+        let (mut p, t) = asked(t0);
+        p.replaced(1, Answer::Follows, t);
+        assert!(p.tick(t + IDLE / 2).is_empty());
+        assert_eq!(p.tick(t + IDLE), [Effect::Show, Effect::Render]);
+        kept(&p, "may already be in the window");
+    }
+
+    /// The overlay crashes, restarts or hangs while it has the text: the panel says what is known, and Copy goes without it
+    #[test]
+    fn a_lost_overlay_does_not_take_the_text_with_it() {
+        let t0 = Instant::now();
+        // before the answer: the answer to the request says more, in either order
+        let (mut p, t) = asked(t0);
+        assert!(p.link_closed("hangup", t).is_empty() && p.waits());
+        p.replaced(1, Answer::Refused("the connection to dictate-ui is gone".into()), t);
+        kept(&p, "Nothing was replaced");
+        let (mut p, t) = asked(t0);
+        p.replaced(1, Answer::Lost, t);
+        kept(&p, "may already be in the window");
+        p.link_closed("hangup", t);
+        kept(&p, "may already be in the window");
+        // it had said yes, and then the connection broke
+        let (mut p, t) = asked(t0);
+        p.link_closed("hangup", t);
+        p.replaced(1, Answer::Follows, t);
+        kept(&p, "may already be in the window");
+        let (mut p, t) = asked(t0);
+        p.replaced(1, Answer::Follows, t);
+        assert_eq!(p.link_closed("hangup", t), [Effect::Show, Effect::Render]);
+        kept(&p, "may already be in the window");
+        // Copy works without the overlay and without dictate-actions; there is no way back to the list
+        assert!(!p.items().iter().any(|i| i.id == "back"));
+        let t = t + DEADTIME;
+        assert_eq!(p.activate("copy", t), [Effect::CopyHere { gen: 1, text: "Neu".into() }]);
+        assert_eq!(p.copied_here(1, Err("Cannot copy".into())), [Effect::Render]);
+        kept(&p, "Cannot copy");
+        assert_eq!(p.activate("copy", t), [Effect::CopyHere { gen: 1, text: "Neu".into() }]);
+        assert!(p.copied_here(1, Ok(3)).contains(&Effect::Hide) && p.text.is_empty());
+        // the connection stands, but the overlay cannot copy: the panel does it itself
+        let (mut p, t) = asked(t0);
+        p.replaced(1, Answer::Refused("why".into()), t);
+        assert!(matches!(p.activate("copy", t + DEADTIME)[0], Effect::Copy { .. }));
+        assert_eq!(p.copied(1, None, Err("the text output is busy".into())), [Effect::CopyHere { gen: 1, text: "Neu".into() }]);
+        // ended on purpose: the lock and a shortcut close it as ever, and so does a lost overlay with no text at stake
+        for why in ON_PURPOSE {
+            for answered in [false, true] {
+                let (mut p, t) = asked(t0);
+                if answered {
+                    p.replaced(1, Answer::Follows, t);
+                }
+                assert!(p.link_closed(why, t).contains(&Effect::Clear), "{why}");
+                assert!(p.phase == Phase::Closed && p.text.is_empty());
+            }
+        }
+        let mut p = Panel::new();
+        let t = opened(&mut p, t0, true);
+        assert!(p.link_closed("hangup", t).contains(&Effect::Hide));
+    }
+
     #[test]
     fn replace_needs_a_known_window_and_no_terminal() {
         let mut p = Panel::new();
@@ -1301,17 +1547,12 @@ mod tests {
         for id in ["replace", "copy", "back"] {
             assert!(p.activate(id, t2 + DEADTIME).is_empty(), "{id}");
         }
-        assert!(p.replaced(0, Ok(())).is_empty());
-        // refused: the text is still there, with the reason, and can be tried or copied again
-        assert_eq!(p.replaced(1, Err("replaced already".into())), [Effect::Render]);
-        assert_eq!((p.phase, p.text.as_str()), (Phase::Result, "Neu"));
-        assert!(p.notice.as_ref().unwrap().contains("replaced already"));
-        assert!(matches!(p.activate("replace", t2 + DEADTIME)[0], Effect::Replace { .. }));
-        assert!(p.notice.is_none());
-        let out = p.replaced(1, Ok(()));
+        assert!(p.replaced(0, Answer::Taken, t2).is_empty());
+        // an overlay that tells no end: as before, it closes with the answer
+        let out = p.replaced(1, Answer::Taken, t2);
         assert!(out.contains(&Effect::Clear) && out.contains(&Effect::Hide));
         assert_eq!(p.phase, Phase::Closed);
-        assert!(p.text.is_empty() && p.replaced(1, Ok(())).is_empty());
+        assert!(p.text.is_empty() && p.replaced(1, Answer::Taken, t2).is_empty());
 
         // Terminal (replace_ok false): nur Copy, Enter kopiert
         let mut p = Panel::new();

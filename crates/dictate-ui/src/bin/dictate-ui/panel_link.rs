@@ -40,7 +40,7 @@ use crate::output::{OutTx, Still};
 use crate::ui::panel_link::{Effect, PanelLink, Reply};
 use dictate_guard::{wipe, wipe_bytes, SecretText};
 use dictate_protocol::Source;
-use dictate_socket::panel::{self as wire, Closed, Event, Request};
+use dictate_socket::panel::{self as wire, Closed, Event, Outcome, Request};
 use dictate_socket::server::{err, write_line, Lines, Next};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -261,9 +261,15 @@ impl Sessions {
         self.link.takes_voice()
     }
 
-    /// Is the open session a palette whose window is gone (it only waits for the result of a command)?
-    pub fn palette_leaving(&self) -> bool {
-        self.link.palette_leaving()
+    /// Is the window of the open session gone while it waits for an end ([`PanelLink::hidden`])?
+    pub fn hidden(&self) -> bool {
+        self.link.hidden()
+    }
+
+    /// The output job of the Replace of session `id` has ended; `false`: no panel waits for it any more
+    pub fn replace_done(&mut self, id: u64, outcome: Outcome, reason: String) -> (bool, Vec<Effect>) {
+        let effects = self.link.replace_done(id, outcome, reason);
+        (!effects.is_empty(), self.route(effects))
     }
 
     /// Is a palette session open whose window is not verified yet? Then no recording starts (N1 of the review of 10c-1)
@@ -310,12 +316,19 @@ impl Sessions {
                                 v
                             }
                             Reply::Ok => wire::ok(),
+                            Reply::Replacing => wire::replacing(),
                             Reply::History(history) => wire::history_reply(history),
                             Reply::Read { source, text } => {
                                 wire::read_reply(if self.start.source == Source::Selection { source } else { self.start.source.as_str() }, text)
                             }
                             Reply::Error(e) => err(e),
                         });
+                    }
+                }
+                Effect::Replaced { id, outcome, reason } => {
+                    info!("panel session {id}: replace ended ({})", outcome.as_str());
+                    if let Some(w) = self.writers.get(&id) {
+                        w.event(&Event::Replaced { outcome, reason });
                     }
                 }
                 Effect::Refuse { id, error } => {

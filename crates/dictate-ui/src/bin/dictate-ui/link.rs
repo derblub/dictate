@@ -56,6 +56,8 @@ pub enum Msg {
     OutputDone {
         id: u64,
         done: crate::output::Done,
+        /// Something of the job was sent to the window ([`crate::output`], `began`)
+        began: bool,
     },
     /// Ausgabe-Thread: Hinweis im Overlay
     OutputNotice(String, crate::ui::view::NoticeKind),

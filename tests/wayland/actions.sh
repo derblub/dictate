@@ -248,6 +248,17 @@ settle
 key return
 check "actions: no replace without the target window" nested_wait 6 grep -q 'did not get the focus back' "$UI_LOG"
 check "actions: other windows untouched" text_is rep "$rep_before"
+# the panel comes back with the text: nothing is typed into it or anywhere else, and Copy still works
+check "actions: the panel shows the text again" nested_wait 5 grep -q 'replace ended (nothing)' "$UI_LOG"
+check "actions: the panel has the focus again" nested_wait 5 panel_focused
+nested_wait 3 bash -c "(( \$(grep -c 'panel: layout copy ' '$UI_LOG') > $l0 + 1 ))"
+settle
+nested_shot "$D/panel-replace-failed.png"
+check "actions: the panel stays until the user decides" panel_up
+key return
+check "actions: Copy after the failed Replace closes the panel" nested_wait 5 panel_down
+check "actions: CLIPBOARD holds the text of the failed Replace" clip_is_result
+check "actions: still nothing in the other windows" text_is rep "$rep_before"
 
 nested_spawn term python3 "$HERE/target.py" text dictate-test-term "$OLD"
 nested_wait 10 has_win dictate-test-term || bad "actions: terminal-like window"
@@ -336,3 +347,44 @@ settle
 key escape
 nested_wait 5 panel_down
 set_config '{"typing": {"output": "paste"}, "actions": {"terminal_classes": ["Alacritty", "XTerm", "xterm", "dictate-test-term"]}}' || bad "actions: config reload (paste)"
+
+# --- 26d. The overlay hangs and then crashes while it has the text of Replace: the panel keeps it, says that it may be in the
+# window, and copies it without the overlay ------------------------------------------------------------------------------------
+check "actions: panel before the crash" open_panel dictate-test-rep
+settle
+r0=$(runs) l0=$(copies)
+key r
+result_shown "$r0" "$l0"
+rep_before=$(text_of rep)
+panel_pid=$(panel_field 'w["pid"]')
+settle
+kill -STOP "$UI_PID"
+key return
+sleep 0.5
+check "actions: the panel waits for the answer" panel_up
+l0=$(copies)
+kill -KILL "$UI_PID"
+check "actions: the panel outlives the overlay and shows the text" nested_wait 5 bash -c "(( \$(grep -c 'panel: layout copy ' '$UI_LOG') > $l0 ))"
+check "actions: it says that the end is unknown" grep -q 'replace: Lost' "$UI_LOG"
+settle
+check "actions: the panel is still there" panel_up
+nested_shot "$D/panel-overlay-gone.png"
+key return
+check "actions: Copy without the overlay closes the window" nested_wait 5 panel_down
+check "actions: it came from the panel" grep -q 'copied without the overlay' "$UI_LOG"
+check "actions: CLIPBOARD holds the text without the overlay" clip_is_result
+check "actions: the crashed Replace wrote nothing" text_is rep "$rep_before"
+check "actions: the panel's process offers the text" kill -0 "$panel_pid"
+cp "$UI_LOG" "$D/ui-actions-crash.log"
+start_ui && nested_wait 15 grep -q 'connected to the daemon' "$UI_LOG" || bad "actions: restart dictate-ui after the crash"
+check "actions: the text survives the restart of the overlay" clip_is_result
+mkdir -p "$D/other-clip"
+echo "text/plain;charset=utf-8" >"$D/other-clip/types.txt"
+printf other >"$D/other-clip/0.bin"
+mkfifo "$D/other.in"
+exec {OTHERFD}<>"$D/other.in"
+nested_spawn otherclip "$CLIP" offer "$D/other-clip" <"$D/other.in"
+OTHER_PID=$NESTED_LAST_PID
+check "actions: the process ends once something else is copied" nested_wait 5 bash -c "! kill -0 $panel_pid 2>/dev/null"
+kill -TERM -- "-$OTHER_PID" 2>/dev/null
+exec {OTHERFD}>&-
