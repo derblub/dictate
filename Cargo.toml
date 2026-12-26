@@ -58,6 +58,7 @@ libpulse-binding = "2"
 libpulse-simple-binding = "2"
 signal-hook = "0.4"
 libc = "0.2"
+rustix = { version = "1.1", features = ["fs"] }
 symphonia = { version = "0.6", default-features = false, features = ["wav", "pcm", "flac", "mp3", "ogg", "vorbis", "isomp4", "aac", "mkv"] }
 rubato = "5"
 

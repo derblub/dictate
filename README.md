@@ -277,6 +277,8 @@ GTK applications; it ships no fonts of its own.
 5. If it went wrong: `Mod+Ctrl+E` cancels a dictation that is running and writes nothing, saying "undo that" as a
    dictation of its own deletes the previous one, and `Mod+Alt+E` pastes the last dictation again, for example after the
    focus was in the wrong window. For hands-free dictation press `Mod+Shift+E` once to start and again to stop.
+   A second press also withdraws a start that is waiting for the previous dictation to finish. If the service is
+   reconnecting, wait for the connection and press the shortcut again.
 
 Everything dictate does is listed under [Usage](#usage). If nothing happens, see [Troubleshooting](#troubleshooting).
 
@@ -354,7 +356,7 @@ before a sentence mark:
 | "Doppelpunkt", "Sternchen" or "Unterstrich" right before "innen" ("Lehrer Doppelpunkt innen") | `Lehrer:innen`, `Lehrer*innen`, `Kolleg_innen`: a gender form is written only when you say it, and only the plural with "innen" (the singular "in" stays an ordinary colon) |
 | "delete last word" ("letztes Wort löschen") | removes the last word of this dictation |
 | "scratch that" or "delete everything" ("alles löschen") | discards this dictation so far |
-| "undo that" or "undo" ("rückgängig") | said on its own: deletes the previous dictation with Backspace, only in the same application and within 30 s (in another application or later it is typed as the word; without a previous dictation dictate reports "Nothing to undo") |
+| "undo that" or "undo" ("rückgängig") | said on its own: deletes the previous dictation with Backspace, only after the overlay has confirmed output, in the same application and within 30 s (in another application or later it is typed as the word; without a previous dictation dictate reports "Nothing to undo") |
 | "literally" ("wörtlich") | types the next word as spoken, such as "literally comma" or "wörtlich Komma" |
 
 A recognizer comma is a pause and is dropped right before an opening bracket or quote, right before a closing bracket or quote, right after a closing bracket, and right before a spoken dash; a comma you say ("Komma") stays, except right before a bracket or a dash, where German writes none. After a closing quote the recognizer comma stays when an accompanying clause follows (`„Ja“, sagte er.`) and goes before "und" or "oder"; inside direct speech the comma before the second opening quote stays too (`„Komm“, rief sie, „schnell“.`). `ß` and `ss` match each other in every phrase ("Klammer schließen", "Klammer schliessen"), so the Swiss spelling works everywhere. "Rufzeichen" and "Ausrufzeichen" (Austrian and Swiss for the exclamation mark) work too. The regional forms (Swiss quotes `«` `»`, Austrian "Beistrich" for the comma) follow the region setting below. The forms in which the recognizers write commands are read too: a command glued to the next word or to "innen" ("neue Zeilewelt", "DoppelpunktInnen"), joined by a hyphen ("Ja-Anführungszeichen zu"), with a comma after its first word ("Klammer, auf" when its "Klammer zu" follows in the same sentence) and, in Austria, "bei Strich" for "Beistrich"; spoken digits separated by the recognizer's commas are one number.
@@ -465,7 +467,7 @@ second goes in front of the recording without a gap, and the dictation continues
 **Off by default.** While `features.history` is off, dictate stores nothing and creates no history file. Turn it on in
 Settings › History (or `features.history = true`) to keep what you dictated: one line per dictation (time, program,
 raw speech, final text) in `~/.local/state/dictate/history.jsonl`, in a directory only you can enter (0700) and a file
-only you can read (0600). If `history.jsonl` is a symbolic link (some dotfile managers make one), dictate writes no
+only you can read (0600). Keep the history directory itself as a regular directory. If `history.jsonl` is a symbolic link (some dotfile managers make one), dictate writes no
 new dictation through it: each one ends in an error with the path until you replace the link by a regular file. Reading does follow the
 link, but nothing is deleted through it: "Clear history" and "Delete" refuse with a message, and old entries stay in the file (they are not shown any
 more, and the log says why). Delete the file behind the link and the link yourself. The history never leaves your computer: no network, never sent to the AI. The command palette's voice

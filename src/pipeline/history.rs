@@ -39,9 +39,12 @@
 //! Suchbegriff noch Einträge verlassen dieses Modul in ein Log.
 
 use anyhow::{Context, Result};
+use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags};
+use rustix::io::Errno;
 use serde_json::{json, Value};
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::fs::File;
+use std::io::{Read, Write};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -168,6 +171,89 @@ pub struct History {
     state: Mutex<State>,
 }
 
+/// A mutation stays in the directory in which it opened the original. Keep that file
+/// open through the commit so its identity cannot be reused.
+struct Edit {
+    dir: File,
+    name: PathBuf,
+    tmp: PathBuf,
+    original: Option<File>,
+}
+
+impl Edit {
+    fn open(path: &Path) -> Result<Option<Self>> {
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let flags = OFlags::CLOEXEC | OFlags::NOFOLLOW;
+        let dir = match fs::open(parent, flags | OFlags::DIRECTORY | OFlags::PATH, Mode::empty()) {
+            Ok(fd) => File::from(fd),
+            Err(Errno::NOENT) => return Ok(None),
+            Err(e) => return Err(e).context("opening the history directory"),
+        };
+        let name = PathBuf::from(path.file_name().context("missing history file name")?);
+        let tmp = name.with_extension("jsonl.tmp");
+        let original = match fs::openat(&dir, &name, flags | OFlags::RDONLY | OFlags::NONBLOCK, Mode::empty()) {
+            Ok(fd) => {
+                let f = File::from(fd);
+                anyhow::ensure!(f.metadata()?.is_file(), "history is not a regular file");
+                Some(f)
+            }
+            Err(Errno::NOENT) => None,
+            Err(Errno::LOOP) => anyhow::bail!("{} is a symbolic link, nothing was deleted. Delete the file behind it and the link yourself", path.display()),
+            Err(e) => return Err(e).context("opening the history"),
+        };
+        Ok(Some(Self { dir, name, tmp, original }))
+    }
+
+    fn read(&self) -> Result<String> {
+        let mut text = String::new();
+        if let Some(mut f) = self.original.as_ref() {
+            f.read_to_string(&mut text)?;
+        }
+        Ok(text)
+    }
+
+    fn unlink(&self, name: &Path) -> Result<()> {
+        match fs::unlinkat(&self.dir, name, AtFlags::empty()) {
+            Ok(()) | Err(Errno::NOENT) => Ok(()),
+            Err(e) => Err(e).context("removing a history file"),
+        }
+    }
+
+    fn matches(&self, name: &Path, file: &File) -> Result<bool> {
+        let a = fs::statat(&self.dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        let b = fs::fstat(file)?;
+        Ok((a.st_dev, a.st_ino) == (b.st_dev, b.st_ino))
+    }
+
+    // Move the previous entry aside atomically. Verify what actually moved before
+    // discarding it. Restore a different entry instead of reporting success.
+    fn commit(&self, replacement: Option<&File>) -> Result<()> {
+        let Some(old) = &self.original else { return Ok(()) };
+        let flags = if replacement.is_some() { RenameFlags::EXCHANGE } else { RenameFlags::NOREPLACE };
+        // Reuse the reserved temporary name. If cleanup failed (for example a directory
+        // there), clear must still remove the history, without replacing anything else.
+        let saved = if replacement.is_none() && fs::statat(&self.dir, &self.tmp, AtFlags::SYMLINK_NOFOLLOW).is_ok() {
+            self.name.with_extension("jsonl.removing")
+        } else {
+            self.tmp.clone()
+        };
+        anyhow::ensure!(self.matches(&self.name, old)?, "history changed during editing");
+        if let Some(new) = replacement {
+            anyhow::ensure!(self.matches(&saved, new)?, "temporary history changed during editing");
+        }
+        fs::renameat_with(&self.dir, &self.name, &self.dir, &saved, flags)?;
+        if !self.matches(&saved, old)? || replacement.is_some_and(|new| !self.matches(&self.name, new).unwrap_or(false)) {
+            fs::renameat_with(&self.dir, &saved, &self.dir, &self.name, flags)?;
+            anyhow::bail!("history changed during editing");
+        }
+        self.unlink(&saved)
+    }
+
+    fn remove_leftovers(&self) -> Result<()> {
+        self.unlink(&self.tmp)
+    }
+}
+
 impl History {
     pub fn new(path: PathBuf) -> History {
         History { path, state: Mutex::new(State::default()) }
@@ -177,6 +263,7 @@ impl History {
         &self.path
     }
 
+    #[cfg(test)]
     fn tmp_path(&self) -> PathBuf {
         self.path.with_extension("jsonl.tmp")
     }
@@ -191,21 +278,14 @@ impl History {
         if let Some(dir) = self.path.parent() {
             std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
-        let known = self.state().known;
-        // Beim ersten Mal die vorhandenen Einträge zählen (vor dem Anhängen)
-        let (count, oldest) = match known {
-            Some(k) => k,
-            None => self.scan(),
+        let opening = || format!("opening {}", self.path.display());
+        let edit = Edit::open(&self.path).with_context(opening)?.with_context(opening)?;
+        let (count, oldest) = match self.state().known {
+            Some(k) if edit.original.is_some() => k,
+            _ => Self::count(&edit.read()?),
         };
-        // `O_NOFOLLOW`: a symlink in place of the file is an error, never a write to its target (review of block 10b-1, F1: the
-        // folder is shared with other units and this daemon is not sandboxed)
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&self.path)
-            .with_context(|| format!("opening {}", self.path.display()))?;
+        let flags = OFlags::CREATE | OFlags::APPEND | OFlags::WRONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+        let mut f = File::from(fs::openat(&edit.dir, &edit.name, flags, Mode::RUSR | Mode::WUSR).with_context(opening)?);
         // eine schon vorhandene Datei mit weiteren Rechten wird enger gestellt (am geöffneten Handle, nie am Pfad)
         f.set_permissions(std::fs::Permissions::from_mode(0o600)).with_context(|| format!("setting permissions of {}", self.path.display()))?;
         writeln!(f, "{line}")?;
@@ -215,11 +295,7 @@ impl History {
         self.prune(policy, now)
     }
 
-    /// Zahl und ältester Zeitpunkt der gültigen Einträge in der Datei (fehlt sie: 0).
-    fn scan(&self) -> (usize, Option<i64>) {
-        let Ok(s) = std::fs::read_to_string(&self.path) else {
-            return (0, None);
-        };
+    fn count(s: &str) -> (usize, Option<i64>) {
         let mut oldest: Option<i64> = None;
         let mut n = 0;
         for (ts, _) in s.lines().filter_map(parse_line) {
@@ -234,18 +310,20 @@ impl History {
     /// Entfernt abgelaufene Einträge und kürzt auf `max_entries`; schreibt nur, wenn sich etwas ändert. Eine
     /// liegengebliebene temporäre Datei eines abgebrochenen Umschreibens wird mit entfernt. Legt nie eine Datei an.
     pub fn prune(&self, policy: Policy, now: SystemTime) -> Result<()> {
-        // ein Abbruch vor `rename` hinterließ vielleicht eine Kopie des Textes: sie geht in jedem Fall weg
-        match std::fs::remove_file(self.tmp_path()) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => tracing::warn!("cannot remove the temporary history file: {e}"),
-            _ => {}
+        let Some(edit) = Edit::open(&self.path)? else { return Ok(()) };
+        if let Err(e) = edit.remove_leftovers() {
+            tracing::warn!("cannot remove the temporary history file: {e}");
         }
+        let mut contents = None;
         let max = policy.max_entries.max(1);
         let cutoff = policy.cutoff(now);
         let known = self.state().known;
         let (count, oldest) = match known {
             Some(k) => k,
             None => {
-                let k = self.scan();
+                let text = edit.read()?;
+                let k = Self::count(&text);
+                contents = Some(text);
                 self.state().known = Some(k);
                 k
             }
@@ -254,7 +332,10 @@ impl History {
         if count <= max && !expired {
             return Ok(());
         }
-        let s = std::fs::read_to_string(&self.path).with_context(|| format!("reading {}", self.path.display()))?;
+        let s = match contents {
+            Some(s) => s,
+            None => edit.read()?,
+        };
         let mut keep: Vec<&str> = s
             .lines()
             .filter_map(|l| {
@@ -269,42 +350,31 @@ impl History {
         if keep.len() > max {
             keep.drain(..keep.len() - max);
         }
-        self.replace(&keep, false)
+        self.replace(&edit, &keep, false)
     }
 
     /// Schreibt `lines` atomar als neue Datei (0600); ohne Zeilen wird die Datei entfernt. `abort_before_rename` ist
     /// der Prüfhaken der Tests für einen Abbruch mitten im Umschreiben.
-    fn replace(&self, lines: &[&str], abort_before_rename: bool) -> Result<()> {
-        // a regular file in place of the link would hide that the texts behind it are still there, also from `clear`
-        self.refuse_link()?;
+    fn replace(&self, edit: &Edit, lines: &[&str], abort_before_rename: bool) -> Result<()> {
+        self.state().known = None;
+        edit.remove_leftovers()?;
         if lines.is_empty() {
-            return self.remove();
+            return edit.commit(None);
         }
-        let tmp = self.tmp_path();
+        let flags = OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let mut f = File::from(fs::openat(&edit.dir, &edit.tmp, flags, Mode::RUSR | Mode::WUSR)?);
         let result = (|| -> Result<()> {
-            // A leftover of a crash goes first (`remove_file` does not follow a symlink), then the file is created new, so a
-            // planted file or symlink is never written through (review of block 10b-1, F1); the mode is 0600 from the start.
-            match std::fs::remove_file(&tmp) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-                _ => {}
-            }
-            let mut f = std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&tmp)?;
             for l in lines {
                 writeln!(f, "{l}")?;
             }
             f.sync_all()?;
             anyhow::ensure!(!abort_before_rename, "aborted before rename");
-            // once more: the rewrite took a while, and `rename` would put the new file in place of a link
-            self.refuse_link()?;
-            std::fs::rename(&tmp, &self.path)?;
-            Ok(())
+            edit.commit(Some(&f))
         })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-            // Zähler neu lesen: die Datei ist unverändert, aber der Stand im Speicher ist nicht mehr sicher
-            self.state().known = None;
-            return result.with_context(|| format!("rewriting {}", self.path.display()));
+        if result.is_err() && edit.matches(&edit.tmp, &f).unwrap_or(false) {
+            let _ = edit.unlink(&edit.tmp);
         }
+        result.with_context(|| format!("rewriting {}", self.path.display()))?;
         let oldest = lines.iter().filter_map(|l| parse_line(l)).map(|(ts, _)| ts.unwrap_or(i64::MIN)).min();
         self.state().known = Some((lines.len(), oldest));
         Ok(())
@@ -356,51 +426,33 @@ impl History {
 
     /// Löscht den Eintrag mit dieser `id` (alle Zeilen mit gleichem Inhalt); `false`, wenn es ihn nicht gibt.
     pub fn delete(&self, id: &str) -> Result<bool> {
-        let Some(s) = self.read()? else { return Ok(false) };
+        let Some(edit) = Edit::open(&self.path)? else { return Ok(false) };
+        let s = edit.read()?;
         let keep: Vec<&str> = s.lines().filter(|l| parse_line(l).is_some() && line_id(l) != id).collect();
         let before = s.lines().filter(|l| parse_line(l).is_some()).count();
         if keep.len() == before {
             return Ok(false);
         }
-        self.replace(&keep, false)?;
+        self.replace(&edit, &keep, false)?;
         Ok(true)
     }
 
     /// Deletes everything on request of the user. `Ok` only if nothing is left on the disk: neither the file nor a temporary one, and no
     /// file behind a symlink, which is not followed.
     pub fn clear(&self) -> Result<()> {
-        self.refuse_link()?;
-        self.remove()?;
-        for p in [&self.path, &self.tmp_path()] {
-            match std::fs::symlink_metadata(p) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e).with_context(|| format!("checking that {} is gone", p.display())),
-                Ok(_) => anyhow::bail!("{} is still there", p.display()),
+        self.state().known = None;
+        let Some(edit) = Edit::open(&self.path)? else { return Ok(()) };
+        let cleanup = edit.remove_leftovers();
+        edit.commit(None)?;
+        cleanup?;
+        for name in [&edit.name, &edit.tmp] {
+            match fs::statat(&edit.dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Err(Errno::NOENT) => {}
+                Err(e) => return Err(e.into()),
+                Ok(_) => anyhow::bail!("a history file is still there"),
             }
         }
         Ok(())
-    }
-
-    /// An error if a symlink stands in place of the file. Nothing is deleted then, neither the link nor what is behind it.
-    fn refuse_link(&self) -> Result<()> {
-        if std::fs::symlink_metadata(&self.path).is_ok_and(|m| m.file_type().is_symlink()) {
-            anyhow::bail!("{} is a symbolic link, nothing was deleted. Delete the file behind it and the link yourself", self.path.display());
-        }
-        Ok(())
-    }
-
-    /// Löscht die Datei samt einer liegengebliebenen temporären (fehlt sie, ist das kein Fehler).
-    fn remove(&self) -> Result<()> {
-        self.state().known = None;
-        // both are tried, also after an error
-        let gone = |p: &Path| match std::fs::remove_file(p) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| format!("removing {}", p.display())),
-            _ => Ok(()),
-        };
-        let tmp = gone(&self.tmp_path());
-        // once more, directly before the file goes: a link in its place stays
-        let file = self.refuse_link().and_then(|()| gone(&self.path));
-        tmp.and(file)
     }
 
     /// Zeitgeber des Daemons: wie lange es höchstens dauert, bis ein abgelaufener Eintrag von der Platte verschwindet.
@@ -533,7 +585,7 @@ mod tests {
         std::os::unix::fs::symlink(&victim, &tmp).unwrap();
         // the rewrite itself (as `delete` and a prune with expired entries do it), not only the removal in `prune`
         let line = r#"{"ts":"2026-12-21T06:00:00Z","app":"","raw":"a","text":"b"}"#;
-        h.replace(&[line], false).unwrap();
+        h.replace(&Edit::open(h.path()).unwrap().unwrap(), &[line], false).unwrap();
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious\n");
         assert_eq!(std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777, 0o644);
         assert!(!tmp.exists());
@@ -620,7 +672,7 @@ mod tests {
         let h = History::new(d.join("h/history.jsonl"));
         seeded(&h, &[1, 0]);
         let before = std::fs::read(h.path()).unwrap();
-        let err = h.replace(&["{\"ts\":\"2026-01-01T00:00:00Z\",\"raw\":\"x\",\"text\":\"x\"}"], true).unwrap_err();
+        let err = h.replace(&Edit::open(h.path()).unwrap().unwrap(), &["{\"ts\":\"2026-01-01T00:00:00Z\",\"raw\":\"x\",\"text\":\"x\"}"], true).unwrap_err();
         assert!(format!("{err:#}").contains("aborted"), "{err:#}");
         assert_eq!(std::fs::read(h.path()).unwrap(), before, "the old file is intact");
         assert!(!h.path().with_extension("jsonl.tmp").exists(), "no copy of the text is left behind");
@@ -760,5 +812,40 @@ mod tests {
         for bad in ["", "garbage", "2026-13-01T00:00:00Z", "2026-10-22T25:00:00Z", "2026-10-22T09:14:03", "2026-10-22T09:14:03+0200", "2026-10-22X09:14:03Z"] {
             assert_eq!(parse_timestamp(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn regression_history_changes_require_a_real_directory() {
+        let d = temp();
+        let original = History::new(d.join("original/history.jsonl"));
+        seeded(&original, &[1, 0]);
+        let id = original.entries("", 2, pol(200, 7), at(T0)).unwrap()[0]["id"].as_str().unwrap().to_owned();
+        std::os::unix::fs::symlink(d.join("original"), d.join("alias")).unwrap();
+        let other = History::new(d.join("alias/history.jsonl"));
+        assert!(other.append(None, "raw", "text", pol(200, 7), at(T0)).is_err());
+        assert!(other.delete(&id).is_err());
+        assert!(other.prune(pol(1, 0), at(T0)).is_err());
+        assert!(other.clear().is_err());
+        assert_eq!(original.entries("", 2, pol(200, 7), at(T0)).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn history_edit_stays_in_its_open_directory_and_checks_the_file() {
+        let d = temp();
+        let h = History::new(d.join("h/history.jsonl"));
+        seeded(&h, &[1, 0]);
+        let edit = Edit::open(h.path()).unwrap().unwrap();
+        std::fs::rename(d.join("h"), d.join("moved")).unwrap();
+        std::fs::create_dir(d.join("h")).unwrap();
+        std::fs::write(h.path(), "other").unwrap();
+        edit.commit(None).unwrap();
+        assert!(!d.join("moved/history.jsonl").exists());
+        assert_eq!(std::fs::read_to_string(h.path()).unwrap(), "other");
+
+        let edit = Edit::open(h.path()).unwrap().unwrap();
+        std::fs::rename(h.path(), d.join("previous")).unwrap();
+        std::fs::write(h.path(), "updated").unwrap();
+        assert!(edit.commit(None).is_err());
+        assert_eq!(std::fs::read_to_string(h.path()).unwrap(), "updated");
     }
 }
