@@ -95,10 +95,13 @@ const BASELINE: &[&str] = &[
     "KeyringMode=private",
     "RestrictRealtime=yes",
     "MemoryDenyWriteExecute=yes",
-    "InaccessiblePaths=%t",
-    "InaccessiblePaths=-/run/dbus",
-    "InaccessiblePaths=-/run/docker.sock",
-    "InaccessiblePaths=-/run/podman",
+    "TemporaryFileSystem=/run:ro",
+    "BindReadOnlyPaths=-/run/systemd/resolve",
+    "BindReadOnlyPaths=-/run/NetworkManager",
+    "BindReadOnlyPaths=-/run/resolvconf",
+    "BindReadOnlyPaths=-/run/avahi-daemon",
+    "BindReadOnlyPaths=-/run/media",
+    "InaccessiblePaths=-%t",
     "InaccessiblePaths=-/dev/uinput",
     "InaccessiblePaths=-/dev/input",
     "InaccessiblePaths=-%S/dictate",
@@ -193,11 +196,11 @@ const DICTATION: &[&str] = &[
     "PrivateUsers=yes",
     "RestrictAddressFamilies=AF_UNIX",
     "IPAddressDeny=any",
+    "TemporaryFileSystem=/run:ro",
+    "BindReadOnlyPaths=%t",
+    "BindReadOnlyPaths=-/run/media",
     "InaccessiblePaths=-%t/bus",
     "InaccessiblePaths=-%t/systemd",
-    "InaccessiblePaths=-/run/dbus",
-    "InaccessiblePaths=-/run/docker.sock",
-    "InaccessiblePaths=-/run/podman",
     "InaccessiblePaths=-%t/docker.sock",
     "InaccessiblePaths=-%t/podman",
     "InaccessiblePaths=-/dev/uinput",
@@ -230,15 +233,38 @@ fn dictation_has_no_network_and_writes_only_its_own_folders() {
 #[test]
 fn the_overlay_closes_what_it_does_not_use_and_keeps_the_key_state() {
     let closed: Vec<String> = hardening("dictate-ui").into_iter().filter(|l| l.starts_with("InaccessiblePaths=")).collect();
-    let expected = ["-/run/docker.sock", "-/run/podman", "-%t/docker.sock", "-%t/podman", "-/dev/uinput"];
+    let expected = ["-%t/docker.sock", "-%t/podman", "-/dev/uinput"];
     assert_eq!(closed, expected.map(|p| format!("InaccessiblePaths={p}")));
 }
 
-/// Every option of `dictate-ui.service` holds for the daemon as well, but for the folders that a unit writes.
+/// Every unit but the one of the diagnosis starts from an empty `/run` and names what it needs there. `%t` is never bound writable: only
+/// `RuntimeDirectory=` is.
+#[test]
+fn every_unit_names_what_it_needs_in_run() {
+    let resolver = ["-/run/systemd/resolve", "-/run/NetworkManager", "-/run/resolvconf", "-/run/avahi-daemon"];
+    let tools = [resolver.as_slice(), &["-/run/media"]].concat();
+    for (unit, expected) in [
+        ("dictate", vec!["%t", "-/run/media"]),
+        ("dictate-ui", vec!["%t", "/run/dbus", "/run/systemd/system"]),
+        ("dictate-text", tools.clone()),
+        ("dictate-actions", tools.clone()),
+        ("dictate-palette", tools),
+        ("dictate-model-download", resolver.to_vec()),
+    ] {
+        let lines = service(unit);
+        assert_eq!(lines.iter().filter(|(k, v)| k == "TemporaryFileSystem" && v == "/run:ro").count(), 1, "{unit}");
+        let bound: Vec<&str> =
+            lines.iter().filter(|(k, _)| k.starts_with("Bind")).map(|(_, v)| v.as_str()).filter(|v| !v.contains("%h") && !v.contains("%D")).collect();
+        assert_eq!(bound, expected, "{unit}");
+        assert!(!lines.iter().any(|(k, v)| k == "BindPaths" && (v.contains("/run") || v.contains("%t"))), "{unit}");
+    }
+}
+
+/// Every option of `dictate-ui.service` holds for the daemon as well, but for the folders that a unit writes and what it needs in `/run`.
 #[test]
 fn dictation_is_hardened_at_least_as_the_overlay() {
     let dictation = hardening("dictate");
-    for line in hardening("dictate-ui").iter().filter(|l| !l.contains("Directory")) {
+    for line in hardening("dictate-ui").iter().filter(|l| !l.contains("Directory") && !l.starts_with("Bind")) {
         assert!(dictation.contains(line), "{line}");
     }
 }
@@ -287,7 +313,9 @@ fn unit_section(name: &str) -> Vec<String> {
 #[test]
 fn the_model_download_is_the_baseline_without_a_home_directory() {
     let mut expected = baseline();
-    expected.retain(|l| !["ProcSubset=pid", "MemoryMax=256M", "InaccessiblePaths=%t", "InaccessiblePaths=-%S/dictate"].contains(&l.as_str()));
+    expected.retain(|l| {
+        !["ProcSubset=pid", "MemoryMax=256M", "InaccessiblePaths=-%t", "InaccessiblePaths=-%S/dictate", "BindReadOnlyPaths=-/run/media"].contains(&l.as_str())
+    });
     let at = expected.iter().position(|l| l == "ProtectHome=read-only").unwrap();
     expected.splice(
         at..=at,

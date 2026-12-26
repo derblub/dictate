@@ -20,8 +20,8 @@ one that can be repeated on the unit files alone.
 
 It limits what a bug in dictate can reach: which kernel interfaces, and for the daemon and the overlay also which files. It is no
 boundary against code running in dictate. The daemon has no network and writes only its own folders, but it reads the whole home
-directory and keeps the sound server, the desktop session and the GPU. System services and input devices that a program does not use are closed for it
-(`InaccessiblePaths=`). The overlay keeps the compositor's sockets (it types and pastes text), the session bus and
+directory and keeps the sound server, the desktop session and the GPU. Every unit but the one of the diagnosis starts from an empty
+`/run` and names what it needs there: [What a unit sees in /run](#what-a-unit-sees-in-run). Input devices that a program does not use are closed (`InaccessiblePaths=`). The overlay keeps the compositor's sockets (it types and pastes text), the session bus and
 the key state of the input devices. The exposure level of `systemd-analyze` counts options, not this.
 
 ## The two units
@@ -52,22 +52,20 @@ dictated text. It starts no other program and writes no file, so it gets every o
 `PrivateDevices`, `PrivateIPC`, `ProtectProc=invisible`, `ProcSubset=pid` and `MemoryDenyWriteExecute`. It reads the
 configuration and the API key file (the home directory is read-only), answers on the socket systemd passes and connects
 to the AI provider. Address families: `AF_UNIX AF_INET AF_INET6`. `AF_UNIX` would reach every socket of the session in
-the runtime directory (the session bus, which can start processes without a sandbox, the systemd user manager, ssh and
-gpg agents, the desktop), so `InaccessiblePaths=%t` and `InaccessiblePaths=-/run/dbus` close it and the system bus; the
-program needs nothing there, its own socket comes as descriptor 3, and name lookups through systemd-resolved
-(`/run/systemd/resolve`) stay reachable. `TasksMax=128` and `MemoryMax=256M` bound it (at most 16 connections, each with
+the runtime directory, so `/run` is empty for the program but for name lookups and mounted drives
+([below](#what-a-unit-sees-in-run)); its own socket comes as descriptor 3. `TasksMax=128` and `MemoryMax=256M` bound it (at most 16 connections, each with
 a thread, a watch thread during a call and one for the name lookup). `LimitCORE=0` keeps a crash from writing a core
 dump with the text of a request or the key. Measured with `tests/systemd/probe.py dictate-text`: every needed probe
 (reading a file in the configuration directory, TCP sockets, a connection to a provider on 127.0.0.1, name lookup)
 stays allowed, and `/dev/nvidiactl`, `AF_NETLINK`, writing the state directory, the session bus, the socket of the
-systemd user manager and the system bus are denied (`EACCES`). The tests of the program pass under the unit
+systemd user manager and the system bus are denied. The tests of the program pass under the unit
 (`tests/systemd/under-unit.py dictate-text -- <test binary>`), and the host name of a provider (`api.anthropic.com`)
 resolves there.
-Two limits remain. The API key file must lie outside `$XDG_RUNTIME_DIR` (closed by `InaccessiblePaths=%t`), outside
+Two limits remain. The API key file must lie outside `/run` (but for `/run/media`), outside
 `/tmp` (`PrivateTmp`) and outside `~/.local/state/dictate` (hidden by `InaccessiblePaths=-%S/dictate` since the review of block
 10b-1, F3): a key that a secret manager places there (as some Home Manager modules do, also behind a symlink
 from `~/.config`) is unreadable for the program, which then reports `AI error: cannot read the file named in
-ai.api_key_file: Permission denied`. And abstract Unix sockets stay reachable: they belong to the network namespace, not to a path, so
+ai.api_key_file: No such file or directory`. For a key in `/run/secrets` a drop-in helps: [If your setup needs more](#if-your-setup-needs-more). And abstract Unix sockets stay reachable: they belong to the network namespace, not to a path, so
 `InaccessiblePaths` does not cover them, and `PrivateNetwork` would take the provider away. Measured under the unit:
 `@/tmp/.X11-unix/X0` of Xwayland (or xwayland-satellite) accepts the connection (re-check of block 8, R1; whether the X
 server then accepts a client without a cookie was not tried against the real session). Using it needs code execution
@@ -162,7 +160,7 @@ compiled in. It has the options of `dictate-text`, with these differences:
   (`BindReadOnlyPaths=`) and the folder of the models (`BindPaths=-%D/dictate/models`) put back. systemd before 256 does not
   know `%D` and ignores that line; a second one names the usual place (`-%h/.local/share/dictate/models`). That folder is the only place it
   can write to, and nothing else in the home directory can be read. This includes `%t` and the state folder of the daemon,
-  so their `InaccessiblePaths=` lines are not needed.
+  so their `InaccessiblePaths=` lines are not needed, and `/run/media` is not there either.
 - No `ProcSubset=pid` and no `MemoryMax=`. The program decides by the memory of the system and the limits of its control group
   whether fp32 is wanted, as the engine does; the first would hide `/proc/meminfo`, the second would count as the limit, and
   the download would never run. It holds one network buffer at a time.
@@ -199,12 +197,12 @@ once ("unit configures an IP firewall, but not running as root"). It counts wher
 
 **Services and devices it does not use.** The daemon makes no D-Bus call and sends systemd no message: the unit is `Type=simple` with `NotifyAccess=none`, the program does not use
 `NOTIFY_SOCKET`, and it links no D-Bus code of its own (`libdbus` comes with `libpulse`, which does not connect to a bus here). A running daemon has no
-connection to one. Typing and pasting, the overlay, notices and the lock belong to `dictate-ui.service`, which keeps both buses. So `InaccessiblePaths=` closes
-`%t/bus`, `%t/systemd` and `/run/dbus`, the sockets of Docker and Podman, `/dev/uinput` and `/dev/input`. Not all of `%t`, as in the units of the
+connection to one. Typing and pasting, the overlay, notices and the lock belong to `dictate-ui.service`, which keeps both buses. So `/run` holds only the
+runtime directory for it, and `InaccessiblePaths=` closes what the daemon does not use there, `/dev/uinput` and `/dev/input`. Not all of `%t`, as in the units of the
 tools: the daemon needs `pulse/native`, its own folder and the sockets of the tools there. Measured with `probe.py dictate`: each of these probes is allowed without
-the hardening and denied under the unit; with `--drop InaccessiblePaths` they are allowed again and the script ends with 1.
+the hardening and denied under the unit; with `--drop InaccessiblePaths` or `--drop TemporaryFileSystem` the script ends with 1.
 
-The other units close the same sockets and devices. The tools and the model download have no `/dev/uinput` and `/dev/input` anyway (`PrivateDevices=yes`); the lines
+The other units close the same devices. The tools and the model download have no `/dev/uinput` and `/dev/input` anyway (`PrivateDevices=yes`); the lines
 keep that if the option ever goes. The overlay closes `/dev/uinput` and keeps `/dev/input`: hold-to-speak asks there for the key state, and text goes out through
 the compositor. A line with `-` applies to what exists when the unit starts.
 
@@ -250,6 +248,27 @@ What changes for a user:
   `~/.config/dictate` (reading works, saving fails with "Read-only file system"). Both need a drop-in: [If your setup needs more](#if-your-setup-needs-more).
 - If the folder of the models does not exist when the daemon starts, it is not writable until the next start. This concerns only the marker above.
 
+## What a unit sees in /run
+
+`TemporaryFileSystem=/run:ro` gives a unit an empty `/run`, and `BindReadOnlyPaths=` puts back what it needs. A service that starts later, or makes its
+socket anew, does not show up there.
+
+| Unit | In `/run` | For |
+|---|---|---|
+| `dictate.service` | `%t`, `/run/media` | the sound server, its own socket, the sockets of the tools; a model on a mounted drive |
+| `dictate-ui.service` | `%t`, `/run/dbus`, `/run/systemd/system` | the compositor, both buses, the sound server; `loginctl` and `systemctl` ask by the last one whether systemd runs, and refuse without it |
+| `dictate-text`, `dictate-actions`, `dictate-palette` | `/run/systemd/resolve`, `/run/NetworkManager`, `/run/resolvconf`, `/run/avahi-daemon`, `/run/media` | name lookups (`/etc/resolv.conf` may be a link into one of the first three, Avahi answers names in `.local`); a key file or projects on a mounted drive |
+| `dictate-model-download` | the same without `/run/media` | name lookups |
+
+Folders and not single files are put back, so a socket that its owner makes anew in one of them is there at once. They are read-only: connecting to a socket
+works, and the only writable place is `RuntimeDirectory=`. (`BindPaths=%t` would make all of the runtime directory writable, `probe.py` shows it.) A folder with
+`-` that does not exist when the unit starts is missing until its next start.
+
+Measured on 2026-12-26: `probe.py` lists `/run` and ends with 1 if there is an entry that the unit does not name. `run_folder.py` starts the options of all six
+units in a user manager with a `/run` of its own and makes sockets there before and after the start: what a unit names is reached also when it is made anew,
+everything else is not; with `--drop TemporaryFileSystem` it fails.
+The runs of [the table above](#the-daemon-since-block-13a) and the whole Wayland suite with the overlay under its unit were repeated with these units and pass.
+
 ## Left out, and why
 
 | Option | Unit | Why it is out |
@@ -269,7 +288,7 @@ The diagnosis therefore keeps write access to the home directory. See [Open](#op
 
 ## Method
 
-Three tools under `tests/systemd/` read the `[Service]` lines from the unit files themselves, so what is measured is
+These tools under `tests/systemd/` read the `[Service]` lines from the unit files themselves, so what is measured is
 what is installed:
 
 - `probe.py UNIT` runs the same probes twice as a transient user unit, without hardening and under the unit's options.
@@ -287,6 +306,7 @@ what is installed:
   probe is covered by running its tests under the unit (below).
 - `under-unit.py UNIT -- COMMAND` runs any command under a unit's options with exactly the caller's environment. The
   Wayland tests use it for the overlay (`DICTATE_UI_UNDER_UNIT=1 tests/wayland/run.sh`).
+- `run_folder.py` starts the options of six units in a user manager with a `/run` of its own (`unshare`), where sockets can be made and replaced.
 - `gl-check.py` loads the machine's OpenGL driver without a window (an EGL context on the device), compiles a shader,
   draws and reads a pixel back. The Wayland tests render in software, so this is what shows the graphics driver under
   the overlay's system call filter, user namespace and read-only home directory.
@@ -414,6 +434,10 @@ Add a drop-in with `systemctl --user edit dictate-ui.service` (or `dictate.servi
   `IPAddressDeny=` (empty).
 - `config.toml` or `dictate.toml` is a link into another folder (stow, a repository of dotfiles) and dictation is to save through it, for `dictate.service`:
   `ReadWritePaths=` with that folder.
+
+- Something else in `/run`: a key file of a secret manager (`BindReadOnlyPaths=/run/secrets` for `dictate-text.service`, `dictate-actions.service` and
+  `dictate-palette.service`), a PulseAudio server for the whole system (`BindReadOnlyPaths=/run/pulse` for `dictate.service` and `dictate-ui.service`), or the
+  graphics driver of NixOS (`BindReadOnlyPaths=/run/opengl-driver /run/current-system`, both units).
 
 - The overlay finds its color file through a symbolic link that leaves `~/.local/state/dictate`, or your XDG
   directories are links to another disk: reading works everywhere, writing only in the three directories above. Add

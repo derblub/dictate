@@ -57,10 +57,14 @@ ProtectProc=invisible
 KeyringMode=private
 RestrictRealtime=yes
 MemoryDenyWriteExecute=yes
-InaccessiblePaths=-/run/dbus
-# System services and input devices that this program does not use
-InaccessiblePaths=-/run/docker.sock
-InaccessiblePaths=-/run/podman
+# /run is empty but for what looking up names needs: the folders that /etc/resolv.conf may lead to (systemd-resolved, NetworkManager,
+# resolvconf) and Avahi for names ending in .local. A "-" ignores a folder that this system does not have.
+TemporaryFileSystem=/run:ro
+BindReadOnlyPaths=-/run/systemd/resolve
+BindReadOnlyPaths=-/run/NetworkManager
+BindReadOnlyPaths=-/run/resolvconf
+BindReadOnlyPaths=-/run/avahi-daemon
+# Input devices that this program does not use
 InaccessiblePaths=-/dev/uinput
 InaccessiblePaths=-/dev/input
 TasksMax=32

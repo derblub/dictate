@@ -259,6 +259,8 @@ All notable changes to this project are documented here. The format follows
   and system services and input devices that dictate does not use are closed in all units but the one of the diagnosis. Copy the unit again if you
   installed from source. Two setups need a drop-in now: a PulseAudio server on another machine (`PULSE_SERVER=tcp:…`), and saving through a `config.toml` that is
   a link into another folder ([docs/systemd-hardening.md](docs/systemd-hardening.md), "If your setup needs more").
+- All units but the one of the diagnosis see in `/run` only what they need. An API key file below `/run`, for example in `/run/secrets`, needs a drop-in (same page); one
+  on a drive below `/run/media` works as before. Copy the units again if you installed from source.
 
 ## [0.4.0] - 2026-12-13
 
