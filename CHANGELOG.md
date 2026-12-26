@@ -39,6 +39,12 @@ All notable changes to this project are documented here. The format follows
   interrupted answer that the selection is still there. The command palette names `dictate-palette` and how to enable it.
 - Errors that were dropped silently are shown or logged: the settings do not open from the text actions, a replacement fails, a link on the
   page About does not open, the lists of microphones and models do not load, dictation cannot take a connection or follow the default microphone.
+- The text actions close only after the overlay has taken the text of Replace. If it refuses, the panel stays with the text and says why; before, the
+  text was lost.
+- "Test" in the settings windows of the tools sends nothing while AI is off, and says so.
+- A long message at the bottom of `dictate-settings` is shown in full. Before, it was cut off, often before the part that says what to do.
+- A symbolic link in place of `history.jsonl` is not followed when the history is read or trimmed either: the page says that it is a link.
+- The diagnosis is called "Diagnosis" everywhere. Its panel, its settings window and the palette called it "Diagnose" in some places.
 - Every program that holds texts or keys switches core dumps off, also when it is started by hand and not by its unit.
 - Settings › Model says that Silero VAD is needed next to every speech model, not only Whisper. The palette calls the pages "AI" and "Voice commands" as
   the settings window does.

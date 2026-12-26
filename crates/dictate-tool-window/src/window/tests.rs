@@ -667,6 +667,21 @@ fn a_server_on_this_machine_may_always_be_asked() {
     assert!(!s.uses_ai && s.ask_models());
 }
 
+/// The test sends the sample text: nothing while AI is off, wherever the server is.
+#[test]
+fn the_test_sends_nothing_while_ai_is_off() {
+    for ai in [CLOUD, "preset = \"ollama\"\nprovider = \"ollama\"\n"] {
+        let (dir, mut s) = state("test-off", ai);
+        s.test.input = "hello".into();
+        assert!(s.ask_test().is_none() && !s.test.busy);
+        assert_eq!(s.test.output, Some(Err(TEST_OFF.into())));
+        std::fs::write(dir.join("config.toml"), "[features]\nai = true\n").unwrap();
+        s.read();
+        assert_eq!(s.ask_test().unwrap().1, "hello");
+        assert!(s.test.busy && s.test.output.is_none());
+    }
+}
+
 /// The list belongs to the saved server: another one empties it, and a late answer of the old one does not come in.
 #[test]
 fn the_list_of_another_server_is_dropped() {

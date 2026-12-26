@@ -47,6 +47,8 @@ pub enum Status {
     Err(String),
 }
 
+const TEST_OFF: &str = "AI is off, so nothing was sent. Turn AI on first.";
+
 #[derive(Default)]
 pub struct Test {
     pub input: String,
@@ -393,6 +395,20 @@ impl State {
         may
     }
 
+    /// The user wants to test the saved settings: mode, text and time limit of the request. `None` while nothing uses AI: then nothing is
+    /// sent, also not to a server on this machine, and the page says why.
+    fn ask_test(&mut self) -> Option<(String, String, u64)> {
+        if !self.uses_ai {
+            self.test.output = Some(Err(TEST_OFF.into()));
+            return None;
+        }
+        let ai = self.base.cfg();
+        let mode = if ai.default_mode.is_empty() { ai.modes.keys().next().cloned().unwrap_or_default() } else { ai.default_mode.clone() };
+        (self.test.busy, self.test.output) = (true, None);
+        let limit = dictate_ai_config::call_timeout_ms(&ai, &mode);
+        Some((mode, self.test.input.clone(), limit))
+    }
+
     pub fn take_in(&mut self, m: Msg) {
         match m {
             Msg::Models(n, r) if n == self.asked && self.models == Models::Loading => self.models = r.map_or_else(Models::Failed, Models::Loaded),
@@ -481,12 +497,8 @@ impl App {
         if let Some(cmd) = ask.call {
             self.net.call(self.state.tool.program, cmd);
         }
-        if ask.test {
-            let ai = self.state.base.cfg();
-            let mode = if ai.default_mode.is_empty() { ai.modes.keys().next().cloned().unwrap_or_default() } else { ai.default_mode.clone() };
-            (self.state.test.busy, self.state.test.output) = (true, None);
-            let limit = dictate_ai_config::call_timeout_ms(&ai, &mode);
-            self.net.test(mode, self.state.test.input.clone(), limit);
+        if let Some((mode, input, limit)) = ask.test.then(|| self.state.ask_test()).flatten() {
+            self.net.test(mode, input, limit);
         }
     }
 

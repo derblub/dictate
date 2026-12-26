@@ -163,7 +163,7 @@ server by its tests (`panel_link/tests.rs`); the tests of the program and of dic
 - The first line is limited to 1024 bytes including newline. Further lines may be up to 1 MiB. Wait for the
   open reply before sending requests. Each request uses this same connection and receives one JSON line in order.
   No other connection can use a session number to read or type. Both peers verify uid before sending user data.
-- The overlay blocks dictation from acceptance until the panel closes or hides for Replace, independently of
+- The overlay blocks dictation from acceptance until the panel closes or its Replace is accepted, independently of
   niri. It sends `{"event":"closed","reason":R}` on lock or sleep (`locked`), a panel shortcut (`another_panel`),
   fifteen idle minutes (`idle`), or ten seconds without a successful window check (`no_window`). Even a stream of
   requests cannot extend the window deadline. The panel hides and closes the session on focus loss. Hang-up
@@ -200,7 +200,8 @@ server by its tests (`panel_link/tests.rs`); the tests of the program and of dic
   served once (`replaced already`). The overlay types into the window the panel names: the panel chooses the target
   (the window focused when it opened) and applies the terminal rule (`replace_ok` of `act_grab`), as the built-in panel
   did; the overlay still types only while that window has the focus. A `replace` with an empty text queues nothing and
-  is answered `ok` (as the built-in panel, which only closes then). The panel hides its window before `replace`: the overlay queues an output job that
+  is answered `ok` (as the built-in panel, which only closes then). The panel hides its window after the `ok` and stays open with the text when `replace`
+  is refused: the overlay queues an output job that
   types `text` only into `window` and only once that window has the focus again, as the built-in panel's Replace did
   (Mod+Ctrl+E stops it). `copy` puts `text` into CLIPBOARD without the password hint (decision 12), not into PRIMARY.
 - The texts (the selection, the text of `replace` and `copy`) cross only this socket, are wiped after use and never

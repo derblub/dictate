@@ -153,7 +153,7 @@ impl SettingsPage {
             SettingsPage::Ai => "AI",
             SettingsPage::Actions => "Actions",
             SettingsPage::Palette => "Palette",
-            SettingsPage::Diagnose => "Diagnose",
+            SettingsPage::Diagnose => "Diagnosis",
             SettingsPage::History => "History",
             SettingsPage::About => "About",
         }

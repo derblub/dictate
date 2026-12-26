@@ -371,6 +371,8 @@ mod tests {
     struct Fake {
         dir: PathBuf,
         seen: mpsc::Receiver<String>,
+        /// While a test holds it, the reply of `diag_copy` waits
+        copy: Arc<Mutex<()>>,
     }
 
     impl Fake {
@@ -379,7 +381,7 @@ mod tests {
             static N: AtomicU64 = AtomicU64::new(0);
             let dir = std::env::temp_dir().join(format!("dictate-diagnose-panel-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
             std::fs::create_dir_all(&dir).unwrap();
-            Fake { dir, seen: mpsc::channel().1 }
+            Fake { dir, seen: mpsc::channel().1, copy: Arc::default() }
         }
 
         fn endpoint(&self) -> Result<Endpoint, String> {
@@ -390,11 +392,12 @@ mod tests {
             let mut fake = Fake::empty();
             let listener = UnixListener::bind(fake.sock()).unwrap();
             let (tx, seen) = mpsc::channel();
+            let copy = fake.copy.clone();
             std::thread::spawn(move || {
                 for s in listener.incoming() {
                     let Ok(s) = s else { return };
-                    let tx = tx.clone();
-                    std::thread::spawn(move || serve(s, &tx));
+                    let (tx, copy) = (tx.clone(), copy.clone());
+                    std::thread::spawn(move || serve(s, &tx, &copy));
                 }
             });
             fake.seen = seen;
@@ -416,7 +419,7 @@ mod tests {
         }
     }
 
-    fn serve(mut s: UnixStream, seen: &mpsc::Sender<String>) {
+    fn serve(mut s: UnixStream, seen: &mpsc::Sender<String>, copy: &Mutex<()>) {
         let mut r = BufReader::new(s.try_clone().unwrap());
         let mut l = String::new();
         if r.read_line(&mut l).unwrap_or(0) == 0 {
@@ -440,7 +443,10 @@ mod tests {
                 }
                 json!({"ok": true, "id": "4", "text": "report"})
             }
-            "diag_copy" => json!({"ok": true, "text": "Diagnostic report äöü", "bytes": 24, "preview": 1}),
+            "diag_copy" => {
+                drop(copy.lock().unwrap());
+                json!({"ok": true, "text": "Diagnostic report äöü", "bytes": 24, "preview": 1})
+            }
             "diag_send" => json!({"ok": false, "error": "AI server changed since the preview"}),
             _ => json!({"ok": true}),
         };
@@ -580,11 +586,23 @@ mod tests {
         let mut v = res.ok().unwrap();
         assert_eq!(*v.value_mut(), json!({"ok": true, "chars": 21}));
         assert_eq!(*clipped.lock().unwrap(), ["Diagnostic report äöü"]);
-        // nach dem Schließen (neues `gen`) wird nichts mehr kopiert
+        assert_eq!(f.next(), "diag_copy");
+        // the panel closes (a new `gen`) while the program still answers: the report comes, and is not copied
+        let held = f.copy.lock().unwrap();
         d.call(1, 2, Call::Copy { id: "4".into() });
+        assert_eq!(f.next(), "diag_copy");
         d.set_gen(2);
-        let _ = rx.recv_timeout(Duration::from_millis(500));
+        drop(held);
+        let (seq, res, _) = reply(&rx);
+        assert_eq!((seq, res.err()), (2, Some(CallErr::Failed("The panel was closed".into()))));
         assert_eq!(clipped.lock().unwrap().len(), 1);
+        // and a call that had not begun when the panel closed does not even reach the program
+        d.call(1, 3, Call::Copy { id: "4".into() });
+        d.call(2, 4, Call::Copy { id: "4".into() });
+        assert_eq!(reply(&rx).0, 4);
+        assert_eq!(f.next(), "diag_copy");
+        assert!(f.seen.try_recv().is_err());
+        assert_eq!(clipped.lock().unwrap().len(), 2);
     }
 
     /// Security review of PR 111: a clear that fails is repeated until the program confirms it, also when nobody listens to

@@ -121,7 +121,7 @@ Dictation and the program must read the same file:
 because `dictate-diagnose` links no UI. It works as the window of `dictate-text` ([text.md](text.md#the-settings-window)), with
 two pages:
 
-- "Diagnose" edits `diagnose.toml`: every key of `[diagnose]`, and the model of the diagnosis. The first save fills the file from
+- "Diagnosis" edits `diagnose.toml`: every key of `[diagnose]`, and the model of the diagnosis. The first save fills the file from
   the section of `config.toml`, which stays unchanged; until then nothing is written. The next request uses the new settings,
   nothing has to be told to `dictate-diagnose`. The names of the ping targets go to the model, their addresses never do; the
   page says so at the fields.

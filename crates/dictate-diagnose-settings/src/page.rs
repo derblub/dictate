@@ -51,7 +51,7 @@ fn settings(values: &Values) -> Result<DiagnoseCfg, String> {
 
 impl Own for Diagnose {
     fn label(&self) -> &'static str {
-        "Diagnose"
+        "Diagnosis"
     }
 
     fn read(&mut self, set: &ConfigSet, text: Option<&str>) -> Result<Values, String> {
@@ -68,7 +68,7 @@ impl Own for Diagnose {
 
     fn name(&self, key: &str) -> String {
         match key {
-            "enabled" => "Diagnose",
+            "enabled" => "Diagnosis",
             "timeout_ms" => "Timeout",
             "report_kib" => "Report size",
             "rounds" => "Rounds",
@@ -85,12 +85,12 @@ impl Own for Diagnose {
         let Ok(mut d) = settings(page.values) else { return };
         page_header(
             ui,
-            "Diagnose",
+            "Diagnosis",
             "Find out why something broke. It reads the state and the logs of this computer, shows you the report and asks the AI for likely causes. Open it with Mod+Shift+I.",
         );
         feature_switch(ui, &mut d.enabled, "Enabled", "Disabled");
         if !d.enabled {
-            ui.add(egui::Label::new(secondary("Diagnose is off and nothing is collected. Turn it on and press Apply.")).wrap());
+            ui.add(egui::Label::new(secondary("The diagnosis is off and nothing is collected. Turn it on and press Apply.")).wrap());
             ui.add_space(24.0);
         }
         group(ui, "What it does", what_it_does);
@@ -98,7 +98,7 @@ impl Own for Diagnose {
         group(ui, "Sources", |ui| sources(ui, page, &mut d));
         group(ui, "Personal data", |ui| personal(ui, page, &mut d));
         group(ui, "Notice", |ui| {
-            let about = "When the previous boot ended without a normal shutdown (crash, freeze, power loss), the overlay says so once after login: \"Last boot ended uncleanly · Mod+Shift+I to diagnose\". While it shows, a click on it opens the diagnosis, like Mod+Shift+I. Nothing is collected or sent; only the end of the previous boot's journal is looked at, once per boot. Needs Diagnose to be enabled.";
+            let about = "When the previous boot ended without a normal shutdown (crash, freeze, power loss), the overlay says so once after login: \"Last boot ended uncleanly · Mod+Shift+I to diagnose\". While it shows, a click on it opens the diagnosis, like Mod+Shift+I. Nothing is collected or sent; only the end of the previous boot's journal is looked at, once per boot. Needs the diagnosis to be enabled.";
             field(ui, "After an unclean shutdown", Some(about), page.err("diagnose.boot_hint").as_deref(), |ui, _| {
                 let r = at(ui, "boot_hint", |ui| toggle_chip(ui, &mut d.boot_hint, "Show the notice", "Do not show"));
                 note(ui, "boot_hint", &r);

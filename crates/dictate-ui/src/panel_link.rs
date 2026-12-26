@@ -431,7 +431,8 @@ impl PanelLink {
             Request::Replace { .. } if s.replaced => error("replaced already"),
             Request::Replace { window, text } => {
                 s.replaced = true;
-                // the panel is hidden: its Replace and later dictation may type again
+                // the panel hides as soon as it has the reply: its Replace and later dictation may type again. The Replace itself waits
+                // for the focus of its window
                 if text.as_str().is_empty() {
                     // as the built-in panel: an empty text only closes it, nothing is queued or typed
                     return vec![Effect::Output { blocked: false }, Effect::Reply { id, reply: Reply::Ok }];

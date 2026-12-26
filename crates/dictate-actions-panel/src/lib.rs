@@ -274,8 +274,10 @@ pub enum Effect {
         id: String,
         block: Option<usize>,
     },
-    /// Nach dem Schließen den Text im beim Öffnen gemerkten Fenster ersetzen (Ausgabeweg aus W2)
+    /// Hand the text to the overlay, which types it into the window that was remembered when the panel opened. The panel stays until the
+    /// answer ([`Panel::replaced`]): only then does it close and give the focus back
     Replace {
+        gen: u64,
         text: String,
         window: u64,
     },
@@ -354,6 +356,8 @@ pub struct Panel {
     pub run_started: Option<Instant>,
     /// Copy läuft (kein zweites)
     copying: bool,
+    /// The overlay has the text of Replace and has not answered yet: nothing else starts meanwhile
+    replacing: bool,
     /// Ein `act_run` läuft (beim Abbruch `act_cancel`)
     running: bool,
     opened_at: Option<Instant>,
@@ -396,6 +400,7 @@ impl Panel {
             visible: false,
             run_started: None,
             copying: false,
+            replacing: false,
             running: false,
             opened_at: None,
             gate: Gate::new(),
@@ -468,6 +473,7 @@ impl Panel {
         self.target = Target::default();
         self.active = None;
         self.copying = false;
+        self.replacing = false;
         self.opened_at = None;
         self.gate.clear();
         wipe(&mut self.question);
@@ -687,6 +693,22 @@ impl Panel {
         }
     }
 
+    /// The answer of the overlay to Replace. It has taken the text: close, so that the window gets the focus back. It has not: the panel stays
+    /// with the text and says why.
+    pub fn replaced(&mut self, gen: u64, res: Result<(), String>) -> Vec<Effect> {
+        if gen != self.gen || !self.replacing {
+            return vec![];
+        }
+        self.replacing = false;
+        match res {
+            Ok(()) => self.close(),
+            Err(e) => {
+                self.notice = Some(format!("Nothing was replaced: {e}. Copy the text instead."));
+                vec![Effect::Render]
+            }
+        }
+    }
+
     /// Fokus des Panels verloren (anderes Fenster gewählt): schließen
     pub fn focus_lost(&mut self) -> Vec<Effect> {
         self.close()
@@ -801,7 +823,7 @@ impl Panel {
         if !self.gate.click(now) {
             return vec![];
         }
-        if !self.enabled(id) {
+        if !self.enabled(id) || self.replacing && !matches!(id, "close" | "close_btn") {
             return vec![];
         }
         self.gate.touch(now);
@@ -822,10 +844,9 @@ impl Panel {
                 if self.text.is_empty() {
                     return self.close();
                 }
-                let text = std::mem::take(&mut self.text);
-                let mut out = self.close();
-                out.push(Effect::Replace { text, window });
-                out
+                self.replacing = true;
+                self.notice = None;
+                vec![Effect::Replace { gen: self.gen, text: self.text.clone(), window }, Effect::Render]
             }
             "back" => self.back(now),
             "stop" => self.back(now),
@@ -1274,9 +1295,23 @@ mod tests {
         assert!(p.items().iter().any(|i| i.id == "marks"));
         let t2 = t + DEADTIME;
         let out = p.key_press("Return", no_mods(), t2);
-        assert_eq!(out.last(), Some(&Effect::Replace { text: "Neu".into(), window: 42 }));
+        assert_eq!(out[0], Effect::Replace { gen: 1, text: "Neu".into(), window: 42 });
+        assert!(!out.contains(&Effect::Hide) && p.phase == Phase::Result, "it stays until the overlay has the text");
+        // nothing starts twice, and an answer for an earlier opening changes nothing
+        for id in ["replace", "copy", "back"] {
+            assert!(p.activate(id, t2 + DEADTIME).is_empty(), "{id}");
+        }
+        assert!(p.replaced(0, Ok(())).is_empty());
+        // refused: the text is still there, with the reason, and can be tried or copied again
+        assert_eq!(p.replaced(1, Err("replaced already".into())), [Effect::Render]);
+        assert_eq!((p.phase, p.text.as_str()), (Phase::Result, "Neu"));
+        assert!(p.notice.as_ref().unwrap().contains("replaced already"));
+        assert!(matches!(p.activate("replace", t2 + DEADTIME)[0], Effect::Replace { .. }));
+        assert!(p.notice.is_none());
+        let out = p.replaced(1, Ok(()));
         assert!(out.contains(&Effect::Clear) && out.contains(&Effect::Hide));
         assert_eq!(p.phase, Phase::Closed);
+        assert!(p.text.is_empty() && p.replaced(1, Ok(())).is_empty());
 
         // Terminal (replace_ok false): nur Copy, Enter kopiert
         let mut p = Panel::new();

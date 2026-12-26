@@ -1437,7 +1437,7 @@ fn diagnose_key(this: &Shared) {
     }
     if session_locked(&this.borrow()) {
         info!("diagnose: session is locked, not opening");
-        notice(this, "Diagnose: the session is locked".into(), NoticeKind::Info);
+        notice(this, "Diagnosis: the session is locked".into(), NoticeKind::Info);
         return;
     }
     open_diagnosis(this, serde_json::json!({}));

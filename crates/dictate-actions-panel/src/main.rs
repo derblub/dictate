@@ -64,6 +64,7 @@ enum Msg {
     Grab(u64, Result<GrabInfo, String>, SecretText),
     Run(u64, u64, RunEv),
     Copy(u64, Option<usize>, Result<u64, String>),
+    Replaced(u64, Result<(), String>),
     Closed,
     Idle,
 }
@@ -157,10 +158,12 @@ fn worker(secret: SecretText, tx: async_channel::Sender<Msg>, jobs: mpsc::Receiv
                     warn!("the settings did not open: {}", reason(e));
                 }
             }
-            Effect::Replace { text, window } => {
-                if let Err(e) = link.replace(window, SecretText::new(text)) {
-                    warn!("nothing was replaced: {}", reason(e));
+            Effect::Replace { gen, text, window } => {
+                let res = link.replace(window, SecretText::new(text)).map_err(reason);
+                if let Err(e) = &res {
+                    warn!("nothing was replaced: {e}");
                 }
+                let _ = tx.send_blocking(Msg::Replaced(gen, res));
             }
             Effect::Clear => {}
             _ => unreachable!(),
@@ -255,6 +258,7 @@ async fn events(mut ui: PanelUi, rx: async_channel::Receiver<Msg>, jobs: mpsc::S
                 }
                 effects
             }
+            Msg::Replaced(gen, res) => panel.replaced(gen, res),
             Msg::Idle => panel.tick(now),
         };
         for e in effects {

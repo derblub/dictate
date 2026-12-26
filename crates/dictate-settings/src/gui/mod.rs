@@ -1137,6 +1137,12 @@ impl App {
     }
 
     fn action_bar(&mut self, ui: &mut egui::Ui) {
+        // in full and above the buttons: its end often says what to do. While nothing is loaded, it stands above the page
+        if let (Status::Err(m), true) = (&self.status, self.loaded) {
+            let r = ui.add(egui::Label::new(text(m, Size::Small, egui::FontFamily::Proportional, th().error)).wrap());
+            layout_log::note(ui, || "status.error".into(), &r);
+            ui.add_space(8.0);
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 16.0;
             let dirty = self.dirty();
@@ -1151,11 +1157,7 @@ impl App {
                 self.revert();
             }
             match self.status.clone() {
-                // stands above in full
-                Status::Err(_) if !self.loaded => {}
-                Status::Err(m) => {
-                    ui.add(egui::Label::new(text(m, Size::Small, egui::FontFamily::Proportional, th().error)).truncate());
-                }
+                Status::Err(_) => {}
                 Status::Ok(m) if !dirty => {
                     pixel(ui, 8.0, th().accent);
                     ui.label(small(m));
@@ -1751,6 +1753,30 @@ mod tests {
         app.set_loaded(s);
         settle(&mut app);
         (dir, app)
+    }
+
+    /// The way out stands at the end of a message, so the line at the bottom shows all of it, also in the smallest window, and the buttons
+    /// stay in the window.
+    #[test]
+    fn a_long_message_at_the_bottom_is_shown_in_full() {
+        fn texts(s: &egui::Shape, out: &mut Vec<(String, bool, egui::Rect)>) {
+            match s {
+                egui::Shape::Text(t) => out.push((t.galley.text().into(), t.galley.elided, t.visual_bounding_rect())),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let (_dir, mut app) = small_window(Page::General);
+        let low = app.bar_height;
+        let m = format!("{} is gone, nothing saved. Put it back, or delete the other file too and open this window again", "/a/long/path".repeat(12));
+        app.status = Status::Err(m.clone());
+        let mut found = Vec::new();
+        settle(&mut app).iter().for_each(|c| texts(&c.shape, &mut found));
+        assert!(app.bar_height > low, "the bar grows with the message");
+        for wanted in [m.as_str(), "Apply"] {
+            let (_, elided, place) = found.iter().find(|(t, ..)| t == wanted).expect(wanted);
+            assert!(!elided && place.bottom() <= 560.0 && place.right() <= 820.0, "{wanted}: {place:?}");
+        }
     }
 
     /// Whether something is drawn in view, inside the page, for which `find` gives a place.
