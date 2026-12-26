@@ -6,7 +6,7 @@ works under them. This page says which options are in, which are out and why, an
 
 | | Before | After |
 |---|---|---|
-| `dictate.service` (`systemd-analyze --user security --offline=yes`) | 9.2 UNSAFE | 5.9 MEDIUM |
+| `dictate.service` (`systemd-analyze --user security --offline=yes`) | 9.2 UNSAFE | 5.9 MEDIUM, since phase 1, block 13a (2026-12-25) 1.2 OK |
 | `dictate-ui.service` | 9.2 UNSAFE | 1.4 OK |
 | `dictate-text.service` (new in phase 1, block 8, 2026-12-18) | – | 1.2 OK |
 | `dictate-actions.service` (new in phase 1, block 9, 2026-12-19) | – | 1.2 OK |
@@ -18,9 +18,10 @@ one that can be repeated on the unit files alone.
 
 ## What the hardening is, and what it is not
 
-It limits what a bug in dictate can reach: which kernel interfaces, and for the overlay also which files. It is no
-boundary against code running in dictate. The daemon keeps the network (it has no code for it any more), the session bus, the GPU and
-the whole home directory. The overlay keeps the compositor's sockets (it types and pastes text), the session bus and
+It limits what a bug in dictate can reach: which kernel interfaces, and for the daemon and the overlay also which files. It is no
+boundary against code running in dictate. The daemon has no network and writes only its own folders, but it reads the whole home
+directory and keeps the sound server, the desktop session and the GPU. System services and input devices that a program does not use are closed for it
+(`InaccessiblePaths=`). The overlay keeps the compositor's sockets (it types and pastes text), the session bus and
 the key state of the input devices. The exposure level of `systemd-analyze` counts options, not this.
 
 ## The two units
@@ -31,11 +32,9 @@ Both units get the options that need no namespace:
 `RestrictAddressFamilies`, `RestrictNamespaces`, `KeyringMode=private`, `RestrictRealtime` and a system call filter
 (`@system-service` without `@privileged` and `@resources`, answering `EPERM`).
 
-**`dictate.service`** stops there, with three additions: `MemoryDenyWriteExecute=yes`, `LimitCORE=0` (no core dump, since block
-11b: the memory holds audio and dictated text; the program sets the same limit itself when it is started by hand), and four calls allowed again in
-the filter for the Linux diagnosis. The daemon starts every probe with a low CPU and I/O priority (`setpriority`,
-`ioprio_set`) and does not start it if it cannot; `ip` and `ping` drop their capabilities and their user ID when they
-start (`capset`, `setuid`) and end if they may not. Address families: `AF_UNIX AF_INET AF_INET6 AF_NETLINK`.
+**`dictate.service`** adds `MemoryDenyWriteExecute=yes`, `LimitCORE=0` (no core dump, since block 11b: the memory holds audio and dictated
+text; the program sets the same limit itself when it is started by hand) and, since block 13a, the file system and kernel options of
+the overlay below and no network: [The daemon since block 13a](#the-daemon-since-block-13a).
 
 **`dictate-ui.service`** also gets the file system and kernel options: `ProtectSystem=strict`,
 `ProtectHome=read-only`, `PrivateTmp`, `PrivateUsers`, `ProtectKernelTunables`, `ProtectKernelModules`,
@@ -99,7 +98,7 @@ with the path only) instead of being followed; the history reads (`scan`, `entri
 hardening of `dictate-actions.service` and one widening: its own state folder, `StateDirectory=dictate-palette` with
 `StateDirectoryMode=0700`, because the palette remembers how often targets were chosen (`frecency.json`, replaced atomically
 through a file next to it). The folder is deliberately not `~/.local/state/dictate`, which belongs to the daemon
-(`history.jsonl`, `diagnose.json`) and the overlay: the daemon writes there without a sandbox, so a network process that could
+(`history.jsonl`, `diagnose.json`) and the overlay: the daemon wrote there without a sandbox (until block 13a), so a network process that could
 plant a symlink there would turn the daemon into a writer outside the sandbox (review of 10b-1, F1); and systemd applies
 `StateDirectoryMode` at every start, so a folder shared by two units gets the mode of the one that started last (F4). The unit
 also hides `~/.local/state/dictate` (`InaccessiblePaths=-%S/dictate`): the program has no business with the dictation history.
@@ -124,8 +123,8 @@ all four tools as well (block 11c). Nothing enables a unit by itself.
 hardened like the three programs above, on purpose: its probes (`systemctl`, `journalctl`, `ss`, `findmnt`, `docker`, …) are its
 children and must see the real system, and every option that needs a mount or user namespace makes some of them report the
 sandbox instead ([Left out, and why](#left-out-and-why); measured on the daemon's unit, where the probes ran before). So it
-carries exactly the options of `dictate.service`, in the same order (`LimitCORE=0` among them: the memory holds reports and,
-during a call, the API key), and these lines of its own:
+carries the options that `dictate.service` had while the probes ran there, before block 13a (`LimitCORE=0` among them: the memory holds
+reports and, during a call, the API key), and these lines of its own:
 
 - `PartOf=dictate.service` (block 11b, review of PR 111): stopping or restarting dictation stops the program and with it a
   report in its memory. It does not start the program and does not tie it to a running dictation: the socket still starts it.
@@ -137,7 +136,7 @@ during a call, the API key), and these lines of its own:
   checked for the hint). A folder of its own for the reasons given for the palette. The option changes no view of the system
   in a user manager; it only creates the folder.
 
-`tests/systemd_units.rs` pins this equality and that no option of the namespace kind is in either unit. The program has no
+`tests/systemd_units.rs` pins this list and that it has no option of the namespace kind. The program has no
 right that the daemon of dictation did not have when it ran the probes. **It has, in one process, the network, the API key
 file, a writable home directory, the session and system bus and, for a member of the group `docker`, the Docker socket (which
 equals root).** The unit does not limit that; the limits are in the program: the socket serves only the owner's uid, a request names
@@ -185,9 +184,71 @@ not shown as running. Measured on 2026-12-24 with `tests/systemd/probe.py dictat
 allowed, every other one is denied) and `tests/systemd/restart_loop.py` (dictation is active at once while the download never
 ends, fails or is not installed).
 
-Dictation (`dictate.service`) links no provider client since block 11b and no network code at all since block 11c, in any build
-(`scripts/deps-policy.txt`). Its options are unchanged for now: taking `AF_INET` away and adding file system options is
-block 13 and needs a measurement of its own ([Open](#open)), for example of a PulseAudio server that is reached over TCP.
+## The daemon since block 13a
+
+Until block 11a the programs of the Linux diagnosis ran as children of the daemon and had to see the real system, so its unit had no option that
+needs a namespace. Since then the daemon starts no program, and since block 11c it links no network code in any build
+(`scripts/deps-policy.txt`). **Who loads models, then?** The settings window (`dictate-settings`, started by niri, outside every unit) when the user
+clicks Download, and `dictate-model-download.service` for the fp32 encoder of an installed Parakeet model. The daemon only reads them. AI requests go to the
+programs of the tools over their sockets.
+
+So the unit has `RestrictAddressFamilies=AF_UNIX` and every hardening option of `dictate-ui.service`; `AF_NETLINK` and the four system calls for the
+probes (`capset`, `setuid`, `setpriority`, `ioprio_set`) are gone. `IPAddressDeny=any` is in the unit but has no effect in a user manager: without
+`RestrictAddressFamilies` a connection to 127.0.0.1 still goes through (`probe.py dictate --drop RestrictAddressFamilies`), and systemd says so in the journal
+once ("unit configures an IP firewall, but not running as root"). It counts where the unit runs with more rights.
+
+**Services and devices it does not use.** The daemon makes no D-Bus call and sends systemd no message: the unit is `Type=simple` with `NotifyAccess=none`, the program does not use
+`NOTIFY_SOCKET`, and it links no D-Bus code of its own (`libdbus` comes with `libpulse`, which does not connect to a bus here). A running daemon has no
+connection to one. Typing and pasting, the overlay, notices and the lock belong to `dictate-ui.service`, which keeps both buses. So `InaccessiblePaths=` closes
+`%t/bus`, `%t/systemd` and `/run/dbus`, the sockets of Docker and Podman, `/dev/uinput` and `/dev/input`. Not all of `%t`, as in the units of the
+tools: the daemon needs `pulse/native`, its own folder and the sockets of the tools there. Measured with `probe.py dictate`: each of these probes is allowed without
+the hardening and denied under the unit; with `--drop InaccessiblePaths` they are allowed again and the script ends with 1.
+
+The other units close the same sockets and devices. The tools and the model download have no `/dev/uinput` and `/dev/input` anyway (`PrivateDevices=yes`); the lines
+keep that if the option ever goes. The overlay closes `/dev/uinput` and keeps `/dev/input`: hold-to-speak asks there for the key state, and text goes out through
+the compositor. A line with `-` applies to what exists when the unit starts.
+
+What the daemon may write, each with a probe in `tests/systemd/inside.py`:
+
+| Place | Option | For |
+|---|---|---|
+| `$XDG_RUNTIME_DIR/dictate` | `RuntimeDirectory=dictate`, kept on stop | socket and lock file, shared with the overlay and the settings window |
+| `~/.local/state/dictate` | `StateDirectory=dictate` | `history.jsonl`, replaced atomically |
+| `~/.local/state/dictate-palette` | `StateDirectory=dictate-palette` | the one-time move of an old `frecency.json` (`src/frecency_migration.rs`): it creates a file there and reads none |
+| `~/.config/dictate` | `ConfigurationDirectory=dictate` | saving the settings, with the lock files; works too if the folder is a link |
+| `~/.local/share/dictate/models` | `ReadWritePaths=` | `.dictate-fp32-starting`, the marker that notices a killed start of the fp32 encoder. Without it Parakeet stays on int8 ("fp32 startup marker inaccessible") |
+| `~/.cache/dictate` | `CacheDirectory=dictate`, `CUDA_CACHE_PATH` | kernels that the CUDA driver compiles; its usual place `~/.nv` is read-only here |
+
+Two units name `~/.local/state/dictate` and two `~/.local/state/dictate-palette`; systemd sets the mode at every start, so all of them name 0700
+(`tests/systemd_units.rs`). An existing `~/.config/dictate` with another mode stays as it is, and systemd notes it in the journal.
+
+Measured on 2026-12-25 (systemd 262, NVIDIA RTX 3060):
+
+| Run under the options of the unit | Result |
+|---|---|
+| `probe.py dictate` | every needed probe stays allowed; every probe under "options" is denied but for the two without effect in a user manager. It ends with 1 without `ReadWritePaths=` and without `RestrictAddressFamilies=` |
+| `engine_real` (5 tests), `stream_real` (2), `daemon_audio_real` (1) | recognition and voice activity detection on the GPU, streaming and recording pass |
+| `engine_parakeet_real` (5 tests, build with ONNX, int8 on the CPU) | the texts are right. Two limits on the time were missed on a busy machine; three pairs of runs with and without the unit pass with the same times (preview 160 to 176 ms with, 153 to 173 ms without) |
+| `daemon_pulse_real` (2 tests) | a virtual PulseAudio source, a daemon that records it, recognizes on the GPU and answers on its socket: pass |
+| `daemon_preroll_pulse` (15 tests) | the standing recording against a PulseAudio server of its own: pass |
+| `dictate daemon` with folders, socket and settings of its own | the model loads on the GPU from the read-only home directory, `set_config` saves and keeps the comment, an old `frecency.json` moves to the folder of the palette, no line about a denied call in the debug log |
+| `restart_loop.py`, `model_download.py`, `programs.py`, `probe.py dictate-ui`, `probe.py dictate-model-download` | as expected |
+
+With all of this closed, every run in the table was repeated on 2026-12-26 and passes, `engine_parakeet_real` with its limits on the time as well. The PulseAudio
+tests used the real `%t/pulse/native`. The whole Wayland suite passes with the overlay under its unit (`DICTATE_UI_UNDER_UNIT=1`): text output, pasting and the
+shortcuts work without `/dev/uinput`.
+
+The fp32 encoder of Parakeet starts under the unit (the real daemon, a folder of models of its own, the pair verified by `dictate-model-download`; ONNX runs on the
+CPU here, not on the GPU): ready after 3.6 s, without the hardening 3.3 s, two runs each, memory peak 2 GB both ways. The marker is written and empty again
+afterwards. Without write access to the folder of the models the daemon falls back to int8, as the table says.
+
+Not measured: the installed unit in a live session.
+
+What changes for a user:
+
+- A PulseAudio server on another machine (`PULSE_SERVER=tcp:…`) is out of reach, and so is a settings file that is a link to a place outside
+  `~/.config/dictate` (reading works, saving fails with "Read-only file system"). Both need a drop-in: [If your setup needs more](#if-your-setup-needs-more).
+- If the folder of the models does not exist when the daemon starts, it is not writable until the next start. This concerns only the marker above.
 
 ## Left out, and why
 
@@ -198,13 +259,13 @@ block 13 and needs a measurement of its own ([Open](#open)), for example of a Pu
 | `SystemCallFilter=~@privileged @resources` without exceptions | diagnosis (until block 11a: daemon) | `ip -j addr` and `ip -j route` ended with 1 and no output, `ping` with 255: both call `capset`, `ping` also `setuid`. And no probe started at all: 8 of the 19 tests in `tests/daemon_diagnose.rs` failed under the filter, because the daemon lowers each probe's priority with `setpriority` and `ioprio_set` first. With these four calls allowed again the programs answer as without the filter and the tests pass. |
 | `MemoryDenyWriteExecute` | overlay | The NVIDIA OpenGL driver maps parts of `libnvidia-glcore` and `libGLX_nvidia` writable and executable: two such mappings in the overlay, also when it ran under the unit in the live session. In the windowless driver check the driver fell back and still drew under the option, but nothing shows that for the overlay's own path (GTK on Wayland), so the option stays out. The daemon has no such mapping (CUDA compiles for the GPU, not for the CPU) and keeps the option. |
 | `PrivateDevices` | both | It hides the NVIDIA device nodes and `/dev/input`: tried on the overlay unit, `probe.py` reports `/dev/nvidiactl` and the key state as broken. |
-| `PrivateNetwork`, `IPAddressDeny` | both | The daemon needs the network. For the overlay `RestrictAddressFamilies=AF_UNIX` already removes it. `IPAddressDeny=any` has no effect in a user manager: tried on the daemon unit, a TCP connection to 127.0.0.1 still went through. |
+| `PrivateNetwork`, `IPAddressDeny` | overlay (daemon: only the first) | `RestrictAddressFamilies=AF_UNIX` already removes the network. `IPAddressDeny=any` has no effect in a user manager: tried on the daemon unit, a TCP connection to 127.0.0.1 still went through. |
 | `DevicePolicy`, `DeviceAllow` | both | No effect in a user manager: with `DevicePolicy=closed` on either unit `/dev/nvidia-uvm-tools`, which dictate does not need, could still be opened. |
 | `ProtectProc=invisible` | both | No effect in a user manager (tried on the overlay unit: PID 1 stays visible), and the diagnosis reads `/proc`. |
 | `ProtectHome=tmpfs` or `yes` | overlay | The overlay reads the GTK settings, fonts and the color file from the home directory. Read-only is enough to stop writes. |
 | `MemoryMax`, `TasksMax` | both | Not security options (no effect on the exposure level). The daemon's memory follows the speech model the user picks and is several times higher without a GPU; a limit that fits one setup ends dictation on another. Peaks measured here: 546 MB for the daemon test below, 970 MB for the installed daemon over two days, 81 to 88 MB for the overlay. |
 
-The diagnosis therefore keeps write access to the home directory, and so does the daemon for now. See [Open](#open).
+The diagnosis therefore keeps write access to the home directory. See [Open](#open).
 
 ## Method
 
@@ -239,7 +300,10 @@ the real session), and nothing is copied to `~/.config/systemd`.
 
 ### Options that take effect (`probe.py`)
 
-| Probe | Daemon unit | Overlay unit |
+The column of the daemon is its unit until block 13a, which is that of the diagnosis today. Since then `probe.py dictate` ends with 1 if any probe
+under "options" is allowed (but for the two options without effect), as for the programs of the tools.
+
+| Probe | Daemon unit (until 13a), diagnosis | Overlay unit |
 |---|---|---|
 | Write in the home directory | allowed (no file system options) | denied, read-only |
 | Write in a user-writable folder below `/etc` | allowed | denied, read-only |
@@ -262,10 +326,8 @@ more rights; `KeyringMode=private` has no probe.
 
 ### What stays allowed
 
-Under both units: reading the home directory, the session bus, the PulseAudio socket, the system bus,
-`/dev/nvidiactl`, the unit's runtime and state directory. Under the daemon unit also the configuration directory
-(write and rename, as the settings are saved), `AF_INET` and `AF_NETLINK`, `/dev/nvidia-uvm`, the Docker socket, the
-system journal and `/proc/<pid>/fd` of the user's processes. Under the overlay unit also the cache directory and the
+Under both units: reading the home directory, the PulseAudio socket, `/dev/nvidiactl`, the unit's runtime, state and cache directory. Under the daemon unit also the places of
+[its table](#the-daemon-since-block-13a), `/dev/nvidia-uvm`, `/proc/meminfo` and its own control group. Under the overlay unit also the session bus, the system bus and the
 key state of an input device (`EVIOCGKEY`; the group `input` still applies inside the user namespace).
 
 ### Pausing media over the session bus (F2)
@@ -346,7 +408,12 @@ were started by niri before; only the short commands listed above run inside the
 
 ## If your setup needs more
 
-Add a drop-in with `systemctl --user edit dictate-ui.service`; nothing in the unit has to be copied.
+Add a drop-in with `systemctl --user edit dictate-ui.service` (or `dictate.service`); nothing in the unit has to be copied.
+
+- A PulseAudio server on another machine, for `dictate.service`: `[Service]`, `RestrictAddressFamilies=AF_INET AF_INET6` (adds to the list) and
+  `IPAddressDeny=` (empty).
+- `config.toml` or `dictate.toml` is a link into another folder (stow, a repository of dotfiles) and dictation is to save through it, for `dictate.service`:
+  `ReadWritePaths=` with that folder.
 
 - The overlay finds its color file through a symbolic link that leaves `~/.local/state/dictate`, or your XDG
   directories are links to another disk: reading works everywhere, writing only in the three directories above. Add
@@ -357,12 +424,8 @@ Add a drop-in with `systemctl --user edit dictate-ui.service`; nothing in the un
 
 ## Open
 
-- **Network for the daemon.** Nothing in it needs `AF_INET` any more, except a PulseAudio server on another machine
-  (`PULSE_SERVER=tcp:…`). Closing it is planned with the next point (block 13).
-- **File system options for the daemon.** The daemon kept write access to the home directory because the diagnosis started
-  its programs as children, which must see the real system. Since block 11a they are children of `dictate-diagnose`, so
-  nothing in the daemon stands against the options the overlay has any more; what it writes (the configuration, the history,
-  models), Pulse and the GPU have to be measured under them first.
+- **Tighten the unit of the daemon further**: name what it may reach in the runtime directory instead of what it may not. This has to survive a restart of PipeWire
+  and of the socket units, so it needs a design and a test of its own.
 - **File system options for `dictate-diagnose.service`.** They need the probes outside the sandbox of the program (as
   transient units of the user manager, for example). That changes how the diagnosis starts, limits and stops programs, which
   is security-reviewed code (the catalog is the only gate, nothing runs through a shell), so it needs a design and a security

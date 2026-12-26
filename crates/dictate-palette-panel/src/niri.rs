@@ -47,7 +47,7 @@
 //! Socket-Pfad; [`socket`] liefert in den Unit-Tests keinen (die Shell läuft oft in der echten Sitzung).
 
 use crate::pal_context::{NiriWindow, NiriWorkspace};
-use crate::pal_exec::{ColumnDisplay, NiriOp};
+use crate::pal_exec::{ColumnDisplay, NiriOp, NO_ANSWER};
 use dictate_gtk_kit::panel::Placement;
 use dictate_gtk_kit::programs::Launch;
 use niri_ipc::{Action, Request, Response, WorkspaceReferenceArg};
@@ -89,7 +89,7 @@ fn ask_by(path: &Path, req: &Request, max: u64, revoked: Option<&AtomicBool>, de
     use dictate_socket::client::{connect_until, write_until, ClientErr};
     let stop = |e: ClientErr| match e {
         ClientErr::Cancelled => REVOKED.to_string(),
-        ClientErr::NoAnswer => format!("{}: no answer in time", path.display()),
+        ClientErr::NoAnswer => NO_ANSWER.to_string(),
         ClientErr::Missing | ClientErr::NotRunning => format!("{}: niri is not reachable", path.display()),
         _ => format!("{}: cannot connect", path.display()),
     };
@@ -99,7 +99,7 @@ fn ask_by(path: &Path, req: &Request, max: u64, revoked: Option<&AtomicBool>, de
     write_until(&mut s, line.as_bytes(), deadline, revoked).map_err(stop)?;
     let reply = read_line_until(&mut s, max, deadline, revoked).map_err(|e| match e {
         ReadEnd::Revoked => REVOKED.to_string(),
-        ReadEnd::Late => format!("{}: no answer in time", path.display()),
+        ReadEnd::Late => NO_ANSWER.to_string(),
         ReadEnd::Io(e) => format!("read: {e}"),
     })?;
     let reply: niri_ipc::Reply = serde_json::from_slice(&reply).map_err(|e| format!("unexpected reply ({:?} at line {})", e.classify(), e.line()))?;
@@ -422,7 +422,7 @@ mod tests {
         let (p, t) = silent("niri-silent-deadline");
         let started = Instant::now();
         let r = ask_by(&p, &Request::Windows, MAX_REPLY, None, Instant::now() + Duration::from_millis(300));
-        assert!(r.as_ref().is_err_and(|e| e.contains("no answer in time")), "{r:?}");
+        assert_eq!(r.err().as_deref(), Some(NO_ANSWER));
         assert!(started.elapsed() < Duration::from_millis(1200), "{:?}", started.elapsed());
         t.join().unwrap();
         // a revocation while niri is silent: the wait ends within a slice, long before a deadline of ten seconds

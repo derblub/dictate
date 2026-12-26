@@ -61,6 +61,11 @@ StateDirectoryMode=0700
 # also lie outside %t.
 InaccessiblePaths=%t
 InaccessiblePaths=-/run/dbus
+# System services and input devices that this program does not use
+InaccessiblePaths=-/run/docker.sock
+InaccessiblePaths=-/run/podman
+InaccessiblePaths=-/dev/uinput
+InaccessiblePaths=-/dev/input
 # The daemon's folder is hidden from the program altogether: the dictation history is not its business (review F3). The
 # leading "-" ignores a folder that does not exist; one that is created after the service started stays visible until it
 # restarts (docs/systemd-hardening.md).

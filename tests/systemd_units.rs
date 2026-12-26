@@ -29,8 +29,9 @@
 //! (F1, F4). `tests/systemd/probe.py` measures what the options do in a user manager; this test needs no user manager, so a
 //! line that goes missing, is added or changes its value or its place in one of the files is found in CI.
 //!
-//! `dictate-diagnose` is the named deviation (block 11a): its probes are children that must see the real system, so it carries
-//! the options of `dictate.service`, where they ran before, and none that needs a namespace.
+//! `dictate-diagnose` is the named deviation (block 11a): its probes are children that must see the real system, so it has no option
+//! that needs a namespace. `dictate.service` had the same options while the probes ran there; since block 13a it has the file system
+//! options of `dictate-ui.service` and no network, pinned here as well.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -60,7 +61,8 @@ fn hardening(name: &str) -> Vec<String> {
     service(name)
         .into_iter()
         .filter(|(k, _)| {
-            !["Type", "ExecStart", "Restart", "RestartSec", "RestartMode", "RestartForceExitStatus", "TimeoutStartSec", "TimeoutStopSec"].contains(&k.as_str())
+            !["Type", "ExecStart", "Restart", "RestartSec", "RestartMode", "RestartForceExitStatus", "TimeoutStartSec", "TimeoutStopSec", "Environment"]
+                .contains(&k.as_str())
         })
         .map(|(k, v)| format!("{k}={v}"))
         .collect()
@@ -95,6 +97,10 @@ const BASELINE: &[&str] = &[
     "MemoryDenyWriteExecute=yes",
     "InaccessiblePaths=%t",
     "InaccessiblePaths=-/run/dbus",
+    "InaccessiblePaths=-/run/docker.sock",
+    "InaccessiblePaths=-/run/podman",
+    "InaccessiblePaths=-/dev/uinput",
+    "InaccessiblePaths=-/dev/input",
     "InaccessiblePaths=-%S/dictate",
     "TasksMax=128",
     "MemoryMax=256M",
@@ -131,30 +137,117 @@ fn the_palette_is_the_baseline_plus_its_own_state_folder() {
     assert_eq!(hardening("dictate-palette"), expected);
 }
 
-/// A folder that two units own gets the mode of the unit that starts last, and the palette (a network process) must not
-/// write where the daemon, which follows what it finds there, writes without a sandbox.
+/// A folder that two units own gets the mode of the unit that starts last, so every owner names the same one. The daemon and the overlay
+/// share `dictate`, and the daemon makes the folder of the palette for the move of an old `frecency.json`. The palette (a network
+/// process) never owns the folder of the daemon.
 #[test]
-fn no_state_folder_is_shared_and_the_palette_never_owns_the_daemons() {
+fn a_shared_state_folder_has_one_mode_and_the_palette_never_owns_the_daemons() {
     let mut owners: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for unit in ["dictate", "dictate-ui", "dictate-text", "dictate-actions", "dictate-palette", "dictate-diagnose", "dictate-model-download"] {
-        for (k, v) in service(unit) {
+        let lines = service(unit);
+        for (k, v) in &lines {
+            for kind in ["State", "Cache", "Runtime", "Configuration"] {
+                if *k == format!("{kind}Directory") {
+                    assert!(lines.contains(&(format!("{kind}DirectoryMode"), "0700".into())), "{unit}: {k} without the mode 0700");
+                }
+            }
             if k == "StateDirectory" {
                 for folder in v.split_whitespace() {
                     owners.entry(folder.to_string()).or_default().push(unit);
                 }
             }
+            if k == "RuntimeDirectory" {
+                // shared with the settings window and the other unit: a stop must not remove it
+                assert!(lines.contains(&("RuntimeDirectoryPreserve".into(), "yes".into())), "{unit}");
+            }
         }
     }
-    // `dictate-ui.service` owns `dictate` (it and the daemon write history, hint and colours there); nobody else may
-    assert_eq!(owners.get("dictate"), Some(&vec!["dictate-ui"]), "{owners:?}");
-    assert_eq!(owners.get("dictate-palette"), Some(&vec!["dictate-palette"]), "{owners:?}");
-    assert_eq!(owners.get("dictate-diagnose"), Some(&vec!["dictate-diagnose"]), "{owners:?}");
-    assert!(owners.values().all(|u| u.len() == 1), "{owners:?}");
+    let expected =
+        [("dictate", vec!["dictate", "dictate-ui"]), ("dictate-diagnose", vec!["dictate-diagnose"]), ("dictate-palette", vec!["dictate", "dictate-palette"])];
+    assert_eq!(owners, expected.map(|(k, v)| (k.to_string(), v)).into());
 }
 
-/// The hardening of `dictate.service`, as a literal list like [`BASELINE`]: a line taken out of it and of
-/// `dictate-diagnose.service` in one edit fails here.
+/// The hardening of `dictate.service` (block 13a), as a literal list like [`BASELINE`]: no network, and nothing writable but its own
+/// folders and the one of the models.
 const DICTATION: &[&str] = &[
+    "RuntimeDirectory=dictate",
+    "RuntimeDirectoryMode=0700",
+    "RuntimeDirectoryPreserve=yes",
+    "StateDirectory=dictate dictate-palette",
+    "StateDirectoryMode=0700",
+    "CacheDirectory=dictate",
+    "CacheDirectoryMode=0700",
+    "ConfigurationDirectory=dictate",
+    "ConfigurationDirectoryMode=0700",
+    "ReadWritePaths=-%D/dictate/models",
+    // for systemd before 256, which does not know %D
+    "ReadWritePaths=-%h/.local/share/dictate/models",
+    "NoNewPrivileges=yes",
+    "UMask=0077",
+    "LockPersonality=yes",
+    "RestrictSUIDSGID=yes",
+    "SystemCallArchitectures=native",
+    "ProtectSystem=strict",
+    "ProtectHome=read-only",
+    "PrivateTmp=yes",
+    "PrivateUsers=yes",
+    "RestrictAddressFamilies=AF_UNIX",
+    "IPAddressDeny=any",
+    "InaccessiblePaths=-%t/bus",
+    "InaccessiblePaths=-%t/systemd",
+    "InaccessiblePaths=-/run/dbus",
+    "InaccessiblePaths=-/run/docker.sock",
+    "InaccessiblePaths=-/run/podman",
+    "InaccessiblePaths=-%t/docker.sock",
+    "InaccessiblePaths=-%t/podman",
+    "InaccessiblePaths=-/dev/uinput",
+    "InaccessiblePaths=-/dev/input",
+    "RestrictNamespaces=yes",
+    "ProtectKernelTunables=yes",
+    "ProtectKernelModules=yes",
+    "ProtectKernelLogs=yes",
+    "ProtectControlGroups=yes",
+    "ProtectClock=yes",
+    "ProtectHostname=yes",
+    "KeyringMode=private",
+    "RestrictRealtime=yes",
+    "MemoryDenyWriteExecute=yes",
+    "LimitCORE=0",
+    "CapabilityBoundingSet=",
+    "SystemCallFilter=@system-service",
+    "SystemCallFilter=~@privileged @resources",
+    "SystemCallErrorNumber=EPERM",
+];
+
+#[test]
+fn dictation_has_no_network_and_writes_only_its_own_folders() {
+    assert_eq!(hardening("dictate"), DICTATION);
+    // the usual place of this cache, ~/.nv, is read-only in the unit
+    assert!(service("dictate").contains(&("Environment".into(), "CUDA_CACHE_PATH=%C/dictate/nv".into())));
+}
+
+/// The overlay reads the key state for hold-to-speak from `/dev/input`, so that folder is not in its list.
+#[test]
+fn the_overlay_closes_what_it_does_not_use_and_keeps_the_key_state() {
+    let closed: Vec<String> = hardening("dictate-ui").into_iter().filter(|l| l.starts_with("InaccessiblePaths=")).collect();
+    let expected = ["-/run/docker.sock", "-/run/podman", "-%t/docker.sock", "-%t/podman", "-/dev/uinput"];
+    assert_eq!(closed, expected.map(|p| format!("InaccessiblePaths={p}")));
+}
+
+/// Every option of `dictate-ui.service` holds for the daemon as well, but for the folders that a unit writes.
+#[test]
+fn dictation_is_hardened_at_least_as_the_overlay() {
+    let dictation = hardening("dictate");
+    for line in hardening("dictate-ui").iter().filter(|l| !l.contains("Directory")) {
+        assert!(dictation.contains(line), "{line}");
+    }
+}
+
+/// The hardening of `dictate-diagnose.service`, as a literal list: what `dictate.service` had while the probes ran there (until block 11a),
+/// two wide limits that count the probes too (measured, `docs/systemd-hardening.md`; far above the 28 MiB and 12 tasks of the
+/// largest probe), and its own state folder. Every change here changes the rights of the probes and needs
+/// `tests/systemd/programs.py` before and after.
+const DIAGNOSIS: &[&str] = &[
     "NoNewPrivileges=yes",
     "UMask=0077",
     "LockPersonality=yes",
@@ -170,18 +263,15 @@ const DICTATION: &[&str] = &[
     "SystemCallErrorNumber=EPERM",
     "MemoryDenyWriteExecute=yes",
     "LimitCORE=0",
+    "TasksMax=512",
+    "MemoryMax=1G",
+    "StateDirectory=dictate-diagnose",
+    "StateDirectoryMode=0700",
 ];
 
-/// The options of `dictate.service`, where the probes ran before block 11a, in the same order, plus what a program with a
-/// file of its own needs: its own state folder (`LimitCORE=0` is in both since block 11b), and two wide limits that count the
-/// probes too (measured, `docs/systemd-hardening.md`; far above the 28 MiB and 12 tasks of the largest probe). Every other
-/// difference is a change of the rights of the probes and needs `tests/systemd/programs.py` before and after.
 #[test]
-fn the_diagnosis_has_the_options_of_dictation_plus_its_own_folder() {
-    let mut expected: Vec<String> = DICTATION.iter().map(|l| l.to_string()).collect();
-    assert_eq!(hardening("dictate"), expected);
-    expected.extend(["TasksMax=512", "MemoryMax=1G", "StateDirectory=dictate-diagnose", "StateDirectoryMode=0700"].map(String::from));
-    assert_eq!(hardening("dictate-diagnose"), expected);
+fn the_diagnosis_carries_its_own_literal_list() {
+    assert_eq!(hardening("dictate-diagnose"), DIAGNOSIS);
 }
 
 /// The `[Unit]` lines of `systemd/<name>.service`.
@@ -290,10 +380,8 @@ fn the_diagnosis_has_no_option_that_needs_a_namespace() {
         "CapabilityBoundingSet",
         "RootDirectory",
     ];
-    for unit in ["dictate", "dictate-diagnose"] {
-        let found: Vec<_> = service(unit).into_iter().filter(|(k, _)| NAMESPACE.contains(&k.as_str())).collect();
-        assert!(found.is_empty(), "{unit}: {found:?}");
-    }
+    let found: Vec<_> = service("dictate-diagnose").into_iter().filter(|(k, _)| NAMESPACE.contains(&k.as_str())).collect();
+    assert!(found.is_empty(), "{found:?}");
 }
 
 /// The socket is private from the moment it exists, and its unit starts the service of the same name.

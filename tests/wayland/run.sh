@@ -395,5 +395,9 @@ check "log: no input word of the other intents" bash -c "! grep -h -E 'qq(focus|
 grep -h -E 'GTK ready|first frame|shown in' "$D/ui-first.log" | sed 's/^/info /' | head -n 5
 
 echo "---"
+# A silent niri or overlay is mostly a busy machine: say so next to the failures, so that nobody looks for the fault in the command
+if ((fail)) && late=$(cat "$D"/*.log | grep -c -E 'no answer (from niri )?in time'); then
+    echo "hint: $late times \"no answer in time\" in the logs, load $(cut -d' ' -f1-3 /proc/loadavg): the machine was probably too busy, run it again with less load"
+fi
 echo "wayland: $pass ok, $fail failed (logs: $LOGS)"
 ((fail == 0))

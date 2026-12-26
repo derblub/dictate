@@ -1343,7 +1343,7 @@ mod tests {
         let r = app.edited.request(&app.saved);
         assert_eq!(r["config"].as_object().unwrap().keys().collect::<Vec<_>>(), ["typing"]);
         assert_eq!(r["config"]["typing"]["delay_ms"], r["base"]["typing"]["delay_ms"]);
-        assert_eq!(crate::config::merge_changes(&r["base"], &r["config"], now.to_value())["typing"]["delay_ms"], 9);
+        assert_eq!(crate::config::merge_changes(&r["base"], &r["config"], &json!({"typing": now.typing})).unwrap()["typing"]["delay_ms"], 9);
         assert_ne!(app.edited.typing.trailing_space, app.saved.typing.trailing_space);
     }
 
@@ -1914,7 +1914,8 @@ mod tests {
         }
         let mut out = String::new();
         let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 860.0)));
-        let full = app.ctx.clone().run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| app.draw(ui));
+        let mut full = app.ctx.clone().run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| app.draw(ui));
+        full.textures_delta.clear(); // nothing is painted here
         full.shapes.iter().for_each(|s| collect(&s.shape, &mut out));
         out
     }
@@ -2064,6 +2065,10 @@ mod tests {
             app.on_reply(Tag::Apply, Ok(json!({"ok": false, "error": format!("{field}: is wrong"), "field": field})));
             assert_eq!(app.status, Status::Err(format!("{name}: is wrong")));
         }
+        // the whole list, changed here and in the file
+        app.goto(Page::General);
+        app.on_reply(Tag::Apply, Ok(json!({"ok": false, "error": "profiles: is wrong", "field": "profiles"})));
+        assert_eq!((&app.status, app.page), (&Status::Err("Profiles: is wrong".into()), Page::Profiles));
         // no setting, only a message
         app.on_reply(Tag::Apply, Ok(json!({"ok": false, "error": "busy"})));
         assert_eq!(app.status, Status::Err("busy".into()));
@@ -2174,7 +2179,10 @@ mod tests {
                 let mut expected = before.clone();
                 expected.typing.trailing_space ^= true;
                 let r = app.edited.request(&app.saved);
-                assert_eq!(crate::config::merge_changes(&r["base"], &r["config"], before.to_json()), expected.to_json(), "{own}");
+                // the window writes every setting as dictation does, or a change would look like one on both sides
+                assert_eq!(Settings::from_value(before.to_json()).unwrap().to_value(), before.to_json(), "{own}");
+                let section = |c: &Config| json!({"typing": c.to_json()["typing"]});
+                assert_eq!(crate::config::merge_changes(&r["base"], &r["config"], &section(&before)), Ok(section(&expected)), "{own}");
                 app.apply();
                 assert!(matches!(app.status, Status::Ok(_)), "{:?}", app.status);
                 let after = Config::load(Some(&config)).unwrap();

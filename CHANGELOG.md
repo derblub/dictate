@@ -61,10 +61,14 @@ All notable changes to this project are documented here. The format follows
 - The note on a model that does not fit the AI server is a whole sentence.
 - A settings window that opens while the settings cannot be read (a mistake in the file, a missing file) says so and lets nothing be changed. Before,
   it showed the defaults, and adding a term after the file was corrected replaced the whole list in it, just as with the blocklist and the profiles.
-- Without a running dictation, the settings window no longer replaces a list (terms, profiles, …) that has changed in the file since the window
-  read it, for example because the file was only half written then. It saves nothing and names the list.
 - A replacement without a search text is refused with its place in the list. Before, the settings window dropped it silently.
 - When the bar with Apply grows, the page stays where you have scrolled to.
+- A change that you make in the file by hand is not lost when the settings window saves next, with or without a running dictation: terms, blocklist
+  entries, terminals and project folders from both sides stay. If both changed the same setting (or another list, such as the profiles) in different
+  ways, nothing is saved and the message names it. This also holds for a window that has been open since before the change, and Revert shows what the
+  file holds.
+- A `config.toml` with an AI server that needs a model, and without one, no longer stops the saving of every other setting.
+- The command palette says "No answer from niri in time" when niri is too busy to answer. Before, it said that niri refused the command.
 - A `dictate.toml` that dictation has written and that is gone later never brings the old values of `config.toml` back, for example a history
   that you have switched off since. Dictation does not start then, and the text actions stop; the message names the file and the two ways out.
 - A line break no longer lands behind the line that follows it. Text through the field's input method and keys of the virtual
@@ -248,6 +252,13 @@ All notable changes to this project are documented here. The format follows
   the HTTP code and a fixed hint instead of the server's own message (a server can repeat the text it rejected; Settings
   › AI › Test still shows the full message). No setting changes, nothing to do after the update, except that journals
   written by earlier versions with `DICTATE_DEBUG` set can still contain dictated text.
+
+### Security
+
+- The service of the daemon (`dictate.service`) has no network any more, it can write only its own folders and the one of the models,
+  and system services and input devices that dictate does not use are closed in all units but the one of the diagnosis. Copy the unit again if you
+  installed from source. Two setups need a drop-in now: a PulseAudio server on another machine (`PULSE_SERVER=tcp:…`), and saving through a `config.toml` that is
+  a link into another folder ([docs/systemd-hardening.md](docs/systemd-hardening.md), "If your setup needs more").
 
 ## [0.4.0] - 2026-12-13
 

@@ -46,6 +46,13 @@ ProtectHome=read-only
 PrivateTmp=yes
 PrivateUsers=yes
 RestrictAddressFamilies=AF_UNIX
+# System services and devices that the overlay does not use. /dev/input stays: the key state for hold-to-speak comes from there. Text goes out
+# through the compositor, not through /dev/uinput.
+InaccessiblePaths=-/run/docker.sock
+InaccessiblePaths=-/run/podman
+InaccessiblePaths=-%t/docker.sock
+InaccessiblePaths=-%t/podman
+InaccessiblePaths=-/dev/uinput
 RestrictNamespaces=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

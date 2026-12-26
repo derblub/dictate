@@ -552,15 +552,22 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    /// Für das Log (ohne Text)
+    /// Für das Log (ohne Text). A silent niri has a line of its own: on a busy machine it is no fault of the command
     pub fn kind(&self) -> &'static str {
         match self {
             Outcome::Done(_) => "done",
+            Outcome::Failed(m) if m == NIRI_SILENT => "got no answer from niri in time",
             Outcome::Failed(_) => "failed",
             Outcome::Handoff(_) => "handoff",
         }
     }
 }
+
+/// The error of a [`Host`] when niri has not answered in time: what was asked may still happen, so it is no refusal
+pub const NO_ANSWER: &str = "no answer from niri in time";
+
+/// The message for the overlay when niri was silent. Whether it still does what it was asked is unknown.
+const NIRI_SILENT: &str = "No answer from niri in time";
 
 /// Zwischenergebnis eines Zweigs; `Quit` schickt `chosen` vor der Aktion
 enum Step {
@@ -596,6 +603,7 @@ pub fn execute(c: &Candidate, ctx: &ExecCtx, programs: &Programs, host: &mut dyn
             chosen();
             match host.niri(NiriOp::Quit) {
                 Ok(()) => Outcome::Done(None),
+                Err(e) if e == NO_ANSWER => Outcome::Failed(NIRI_SILENT.into()),
                 Err(_) => Outcome::Failed("Logging out failed".into()),
             }
         }
@@ -607,7 +615,7 @@ fn window(host: &mut dyn Host, id: u64) -> Result<u64, Step> {
     match host.windows() {
         Ok(ids) if ids.contains(&id) => Ok(id),
         Ok(_) => Err(fail("That window is gone")),
-        Err(_) => Err(fail("niri did not answer")),
+        Err(e) => Err(refused(&e, "niri did not answer")),
     }
 }
 
@@ -615,7 +623,7 @@ fn workspace(host: &mut dyn Host, id: u64) -> Result<u64, Step> {
     match host.workspaces() {
         Ok(ids) if ids.contains(&id) => Ok(id),
         Ok(_) => Err(fail("That workspace is gone")),
-        Err(_) => Err(fail("niri did not answer")),
+        Err(e) => Err(refused(&e, "niri did not answer")),
     }
 }
 
@@ -627,10 +635,15 @@ fn target_window(c: &Candidate) -> Result<u64, Step> {
     }
 }
 
+/// The message for the overlay after niri was asked and `why` came back: `otherwise`, unless niri was silent
+fn refused(why: &str, otherwise: impl Into<String>) -> Step {
+    fail(if why == NO_ANSWER { NIRI_SILENT.into() } else { otherwise.into() })
+}
+
 fn niri(host: &mut dyn Host, op: NiriOp) -> Step {
     match host.niri(op) {
         Ok(()) => Step::Done(None),
-        Err(_) => fail("niri refused the command"),
+        Err(e) => refused(&e, "niri refused the command"),
     }
 }
 
@@ -644,7 +657,7 @@ fn spawn(host: &mut dyn Host, launch: Launch) -> Step {
     let name = Path::new(prog).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     match host.spawn(launch) {
         Ok(()) => Step::Done(None),
-        Err(_) => fail(format!("Could not start {name}")),
+        Err(e) => refused(&e, format!("Could not start {name}")),
     }
 }
 
@@ -691,12 +704,11 @@ fn step(c: &Candidate, ctx: &ExecCtx, programs: &Programs, host: &mut dyn Host) 
             }
             Intent::ColumnDisplay { display } => {
                 let id = window(host, target_window(c)?)?;
-                if host.niri(NiriOp::FocusWindow(id)).is_err() {
-                    return Err(fail("niri refused the command"));
-                }
+                host.niri(NiriOp::FocusWindow(id)).map_err(|e| refused(&e, "niri refused the command"))?;
                 // SetColumnDisplay kennt keine ID: nur, wenn genau dieses Fenster jetzt fokussiert ist
                 match host.focused_window() {
                     Ok(Some(f)) if f == id => niri(host, NiriOp::SetColumnDisplay(*display)),
+                    Err(e) => refused(&e, "The window did not take the focus"),
                     _ => fail("The window did not take the focus"),
                 }
             }
