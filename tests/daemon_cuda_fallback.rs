@@ -882,3 +882,37 @@ fn real_dictate_cpu_binary_starts_with_parakeet_without_cuda_fallback() {
     let status = child.wait().unwrap();
     assert!(status.success(), "daemon must shut down cleanly, got {status:?}");
 }
+
+#[test]
+fn regression_broken_fallback_is_not_running() {
+    let tmp = temp_dir();
+    let whisper = tmp.join("ggml-large-v3-turbo-q5_0.bin");
+    let vad = tmp.join("ggml-silero-v5.1.2.bin");
+    let parakeet = tmp.join("parakeet-tdt-0.6b-v3-int8");
+    create_whisper_file(&whisper);
+    std::fs::write(&vad, b"vad").unwrap();
+    create_parakeet_dir(&parakeet);
+
+    let ctl = Arc::new(Ctl::default());
+    *ctl.cuda_fallback_env.lock().unwrap() =
+        Some(CudaFallbackEnv { cuda_build: true, onnx_build: true, cuda_available: false, parakeet_path: parakeet.clone(), allow_fallback: true });
+
+    let mut cfg = quick_cfg();
+    cfg.model = whisper.display().to_string();
+    cfg.vad_model = vad.display().to_string();
+
+    *ctl.fail_load_models.lock().unwrap() = vec![parakeet];
+    let h = Harness::start_with_file_ctl(cfg, ctl);
+    h.wait_state("error");
+    let gc = h.req(r#"{"cmd":"get_config"}"#);
+    assert_eq!(gc["engine"]["engine"], "Unavailable");
+    assert_eq!(gc["engine"]["fallback"], false);
+    assert_eq!(gc["model_ready"], false);
+    assert!(gc["engine"]["reason"].as_str().unwrap().contains("mock corrupt model file"));
+    h.ctl.fail_load_models.lock().unwrap().clear();
+    let mut events = h.subscribe();
+    assert_eq!(dictate_app(&h, &mut events, None, "Fixed."), "Fixed. ");
+    let ready = h.req(r#"{"cmd":"get_config"}"#);
+    assert_eq!(ready["model_ready"], true);
+    assert_eq!(ready["engine"]["fallback"], true);
+}

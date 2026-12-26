@@ -53,10 +53,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         let mut remove = None;
         // two fields, the word between them and the button beside them, also in the smallest window
         let width = ((ui.available_width() - 180.0) / 2.0).min(240.0);
+        let duplicates = e_replacements.as_ref().map(|_| s.vocabulary.duplicate_rows());
         for (i, (from, to)) in s.vocabulary.replacements.iter_mut().enumerate() {
             ui.horizontal(|ui| {
-                // the only refusal of a replacement, and it does not say which one
-                let bad = e_replacements.is_some() && from.trim().is_empty();
+                let bad = duplicates.as_ref().is_some_and(|rows| from.trim().is_empty() || rows.contains(&i));
                 text_edit(ui, from, bad, width);
                 ui.label(secondary("becomes"));
                 text_edit(ui, to, false, width);
