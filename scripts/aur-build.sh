@@ -143,5 +143,7 @@ for f in "${!owner[@]}"; do
 done
 units=()
 for f in "${!owner[@]}"; do [[ $f != usr/lib/systemd/user/* ]] || units+=("/$f"); done
-systemd-analyze verify --user "${units[@]}"
+# A container has no session, and verify asks for its runtime directory
+said=$(XDG_RUNTIME_DIR=$(mktemp -d) systemd-analyze verify --user "${units[@]}" 2>&1) || fail "systemd-analyze verify: $said"
+[[ -z $said ]] || fail "systemd-analyze verify: $said"
 step "done"
