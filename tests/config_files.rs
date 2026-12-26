@@ -688,6 +688,29 @@ fn the_advice_of_a_refused_save_loses_nothing() {
     assert_eq!(names, ["mail", "hand", "window"]);
 }
 
+/// The same in the middle of a dictation: the file waits for its end, and the message says so. Revert shows the new state already.
+#[test]
+fn a_save_refused_during_a_dictation_says_when_the_file_takes_effect() {
+    let dir = temp_dir();
+    let base = dir.join("cfg/config.toml");
+    rich().save(&base).unwrap();
+    let h = Harness::start_at(&base);
+    h.wait_state("idle");
+    let shown = h.req(r#"{"cmd":"get_config"}"#)["config"].clone();
+    h.cmd("start");
+    h.wait_state("listening");
+    let mut doc: toml::Table = std::fs::read_to_string(&base).unwrap().parse().unwrap();
+    doc["threads"] = 5.into();
+    std::fs::write(&base, doc.to_string()).unwrap();
+    let r = older_window(&h, &shown, serde_json::json!({"threads": 6}));
+    let e = r["error"].as_str().unwrap();
+    assert!(r["ok"] == false && r["field"] == "threads" && e.contains("press Revert"), "{r}");
+    assert!(e.contains("The file takes effect after this dictation.") && !e.contains("in effect now"), "{e}");
+    assert_eq!(h.req(r#"{"cmd":"get_config"}"#)["config"]["threads"], 5);
+    h.cmd("stop");
+    h.wait_state("idle");
+}
+
 /// A file with an AI server that has no default model, and without a model: everything else can be saved, AI can be switched off,
 /// and a change of the AI settings still asks for the model.
 #[test]

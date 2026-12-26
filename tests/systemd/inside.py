@@ -268,7 +268,7 @@ def input_device():
 IN_RUN = {
     "dictate": {"user/" + str(os.getuid()), "media"},
     "dictate-ui": {"user/" + str(os.getuid()), "dbus", "systemd/system"},
-    "dictate-model-download": {"systemd/resolve", "NetworkManager", "resolvconf", "avahi-daemon", "user"},
+    "dictate-model-download": {"systemd/resolve", "NetworkManager", "resolvconf", "user"},
 }.get(UNIT, {"systemd/resolve", "NetworkManager", "resolvconf", "avahi-daemon", "media"})
 
 

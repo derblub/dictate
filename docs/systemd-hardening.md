@@ -258,7 +258,7 @@ socket anew, does not show up there.
 | `dictate.service` | `%t`, `/run/media` | the sound server, its own socket, the sockets of the tools; a model on a mounted drive |
 | `dictate-ui.service` | `%t`, `/run/dbus`, `/run/systemd/system` | the compositor, both buses, the sound server; `loginctl` and `systemctl` ask by the last one whether systemd runs, and refuse without it |
 | `dictate-text`, `dictate-actions`, `dictate-palette` | `/run/systemd/resolve`, `/run/NetworkManager`, `/run/resolvconf`, `/run/avahi-daemon`, `/run/media` | name lookups (`/etc/resolv.conf` may be a link into one of the first three, Avahi answers names in `.local`); a key file or projects on a mounted drive |
-| `dictate-model-download` | the same without `/run/media` | name lookups |
+| `dictate-model-download` | `/run/systemd/resolve`, `/run/NetworkManager`, `/run/resolvconf` | name lookups; its servers are fixed, none is in `.local` |
 
 Folders and not single files are put back, so a socket that its owner makes anew in one of them is there at once. They are read-only: connecting to a socket
 works, and the only writable place is `RuntimeDirectory=`. (`BindPaths=%t` would make all of the runtime directory writable, `probe.py` shows it.) A folder with
@@ -438,6 +438,8 @@ Add a drop-in with `systemctl --user edit dictate-ui.service` (or `dictate.servi
 - Something else in `/run`: a key file of a secret manager (`BindReadOnlyPaths=/run/secrets` for `dictate-text.service`, `dictate-actions.service` and
   `dictate-palette.service`), a PulseAudio server for the whole system (`BindReadOnlyPaths=/run/pulse` for `dictate.service` and `dictate-ui.service`), or the
   graphics driver of NixOS (`BindReadOnlyPaths=/run/opengl-driver /run/current-system`, both units).
+- A mounted drive: a unit sees drives below `/run/media`, also those that are mounted later, if that folder was there when the unit started. On Arch,
+  udisks2 makes it when the system boots. If you have just installed udisks2, restart the units once.
 
 - The overlay finds its color file through a symbolic link that leaves `~/.local/state/dictate`, or your XDG
   directories are links to another disk: reading works everywhere, writing only in the three directories above. Add
