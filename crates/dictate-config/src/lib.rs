@@ -49,6 +49,7 @@ use toml_edit::{DocumentMut, Item, Table};
 #[path = "../../../tests/test_dir/mod.rs"]
 mod test_dir;
 
+mod merge;
 pub mod migrate;
 
 pub use dictate_config_files::ConfigSet;
@@ -65,6 +66,22 @@ pub struct ConfigError {
     pub field: String,
     pub msg: String,
 }
+
+/// A setting that a program saves has been changed in the file as well since the program read it, in another way
+/// ([`Config::save_request`]). Nothing was written. What stands there is not told, as with [`ConfigError`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChangedTwice {
+    pub field: String,
+    pub file: PathBuf,
+}
+
+impl fmt::Display for ChangedTwice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} holds another value by now, nothing saved", self.file.display())
+    }
+}
+
+impl std::error::Error for ChangedTwice {}
 
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1194,8 +1211,8 @@ impl Config {
     }
 
     /// [`Config::validate_new`] next to `current`, the settings in effect: an address of an older version that is refused today
-    /// ([`AiCfg::check_address`]) stops only a change of itself, and so does a key in the place of a model. AI does not work with
-    /// it and says why.
+    /// ([`AiCfg::check_address`]) stops only a change of itself, and so do a key in the place of a model and a missing model. AI does
+    /// not work with it and says why.
     fn validate_ai(&self, current: Option<&Config>) -> Result<(), ConfigError> {
         let check_model = |model: &str, old: &dyn Fn(&Config) -> &str| match self.ai.check_model(model) {
             Err(_) if is_key_model(model) && current.is_some_and(|c| old(c).trim() == model.trim()) => Ok(None),
@@ -1218,7 +1235,9 @@ impl Config {
         if current.is_none_or(|c| c.ai.endpoint.trim() != ai.endpoint.trim()) {
             ai.check_address().or_else(|m| err("ai.endpoint", m))?;
         }
-        if ai.effective_model().is_empty() {
+        // a file without the model of a server that has no default loads, and its AI answers with that reason
+        let missing_before = |c: &Config| c.ai == *ai && (c.features.ai, c.features.actions) == (self.features.ai, self.features.actions);
+        if ai.effective_model().is_empty() && !current.is_some_and(missing_before) {
             return err("ai.model", format!("is required: {} has no default model, enter the name of one of its models", ai.server_name()));
         }
         if let Err(m) = check_model(ai.effective_model(), &|c| c.ai.effective_model()) {
@@ -1516,21 +1535,34 @@ impl Config {
         }
     }
 
-    /// Saves `self`, made from `before`, the settings that the program had in effect, and returns what holds from then on. The
-    /// file of dictation is read again, `dictate.toml` under its lock, and only the fields that differ from `before` change:
-    /// what somebody has edited by hand meanwhile stays and takes effect with it. A list counts as one field. A file with a
-    /// mistake stays as it is. Without any file `self` is written as a whole.
+    /// Saves `self`, made from `before`, the settings that the program had in effect, and returns what holds from then on: see
+    /// [`Config::save_request`]. Without any file `self` is written as a whole.
     pub fn save_changes(self, before: &Config, path: &Path) -> Result<Config> {
+        let wanted = self.to_json();
+        Config::save_merged(&before.to_json(), &wanted, path, || Ok(self))
+    }
+
+    /// Saves the changes from `before` to `wanted`, both as [`Config::to_json`] writes them; a key that neither has stays as it
+    /// is. The file of dictation is read under its lock, and only the fields that differ between the two change: what somebody
+    /// has edited by hand meanwhile stays and takes effect with it, also the entries of a list such as the vocabulary
+    /// ([`merge`]). A field that both have changed, each in its own way, is a [`ChangedTwice`] and nothing is written. A file
+    /// with a mistake stays as it is. Without any file `wanted` is written as a whole.
+    pub fn save_request(before: &Value, wanted: &Value, path: &Path) -> Result<Config> {
+        Config::save_merged(before, wanted, path, || Config::from_request(wanted.clone(), Some(&Config::default()), Some(path)))
+    }
+
+    /// `whole`: what is written if there is no file.
+    fn save_merged(before: &Value, wanted: &Value, path: &Path, whole: impl FnOnce() -> Result<Config, ConfigError>) -> Result<Config> {
         let set = ConfigSet::of(path);
         let lock = Config::lock(&set)?;
-        if matches!(lock, SaveLock::Old(_)) && std::fs::metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
-            self.save_locked(path, &set, lock)?;
-            return Ok(self);
-        }
-        // without the field of a `ConfigError`: the mistake is in the file, not in what the user has just changed
-        let now = Config::from_set(&set, None).map_err(|e| anyhow::anyhow!("{e:#}. Nothing saved, correct the file first"))?;
-        let merged = merge_changes(&before.to_json(), &self.to_json(), now.to_json());
-        let new = Config::from_request(merged, Some(&now), Some(path))?;
+        let new = if matches!(lock, SaveLock::Old(_)) && std::fs::metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            whole()?
+        } else {
+            // without the field of a `ConfigError`: the mistake is in the file, not in what the user has just changed
+            let now = Config::from_set(&set, None).map_err(|e| anyhow::anyhow!("{e:#}. Nothing saved, correct the file first"))?;
+            let merged = merge::into_file(before, wanted, &now.to_json()).map_err(|field| ChangedTwice { file: set.home_of(&field), field })?;
+            Config::from_request(merged, Some(&now), Some(path))?
+        };
         new.save_locked(path, &set, lock)?;
         Ok(new)
     }
@@ -1565,7 +1597,7 @@ impl Config {
     /// A lost `dictate.toml` is no reason to write the old file again.
     fn not_lost(set: &ConfigSet) -> Result<()> {
         match set.lost(File::Dictate) {
-            true => Err(anyhow::anyhow!(set.why_lost(File::Dictate))),
+            true => Err(anyhow::anyhow!("{}. Nothing saved", set.why_lost(File::Dictate))),
             false => Ok(()),
         }
     }
@@ -1619,32 +1651,11 @@ fn normalize(t: &mut Table) {
     }
 }
 
-/// The changes from `before` to `wanted`, carried over to `now`: a field that is the same in both stays as it is in `now`.
-/// Everything but an object counts as one field.
-pub fn merge_changes(before: &Value, wanted: &Value, now: Value) -> Value {
-    let (Value::Object(old), Value::Object(new), Value::Object(mut out)) = (before, wanted, now) else { return wanted.clone() };
-    out.retain(|k, _| new.contains_key(k) || !old.contains_key(k));
-    for (k, v) in new.iter().filter(|(k, v)| old.get(*k) != Some(v)) {
-        let v = match (old.get(k), out.remove(k)) {
-            (Some(before), Some(now)) => merge_changes(before, v, now),
-            _ => v.clone(),
-        };
-        out.insert(k.clone(), v);
-    }
-    Value::Object(out)
-}
-
-/// The first list, as the path of its field, that both `wanted` and `now` have changed since `before`, each in its own way.
-/// [`merge_changes`] would replace the one of `now` as a whole, with entries that whoever made `wanted` has never seen.
-pub fn list_changed_twice(before: &Value, wanted: &Value, now: &Value) -> Option<String> {
-    let (Value::Object(old), Value::Object(new), Value::Object(now)) = (before, wanted, now) else {
-        let list = before.is_array() || wanted.is_array() || now.is_array();
-        return (list && wanted != before && now != before && wanted != now).then(String::new);
-    };
-    new.iter().find_map(|(k, v)| {
-        let below = list_changed_twice(old.get(k).unwrap_or(&Value::Null), v, now.get(k).unwrap_or(&Value::Null))?;
-        Some(if below.is_empty() { k.clone() } else { format!("{k}.{below}") })
-    })
+/// The changes that a client asks for, from `before` (the sections as it had read them) to `wanted`, worked into `now`, the settings
+/// in effect: the same rule as for a file changed by hand ([`Config::save_request`]). The error names the field that both have
+/// changed, each in its own way.
+pub fn merge_changes(before: &Value, wanted: &Value, now: &Value) -> Result<Value, String> {
+    merge::into_file(before, wanted, now)
 }
 
 /// Alter Schlüssel `trailing_space` → `typing.trailing_space` (der neue Schlüssel gewinnt, wenn beide dastehen).

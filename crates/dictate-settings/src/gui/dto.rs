@@ -603,6 +603,37 @@ mod tests {
         assert_eq!(cfg.typing.keyboard_only_app_ids, vec!["com.example.App".to_string()]);
     }
 
+    /// This window writes lists and tables as dictation does. A profile in another form would look as if both sides had changed
+    /// it, and every save of the profiles would be refused.
+    #[test]
+    fn profiles_lists_and_tables_look_as_dictation_has_them() {
+        let text = r#"
+            blocklist = ["one", "two"]
+            [typing]
+            keyboard_only_app_ids = ["com.example.App"]
+            [vocabulary]
+            terms = ["Alpha"]
+            replacements = { "post gress" = "PostgreSQL" }
+            [actions]
+            terminal_classes = ["foot"]
+            [palette]
+            project_roots = ["~/a", "~/b"]
+            [[profiles]]
+            name = "only a name"
+            [[profiles]]
+            name = "all"
+            match_class = ["foot", "kitty"]
+            punctuation = "strip"
+            capitalize_first = false
+            trailing_space = false
+            ai_mode = "clean"
+            language = "en"
+            model = "~/models/other.bin"
+        "#;
+        let config = crate::config::Config::from_toml(text).unwrap().to_json();
+        assert_eq!(Settings::from_value(config.clone()).unwrap().to_value(), config);
+    }
+
     #[test]
     fn legacy_trailing_space_alias() {
         let s = Settings::from_value(json!({"trailing_space": false})).unwrap();

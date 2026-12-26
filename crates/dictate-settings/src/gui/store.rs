@@ -60,15 +60,12 @@ pub fn source(path: &Path) -> Option<PathBuf> {
 
 /// Prüft mit der Validierung aus `config.rs` (gegenüber der bisher gespeicherten Datei, siehe
 /// `Config::from_request`) und schreibt die Datei. Only the fields that differ from `saved` are taken from `s`. `from` is the
-/// file that `saved` was loaded from ([`source`]): if it is gone, all of `s` is written, or nothing. A list that both the window and
-/// the file have changed since stops the save. Returns the settings that
-/// the file holds then.
+/// file that `saved` was loaded from ([`source`]): if it is gone, all of `s` is written, or nothing. A setting that both the window and
+/// the file have changed since, each in its own way, stops the save. Returns the settings that the file holds then.
 pub fn save(path: &Path, from: Option<&Path>, saved: &Settings, s: &Settings) -> Result<Settings, FieldError> {
-    use crate::config::{list_changed_twice, merge_changes, Config};
+    use crate::config::{ChangedTwice, Config, ConfigError};
     let other = |msg| FieldError { field: None, msg };
-    let checked = |wanted, current: &Config| {
-        Config::from_request(wanted, Some(current), Some(path)).map_err(|e| FieldError { field: (!e.field.is_empty()).then_some(e.field), msg: e.msg })
-    };
+    let refused = |e: ConfigError| FieldError { field: (!e.field.is_empty()).then_some(e.field), msg: e.msg };
     let gone = from.filter(|f| std::fs::symlink_metadata(f).is_err());
     let cfg = match gone {
         Some(f) if f != path => {
@@ -82,28 +79,22 @@ pub fn save(path: &Path, from: Option<&Path>, saved: &Settings, s: &Settings) ->
         }
         // the whole state of the window: the file held more than the last change
         Some(_) if source(path).is_none() => {
-            let cfg = checked(s.to_value(), &Config::from_value(saved.to_value()).map_err(|e| other(e.to_string()))?)?;
+            let before = Config::from_value(saved.to_value()).map_err(|e| other(e.to_string()))?;
+            let cfg = Config::from_request(s.to_value(), Some(&before), Some(path)).map_err(refused)?;
             cfg.save(path).map(|()| cfg)
         }
         _ => {
-            // a file with a mistake stays as it is: the defaults in its place would lose everything in it
-            let current = Config::load_or_default(path).map_err(|e| other(format!("{e:#}. Nothing saved, correct the file first")))?;
-            let (before, wanted, now) = (saved.to_value(), s.to_value(), current.to_json());
-            // the window may have read no file, or one that was written only in part: its list lacks what stands there now
-            if let Some(field) = list_changed_twice(&before, &wanted, &now) {
-                let file = source(path).unwrap_or_else(|| path.into());
-                let msg = format!(
-                    "{} holds another list by now, nothing saved. Note your change, press Revert to see the list of the file, and make it there",
-                    file.display()
-                );
-                return Err(FieldError { field: Some(field), msg });
-            }
-            // what this window did not change is taken from the file as it is now
-            let wanted = merge_changes(&before, &wanted, now);
-            checked(wanted, &current)?.save_changes(&current, path)
+            // the file is read under its lock: a save that waits for another program sees what that one has written
+            Config::save_request(&saved.to_value(), &s.to_value(), path)
         }
     }
-    .map_err(|e| other(format!("{e:#}")))?;
+    .map_err(|e| match (e.downcast_ref::<ChangedTwice>(), e.downcast_ref::<ConfigError>()) {
+        (Some(twice), _) => {
+            FieldError { field: Some(twice.field.clone()), msg: format!("{e}. Note your change, press Revert to see what the file holds, and make it there") }
+        }
+        (_, Some(e)) => refused(e.clone()),
+        _ => other(format!("{e:#}")),
+    })?;
     Settings::from_value(cfg.to_json()).map_err(|e| other(e.to_string()))
 }
 
@@ -207,8 +198,8 @@ mod tests {
         assert!(!own.exists() && std::fs::read_to_string(&p).unwrap() == text);
     }
 
-    /// The window read no file, or one that an editor had only half written, and the whole one is there before Apply. A list counts as
-    /// one field, so saving the one of the window would drop every entry that it has never seen.
+    /// The window read no file, or one that an editor had only half written, and the whole one is there before Apply. The entries of both
+    /// sides go together where a list is a set; any other list stops the save, or every entry that the window has never seen would go.
     #[test]
     fn a_list_that_changed_on_both_sides_is_not_replaced() {
         let p = tmp("list");
@@ -226,11 +217,13 @@ mod tests {
                 let (mut terms, mut profiles) = (loaded.clone(), loaded.clone());
                 terms.vocabulary.terms.push("mine".into());
                 profiles.profiles.push(crate::gui::dto::Profile { name: "mine".into(), ..Default::default() });
-                for (s, field) in [(&terms, "vocabulary.terms"), (&profiles, "profiles")] {
-                    let e = super::save(&p, from.as_deref(), &loaded, s).unwrap_err();
-                    assert!(e.field.as_deref() == Some(field) && e.msg.contains("nothing saved") && e.msg.contains(own), "{own}, {field}: {e:?}");
-                    assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{version}{whole}"), "{own}, {field}");
-                }
+                let e = super::save(&p, from.as_deref(), &loaded, &profiles).unwrap_err();
+                assert!(e.field.as_deref() == Some("profiles") && e.msg.contains("nothing saved") && e.msg.contains(own), "{own}: {e:?}");
+                assert!(e.msg.contains("press Revert") && !e.msg.contains("mine"), "{e:?}");
+                assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{version}{whole}"), "{own}");
+                let now = super::save(&p, from.as_deref(), &loaded, &terms).unwrap();
+                assert_eq!((now.vocabulary.terms, now.profiles.len()), (vec!["one".to_string(), "two".into(), "mine".into()], 2), "{own}");
+                std::fs::write(&file, format!("{version}{whole}")).unwrap();
                 // what is no list is saved, and the lists of the file stay
                 let now = super::save(&p, from.as_deref(), &loaded, &gain(&loaded)).unwrap();
                 assert_eq!((now.max_gain_db, now.vocabulary.terms.len(), now.profiles.len()), (7, 2, 2), "{own}");
@@ -241,6 +234,31 @@ mod tests {
             }
             std::fs::remove_file(&file).unwrap();
         }
+    }
+
+    /// Without a daemon a save waits for the split of `config.toml` and reads after it, as docs/interfaces/configuration.md says: what the
+    /// split has written counts, and the change lands in the new file.
+    #[test]
+    fn a_save_that_waits_reads_after_the_lock() {
+        let p = tmp("waits");
+        std::fs::write(&p, "threads = 3\n[vocabulary]\nterms = [\"one\"]\n").unwrap();
+        let loaded = load(&p).unwrap();
+        let split = crate::config::ConfigSet::of(&p).lock_old().unwrap();
+        let mut s = gain(&loaded);
+        s.vocabulary.terms.push("mine".into());
+        let saver = std::thread::spawn({
+            let (path, loaded) = (p.to_path_buf(), loaded.clone());
+            move || super::save(&path, Some(&path), &loaded, &s)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!saver.is_finished(), "the save waits");
+        let own = p.with_file_name("dictate.toml");
+        std::fs::write(&own, "schema_version = 2\nthreads = 5\n[vocabulary]\nterms = [\"one\", \"hand\"]\n").unwrap();
+        drop(split);
+        let now = saver.join().unwrap().unwrap();
+        assert_eq!((now.threads, now.max_gain_db, now.vocabulary.terms.join(" ")), (5, 7, "one hand mine".to_string()));
+        assert_eq!(load(&p).unwrap(), now);
+        assert!(!std::fs::read_to_string(&p).unwrap().contains("mine"));
     }
 
     /// The window and the file write the same list in the same form: with a file that nobody else has changed, every list can be saved.

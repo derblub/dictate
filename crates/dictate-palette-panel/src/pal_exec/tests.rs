@@ -82,6 +82,8 @@ struct Rec {
     /// `FocusWindow` setzt den Fokus (wie niri)
     focus_follows: bool,
     niri_fails: bool,
+    /// What a failed action of niri and a failed start over it answer
+    niri_error: &'static str,
     spawn_fails: bool,
     replies: VecDeque<RunResult>,
     /// Reihenfolge aller Wirkungen, auch `chosen`
@@ -99,6 +101,7 @@ impl Rec {
             focused: Some(1),
             focus_follows: true,
             niri_fails: false,
+            niri_error: "refused",
             spawn_fails: false,
             replies: VecDeque::new(),
             log: Rc::default(),
@@ -127,7 +130,7 @@ impl Host for Rec {
         self.log.borrow_mut().push(format!("{op:?}"));
         self.ops.push(op);
         if self.niri_fails {
-            return Err("refused".into());
+            return Err(self.niri_error.into());
         }
         if let (NiriOp::FocusWindow(id), true) = (op, self.focus_follows) {
             self.focused = Some(id);
@@ -138,7 +141,7 @@ impl Host for Rec {
         self.log.borrow_mut().push("spawn".into());
         self.spawned.push(launch.into_argv());
         if self.spawn_fails {
-            Err("refused".into())
+            Err(self.niri_error.into())
         } else {
             Ok(())
         }
@@ -297,6 +300,28 @@ fn screenshots() {
     );
     failed(&r, "no window");
     assert!(h.nothing_done());
+}
+
+/// niri says nothing in time, as on a busy machine: that is no refusal, and the log says so apart from a failure
+#[test]
+fn a_silent_niri_is_not_called_a_refusal() {
+    let silent = || Rec { niri_fails: true, spawn_fails: true, niri_error: NO_ANSWER, ..Rec::new() };
+    let app = json!({"kind": "app", "id": "firefox.desktop", "argv": ["firefox"], "terminal": false});
+    let cases = [
+        (json!({"intent": "screenshot", "mode": "area"}), none(), "run"),
+        (json!({"intent": "close_window"}), json!({"kind": "window", "id": 3}), "run"),
+        (json!({"intent": "column_display", "display": "normal"}), json!({"kind": "window", "id": 3}), "run"),
+        (json!({"intent": "launch_app", "query": "fire"}), app, "run"),
+        (json!({"intent": "logout"}), none(), "confirm"),
+    ];
+    for (intent, target, class) in cases {
+        let r = exec(&cand(intent.clone(), target.clone(), class), &mut silent());
+        assert_eq!(r.out, Outcome::Failed("No answer from niri in time".into()), "{intent}");
+        assert_eq!(r.out.kind(), "got no answer from niri in time", "{intent}");
+        // any other error stays a failure of the command
+        let mut refusing = Rec { niri_error: "refused", ..silent() };
+        assert_eq!(exec(&cand(intent.clone(), target, class), &mut refusing).out.kind(), "failed", "{intent}");
+    }
 }
 
 #[test]
