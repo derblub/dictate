@@ -376,6 +376,15 @@ allowed the session bus (see "What stays allowed"), so no new permission is take
 MPRIS calls through is not something a user manager's unit options can express, so the limits above are the ones that
 count.
 
+### A scope for each panel
+
+The overlay starts the panels as its children and then asks the user manager over the session bus to move each one into a scope of
+its own (`StartTransientUnit`, `crates/dictate-ui/src/bin/dictate-ui/scopes.rs`), so that a panel with the text of a running
+Replace outlives a crash of the overlay. The unit needs no change for this, and the sandbox stays: mounts, system call filter,
+`NoNewPrivileges` and the empty capability sets belong to the process, not to the control group. `tests/wayland/scope.sh` runs the
+unit in a user manager of its own and compares them. For panels of an earlier overlay it lists the units
+`dictate-panel-*.scope` of the user's own manager and sends SIGTERM to those whose name has exactly the form that it gives.
+
 ### Programs started by dictate (`programs.py`)
 
 All 22 command lines of the diagnosis catalog under the daemon unit and all 10 short commands under the overlay unit

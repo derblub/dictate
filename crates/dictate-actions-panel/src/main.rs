@@ -128,8 +128,11 @@ fn copy_here(text: SecretText) -> Result<u64, String> {
 }
 
 /// On Wayland the text of a clipboard comes from the program that copied it: the process stays, without a window, until
-/// something else is copied
+/// something else is copied. The overlay ends the panels that it does not know (`scopes.rs` there) with SIGTERM; it is ignored
+/// from here on, because nothing is shown any more and the text would be gone from the clipboard
 fn offer_until_replaced() {
+    // SAFETY: sets the disposition of one signal, no handler runs
+    unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
     let Some(clipboard) = gdk::Display::default().map(|d| d.clipboard()) else { return };
     let done = glib::MainLoop::new(None, false);
     let quit = done.clone();

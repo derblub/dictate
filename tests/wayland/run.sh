@@ -13,7 +13,8 @@
 # Diagnose-Panel samt Boot-Hinweis (W4, tests/wayland/diagnose.sh), die Befehlspalette (W5, tests/wayland/palette.sh:
 # Kandidaten, Ausführen gegen die Fake-Programme, confirm, KI, Stimme ins Panel, Übergaben an die anderen Panels) und
 # die Sperre aller Panels
-# (tests/wayland/lock.sh) gegen ein falsches logind auf dem privaten System-Bus aus harness.sh, zuletzt das Abmelden aus
+# (tests/wayland/lock.sh) gegen ein falsches logind auf dem privaten System-Bus aus harness.sh, die eigenen systemd-Scopes der
+# Panels in einem privaten User-Manager (tests/wayland/scope.sh), zuletzt das Abmelden aus
 # der Palette (tests/wayland/logout.sh, beendet das verschachtelte niri).
 #
 # Isolation: tests/wayland/nested/harness.sh (eigener Laufzeitordner unter $DICTATE_TEST_ROOT/wl-run, nie die echte
@@ -359,6 +360,10 @@ source "$HERE/palette.sh"
 # --- 27.–33. Sperre (W3c, Diagnose W4, Palette W5) ----------------------------------------------------------------
 # shellcheck source=lock.sh
 source "$HERE/lock.sh"
+
+# --- S1.–S6. Panels in a scope of their own: crash, lock, shortcut, logout ------------------------------------------------
+# shellcheck source=scope.sh
+source "$HERE/scope.sh"
 
 # --- M1.–M12. Medien pausieren (F2) ----------------------------------------------------------------------------------
 # shellcheck source=media.sh

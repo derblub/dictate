@@ -82,6 +82,14 @@ pub struct Ticket {
     pub start: Start,
 }
 
+/// A panel process that this overlay has started and that still runs
+pub struct Child {
+    /// Its systemd scope ([`crate::scopes`]), also if systemd did not make it
+    pub scope: String,
+    /// It goes on without a session and shows the text of a Replace: it ends like the panels of earlier overlays
+    pub left: bool,
+}
+
 #[cfg(test)]
 impl Ticket {
     pub fn for_test(pid: u32, secret: SecretText, until: Instant, start: Start) -> Self {

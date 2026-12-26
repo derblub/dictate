@@ -246,7 +246,7 @@ impl Sessions {
                 if matches!(req, Request::Replace { .. }) && self.writers.get(&id).is_some_and(Writer::hung_up) {
                     // it gave up waiting and offers the text for Copy: written now, it could be there twice
                     info!("panel session {id}: the panel hung up before its replace began, nothing is written");
-                    self.link.gone(id, false)
+                    self.link.gave_up(id)
                 } else {
                     self.link.request(id, req)
                 }
@@ -278,9 +278,14 @@ impl Sessions {
         self.link.takes_voice()
     }
 
-    /// Is the window of the open session gone while it waits for an end ([`PanelLink::hidden`])?
-    pub fn hidden(&self) -> bool {
-        self.link.hidden()
+    /// Is the open session a palette whose window is gone (it only waits for the result of a command)?
+    pub fn palette_leaving(&self) -> bool {
+        self.link.palette_leaving()
+    }
+
+    /// Does the Replace of the open session run ([`PanelLink::replacing`])?
+    pub fn replacing(&self) -> bool {
+        self.link.replacing()
     }
 
     /// The output job of the Replace of session `id` has ended; `false`: no panel waits for it any more

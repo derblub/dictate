@@ -65,6 +65,7 @@ mod output;
 mod overlay;
 mod panel_link;
 mod primary;
+mod scopes;
 #[cfg(test)]
 mod test_dir;
 mod wl;

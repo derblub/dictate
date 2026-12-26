@@ -47,7 +47,8 @@ All notable changes to this project are documented here. The format follows
   page About does not open, the lists of microphones and models do not load, dictation cannot take a connection or follow the default microphone.
 - The text actions keep the text of Replace until it is in the window. If it is refused, stopped or the window does not get the focus back, or if the
   overlay crashes, restarts or stops answering, the panel shows the text with the reason, for Copy; before, the text was lost. It says so if the text may
-  already be in the window, and never inserts it twice. Copy then works without the overlay.
+  already be in the window, and never inserts it twice. Copy then works without the overlay. While a Replace runs, the shortcuts of the panels are
+  refused with a notice. A panel that a crashed overlay left behind closes when the session locks and when a shortcut opens another panel.
 - "Test" in the settings windows of the tools sends nothing while every use of AI is off: dictation, the text actions and the diagnosis (and the
   palette in its own window). One of them is enough for the test. The page says what holds, and `dictate-text` and dictation refuse the test of an
   older window themselves.

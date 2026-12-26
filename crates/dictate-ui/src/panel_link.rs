@@ -224,6 +224,11 @@ pub enum Effect {
     StopReplace {
         id: u64,
     },
+    /// The panel process `pid` hung up without ending its session, after it had asked for a Replace: it may go on showing the
+    /// text, and no session closes it any more
+    Left {
+        pid: u32,
+    },
     /// The Replace of connection `id` has ended: push the event
     Replaced {
         id: u64,
@@ -352,10 +357,10 @@ impl PanelLink {
         self.cur.as_ref().is_some_and(|s| s.kind == Kind::Palette && s.leaving)
     }
 
-    /// Is the window of the open session gone while it waits for an end: the result of a command, or the Replace of the text
-    /// actions? Then it is no window that a shortcut could close
-    pub fn hidden(&self) -> bool {
-        self.palette_leaving() || self.cur.as_ref().is_some_and(|s| s.replacing)
+    /// Does the Replace of the open session run? Its panel is hidden and holds the text until the end is known, so no shortcut
+    /// ends the session
+    pub fn replacing(&self) -> bool {
+        self.cur.as_ref().is_some_and(|s| s.replacing)
     }
 
     /// Is a palette session open whose window is not verified yet (and not leaving)? A recording that starts now belongs
@@ -556,6 +561,14 @@ impl PanelLink {
         out
     }
 
+    /// Connection `id` hung up before its Replace was read: nothing is written, and the panel shows the text
+    pub fn gave_up(&mut self, id: u64) -> Vec<Effect> {
+        if let Some(s) = self.cur.as_mut().filter(|s| s.id == id) {
+            s.replaced = true;
+        }
+        self.gone(id, false)
+    }
+
     /// Connection `id` was closed by the panel (`idle`: no request for `IDLE`, the server hangs it up)
     pub fn gone(&mut self, id: u64, idle: bool) -> Vec<Effect> {
         if self.current() != Some(id) {
@@ -565,6 +578,9 @@ impl PanelLink {
         if let Some(s) = self.cur.take() {
             if s.replacing {
                 out.push(Effect::StopReplace { id });
+            }
+            if s.replaced {
+                out.push(Effect::Left { pid: s.pid });
             }
             out.extend(s.released());
         }
@@ -632,6 +648,7 @@ mod tests {
                 Effect::Settings => "settings".into(),
                 Effect::Replace { text, window, .. } => format!("replace {window} {}", text.as_str()),
                 Effect::StopReplace { id } => format!("stop replace {id}"),
+                Effect::Left { pid } => format!("left {pid}"),
                 Effect::Replaced { id, outcome, reason } => format!("replaced {id} {} {reason}", outcome.as_str()),
                 Effect::StartShown { id, pid } => format!("start shown {id} {pid}"),
                 Effect::Notice { text, error } => format!("notice {} {}", if *error { "error" } else { "info" }, text.as_str()),
@@ -674,15 +691,15 @@ mod tests {
             l.request(1, Request::Read);
             l.read_done(1, Ok(text("hallo")));
             assert!(l.replace_done(1, outcome, String::new()).is_empty(), "nothing runs yet");
-            assert!(!l.hidden());
+            assert!(!l.replacing());
             l.request(1, Request::Replace { window: 7, text: text("neu") });
-            assert!(l.hidden() && !l.palette_leaving(), "a shortcut has no window to close");
+            assert!(l.replacing(), "a shortcut must not end it");
             assert_eq!(names(&l.request(1, Request::Alive)), ["reply 1 ok"]);
             assert!(l.replace_done(2, outcome, String::new()).is_empty(), "another session");
             let mut wanted = vec!["output blocked true".to_string(); usize::from(blocked)];
             wanted.push(format!("replaced 1 {} why", outcome.as_str()));
             assert_eq!(names(&l.replace_done(1, outcome, "why".into())), wanted);
-            assert!(!l.hidden() && l.is_open());
+            assert!(!l.replacing() && l.is_open());
             assert!(l.replace_done(1, outcome, String::new()).is_empty(), "only once");
         }
         // the session ended meanwhile (lock, another panel): nobody waits
@@ -693,7 +710,7 @@ mod tests {
         l.lock();
         assert!(l.replace_done(1, Outcome::Nothing, String::new()).is_empty());
         // the panel gave up waiting: it shows the text, so the job must not write it any more. After the end nothing is stopped
-        for (ended, wanted) in [(false, "stop replace 1"), (true, "output blocked false")] {
+        for (ended, wanted) in [(false, "stop replace 1"), (true, "left 100")] {
             let mut l = opened();
             l.request(1, Request::Read);
             l.read_done(1, Ok(text("hallo")));
@@ -701,8 +718,13 @@ mod tests {
             if ended {
                 l.replace_done(1, Outcome::Nothing, String::new());
             }
-            assert_eq!(names(&l.gone(1, false))[0], wanted);
+            let effects = names(&l.gone(1, false));
+            assert_eq!(effects[0], wanted);
+            assert!(effects.contains(&"left 100".to_string()), "nobody else closes the panel that shows the text");
         }
+        // a panel that never asked for a Replace closes by itself
+        assert_eq!(names(&opened().gone(1, false)), ["output blocked false"]);
+        assert!(names(&opened().gave_up(1)).contains(&"left 100".to_string()));
     }
 
     /// Review of block 9c-2b-1, N5: as the built-in panel, a Replace with an empty text queues no job

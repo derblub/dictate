@@ -16,9 +16,6 @@ ConditionEnvironment=WAYLAND_DISPLAY
 Type=simple
 ExecStart=%h/.cargo/bin/dictate-ui run
 Restart=on-failure
-# The panels are children of the overlay. One that waits for the end of a Replace keeps its text when the overlay crashes, and offers it
-# for Copy; systemd would end it together with the overlay. Without the overlay every other panel closes by itself
-KillMode=process
 RestartSec=2
 
 # The only places the overlay writes: its control socket and the caches of the libraries it draws with (shaders,

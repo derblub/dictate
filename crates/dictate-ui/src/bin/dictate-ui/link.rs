@@ -81,6 +81,8 @@ pub enum Msg {
     /// SIGTERM, SIGINT oder SIGHUP: geordnet beenden
     Quit,
     ChildExited(u32),
+    /// The panels of earlier overlays have ended (`scopes.rs`): the panel that was asked for may open
+    OpenPanel,
     TicketExpired(u32),
     WindowDeadline(u64),
     /// Medien pausieren: Zeitgeber und Ergebnisse der Bus-Aufrufe (`mpris.rs`)

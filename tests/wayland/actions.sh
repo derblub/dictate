@@ -352,6 +352,36 @@ key escape
 nested_wait 5 panel_down
 set_config '{"typing": {"output": "paste"}, "actions": {"terminal_classes": ["Alacritty", "XTerm", "xterm", "dictate-test-term"]}}' || bad "actions: config reload (paste)"
 
+# --- 26c. A shortcut of a panel while the Replace still waits: refused with a notice, or the text would be nowhere ------------
+nested_spawn busy python3 "$HERE/target.py" text dictate-test-busy "$OLD"
+nested_wait 10 has_win dictate-test-busy || bad "actions: window of the waiting Replace"
+nested_wait 5 grep -q '^selected' "$NESTED_DIR/busy.log"
+refused() { grep -c 'refused, a Replace is still running' "$UI_LOG"; }
+more_refused() { (($(refused) > $1)); }
+check "actions: panel before the waiting Replace" open_panel dictate-test-busy
+settle
+r0=$(runs) l0=$(copies)
+key r
+check "actions: a result before the waiting Replace" result_shown "$r0" "$l0"
+settle
+panel_pid=$(panel_field 'w["pid"]')
+# a modifier that is held makes the Replace wait
+echo "0 mod" >"$KEYS"
+q0=$(grep -c 'replace queued' "$UI_LOG")
+key return
+check "actions: the Replace waits for the modifier" nested_wait 5 bash -c "(( \$(grep -c 'replace queued' '$UI_LOG') > $q0 ))"
+for k in alt+i shift+alt+i alt+space; do
+    n0=$(refused)
+    key "$k"
+    check "actions: $k is refused while the Replace waits" nested_wait 3 more_refused "$n0"
+done
+check "actions: the panel's process keeps the text" kill -0 "$panel_pid"
+check "actions: no other panel opened" test "$(nmsg -j windows | grep -o '"app_id":"dictate-panel"' | wc -l)" -le 1
+check "actions: nothing is written yet" text_is busy "$OLD"
+echo 0 >"$KEYS"
+check "actions: the Replace goes on after the shortcuts" nested_wait 8 text_is busy "$REPLACED"
+check "actions: its panel ends" nested_wait 5 bash -c "! kill -0 $panel_pid 2>/dev/null"
+
 # --- 26d. The overlay hangs and then crashes while it has the text of Replace: the panel keeps it, says that it may be in the
 # window, and copies it without the overlay ------------------------------------------------------------------------------------
 nested_spawn crash python3 "$HERE/target.py" text dictate-test-crash "$OLD"

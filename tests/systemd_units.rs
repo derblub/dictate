@@ -61,19 +61,8 @@ fn hardening(name: &str) -> Vec<String> {
     service(name)
         .into_iter()
         .filter(|(k, _)| {
-            ![
-                "Type",
-                "ExecStart",
-                "KillMode",
-                "Restart",
-                "RestartSec",
-                "RestartMode",
-                "RestartForceExitStatus",
-                "TimeoutStartSec",
-                "TimeoutStopSec",
-                "Environment",
-            ]
-            .contains(&k.as_str())
+            !["Type", "ExecStart", "Restart", "RestartSec", "RestartMode", "RestartForceExitStatus", "TimeoutStartSec", "TimeoutStopSec", "Environment"]
+                .contains(&k.as_str())
         })
         .map(|(k, v)| format!("{k}={v}"))
         .collect()
@@ -248,13 +237,12 @@ fn the_overlay_closes_what_it_does_not_use_and_keeps_the_key_state() {
     assert_eq!(closed, expected.map(|p| format!("InaccessiblePaths={p}")));
 }
 
-/// A panel that waits for the end of a Replace outlives a crash of the overlay: it holds the text. No other program of dictate
-/// starts one that should.
+/// systemd ends whatever a program leaves in its control group. A panel outlives a crash of the overlay in a scope of its own
+/// (`scopes.rs`), not because its unit leaves processes behind.
 #[test]
-fn only_the_panels_outlive_their_program() {
+fn no_unit_leaves_processes_behind() {
     for unit in ["dictate", "dictate-ui", "dictate-text", "dictate-actions", "dictate-palette", "dictate-diagnose", "dictate-model-download"] {
-        let mode = service(unit).into_iter().find(|(k, _)| k == "KillMode").map(|(_, v)| v);
-        assert_eq!(mode.as_deref(), (unit == "dictate-ui").then_some("process"), "{unit}");
+        assert!(!service(unit).iter().any(|(k, _)| k == "KillMode" || k == "SendSIGKILL"), "{unit}");
     }
 }
 
