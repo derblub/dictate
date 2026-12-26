@@ -1590,3 +1590,12 @@ fn diagnose_from_the_model_resolves_without_a_probe_or_says_it_is_off() {
     }
     assert_eq!(NoTarget::DiagnosisOff.to_string(), "Diagnosis is off (Settings › Tools › Diagnosis)");
 }
+
+#[test]
+fn settings_search_finds_tools_by_current_and_former_names() {
+    for name in ["tools", "actions", "text actions", "palette", "command palette", "diagnose", "diagnosis"] {
+        let result = run(&format!("settings {name}"));
+        assert_eq!(top(&result).target_id, "tools", "{name}");
+        assert_eq!(top(&result).display, "Dictate settings › Tools");
+    }
+}

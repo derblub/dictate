@@ -1077,9 +1077,25 @@ impl<'a> Resolver<'a> {
             let score = q + k.rank + self.frec_bonus((k.intent)().name(), k.id);
             out.push(Pending { src: Source::Keyword(i), quality: q, score });
         }
-        for (i, page) in SettingsPage::ALL.iter().enumerate() {
+        for (i, page) in settings_pages() {
             let (en, de) = (format!("settings {}", page.name()), format!("einstellungen {}", page.name()));
-            let Some(q) = m.item([(en.as_str(), 1.0), (de.as_str(), 1.0)]) else { continue };
+            let aliases: &[&str] = if *page == SettingsPage::Tools {
+                &[
+                    "settings actions",
+                    "settings text actions",
+                    "settings palette",
+                    "settings command palette",
+                    "settings diagnose",
+                    "settings diagnosis",
+                    "einstellungen actions",
+                    "einstellungen palette",
+                    "einstellungen diagnose",
+                ]
+            } else {
+                &[]
+            };
+            let fields = [en.as_str(), de.as_str()].into_iter().chain(aliases.iter().copied());
+            let Some(q) = m.item(fields.map(|name| (name, 1.0))) else { continue };
             out.push(Pending { src: Source::Page(i), quality: q, score: q + self.frec_bonus("dictate_settings", page.name()) });
         }
     }
@@ -1282,7 +1298,7 @@ impl<'a> Resolver<'a> {
             for (i, k) in KEYWORDS.iter().enumerate().filter(|(_, k)| self.offers(k)) {
                 push(Source::Keyword(i), self.frec((k.intent)().name(), k.id));
             }
-            for (i, page) in SettingsPage::ALL.iter().enumerate() {
+            for (i, page) in settings_pages() {
                 push(Source::Page(i), self.frec("dictate_settings", page.name()));
             }
         }
@@ -1355,6 +1371,11 @@ fn is_confident(hits: &[Hit], typed: usize) -> bool {
     } else {
         top.quality - rival >= CONFIDENT_GAP
     }
+}
+
+/// Keep legacy page IDs on the wire, but offer only one Tools result in search and recent items.
+fn settings_pages() -> impl Iterator<Item = (usize, &'static SettingsPage)> {
+    SettingsPage::ALL.iter().enumerate().filter(|(_, page)| !matches!(page, SettingsPage::Actions | SettingsPage::Palette | SettingsPage::Diagnose))
 }
 
 #[cfg(test)]

@@ -36,7 +36,7 @@ const USAGE: &str = "dictate-model-download: completes the installed Parakeet mo
 
 Usage: dictate-model-download [--help | --version]
 
-It runs once and ends. Files, addresses and checksums are built in; the folder is ~/.local/share/dictate/models.";
+Enable automatic downloads in Settings › Model first. It runs once and ends. Files, addresses and checksums are built in; the folder is ~/.local/share/dictate/models.";
 
 /// After an exit status of 75 (`End::exit_code`)
 const AGAIN: &str = "Its unit tries again in 16 minutes; started by hand, try again in 15 minutes";
