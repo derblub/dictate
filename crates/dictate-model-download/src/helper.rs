@@ -34,8 +34,57 @@ use dictate_models::{
     self as models,
     upgrade_status::{Reporter, State},
 };
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
+
+const CONSENT: &str = ".allow-automatic-parakeet-fp32-download";
+const YES: &[u8] = b"yes\n";
+
+// Pin the catalog directory while accessing the marker, including during atomic replacement.
+fn open_root(root: &Path) -> io::Result<fs::File> {
+    OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(root)
+}
+
+/// Shared by the settings window and the sandboxed helper. Never read arbitrary file contents.
+pub fn automatic(root: &Path) -> bool {
+    let Ok(dir) = open_root(root) else { return false };
+    let path = format!("/proc/self/fd/{}/{CONSENT}", dir.as_raw_fd());
+    let Ok(file) = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) else {
+        return false;
+    };
+    if !file.metadata().is_ok_and(|m| m.is_file() && m.len() == YES.len() as u64) {
+        return false;
+    }
+    let mut bytes = Vec::new();
+    file.take(YES.len() as u64 + 1).read_to_end(&mut bytes).is_ok() && bytes == YES
+}
+
+/// Publish a complete opt-in in one rename. Removing it never touches model files.
+pub fn set_automatic(root: &Path, enabled: bool) -> io::Result<()> {
+    if enabled {
+        fs::create_dir_all(root)?;
+    }
+    let dir = open_root(root)?;
+    let root = std::path::PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+    let path = root.join(CONSENT);
+    if !enabled {
+        return match fs::remove_file(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        };
+    }
+    let part = root.join(format!("{CONSENT}.part-{}", std::process::id()));
+    let mut file = OpenOptions::new().create_new(true).write(true).mode(0o600).open(&part)?;
+    let result = file.write_all(YES).and_then(|_| file.sync_all()).and_then(|_| fs::rename(&part, path));
+    if result.is_err() {
+        let _ = fs::remove_file(part);
+    }
+    result
+}
 
 /// How the program ended, for its log and its exit code.
 #[derive(Debug, PartialEq, Eq)]
@@ -81,6 +130,9 @@ pub fn wanted() -> Result<(), &'static str> {
 
 /// Checks the pair below `root` and downloads what is missing. `progress` gets every state that the status file gets.
 pub fn run(root: &Path, cancel: &AtomicBool, progress: impl FnMut(State)) -> End {
+    if !automatic(root) {
+        return End::NotNeeded("automatic downloads are off in Settings › Model");
+    }
     let Some(model) = models::find(models::PARAKEET_INT8_ID) else { return End::NotNeeded("no Parakeet model in the catalogue") };
     if !models::is_entry_installed_in(model, root) {
         return End::NotNeeded("the Parakeet model is not installed");
@@ -124,7 +176,6 @@ mod tests {
     use crate::test_dir::TestDir;
     use dictate_models::upgrade_status::read;
     use dictate_models::verification::{write_receipt, VerifiedFile, ENCODER_ID};
-    use std::fs;
     use std::time::SystemTime;
 
     /// The int8 model as far as the check of the sizes goes; sparse files, nothing on the disk.
@@ -149,10 +200,49 @@ mod tests {
         assert!(matches!(end, End::NotNeeded(_)), "{end:?}");
     }
 
+    #[test]
+    fn automatic_download_requires_explicit_consent_even_for_an_existing_installation() {
+        let (root, dir) = installed("legacy");
+        fs::write(dir.join(".dictate-fp32-retry"), b"").unwrap();
+        let cancel = AtomicBool::new(false);
+        assert!(matches!(run(&root, &cancel, |_| ()), End::NotNeeded(_)));
+        assert_eq!(upgrade(&root, &cancel, |_| ()).unwrap(), Outcome::Deferred);
+        set_automatic(&root, true).unwrap();
+        assert_eq!(run(&root, &cancel, |_| ()), End::Deferred);
+    }
+
+    #[test]
+    fn only_a_regular_file_with_exact_consent_enables_downloads() {
+        let root = TestDir::new("opt-in");
+        let marker = root.join(CONSENT);
+        assert!(!automatic(&root));
+        for content in ["", "no!\n", "yes\nextra"] {
+            fs::write(&marker, content).unwrap();
+            assert!(!automatic(&root));
+        }
+        let other = root.join("other");
+        fs::rename(&marker, &other).unwrap();
+        fs::write(&other, YES).unwrap();
+        std::os::unix::fs::symlink(&other, &marker).unwrap();
+        assert!(!automatic(&root));
+        set_automatic(&root, true).unwrap();
+        assert!(automatic(&root));
+        assert!(models::installed_in(&root).is_empty());
+        let link = root.join("linked-models");
+        std::os::unix::fs::symlink(&*root, &link).unwrap();
+        assert!(!automatic(&link));
+        assert!(set_automatic(&link, false).is_err());
+        assert!(automatic(&root));
+        set_automatic(&root, false).unwrap();
+        assert!(!automatic(&root));
+        assert_eq!(fs::read(other).unwrap(), YES);
+    }
+
     /// Offline: a verified pair ends the program before any connection.
     #[test]
     fn a_verified_pair_is_ready_without_the_network() {
         let (root, dir) = installed("helper-ready");
+        set_automatic(&root, true).unwrap();
         let records = models::FP32_ENCODER
             .iter()
             .map(|file| {
@@ -172,6 +262,7 @@ mod tests {
     #[test]
     fn a_recent_failure_defers_without_the_network() {
         let (root, dir) = installed("helper-deferred");
+        set_automatic(&root, true).unwrap();
         fs::write(dir.join(".dictate-fp32-retry"), b"").unwrap();
         assert_eq!(run(&root, &AtomicBool::new(false), |_| ()), End::Deferred);
         assert_eq!(read(&dir, SystemTime::now()), Some(State::Deferred));
@@ -201,6 +292,7 @@ mod tests {
     #[test]
     fn a_stop_leaves_int8_and_no_retry_delay() {
         let (root, dir) = installed("helper-stop");
+        set_automatic(&root, true).unwrap();
         let cancel = AtomicBool::new(false);
         let end = run(&root, &cancel, |state| {
             // Before the first connection: the pair is only looked for once this has returned.

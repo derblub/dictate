@@ -207,8 +207,23 @@ pub enum ScreenshotMode {
 }
 
 /// Seiten von `dictate-settings --page` (`palette::intent::SettingsPage::NAMES`)
-pub const SETTINGS_PAGES: [&str; 14] =
-    ["general", "audio", "model", "recognition", "overlay", "voice", "vocabulary", "profiles", "ai", "actions", "palette", "diagnose", "history", "about"];
+pub const SETTINGS_PAGES: [&str; 15] = [
+    "general",
+    "audio",
+    "model",
+    "recognition",
+    "overlay",
+    "voice",
+    "vocabulary",
+    "profiles",
+    "ai",
+    "tools",
+    "actions",
+    "palette",
+    "diagnose",
+    "history",
+    "about",
+];
 /// Profile der Diagnose (`palette::intent::DiagProfile::NAMES`); die Menge steht in `dictate-socket`, wo das Overlay sie
 /// ebenfalls prüft (gleiche Prüfung, Durchsicht von 10c-1, N2)
 pub use dictate_socket::panel::DIAG_PROFILES;

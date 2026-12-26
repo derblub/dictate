@@ -41,7 +41,34 @@ for name, size in files:
 PY
 vad_before=$(sha256sum "$models/ggml-silero-v5.1.2.bin" | cut -d' ' -f1)
 
+# Existing config without a download preference. Only the marker in this private model folder counts.
+mkdir -p "$XDG_CONFIG_HOME/dictate"
+printf 'language = "en"\n' > "$XDG_CONFIG_HOME/dictate/config.toml"
+consent=$models/.allow-automatic-parakeet-fp32-download
+if gui_start -- "$BIN" --page model; then
+  gui_reveal model.automatic
+  gscroll 5
+  gshot "$LOGS/model-off.png"
+  gclick_id model.automatic
+  gui_waitfor '[[ -f $consent ]]' 3
+  check "first click opts in" "$(cat "$consent")" yes
+fi
+gui_stop
+
 if gui_start MOCK_MODELS_REAL=1 -- "$BIN" --page model; then
+  gui_reveal model.automatic
+  gscroll 5
+  gshot "$LOGS/model-on.png"
+  gclick_id model.automatic
+  gui_waitfor '[[ ! -e $consent ]]' 3
+  check "reopening reads the opt-in and a click turns it off" "$([[ ! -e $consent ]] && echo off)" off
+  mkdir "$consent" || exit 1
+  gclick_id model.automatic
+  gui_target field.error
+  rmdir "$consent" || exit 1
+  gclick_id model.automatic
+  gui_waitfor '[[ -f $consent ]]' 3
+  check "a failed write left the switch off" "$(cat "$consent")" yes
   # Die Selbstprüfung (Silero sofort, Parakeet 670 MB aus Nullen) braucht einen Moment
   gui_waitfor '[[ -n $(gui_spot model.download.silero-v5.1.2) ]]' 15
   gui_reveal model.download.silero-v5.1.2

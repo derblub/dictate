@@ -225,6 +225,7 @@ fn use_chip(file: &str, active: bool, onnx: bool) -> UseChip {
 #[derive(Debug, PartialEq, Eq)]
 enum RowAction {
     Installed,
+    DownloadFp32,
     Download,
     /// Die Datei ist da, passt aber nicht zur Prüfsumme des Katalogs: derselbe Download wie bei einer fehlenden Datei,
     /// er ersetzt sie erst nach bestandener Prüfung (`downloads::download_file`: `.part`, dann umbenennen), gelöscht wird
@@ -240,7 +241,7 @@ enum RowAction {
 }
 
 /// `status`: der Prüfstand der vorhandenen Datei (`verification_status`); nur bei `have` von Belang.
-fn row_action(item: &CatalogItem, have: bool, onnx: bool, status: &str) -> RowAction {
+fn row_action(item: &CatalogItem, have: bool, onnx: bool, status: &str, missing_fp32: bool) -> RowAction {
     // Zuerst die Engine: ein vorhandenes Modell, das diese Fassung nicht ausführen kann, ist nicht „Installed“ (die Liste
     // „Installed“ darüber sagt dasselbe)
     if let Some(reason) = item.spec.and_then(|entry| models::engine_unavailable(entry.engine, onnx)) {
@@ -251,6 +252,8 @@ fn row_action(item: &CatalogItem, have: bool, onnx: bool, status: &str) -> RowAc
         } else {
             RowAction::FailedVerification
         }
+    } else if have && missing_fp32 {
+        RowAction::DownloadFp32
     } else if have {
         RowAction::Installed
     } else if item.has_checksum() {
@@ -452,6 +455,23 @@ fn default_model_banner(app: &mut App, ui: &mut Ui) {
     ui.add_space(24.0);
 }
 
+fn automatic_download(app: &mut App, ui: &mut Ui) {
+    use dictate_model_download::helper;
+    let hint = "At startup, add the more accurate encoder (2.3 GiB) to an installed Parakeet model on systems with at least 16 GiB of RAM. Changes are saved immediately. Turning this off keeps installed files and lets current downloads finish.";
+    let error = app.automatic_download_error.then_some("Could not save this setting. Check the permissions of the models folder.");
+    field(ui, "Download the larger model automatically", Some(hint), error, |ui, _| {
+        let response = toggle_chip(ui, &mut app.automatic_download, "On", "Off");
+        layout_log::note(ui, || "model.automatic".into(), &response);
+        if response.clicked() {
+            let root = models::models_dir();
+            let requested = app.automatic_download;
+            let result = helper::set_automatic(&root, requested);
+            app.automatic_download = helper::automatic(&root);
+            app.automatic_download_error = result.is_err() || app.automatic_download != requested;
+        }
+    });
+}
+
 pub fn show(app: &mut App, ui: &mut Ui) {
     page_header(ui, "Model", "Which recognition model runs, and how long it stays in memory.");
     if let Some(engine) = app.daemon_engine.clone() {
@@ -497,6 +517,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             },
         );
     });
+
+    group(ui, "Automatic downloads", |ui| automatic_download(app, ui));
 
     group(ui, "Installed", |ui| {
         if app.installed.is_empty() {
@@ -574,7 +596,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 Some(target) if have => verification_status(&downloads::models_dir().join(target), &app.verify),
                 _ => "Not installed",
             };
-            let action = row_action(c, have, models::onnx_available(), status);
+            let missing_fp32 =
+                have && c.spec.is_some_and(CatalogEntry::includes_fp32) && models::verification::encoder_records(&models::parakeet_int8_path()).is_none();
+            let action = row_action(c, have, models::onnx_available(), status, missing_fp32);
             ui.horizontal(|ui| {
                 let details_width = (ui.available_width() - 208.0).clamp(240.0, 570.0);
                 cell(ui, egui::vec2(details_width, 56.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
@@ -586,7 +610,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                             ui.label(small("Waiting for another download…"));
                         }
                         Some(DlState::Deferred) => {
-                            ui.label(small("int8 installed. A start of dictate at least 15 minutes from now can retry fp32."));
+                            ui.label(small("int8 installed. Try downloading fp32 again in 15 minutes."));
                         }
                         Some(DlState::Failed(m)) => {
                             ui.add(egui::Label::new(text(m.clone(), Size::Small, egui::FontFamily::Proportional, th().error)).wrap());
@@ -632,8 +656,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                             RowAction::Installed => {
                                 chip(ui, "Installed", true);
                             }
-                            RowAction::Download | RowAction::Redownload => {
-                                let label = if action == RowAction::Redownload { "Download again" } else { "Download" };
+                            RowAction::Download | RowAction::Redownload | RowAction::DownloadFp32 => {
+                                let label = match action {
+                                    RowAction::Redownload => "Download again",
+                                    RowAction::DownloadFp32 => "Download fp32",
+                                    _ => "Download",
+                                };
                                 let button = secondary_button(ui, label);
                                 layout_log::note(ui, || format!("model.download.{}", c.id), &button);
                                 if button.clicked() {
@@ -726,22 +754,24 @@ mod tests {
     fn parakeet_is_offered_only_in_a_build_that_can_run_it() {
         let parakeet = item("parakeet-tdt-0.6b-v3-int8");
         // Ohne ONNX: kein Download, auch wenn die Prüfsummen stimmen
-        assert_eq!(row_action(&parakeet, false, false, "Not installed"), RowAction::Unavailable(models::NO_ONNX));
-        assert_eq!(row_action(&parakeet, false, true, "Not installed"), RowAction::Download);
+        assert_eq!(row_action(&parakeet, false, false, "Not installed", false), RowAction::Unavailable(models::NO_ONNX));
+        assert_eq!(row_action(&parakeet, false, true, "Not installed", false), RowAction::Download);
         // Whisper und VAD hängen nie an ONNX
         for id in ["large-v3-turbo-q5_0", "silero-v5.1.2"] {
-            assert_eq!(row_action(&item(id), false, false, "Not installed"), RowAction::Download, "{id}");
+            assert_eq!(row_action(&item(id), false, false, "Not installed", false), RowAction::Download, "{id}");
         }
-        // Mit ONNX bleibt, was schon da ist, „Installed“ (es zu löschen ist nicht Sache dieser Seite)
-        assert_eq!(row_action(&parakeet, true, true, "Verified"), RowAction::Installed);
+        // The manual upgrade is available independently of the automatic download preference.
+        assert_eq!(row_action(&parakeet, true, true, "Verified", true), RowAction::DownloadFp32);
+        assert_eq!(row_action(&parakeet, true, false, "Verified", true), RowAction::Unavailable(models::NO_ONNX));
+        assert_eq!(row_action(&parakeet, true, true, "Verified", false), RowAction::Installed);
         // Ohne ONNX ist es nicht „Installed“, sondern nicht verfügbar, mit demselben Grund wie in der Liste darüber und in
         // der Modellauswahl, auch wenn zugleich die Prüfsumme nicht stimmt
         for status in ["Verified", "Unverified", "Verifying…", CHECKSUM_MISMATCH] {
-            assert_eq!(row_action(&parakeet, true, false, status), RowAction::Unavailable(models::NO_ONNX), "{status}");
+            assert_eq!(row_action(&parakeet, true, false, status, false), RowAction::Unavailable(models::NO_ONNX), "{status}");
         }
         // Ohne Prüfsumme gibt es keinen Knopf
         let unchecked = CatalogItem { sha256: String::new(), spec: None, ..item("silero-v5.1.2") };
-        assert_eq!(row_action(&unchecked, false, true, "Not installed"), RowAction::None);
+        assert_eq!(row_action(&unchecked, false, true, "Not installed", false), RowAction::None);
     }
 
     #[test]
@@ -750,20 +780,20 @@ mod tests {
         for onnx in [false, true] {
             // Ein Nachweis oder eine laufende Prüfung ändert nichts an „Installed“
             for status in ["Verified", "Unverified", "Verifying…"] {
-                assert_eq!(row_action(&vad, true, onnx, status), RowAction::Installed, "{status}");
+                assert_eq!(row_action(&vad, true, onnx, status, false), RowAction::Installed, "{status}");
             }
             // Eine Datei, die nicht zur Prüfsumme passt: derselbe Download wie bei einer fehlenden Datei
-            assert_eq!(row_action(&vad, true, onnx, CHECKSUM_MISMATCH), RowAction::Redownload);
-            assert_eq!(row_action(&item("large-v3-turbo-q5_0"), true, onnx, CHECKSUM_MISMATCH), RowAction::Redownload);
+            assert_eq!(row_action(&vad, true, onnx, CHECKSUM_MISMATCH, false), RowAction::Redownload);
+            assert_eq!(row_action(&item("large-v3-turbo-q5_0"), true, onnx, CHECKSUM_MISMATCH, false), RowAction::Redownload);
         }
         assert!(failed_verification_note(&RowAction::Redownload).starts_with("Failed verification"));
         // Ein Ordner aus mehreren Dateien wird nicht ersetzt (der Download verweigert einen vorhandenen): nur der Hinweis
         let parakeet = item("parakeet-tdt-0.6b-v3-int8");
-        assert_eq!(row_action(&parakeet, true, true, CHECKSUM_MISMATCH), RowAction::FailedVerification);
+        assert_eq!(row_action(&parakeet, true, true, CHECKSUM_MISMATCH, false), RowAction::FailedVerification);
         assert!(failed_verification_note(&RowAction::FailedVerification).contains("Move or remove the folder"));
         // Ohne Prüfsumme im Katalog ließe sich nichts herunterladen
         let unchecked = CatalogItem { sha256: String::new(), spec: None, ..item("silero-v5.1.2") };
-        assert_eq!(row_action(&unchecked, true, true, CHECKSUM_MISMATCH), RowAction::FailedVerification);
+        assert_eq!(row_action(&unchecked, true, true, CHECKSUM_MISMATCH, false), RowAction::FailedVerification);
     }
 
     #[test]

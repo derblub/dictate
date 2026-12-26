@@ -7,6 +7,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Settings › Model now lets you opt into automatic Parakeet fp32 downloads (2.3 GiB). The default is off,
+  including for existing installations. You can still download fp32 manually and use installed models.
+- The command palette finds Settings › Tools by its name and by Text actions, Command palette and Diagnosis.
+
 - Development tool for recording the speech test sentences on a phone: a small Android app under
   `android/testrecorder/` and its receiver `tests/speech/recorder_server.py`, reached through `tailscale serve`
   (see `android/testrecorder/README.md`). Not part of the installed programs.

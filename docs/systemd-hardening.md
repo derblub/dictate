@@ -153,7 +153,8 @@ same test binary) pass under the options of both units (`tests/systemd/under-uni
 
 **`dictate-model-download.service`** (phase 1, block 11c) completes an installed Parakeet model with the fp32 encoder and ends
 (`Type=oneshot`). It has no socket and no `[Install]` section: `dictate.service` pulls it in (`Wants=`, without `After=`), and it
-ends with it (`PartOf=`). The program takes no argument, reads no configuration and no key; files, addresses and checksums are
+ends with it (`PartOf=`). The program checks for explicit consent in `.allow-automatic-parakeet-fp32-download` in the models folder
+before starting work. It takes no argument and reads no TOML files or keys. Files, addresses and checksums are
 compiled in. It has the options of `dictate-text`, with these differences:
 
 - `ProtectHome=tmpfs` instead of `read-only`: the home directory and `/run/user` are empty, with the program itself

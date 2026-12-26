@@ -793,22 +793,22 @@ dictate checks `memory.max` (v2) or `memory.limit_in_bytes` (v1) for the process
 the standard mounts. If RAM is unknown or below the threshold, dictate uses int8.
 The catalog keeps the int8 base installed and adds 2.3 GiB for fp32 (about 3.15 GB total).
 
-Existing installations can dictate with int8 immediately. If the verification record of the two fp32 files is missing or
-out of date, a separate program, `dictate-model-download`, checks or downloads them. Its unit
-`dictate-model-download.service` starts together with `dictate.service`; you do not enable it
-(with systemd older than 256 only if `XDG_DATA_HOME` is not set; otherwise run the program by hand). Dictation itself has no
-network code and never waits for the download: it starts with int8 if the program is missing, fails or is still busy. Once
-both files pass SHA-256 verification, restart the daemon to use fp32. From then on nothing connects to the network any more.
-**Settings › Model** shows progress, installed size and the active encoder, or says that no download is running (for a daemon
-started by hand, or without the unit). In that case run `dictate-model-download` in a terminal; it shows its progress, takes no
-arguments and ends when it is done. If another installer is working, it waits for it. A stopped download leaves no unfinished
-file behind, and the next start goes on with the file that was not complete, from its beginning. If a try ends before anything
-was transferred (no network yet at login, or less than 1 GiB would stay free on the disk), the unit tries again by itself every
-16 minutes. To stay with int8 and keep the program from connecting at all, run
-`systemctl --user mask --now dictate-model-download.service` (`unmask` takes it back; if you copied the units to
-`~/.config/systemd/user/` yourself, delete that unit there instead and run `systemctl --user daemon-reload`). A Parakeet download that you start in Settings
-still fetches both encoders on such a system. After a transfer that broke off or a checksum failure it tries again on a start of dictate at least 15 minutes
-later, so it never fetches 2.3 GiB over and over; `journalctl --user -u dictate-model-download` has the reason.
+**Automatic downloads are off by default**, including on existing installations. To add fp32 once, go to
+**Settings › Model › Download** and click **Download fp32** next to the installed Parakeet model. On eligible systems
+a new Parakeet download from the catalog includes both encoders. Restart dictate to use the verified files.
+
+To let dictate fetch missing fp32 files on startup, turn on **Download the larger model automatically** under
+**Settings › Model**. The switch takes effect immediately for future runs. Turning it off leaves installed files and
+any transfer in progress alone. The switch stores just `yes` followed by a newline in
+`$XDG_DATA_HOME/dictate/models/.allow-automatic-parakeet-fp32-download` (by default under
+`~/.local/share/dictate/models/`). A missing or invalid file means off. There is no entry in `config.toml`.
+
+The separate `dictate-model-download.service` starts with `dictate.service`. It checks that switch before doing
+any work, as does running `dictate-model-download` by hand. With systemd older than 256 and a custom
+`XDG_DATA_HOME`, use the button in Settings. Dictation starts with int8 while the download runs.
+**Settings › Model** shows progress. After a network or disk space error before the transfer starts, the service
+tries again in 16 minutes. After an interrupted transfer or a checksum failure, try again after 15 minutes.
+See `journalctl --user -u dictate-model-download` for details.
 
 If the fp32 encoder fails to load or warm up, dictate uses int8 until restart. If the process dies during fp32
 startup, a restart within ten minutes uses int8. Settings also shows when another process is starting fp32 or the
@@ -869,6 +869,9 @@ when measuring Whisper (`dictate bench` always disables automatic fallback so it
 Settings live in `~/.config/dictate/config.toml` and are easiest to change in the settings window (`dictate-settings`,
 `Mod+Ctrl+Shift+E`), which writes only values that differ from the defaults. Every key is optional, unknown keys are an
 error; the full list with defaults is in `crates/dictate-config/src/lib.rs`.
+
+In the command palette, search for `settings tools`, `settings text actions`, `settings command palette` or
+`settings diagnosis` to open **Tools**.
 
 The settings window has one page per area:
 
@@ -1152,7 +1155,7 @@ package and version you run (`dictate --version`).
 - Speech recognition is local with both engines, Whisper and Parakeet. By default the microphone is open only while dictate is listening. The optional
   [lead-in](#lead-in-keep-the-microphone-open) (`features.preroll`, off by default) keeps it open all the time.
 - dictate itself uses the network only for things you set up: requests to the AI server you configure, the model
-  downloads you start in Settings (from Hugging Face), the fp32 encoder that completes an installed Parakeet model on a
+  downloads you start in Settings (from Hugging Face), the optional automatic download of the fp32 encoder for an installed Parakeet model on a
   system with at least 16 GiB of memory (also from Hugging Face, `dictate-model-download`) and the ping targets you list for the diagnosis. There is no
   telemetry and no update check.
 - The default AI server is a local Ollama; a cloud provider is used only if you choose one, with your own key.

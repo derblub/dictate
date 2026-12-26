@@ -42,7 +42,7 @@ use std::time::{Duration, Instant, SystemTime};
 /// How long a helper may take to show up before the daemon says that there is none.
 const GRACE: Duration = Duration::from_secs(10);
 const NO_HELPER: &str =
-    "Keeping the Parakeet int8 encoder: no fp32 download is running. To get fp32 (2.3 GiB), run dictate-model-download, then restart dictate.";
+    "Keeping the Parakeet int8 encoder: no fp32 download is running. To get fp32 (2.3 GiB), click Download fp32 in Settings › Model, then restart dictate.";
 
 pub(super) struct Upgrade {
     dir: PathBuf,
@@ -139,7 +139,7 @@ mod tests {
         assert!(lines.recv().is_err(), "one line");
         wait("the note in the settings window", || upgrade.status()["label"] == NO_HELPER);
         assert_eq!(upgrade.status()["running"], false);
-        assert!(NO_HELPER.contains("int8") && NO_HELPER.contains("run dictate-model-download"));
+        assert!(NO_HELPER.contains("int8") && NO_HELPER.contains("Download fp32"));
     }
 
     #[test]
