@@ -12,7 +12,7 @@
 # org.dictate.FakeMpris.NAME): SetStatus(s) wie ein Nutzer, der ihn selbst startet oder pausiert; Vanish() gibt den
 # Namen ab und beendet den Prozess wie ein geschlossenes Programm. Ein ganz hängender Player ist ein Prozess unter SIGSTOP;
 # mit FAKE_MPRIS_HANG=pause beantwortet er Pause nie (und pausiert nicht), alles andere wie sonst.
-import os, sys
+import os, signal, sys
 from gi.repository import Gio, GLib
 
 name, status = sys.argv[1], sys.argv[2]
@@ -42,6 +42,13 @@ def note(line):
         f.write("%s %s\n" % (name, line))
 
 
+def release_key():
+    # M7: let go of the fake hold key exactly when the player starts hanging.
+    with open(os.environ["FAKE_MPRIS_KEYS"], "w") as keys:
+        keys.write("0\n")
+    note("released")
+
+
 def changed():
     conn_ref["c"].emit_signal(None, PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged",
                               GLib.Variant("(sa{sv}as)", ("org.mpris.MediaPlayer2.Player", {"PlaybackStatus": GLib.Variant("s", status)}, [])))
@@ -52,6 +59,7 @@ def call(conn, sender, path, iface, method, params, inv):
     if iface == "org.mpris.MediaPlayer2.Player" and method in ("Pause", "Play", "Stop"):
         note(method)
         if method == "Pause" and os.environ.get("FAKE_MPRIS_HANG") == "pause":
+            release_key()
             return  # keine Antwort, der Aufruf bleibt offen
         status = {"Pause": "Paused", "Play": "Playing", "Stop": "Stopped"}[method]
         if method == "Pause" and os.environ.get("FAKE_MPRIS_HANG") == "reply":
@@ -76,6 +84,9 @@ def get(conn, sender, path, iface, prop):
     if iface == "org.mpris.MediaPlayer2.Player":
         note("get " + prop)
         if prop == "PlaybackStatus":
+            if os.environ.get("FAKE_MPRIS_HANG") == "status":
+                release_key()
+                os.kill(os.getpid(), signal.SIGSTOP)
             return GLib.Variant("s", status)
         return GLib.Variant("a{sv}", {"xesam:title": GLib.Variant("s", "qq-secret-title")})
     return GLib.Variant("s", "fake")

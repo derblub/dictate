@@ -163,9 +163,11 @@ impl Mpris {
                     let tx = self.tx.clone();
                     let pending = self.pending.clone();
                     glib::spawn_future_local(async move {
+                        debug!("media: pause check started");
                         if glib::future_with_timeout(DEADLINE, pause_playing(pending)).await.is_err() {
                             debug!("media: pausing hit the deadline");
                         }
+                        debug!("media: pause check finished");
                         let _ = tx.send_blocking(Msg::Media(MediaMsg::Paused));
                     });
                 }
