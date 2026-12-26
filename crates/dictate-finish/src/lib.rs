@@ -207,9 +207,8 @@ pub fn process(opts: &FinishOptions, raw: &str, app: Option<&str>, last_typed: O
     // 3. Vokabular; ein Schlüssel mit Zahlwörtern, `ß` in der Schweiz oder einer Schreibweise der Listen passt auch in
     //    der Form, die die Stufen davor schreiben
     if opts.vocabulary && !opts.replacements.is_empty() {
-        let (added, dropped) = stage_keys(opts.replacements, numbers, lang);
-        let own = opts.replacements.iter().filter(|(k, _)| !dropped.contains(k));
-        text = vocabulary::replace(&text, own.chain(added.iter().map(|(k, v)| (k, *v))));
+        let added = stage_keys(opts.replacements, numbers, lang);
+        text = vocabulary::replace(&text, opts.replacements.iter().chain(added.iter().map(|(k, v)| (k, *v))));
     }
     // 4. Profil
     if let Some(p) = prof {
@@ -245,32 +244,21 @@ fn number_mode(opts: &FinishOptions, lang: Lang) -> Option<numbers::Mode> {
     }
 }
 
-/// Vocabulary keys as the stages before the vocabulary write them, where that differs (`Ubuntu vierundzwanzig` →
-/// `Ubuntu 24`, `Straße` → `Strasse` in Switzerland, `E Mail` → `E-Mail`): the keys to add with their replacement, and
-/// the keys the spelling stage makes useless (the text no longer holds their form, `Straße` in Switzerland), which are
-/// replaced instead of doubled. Without the added keys a key the user wrote the way it is spoken would never match
-/// again, and the built-in stages would win over the user. When the written form is a key of its own, that key wins.
-fn stage_keys(
-    replacements: &BTreeMap<String, String>,
-    mode: Option<numbers::Mode>,
-    lang: Lang,
-) -> (Vec<(String, &String)>, std::collections::BTreeSet<&String>) {
+/// Add the written forms of spoken keys after explicit keys. Keep the originals:
+/// some spellings depend on the recognizer's capitalization or the surrounding words.
+fn stage_keys(replacements: &BTreeMap<String, String>, mode: Option<numbers::Mode>, lang: Lang) -> Vec<(String, &String)> {
     let mut added = Vec::new();
-    let mut dropped = std::collections::BTreeSet::new();
     for (k, v) in replacements {
         let numbered: String = match mode {
             Some(mode) => numbers::rewrite(k, lang.region, mode, rules::Rules::default()).chars().filter(|&c| c != KEEP).collect(),
             None => k.clone(),
         };
-        let written: String = spelling::apply(&numbered, lang).chars().filter(|&c| c != KEEP).collect();
-        if written != numbered {
-            dropped.insert(k);
-        }
+        let written: String = spelling::vocabulary_form(&numbered, lang).chars().filter(|&c| c != KEEP).collect();
         if written != *k && !replacements.contains_key(&written) {
             added.push((written, v));
         }
     }
-    (added, dropped)
+    added
 }
 
 /// Befehlstabelle für `{"cmd":"commands"}`.
@@ -451,5 +439,16 @@ mod tests {
         // Without commands a mark the stage wrote stays, nothing else is touched
         let numbers_only = options(&replacements, false, "de");
         assert_eq!(process(&numbers_only, "  am zweiten Mai  ", None, None, None).text, "am 2. Mai");
+    }
+
+    #[test]
+    fn regression_saint_abbreviation_keeps_user_priority() {
+        for key in ["st gallen", "St Gallen"] {
+            let replacements = BTreeMap::from([(key.to_owned(), "SG".to_owned())]);
+            let opts = options(&replacements, false, "de");
+            for raw in ["St Gallen", "st gallen"] {
+                assert_eq!(process(&opts, raw, None, None, None).text, "SG");
+            }
+        }
     }
 }

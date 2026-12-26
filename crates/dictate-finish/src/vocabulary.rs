@@ -30,6 +30,7 @@
 //! Leerzeichen in der Quelle passt auf beliebigen Leerraum im Text. Längere Quellen gewinnen vor kürzeren.
 
 use crate::KEEP;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// End of `s` with at most `max` characters, starting at a word boundary (the whole string if it is short enough).
 ///
@@ -52,7 +53,9 @@ pub fn tail_chars(s: &str, max: usize) -> String {
 pub const PROMPT_MAX_CHARS: usize = 200;
 
 fn eq_ci(a: char, b: char) -> bool {
-    a == b || a.to_lowercase().eq(b.to_lowercase())
+    // Lowercasing a single capital sigma loses the distinction between its two lowercase forms.
+    let fold = |c: char| if c == 'ς' { 'σ' } else { c };
+    a == b || fold(a).to_lowercase().eq(fold(b).to_lowercase())
 }
 
 /// Wortzeichen für die Grenzprüfung (Buchstaben und Ziffern aller Schriften, auch Umlaute).
@@ -93,26 +96,41 @@ fn match_len(text: &[char], i: usize, pat: &[char]) -> Option<usize> {
 
 /// Wendet die Ersetzungen an.
 pub fn replace<'a>(text: &str, replacements: impl IntoIterator<Item = (&'a String, &'a String)>) -> String {
-    let mut rules: Vec<(Vec<char>, &str)> =
+    let rules: Vec<(Vec<char>, &str)> =
         replacements.into_iter().map(|(k, v)| (k.trim().chars().collect::<Vec<_>>(), v.as_str())).filter(|(k, _)| !k.is_empty()).collect();
     if rules.is_empty() {
         return text.to_string();
     }
-    rules.sort_by_key(|(k, _)| std::cmp::Reverse(k.len()));
+    // Index whole clusters by character offset, just like match_len. A combining mark
+    // neither starts a word nor ends the word it belongs to.
+    let mut boundary = vec![false; text.chars().count() + 1];
+    let mut word = Vec::with_capacity(boundary.len());
+    let mut at = 0;
+    boundary[0] = true;
+    for cluster in text.graphemes(true) {
+        let count = cluster.chars().count();
+        word.extend(std::iter::repeat_n(cluster.chars().any(is_word), count));
+        at += count;
+        boundary[at] = true;
+    }
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     while i < chars.len() {
         // Grenzen ohne [`KEEP`]: `1` in `KEEP 1 KEEP 3` steht mitten im Wort
-        let at_start = !chars[..i].iter().rev().find(|c| **c != KEEP).is_some_and(|c| is_word(*c));
+        let at_start = boundary[i] && !chars[..i].iter().rposition(|c| *c != KEEP).is_some_and(|j| word[j]);
         let hit = at_start
             .then(|| {
-                rules.iter().find_map(|(pat, rep)| {
-                    let n = match_len(&chars, i, pat)?;
-                    let at_end = !chars[i + n..].iter().find(|c| **c != KEEP).is_some_and(|c| is_word(*c));
-                    // Quelle, die selbst mit einem Nicht-Wortzeichen endet („C++“), braucht keine Grenze danach
-                    (at_end || !is_word(pat[pat.len() - 1])).then_some((n, *rep))
-                })
+                rules
+                    .iter()
+                    .filter_map(|(pat, rep)| {
+                        let n = match_len(&chars, i, pat)?;
+                        let at_end = !chars[i + n..].iter().position(|c| *c != KEEP).is_some_and(|j| word[i + n + j]);
+                        // Quelle, die selbst mit einem Nicht-Wortzeichen endet („C++“), braucht keine Grenze danach
+                        (boundary[i + n] && (at_end || !word[i + n - 1])).then_some((n, *rep))
+                    })
+                    // Prefer the longest consumed text. Equal lengths keep explicit keys ahead of aliases.
+                    .min_by_key(|(n, _)| std::cmp::Reverse(*n))
             })
             .flatten();
         match hit {
@@ -225,5 +243,23 @@ mod tests {
         let p = prompt_base(true, "", true, &long);
         assert!(p.starts_with(COMMAND_PROMPT) && p.chars().count() <= COMMAND_PROMPT.chars().count() + 1 + PROMPT_MAX_CHARS, "{}", p.len());
         assert_eq!(p, format!("{COMMAND_PROMPT} {}", prompt_base(false, "", true, &long)));
+    }
+
+    #[test]
+    fn regression_combining_marks_stay_with_their_base() {
+        let text = "Cafe\u{301} Café";
+        assert_eq!(rep(text, &[("Cafe", "Bistro")]), text);
+        let joined = "Cafe\u{301}bar";
+        assert_eq!(rep(joined, &[("bar", "X"), ("Cafe\u{301}", "Y")]), joined);
+    }
+
+    #[test]
+    fn regression_longest_match_counts_actual_input() {
+        assert_eq!(rep("A B C", &[("A    B", "short"), ("A B C", "long")]), "long");
+    }
+
+    #[test]
+    fn regression_sigma_at_word_end() {
+        assert_eq!(rep("ΚΌΣΜΟΣ", &[("κόσμος", "world")]), "world");
     }
 }
