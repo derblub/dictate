@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Dictate Text Action Settings
+GenericName=Text action settings
+Comment=Configure explaining, translating and rephrasing selected text
+Exec=dictate-actions settings
+Icon=dictate
+Terminal=false
+Categories=Settings;
+Keywords=selection;translate;explain;dictation;

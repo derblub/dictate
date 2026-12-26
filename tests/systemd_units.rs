@@ -262,8 +262,8 @@ fn only_the_panels_outlive_their_program() {
 /// `RuntimeDirectory=` is.
 #[test]
 fn every_unit_names_what_it_needs_in_run() {
-    let resolver = ["-/run/systemd/resolve", "-/run/NetworkManager", "-/run/resolvconf", "-/run/avahi-daemon"];
-    let tools = [resolver.as_slice(), &["-/run/media"]].concat();
+    let resolver = ["-/run/systemd/resolve", "-/run/NetworkManager", "-/run/resolvconf"];
+    let tools = [resolver.as_slice(), &["-/run/avahi-daemon", "-/run/media"]].concat();
     for (unit, expected) in [
         ("dictate", vec!["%t", "-/run/media"]),
         ("dictate-ui", vec!["%t", "/run/dbus", "/run/systemd/system"]),
@@ -335,7 +335,16 @@ fn unit_section(name: &str) -> Vec<String> {
 fn the_model_download_is_the_baseline_without_a_home_directory() {
     let mut expected = baseline();
     expected.retain(|l| {
-        !["ProcSubset=pid", "MemoryMax=256M", "InaccessiblePaths=-%t", "InaccessiblePaths=-%S/dictate", "BindReadOnlyPaths=-/run/media"].contains(&l.as_str())
+        ![
+            "ProcSubset=pid",
+            "MemoryMax=256M",
+            "InaccessiblePaths=-%t",
+            "InaccessiblePaths=-%S/dictate",
+            // no key file on a drive, and no server with a name in .local
+            "BindReadOnlyPaths=-/run/media",
+            "BindReadOnlyPaths=-/run/avahi-daemon",
+        ]
+        .contains(&l.as_str())
     });
     let at = expected.iter().position(|l| l == "ProtectHome=read-only").unwrap();
     expected.splice(

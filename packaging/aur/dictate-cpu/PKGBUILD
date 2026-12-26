@@ -17,7 +17,6 @@ depends=(
   'cairo'
   'glib2'
   'glibc'
-  'graphene'
   'gtk4'
   'gtk4-layer-shell'
   'hicolor-icon-theme'
@@ -37,20 +36,27 @@ makedepends=(
   'cmake'
 )
 optdepends=(
-  'noctalia: colors from the desktop palette and clipboard history in the command palette'
-  'rofi-emoji: emoji picker in the command palette'
-  'playerctl: media controls in the command palette'
-  'docker: container probes in the Linux diagnosis'
-  'tailscale: Tailscale probe in the Linux diagnosis'
-  'lm_sensors: temperature probe in the Linux diagnosis'
+  'dictate-text: AI rewriting of dictated text'
+  'dictate-actions: text actions on the selection'
+  'dictate-palette: command palette'
+  'dictate-diagnose: Linux diagnosis'
+  'noctalia: colors from the desktop palette'
 )
-provides=('dictate')
+provides=("dictate=$pkgver")
 conflicts=('dictate')
 install=dictate-cpu.install
 options=('!lto')
 source=("dictate-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 # Updated by updpkgsums when tagging the release
 sha256sums=('7e4ccf8b6517100e7efdbf383dfc21e4c8b18e1231d72fcb3dae4bfdeaf5256d')
+
+# The programs of the packages dictate-text, dictate-actions, dictate-palette and dictate-diagnose, which the recipe dictate-tools builds.
+# cargo only warns about a name that the source does not have.
+_not_here=()
+for _tool in text actions palette diagnose; do
+  _not_here+=(--exclude "dictate-$_tool" --exclude "dictate-$_tool-settings" --exclude "dictate-$_tool-panel")
+done
+unset _tool
 
 prepare() {
   cd "dictate-$pkgver"
@@ -81,14 +87,14 @@ _build_env() {
 build() {
   cd "dictate-$pkgver"
   _build_env
-  cargo build --frozen --release --no-default-features --features "$_features"
+  cargo build --frozen --release --workspace "${_not_here[@]}" --no-default-features --features "$_features"
 }
 
 check() {
   cd "dictate-$pkgver"
   _build_env
   # Mock tests only; no test outside --ignored touches the GPU, the audio server or the running session
-  cargo test --frozen --release --no-default-features --features "$_features"
+  cargo test --frozen --release --workspace "${_not_here[@]}" --no-default-features --features "$_features"
 }
 
 package() {
@@ -99,59 +105,13 @@ package() {
   if [[ -f src/bin/dictate-hotkey.rs || -d crates/dictate-hotkey ]]; then
     install -Dm755 target/release/dictate-hotkey "$pkgdir/usr/bin/dictate-hotkey"
   fi
-  # The currently pinned release predates the split text-actions programs.
-  if [[ -d crates/dictate-actions && -d crates/dictate-actions-panel ]]; then
-    install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-actions target/release/dictate-actions-panel
-  fi
-  # AI rewriting of dictated text is a program of its own since block 8 of the core split.
-  if [[ -d crates/dictate-text ]]; then
-    install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-text
-  fi
-  # Its settings window is a program of its own since block 12b-2 (`dictate-text settings` starts it).
-  if [[ -d crates/dictate-text-settings ]]; then
-    install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-text-settings
-  fi
-  # The settings window of the text actions is a program of its own since block 12c-1 (`dictate-actions settings` starts it).
-  if [[ -d crates/dictate-actions-settings ]]; then
-    install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-actions-settings
-  fi
-  # The command palette is a program of its own since block 10b-2 of the core split.
-  if [[ -f crates/dictate-palette/src/server.rs ]]; then
-    install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-palette
-  fi
-  # Its settings window is a program of its own since block 12c-2 (`dictate-palette settings` starts it).
-  if [[ -d crates/dictate-palette-settings ]]; then
-    install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-palette-settings
-  fi
-  # Its window and command executor are a program of their own since block 10c-2 (`dictate-palette open` starts it).
-  if [[ -d crates/dictate-palette-panel ]]; then
-    install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-palette-panel
-  fi
-  # The Linux diagnosis is a program of its own since block 11a.
-  if [[ -d crates/dictate-diagnose ]]; then
-    install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-diagnose
-  fi
-  # Its settings window is a program of its own since block 12c-3 (`dictate-diagnose settings` starts it).
-  if [[ -d crates/dictate-diagnose-settings ]]; then
-    install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-diagnose-settings
-  fi
-  # Its window is a program of its own since block 11b (`dictate-diagnose open` starts it).
-  if [[ -d crates/dictate-diagnose-panel ]]; then
-    install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-diagnose-panel
-  fi
   # The download of the fp32 encoder left the daemon in block 11c; the program starts no other way than by its unit or by hand.
   if [[ -f crates/dictate-model-download/src/main.rs ]]; then
     install -Dm755 -t "$pkgdir/usr/bin" target/release/dictate-model-download
   fi
 
-  # The unit files in the repository start the binaries from ~/.cargo/bin (cargo install). The currently pinned release
-  # predates the units of the four tools; nothing enables them, the user does (dictate.install names the sockets).
-  local unit tool units=(dictate.service dictate-ui.service)
-  for tool in text actions palette diagnose; do
-    if [[ -f systemd/dictate-$tool.socket ]]; then
-      units+=("dictate-$tool.socket" "dictate-$tool.service")
-    fi
-  done
+  # The unit files in the repository start the binaries from ~/.cargo/bin (cargo install)
+  local unit units=(dictate.service dictate-ui.service)
   # Pulled in by dictate.service, nothing to enable.
   if [[ -f systemd/dictate-model-download.service ]]; then
     units+=(dictate-model-download.service)

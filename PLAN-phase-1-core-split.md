@@ -1921,6 +1921,14 @@ Two pull requests: fixes (this section's first list), then the download of the P
   A PulseAudio server over TCP and settings that are a link into another folder need a drop-in. System services
   and input devices that a program does not use are closed in all units but the one of the diagnosis (`InaccessiblePaths=`, probes in `inside.py`). **13b** (packaging) is not started.
 
+- **13b, result (26.12.2026):** `dictate` and `dictate-cpu` contain dictation only; the recipe `packaging/aur/dictate-tools/` builds the four packages of
+  the tools once, without CUDA, ONNX Runtime, clang and cmake. Each tool needs `dictate` (which `dictate-cpu` provides, now with its version): its window
+  is opened by the overlay, and the icon and the shortcuts are there. After an update from 0.4.0 the tools are missing until their packages are installed; the
+  install text of the update names packages and commands. `scripts/aur-build.sh` builds a recipe from the committed state and checks the packages (CI job
+  `packages`). `scripts/release-source.sh` makes the source and three checksum lists, one per recipe, all of the same file; `.github/workflows/release.yml`
+  attaches them to a published release. The recipes still name the archive of the tag 0.4.0, which has no such file; the switch is a step in
+  `docs/agents/release.md`.
+
 ### Block 14: Phase 1 acceptance
 
 - **Goal:** prove the done criteria. Full suite once in the main session; dictation in nested niri on CPU and on CUDA

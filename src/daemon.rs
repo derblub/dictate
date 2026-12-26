@@ -2196,11 +2196,16 @@ impl Core {
     }
 
     /// The refusal of a `set_config` whose `field` has changed since the client read it. The settings in effect hold the other change, so
-    /// Revert in the window shows it. `read`: the file has just been read for that.
-    fn changed_twice(&self, field: String, read: bool) -> Reply {
+    /// Revert in the window shows it. `read`: the file has just been read for that, with this answer of `reload`.
+    fn changed_twice(&self, field: String, read: Option<&Reply>) -> Reply {
         let place = self.config_path.as_ref().map_or_else(|| "dictation".into(), |p| crate::config::ConfigSet::of(p).home_of(&field));
         let twice = crate::config::ChangedTwice { file: place, field };
-        let read = if read { " The file is in effect now." } else { "" };
+        let read = match read {
+            None => "",
+            // `install` keeps the new settings until the session has ended
+            Some(r) if r.extra.get("deferred") == Some(&Value::Bool(true)) => " The file takes effect after this dictation.",
+            Some(_) => " The file is in effect now.",
+        };
         let way = "Note your changes, then press Revert: it shows the new value and drops everything that you have not saved yet. Make your changes there";
         Reply::field_err(format!("{}: {twice}.{read} {way}", twice.field), twice.field)
     }
@@ -2233,7 +2238,7 @@ impl Core {
                     obj.extend(merged);
                 }
                 Ok(_) => {}
-                Err(field) => return self.changed_twice(field, false),
+                Err(field) => return self.changed_twice(field, None),
             }
         }
         if let (Some(v), Some(Value::Object(t))) = (legacy, obj.get_mut("typing")) {
@@ -2253,7 +2258,7 @@ impl Core {
                     // effect as with every save, and Revert shows what stands there.
                     if known.as_ref().is_some_and(|known| known.get(field.split('.').next().unwrap_or_default()).is_some()) {
                         let read = self.reload();
-                        return if read.ok { self.changed_twice(field, true) } else { read };
+                        return if read.ok { self.changed_twice(field, Some(&read)) } else { read };
                     }
                     let way =
                         "Restart dictation to use the file as it is (systemctl --user restart dictate), open the settings again and make your change there";

@@ -1276,7 +1276,7 @@ fn start_panel(this: &Shared, mut start: Start) {
             drop(a);
             let name = panel_name(Some(kind));
             match &e {
-                launch::LaunchError::Missing(names) => warn!("{name}: not opened, missing next to dictate-ui: {}", names.join(", ")),
+                launch::LaunchError::Missing { programs, .. } => warn!("{name}: not opened, missing next to dictate-ui: {}", programs.join(", ")),
                 launch::LaunchError::Io(e) => warn!("{name}: not opened: {e}"),
             }
             notice(this, e.notice(name), NoticeKind::Error);
