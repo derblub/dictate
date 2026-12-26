@@ -30,18 +30,20 @@ mod niri;
 mod service;
 mod view;
 
-use dictate_actions_panel::{Effect, GrabInfo, Panel, Phase, RunEv, Source, Target};
+use dictate_actions_panel::{Answer, Effect, GrabInfo, Outcome, Panel, Phase, RunEv, Source, Target};
 use dictate_gtk_kit::palette;
 use dictate_gtk_panel::{Shell, UiEv, APP_ID};
 use dictate_guard::{wipe_bytes, SecretText};
-use dictate_socket::panel::{Interrupt, Link, LinkErr, Request};
-use gtk::glib;
+use dictate_socket::panel::{Event, Interrupt, Link, LinkErr, Request, KIND_ACTIONS};
+use gtk::prelude::*;
+use gtk::{gdk, glib};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 use tracing::{info, warn};
 
@@ -64,7 +66,10 @@ enum Msg {
     Grab(u64, Result<GrabInfo, String>, SecretText),
     Run(u64, u64, RunEv),
     Copy(u64, Option<usize>, Result<u64, String>),
-    Closed,
+    Replaced(u64, Answer),
+    ReplaceEnded(Outcome, String),
+    /// The session ended, with the reason of [`Link`]
+    Closed(String),
     Idle,
 }
 impl From<UiEv> for Msg {
@@ -87,12 +92,76 @@ fn reason(e: LinkErr) -> String {
     }
 }
 
+/// How often the panel asks whether the overlay is still there while a Replace runs. One that hangs gives no reply, which
+/// ends the session, and the panel shows the text again
+const ALIVE_EVERY: Duration = Duration::from_secs(5);
+
+/// What the answer to `replace` says about the text. `ended`: the session was over before, so nothing was sent
+fn answer(ended: bool, res: Result<bool, LinkErr>) -> Answer {
+    match res {
+        Ok(true) => Answer::Follows,
+        Ok(false) => Answer::Taken,
+        Err(LinkErr::Refused(e)) => Answer::Refused(e),
+        Err(_) if ended => Answer::Refused("the connection to dictate-ui is gone".into()),
+        Err(_) => Answer::Lost,
+    }
+}
+
+/// The text of a copy without the overlay; it is overwritten when the clipboard lets go of it
+struct Offered(SecretText);
+
+impl AsRef<[u8]> for Offered {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_str().as_bytes()
+    }
+}
+
+/// Puts `text` into the clipboard from this process. It offers the text only as long as it runs ([`offer_until_replaced`])
+fn copy_here(text: SecretText) -> Result<u64, String> {
+    let n = text.as_str().chars().count() as u64;
+    let bytes = glib::Bytes::from_owned(Offered(text));
+    let offers: Vec<_> = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"].map(|t| gdk::ContentProvider::for_bytes(t, &bytes)).into();
+    let display = gdk::Display::default().ok_or("no display")?;
+    display.clipboard().set_content(Some(&gdk::ContentProvider::new_union(&offers))).map_err(|e| format!("Cannot copy: {e}"))?;
+    info!("text actions: copied without the overlay ({n} chars)");
+    Ok(n)
+}
+
+/// On Wayland the text of a clipboard comes from the program that copied it: the process stays, without a window, until
+/// something else is copied. The overlay ends the panels that it does not know (`scopes.rs` there) with SIGTERM; it is ignored
+/// from here on, because nothing is shown any more and the text would be gone from the clipboard
+fn offer_until_replaced() {
+    // SAFETY: sets the disposition of one signal, no handler runs
+    unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
+    let Some(clipboard) = gdk::Display::default().map(|d| d.clipboard()) else { return };
+    let done = glib::MainLoop::new(None, false);
+    let quit = done.clone();
+    clipboard.connect_changed(move |c| {
+        if !c.is_local() {
+            quit.quit();
+        }
+    });
+    if clipboard.is_local() {
+        done.run();
+    }
+}
+
 fn worker(secret: SecretText, tx: async_channel::Sender<Msg>, jobs: mpsc::Receiver<Effect>) {
     let Some(sock) = path("DICTATE_UI_SOCKET", "dictate/ui.sock") else { return };
-    let closed = tx.clone();
-    let Ok(mut link) = Link::launched(&sock, secret, move |_| {
-        let _ = closed.try_send(Msg::Closed);
-    }) else {
+    let (closed, ended) = (tx.clone(), tx.clone());
+    let on_closed = move |reason: &str| {
+        let _ = closed.try_send(Msg::Closed(reason.into()));
+    };
+    // a Replace runs: ask now and then whether the overlay is still there
+    let waiting = Arc::new(AtomicBool::new(false));
+    let over = waiting.clone();
+    let on_event = move |event| {
+        if let Event::Replaced { outcome, reason } = event {
+            over.store(false, Ordering::SeqCst);
+            let _ = ended.try_send(Msg::ReplaceEnded(outcome, reason));
+        }
+    };
+    let Ok(mut link) = Link::launched_as(&sock, KIND_ACTIONS, secret, on_closed, on_event) else {
         return;
     };
     let meta = std::mem::take(&mut link.metadata);
@@ -104,7 +173,17 @@ fn worker(secret: SecretText, tx: async_channel::Sender<Msg>, jobs: mpsc::Receiv
         return;
     }
     let mut selection = None;
-    for job in jobs {
+    loop {
+        let job = match jobs.recv_timeout(ALIVE_EVERY) {
+            Ok(job) => job,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if waiting.load(Ordering::SeqCst) && link.request(&Request::Alive).is_err() {
+                    waiting.store(false, Ordering::SeqCst);
+                }
+                continue;
+            }
+        };
         match job {
             Effect::Grab { gen, source } => {
                 let mut question = SecretText::default();
@@ -157,10 +236,18 @@ fn worker(secret: SecretText, tx: async_channel::Sender<Msg>, jobs: mpsc::Receiv
                     warn!("the settings did not open: {}", reason(e));
                 }
             }
-            Effect::Replace { text, window } => {
-                if let Err(e) = link.replace(window, SecretText::new(text)) {
-                    warn!("nothing was replaced: {}", reason(e));
+            Effect::Replace { gen, text, window } => {
+                let ended = link.ended();
+                // before the request: the end may come right after the answer
+                waiting.store(true, Ordering::SeqCst);
+                let res = answer(ended, link.replace(window, SecretText::new(text)));
+                if res != Answer::Follows {
+                    waiting.store(false, Ordering::SeqCst);
                 }
+                if !matches!(res, Answer::Follows | Answer::Taken) {
+                    warn!("replace: {res:?}");
+                }
+                let _ = tx.send_blocking(Msg::Replaced(gen, res));
             }
             Effect::Clear => {}
             _ => unreachable!(),
@@ -177,8 +264,12 @@ fn worker(secret: SecretText, tx: async_channel::Sender<Msg>, jobs: mpsc::Receiv
 /// Note on S4 (focus loss): after the overlay has verified the panel window once, it does not poll niri for focus
 /// loss, so ending the session promptly on focus loss relies on this handler closing the panel and shutting down the
 /// session socket immediately (which also interrupts any in-flight `read` or `copy` on the worker thread and frees
-/// dictation output). The overlay's backstops if the panel ever hangs are `IDLE`, a panel shortcut, and screen lock.
+/// dictation output). While a Replace runs the focus goes to its target, so losing it says nothing: the panel is hidden and
+/// must keep the text until it knows the end; if the text is not surely in the window, the user looks there before copying. The overlay's backstops if the panel ever hangs are `IDLE`, a panel shortcut, and screen lock.
 fn handle_ui_event(p: &mut Panel, interrupt: &mut Option<Interrupt>, event: UiEv, now: Instant, on_tick: impl FnOnce(&Panel)) -> Vec<Effect> {
+    if matches!(event, UiEv::FocusLost) && p.stays() {
+        return vec![];
+    }
     if matches!(event, UiEv::FocusLost | UiEv::CloseRequest) {
         if let Some(handle) = interrupt.take() {
             let _ = handle.shutdown();
@@ -201,8 +292,10 @@ fn handle_ui_event(p: &mut Panel, interrupt: &mut Option<Interrupt>, event: UiEv
     }
 }
 
-async fn events(mut ui: PanelUi, rx: async_channel::Receiver<Msg>, jobs: mpsc::Sender<Effect>) {
+/// `true`: this process holds the clipboard
+async fn events(mut ui: PanelUi, rx: async_channel::Receiver<Msg>, jobs: mpsc::Sender<Effect>) -> bool {
     let mut panel = Panel::new();
+    let mut offers = false;
     let mut interrupt = None;
     let mut timer: Option<glib::SourceId> = None;
     while let Ok(msg) = rx.recv().await {
@@ -227,7 +320,7 @@ async fn events(mut ui: PanelUi, rx: async_channel::Receiver<Msg>, jobs: mpsc::S
                 ui.render(&panel);
                 effects
             }
-            Msg::Closed => panel.close(),
+            Msg::Closed(reason) => panel.link_closed(&reason, now),
             Msg::Panel(ev) => handle_ui_event(&mut panel, &mut interrupt, ev, now, |p| {
                 ui.update_secs(p);
                 ui.shell.fit_pending();
@@ -255,10 +348,18 @@ async fn events(mut ui: PanelUi, rx: async_channel::Receiver<Msg>, jobs: mpsc::S
                 }
                 effects
             }
+            Msg::Replaced(gen, res) => panel.replaced(gen, res, now),
+            Msg::ReplaceEnded(outcome, reason) => panel.replace_ended(outcome, &reason, now),
             Msg::Idle => panel.tick(now),
         };
-        for e in effects {
+        let mut effects = std::collections::VecDeque::from(effects);
+        while let Some(e) = effects.pop_front() {
             match e {
+                Effect::CopyHere { gen, text } => {
+                    let res = copy_here(SecretText::new(text));
+                    offers |= res.is_ok();
+                    effects.extend(panel.copied_here(gen, res));
+                }
                 Effect::Show => ui.shell.show(dictate_gtk_panel::Source::Actions),
                 Effect::Hide => ui.shell.hide(),
                 Effect::Render => ui.render(&panel),
@@ -267,8 +368,9 @@ async fn events(mut ui: PanelUi, rx: async_channel::Receiver<Msg>, jobs: mpsc::S
                 Effect::Highlight => ui.highlight(&panel),
                 Effect::Notice(_) => {}
                 job => {
-                    if jobs.send(job).is_err() {
-                        return;
+                    // the worker is gone only when there was no session at all
+                    if jobs.send(job).is_err() && !panel.is_open() {
+                        return offers;
                     }
                 }
             }
@@ -287,6 +389,7 @@ async fn events(mut ui: PanelUi, rx: async_channel::Receiver<Msg>, jobs: mpsc::S
             }));
         }
     }
+    offers
 }
 
 fn main() {
@@ -310,9 +413,11 @@ fn main() {
     let ui = PanelUi { shell, doc: None, hint: None, copied: Default::default() };
     let io = std::thread::spawn(move || {
         worker(secret, tx.clone(), work);
-        let _ = tx.try_send(Msg::Closed);
+        let _ = tx.try_send(Msg::Closed("hangup".into()));
     });
-    glib::MainContext::default().block_on(events(ui, rx, jobs));
+    if glib::MainContext::default().block_on(events(ui, rx, jobs)) {
+        offer_until_replaced();
+    }
     let _ = io.join();
 }
 
@@ -341,6 +446,49 @@ mod tests {
         assert!(effects.contains(&Effect::Clear), "focus loss must clear the selection: {effects:?}");
         assert!(interrupt.is_none(), "focus loss must consume the interrupt handle");
         assert_eq!(peer.read(&mut [0]).unwrap(), 0, "focus loss must shut down the session socket");
+    }
+
+    /// While a Replace runs the focus goes to its target: the panel and its session stay, or the text would be lost
+    #[test]
+    fn focus_loss_from_a_replace_on_changes_nothing() {
+        let now = Instant::now();
+        let mut panel = Panel::new();
+        panel.toggle(Target { window: Some(7), app_id: None }, now);
+        panel.visible = true;
+        let grab = serde_json::json!({"id": "1", "replace_ok": true, "actions": [{"key": "r", "name": "rephrase", "label": "Rephrase", "output": "replace", "allowed": true}]});
+        panel.grab_done(1, Ok(GrabInfo::from_json(&grab, String::new()).unwrap()), now);
+        let mut at = now;
+        let mut later = || {
+            at += Duration::from_secs(2);
+            at
+        };
+        panel.activate("action:rephrase", later());
+        panel.run_event(1, 1, RunEv::Result { output: "replace".into(), truncated: false, note: None, text: "new".into(), diff: vec![] }, later());
+        assert!(matches!(panel.activate("replace", later())[0], Effect::Replace { .. }));
+        let (client, _peer) = UnixStream::pair().unwrap();
+        let mut interrupt = Some(Interrupt::from_stream(client));
+        assert!(handle_ui_event(&mut panel, &mut interrupt, UiEv::FocusLost, later(), |_| {}).is_empty());
+        assert!(panel.is_open() && interrupt.is_some());
+        // it may not be in the window: the user looks there, and the text is still here
+        panel.replaced(1, Answer::Follows, later());
+        assert!(panel.replace_ended(Outcome::Unclear, "it was stopped", later()).contains(&Effect::Show));
+        assert!(handle_ui_event(&mut panel, &mut interrupt, UiEv::FocusLost, later(), |_| {}).is_empty());
+        assert!(panel.is_open() && interrupt.is_some());
+        // the user closes it all the same
+        assert!(handle_ui_event(&mut panel, &mut interrupt, UiEv::CloseRequest, later(), |_| {}).contains(&Effect::Clear));
+        assert!(!panel.is_open() && interrupt.is_none());
+    }
+
+    /// What the panel may say about the text after each way a request can end
+    #[test]
+    fn only_a_refusal_or_a_session_that_was_over_is_certain() {
+        let lost = || LinkErr::Closed("hangup".into());
+        assert_eq!(answer(false, Ok(true)), Answer::Follows);
+        assert_eq!(answer(false, Ok(false)), Answer::Taken);
+        assert_eq!(answer(false, Err(LinkErr::Refused("no".into()))), Answer::Refused("no".into()));
+        assert_eq!(answer(false, Err(lost())), Answer::Lost);
+        assert_eq!(answer(false, Err(LinkErr::Broken("no reply".into()))), Answer::Lost);
+        assert!(matches!(answer(true, Err(lost())), Answer::Refused(_)), "nothing was sent");
     }
 
     /// Review of PR #104, N2: focus loss interrupts an in-flight `read` on the session socket immediately so the

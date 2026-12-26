@@ -516,11 +516,13 @@ impl Harness {
         let text = (!ctl.no_text_tool.load(Ordering::SeqCst)).then(|| {
             let text_cfg = text_cfg.clone();
             std::fs::create_dir_all(text_cfg.parent().unwrap()).unwrap();
-            // only the section [ai], in its file form: the rest of a test configuration may be invalid on purpose
+            // only the section [ai], in its file form, and the switches: the rest of a test configuration may be invalid on purpose
             let mut ai = serde_json::to_value(&cfg.ai).unwrap();
             let removed: Vec<&str> = dictate::config::BUILTIN_MODES.iter().map(|(n, _)| *n).filter(|n| !cfg.ai.modes.contains_key(*n)).collect();
             ai["removed_modes"] = serde_json::json!(removed);
-            std::fs::write(&text_cfg, toml::to_string(&serde_json::json!({ "ai": ai })).unwrap()).unwrap();
+            let features = serde_json::json!({ "ai": cfg.features.ai, "actions": cfg.features.actions });
+            let switches = serde_json::json!({ "ai": ai, "features": features, "diagnose": { "enabled": cfg.diagnose.enabled } });
+            std::fs::write(&text_cfg, toml::to_string(&switches).unwrap()).unwrap();
             dictate_text::server::Running::start(&text_sock, dictate_text::server::Options::new(text_cfg)).unwrap()
         });
         let target = match (ctl.text_off.lock().unwrap().clone(), *ctl.text_session.lock().unwrap()) {

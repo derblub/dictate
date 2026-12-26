@@ -294,6 +294,8 @@ impl History {
             }
             f.sync_all()?;
             anyhow::ensure!(!abort_before_rename, "aborted before rename");
+            // once more: the rewrite took a while, and `rename` would put the new file in place of a link
+            self.refuse_link()?;
             std::fs::rename(&tmp, &self.path)?;
             Ok(())
         })();
@@ -391,11 +393,14 @@ impl History {
     fn remove(&self) -> Result<()> {
         self.state().known = None;
         // both are tried, also after an error
-        let results = [self.tmp_path(), self.path.clone()].map(|p| match std::fs::remove_file(&p) {
+        let gone = |p: &Path| match std::fs::remove_file(p) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| format!("removing {}", p.display())),
             _ => Ok(()),
-        });
-        results.into_iter().collect()
+        };
+        let tmp = gone(&self.tmp_path());
+        // once more, directly before the file goes: a link in its place stays
+        let file = self.refuse_link().and_then(|()| gone(&self.path));
+        tmp.and(file)
     }
 
     /// Zeitgeber des Daemons: wie lange es höchstens dauert, bis ein abgelaufener Eintrag von der Platte verschwindet.

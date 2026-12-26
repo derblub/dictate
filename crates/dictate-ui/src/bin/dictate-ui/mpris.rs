@@ -191,7 +191,7 @@ impl Mpris {
 }
 
 /// Gibt es einen Session-Bus, den gio ohne `dbus-launch` erreicht?
-fn bus_configured() -> bool {
+pub fn bus_configured() -> bool {
     let env = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().filter(|a| !a.is_empty());
     env.is_some() || std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| std::path::Path::new(&d).join("bus").exists())
 }

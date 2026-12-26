@@ -142,6 +142,8 @@ fn ai_cfg(url: &str) -> Config {
     c.ai.endpoint = url.into();
     c.ai.model = "m1".into();
     c.ai.timeout_ms = 3000;
+    // a test needs something that uses AI
+    c.features.ai = true;
     c
 }
 

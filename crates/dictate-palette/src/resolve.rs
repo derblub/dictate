@@ -1129,12 +1129,12 @@ impl<'a> Resolver<'a> {
                 let profile = intent.diagnose_profile();
                 let label = match profile {
                     None => "Diagnose this computer".to_string(),
-                    Some(DiagProfile::LastCrash) => "Diagnose · Last crash".to_string(),
-                    Some(DiagProfile::Now) => "Diagnose · Right now".to_string(),
-                    Some(DiagProfile::Unit) => "Diagnose · Failed unit".to_string(),
-                    Some(DiagProfile::Docker) => "Diagnose · Docker".to_string(),
-                    Some(DiagProfile::Network) => "Diagnose · Network".to_string(),
-                    Some(DiagProfile::Heat) => "Diagnose · Heat".to_string(),
+                    Some(DiagProfile::LastCrash) => "Diagnosis · Last crash".to_string(),
+                    Some(DiagProfile::Now) => "Diagnosis · Right now".to_string(),
+                    Some(DiagProfile::Unit) => "Diagnosis · Failed unit".to_string(),
+                    Some(DiagProfile::Docker) => "Diagnosis · Docker".to_string(),
+                    Some(DiagProfile::Network) => "Diagnosis · Network".to_string(),
+                    Some(DiagProfile::Heat) => "Diagnosis · Heat".to_string(),
                 };
                 match (unit, container) {
                     (Some(u), _) => (format!("Diagnose unit {}", short(u, 60)), "unit".to_string()),

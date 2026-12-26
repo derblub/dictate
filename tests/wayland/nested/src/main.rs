@@ -160,6 +160,7 @@ fn key(name: &str) -> Option<u32> {
         "pageup" => 104,
         "left" => 105,
         "right" => 106,
+        "end" => 107,
         "down" => 108,
         "pagedown" => 109,
         "dot" => 52,

@@ -32,6 +32,7 @@ use crate::ui::panel_link::Kind;
 use dictate_guard::{wipe_bytes, SecretText};
 use dictate_protocol::Source;
 use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -80,6 +81,15 @@ pub struct Ticket {
     secret: SecretText,
     until: Instant,
     pub start: Start,
+}
+
+/// A panel process that this overlay has started and that still runs
+pub struct Child {
+    /// Its systemd scope ([`crate::scopes`]), also if systemd did not make it
+    pub scope: String,
+    pub process: OwnedFd,
+    /// It goes on without a session and shows the text of a Replace: it ends like the panels of earlier overlays
+    pub left: bool,
 }
 
 #[cfg(test)]
@@ -160,8 +170,13 @@ impl LaunchError {
 }
 
 /// Launch the panel of `start.kind`. `fake_programs` (the overlay's `--fake-programs`) goes to the palette's program
-/// only, which resolves the programs of its commands there; the text actions run no program of the user's
-pub fn launch(start: Start, fake_programs: Option<&std::path::Path>, tx: async_channel::Sender<Msg>) -> Result<Ticket, LaunchError> {
+/// only, which resolves the programs of its commands there; the text actions run no program of the user's. The second value
+/// is a handle on the process, made before anything can wait for the child and free its number for another process
+pub fn launch(
+    start: Start,
+    fake_programs: Option<&std::path::Path>,
+    tx: async_channel::Sender<Msg>,
+) -> Result<(Ticket, std::io::Result<OwnedFd>), LaunchError> {
     let exe = std::env::current_exe()?.with_file_name(program(start.kind));
     let missing = missing(start.kind, exe.parent().unwrap_or(std::path::Path::new("/")));
     if !missing.is_empty() {
@@ -183,13 +198,14 @@ pub fn launch(start: Start, fake_programs: Option<&std::path::Path>, tx: async_c
     }
     let mut child = command.stdin(Stdio::piped()).spawn()?;
     let pid = child.id();
+    let process = crate::scopes::pidfd(pid);
     let mut input = child.stdin.take().unwrap();
     std::thread::spawn(move || {
         let _ = child.wait();
         let _ = tx.send_blocking(Msg::ChildExited(pid));
     });
     input.write_all(secret.as_str().as_bytes())?;
-    Ok(Ticket { pid, secret, until: Instant::now() + WAIT, start })
+    Ok((Ticket { pid, secret, until: Instant::now() + WAIT, start }, process))
 }
 
 #[test]

@@ -7,7 +7,8 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben. Details: [syste
 The action panel is the deliberate exception to the child-window rule below. It needs no network and no writable
 home. The overlay supplies a launch secret through stdin to the adjacent `dictate-actions open --from-overlay`
 which replaces itself with `dictate-actions-panel`. The panels of the palette (block 10c-2) and of the
-diagnosis (block 11b: `dictate-diagnose open --from-overlay`, `dictate-diagnose-panel`) are launched the same way. Settings still opens through niri. Exercise this exception with
+diagnosis (block 11b: `dictate-diagnose open --from-overlay`, `dictate-diagnose-panel`) are launched the same way. The overlay then moves each panel into a scope of its own (`scopes.rs`): the sandbox belongs
+to the process and stays, only the control group changes. A transient service would lose the sandbox. Settings still opens through niri. Exercise this exception with
 `DICTATE_UI_UNDER_UNIT=1 tests/wayland/run.sh` in the isolated harness.
 
 ## Fallen

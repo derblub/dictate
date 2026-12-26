@@ -35,7 +35,7 @@ use std::process::ExitCode;
 const TOOL: Tool = Tool {
     program: "dictate-diagnose",
     program_window: "dictate-diagnose-settings",
-    title: "Dictate Diagnose Settings",
+    title: "Dictate Diagnosis Settings",
     file: dictate_config_files::File::Diagnose,
     own_model_hint: "",
     own: Some(|| Box::new(page::Diagnose)),

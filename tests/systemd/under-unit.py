@@ -32,13 +32,13 @@ def main():
     ap.add_argument("unit", choices=u.UNITS)
     ap.add_argument("--rw", action="append", default=[], help="path the command may write (must exist)")
     ap.add_argument("--drop", action="append", default=[], help="leave this [Service] option out")
-    ap.add_argument("--add", action="append", default=[], metavar="KEY=VALUE", help="one more option, after the unit's own")
+    ap.add_argument("--add", action="append", default=[], metavar="KEY=VALUE", help="one more option, after the unit's own (with --plain the only ones)")
     ap.add_argument("--plain", action="store_true", help="no hardening at all (baseline)")
     ap.add_argument("--show", action="store_true", help="let systemd-run print runtime, CPU time and memory peak of the unit to stderr")
     ap.add_argument("cmd", nargs="+")
     a = ap.parse_args()
 
-    props = [] if a.plain else u.service_options(a.unit, drop=a.drop) + a.add
+    props = ([] if a.plain else u.service_options(a.unit, drop=a.drop)) + a.add
     for p in a.rw:
         path = os.path.abspath(p)
         if not os.path.exists(path):

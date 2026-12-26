@@ -59,7 +59,7 @@ use crate::ui::voice_owner::{Route, VoiceOwner};
 use dictate_gtk_kit::programs::{settings_launch, Programs};
 use dictate_guard::{wipe, SecretText};
 use dictate_protocol::Source as TextSource;
-use dictate_socket::panel::{Event as PanelEvent, VoiceState};
+use dictate_socket::panel::{Event as PanelEvent, Outcome, VoiceState};
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use std::cell::RefCell;
@@ -162,8 +162,14 @@ struct App {
     out: Option<Output>,
     out_cfg: OutCfg,
     ticket: Option<Ticket>,
+    /// The panel that opens as soon as the panels of earlier overlays have ended
+    opening: Option<Start>,
+    /// The panel processes of this overlay that still run
+    children: HashMap<u32, launch::Child>,
+    /// Where the scopes of the panels are noted for the next overlay (`scopes.rs`)
+    panels: PathBuf,
     /// Laufende Replace-Aufträge der Ausgabe: Nummer → Zeichen
-    replaces: HashMap<u64, u64>,
+    replaces: HashMap<u64, Replacing>,
     /// Sperr-Erkennung (logind); `None` nur ganz am Anfang
     logind: Option<Logind>,
     /// Medien pausieren, solange aufgenommen wird (`mpris.rs`, F2)
@@ -210,7 +216,9 @@ pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs, 
     let tx_media = tx.clone();
     // both sockets only in $XDG_RUNTIME_DIR/dictate (or the override variables), never in a shared directory
     let sock = protocol::socket_path()?;
-    let _ctl = CtlServer::bind(ctl::socket_path()?, tx.clone())?;
+    let ctl = ctl::socket_path()?;
+    let panels = ctl.with_extension("panels");
+    let _ctl = CtlServer::bind(ctl, tx.clone())?;
     // the overlay has no window of its own, only a layer surface with a namespace of its own; the program name stays the
     // `app_id` of the panels, so that whatever GTK would ever open here is taken for one of them
     glib::set_prgname(Some(dictate_gtk_panel::APP_ID));
@@ -259,6 +267,9 @@ pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs, 
         out: Some(out),
         out_cfg: OutCfg::default(),
         ticket: None,
+        opening: None,
+        children: HashMap::new(),
+        panels,
         fake_programs,
         sessions: Sessions::default(),
         replaces: HashMap::new(),
@@ -434,6 +445,7 @@ fn handle_msg(this: &Shared, msg: Msg) {
         }
         Msg::ChildExited(pid) => {
             let mut a = this.borrow_mut();
+            a.children.remove(&pid);
             if a.ticket.as_ref().is_some_and(|t| t.pid == pid) {
                 let name = panel_name(a.ticket.as_ref().map(|t| t.start.kind));
                 a.ticket = None;
@@ -441,6 +453,12 @@ fn handle_msg(this: &Shared, msg: Msg) {
                 drop(a);
                 info!("{name}: panel process exited before connecting");
                 notice(this, format!("{} ended before it opened. The reason is in the log: journalctl --user -u dictate-ui", capital(name)), NoticeKind::Info);
+            }
+        }
+        Msg::OpenPanel => {
+            let start = this.borrow_mut().opening.take();
+            if let Some(start) = start {
+                launch_panel(this, start);
             }
         }
         Msg::TicketExpired(pid) => {
@@ -480,6 +498,7 @@ fn handle_msg(this: &Shared, msg: Msg) {
             // daemon (a slow first start, a recording that is still finalizing), and no time window or event tells reliably
             // that it is done; the `stop` goes behind it in the same queue, never starts anything and takes a waiting start
             // back. No polling and no latch is left that could stop or start anything later
+            let mut dropped = vec![];
             let (say, outs) = {
                 let mut a = this.borrow_mut();
                 let a = &mut *a;
@@ -490,7 +509,7 @@ fn handle_msg(this: &Shared, msg: Msg) {
                     }
                     UiCmd::Cancel => {
                         a.clear_notice();
-                        a.cancel_output();
+                        dropped = a.cancel_output();
                         // eine Aufnahme der Palette: ihr `final` verwerfen (`cancel` schickt `hold.cancel` ohnehin)
                         a.voice.cancel();
                         (false, a.hold.cancel())
@@ -498,6 +517,10 @@ fn handle_msg(this: &Shared, msg: Msg) {
                     UiCmd::Actions | UiCmd::Diagnose | UiCmd::Palette | UiCmd::PasteLast => unreachable!("handled above"),
                 }
             };
+            // the panel of a Replace that never began shows its text again
+            for r in dropped {
+                replace_ended(this, r, &Done::Stopped, false);
+            }
             // the notice never replaces the effects: the stop goes out in every case (review of PR 110, third round)
             if say {
                 info!("palette: recording not started, the window is not verified yet");
@@ -551,15 +574,10 @@ fn handle_msg(this: &Shared, msg: Msg) {
             a.out_cfg = c;
         }
         Msg::Media(m) => this.borrow_mut().media.on(m),
-        Msg::OutputDone { id, done } => {
+        Msg::OutputDone { id, done, began } => {
             let replaced = this.borrow_mut().replaces.remove(&id);
-            let note = if let Some(chars) = replaced {
-                Some(match &done {
-                    Done::Written => (format!("Replaced {}", crate::ui::panel::plural(chars, "character", "characters")), NoticeKind::Info),
-                    Done::Stopped => ("Replace stopped".to_string(), NoticeKind::Info),
-                    Done::Unconfirmed => (format!("The window {UNCONFIRMED}"), NoticeKind::Info),
-                    Done::Failed(e) => (format!("Replace: {e}"), NoticeKind::Error),
-                })
+            let note = if let Some(r) = replaced {
+                replace_ended(this, r, &done, began)
             } else {
                 match &done {
                     Done::Written | Done::Stopped => None,
@@ -870,20 +888,75 @@ impl App {
     }
 
     /// Mod+Ctrl+E: Ausgabe leeren und abbrechen (Befund 2), ein spätes `final` verwerfen (Befund 3)
-    fn cancel_output(&mut self) {
+    fn cancel_output(&mut self) -> Vec<Replacing> {
         let in_flight = self.in_flight();
         let c = self.queue.cancel(in_flight);
         if let (Some(id), Some(out)) = (c.running, &self.out) {
             out.cancel(id);
         }
-        // verworfene Replace-Aufträge vergessen (der laufende meldet sich noch)
-        self.replaces.retain(|id, _| Some(*id) == c.running);
+        // no `OutputDone` comes for a Replace that never began (the running one still tells its end)
+        let dropped: Vec<u64> = self.replaces.keys().copied().filter(|id| Some(*id) != c.running).collect();
+        let dropped = dropped.into_iter().filter_map(|id| self.replaces.remove(&id)).collect();
         if c.running.is_some() || c.dropped > 0 {
             info!("output cancelled ({} running, {} waiting dropped)", c.running.map_or(0, |_| 1), c.dropped);
         }
         if !in_flight {
             self.pump_output();
         }
+        dropped
+    }
+}
+
+impl App {
+    /// The panel of `session` no longer waits for its Replace: take the job back, or stop it if it runs (then `OutputDone`
+    /// tells its end)
+    fn stop_replace(&mut self, session: u64) {
+        let Some(id) = self.replaces.iter().find(|(_, r)| r.session == session).map(|(id, _)| *id) else { return };
+        info!("text actions: the panel hung up, output job {id} is stopped");
+        if self.queue.take_back(id) {
+            self.replaces.remove(&id);
+            self.clear_notice();
+        } else if let Some(out) = &self.out {
+            out.cancel(id);
+        }
+    }
+}
+
+/// A Replace in the output queue
+struct Replacing {
+    chars: u64,
+    /// The panel session that waits for its end
+    session: u64,
+}
+
+/// What the end of the output job of a Replace means for its text. `began`: something was sent to the window
+fn replace_outcome(done: &Done, began: bool) -> (Outcome, String) {
+    let not_all = if began { Outcome::Unclear } else { Outcome::Nothing };
+    match done {
+        Done::Written => (Outcome::Written, String::new()),
+        Done::Unconfirmed => (Outcome::Clipboard, String::new()),
+        Done::Stopped => (not_all, "it was stopped".into()),
+        Done::Failed(e) => (not_all, e.clone()),
+    }
+}
+
+/// A Replace has ended: its panel hears how, and shows the text again if it is not in the window. The notice is for what the
+/// panel does not say
+fn replace_ended(this: &Shared, r: Replacing, done: &Done, began: bool) -> Option<(String, NoticeKind)> {
+    let (outcome, reason) = replace_outcome(done, began);
+    let (heard, effects) = this.borrow_mut().sessions.replace_done(r.session, outcome, reason);
+    apply_link(this, effects);
+    if heard && matches!(done, Done::Stopped | Done::Failed(_)) {
+        // "Replacing ... Mod+Ctrl+E stops" no longer holds, and the panel says the rest
+        this.borrow_mut().clear_notice();
+        render(this);
+    }
+    match done {
+        Done::Written => Some((format!("Replaced {}", crate::ui::panel::plural(r.chars, "character", "characters")), NoticeKind::Info)),
+        Done::Unconfirmed => Some((format!("The window {UNCONFIRMED}"), NoticeKind::Info)),
+        _ if heard => None,
+        Done::Stopped => Some(("Replace stopped".to_string(), NoticeKind::Info)),
+        Done::Failed(e) => Some((format!("Replace: {e}"), NoticeKind::Error)),
     }
 }
 
@@ -1074,7 +1147,7 @@ fn recording_shortcut(toggle: bool, palette_not_ready: bool, state: State, hold:
 
 /// The palette is on its way (its launch ticket is not redeemed yet) or its window is not verified yet
 fn palette_not_ready(a: &App) -> bool {
-    a.sessions.palette_pending() || a.ticket.as_ref().is_some_and(|t| t.start.kind == Kind::Palette)
+    a.sessions.palette_pending() || a.opening.as_ref().or(a.ticket.as_ref().map(|t| &t.start)).is_some_and(|s| s.kind == Kind::Palette)
 }
 
 /// Folgen der Haltelogik ausführen
@@ -1203,15 +1276,50 @@ pub(crate) fn complete_meta(start: &mut Start, lock_off: bool) {
     start.meta["lock_off"] = lock_off.into();
 }
 
-fn start_panel(this: &Shared, mut start: Start) {
+/// Opens a panel, after the panels that an earlier overlay left behind have ended (one panel at a time)
+fn start_panel(this: &Shared, start: Start) {
+    if !crate::scopes::available() {
+        return launch_panel(this, start);
+    }
+    let tx = {
+        let mut a = this.borrow_mut();
+        a.opening = Some(start);
+        a.tx.clone()
+    };
+    end_other_panels(this, move || drop(tx.send_blocking(Msg::OpenPanel)));
+}
+
+/// Ends the panels that have no session with this overlay: those of an earlier one, and an own one that hung up and still shows
+/// the text of a Replace
+fn end_other_panels(this: &Shared, done: impl FnOnce() + 'static) {
+    let app = this.clone();
+    let a = this.borrow();
+    for c in a.children.values().filter(|c| c.left) {
+        info!("ending the panel that shows the text of a Replace without a session");
+        if let Err(e) = crate::scopes::terminate(&c.process) {
+            debug!("it has ended already: {e}");
+        }
+    }
+    crate::scopes::end_others(a.panels.clone(), move || app.borrow().children.values().map(|c| c.scope.clone()).collect(), done);
+}
+
+fn launch_panel(this: &Shared, mut start: Start) {
     let mut a = this.borrow_mut();
     let kind = start.kind;
     complete_meta(&mut start, a.logind.as_ref().is_some_and(Logind::off));
     match launch::launch(start, a.fake_programs.as_deref(), a.tx.clone()) {
-        Ok(ticket) => {
+        Ok((ticket, process)) => {
             let tx = a.tx.clone();
             let pid = ticket.pid;
             a.ticket = Some(ticket);
+            let scope = crate::scopes::name(pid);
+            match (scope, process.and_then(|p| Ok((p.try_clone()?, p)))) {
+                (Ok(scope), Ok((process, handle))) => {
+                    a.children.insert(pid, launch::Child { scope: scope.clone(), process, left: false });
+                    crate::scopes::enclose(a.panels.clone(), scope, pid, handle);
+                }
+                (Err(e), _) | (_, Err(e)) => warn!("panel process {pid} has no scope of its own: {e}"),
+            }
             glib::timeout_add_local_once(launch::WAIT, move || {
                 let _ = tx.try_send(Msg::TicketExpired(pid));
             });
@@ -1239,11 +1347,13 @@ fn locked(this: &Shared, reason: crate::ui::lock::Reason) {
         let mut a = this.borrow_mut();
         let open = a.sessions.is_open();
         info!("session locked ({}): {}clearing the text actions and the diagnosis", reason.name(), if open { "closing the panel, " } else { "" });
-        a.cancel_output();
+        // a Replace that never began needs no answer: its panel closes with the session below
+        drop(a.cancel_output());
         // Sperre: die Aufnahme endet (der Abbruch kommt als Zustand nach), die Medien laufen weiter
         a.media.recording(false);
         a.last.clear();
         a.ticket = None;
+        a.opening = None;
         a.act_origin = None;
         let sock = a.sock.clone();
         std::thread::spawn(move || {
@@ -1256,7 +1366,9 @@ fn locked(this: &Shared, reason: crate::ui::lock::Reason) {
     // nowhere
     let effects = this.borrow_mut().sessions.lock();
     apply_link(this, effects);
-    // the panels of the palette and of the diagnosis are sessions like the text actions' one: `sessions.lock()` ended them
+    // the panels of the palette and of the diagnosis are sessions like the text actions' one: `sessions.lock()` ended them.
+    // A panel without a session with this overlay shows its text until it is ended here
+    end_other_panels(this, || {});
 }
 
 /// Sitzung gerade gesperrt (dann öffnet das Panel nicht, auch nicht über den Steuer-Socket)
@@ -1266,10 +1378,10 @@ fn session_locked(a: &App) -> bool {
 
 /// Replace of the text actions (the built-in panel or a panel session): queue an output job that types `text` into
 /// `window` once it has the focus again; returns the notice
-fn queue_replace(a: &mut App, text: String, window: u64) -> (String, NoticeKind) {
+fn queue_replace(a: &mut App, session: u64, text: String, window: u64) -> (String, NoticeKind) {
     let chars = text.chars().count() as u64;
     let id = a.queue.push_replace(text, window);
-    a.replaces.insert(id, chars);
+    a.replaces.insert(id, Replacing { chars, session });
     info!("text actions: replace queued as output job {id} ({chars} chars)");
     a.pump_output();
     (format!("Replacing {}. Mod+Ctrl+E stops", crate::ui::panel::plural(chars, "character", "characters")), NoticeKind::Info)
@@ -1277,16 +1389,27 @@ fn queue_replace(a: &mut App, text: String, window: u64) -> (String, NoticeKind)
 
 // --- Panel session of a panel program on `ui.sock` (block 9c-2b) -------------------------------------------------
 
-/// Is the overlay opening a panel (a launch whose program has not connected yet)?
+/// Is the overlay opening a panel (it is about to launch it, or its program has not connected yet)?
 fn own_panel_open(a: &App) -> bool {
-    a.ticket.is_some()
+    a.ticket.is_some() || a.opening.is_some()
 }
 
 /// A shortcut of a panel of the overlay while a panel session is open: the session ends and nothing opens (one panel
-/// at a time). `true` if a session was open
+/// at a time). `true` if a session was open. While a Replace runs its panel is hidden and holds the only copy of the text: the
+/// shortcut then only says so, and the session goes on
 fn session_closed_for_own_panel(this: &Shared, what: &str) -> bool {
-    if this.borrow_mut().ticket.take().is_some() {
+    let opening = {
+        let mut a = this.borrow_mut();
+        let (ticket, opening) = (a.ticket.take(), a.opening.take());
+        ticket.is_some() || opening.is_some()
+    };
+    if opening {
         this.borrow_mut().act_origin = None;
+        return true;
+    }
+    if this.borrow().sessions.replacing() {
+        info!("{what}: refused, a Replace is still running");
+        notice(this, "Replace is still running. Mod+Ctrl+E stops it".into(), NoticeKind::Info);
         return true;
     }
     // a palette whose window is gone and that only waits for the result of a command is no window to close: the shortcut
@@ -1336,6 +1459,7 @@ fn apply_link(this: &Shared, effects: Vec<crate::ui::panel_link::Effect>) {
     let mut notices = vec![];
     let mut cancel_voice = false;
     let mut handover = None;
+    let mut no_output = None;
     {
         let mut a = this.borrow_mut();
         let a = &mut *a;
@@ -1368,18 +1492,30 @@ fn apply_link(this: &Shared, effects: Vec<crate::ui::panel_link::Effect>) {
                     a.tx.clone(),
                 ),
                 E::StartCopy { id, text } => crate::panel_link::start_copy(id, text, a.sessions.current(), a.out.as_ref().map(Output::handle), a.tx.clone()),
-                E::Replace { text, window } => notices.push(queue_replace(a, text.as_str().to_string(), window)),
+                // without the output thread nothing would ever tell the end
+                E::Replace { id, .. } if a.out.is_none() => no_output = Some(id),
+                E::Replace { id, text, window } => notices.push(queue_replace(a, id, text.as_str().to_string(), window)),
+                E::StopReplace { id } => a.stop_replace(id),
+                E::Left { pid } => {
+                    if let Some(c) = a.children.get_mut(&pid) {
+                        c.left = true;
+                    }
+                }
                 // the palette's panel on `ui.sock` (block 10c-1)
                 E::StartShown { id, pid } => crate::panel_link::start_shown(id, pid, a.tx.clone()),
                 E::Notice { text, error } => notices.push((text.as_str().to_string(), if error { NoticeKind::Error } else { NoticeKind::Info })),
                 E::VoiceCancel => cancel_voice = true,
                 E::Handoff(h) => handover = Some(h),
                 // written by `Sessions` itself
-                E::Reply { .. } | E::Refuse { .. } | E::Close { .. } | E::End { .. } => {}
+                E::Reply { .. } | E::Refuse { .. } | E::Close { .. } | E::End { .. } | E::Replaced { .. } => {}
             }
         }
     }
-    if !this.borrow().sessions.is_open() && this.borrow().ticket.is_none() {
+    if let Some(id) = no_output {
+        let (_, effects) = this.borrow_mut().sessions.replace_done(id, Outcome::Nothing, "the text output is not available".into());
+        apply_link(this, effects);
+    }
+    if !this.borrow().sessions.is_open() && !own_panel_open(&this.borrow()) {
         this.borrow_mut().act_origin = None;
     }
     diagnosis_ended(this);
@@ -1437,7 +1573,7 @@ fn diagnose_key(this: &Shared) {
     }
     if session_locked(&this.borrow()) {
         info!("diagnose: session is locked, not opening");
-        notice(this, "Diagnose: the session is locked".into(), NoticeKind::Info);
+        notice(this, "Diagnosis: the session is locked".into(), NoticeKind::Info);
         return;
     }
     open_diagnosis(this, serde_json::json!({}));
@@ -1571,9 +1707,9 @@ mod tests {
                 && !apply.contains("std::mem::take(&mut a.sessions.start.question)")
         );
         assert!(apply.contains("start_copy(id, text, a.sessions.current(), a.out.as_ref().map(Output::handle), a.tx.clone())"));
-        assert!(apply.contains("set_panel_visible(blocked)") && apply.contains("queue_replace(a, text.as_str().to_string(), window)"));
+        assert!(apply.contains("set_panel_visible(blocked)") && apply.contains("queue_replace(a, id, text.as_str().to_string(), window)"));
         // Review of PR #104, N1: the 10-second ticket timeout reports a timeout, not a missing install
-        let start = body("start_panel");
+        let start = body("launch_panel");
         assert!(start.contains("Msg::TicketExpired(pid)") && !start.contains("Msg::ChildExited(pid)"));
         let dispatch = body("handle_msg");
         // block 10c-1: the notices name the panel of the ticket (text actions or command palette), each with its own text
@@ -1618,12 +1754,15 @@ mod tests {
         assert!(key.contains("session_closed_for_own_panel(this, \"palette\")") && key.contains("Kind::Palette"));
         // all three shortcuts (Mod+Alt+Space, Mod+I, Mod+Shift+I) share it
         assert!(body("session_closed_for_own_panel").contains("sessions.palette_leaving()"), "an invisible palette is no window to close");
+        // a running Replace keeps its panel, whatever shortcut comes: the check stands before everything that ends a session
+        let shortcut = body("session_closed_for_own_panel");
+        assert!(shortcut.find("sessions.replacing()").unwrap() < shortcut.find("sessions.own_panel_asked()").unwrap());
         let src = include_str!("app.rs");
         for what in ["\"text actions\"", "\"diagnose\"", "\"palette\""] {
             assert!(src.contains(&format!("session_closed_for_own_panel(this, {what})")), "{what}");
         }
         assert!(body("pal_takes_voice").contains("a.sessions.takes_voice()"));
-        assert!(body("start_panel").contains("complete_meta(&mut start,"));
+        assert!(body("launch_panel").contains("complete_meta(&mut start,"));
         // review of 10c-1, N1: no recording starts for a palette whose window is not verified; it says so
         // review of PR 110, finding 3: the decision is made before the hold state changes and a stop goes out as `stop`;
         // no time window or event decides whether an earlier start is done

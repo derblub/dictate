@@ -64,6 +64,10 @@ clip_is_result() {
     clip_get 'text/plain;charset=utf-8' >"$D/copy.bin" || return 1
     cmp -s "$D/copy.bin" "$D/result.txt"
 }
+clip_is_replaced() { [[ $(clip_get 'text/plain;charset=utf-8') == "$REPLACED" ]]; }
+# Replace whose end the panel could not learn (the overlay hangs or is gone)
+replaces_lost() { grep -c 'replace: Lost' "$UI_LOG"; }
+lost_after() { (($(replaces_lost) > $1)); }
 run_done() { nested_wait "${2:-8}" bash -c "(( \$(grep -cE 'act_run [0-9]+: (result|error|cancelled|ended)' '$UI_LOG') > $1 ))"; }
 runs() { grep -cE 'act_run [0-9]+: (result|error|cancelled|ended)' "$UI_LOG"; }
 # Ergebnis im Panel gezeichnet: `run_done` sieht nur die Zeile des Arbeiters; der Hauptthread wechselt erst danach in
@@ -248,6 +252,17 @@ settle
 key return
 check "actions: no replace without the target window" nested_wait 6 grep -q 'did not get the focus back' "$UI_LOG"
 check "actions: other windows untouched" text_is rep "$rep_before"
+# the panel comes back with the text: nothing is typed into it or anywhere else, and Copy still works
+check "actions: the panel shows the text again" nested_wait 5 grep -q 'replace ended (nothing)' "$UI_LOG"
+check "actions: the panel has the focus again" nested_wait 5 panel_focused
+nested_wait 3 bash -c "(( \$(grep -c 'panel: layout copy ' '$UI_LOG') > $l0 + 1 ))"
+settle
+nested_shot "$D/panel-replace-failed.png"
+check "actions: the panel stays until the user decides" panel_up
+key return
+check "actions: Copy after the failed Replace closes the panel" nested_wait 5 panel_down
+check "actions: CLIPBOARD holds the text of the failed Replace" clip_is_replaced
+check "actions: still nothing in the other windows" text_is rep "$rep_before"
 
 nested_spawn term python3 "$HERE/target.py" text dictate-test-term "$OLD"
 nested_wait 10 has_win dictate-test-term || bad "actions: terminal-like window"
@@ -336,3 +351,119 @@ settle
 key escape
 nested_wait 5 panel_down
 set_config '{"typing": {"output": "paste"}, "actions": {"terminal_classes": ["Alacritty", "XTerm", "xterm", "dictate-test-term"]}}' || bad "actions: config reload (paste)"
+
+# --- 26c. A shortcut of a panel while the Replace still waits: refused with a notice, or the text would be nowhere ------------
+nested_spawn busy python3 "$HERE/target.py" text dictate-test-busy "$OLD"
+nested_wait 10 has_win dictate-test-busy || bad "actions: window of the waiting Replace"
+nested_wait 5 grep -q '^selected' "$NESTED_DIR/busy.log"
+refused() { grep -c 'refused, a Replace is still running' "$UI_LOG"; }
+more_refused() { (($(refused) > $1)); }
+check "actions: panel before the waiting Replace" open_panel dictate-test-busy
+settle
+r0=$(runs) l0=$(copies)
+key r
+check "actions: a result before the waiting Replace" result_shown "$r0" "$l0"
+settle
+panel_pid=$(panel_field 'w["pid"]')
+# a modifier that is held makes the Replace wait
+echo "0 mod" >"$KEYS"
+q0=$(grep -c 'replace queued' "$UI_LOG")
+key return
+check "actions: the Replace waits for the modifier" nested_wait 5 bash -c "(( \$(grep -c 'replace queued' '$UI_LOG') > $q0 ))"
+for k in alt+i shift+alt+i alt+space; do
+    n0=$(refused)
+    key "$k"
+    check "actions: $k is refused while the Replace waits" nested_wait 3 more_refused "$n0"
+done
+check "actions: the panel's process keeps the text" kill -0 "$panel_pid"
+check "actions: no other panel opened" test "$(nmsg -j windows | grep -o '"app_id":"dictate-panel"' | wc -l)" -le 1
+check "actions: nothing is written yet" text_is busy "$OLD"
+echo 0 >"$KEYS"
+check "actions: the Replace goes on after the shortcuts" nested_wait 8 text_is busy "$REPLACED"
+check "actions: its panel ends" nested_wait 5 bash -c "! kill -0 $panel_pid 2>/dev/null"
+
+# --- 26d. The overlay hangs and then crashes while it has the text of Replace: the panel keeps it, says that it may be in the
+# window, and copies it without the overlay ------------------------------------------------------------------------------------
+# Under the unit this runs in a user manager of its own (unit.sh): the signals have to reach dictate-ui itself, the panel needs its
+# scope to outlive the crash, and systemd starts the overlay again
+if ((${#UI_UNDER[@]})); then
+    kill -TERM "$UI_PID"
+    nested_wait 5 gone "$UI_PID"
+    cp "$UI_LOG" "$D/ui-actions-before-crash.log"
+    check "actions: dictate-ui runs as the unit in a user manager of its own" start_unit
+fi
+nested_spawn crash python3 "$HERE/target.py" text dictate-test-crash "$OLD"
+nested_wait 10 has_win dictate-test-crash || bad "actions: window of the crash"
+nested_wait 5 grep -q '^selected' "$NESTED_DIR/crash.log"
+# the overlay hangs for longer than the panel waits for an answer, then goes on: the panel shows the text meanwhile, and the late
+# request writes nothing, or the text could be there twice
+check "actions: panel before the overlay hangs" open_panel dictate-test-crash
+settle
+r0=$(runs) l0=$(copies)
+key r
+check "actions: a result before the overlay hangs" result_shown "$r0" "$l0"
+settle
+lost0=$(replaces_lost)
+kill -STOP "$UI_PID"
+key return
+check "actions: the panel stops waiting for an overlay that hangs" nested_wait 40 lost_after "$lost0"
+# the window could take the text at once
+focus dictate-test-crash
+kill -CONT "$UI_PID"
+check "actions: the late Replace is not carried out" nested_wait 5 grep -q 'hung up before its replace began' "$UI_LOG"
+sleep 1
+check "actions: the late Replace wrote nothing" text_is crash "$OLD"
+check "actions: the panel stays while the user looks into the window" panel_up
+focus "$PANEL"
+settle
+key return
+check "actions: Copy after the overlay hung closes the panel" nested_wait 5 panel_down
+check "actions: CLIPBOARD holds the text after the overlay hung" clip_is_replaced
+
+check "actions: panel before the crash" open_panel dictate-test-crash
+settle
+r0=$(runs) l0=$(copies)
+key r
+check "actions: a result before the crash" result_shown "$r0" "$l0"
+panel_pid=$(panel_field 'w["pid"]')
+settle
+kill -STOP "$UI_PID"
+key return
+sleep 0.5
+check "actions: the panel waits for the answer" panel_up
+lost0=$(replaces_lost)
+c0=$(connections)
+kill -KILL "$UI_PID"
+check "actions: the panel outlives the overlay and says that the end is unknown" nested_wait 5 lost_after "$lost0"
+settle
+check "actions: the panel is still there" panel_up
+nested_shot "$D/panel-overlay-gone.png"
+key return
+check "actions: Copy without the overlay closes the window" nested_wait 5 panel_down
+check "actions: it came from the panel" grep -q 'copied without the overlay' "$UI_LOG"
+check "actions: CLIPBOARD holds the text without the overlay" clip_is_replaced
+check "actions: the crashed Replace wrote nothing" text_is crash "$OLD"
+check "actions: the panel's process offers the text" kill -0 "$panel_pid"
+if ((${#UI_UNDER[@]})); then
+    check "actions: systemd starts the overlay again" nested_wait 15 more_connections "$c0"
+    UI_PID=$(scope_ui_pid)
+else
+    cp "$UI_LOG" "$D/ui-actions-crash.log"
+    start_ui && nested_wait 15 grep -q 'connected to the daemon' "$UI_LOG" || bad "actions: restart dictate-ui after the crash"
+fi
+check "actions: the text survives the restart of the overlay" clip_is_replaced
+mkdir -p "$D/other-clip"
+echo "text/plain;charset=utf-8" >"$D/other-clip/types.txt"
+printf other >"$D/other-clip/0.bin"
+mkfifo "$D/other.in"
+exec {OTHERFD}<>"$D/other.in"
+nested_spawn otherclip "$CLIP" offer "$D/other-clip" <"$D/other.in"
+OTHER_PID=$NESTED_LAST_PID
+check "actions: the process ends once something else is copied" nested_wait 5 bash -c "! kill -0 $panel_pid 2>/dev/null"
+kill -TERM -- "-$OTHER_PID" 2>/dev/null
+exec {OTHERFD}>&-
+if ((${#UI_UNDER[@]})); then
+    stop_unit || bad "actions: the private user manager ends"
+    cp "$UI_LOG" "$D/ui-actions-crash.log"
+    start_ui && nested_wait 15 grep -q 'connected to the daemon' "$UI_LOG" || bad "actions: restart dictate-ui after the crash"
+fi

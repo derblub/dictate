@@ -237,6 +237,15 @@ fn the_overlay_closes_what_it_does_not_use_and_keeps_the_key_state() {
     assert_eq!(closed, expected.map(|p| format!("InaccessiblePaths={p}")));
 }
 
+/// systemd ends whatever a program leaves in its control group. A panel outlives a crash of the overlay in a scope of its own
+/// (`scopes.rs`), not because its unit leaves processes behind.
+#[test]
+fn no_unit_leaves_processes_behind() {
+    for unit in ["dictate", "dictate-ui", "dictate-text", "dictate-actions", "dictate-palette", "dictate-diagnose", "dictate-model-download"] {
+        assert!(!service(unit).iter().any(|(k, _)| k == "KillMode" || k == "SendSIGKILL"), "{unit}");
+    }
+}
+
 /// Every unit but the one of the diagnosis starts from an empty `/run` and names what it needs there. `%t` is never bound writable: only
 /// `RuntimeDirectory=` is.
 #[test]

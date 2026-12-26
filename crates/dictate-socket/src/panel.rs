@@ -114,8 +114,9 @@ pub enum Request {
     },
     /// End the session
     Close,
-    /// Diagnosis only: the panel is in use. It has no other effect than that the session does not count as idle ([`IDLE`]): a
-    /// report is read for longer than that, and its panel needs the overlay for nothing meanwhile
+    /// Diagnosis and text actions: the panel is in use. It has no other effect than that the session does not count as idle
+    /// ([`IDLE`]): a report is read for longer than that, and its panel needs the overlay for nothing meanwhile. The text
+    /// actions ask it while they wait for the end of a Replace: an overlay that hangs gives no reply, which ends the session
     Alive,
     /// Palette and diagnosis: the window is shown; the overlay checks that the focused window is the panel window of the
     /// session's process (up to 3 s) and then counts the window as verified within the opening deadline
@@ -300,7 +301,7 @@ impl Request {
     pub fn allowed_for(&self, kind: &str) -> bool {
         let (open_or_close, actions, palette) = (
             matches!(self, Request::Open { .. } | Request::Close),
-            matches!(self, Request::Chosen | Request::Settings | Request::Read | Request::Replace { .. } | Request::Copy { .. }),
+            matches!(self, Request::Chosen | Request::Settings | Request::Read | Request::Replace { .. } | Request::Copy { .. } | Request::Alive),
             matches!(self, Request::Shown | Request::Leaving { .. } | Request::VoiceCancel | Request::Notice { .. } | Request::Handoff(_)),
         );
         match kind {
@@ -440,8 +441,36 @@ impl VoiceState {
     }
 }
 
-/// An event that the overlay pushes to a palette session while the palette takes the recording (no reply, no request
-/// before it). `Debug` shows no text. Texts cross only this socket and are wiped after writing and after use.
+/// How a Replace ended, as far as the overlay knows ([`Event::Replaced`]). The text is never inserted twice, so the panel says
+/// what is certain and what is not
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The window has the text
+    Written,
+    /// The window was asked to paste and has not fetched the text yet; it stays in the clipboard
+    Clipboard,
+    /// Certain: nothing was written
+    Nothing,
+    /// It ended after the first key or the first piece: the window may have the text, or a part of it
+    Unclear,
+}
+
+impl Outcome {
+    pub const ALL: [Outcome; 4] = [Outcome::Written, Outcome::Clipboard, Outcome::Nothing, Outcome::Unclear];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Outcome::Written => "written",
+            Outcome::Clipboard => "clipboard",
+            Outcome::Nothing => "nothing",
+            Outcome::Unclear => "unclear",
+        }
+    }
+}
+
+/// An event that the overlay pushes (no reply, no request before it): to a palette session while the palette takes the
+/// recording, and to a session of the text actions when its Replace has ended. `Debug` shows no text. Texts cross only this
+/// socket and are wiped after writing and after use.
 #[derive(Debug, PartialEq)]
 pub enum Event {
     VoiceState(VoiceState),
@@ -456,6 +485,11 @@ pub enum Event {
     VoiceFinal {
         text: SecretText,
     },
+    /// Text actions: the Replace has ended. `reason`: why it did not write all, without any content; empty otherwise
+    Replaced {
+        outcome: Outcome,
+        reason: String,
+    },
 }
 
 impl Event {
@@ -466,6 +500,7 @@ impl Event {
             Event::VoicePartial { .. } => "voice_partial",
             Event::VoiceLevel(_) => "voice_level",
             Event::VoiceFinal { .. } => "voice_final",
+            Event::Replaced { .. } => "replaced",
         }
     }
 
@@ -476,6 +511,7 @@ impl Event {
             Event::VoicePartial { stable, tail } => json!({"event": self.name(), "stable": stable.as_str(), "tail": tail.as_str()}),
             Event::VoiceLevel(l) => json!({"event": self.name(), "level": l}),
             Event::VoiceFinal { text } => json!({"event": self.name(), "text": text.as_str()}),
+            Event::Replaced { outcome, reason } => json!({"event": self.name(), "result": outcome.as_str(), "reason": reason}),
         }
     }
 
@@ -495,6 +531,11 @@ impl Event {
             "voice_partial" => Some(Event::VoicePartial { stable: text(v, "stable")?, tail: text(v, "tail")? }),
             "voice_level" => v["level"].as_f64().map(|l| Event::VoiceLevel((l as f32).clamp(0.0, 1.0))),
             "voice_final" => Some(Event::VoiceFinal { text: text(v, "text")? }),
+            // a result that this side does not know is not certain
+            "replaced" => Some(Event::Replaced {
+                outcome: Outcome::ALL.into_iter().find(|o| v["result"] == o.as_str()).unwrap_or(Outcome::Unclear),
+                reason: v["reason"].as_str().unwrap_or_default().to_string(),
+            }),
             _ => None,
         }
     }
@@ -503,6 +544,12 @@ impl Event {
 /// The reply `{"ok": true}`
 pub fn ok() -> Value {
     json!({"ok": true})
+}
+
+/// The reply to an accepted [`Request::Replace`] whose end follows as [`Event::Replaced`]. An overlay without that event
+/// answers [`ok`], and an empty text has no end to wait for either
+pub fn replacing() -> Value {
+    json!({"ok": true, "result": "follows"})
 }
 
 /// The reply to an accepted [`Request::Open`]
@@ -687,19 +734,8 @@ impl Link {
     /// time, or cannot be sent, ends the session ([`BROKEN`]): the link hangs up, so a late reply is never taken for the
     /// reply of a later request, and every further request is [`LinkErr::Closed`]
     pub fn request(&mut self, req: &Request) -> Result<Value, LinkErr> {
-        // what came while the panel did not wait: the event `closed` (the overlay has hung up already); a reply nobody
-        // asked for is wiped
-        while let Ok(m) = self.replies.try_recv() {
-            match m {
-                // the first reason stays: after a hang-up of this end (`broken`) the reader reports `hangup` as well
-                Message::Closed(reason) => {
-                    self.closed.get_or_insert(reason);
-                }
-                Message::Reply(mut v) => wipe_value(&mut v),
-            }
-        }
-        if let Some(reason) = &self.closed {
-            return Err(LinkErr::Closed(reason.clone()));
+        if self.ended() {
+            return Err(LinkErr::Closed(self.closed.clone().unwrap_or_default()));
         }
         let mut line = req.to_line();
         let _ = self.stream.set_write_timeout(Some(self.reply_wait));
@@ -726,6 +762,22 @@ impl Link {
         }
     }
 
+    /// Is the session over, as far as this end knows? Then a request sends nothing any more
+    pub fn ended(&mut self) -> bool {
+        // what came while the panel did not wait: the event `closed` (the overlay has hung up already); a reply nobody
+        // asked for is wiped
+        while let Ok(m) = self.replies.try_recv() {
+            match m {
+                // the first reason stays: after a hang-up of this end (`broken`) the reader reports `hangup` as well
+                Message::Closed(reason) => {
+                    self.closed.get_or_insert(reason);
+                }
+                Message::Reply(mut v) => wipe_value(&mut v),
+            }
+        }
+        self.closed.is_some()
+    }
+
     /// Ends the session from this end: no request is sent any more, and the overlay sees the hang-up
     fn hang_up(&mut self, reason: &str) {
         self.closed.get_or_insert_with(|| reason.to_string());
@@ -744,9 +796,10 @@ impl Link {
         Ok((source, text))
     }
 
-    /// Replace the selection in `window` with `text`
-    pub fn replace(&mut self, window: u64, text: SecretText) -> Result<(), LinkErr> {
-        self.request(&Request::Replace { window, text }).map(|mut v| wipe_value(&mut v))
+    /// Replace the selection in `window` with `text`. `true`: the overlay has the text and tells the end as
+    /// [`Event::Replaced`]; `false`: it has the text and tells nothing more
+    pub fn replace(&mut self, window: u64, text: SecretText) -> Result<bool, LinkErr> {
+        self.request(&Request::Replace { window, text }).map(|v| v["result"] == "follows")
     }
 
     /// Put `text` into the clipboard
@@ -820,6 +873,17 @@ impl Drop for Link {
 
 #[cfg(test)]
 mod tests {
+    /// The end of a Replace goes over the wire as it is; what this side does not know is not certain
+    #[test]
+    fn the_end_of_a_replace_is_read_as_it_was_told() {
+        for outcome in Outcome::ALL {
+            let event = Event::Replaced { outcome, reason: "why".into() };
+            assert_eq!(Event::parse(&mut event.to_value()), Some(event));
+        }
+        let unknown = Event::parse(&mut json!({"event": "replaced", "result": "new"}));
+        assert_eq!(unknown, Some(Event::Replaced { outcome: Outcome::Unclear, reason: String::new() }));
+    }
+
     /// Review of 10c-1, N2: the one check of a handoff, for the panel and the overlay alike
     #[test]
     fn a_handoff_is_checked_against_the_fixed_sets() {
@@ -958,7 +1022,7 @@ mod tests {
             assert_eq!(r.allowed_for(KIND_DIAGNOSE), allowed, "{}", r.name());
         }
         assert_eq!(Request::Alive.to_line(), "{\"cmd\":\"alive\"}\n");
-        assert!(!Request::Alive.allowed_for(KIND_ACTIONS) && !Request::Alive.allowed_for(KIND_PALETTE));
+        assert!(Request::Alive.allowed_for(KIND_ACTIONS) && !Request::Alive.allowed_for(KIND_PALETTE));
         // errors name no content
         let long = "ä".repeat(MAX_NOTICE_CHARS + 1);
         for (line, err) in [

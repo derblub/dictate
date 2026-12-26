@@ -144,6 +144,11 @@ fn every_example_gives_its_reply() {
             None => "http://127.0.0.1:9".into(),
         };
         let mut opts = Options::new(config(&dir, &url));
+        // `ai`: dictation uses AI, which a test needs
+        if ex["ai"] == true {
+            let text = std::fs::read_to_string(&opts.config).unwrap();
+            std::fs::write(&opts.config, format!("{text}[features]\nai = true\n")).unwrap();
+        }
         if ex.get("peer").is_some() {
             opts.owner += 1;
         }
@@ -233,7 +238,7 @@ fn the_window_shows_no_key_out_of_the_text_of_the_server() {
     let other = concat!("ghp", "_0123456789abcdefghijABCDEFGHIJ012345");
     let (url, _) = mock_counted(404, json!({"error": {"message": format!("no model m1 behind {other}")}}), 0);
     let p = dir.0.join("config.toml");
-    std::fs::write(&p, format!("[ai]\nprovider = \"openai\"\nendpoint = \"{url}\"\nmodel = \"m1\"\n")).unwrap();
+    std::fs::write(&p, format!("[features]\nai = true\n[ai]\nprovider = \"openai\"\nendpoint = \"{url}\"\nmodel = \"m1\"\n")).unwrap();
     for (request, model) in [(r#"{"cmd":"ai_test","mode":"clean","text":"hallo"}"#, "(not shown)"), (r#"{"cmd":"ai_models"}"#, "m1")] {
         let r = handle(request.as_bytes(), &Options::new(p.clone()), &|| None).unwrap();
         assert_eq!(r, json!({"ok": false, "error": format!("HTTP 404: no model {model} behind [REDACTED:github_token]")}));

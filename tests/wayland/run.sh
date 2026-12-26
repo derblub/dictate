@@ -13,7 +13,8 @@
 # Diagnose-Panel samt Boot-Hinweis (W4, tests/wayland/diagnose.sh), die Befehlspalette (W5, tests/wayland/palette.sh:
 # Kandidaten, Ausführen gegen die Fake-Programme, confirm, KI, Stimme ins Panel, Übergaben an die anderen Panels) und
 # die Sperre aller Panels
-# (tests/wayland/lock.sh) gegen ein falsches logind auf dem privaten System-Bus aus harness.sh, zuletzt das Abmelden aus
+# (tests/wayland/lock.sh) gegen ein falsches logind auf dem privaten System-Bus aus harness.sh, die eigenen systemd-Scopes der
+# Panels in einem privaten User-Manager (tests/wayland/scope.sh), zuletzt das Abmelden aus
 # der Palette (tests/wayland/logout.sh, beendet das verschachtelte niri).
 #
 # Isolation: tests/wayland/nested/harness.sh (eigener Laufzeitordner unter $DICTATE_TEST_ROOT/wl-run, nie die echte
@@ -211,9 +212,11 @@ start_ui() {
     nested_spawn ui env DICTATE_LOG=dictate_ui=debug,dictate_actions_panel=debug,dictate_palette_panel=debug,dictate_diagnose_panel=debug,dictate_gtk_panel=debug,info NIRI_SOCKET="${UI_NIRI_SOCKET:-$NESTED_NIRI_SOCKET}" XDG_SESSION_ID="${UI_SESSION_ID:-2}" DBUS_SYSTEM_BUS_ADDRESS="${UI_SYSBUS:-$DBUS_SYSTEM_BUS_ADDRESS}" DBUS_SESSION_BUS_ADDRESS="${UI_SESSBUS:-disabled:}" "${UI_UNDER[@]}" "$UI" run --fake-keys "$KEYS" --fake-programs "$FAKES" ${UI_BOOT_MS:+--boot-hint-ms "$UI_BOOT_MS"}
     UI_PID=$NESTED_LAST_PID
     nested_wait 10 test -S "$NESTED_RT/dictate/ui.sock" || return 1
-    # nur mit den Fakes weiter (die Zeile kommt vor dem Steuer-Socket)
-    grep -q "palette programs only from $FAKES (test mode)" "$D/ui.log" || { echo "FAILED: dictate-ui without fake programs"; return 1; }
+    # nur mit den Fakes weiter (die Zeile kommt vor dem Steuer-Socket; after a crash the old socket is still there)
+    nested_wait 10 grep -q "palette programs only from $FAKES (test mode)" "$D/ui.log" || { echo "FAILED: dictate-ui without fake programs"; return 1; }
 }
+# shellcheck source=unit.sh
+source "$HERE/unit.sh"
 start_ui || { echo "FAILED: dictate-ui did not start"; cat "$UI_LOG"; exit 1; }
 UI_LOG=$D/ui.log
 nested_wait 5 grep -q 'connected to the daemon' "$UI_LOG" || bad "ui connects to the daemon"
@@ -359,6 +362,10 @@ source "$HERE/palette.sh"
 # --- 27.–33. Sperre (W3c, Diagnose W4, Palette W5) ----------------------------------------------------------------
 # shellcheck source=lock.sh
 source "$HERE/lock.sh"
+
+# --- S1.–S6. Panels in a scope of their own: crash, lock, shortcut, logout ------------------------------------------------
+# shellcheck source=scope.sh
+source "$HERE/scope.sh"
 
 # --- M1.–M12. Medien pausieren (F2) ----------------------------------------------------------------------------------
 # shellcheck source=media.sh

@@ -105,8 +105,17 @@ if open_window; then
     check "opening the list asks once" '[[ $(asked) == 1 ]]'
     gkey escape
 
-    # 3. The test runs through dictate-text, which is told the configuration
-    gui_reveal test.input && gclick_id test.input && gtype hello && gui_reveal test && gclick_id test
+    # 3. The test runs through dictate-text, which is told the configuration; with AI off nothing is sent
+    gui_reveal test.input && gclick_id test.input && gtype hello && gui_reveal test
+    check "with AI off, the page says so before the button is pressed" 'grep -q "layout test\.off " "$GUI_LOG" && ! grep -q "layout test\.on " "$GUI_LOG"'
+    gclick_id test
+    sleep 0.8
+    gshot "$LOGS/text-test-off.png"
+    check "with AI off, the test sends nothing" '! grep -q "\"ai_test\"" "$NESTED_DIR/text-mock.jsonl"'
+    printf '\n[features]\nai = true\n' >>"$CONF/config.toml"
+    sleep 0.6
+    check "with AI on, the page says where the text goes" 'grep -q "layout test\.on " "$GUI_LOG"'
+    gui_reveal test && gclick_id test
     gui_waitfor 'grep -q "\"ai_test\"" "$NESTED_DIR/text-mock.jsonl"' 5
     check "the test goes to dictate-text with the configuration" 'grep "\"ai_test\"" "$NESTED_DIR/text-mock.jsonl" | grep -q "$CONF/config.toml"'
     sleep 0.8

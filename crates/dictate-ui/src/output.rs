@@ -405,6 +405,13 @@ impl Queue {
         Cancelled { running: self.running, dropped }
     }
 
+    /// Takes back the job `id` if it still waits; `false`: it runs or is done
+    pub fn take_back(&mut self, id: u64) -> bool {
+        let before = self.waiting.len();
+        self.waiting.retain(|j| j.id != id);
+        self.waiting.len() < before
+    }
+
     /// Nächster Auftrag, wenn keiner läuft
     pub fn take_next(&mut self) -> Option<Job> {
         if self.running.is_some() {
@@ -674,6 +681,19 @@ mod tests {
         assert!(q.on_final("neu", &[], false));
         q.done(a.id);
         assert_eq!(q.take_next().unwrap().text, "neu");
+    }
+
+    #[test]
+    fn only_a_waiting_job_is_taken_back() {
+        let mut q = Queue::new();
+        q.on_final("a", &[], false);
+        let replace = q.push_replace("b".into(), 7);
+        q.on_final("c", &[], false);
+        let a = q.take_next().unwrap();
+        assert!(!q.take_back(a.id), "it runs");
+        assert!(q.take_back(replace) && !q.take_back(replace));
+        q.done(a.id);
+        assert_eq!(q.take_next().unwrap().text, "c");
     }
 
     #[test]
