@@ -34,7 +34,7 @@ in_own_scope() { [[ $(control_group "$1") =~ ^dictate-panel-$1-[0-9a-f]{8}\.scop
 # what the sandbox of the unit leaves on a process, and its view of the files
 sandbox() { grep -E '^(NoNewPrivs|Seccomp|CapBnd|CapEff|CapPrm):' "/proc/$1/status" && readlink "/proc/$1/ns/mnt" "/proc/$1/ns/user"; }
 # A panel with a result, whose overlay takes the Replace and then crashes. systemd starts the overlay again (Restart=on-failure)
-panel_left_behind() { # APP LOG
+panel_left_behind() { # APP; WHILE_GONE: a command while no overlay runs
     local r0 l0 lost0 c0
     open_panel "$1" || return 1
     settle
@@ -50,6 +50,7 @@ panel_left_behind() { # APP LOG
     key return
     sleep 0.5
     kill -KILL "$UI_PID"
+    ${WHILE_GONE:-true}
     nested_wait 5 lost_after "$lost0" && nested_wait 15 more_connections "$c0" && UI_PID=$(scope_ui_pid) && ((UI_PID > 0)) && settle
 }
 
@@ -103,6 +104,15 @@ check "scope (lock): the panel of the earlier overlay closes" nested_wait 5 pane
 check "scope (lock): its process ends" nested_wait 3 gone "$LEFT_PID"
 # after a failure above, the next section starts without it
 gone "$LEFT_PID" || { kill -KILL "$LEFT_PID"; nested_wait 5 panel_down; }
+
+# the same while no overlay runs: the next one finds the session locked when it starts
+lock_hint() { logind_test SetLockedHint _32 true; }
+WHILE_GONE=lock_hint panel_left_behind dictate-test-scope
+check "scope (locked before the restart): the new overlay ends the panel" nested_wait 5 gone "$LEFT_PID"
+check "scope (locked before the restart): it saw the lock at its start" grep -q 'session locked (locked at start)' "$UI_LOG"
+logind_test SetLockedHint _32 false
+gone "$LEFT_PID" || { kill -KILL "$LEFT_PID"; nested_wait 5 panel_down; }
+sleep 0.3
 
 # --- S4. A crash during a Replace, then a shortcut: one panel at a time -----------------------------------------------------
 check "scope: a panel is left behind again" panel_left_behind dictate-test-scope
