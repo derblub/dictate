@@ -82,7 +82,7 @@ Phase 1 (Kern abtrennen, Werkzeuge als eigene Programme; Messung und 14 Blöcke,
    bleibt die Gruppe `input` Voraussetzung.
 4. **Voller Schutz für `dictate.service`**: gebaut in Phase 1, Block 13a (25.12.2026): kein Netz, Dateisystem-Optionen wie
    `dictate-ui.service`, `systemd-analyze` offline 5.9 → 1.2 (`docs/systemd-hardening.md`). Nicht benutzte Systemdienste
-   und Eingabegeräte sind in allen Units außer der Diagnose gesperrt. In `/run` sieht jede dieser Units nur, was sie nennt (26.12.2026). Der Schutz von
+   und Eingabegeräte sind in allen Units außer der Diagnose gesperrt. In `/run` sieht jede dieser Units nur, was sie nennt (26.12.2026). Offen bleiben: eine Erlaubnisliste für das Laufzeitverzeichnis des Daemons (eigener Entwurf). Der Schutz von
    `dictate-diagnose.service` selbst: Proben außerhalb der Sandbox starten (etwa als flüchtige Units) ändert den Probenstarter
    (`crates/dictate-diagnose/src/run.rs`: Drossel, Frist, Abholen, Katalog als einzige Schranke) und braucht Entwurf und
    Security-Review. Dazu `MemoryDenyWriteExecute` für
