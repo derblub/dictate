@@ -135,8 +135,8 @@ if its program is installed.
 
 ## Installation
 
-dictate is built from source, either through the AUR package or with cargo. Both AUR packages are published at the
-version of the latest release, v0.4.0.
+dictate is built from source, either through the AUR or with cargo. The two AUR packages of dictation are published at the
+version of the latest release, v0.4.0. The packages of the tools come with the first release after it.
 
 ### Arch Linux (AUR)
 
@@ -153,9 +153,25 @@ paru -S dictate       # NVIDIA GPU (or makepkg -si in a clone of the AUR reposit
 paru -S dictate-cpu
 
 systemctl --user enable --now dictate.service dictate-ui.service
-# from the first release after 0.4.0, for the tools you use (AI post-processing, text actions, palette, diagnosis):
-systemctl --user enable --now dictate-text.socket dictate-actions.socket dictate-palette.socket dictate-diagnose.socket
 ```
+
+Either package is all that dictation needs. Up to 0.4.0 it also contains the tools. From the first release after 0.4.0, each tool is a
+package of its own that you install if you use it. They work with both packages, need no CUDA, and are built together from one
+recipe, [`packaging/aur/dictate-tools/`](packaging/aur/dictate-tools/):
+
+| Package | What it adds |
+|---|---|
+| `dictate-text` | [AI post-processing](#ai-post-processing) of dictated text |
+| `dictate-actions` | [Text actions on the selection](#text-actions-on-the-selection), and free questions in the palette |
+| `dictate-palette` | [Command palette](#command-palette) |
+| `dictate-diagnose` | [Linux diagnosis](#linux-diagnosis) |
+
+```bash
+paru -S dictate-text                                     # for example
+systemctl --user enable --now dictate-text.socket        # each tool starts on first use through its socket
+```
+
+A shortcut whose package is not installed does nothing (`Mod+I`, `Mod+Alt+Space`, `Mod+Shift+I`).
 
 Then add `include "/usr/share/dictate/dictate-binds.kdl"` to `~/.config/niri/config.kdl`. The package updates this file
 together with the binaries, so shortcuts, window rules and `dictate-ui` always match; do not include a copied
@@ -165,7 +181,7 @@ after adding it.
 The Noctalia template is at `/usr/share/dictate/dictate.json.tmpl` (see [Colors](#colors)). After an update, restart
 the services: `systemctl --user restart dictate.service dictate-ui.service`.
 
-Both packages build with Arch's current Rust and ship no NVIDIA or ONNX binaries. For `dictate`, `whisper.cpp` is
+All packages build with Arch's current Rust and ship no NVIDIA or ONNX binaries. For `dictate`, `whisper.cpp` is
 compiled for the GPU architectures it picks by default (Turing, RTX 20xx, and newer; cards without prebuilt code
 compile it once on the first start), so the build needs no GPU. To build only for your card, which is faster, set
 the architecture before building, for example `CMAKE_CUDA_ARCHITECTURES=86` for an RTX 30xx. To go on, see
@@ -473,7 +489,7 @@ overwritten; use full-disk encryption if that matters to you.
 ### AI post-processing
 
 Optional. The AI call runs in a separate program, `dictate-text` (since the next release), which starts on first use through its socket unit
-(`systemctl --user enable --now dictate-text.socket`; from source, copy `systemd/dictate-text.socket` and
+(`systemctl --user enable --now dictate-text.socket`; with the AUR, install the package `dictate-text` first; from source, copy `systemd/dictate-text.socket` and
 `systemd/dictate-text.service` to `~/.config/systemd/user/` first). Only this program reads the API key file and talks
 to the provider; it reads the `[ai]` section of `~/.config/dictate/config.toml`, sees the home directory read-only,
 cannot write anywhere and cannot reach the session bus or the other sockets of the session. Without it, dictation types
@@ -525,7 +541,7 @@ gets at least 20 s instead of `ai.timeout_ms`.
 
 Off by default; turn on in the window of `dictate-actions settings`, which Settings › Tools opens too (`features.actions = true` in `config.toml`). The actions run in a separate program,
 `dictate-actions`, which starts on first use through its socket unit (`systemctl --user enable --now
-dictate-actions.socket`; from source, copy `systemd/dictate-actions.socket` and `systemd/dictate-actions.service` to
+dictate-actions.socket`; with the AUR, install the package `dictate-actions` first; from source, copy `systemd/dictate-actions.socket` and `systemd/dictate-actions.service` to
 `~/.config/systemd/user/` first). Like `dictate-text`, only it reads the API key file for them and talks to the
 provider, sees the home directory read-only and cannot write anywhere; without it the panel says that `dictate-actions`
 is not installed, not enabled or not running, and names the command that fixes it. A daemon started with
@@ -570,7 +586,7 @@ found instead of the actions.
 ## Command palette
 
 The palette runs in a separate program, `dictate-palette`, which starts on first use through its socket unit
-(`systemctl --user enable --now dictate-palette.socket`; from source, copy `systemd/dictate-palette.socket` and
+(`systemctl --user enable --now dictate-palette.socket`; with the AUR, install the package `dictate-palette` first; from source, copy `systemd/dictate-palette.socket` and
 `systemd/dictate-palette.service` to `~/.config/systemd/user/` first). It sees the home directory read-only, writes only
 its own state folder `~/.local/state/dictate-palette` and starts no program; the window of the palette (`dictate-palette-panel`, started by the overlay) runs what you pick. The key for the AI path is read by this program alone. Without it the palette says that `dictate-palette` is not
 installed, not enabled or not running, and names the command that fixes it. A daemon started with `--config FILE`
@@ -650,7 +666,7 @@ the intent `diagnose` ("why did it crash", "diagnose docker", "diagnose unit cup
 profile preselected.
 
 It runs in a separate program, `dictate-diagnose`, which starts on first use through its socket unit
-(`systemctl --user enable --now dictate-diagnose.socket`; from source, copy `systemd/dictate-diagnose.socket` and
+(`systemctl --user enable --now dictate-diagnose.socket`; with the AUR, install the package `dictate-diagnose` first; from source, copy `systemd/dictate-diagnose.socket` and
 `systemd/dictate-diagnose.service` to `~/.config/systemd/user/` first). Without it the panel says that `dictate-diagnose` is
 not installed, not enabled or not running, and names the command that fixes it. If one of the two programs is missing next to
 `dictate-ui`, a notice names it. One case stays silent: niri starts `dictate-diagnose` for the key itself and shows no error,

@@ -343,12 +343,15 @@ mod tests {
         let dir = TestDir::new("niri-revoked-connect");
         let path = dir.join("niri.sock");
         let l = UnixListener::bind(&path).unwrap();
+        // a short queue: the default one holds more connections than a process may have files open (often 1024)
+        // SAFETY: `listen` on a socket that is open and listens already only sets the length of its queue
+        assert_eq!(unsafe { libc::listen(std::os::fd::AsRawFd::as_raw_fd(&l), 4) }, 0);
         // fill the queue: niri does not accept
         let mut held = Vec::new();
         let far = Instant::now() + Duration::from_millis(200);
         while let Ok(s) = dictate_socket::client::connect_until(&path, dictate_socket::own_uid(), far, None) {
             held.push(s);
-            assert!(held.len() < 10_000, "the queue never filled");
+            assert!(held.len() < 100, "the queue never filled");
         }
         assert!(!held.is_empty());
         let revoked = std::sync::Arc::new(AtomicBool::new(false));
@@ -363,7 +366,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(150));
         assert!(done.try_recv().is_err(), "the connect should still wait");
         revoked.store(true, Ordering::SeqCst);
-        // niri takes every connection after that (the queue holds thousands); the action thread is given a moment, not an
+        // niri takes every connection after that (the queue is full); the action thread is given a moment, not an
         // exact point in time. Whatever it sent is read after the accepting is over
         l.set_nonblocking(true).unwrap();
         let mut conns = Vec::new();

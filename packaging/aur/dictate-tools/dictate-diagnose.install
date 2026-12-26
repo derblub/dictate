@@ -1,0 +1,23 @@
+post_install() {
+  cat <<'EOF'
+==> dictate-diagnose (Linux diagnosis): it starts on first use. Enable it, as your user:
+    systemctl --user enable --now dictate-diagnose.socket
+==> with the niri shortcuts of dictate, Mod+Shift+I opens it.
+==> settings: dictate-diagnose settings
+EOF
+}
+
+post_upgrade() {
+  cat <<'EOF'
+==> dictate-diagnose: to use the new version, as your user:
+    systemctl --user daemon-reload
+    systemctl --user try-restart dictate-diagnose.service
+EOF
+}
+
+pre_remove() {
+  cat <<'EOF'
+==> dictate-diagnose: if you enabled its socket, disable it, as your user (this also works after the removal):
+    systemctl --user disable --now dictate-diagnose.socket
+EOF
+}

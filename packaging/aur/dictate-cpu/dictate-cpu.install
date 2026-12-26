@@ -1,14 +1,14 @@
 _tools() {
-  # a release before the split has no sockets
-  [ -f /usr/lib/systemd/user/dictate-text.socket ] || return 0
+  # up to 0.4.0 the tools are part of dictate itself
+  [ -f /usr/lib/systemd/user/dictate-model-download.service ] || return 0
   cat <<'EOF'
-==> the tools start on first use, each through its own socket. Enable the ones you use, as your user:
-    systemctl --user enable --now dictate-text.socket      # AI rewriting of dictated text
-    systemctl --user enable --now dictate-actions.socket   # text actions on the selection, ?question in the palette
-    systemctl --user enable --now dictate-palette.socket   # command palette
-    systemctl --user enable --now dictate-diagnose.socket  # Linux diagnosis
-==> if Mod+Shift+I shows nothing at all, the program dictate-diagnose is missing: niri starts it directly and reports no
-    error. Reinstall the package then. Every other missing part is named in a notice.
+==> the tools are packages of their own. Install the ones you use, for example with paru -S dictate-text, and enable each, as your user:
+    dictate-text      AI rewriting of dictated text    systemctl --user enable --now dictate-text.socket
+    dictate-actions   text actions on the selection    systemctl --user enable --now dictate-actions.socket
+    dictate-palette   command palette                  systemctl --user enable --now dictate-palette.socket
+    dictate-diagnose  Linux diagnosis                  systemctl --user enable --now dictate-diagnose.socket
+==> Mod+I, Mod+Alt+Space and Mod+Shift+I open the last three. Without the package such a shortcut does nothing: niri starts the
+    program directly and reports no error.
 EOF
 }
 
@@ -31,5 +31,8 @@ post_upgrade() {
     systemctl --user daemon-reload
     systemctl --user restart dictate.service dictate-ui.service
 EOF
-  _tools
+  # they left dictate after 0.4.0: say so once
+  if [ "$(vercmp "${2%-*}" 0.4.0)" -le 0 ]; then
+    _tools
+  fi
 }

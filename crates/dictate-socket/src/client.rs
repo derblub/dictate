@@ -798,12 +798,15 @@ mod tests {
         let _guard = PrivateDir(dir.clone());
         let sock = dir.join("p.sock");
         let listener = UnixListener::bind(&sock).unwrap();
+        // a short queue: the default one holds more connections than a process may have files open (often 1024)
+        // SAFETY: `listen` on a socket that is open and listens already only sets the length of its queue
+        assert_eq!(unsafe { libc::listen(std::os::fd::AsRawFd::as_raw_fd(&listener), 4) }, 0);
         // fill the queue: the program never accepts
         let mut held = Vec::new();
         let far = Instant::now() + Duration::from_millis(200);
         while let Ok(s) = connect_until(&sock, crate::own_uid(), far, None) {
             held.push(s);
-            assert!(held.len() < 10_000, "the queue never filled");
+            assert!(held.len() < 100, "the queue never filled");
         }
         assert!(!held.is_empty());
         // the exchange with a full queue: one deadline, no answer, and nobody is left behind
