@@ -241,8 +241,8 @@ fn the_overlay_closes_what_it_does_not_use_and_keeps_the_key_state() {
 /// `RuntimeDirectory=` is.
 #[test]
 fn every_unit_names_what_it_needs_in_run() {
-    let resolver = ["-/run/systemd/resolve", "-/run/NetworkManager", "-/run/resolvconf", "-/run/avahi-daemon"];
-    let tools = [resolver.as_slice(), &["-/run/media"]].concat();
+    let resolver = ["-/run/systemd/resolve", "-/run/NetworkManager", "-/run/resolvconf"];
+    let tools = [resolver.as_slice(), &["-/run/avahi-daemon", "-/run/media"]].concat();
     for (unit, expected) in [
         ("dictate", vec!["%t", "-/run/media"]),
         ("dictate-ui", vec!["%t", "/run/dbus", "/run/systemd/system"]),
