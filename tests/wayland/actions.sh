@@ -384,6 +384,14 @@ check "actions: its panel ends" nested_wait 5 bash -c "! kill -0 $panel_pid 2>/d
 
 # --- 26d. The overlay hangs and then crashes while it has the text of Replace: the panel keeps it, says that it may be in the
 # window, and copies it without the overlay ------------------------------------------------------------------------------------
+# Under the unit this runs in a user manager of its own (unit.sh): the signals have to reach dictate-ui itself, the panel needs its
+# scope to outlive the crash, and systemd starts the overlay again
+if ((${#UI_UNDER[@]})); then
+    kill -TERM "$UI_PID"
+    nested_wait 5 gone "$UI_PID"
+    cp "$UI_LOG" "$D/ui-actions-before-crash.log"
+    check "actions: dictate-ui runs as the unit in a user manager of its own" start_unit
+fi
 nested_spawn crash python3 "$HERE/target.py" text dictate-test-crash "$OLD"
 nested_wait 10 has_win dictate-test-crash || bad "actions: window of the crash"
 nested_wait 5 grep -q '^selected' "$NESTED_DIR/crash.log"
@@ -424,6 +432,7 @@ key return
 sleep 0.5
 check "actions: the panel waits for the answer" panel_up
 lost0=$(replaces_lost)
+c0=$(connections)
 kill -KILL "$UI_PID"
 check "actions: the panel outlives the overlay and says that the end is unknown" nested_wait 5 lost_after "$lost0"
 settle
@@ -435,8 +444,13 @@ check "actions: it came from the panel" grep -q 'copied without the overlay' "$U
 check "actions: CLIPBOARD holds the text without the overlay" clip_is_replaced
 check "actions: the crashed Replace wrote nothing" text_is crash "$OLD"
 check "actions: the panel's process offers the text" kill -0 "$panel_pid"
-cp "$UI_LOG" "$D/ui-actions-crash.log"
-start_ui && nested_wait 15 grep -q 'connected to the daemon' "$UI_LOG" || bad "actions: restart dictate-ui after the crash"
+if ((${#UI_UNDER[@]})); then
+    check "actions: systemd starts the overlay again" nested_wait 15 more_connections "$c0"
+    UI_PID=$(scope_ui_pid)
+else
+    cp "$UI_LOG" "$D/ui-actions-crash.log"
+    start_ui && nested_wait 15 grep -q 'connected to the daemon' "$UI_LOG" || bad "actions: restart dictate-ui after the crash"
+fi
 check "actions: the text survives the restart of the overlay" clip_is_replaced
 mkdir -p "$D/other-clip"
 echo "text/plain;charset=utf-8" >"$D/other-clip/types.txt"
@@ -448,3 +462,8 @@ OTHER_PID=$NESTED_LAST_PID
 check "actions: the process ends once something else is copied" nested_wait 5 bash -c "! kill -0 $panel_pid 2>/dev/null"
 kill -TERM -- "-$OTHER_PID" 2>/dev/null
 exec {OTHERFD}>&-
+if ((${#UI_UNDER[@]})); then
+    stop_unit || bad "actions: the private user manager ends"
+    cp "$UI_LOG" "$D/ui-actions-crash.log"
+    start_ui && nested_wait 15 grep -q 'connected to the daemon' "$UI_LOG" || bad "actions: restart dictate-ui after the crash"
+fi

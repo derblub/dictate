@@ -230,8 +230,9 @@ server by its tests (`panel_link/tests.rs`); the tests of the program and of dic
   stay; `Mod+Ctrl+E` stops the job, and the panel then shows the text.
 - Every panel gets a systemd scope of its own (`dictate-panel-<pid>-<random>.scope`, `PartOf=graphical-session.target`), so
   systemd does not end it together with a crashed overlay. The sandbox of `dictate-ui.service` stays on the process. The next
-  overlay has no session with such a panel. It ends every one that is left by the name of its scope (SIGTERM), when the
-  session locks and before a shortcut opens another panel. A panel that has copied its text and closed its window only
+  overlay has no session with such a panel. So each scope that an overlay made is noted with its invocation ID in
+  `ui.panels` next to `ui.sock`, and the next overlay ends (SIGTERM) those that still run under the same ID, when the
+  session locks and before a shortcut opens another panel. A scope that only has such a name is never touched. A panel that has copied its text and closed its window only
   offers the text to other programs and ignores the signal, so the text stays in the clipboard. If the scope cannot be
   set up, the panel opens all the same and stays in the control group of the overlay: systemd then ends both together,
   and a text whose Replace has not ended is lost with a crash.

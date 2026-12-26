@@ -166,6 +166,8 @@ struct App {
     opening: Option<Start>,
     /// The panel processes of this overlay that still run
     children: HashMap<u32, launch::Child>,
+    /// Where the scopes of the panels are noted for the next overlay (`scopes.rs`)
+    panels: PathBuf,
     /// Laufende Replace-Aufträge der Ausgabe: Nummer → Zeichen
     replaces: HashMap<u64, Replacing>,
     /// Sperr-Erkennung (logind); `None` nur ganz am Anfang
@@ -214,7 +216,9 @@ pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs, 
     let tx_media = tx.clone();
     // both sockets only in $XDG_RUNTIME_DIR/dictate (or the override variables), never in a shared directory
     let sock = protocol::socket_path()?;
-    let _ctl = CtlServer::bind(ctl::socket_path()?, tx.clone())?;
+    let ctl = ctl::socket_path()?;
+    let panels = ctl.with_extension("panels");
+    let _ctl = CtlServer::bind(ctl, tx.clone())?;
     // the overlay has no window of its own, only a layer surface with a namespace of its own; the program name stays the
     // `app_id` of the panels, so that whatever GTK would ever open here is taken for one of them
     glib::set_prgname(Some(dictate_gtk_panel::APP_ID));
@@ -265,6 +269,7 @@ pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs, 
         ticket: None,
         opening: None,
         children: HashMap::new(),
+        panels,
         fake_programs,
         sessions: Sessions::default(),
         replaces: HashMap::new(),
@@ -1288,7 +1293,14 @@ fn start_panel(this: &Shared, start: Start) {
 /// the text of a Replace
 fn end_other_panels(this: &Shared, done: impl FnOnce() + 'static) {
     let app = this.clone();
-    crate::scopes::end_others(move || app.borrow().children.values().filter(|c| !c.left).map(|c| c.scope.clone()).collect(), done);
+    let a = this.borrow();
+    for c in a.children.values().filter(|c| c.left) {
+        info!("ending the panel that shows the text of a Replace without a session");
+        if let Err(e) = crate::scopes::terminate(&c.process) {
+            debug!("it has ended already: {e}");
+        }
+    }
+    crate::scopes::end_others(a.panels.clone(), move || app.borrow().children.values().map(|c| c.scope.clone()).collect(), done);
 }
 
 fn launch_panel(this: &Shared, mut start: Start) {
@@ -1296,16 +1308,17 @@ fn launch_panel(this: &Shared, mut start: Start) {
     let kind = start.kind;
     complete_meta(&mut start, a.logind.as_ref().is_some_and(Logind::off));
     match launch::launch(start, a.fake_programs.as_deref(), a.tx.clone()) {
-        Ok(ticket) => {
+        Ok((ticket, process)) => {
             let tx = a.tx.clone();
             let pid = ticket.pid;
             a.ticket = Some(ticket);
-            match crate::scopes::name(pid) {
-                Ok(scope) => {
-                    a.children.insert(pid, launch::Child { scope: scope.clone(), left: false });
-                    crate::scopes::enclose(scope, pid);
+            let scope = crate::scopes::name(pid);
+            match (scope, process.and_then(|p| Ok((p.try_clone()?, p)))) {
+                (Ok(scope), Ok((process, handle))) => {
+                    a.children.insert(pid, launch::Child { scope: scope.clone(), process, left: false });
+                    crate::scopes::enclose(a.panels.clone(), scope, pid, handle);
                 }
-                Err(e) => warn!("panel process {pid} has no scope of its own: {e}"),
+                (Err(e), _) | (_, Err(e)) => warn!("panel process {pid} has no scope of its own: {e}"),
             }
             glib::timeout_add_local_once(launch::WAIT, move || {
                 let _ = tx.try_send(Msg::TicketExpired(pid));

@@ -215,6 +215,8 @@ start_ui() {
     # nur mit den Fakes weiter (die Zeile kommt vor dem Steuer-Socket; after a crash the old socket is still there)
     nested_wait 10 grep -q "palette programs only from $FAKES (test mode)" "$D/ui.log" || { echo "FAILED: dictate-ui without fake programs"; return 1; }
 }
+# shellcheck source=unit.sh
+source "$HERE/unit.sh"
 start_ui || { echo "FAILED: dictate-ui did not start"; cat "$UI_LOG"; exit 1; }
 UI_LOG=$D/ui.log
 nested_wait 5 grep -q 'connected to the daemon' "$UI_LOG" || bad "ui connects to the daemon"
