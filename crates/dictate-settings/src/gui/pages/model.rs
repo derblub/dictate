@@ -348,7 +348,7 @@ fn cuda_status_banner(engine: &DaemonEngine, ui: &mut Ui) {
             }
             if engine.fallback {
                 ui.add_space(4.0);
-                ui.add(egui::Label::new(small("Your configured Whisper model stays in config.toml and will be used again when CUDA is available.")).wrap());
+                ui.add(egui::Label::new(small("Your configured Whisper model stays in the settings and will be used again when CUDA is available.")).wrap());
                 if !engine.model.is_empty() {
                     ui.add(egui::Label::new(small(capabilities_summary(&engine.model))).wrap());
                 }

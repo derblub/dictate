@@ -275,9 +275,10 @@ impl History {
     /// Schreibt `lines` atomar als neue Datei (0600); ohne Zeilen wird die Datei entfernt. `abort_before_rename` ist
     /// der Prüfhaken der Tests für einen Abbruch mitten im Umschreiben.
     fn replace(&self, lines: &[&str], abort_before_rename: bool) -> Result<()> {
+        // a regular file in place of the link would hide that the texts behind it are still there, also from `clear`
+        self.refuse_link()?;
         if lines.is_empty() {
-            self.clear()?;
-            return Ok(());
+            return self.remove();
         }
         let tmp = self.tmp_path();
         let result = (|| -> Result<()> {
@@ -309,15 +310,17 @@ impl History {
 
     /// Einträge, neueste zuerst, höchstens `limit`; mit nicht leerer `query` nur Treffer in `raw` oder `text`. Kürzt vorher
     /// nach `policy` (der Verlauf kann also beim Lesen kürzer werden). Jeder Eintrag trägt eine `id` für
-    /// [`History::delete`]. Fehlt die Datei, ist die Liste leer; kaputte Zeilen werden übersprungen.
-    pub fn entries(&self, query: &str, limit: usize, policy: Policy, now: SystemTime) -> Vec<Value> {
-        let _ = self.prune(policy, now);
-        let Ok(s) = std::fs::read_to_string(&self.path) else {
-            return Vec::new();
-        };
+    /// [`History::delete`]. Fehlt die Datei, ist die Liste leer; kaputte Zeilen werden übersprungen. A file that is there and cannot
+    /// be read is an error, never an empty list.
+    pub fn entries(&self, query: &str, limit: usize, policy: Policy, now: SystemTime) -> Result<Vec<Value>> {
+        if let Err(e) = self.prune(policy, now) {
+            tracing::warn!("cannot trim the history: {e:#}");
+        }
+        let Some(s) = self.read()? else { return Ok(Vec::new()) };
         let q = query.trim().to_lowercase();
         let cutoff = policy.cutoff(now);
-        s.lines()
+        let found = s
+            .lines()
             .rev()
             .filter_map(|l| {
                 let (ts, mut v) = parse_line(l)?;
@@ -332,14 +335,26 @@ impl History {
                 Some(v)
             })
             .take(limit)
-            .collect()
+            .collect();
+        Ok(found)
+    }
+
+    /// The text of the file, `None` if there is none.
+    fn read(&self) -> Result<Option<String>> {
+        match std::fs::read_to_string(&self.path) {
+            Ok(s) => Ok(Some(s)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => {
+                // what was counted without reading the file is not its state
+                self.state().known = None;
+                Err(e).with_context(|| format!("reading {}", self.path.display()))
+            }
+        }
     }
 
     /// Löscht den Eintrag mit dieser `id` (alle Zeilen mit gleichem Inhalt); `false`, wenn es ihn nicht gibt.
     pub fn delete(&self, id: &str) -> Result<bool> {
-        let Ok(s) = std::fs::read_to_string(&self.path) else {
-            return Ok(false);
-        };
+        let Some(s) = self.read()? else { return Ok(false) };
         let keep: Vec<&str> = s.lines().filter(|l| parse_line(l).is_some() && line_id(l) != id).collect();
         let before = s.lines().filter(|l| parse_line(l).is_some()).count();
         if keep.len() == before {
@@ -349,14 +364,38 @@ impl History {
         Ok(true)
     }
 
-    /// Löscht die Datei samt einer liegengebliebenen temporären (fehlt sie, ist das kein Fehler).
+    /// Deletes everything on request of the user. `Ok` only if nothing is left on the disk: neither the file nor a temporary one, and no
+    /// file behind a symlink, which is not followed.
     pub fn clear(&self) -> Result<()> {
-        self.state().known = None;
-        let _ = std::fs::remove_file(self.tmp_path());
-        match std::fs::remove_file(&self.path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| format!("removing {}", self.path.display())),
-            _ => Ok(()),
+        self.refuse_link()?;
+        self.remove()?;
+        for p in [&self.path, &self.tmp_path()] {
+            match std::fs::symlink_metadata(p) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e).with_context(|| format!("checking that {} is gone", p.display())),
+                Ok(_) => anyhow::bail!("{} is still there", p.display()),
+            }
         }
+        Ok(())
+    }
+
+    /// An error if a symlink stands in place of the file. Nothing is deleted then, neither the link nor what is behind it.
+    fn refuse_link(&self) -> Result<()> {
+        if std::fs::symlink_metadata(&self.path).is_ok_and(|m| m.file_type().is_symlink()) {
+            anyhow::bail!("{} is a symbolic link, nothing was deleted. Delete the file behind it and the link yourself", self.path.display());
+        }
+        Ok(())
+    }
+
+    /// Löscht die Datei samt einer liegengebliebenen temporären (fehlt sie, ist das kein Fehler).
+    fn remove(&self) -> Result<()> {
+        self.state().known = None;
+        // both are tried, also after an error
+        let results = [self.tmp_path(), self.path.clone()].map(|p| match std::fs::remove_file(&p) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| format!("removing {}", p.display())),
+            _ => Ok(()),
+        });
+        results.into_iter().collect()
     }
 
     /// Zeitgeber des Daemons: wie lange es höchstens dauert, bis ein abgelaufener Eintrag von der Platte verschwindet.
@@ -388,7 +427,7 @@ mod tests {
     }
 
     fn texts(h: &History, q: &str, limit: usize, p: Policy, now: SystemTime) -> Vec<String> {
-        h.entries(q, limit, p, now).iter().map(|e| e["text"].as_str().unwrap().to_string()).collect()
+        h.entries(q, limit, p, now).unwrap().iter().map(|e| e["text"].as_str().unwrap().to_string()).collect()
     }
 
     #[test]
@@ -396,17 +435,17 @@ mod tests {
         let d = temp();
         let h = History::new(d.join("state/dictate/history.jsonl"));
         let now = at(T0);
-        assert!(h.entries("", 10, pol(3, 0), now).is_empty());
+        assert!(h.entries("", 10, pol(3, 0), now).unwrap().is_empty());
         assert!(!h.path().exists(), "reading creates nothing");
         for i in 0..5 {
             h.append(Some("kitty"), &format!("raw {i}"), &format!("text {i}"), pol(3, 0), now).unwrap();
         }
-        let e = h.entries("", 10, pol(3, 0), now);
+        let e = h.entries("", 10, pol(3, 0), now).unwrap();
         assert_eq!(e.len(), 3);
         assert_eq!(e[0]["text"], "text 4");
         assert_eq!(e[2]["raw"], "raw 2");
         assert_eq!(e[0]["app"], "kitty");
-        assert_eq!(h.entries("", 1, pol(3, 0), now).len(), 1);
+        assert_eq!(h.entries("", 1, pol(3, 0), now).unwrap().len(), 1);
         let mode = std::fs::metadata(h.path()).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         let dmode = std::fs::metadata(h.path().parent().unwrap()).unwrap().permissions().mode() & 0o777;
@@ -429,17 +468,17 @@ mod tests {
         let ino = std::fs::metadata(h.path()).unwrap().ino();
         h.append(None, "r", "t3", pol(5, 7), now).unwrap();
         assert_eq!(std::fs::metadata(h.path()).unwrap().ino(), ino, "append without truncation keeps the same file");
-        assert_eq!(h.entries("", 100, pol(5, 7), now).len(), 4);
+        assert_eq!(h.entries("", 100, pol(5, 7), now).unwrap().len(), 4);
         h.append(None, "r", "t4", pol(5, 7), now).unwrap();
         h.append(None, "r", "t5", pol(5, 7), now).unwrap();
-        let e = h.entries("", 100, pol(5, 7), now);
+        let e = h.entries("", 100, pol(5, 7), now).unwrap();
         assert_eq!((e.len(), e[0]["text"].as_str()), (5, Some("t5")));
         let ino = std::fs::metadata(h.path()).unwrap().ino();
         h.append(None, "r", "t6", pol(6, 7), now).unwrap();
         assert_eq!(std::fs::metadata(h.path()).unwrap().ino(), ino);
         h.clear().unwrap();
         h.append(None, "r", "n0", pol(2, 7), now).unwrap();
-        assert_eq!(h.entries("", 100, pol(2, 7), now).len(), 1);
+        assert_eq!(h.entries("", 100, pol(2, 7), now).unwrap().len(), 1);
         // eine bestehende Datei wird beim ersten Anhängen mitgezählt
         let h2 = History::new(h.path().to_path_buf());
         h2.append(None, "r", "n1", pol(2, 7), now).unwrap();
@@ -546,7 +585,7 @@ mod tests {
         std::fs::create_dir_all(h.path().parent().unwrap()).unwrap();
         std::fs::write(h.path(), "{\"ts\":\"garbage\",\"app\":\"\",\"raw\":\"a\",\"text\":\"old\"}\nnot json\n").unwrap();
         assert_eq!(texts(&h, "", 10, pol(200, 0), at(T0)), ["old"]);
-        assert!(h.entries("", 10, pol(200, 7), at(T0)).is_empty());
+        assert!(h.entries("", 10, pol(200, 7), at(T0)).unwrap().is_empty());
         assert!(!h.path().exists(), "nothing valid is left, so the file goes");
     }
 
@@ -566,8 +605,8 @@ mod tests {
         assert_eq!(texts(&h, "äpfel", 10, pol(200, 7), now), ["apples"], "non-ASCII case");
         assert_eq!(texts(&h, "  Status  ", 10, pol(200, 7), now), ["git status"], "trimmed");
         assert!(texts(&h, "zzz", 10, pol(200, 7), now).is_empty());
-        assert_eq!(h.entries("", 10, pol(200, 7), now).len(), 4, "an empty query lists everything");
-        assert_eq!(h.entries("   ", 10, pol(200, 7), now).len(), 4);
+        assert_eq!(h.entries("", 10, pol(200, 7), now).unwrap().len(), 4, "an empty query lists everything");
+        assert_eq!(h.entries("   ", 10, pol(200, 7), now).unwrap().len(), 4);
     }
 
     #[test]
@@ -582,7 +621,7 @@ mod tests {
         assert!(!h.path().with_extension("jsonl.tmp").exists(), "no copy of the text is left behind");
         // der Zähler wurde neu gelesen: danach geht alles normal weiter
         h.append(None, "r", "after", pol(200, 7), at(T0)).unwrap();
-        assert_eq!(h.entries("", 10, pol(200, 7), at(T0)).len(), 3);
+        assert_eq!(h.entries("", 10, pol(200, 7), at(T0)).unwrap().len(), 3);
     }
 
     #[test]
@@ -607,6 +646,73 @@ mod tests {
         assert!(!tmp.exists() && !h.path().exists());
     }
 
+    /// What cannot be read or deleted is an error: the list of the user must not look empty while the texts are still on the disk.
+    #[test]
+    fn what_cannot_be_read_or_deleted_is_an_error() {
+        let d = temp();
+        let h = History::new(d.join("h/history.jsonl"));
+        let now = at(T0);
+        // a directory in the place of the file fails for every user, also for root
+        std::fs::create_dir_all(h.path()).unwrap();
+        assert!(h.entries("", 10, pol(200, 7), now).is_err());
+        assert!(h.delete("0000000000000000").is_err());
+        assert!(h.clear().is_err());
+        std::fs::remove_dir(h.path()).unwrap();
+        h.append(None, "r", "t", pol(200, 7), now).unwrap();
+        assert_eq!(texts(&h, "", 10, pol(200, 7), now), ["t"]);
+        // the temporary file holds the same texts
+        std::fs::create_dir(h.tmp_path()).unwrap();
+        assert!(h.clear().is_err());
+        assert!(!h.path().exists(), "the file itself goes nevertheless");
+        std::fs::remove_dir(h.tmp_path()).unwrap();
+        // behind a link the texts would stay
+        let real = d.join("h/real.jsonl");
+        std::fs::write(&real, "{}\n").unwrap();
+        std::os::unix::fs::symlink(&real, h.path()).unwrap();
+        assert!(h.clear().unwrap_err().to_string().contains("symbolic link"));
+        assert!(real.exists() && h.path().is_symlink());
+    }
+
+    /// A history behind a symlink, with entries of these ages: the history, the file behind the link and what is in it.
+    fn linked(d: &TestDir, ages_days: &[u64]) -> (History, PathBuf, String) {
+        let h = History::new(d.join("h/history.jsonl"));
+        seeded(&h, ages_days);
+        let real = d.join("real.jsonl");
+        std::fs::rename(h.path(), &real).unwrap();
+        std::os::unix::fs::symlink(&real, h.path()).unwrap();
+        let before = std::fs::read_to_string(&real).unwrap();
+        (History::new(h.path().to_path_buf()), real, before)
+    }
+
+    /// Clear never reports success while the texts are still behind the link, also not after an entry was to be deleted.
+    #[test]
+    fn delete_and_then_clear_leave_a_link_alone() {
+        // one entry left over, and none
+        for ages in [&[1, 0][..], &[0]] {
+            let d = temp();
+            let (h, real, before) = linked(&d, ages);
+            let id = h.entries("", 10, pol(200, 7), at(T0)).unwrap()[0]["id"].as_str().unwrap().to_string();
+            assert!(h.delete(&id).unwrap_err().to_string().contains("symbolic link"));
+            assert!(h.clear().unwrap_err().to_string().contains("symbolic link"));
+            assert!(h.path().is_symlink());
+            assert_eq!(std::fs::read_to_string(&real).unwrap(), before);
+        }
+    }
+
+    /// The same after trimming, by age (some entries and all of them) and by number.
+    #[test]
+    fn trimming_and_then_clear_leave_a_link_alone() {
+        for (ages, policy) in [(&[30, 0][..], pol(200, 7)), (&[30], pol(200, 7)), (&[1, 0], pol(1, 0))] {
+            let d = temp();
+            let (h, real, before) = linked(&d, ages);
+            assert!(h.prune(policy, at(T0)).unwrap_err().to_string().contains("symbolic link"));
+            h.entries("", 10, policy, at(T0)).unwrap();
+            assert!(h.clear().unwrap_err().to_string().contains("symbolic link"));
+            assert!(h.path().is_symlink());
+            assert_eq!(std::fs::read_to_string(&real).unwrap(), before);
+        }
+    }
+
     #[test]
     fn delete_removes_one_entry_by_id() {
         let d = temp();
@@ -615,7 +721,7 @@ mod tests {
         for t in ["a", "b", "c"] {
             h.append(None, t, t, pol(200, 7), now + Duration::from_secs(1)).unwrap();
         }
-        let e = h.entries("", 10, pol(200, 7), now);
+        let e = h.entries("", 10, pol(200, 7), now).unwrap();
         let id = e[1]["id"].as_str().unwrap().to_string();
         assert_eq!(e[1]["text"], "b");
         assert_eq!(id.len(), 16);
@@ -625,7 +731,7 @@ mod tests {
         assert!(!h.delete("0000000000000000").unwrap());
         assert_eq!(std::fs::metadata(h.path()).unwrap().permissions().mode() & 0o777, 0o600);
         // der letzte Eintrag: die Datei verschwindet
-        for e in h.entries("", 10, pol(200, 7), now) {
+        for e in h.entries("", 10, pol(200, 7), now).unwrap() {
             assert!(h.delete(e["id"].as_str().unwrap()).unwrap());
         }
         assert!(!h.path().exists());

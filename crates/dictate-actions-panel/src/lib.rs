@@ -54,7 +54,7 @@
 
 use dictate_gtk_kit::gate::{Gate, IDLE};
 use dictate_gtk_kit::markdown::DiffPiece;
-pub use dictate_gtk_kit::panel::{plural, Item, ItemKind, Mods, Scroll, DAEMON_DOWN, SHOW_DELAY};
+pub use dictate_gtk_kit::panel::{plural, Item, ItemKind, Mods, Scroll, SHOW_DELAY};
 use dictate_guard::wipe;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Source {
@@ -195,6 +195,22 @@ impl GrabInfo {
 pub struct Target {
     pub window: Option<u64>,
     pub app_id: Option<String>,
+}
+
+/// `dictate-actions` cannot be reached, and what helps
+pub const MISSING: &str = "dictate-actions is not installed or not enabled";
+pub const NOT_RUNNING: &str = "dictate-actions is not running";
+/// The connection ended, or the answer did not come in time. Whether the program still has the text is not known.
+pub const NO_ANSWER: &str = "dictate-actions ended the connection or did not answer in time";
+
+/// What helps against [`MISSING`], [`NOT_RUNNING`] and [`NO_ANSWER`].
+fn unreachable_hint(msg: &str) -> Option<&'static str> {
+    match msg {
+        MISSING => Some("Install its units as the README says, then run systemctl --user enable --now dictate-actions.socket and try again."),
+        NOT_RUNNING => Some("Run systemctl --user restart dictate-actions.socket, then try again."),
+        NO_ANSWER => Some("Try again. If that does not help, run systemctl --user restart dictate-actions.socket."),
+        _ => None,
+    }
 }
 
 /// Fehler mit Anleitung (`grab_error`/`run_error` in Lua)
@@ -625,7 +641,7 @@ impl Panel {
             }
             RunEv::Ended { daemon_down } => {
                 self.running = false;
-                let msg = if daemon_down { DAEMON_DOWN } else { "The action ended without an answer" };
+                let msg = if daemon_down { NOT_RUNNING } else { "The action ended without an answer" };
                 self.err = Some(run_error(msg, self.source));
                 self.gate.touch(now);
                 self.set_phase(Phase::Error, now, &mut out);
@@ -999,8 +1015,8 @@ pub fn grab_error(msg: &str) -> ErrInfo {
         |title: &str, body: Option<&str>, neutral: bool| ErrInfo { title: title.into(), body: body.map(str::to_string), neutral, retry: false, back: false };
     if msg == "Nothing selected" {
         e(msg, Some("Select text in any window, then press Mod+I."), true)
-    } else if msg == DAEMON_DOWN {
-        e(msg, Some("Start it with systemctl --user start dictate, then try again."), false)
+    } else if let Some(hint) = unreachable_hint(msg) {
+        e(msg, Some(hint), false)
     } else if msg.starts_with("Text actions are off") {
         e(msg, Some("Turn them on in Settings › Tools › Text actions."), true)
     } else if msg == "The clipboard is empty" {
@@ -1019,14 +1035,8 @@ pub fn grab_error(msg: &str) -> ErrInfo {
 /// Fehler einer Aktion (`run_error` in Lua)
 pub fn run_error(msg: &str, source: Source) -> ErrInfo {
     let again = again(source);
-    if msg == DAEMON_DOWN {
-        ErrInfo {
-            title: msg.into(),
-            body: Some("Start it with systemctl --user start dictate, then try again.".into()),
-            neutral: false,
-            retry: true,
-            back: false,
-        }
+    if let Some(hint) = unreachable_hint(msg) {
+        ErrInfo { title: msg.into(), body: Some(hint.into()), neutral: false, retry: true, back: false }
     } else if msg.to_lowercase().contains("unknown or expired") {
         ErrInfo { title: format!("The {} expired", noun(source)), body: Some(again.into()), neutral: false, retry: false, back: false }
     } else if msg.starts_with("Blocked")
@@ -1312,7 +1322,12 @@ mod tests {
         let out = p.key_press("Return", no_mods(), t + DEADTIME);
         assert_eq!(out.last(), Some(&Effect::Run { gen: 1, run_gen: 2, id: "7".into(), action: "explain".into() }));
         p.run_event(1, 2, RunEv::Ended { daemon_down: true }, t);
-        assert_eq!(p.err.as_ref().unwrap().title, DAEMON_DOWN);
+        assert_eq!(p.err.as_ref().unwrap().title, NOT_RUNNING);
+        for m in [MISSING, NOT_RUNNING, NO_ANSWER] {
+            let e = run_error(m, Source::Selection);
+            assert!(e.retry && !e.back);
+            assert!(e.body.unwrap().contains("dictate-actions.socket"), "the program that holds the text, and no promise that it still does");
+        }
         assert!(!p.items().iter().any(|i| i.id == "back"));
         p.key_release("Return", t + DEADTIME);
         let t3 = t + DEADTIME * 3;

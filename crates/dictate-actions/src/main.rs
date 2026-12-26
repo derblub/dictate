@@ -46,6 +46,7 @@ const USAGE: &str = "usage: dictate-actions open | [serve] [--socket PATH] [--co
 Text actions on the selection for dictate. Started by dictate-actions.socket; dictation and the overlay talk to it over its socket.";
 
 fn main() -> ExitCode {
+    dictate_socket::no_core_dump();
     dictate_guard::panic_report::install();
     if let Some(code) = dictate_socket::settings_window::take_over("dictate-actions", USAGE) {
         return code;

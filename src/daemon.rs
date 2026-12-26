@@ -2452,9 +2452,13 @@ impl Core {
             Request::SetConfig { config, base } => self.set_config(config, base),
             Request::Reload => self.reload(),
             Request::History { limit, query } => {
-                let entries =
-                    if self.cfg.features.history { self.history.entries(&query, limit, self.history_policy(), SystemTime::now()) } else { Vec::new() };
-                Reply::data(json!({"entries": entries}))
+                if !self.cfg.features.history {
+                    return Reply::data(json!({"entries": []}));
+                }
+                match self.history.entries(&query, limit, self.history_policy(), SystemTime::now()) {
+                    Ok(entries) => Reply::data(json!({"entries": entries})),
+                    Err(e) => Reply::err(format!("{e:#}")),
+                }
             }
             Request::HistoryDelete { id } => match self.history.delete(&id) {
                 Ok(found) => Reply::data(json!({"deleted": found})),
@@ -3348,22 +3352,34 @@ fn serve(cfg: Config, config_path: Option<PathBuf>, sock: &Path, deps: Deps, tim
         let client_uid = deps.client_uid;
         let tools = Arc::new(tools);
         std::thread::Builder::new().name("dictate-accept".into()).spawn(move || {
+            let mut failing = false;
             for conn in listener.incoming() {
                 if stopping.load(Ordering::Relaxed) {
                     break;
                 }
-                let Ok(conn) = conn else {
-                    // Fehler wie EMFILE nicht in einer Dauerschleife wiederholen
-                    std::thread::sleep(Duration::from_millis(50));
-                    continue;
+                let conn = match conn {
+                    Ok(conn) => conn,
+                    Err(e) => {
+                        // one line for a row of errors
+                        if !std::mem::replace(&mut failing, true) {
+                            warn!("accept: {e}");
+                        }
+                        // Fehler wie EMFILE nicht in einer Dauerschleife wiederholen
+                        std::thread::sleep(Duration::from_millis(50));
+                        continue;
+                    }
                 };
+                failing = false;
                 // a client of another user gets only the refusal, before a line of it is read (re-check of block 8)
                 if !protocol::peer::accept(&conn, client_uid) {
                     warn!("refused a connection of another user");
                     continue;
                 }
                 let (core_tx, ids, audio, tools) = (core_tx.clone(), ids.clone(), audio.clone(), tools.clone());
-                let _ = std::thread::Builder::new().name("dictate-conn".into()).spawn(move || handle_conn(conn, core_tx, ids, audio, tools));
+                let handled = std::thread::Builder::new().name("dictate-conn".into()).spawn(move || handle_conn(conn, core_tx, ids, audio, tools));
+                if let Err(e) = handled {
+                    warn!("no thread for a connection: {e}");
+                }
             }
         })?
     };

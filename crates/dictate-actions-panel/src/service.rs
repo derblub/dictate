@@ -27,7 +27,7 @@
 //! One uid-checked connection per operation. Dropping the run socket cancels
 //! streaming at the service. No provider settings or key file are needed here.
 use crate::path;
-use dictate_actions_panel::{preview, GrabInfo, RunEv, Source};
+use dictate_actions_panel::{preview, GrabInfo, RunEv, Source, MISSING, NOT_RUNNING, NO_ANSWER};
 use dictate_guard::{wipe, wipe_bytes, SecretText};
 use dictate_socket::{
     panel::wipe_value,
@@ -37,7 +37,6 @@ use serde_json::{json, Value};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-const DOWN: &str = "Cannot reach dictate-actions. Install it and enable dictate-actions.socket.";
 const INVALID: &str = "Unexpected reply from dictate-actions";
 
 struct Wiped(Value);
@@ -48,22 +47,26 @@ impl Drop for Wiped {
 }
 
 fn exchange(req: Value, delta: impl FnMut(String) -> bool) -> Result<Wiped, String> {
-    let stream = path("DICTATE_ACTIONS_SOCKET", "dictate-actions.sock").and_then(|path| UnixStream::connect(path).ok());
-    exchange_with(stream, dictate_socket::own_uid(), Wiped(req), delta)
+    let req = Wiped(req);
+    let path = path("DICTATE_ACTIONS_SOCKET", "dictate-actions.sock").ok_or(MISSING)?;
+    exchange_with(connect(&path)?, dictate_socket::own_uid(), req, delta)
 }
 
-fn exchange_with(stream: Option<UnixStream>, uid: u32, req: Wiped, mut delta: impl FnMut(String) -> bool) -> Result<Wiped, String> {
+fn connect(path: &std::path::Path) -> Result<UnixStream, String> {
+    UnixStream::connect(path).map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { MISSING } else { NOT_RUNNING }.into())
+}
+
+fn exchange_with(stream: UnixStream, uid: u32, req: Wiped, mut delta: impl FnMut(String) -> bool) -> Result<Wiped, String> {
     let running = req.0["cmd"] == "act_run";
-    let stream = stream.ok_or(DOWN)?;
     dictate_socket::check(&stream, uid).map_err(|_| "The actions socket belongs to another user. Nothing was sent.")?;
-    stream.set_write_timeout(Some(Duration::from_secs(5))).map_err(|_| DOWN)?;
-    write_line(&stream, &req.0).map_err(|_| DOWN)?;
+    stream.set_write_timeout(Some(Duration::from_secs(5))).map_err(|_| NO_ANSWER)?;
+    write_line(&stream, &req.0).map_err(|_| NO_ANSWER)?;
     drop(req);
     let mut lines = Lines::new(stream);
     // The service enforces the configured timeout (120 seconds at most).
     let until = Instant::now() + Duration::from_secs(if running { 125 } else { 10 });
     loop {
-        let Next::Line(mut line) = lines.next(until.saturating_duration_since(Instant::now())) else { return Err(DOWN.into()) };
+        let Next::Line(mut line) = lines.next(until.saturating_duration_since(Instant::now())) else { return Err(NO_ANSWER.into()) };
         let parsed = serde_json::from_slice(&line);
         wipe_bytes(&mut line);
         let mut r = Wiped(parsed.map_err(|_| INVALID)?);
@@ -130,13 +133,27 @@ mod tests {
     fn refuses_another_uid_before_sending() {
         let (client, mut peer) = UnixStream::pair().unwrap();
         let other = dictate_socket::own_uid().wrapping_add(1);
-        assert!(exchange_with(Some(client), other, Wiped(json!({"cmd":"act_grab","text":"example"})), |_| false).is_err());
+        assert!(exchange_with(client, other, Wiped(json!({"cmd":"act_grab","text":"example"})), |_| false).is_err());
         assert_eq!(peer.read(&mut [0]).unwrap(), 0);
     }
 
     #[test]
     fn missing_service_explains_how_to_enable_it() {
-        assert_eq!(exchange_with(None, 0, Wiped(json!({})), |_| false).err().as_deref(), Some(DOWN));
+        let dir = std::env::temp_dir().join(format!("dictate-actions-panel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("s.sock");
+        assert_eq!(connect(&sock).err().as_deref(), Some(MISSING));
+        drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
+        assert_eq!(connect(&sock).err().as_deref(), Some(NOT_RUNNING));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_connection_that_ends_early_is_no_answer() {
+        let (client, peer) = UnixStream::pair().unwrap();
+        peer.shutdown(std::net::Shutdown::Write).unwrap();
+        let r = exchange_with(client, dictate_socket::own_uid(), Wiped(json!({"cmd":"act_run"})), |_| true);
+        assert_eq!(r.err().as_deref(), Some(NO_ANSWER));
     }
 
     #[test]
@@ -150,7 +167,7 @@ mod tests {
             peer.write_all(b"{\"delta\":\"piece\"}\n").unwrap();
             assert_eq!(peer.read(&mut [0]).unwrap(), 0);
         });
-        let result = exchange_with(Some(client), dictate_socket::own_uid(), Wiped(json!({"cmd":"act_run"})), |_| false);
+        let result = exchange_with(client, dictate_socket::own_uid(), Wiped(json!({"cmd":"act_run"})), |_| false);
         assert_eq!(result.err().as_deref(), Some("Cancelled"));
         server.join().unwrap();
     }

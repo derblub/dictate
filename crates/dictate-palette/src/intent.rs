@@ -138,6 +138,28 @@ name_enum! {
     }
 }
 
+impl SettingsPage {
+    /// The name of the page as the settings window shows it.
+    pub fn title(self) -> &'static str {
+        match self {
+            SettingsPage::General => "General",
+            SettingsPage::Audio => "Audio",
+            SettingsPage::Model => "Model",
+            SettingsPage::Recognition => "Recognition",
+            SettingsPage::Overlay => "Overlay",
+            SettingsPage::Voice => "Voice commands",
+            SettingsPage::Vocabulary => "Vocabulary",
+            SettingsPage::Profiles => "Profiles",
+            SettingsPage::Ai => "AI",
+            SettingsPage::Actions => "Actions",
+            SettingsPage::Palette => "Palette",
+            SettingsPage::Diagnose => "Diagnose",
+            SettingsPage::History => "History",
+            SettingsPage::About => "About",
+        }
+    }
+}
+
 name_enum! {
     /// Profil der Diagnose (`diagnose`); Namen wie `diagnose::Profile::name` sie kennt (ein Test hält beide gleich).
     DiagProfile {

@@ -281,3 +281,28 @@ fn windows_that_save_at_once_lose_nothing() {
     let now = open(&set).0;
     assert!((0..8).all(|i| now.mode(&format!("w{i}")).is_some()) && now.mode("mine").is_some());
 }
+
+/// Which switches count as "AI is on", in the old file and in the new ones.
+#[test]
+fn what_uses_ai() {
+    let dir = TestDir::new("tool-uses-ai");
+    let set = ConfigSet::of(&dir.join("config.toml"));
+    assert!(!uses_ai(&set, File::Text), "nothing is on from the start");
+    assert!(uses_ai(&set, File::Palette), "the palette in its own window");
+    for (old, new, text) in [
+        ("[features]\nai = true\n", "dictate.toml", "[features]\nai = true\n"),
+        ("[features]\nactions = true\n", "actions.toml", "enabled = true\n"),
+        ("[diagnose]\nenabled = true\n", "diagnose.toml", "enabled = true\n"),
+    ] {
+        std::fs::write(set.base(), old).unwrap();
+        assert!(uses_ai(&set, File::Text), "{old}");
+        std::fs::remove_file(set.base()).unwrap();
+        std::fs::write(dir.join(new), format!("schema_version = 2\n{text}")).unwrap();
+        assert!(uses_ai(&set, File::Text), "{new}");
+        std::fs::remove_file(dir.join(new)).unwrap();
+    }
+    std::fs::write(set.base(), "[palette]\nenabled = false\n").unwrap();
+    assert!(!uses_ai(&set, File::Palette));
+    std::fs::write(set.base(), "[features\n").unwrap();
+    assert!(!uses_ai(&set, File::Palette) && !uses_ai(&set, File::Text), "what cannot be read is off");
+}

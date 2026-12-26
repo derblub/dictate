@@ -56,6 +56,8 @@ pub struct Disk {
     pub lost: Vec<File>,
     /// The files that are not there yet and whose old section has an API key in the place of a model. `form` holds an empty model.
     pub stray_key: Vec<File>,
+    /// [`uses_ai`]
+    pub uses_ai: bool,
 }
 
 /// The model that another tool has for itself, which a window only shows.
@@ -88,7 +90,20 @@ pub fn load(set: &ConfigSet, own: File, page: Option<&mut (dyn Own + 'static)>) 
         // the program refuses to read a set without the file that is lost
         form.own = page.read(set, c.lost(own).then_some(EMPTY))?;
     }
-    Ok(Disk { form, others, lost, stray_key })
+    Ok(Disk { form, others, lost, stray_key, uses_ai: uses_ai(set, own) })
+}
+
+/// Whether something that uses AI is switched on: dictation, the text actions or the diagnosis. The palette is on from the start and asks
+/// a model only on request, so its switch says nothing about AI and counts only in its own window. What cannot be read counts as off.
+fn uses_ai(set: &ConfigSet, own: File) -> bool {
+    let on = |reader, file, section: &str, key: &str, default: bool| {
+        let Ok(c) = set.compose(reader) else { return false };
+        !c.lost(file) && c.doc.get(section).and_then(|s| s.get(key)).map_or(default, |v| v.as_bool() == Some(true))
+    };
+    on(Reader::Dictation, File::Dictate, "features", "ai", false)
+        || on(Reader::Actions, File::Actions, "features", "actions", false)
+        || on(Reader::Diagnose, File::Diagnose, "diagnose", "enabled", false)
+        || own == File::Palette && on(Reader::Palette, File::Palette, "palette", "enabled", true)
 }
 
 /// Takes out what stands in the place of a model and looks like an API key. Whether there was one.

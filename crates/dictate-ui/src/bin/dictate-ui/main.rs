@@ -131,6 +131,7 @@ fn fake_programs_dir(dir: &Path) -> Result<dictate_gtk_kit::programs::Programs, 
 }
 
 fn main() -> ExitCode {
+    dictate_socket::no_core_dump();
     dictate_guard::panic_report::install();
     // Argumente vor allem anderen: die kurzen Aufrufe berühren GTK und das Display nie
     let cli = Cli::parse();

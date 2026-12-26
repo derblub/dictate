@@ -30,6 +30,19 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- "Clear history" and "Delete" tell when they fail, and the list stays. Dictation confirms the deletion only when the file is really gone, and
+  says so if `history.jsonl` is a symbolic link. Neither the link nor the file behind it is touched then, also not by "Delete" and when old entries
+  are trimmed: that put a regular file in place of the link, and the texts behind it stayed unnoticed. A history that cannot be read is an error and no longer an empty list.
+- The settings windows of the tools no longer ask the provider for its models when they open or save, only when you open the list or press
+  Refresh. A provider that is not on this machine is asked only while something uses AI (dictation, text actions or diagnosis; the palette in its
+  own window).
+- The panel of the text actions names `dictate-actions.socket` when it cannot reach its program, no longer dictation, and does not claim after an
+  interrupted answer that the selection is still there. The command palette names `dictate-palette` and how to enable it.
+- Errors that were dropped silently are shown or logged: the settings do not open from the text actions, a replacement fails, a link on the
+  page About does not open, the lists of microphones and models do not load, dictation cannot take a connection or follow the default microphone.
+- Every program that holds texts or keys switches core dumps off, also when it is started by hand and not by its unit.
+- Settings › Model says that Silero VAD is needed next to every speech model, not only Whisper. The palette calls the pages "AI" and "Voice commands" as
+  the settings window does.
 - Text buttons of the settings window show the keyboard focus.
 - In a low settings window every page can be reached: the list of the pages scrolls. The page follows the Tab key, so what has the
   focus is always in view, and in the smallest window no button "Remove" is cut off at the edge.

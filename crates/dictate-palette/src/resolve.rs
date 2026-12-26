@@ -788,8 +788,7 @@ impl<'a> Resolver<'a> {
     fn page_hit(&self, index: usize, quality: f32, score: f32) -> Option<Hit> {
         let page = *SettingsPage::ALL.get(index)?;
         let name = page.name();
-        let mut label = name.to_string();
-        label[..1].make_ascii_uppercase();
+        let label = page.title();
         Hit::new(Intent::DictateSettings { page: Some(page) }, Target::None, format!("Dictate settings › {label}"), None, name.to_string())
             .map(|h| h.scored(quality, score))
     }

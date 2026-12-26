@@ -115,8 +115,10 @@ and the test are missing.
 - It edits `ai.toml`, which all tools share, and the model of `text.toml` ([configuration.md](configuration.md)).
 - It reaches no provider itself and never opens the key file. About the key it says whether the file is there, private and not
   empty, not whether the key in it is right. The model list and the test are `ai_models` and `ai_test` on the socket above (with `config`, as dictation sends it) and
-  use the saved settings. The window asks for the list when it opens and after every save of `ai.toml`, so `dictate-text` then sends
-  the key to the saved provider.
+  use the saved settings. `dictate-text` sends the key to the saved provider for both. The window asks for the list only when the user opens it or
+  presses Refresh, never by itself. If the provider is not on this machine, it asks only while something uses AI: dictation (`features.ai`),
+  the text actions or the diagnosis, and in the window of the palette the palette. Otherwise the list says that AI is off. The same holds for the
+  windows of the other tools.
 - `reload` goes to dictation only if the window edits the file of the session or `DICTATE_SOCKET` names a daemon.
 - The page AI of `dictate-settings` starts it as `dictate-text settings --config FILE` with the file that dictation reads.
 - One window at a time (lock `$XDG_RUNTIME_DIR/dictate/dictate-text-settings.lock`). Its `app_id` is `dictate-text-settings`.

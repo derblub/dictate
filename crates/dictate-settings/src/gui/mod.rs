@@ -305,6 +305,10 @@ pub struct App {
     tool_windows: [ToolWindow; 4],
     pub profile_sel: usize,
     pub confirm_clear: bool,
+    /// Why the history could not be read, searched or deleted; stands on its page until a request succeeds
+    pub history_error: Option<String>,
+    /// Why a link of the page About did not open
+    pub link_error: Option<String>,
     /// Seite History: Suchfeld (geht nur an den Daemon, wird nie gespeichert) und Anzeige „text“ oder „raw“
     pub history_query: String,
     pub history_show: String,
@@ -399,6 +403,8 @@ impl App {
             tool_windows: Tool::ALL.map(|t| ToolWindow::new(t, dictate_gtk_kit::programs::Programs::with_dirs([]))),
             profile_sel: 0,
             confirm_clear: false,
+            history_error: None,
+            link_error: None,
             history_query: String::new(),
             history_show: "text".into(),
             theme,
@@ -711,6 +717,8 @@ impl App {
                     Tag::Reload => self.status = Status::Err(e),
                     Tag::EngineStatus => self.next_engine_poll = Some(Instant::now() + Duration::from_secs(5)),
                     Tag::GetConfig if !self.loaded => self.set_unreadable(e),
+                    Tag::History | Tag::HistoryDelete | Tag::HistoryClear => self.history_failed(tag, e),
+                    Tag::Sources | Tag::Models if self.online => self.list_failed(e),
                     _ => {}
                 }
                 return;
@@ -759,6 +767,10 @@ impl App {
                     }
                 }
             }
+            Tag::Sources | Tag::Models if failure.is_some() => self.list_failed(failure.map(|(m, _)| m).unwrap_or_default()),
+            Tag::History | Tag::HistoryDelete | Tag::HistoryClear if failure.is_some() => {
+                self.history_failed(tag, failure.map(|(m, _)| m).unwrap_or_default());
+            }
             Tag::Sources => {
                 self.sources = v
                     .get("sources")
@@ -786,6 +798,7 @@ impl App {
                 self.catalog = CatalogItem::from_reply(&v);
             }
             Tag::History => {
+                self.history_error = None;
                 self.history = v
                     .get("entries")
                     .and_then(Value::as_array)
@@ -808,14 +821,29 @@ impl App {
             }
             Tag::HistoryClear => {
                 self.history.clear();
+                self.history_error = None;
                 self.confirm_clear = false;
-            }
-            Tag::HistoryDelete => {
-                if let Some((m, _)) = failure {
-                    self.status = Status::Err(m);
-                }
+                // the page shows what is there now, not what should be
                 self.request_history();
             }
+            Tag::HistoryDelete => self.request_history(),
+        }
+    }
+
+    /// The list stays as it is: what could not be deleted is still on the disk.
+    fn history_failed(&mut self, tag: Tag, why: String) {
+        self.confirm_clear = false;
+        self.history_error = Some(match tag {
+            Tag::HistoryClear => format!("The history was not cleared: {why}"),
+            Tag::HistoryDelete => format!("The entry was not deleted: {why}"),
+            _ => format!("The history cannot be read: {why}"),
+        });
+    }
+
+    /// A list for the page (microphones, models) did not come. An error that is already in view may be about a save and stays.
+    fn list_failed(&mut self, why: String) {
+        if !matches!(self.status, Status::Err(_)) {
+            self.status = Status::Err(why);
         }
     }
 
@@ -1266,6 +1294,29 @@ mod tests {
         assert_eq!(Page::from_arg("palette"), Some(Page::Tools));
         assert_eq!(Page::from_arg("diagnose"), Some(Page::Tools));
         assert_eq!(Page::from_arg("voice"), Some(Page::Commands));
+    }
+
+    /// What could not be deleted stays in the list, and the page says why, also when the daemon does not answer at all.
+    #[test]
+    fn a_history_that_was_not_cleared_stays_in_view() {
+        let dir = TestDir::new("dictate-history-error");
+        for refused in [Ok(json!({"ok": false, "error": "Permission denied"})), Err("no answer".to_string())] {
+            let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::History);
+            let mut settings = Settings::default();
+            settings.features.history = true;
+            app.set_loaded(settings);
+            app.online = true;
+            app.on_reply(Tag::History, Ok(json!({"ok": true, "entries": [{"id": "1", "ts": "", "app": "", "raw": "a", "text": "a"}]})));
+            app.confirm_clear = true;
+            for tag in [Tag::HistoryClear, Tag::HistoryDelete, Tag::History] {
+                app.on_reply(tag, refused.clone());
+                assert_eq!((app.history.len(), app.confirm_clear), (1, false));
+                let page = drawn(&mut app, pages::history::show);
+                assert!(page.contains(app.history_error.as_ref().unwrap()), "{page}");
+            }
+            app.on_reply(Tag::HistoryClear, Ok(json!({"ok": true})));
+            assert!(app.history.is_empty() && app.history_error.is_none());
+        }
     }
 
     /// The answer of the daemon after a save may hold more than this window asked for (a file changed by hand): that is taken
