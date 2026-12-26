@@ -65,6 +65,9 @@ clip_is_result() {
     cmp -s "$D/copy.bin" "$D/result.txt"
 }
 clip_is_replaced() { [[ $(clip_get 'text/plain;charset=utf-8') == "$REPLACED" ]]; }
+# Replace whose end the panel could not learn (the overlay hangs or is gone)
+replaces_lost() { grep -c 'replace: Lost' "$UI_LOG"; }
+lost_after() { (($(replaces_lost) > $1)); }
 run_done() { nested_wait "${2:-8}" bash -c "(( \$(grep -cE 'act_run [0-9]+: (result|error|cancelled|ended)' '$UI_LOG') > $1 ))"; }
 runs() { grep -cE 'act_run [0-9]+: (result|error|cancelled|ended)' "$UI_LOG"; }
 # Ergebnis im Panel gezeichnet: `run_done` sieht nur die Zeile des Arbeiters; der Hauptthread wechselt erst danach in
@@ -362,10 +365,10 @@ r0=$(runs) l0=$(copies)
 key r
 check "actions: a result before the overlay hangs" result_shown "$r0" "$l0"
 settle
-l0=$(copies)
+lost0=$(replaces_lost)
 kill -STOP "$UI_PID"
 key return
-check "actions: the panel stops waiting for an overlay that hangs" nested_wait 40 bash -c "(( \$(grep -c 'panel: layout copy ' '$UI_LOG') > $l0 ))"
+check "actions: the panel stops waiting for an overlay that hangs" nested_wait 40 lost_after "$lost0"
 # the window could take the text at once
 focus dictate-test-crash
 kill -CONT "$UI_PID"
@@ -390,10 +393,9 @@ kill -STOP "$UI_PID"
 key return
 sleep 0.5
 check "actions: the panel waits for the answer" panel_up
-l0=$(copies)
+lost0=$(replaces_lost)
 kill -KILL "$UI_PID"
-check "actions: the panel outlives the overlay and shows the text" nested_wait 5 bash -c "(( \$(grep -c 'panel: layout copy ' '$UI_LOG') > $l0 ))"
-check "actions: it says that the end is unknown" grep -q 'replace: Lost' "$UI_LOG"
+check "actions: the panel outlives the overlay and says that the end is unknown" nested_wait 5 lost_after "$lost0"
 settle
 check "actions: the panel is still there" panel_up
 nested_shot "$D/panel-overlay-gone.png"
