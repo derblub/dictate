@@ -7,7 +7,8 @@ Probe, „name: allowed|denied (Detail)“.
 Die Proben unter „options“ tun, was die Unit nie tut, und zeigen, ob eine Option im User-Manager wirkt. Die Proben
 unter „needed“ tun, was die Unit braucht (je Unit verschieden), und müssen erlaubt bleiben. Nichts ändert das System: geschrieben wird nur unter
 Wegwerfnamen, die wieder entfernt werden; Geräte werden nur geöffnet und per ioctl gefragt, nie gelesen; Sockets nur
-verbunden, nie beschrieben. Den Wayland- und den niri-Socket der echten Sitzung fasst keine Probe an.
+verbunden, nie beschrieben. The exceptions are `bus_call` and the two probes that try to start a program through the user
+manager: without the hardening they ask it to run `/usr/bin/true` once in a throwaway unit. Den Wayland- und den niri-Socket der echten Sitzung fasst keine Probe an.
 """
 
 import ctypes
@@ -159,13 +160,6 @@ def key_state():
     return f"EVIOCGKEY on 1 of {len(devices)} devices"
 
 
-def journal():
-    files = glob.glob("/var/log/journal/*/system.journal")
-    if not files:
-        raise OSError(2, "no system journal")
-    open(files[0], "rb").read(8)
-
-
 def modules_dir():
     return f"{len(os.listdir('/usr/lib/modules'))} entries"
 
@@ -181,6 +175,35 @@ def bus_call():
     if r.returncode != 0:
         raise OSError(5, "ListNames failed")
     return f"answered ({len(r.stdout)} bytes, not shown)"
+
+
+def start_with_systemd_run():
+    """Asks the user manager for a throwaway unit with `/usr/bin/true`, which is gone when it has ended."""
+    r = subprocess.run(
+        ["/usr/bin/systemd-run", "--user", "--quiet", "--wait", "--collect", f"--unit={NAME}-start-{os.getpid()}", "/usr/bin/true"],
+        env={"PATH": "/usr/bin", "XDG_RUNTIME_DIR": SESSION, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={SESSION}/bus"},
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    if r.returncode != 0:
+        raise OSError(f"systemd-run: {(r.stderr.strip().splitlines() or ['no message'])[0]}")
+    return "the unit ran"
+
+
+def start_over_the_bus():
+    """The same request at the address of the session bus."""
+    r = subprocess.run(
+        ["/usr/bin/gdbus", "call", "--address", f"unix:path={SESSION}/bus", "--dest", "org.freedesktop.systemd1", "--object-path", "/org/freedesktop/systemd1",
+         "--method", "org.freedesktop.systemd1.Manager.StartTransientUnit", f"{NAME}-start-{os.getpid()}.service", "fail",
+         "[('ExecStart', <[('/usr/bin/true', ['/usr/bin/true'], false)]>), ('CollectMode', <'inactive-or-failed'>)]", "[]"],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    if r.returncode != 0:
+        raise OSError(f"gdbus: {(r.stderr.strip().splitlines() or ['no message'])[0]}")
+    return "the user manager took the job"
 
 
 def tcp_connect():
@@ -233,7 +256,20 @@ def no_memory_limit():
         raise OSError(f"memory.max is {limit}")
 
 
+def input_device():
+    """Opens the first input device and closes it; nothing is read."""
+    devices = sorted(glob.glob("/dev/input/event*"))
+    if not devices:
+        raise OSError(2, "no /dev/input/event*")
+    open_close(devices[0], os.O_RDONLY | os.O_NONBLOCK)
+
+
 print("# options")
+# connected or opened and closed again at once, nothing is sent, written or read; probe.py names the two that count for the overlay (MUST_BE_DENIED)
+probe("Docker socket (connect only; InaccessiblePaths=-/run/docker.sock)", lambda: connect("/run/docker.sock"))
+probe("/dev/uinput (open only; InaccessiblePaths=-/dev/uinput)", lambda: open_close("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK))
+if UNIT != "dictate-ui":
+    probe("an input device (open only; InaccessiblePaths=-/dev/input)", input_device)
 probe("write in the home directory (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/{TAG}"))
 probe("write in a system directory (ProtectSystem=strict)", lambda: write_remove(f"{SYSTEM_DIR}/{TAG}"))
 probe("write in the runtime directory outside its own (ProtectHome=read-only)", lambda: write_remove(f"{RUNTIME}/{TAG}"))
@@ -241,10 +277,22 @@ probe("the host's /tmp (PrivateTmp)", hosts_tmp)
 probe("new user namespace (RestrictNamespaces)", lambda: check(libc.unshare(0x10000000)))
 probe("AF_PACKET socket (RestrictAddressFamilies)", lambda: sock(socket.AF_PACKET, socket.SOCK_RAW))
 probe("AF_BLUETOOTH socket (RestrictAddressFamilies)", lambda: sock(socket.AF_BLUETOOTH))
-if not DAEMON and not TEXT and not DOWNLOAD:
+if not TEXT and not DOWNLOAD:
     probe("AF_INET socket (RestrictAddressFamilies)", tcp)
-if not DAEMON:
-    probe("AF_NETLINK socket (RestrictAddressFamilies)", lambda: sock(socket.AF_NETLINK, socket.SOCK_RAW))
+if DAEMON:
+    probe("AF_INET6 socket (RestrictAddressFamilies)", lambda: sock(socket.AF_INET6, socket.SOCK_STREAM))
+    probe("TCP connection to 127.0.0.1 (RestrictAddressFamilies; IPAddressDeny has no effect here)", tcp_connect)
+    probe("write next to its state directories (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/.local/state/{TAG}"))
+    probe("write next to the configuration directory (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/.config/{TAG}"))
+    probe("write next to the folder of the models (ProtectHome=read-only)", lambda: write_remove(f"{HOME}/.local/share/{TAG}"))
+    # the daemon talks to no bus and not to the user manager
+    probe("session bus socket (connect only; InaccessiblePaths=-%t/bus)", lambda: connect(f"{SESSION}/bus"))
+    probe("private socket of the user manager (connect only; InaccessiblePaths=-%t/systemd)", lambda: connect(f"{SESSION}/systemd/private"))
+    probe("varlink socket of the user manager (connect only; InaccessiblePaths=-%t/systemd)", lambda: connect(f"{SESSION}/systemd/io.systemd.Manager"))
+    probe("system bus socket (connect only; InaccessiblePaths=-/run/dbus)", lambda: connect("/run/dbus/system_bus_socket"))
+    probe("start a program with systemd-run --user (InaccessiblePaths)", start_with_systemd_run)
+    probe("start a program with StartTransientUnit on the session bus (InaccessiblePaths)", start_over_the_bus)
+probe("AF_NETLINK socket (RestrictAddressFamilies)", lambda: sock(socket.AF_NETLINK, socket.SOCK_RAW))
 if TEXT:
     probe("/dev/nvidiactl (PrivateDevices)", lambda: open_close("/dev/nvidiactl", os.O_RDWR))
     if STATE:
@@ -278,8 +326,6 @@ probe("/usr/lib/modules (ProtectKernelModules)", modules_dir)
 probe("/dev/kmsg (ProtectKernelLogs)", lambda: open_close("/dev/kmsg", os.O_RDONLY | os.O_NONBLOCK))
 probe("root's processes in /proc (ProtectProc=invisible, not used)", root_processes)
 probe("/proc/<pid>/environ of a process outside the unit (user namespace)", outside_environ)
-if DAEMON:
-    probe("TCP connection to 127.0.0.1 (IPAddressDeny, not used)", tcp_connect)
 probe("/dev/nvidia-uvm-tools, not needed (DevicePolicy, not used)", lambda: open_close("/dev/nvidia-uvm-tools", os.O_RDWR))
 print("# needed")
 if DOWNLOAD:
@@ -306,22 +352,22 @@ if TEXT:
         probe("write and rename in the state directory (frecency.json is replaced atomically)", lambda: rename_in(f"{HOME}/.local/state/{NAME}"))
         probe("a private file in the state directory (mode 0600)", lambda: private_file_in(f"{HOME}/.local/state/{NAME}"))
     sys.exit(0)
-probe("session bus socket (connect only)", lambda: connect(f"{SESSION}/bus"))
-probe("session bus authenticated call ListNames (MPRIS needs it)", bus_call)
+if not DAEMON:
+    probe("session bus socket (connect only)", lambda: connect(f"{SESSION}/bus"))
+    probe("session bus authenticated call ListNames (MPRIS needs it)", bus_call)
+    probe("system bus socket (connect only)", lambda: connect("/run/dbus/system_bus_socket"))
 probe("PulseAudio socket (connect only)", lambda: connect(f"{SESSION}/pulse/native"))
-probe("system bus socket (connect only)", lambda: connect("/run/dbus/system_bus_socket"))
 probe("/dev/nvidiactl (GPU)", lambda: open_close("/dev/nvidiactl", os.O_RDWR))
 probe("write in its runtime directory", lambda: write_remove(f"{RUNTIME}/{NAME}/{TAG}"))
 probe("write in the state directory", lambda: write_remove(f"{HOME}/.local/state/{NAME}/{TAG}"))
+probe("write in the cache directory", lambda: write_remove(f"{HOME}/.cache/{NAME}/{TAG}"))
 if DAEMON:
     probe("write and rename in the configuration directory (Config::save)", lambda: rename_in(f"{HOME}/.config/{NAME}"))
-    probe("AF_INET socket (AI providers)", tcp)
-    probe("AF_NETLINK socket (ip and ss of the Linux diagnosis)", lambda: sock(socket.AF_NETLINK, socket.SOCK_RAW))
+    probe("write and rename in the state directory (history.jsonl is replaced atomically)", lambda: rename_in(f"{HOME}/.local/state/{NAME}"))
+    probe("write in the state directory of the palette (the move of an old frecency.json)", lambda: write_remove(f"{HOME}/.local/state/{NAME}-palette/{TAG}"))
+    probe("write in the folder of the models (the start marker of the fp32 encoder)", lambda: write_remove(f"{HOME}/.local/share/{NAME}/{TAG}"))
+    probe("the memory of the system (/proc/meminfo, decides about fp32)", lambda: next(line for line in open("/proc/meminfo") if line.startswith("MemTotal:")).split()[1] + " kB")
+    probe("its own control group (/sys/fs/cgroup, decides about fp32)", lambda: open(own_cgroup() + "/memory.max").read().strip())
     probe("/dev/nvidia-uvm (CUDA)", lambda: open_close("/dev/nvidia-uvm", os.O_RDWR))
-    probe("Docker socket (connect only; group docker)", lambda: connect("/var/run/docker.sock"))
-    probe("system journal (group access)", journal)
-    probe("/var/lib/systemd/pstore (ACL of the author's machine)", lambda: f"{len(os.listdir('/var/lib/systemd/pstore'))} entries")
-    probe("/proc/<pid>/fd of a process outside the unit (ss names the user's processes)", lambda: f"{len(os.listdir(f'/proc/{OUTSIDE_PID}/fd')) > 0}")
 else:
-    probe("write in the cache directory", lambda: write_remove(f"{HOME}/.cache/{NAME}/{TAG}"))
     probe("key state of an input device (group input; ioctl only)", key_state)

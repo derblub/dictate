@@ -228,10 +228,11 @@ manager) and connects to the daemon through its socket.
 Both units are sandboxed with systemd's hardening options as far as dictate works under them. The overlay
 (`dictate-ui.service`) sees the system and the home directory read-only, has no network and may write only its own
 state, cache and runtime directory; windows it opens for you (the settings window, programs from the command palette)
-are started by niri, outside that sandbox. The daemon (`dictate.service`) gets the options that need no namespace
-(system call filter, no new privileges, no writable and executable memory), and so does `dictate-diagnose.service`: the
-file system options are left out there because the programs of the Linux diagnosis run as its children and would report the
-sandbox instead of the system.
+are started by niri, outside that sandbox. The daemon (`dictate.service`) has the same options and no network either: it may write only
+its state, cache, runtime and configuration directory and the folder of the models, and system services and input devices that it does not use are closed for it. `dictate-diagnose.service` gets only the options that need
+no namespace (system call filter, no new privileges, no writable and executable memory): the programs of the Linux diagnosis run as
+its children and would report the sandbox instead of the system. A PulseAudio server on another machine, or a `config.toml` that is a link into
+another folder, needs a drop-in for `dictate.service`.
 [docs/systemd-hardening.md](docs/systemd-hardening.md) lists every option, what was measured and how to loosen a unit
 with a drop-in if your setup needs it.
 
@@ -1178,8 +1179,8 @@ package and version you run (`dictate --version`).
   memory. The overlay tells the programs that hold them. The deletion of a diagnosis is repeated until it is confirmed. A
   selection that cannot be deleted at that moment (its program does not answer) expires five minutes after its last use.
 - The systemd units are sandboxed (see [Installation](#from-source) and
-  [docs/systemd-hardening.md](docs/systemd-hardening.md)): the overlay cannot write outside its own directories and
-  has no network; both services run with a system call filter and cannot gain privileges.
+  [docs/systemd-hardening.md](docs/systemd-hardening.md)): the overlay and the daemon cannot write outside their own directories
+  and have no network; both services run with a system call filter and cannot gain privileges.
 
 ## Performance
 

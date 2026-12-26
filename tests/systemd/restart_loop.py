@@ -47,9 +47,9 @@ def write_units(folder, crash, direct, download=HANGS):
         for line in (unit.ROOT / "systemd" / f"{name}.service").read_text().splitlines():
             if line.startswith("ExecStart="):
                 line = f"ExecStart={argv}"
-            if line.startswith("BindPaths="):
+            if line.startswith(("BindPaths=", "ReadWritePaths=")):
                 continue  # the real models take no part
-            if re.match(r"(State|Runtime|Cache)Directory", line) or (line.startswith("RestartMode=") and not direct):
+            if re.match(r"(State|Runtime|Cache|Configuration)Directory", line) or (line.startswith("RestartMode=") and not direct):
                 continue
             lines.append(line)
         (folder / f"{name}.service").write_text("\n".join(lines) + "\n")
@@ -61,7 +61,8 @@ def main():
     if sys.argv[1:] and direct:
         sys.exit(__doc__)
     failed = 0
-    with tempfile.TemporaryDirectory(prefix="dictate-restart-") as tmp:
+    # not in /tmp: dictate.service has one of its own (PrivateTmp) and would not see the file that makes the placeholder crash
+    with tempfile.TemporaryDirectory(prefix="dictate-restart-", dir=pathlib.Path.home() / ".cache") as tmp:
         root = pathlib.Path(tmp)
         runtime, units, home, crash = root / "run", root / "units", root / "home", root / "crash"
         for d in (runtime, units, home):

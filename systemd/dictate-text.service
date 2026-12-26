@@ -51,6 +51,11 @@ MemoryDenyWriteExecute=yes
 # also lie outside %t.
 InaccessiblePaths=%t
 InaccessiblePaths=-/run/dbus
+# System services and input devices that this program does not use
+InaccessiblePaths=-/run/docker.sock
+InaccessiblePaths=-/run/podman
+InaccessiblePaths=-/dev/uinput
+InaccessiblePaths=-/dev/input
 # The state folder of the daemon and the overlay holds the dictation history (history.jsonl): the program has no business
 # there (review of block 10b-1, F3). The "-" ignores a folder that does not exist; one that is created after the service
 # started stays visible until it restarts (docs/systemd-hardening.md).

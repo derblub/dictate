@@ -18,7 +18,7 @@ ExecStart=%h/.cargo/bin/dictate-diagnose serve
 Restart=on-failure
 RestartSec=2
 
-# Hardening: the options of dictate.service, where the probes ran before, and not those of dictate-palette.service. The probes
+# Hardening: only options that need no namespace, unlike dictate.service and dictate-palette.service. The probes
 # (systemctl, journalctl, ss, findmnt, docker, ...) are children of this program and must see the real system. In a user
 # manager every file system option (ProtectSystem, ProtectHome, PrivateTmp, ProtectKernel*, ...) and ProtectClock,
 # ProtectHostname and CapabilityBoundingSet put the service into a mount or user namespace of its own; in there findmnt and
