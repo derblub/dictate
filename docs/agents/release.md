@@ -43,7 +43,14 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
   `CMAKE_CUDA_ARCHITECTURES=86`.
 - **Reihenfolge eines Release**, jeder Schritt nach außen mit Freigabe: (1) Version in `Cargo.toml`, `CHANGELOG.md`, `README.md` (dort steht, ab wann es
   die Pakete der Werkzeuge gibt). (2) Tag und GitHub-Release; `.github/workflows/release.yml` hängt danach `dictate-VERSION.tar.gz` und die
-  Listen `dictate.sha256`, `dictate-cpu.sha256`, `dictate-tools.sha256` an (`scripts/release-source.sh`). (3) In allen drei Rezepten `pkgver`,
+  Listen `dictate.sha256`, `dictate-cpu.sha256`, `dictate-tools.sha256` an (`scripts/release-source.sh`). Es müssen alle vier Dateien da sein
+  (`gh release view vVERSION --json assets`). Bricht das Hochladen mittendrin ab, scheitert ein neuer Lauf an den Dateien, die schon da sind, denn der Workflow ersetzt
+  nie eine: die vorhandenen mit `gh release delete-asset vVERSION NAME` löschen, dann `gh run rerun ID --failed`. Das geht nur, solange kein Rezept mit dieser
+  Prüfsumme veröffentlicht ist. (3) In allen drei Rezepten `pkgver`,
   `pkgrel=1`, die Quelle auf den Anhang `$url/releases/download/v$pkgver/dictate-$pkgver.tar.gz` umstellen (für 0.4.0 gibt es ihn nicht, darum steht dort noch
-  das Archiv des Tags) und die Prüfsumme aus der Liste des Rezepts eintragen; dann `.SRCINFO`. (4) Bau-Test mit `--released`. (5) Upload:
+  das Archiv des Tags) und die Prüfsumme eintragen. Die Summe kommt aus dem eigenen Klon, nicht nur aus der Liste am Release:
+  `git fetch --tags`, `scripts/release-source.sh ORDNER vVERSION vVERSION`, dann mit dem heruntergeladenen Anhang vergleichen (`cmp`; bei anderer
+  gzip-Version beide mit `gzip -dc` entpacken und die tar-Dateien vergleichen, eingetragen wird dann die Summe des Anhangs). Bei einem Unterschied anhalten.
+  Danach `.SRCINFO`. (4) Bau-Test mit `--released`. (5) Upload:
   zuerst `dictate-tools` (neues AUR-Repo), dann `dictate` und `dictate-cpu`, damit der Hinweis beim Update auf Pakete zeigt, die es gibt.
+- **Actions im Release-Workflow** stehen auf einem festen Commit mit der Version als Kommentar (der Job darf schreiben); Dependabot hebt beides zusammen an.

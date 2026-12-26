@@ -14,3 +14,10 @@ post_upgrade() {
     systemctl --user try-restart dictate-actions.service
 EOF
 }
+
+pre_remove() {
+  cat <<'EOF'
+==> dictate-actions: if you enabled its socket, disable it, as your user (this also works after the removal):
+    systemctl --user disable --now dictate-actions.socket
+EOF
+}

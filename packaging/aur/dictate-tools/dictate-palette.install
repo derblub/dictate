@@ -14,3 +14,10 @@ post_upgrade() {
     systemctl --user try-restart dictate-palette.service
 EOF
 }
+
+pre_remove() {
+  cat <<'EOF'
+==> dictate-palette: if you enabled its socket, disable it, as your user (this also works after the removal):
+    systemctl --user disable --now dictate-palette.socket
+EOF
+}
