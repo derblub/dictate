@@ -47,6 +47,7 @@ use crate::ui::media::{Held, Media, Out, TimerKind};
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tracing::{debug, info};
@@ -68,8 +69,8 @@ const PLAYER_IFACE: &str = "org.mpris.MediaPlayer2.Player";
 pub enum MediaMsg {
     /// Zeitgeber des Automaten
     Timer(TimerKind, u64),
-    /// Auftrag „pausieren“ fertig (oder abgelaufen): diese Player sind pausiert
-    Paused(Vec<Held>),
+    /// Pause finished or timed out. The players stay in Mpris until this message is handled.
+    Paused,
     /// Auftrag „fortsetzen“ fertig
     Resumed,
 }
@@ -77,11 +78,14 @@ pub enum MediaMsg {
 pub struct Mpris {
     media: Media,
     tx: async_channel::Sender<Msg>,
+    // Media serializes bus jobs. Quit can stop dispatch before either the job or its
+    // completion message runs, so shutdown must also own the unfinished work.
+    pending: Rc<RefCell<VecDeque<Held>>>,
 }
 
 impl Mpris {
     pub fn new(tx: async_channel::Sender<Msg>) -> Mpris {
-        Mpris { media: Media::default(), tx }
+        Mpris { media: Media::default(), tx, pending: Rc::default() }
     }
 
     /// `features.pause_media` (beim Verbinden und nach jeder Änderung der Config)
@@ -99,20 +103,35 @@ impl Mpris {
     pub fn on(&mut self, msg: MediaMsg) {
         let outs = match msg {
             MediaMsg::Timer(kind, gen) => self.media.timer(kind, gen),
-            MediaMsg::Paused(players) => {
+            MediaMsg::Paused => {
+                let players = self.pending.take();
                 if !players.is_empty() {
                     info!("media: paused {} player(s)", players.len());
                 }
-                self.media.paused(players)
+                self.media.paused(players.into())
             }
-            MediaMsg::Resumed => self.media.resumed(),
+            MediaMsg::Resumed => {
+                self.pending.borrow_mut().clear();
+                self.media.resumed()
+            }
         };
         self.run(outs);
     }
 
+    fn take_for_shutdown(&mut self) -> Vec<Held> {
+        let mut held = self.media.shutdown();
+        for player in self.pending.take() {
+            // A follow-up recording may have paused the same owner again.
+            if !held.iter().any(|h| h.owner == player.owner) {
+                held.push(player);
+            }
+        }
+        held
+    }
+
     /// `dictate-ui` endet: alles, was wir pausiert haben, synchron und knapp fortsetzen
     pub fn shutdown(&mut self) {
-        let held = self.media.shutdown();
+        let held = self.take_for_shutdown();
         if held.is_empty() {
             return;
         }
@@ -142,20 +161,21 @@ impl Mpris {
                 }
                 Out::Pause => {
                     let tx = self.tx.clone();
+                    let pending = self.pending.clone();
                     glib::spawn_future_local(async move {
-                        let held = Rc::new(RefCell::new(Vec::new()));
-                        if glib::future_with_timeout(DEADLINE, pause_playing(held.clone())).await.is_err() {
+                        if glib::future_with_timeout(DEADLINE, pause_playing(pending)).await.is_err() {
                             debug!("media: pausing hit the deadline");
                         }
-                        let players = held.take();
-                        let _ = tx.send_blocking(Msg::Media(MediaMsg::Paused(players)));
+                        let _ = tx.send_blocking(Msg::Media(MediaMsg::Paused));
                     });
                 }
                 Out::Resume(players) => {
                     let tx = self.tx.clone();
+                    self.pending.replace(players.into());
+                    let pending = self.pending.clone();
                     glib::spawn_future_local(async move {
                         let done = Rc::new(RefCell::new(0usize));
-                        if glib::future_with_timeout(DEADLINE, resume_paused(players, done.clone())).await.is_err() {
+                        if glib::future_with_timeout(DEADLINE, resume_paused(pending, done.clone())).await.is_err() {
                             debug!("media: resuming hit the deadline");
                         }
                         let n = *done.borrow();
@@ -233,27 +253,29 @@ async fn status_of(conn: &gio::DBusConnection, owner: &str) -> Option<String> {
 
 /// Die spielenden Player pausieren. Ein Player steht in `held`, **bevor** `Pause` gesendet wird: kommt die Antwort
 /// zu spät oder gar nicht, ist er trotzdem vorgemerkt (fortgesetzt wird nur, was dann `Paused` meldet).
-async fn pause_playing(held: Rc<RefCell<Vec<Held>>>) {
+async fn pause_playing(held: Rc<RefCell<VecDeque<Held>>>) {
     let Some(conn) = session_bus().await else { return };
     for name in list_players(&conn).await {
         let Some(owner) = owner_of(&conn, &name).await else { continue };
         if status_of(&conn, &owner).await.as_deref() != Some("Playing") {
             continue;
         }
-        held.borrow_mut().push(Held { name, owner: owner.clone() });
+        held.borrow_mut().push_back(Held { name, owner: owner.clone() });
         call(&conn, &owner, MPRIS_PATH, PLAYER_IFACE, "Pause", None, "()").await;
     }
 }
 
 /// Die vorgemerkten Player fortsetzen, aber nur, was noch `Paused` ist (hat der User ihn zwischendurch selbst
 /// gestartet, wird er nicht noch einmal gestartet; ist er weg oder neu, schlägt der Aufruf an den alten Besitzer fehl)
-async fn resume_paused(players: Vec<Held>, done: Rc<RefCell<usize>>) {
+async fn resume_paused(players: Rc<RefCell<VecDeque<Held>>>, done: Rc<RefCell<usize>>) {
     let Some(conn) = session_bus().await else { return };
-    for h in players {
-        if status_of(&conn, &h.owner).await.as_deref() == Some("Paused") && call(&conn, &h.owner, MPRIS_PATH, PLAYER_IFACE, "Play", None, "()").await.is_some()
-        {
+    // Drop the borrow before awaiting, but keep the owner queued until its turn is over.
+    let next_owner = || players.borrow().front().map(|h| h.owner.clone());
+    while let Some(owner) = next_owner() {
+        if status_of(&conn, &owner).await.as_deref() == Some("Paused") && call(&conn, &owner, MPRIS_PATH, PLAYER_IFACE, "Play", None, "()").await.is_some() {
             *done.borrow_mut() += 1;
         }
+        players.borrow_mut().pop_front();
     }
 }
 
@@ -267,4 +289,37 @@ fn call_sync(conn: &gio::DBusConnection, owner: &str, iface: &str, method: &str,
 fn status_sync(conn: &gio::DBusConnection, owner: &str) -> Option<String> {
     let args = (PLAYER_IFACE, "PlaybackStatus").to_variant();
     call_sync(conn, owner, "org.freedesktop.DBus.Properties", "Get", Some(args), "(v)")?.child_value(0).as_variant()?.get::<String>()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn player(owner: &str) -> Held {
+        Held { name: "test".into(), owner: owner.into() }
+    }
+
+    #[test]
+    fn shutdown_collects_previous_and_pending_pauses_once_per_owner() {
+        let mut m = Mpris::new(async_channel::unbounded().0);
+        m.media.recording(true);
+        m.pending.borrow_mut().push_back(player(":1.1"));
+        m.on(MediaMsg::Paused);
+        assert!(m.pending.borrow().is_empty());
+        m.pending.borrow_mut().extend([player(":1.1"), player(":1.2")]);
+        assert_eq!(m.take_for_shutdown(), [player(":1.1"), player(":1.2")]);
+        assert!(m.take_for_shutdown().is_empty());
+    }
+
+    #[test]
+    fn shutdown_covers_resume_before_its_first_poll() {
+        // Never iterate this context: the bus job must not run.
+        glib::MainContext::new()
+            .with_thread_default(|| {
+                let mut m = Mpris::new(async_channel::unbounded().0);
+                m.run(vec![Out::Resume(vec![player(":1.1")])]);
+                assert_eq!(m.take_for_shutdown(), [player(":1.1")]);
+            })
+            .unwrap();
+    }
 }

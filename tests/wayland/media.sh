@@ -161,17 +161,27 @@ settle_media
 st0=$(count start)
 hold_down
 check "media M7: a recording right after still works" nested_wait 3 at_least start $((st0 + 1))
+sp0=$(count stop)
 hold_up
-sleep 0.4
+check "media M7: the recording stops before M8" nested_wait 3 at_least stop $((sp0 + 1))
+check "media M7: overlay hidden before M8" nested_wait 5 overlay_down
 fm_stop qqdelta
 
 # --- M8. Beenden (SIGTERM) während der Aufnahme setzt fort -----------------------------------------------------------------
-fm_start qqepsilon Playing
+check "media M8: player ready" fm_start qqepsilon Playing FAKE_MPRIS_HANG=reply
+cancel0=$(count cancel)
 hold_down
-nested_wait 4 fm_at_least qqepsilon Pause 1
-kill -TERM "$UI_PID"
+# Signal after the player has paused, without waiting for the UI to finish its bus job.
+check "media M8: player paused with the reply outstanding" nested_wait 4 fm_at_least qqepsilon 'paused without reply' 1
+check "media M8: send SIGTERM" kill -TERM "$UI_PID"
 check "media M8: SIGTERM during a recording resumes the player" nested_wait 4 fm_at_least qqepsilon Play 1
-nested_wait 5 bash -c "! kill -0 $UI_PID 2>/dev/null"
+ui_exited() { ! ui_alive; }
+nested_wait 5 ui_exited || { echo "FAILED: media M8: UI did not exit"; exit 1; }
+check "media M8: UI exits cleanly" wait "$UI_PID"
+UI_PID=""
+check "media M8: control socket removed" test ! -e "$NESTED_RT/dictate/ui.sock"
+check "media M8: recording cancelled" at_least cancel $((cancel0 + 1))
+check "media M8: resumed exactly once" test "$(fm_n qqepsilon Play)" -eq 1
 hold_up
 cp "$UI_LOG" "$D/ui-media-sigterm.log"
 fm_stop qqepsilon
