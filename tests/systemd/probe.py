@@ -42,7 +42,7 @@ MAY_BE_ALLOWED = {"root's processes in /proc (ProtectProc=invisible, not used)",
 
 
 # The overlay is not strict: it needs some of what the probes try. These must be denied under it all the same
-MUST_BE_DENIED = {"dictate-ui": ("Docker socket (connect only; InaccessiblePaths=-/run/docker.sock)", "/dev/uinput (open only; InaccessiblePaths=-/dev/uinput)")}
+MUST_BE_DENIED = {"dictate-ui": ("entries in /run that the unit does not name (TemporaryFileSystem=/run)", "Docker socket (connect only; TemporaryFileSystem=/run)", "/dev/uinput (open only; InaccessiblePaths=-/dev/uinput)")}
 
 
 def probe_dirs():

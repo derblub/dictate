@@ -30,8 +30,8 @@ diagnosis (block 11b: `dictate-diagnose open --from-overlay`, `dictate-diagnose-
   `tests/systemd/unit.py` regelt beides. Kein `MemoryDenyWriteExecute` für `dictate-ui` (NVIDIA-OpenGL-Treiber).
   (6) `dictate-text.service` (Phase 1, Block 8) startet keine Kinder und hat darum auch die Namespace-Optionen; seine
   Pflichtproben in `tests/systemd/inside.py` (Konfiguration lesen, TCP, Namensauflösung) zeigt `probe.py dictate-text`.
-  Eine neue Lese- oder Netzquelle des Programms braucht dort eine Probe. `%t` und `/run/dbus` sind für das Programm
-  unzugänglich (`InaccessiblePaths`, Review Block 8, S2); die Bus-Proben unter „options“ müssen verweigert bleiben.
+  Eine neue Lese- oder Netzquelle des Programms braucht dort eine Probe. `/run` ist für das Programm leer bis auf
+  Namensauflösung und `/run/media` (Regel 12; Review Block 8, S2); die Bus-Proben unter „options“ müssen verweigert bleiben.
   Braucht es je etwas unter `%t`, ist das eine neue Entscheidung, keine Lockerung nebenbei. `dictate-actions.service`
   (Block 9) hat dieselbe Härtung und dieselben Pflichtproben (`probe.py dictate-actions`); beide Units ändern sich
   gemeinsam oder mit begründeter Abweichung.
@@ -69,9 +69,14 @@ diagnosis (block 11b: `dictate-diagnose open --from-overlay`, `dictate-diagnose-
   echten Modellordner (`unit.py` ersetzt `BindPaths=`). Nie `Restart=on-failure` ergänzen (lädt bei falscher Prüfsumme immer
   wieder 2,3 GiB): wiederholt wird nur Exit 75, also ein Versuch ohne Übertragung (`tests/systemd/model_download.py`, 25 s).
   (11) `dictate.service` (Phase 1, Block 13a) hat kein Netz (`RestrictAddressFamilies=AF_UNIX`; `IPAddressDeny=any` wirkt im
-  User-Manager nicht), die Optionen von `dictate-ui.service` und keinen Bus (`InaccessiblePaths` für `%t/bus`, `%t/systemd`, `/run/dbus`, dazu Docker, Podman, `/dev/uinput`, `/dev/input`;
+  User-Manager nicht), die Optionen von `dictate-ui.service` und keinen Bus (leeres `/run`, Regel 12, dazu `InaccessiblePaths` für `%t/bus`, `%t/systemd`, `/dev/uinput`, `/dev/input`;
   nicht ganz `%t`, er braucht `pulse/native` und die Sockets der Werkzeuge). Kein D-Bus-Aufruf und kein `Type=notify` im Daemon: beides scheitert unter der Unit. Der Daemon startet keine Programme und lädt nichts: Modelle laden das
   Einstellungsfenster und `dictate-model-download`. Er schreibt nur in Laufzeit-, Zustands-, Cache- und Konfigurationsordner, den Zustandsordner der
   Palette (Umzug von `frecency.json`) und den Modellordner (Startmarke für fp32). Ein neuer Schreibpfad im Daemon braucht eine
   Zeile in der Unit und eine Probe in `inside.py`, sonst scheitert er erst beim User mit „Read-only file system“. Teilen sich Units einen Ordner,
   nennen alle den Modus 0700. GPU-Tests unter der Unit: `under-unit.py dictate --rw ORDNER -- <Test-Binary> --ignored`.
+  (12) Leeres `/run`: Alle Units außer der Diagnose haben `TemporaryFileSystem=/run:ro` und nennen mit `BindReadOnlyPaths=`, was sie dort brauchen
+  (Tabelle in `docs/systemd-hardening.md`). Braucht ein Programm oder ein Kurzläufer der Palette Neues unter `/run`, kommt eine Zeile in die Unit, der Name in
+  `IN_RUN` (`inside.py`) und in `every_unit_names_what_it_needs_in_run`. Nur Ordner einhängen, nie einzelne Sockets (nach einem Neustart zeigt die Einhängung auf
+  den alten), und `%t` nie mit `BindPaths=` (macht es beschreibbar). `dictate-ui` braucht `/run/systemd/system`, sonst verweigern `loginctl` und `systemctl` den
+  Dienst (`programs.py` zeigt es). `tests/systemd/run_folder.py` (2 s, eigener User-Manager mit eigenem `/run`) gehört zu jeder Änderung daran.

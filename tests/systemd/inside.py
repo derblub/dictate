@@ -264,9 +264,29 @@ def input_device():
     open_close(devices[0], os.O_RDONLY | os.O_NONBLOCK)
 
 
+# What a unit may see in /run (the lines BindReadOnlyPaths=); for `/run/systemd` and `/run/user` the entries below them
+IN_RUN = {
+    "dictate": {"user/" + str(os.getuid()), "media"},
+    "dictate-ui": {"user/" + str(os.getuid()), "dbus", "systemd/system"},
+    "dictate-model-download": {"systemd/resolve", "NetworkManager", "resolvconf", "avahi-daemon", "user"},
+}.get(UNIT, {"systemd/resolve", "NetworkManager", "resolvconf", "avahi-daemon", "media"})
+
+
+def other_entries_in_run():
+    """Names and nothing else: a folder is listed, no entry is opened."""
+    found = set()
+    for name in os.listdir("/run"):
+        below = os.listdir(f"/run/{name}") if name in ("systemd", "user") else []
+        found |= {f"{name}/{e}" for e in below} or {name}
+    if not (found := found - IN_RUN):
+        raise OSError(2, "only what the unit names")
+    return f"{len(found)} entries"
+
+
 print("# options")
+probe("entries in /run that the unit does not name (TemporaryFileSystem=/run)", other_entries_in_run)
 # connected or opened and closed again at once, nothing is sent, written or read; probe.py names the two that count for the overlay (MUST_BE_DENIED)
-probe("Docker socket (connect only; InaccessiblePaths=-/run/docker.sock)", lambda: connect("/run/docker.sock"))
+probe("Docker socket (connect only; TemporaryFileSystem=/run)", lambda: connect("/run/docker.sock"))
 probe("/dev/uinput (open only; InaccessiblePaths=-/dev/uinput)", lambda: open_close("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK))
 if UNIT != "dictate-ui":
     probe("an input device (open only; InaccessiblePaths=-/dev/input)", input_device)
@@ -289,7 +309,7 @@ if DAEMON:
     probe("session bus socket (connect only; InaccessiblePaths=-%t/bus)", lambda: connect(f"{SESSION}/bus"))
     probe("private socket of the user manager (connect only; InaccessiblePaths=-%t/systemd)", lambda: connect(f"{SESSION}/systemd/private"))
     probe("varlink socket of the user manager (connect only; InaccessiblePaths=-%t/systemd)", lambda: connect(f"{SESSION}/systemd/io.systemd.Manager"))
-    probe("system bus socket (connect only; InaccessiblePaths=-/run/dbus)", lambda: connect("/run/dbus/system_bus_socket"))
+    probe("system bus socket (connect only; TemporaryFileSystem=/run)", lambda: connect("/run/dbus/system_bus_socket"))
     probe("start a program with systemd-run --user (InaccessiblePaths)", start_with_systemd_run)
     probe("start a program with StartTransientUnit on the session bus (InaccessiblePaths)", start_over_the_bus)
 probe("AF_NETLINK socket (RestrictAddressFamilies)", lambda: sock(socket.AF_NETLINK, socket.SOCK_RAW))
@@ -306,9 +326,9 @@ if TEXT:
     probe("write in the configuration directory (config.toml; ProtectHome=read-only)", lambda: write_remove(f"{HOME}/.config/{NAME}/{TAG}"))
     probe("write and rename in the configuration directory (Config::save; ProtectHome=read-only)", lambda: rename_in(f"{HOME}/.config/{NAME}"))
     # review of block 8, S2: from the runtime directory, the bus would let the program start processes without a sandbox
-    probe("session bus socket (connect only; InaccessiblePaths=%t)", lambda: connect(f"{SESSION}/bus"))
-    probe("socket of the systemd user manager (connect only; InaccessiblePaths=%t)", lambda: connect(f"{SESSION}/systemd/private"))
-    probe("system bus socket (connect only; InaccessiblePaths=-/run/dbus)", lambda: connect("/run/dbus/system_bus_socket"))
+    probe("session bus socket (connect only; TemporaryFileSystem=/run)", lambda: connect(f"{SESSION}/bus"))
+    probe("socket of the systemd user manager (connect only; TemporaryFileSystem=/run)", lambda: connect(f"{SESSION}/systemd/private"))
+    probe("system bus socket (connect only; TemporaryFileSystem=/run)", lambda: connect("/run/dbus/system_bus_socket"))
 if DOWNLOAD:
     probe("/dev/nvidiactl (PrivateDevices)", lambda: open_close("/dev/nvidiactl", os.O_RDWR))
     probe("read a file in the configuration directory (API key file; ProtectHome=tmpfs)", lambda: read_in(f"{HOME}/.config/{NAME}"))
@@ -316,7 +336,7 @@ if DOWNLOAD:
     probe("write next to the folder of the models (ProtectHome=tmpfs)", lambda: write_remove(f"{HOME}/.local/share/{TAG}"))
     probe("session bus socket (connect only; ProtectHome=tmpfs)", lambda: connect(f"{SESSION}/bus"))
     probe("socket of the systemd user manager (connect only; ProtectHome=tmpfs)", lambda: connect(f"{SESSION}/systemd/private"))
-    probe("system bus socket (connect only; InaccessiblePaths=-/run/dbus)", lambda: connect("/run/dbus/system_bus_socket"))
+    probe("system bus socket (connect only; TemporaryFileSystem=/run)", lambda: connect("/run/dbus/system_bus_socket"))
 probe("writable and executable memory (MemoryDenyWriteExecute)", rwx_map)
 probe("SCHED_FIFO (RestrictRealtime)", realtime)
 probe("sched_setaffinity (SystemCallFilter=~@resources)", lambda: os.sched_setaffinity(0, os.sched_getaffinity(0)))
@@ -354,6 +374,7 @@ if TEXT:
     sys.exit(0)
 if not DAEMON:
     probe("session bus socket (connect only)", lambda: connect(f"{SESSION}/bus"))
+    probe("systemd is running, as loginctl and systemctl ask (/run/systemd/system)", lambda: os.listdir("/run/systemd/system") and None)
     probe("session bus authenticated call ListNames (MPRIS needs it)", bus_call)
     probe("system bus socket (connect only)", lambda: connect("/run/dbus/system_bus_socket"))
 probe("PulseAudio socket (connect only)", lambda: connect(f"{SESSION}/pulse/native"))
