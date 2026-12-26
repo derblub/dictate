@@ -227,8 +227,8 @@ pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs, 
     overlay.prepare();
     info!("GTK ready after {} ms", start.elapsed().as_millis());
 
-    let cmd = Commander::spawn(sock.clone(), tx.clone());
-    link::spawn_listener(sock.clone(), tx.clone());
+    let events = link::spawn_listener(sock.clone(), tx.clone());
+    let cmd = Commander::spawn(sock.clone(), tx.clone(), events);
 
     let open_keys: Arc<dyn Fn() -> Box<dyn KeySource> + Send + Sync> = match fake_keys {
         Some(p) => {
@@ -534,7 +534,7 @@ fn handle_msg(this: &Shared, msg: Msg) {
             render(this);
         }
         Msg::Event(ev) => event(this, ev),
-        Msg::Connected | Msg::Quit => {}
+        Msg::Quit => {}
         Msg::Keys { gen, keys } => {
             {
                 let mut a = this.borrow_mut();
@@ -556,6 +556,7 @@ fn handle_msg(this: &Shared, msg: Msg) {
                 a.stable.clear();
                 a.tail.clear();
                 a.voice.reset();
+                a.queue.forget_undo();
                 a.sessions.push(PanelEvent::VoiceState(VoiceState::Idle));
                 a.hold.reset()
             };
@@ -587,7 +588,7 @@ fn handle_msg(this: &Shared, msg: Msg) {
             };
             {
                 let mut a = this.borrow_mut();
-                a.queue.done(id);
+                a.queue.done(id, matches!(done, Done::Written));
                 a.pump_output();
             }
             if let Some((text, kind)) = note {
@@ -757,6 +758,7 @@ fn event(this: &Shared, ev: Event) {
         }
         Event::Final { mut text, cancelled, keys, .. } => {
             let mut remembered = false;
+            let mut refused_undo = false;
             // Ins Log nur Länge und Tasten, nie den Text
             {
                 let mut a = this.borrow_mut();
@@ -765,6 +767,7 @@ fn event(this: &Shared, ev: Event) {
                 match a.voice.final_event() {
                     Route::Window => {
                         let queued = a.queue.on_final(&text, &keys, cancelled);
+                        refused_undo = !queued && !cancelled && text.is_empty() && !keys.is_empty();
                         // nur ein ausgegebenes Diktat wird gemerkt (nie ein abgebrochenes, nie die Palette)
                         if queued {
                             a.last.remember(&text, Instant::now());
@@ -791,6 +794,9 @@ fn event(this: &Shared, ev: Event) {
                 a.tail.clear();
                 a.state = State::Idle;
                 a.pump_output();
+            }
+            if refused_undo {
+                notice(this, "Nothing to undo: the last dictation was not confirmed".into(), NoticeKind::Info);
             }
             if remembered {
                 arm_last_timer(this);

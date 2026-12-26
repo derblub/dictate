@@ -145,7 +145,7 @@ fn settled_at(offered: Instant, before: Option<Instant>) -> Instant {
 
 /// The text of a paste went out with a `Ctrl+V` and nobody has fetched it so far
 pub fn waiting(wl: &Wl) -> bool {
-    wl.st.held.as_ref().is_some_and(|h| h.sent.is_some() && h.after.is_none())
+    wl.st.held.as_ref().is_some_and(|h| h.sent.is_some() && h.after.time().is_none())
 }
 
 /// Is the text of the paste still what the clipboard holds?
@@ -157,12 +157,12 @@ pub fn offered(wl: &Wl) -> bool {
 /// Wayland event)
 pub fn tick(wl: &mut Wl) -> Option<Instant> {
     let h = wl.st.held.as_ref()?;
-    let due = back_at(h.sent?, h.before.is_some(), h.after)?;
+    let due = back_at(h.sent?, h.before.is_some(), h.after.time())?;
     if Instant::now() < due {
         return Some(due);
     }
     let since = |t: Option<Instant>| t.zip(h.sent).map_or(0, |(t, s)| t.saturating_duration_since(s).as_millis());
-    debug!("clipboard: text last fetched {} ms after the Ctrl+V, somebody read along before it: {}", since(h.after), h.before.is_some());
+    debug!("clipboard: text last fetched {} ms after the Ctrl+V, somebody read along before it: {}", since(h.after.time()), h.before.is_some());
     restore(wl);
     None
 }
@@ -424,7 +424,7 @@ pub fn paste(wl: &mut Wl, text: &str, kbd: &mut Vkbd, stopped: &dyn Fn() -> bool
     items.push((HINT.into(), Arc::new(Secret(b"secret".to_vec()))));
     let Some(src) = offer(wl, Arc::new(items)) else { return Outcome::Fallback("no data control") };
     debug!("clipboard: offering the text of a paste");
-    wl.st.held = Some(Held { src, saved, offered: Instant::now(), sent: None, before: None, after: None });
+    wl.st.held = Some(Held { src, saved, offered: Instant::now(), sent: None, before: None, after: Default::default() });
     let out = deliver(wl, kbd, stopped, ctrl_v);
     if wl.st.held.as_ref().is_some_and(|h| h.sent.is_none()) {
         // Kein Ctrl+V: sofort zurücklegen, auch nach einem Fehler (sonst bliebe der Text samt Hinweis in der Zwischenablage)
@@ -472,7 +472,7 @@ fn deliver(wl: &mut Wl, kbd: &mut Vkbd, stopped: &dyn Fn() -> bool, ctrl_v: &mut
         let Some(h) = &wl.st.held else {
             return Outcome::Failed("another program changed the clipboard before the window took the text".into());
         };
-        match h.after {
+        match h.after.time() {
             Some(a) if now >= a + QUIET || now >= sent + CONFIRM_TIMEOUT => {
                 return if stopped() { Outcome::Stopped } else { Outcome::Pasted };
             }

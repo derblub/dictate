@@ -352,10 +352,24 @@ pub struct Queue {
     running: Option<u64>,
     /// Ein Abbruch kam, während eine Aufnahme lief: das nächste `final` verwerfen
     discard: bool,
+    // The daemon measures text before delivery. Only the matching successful job authorizes undo.
+    undo: Undo,
     next_id: u64,
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Undo {
+    #[default]
+    None,
+    Pending(u64),
+    Ready,
+}
+
 impl Queue {
+    pub fn forget_undo(&mut self) {
+        self.undo = Undo::None;
+    }
+
     pub fn new() -> Queue {
         Queue::default()
     }
@@ -368,14 +382,20 @@ impl Queue {
 
     /// `final` des Daemons; liefert, ob ein Auftrag eingereiht wurde
     pub fn on_final(&mut self, text: &str, keys: &[String], cancelled: bool) -> bool {
-        if std::mem::take(&mut self.discard) || cancelled {
+        let discard = std::mem::take(&mut self.discard);
+        if cancelled || (text.is_empty() && keys.is_empty()) {
             return false;
         }
+        let previous = std::mem::take(&mut self.undo);
         let keys: Vec<String> = allowed_keys(keys).cloned().collect();
-        if sanitize(text).is_empty() && keys.is_empty() {
+        let undo = sanitize(text).is_empty();
+        if discard || (undo && (keys.is_empty() || previous != Undo::Ready)) {
             return false;
         }
         self.next_id += 1;
+        if keys.is_empty() {
+            self.undo = Undo::Pending(self.next_id);
+        }
         self.waiting.push_back(Job { id: self.next_id, text: text.to_string(), keys, replace: None });
         true
     }
@@ -397,6 +417,9 @@ impl Queue {
     /// Mod+Ctrl+E: wartende Aufträge verwerfen, den laufenden abbrechen. `in_flight`: eine Aufnahme lief (lädt, hört
     /// zu oder schließt ab); dann wird das nächste `final` verworfen (Befund 3)
     pub fn cancel(&mut self, in_flight: bool) -> Cancelled {
+        if matches!(self.undo, Undo::Pending(_)) {
+            self.forget_undo();
+        }
         let dropped = self.waiting.len();
         self.waiting.clear();
         if in_flight {
@@ -424,8 +447,11 @@ impl Queue {
 
     /// Auftrag `id` ist fertig (oder abgebrochen); erst jetzt darf der nächste beginnen (ein abgebrochenes Einfügen
     /// legt die Zwischenablage erst zurück, Befund 2)
-    pub fn done(&mut self, id: u64) {
+    pub fn done(&mut self, id: u64, written: bool) {
         if self.running == Some(id) {
+            if self.undo == Undo::Pending(id) {
+                self.undo = if written { Undo::Ready } else { Undo::None };
+            }
             self.running = None;
         }
     }
@@ -456,11 +482,11 @@ mod tests {
         let a = q.take_next().unwrap();
         assert_eq!(a.replace, None);
         assert!(q.take_next().is_none());
-        q.done(a.id);
+        q.done(a.id, true);
         let b = q.take_next().unwrap();
         assert_eq!((b.id, b.replace, b.text.as_str()), (id, Some(7), "Neu"));
         // Abbruch verwirft auch ein wartendes Replace
-        q.done(b.id);
+        q.done(b.id, true);
         q.push_replace("x".into(), 7);
         assert_eq!(q.cancel(false).dropped, 1);
     }
@@ -653,18 +679,18 @@ mod tests {
     fn queue_runs_one_job_at_a_time() {
         let mut q = Queue::new();
         assert!(q.on_final("eins", &[], false));
-        assert!(q.on_final("", &keys(&["BackSpace"]), false));
+        assert!(q.on_final("two", &[], false));
         assert!(!q.on_final("", &keys(&["Return"]), false), "no allowed key, no text");
         assert!(!q.on_final("weg", &[], true), "cancelled final");
         let a = q.take_next().unwrap();
         assert_eq!(a.text, "eins");
         assert_eq!(q.take_next(), None, "one at a time");
-        q.done(a.id + 100);
+        q.done(a.id + 100, true);
         assert_eq!(q.take_next(), None, "unknown id does not free the queue");
-        q.done(a.id);
+        q.done(a.id, true);
         let b = q.take_next().unwrap();
-        assert_eq!(b.keys, keys(&["BackSpace"]));
-        q.done(b.id);
+        assert_eq!(b.text, "two");
+        q.done(b.id, true);
         assert!(q.idle());
     }
 
@@ -679,7 +705,7 @@ mod tests {
         assert!(!q.on_final("spät", &[], false), "late final after cancel is discarded");
         // danach wieder normal
         assert!(q.on_final("neu", &[], false));
-        q.done(a.id);
+        q.done(a.id, true);
         assert_eq!(q.take_next().unwrap().text, "neu");
     }
 
@@ -692,7 +718,7 @@ mod tests {
         let a = q.take_next().unwrap();
         assert!(!q.take_back(a.id), "it runs");
         assert!(q.take_back(replace) && !q.take_back(replace));
-        q.done(a.id);
+        q.done(a.id, true);
         assert_eq!(q.take_next().unwrap().text, "c");
     }
 
@@ -719,5 +745,24 @@ mod tests {
         q.on_final("Geheimer Satz", &keys(&["BackSpace", "x"]), false);
         let d = q.take_next().unwrap().describe();
         assert!(d.contains("13 chars, 1 keys") && !d.contains("Geheim"), "{d}");
+    }
+
+    #[test]
+    fn regression_stopped_output_cannot_undo() {
+        let mut q = Queue::new();
+        q.on_final("long text", &[], false);
+        let id = q.take_next().unwrap().id;
+        q.cancel(false);
+        q.done(id, true);
+        q.on_final("", &keys(&["BackSpace"]), false);
+        assert!(q.take_next().is_none());
+
+        for written in [false, true] {
+            q.on_final("next", &[], false);
+            let next = q.take_next().unwrap().id;
+            q.done(next, written);
+            assert_eq!(q.on_final("", &keys(&["BackSpace"]), false), written);
+            assert!(!q.on_final("", &keys(&["BackSpace"]), false));
+        }
     }
 }

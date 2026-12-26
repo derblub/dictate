@@ -347,7 +347,8 @@ impl Streamer {
     /// Lohnt ein Zwischen-Durchlauf jetzt? Wahr, sobald seit dem letzten `tick` mindestens `step_ms` Audio
     /// angekommen ist. Ob es Sprache ist, entscheidet erst `tick` per VAD (das kostet bei Stille nur wenige ms).
     pub fn due(&self) -> bool {
-        self.since_tick >= self.next_due.max(1) && !self.phrase.is_empty()
+        // The phrase must get a chance to commit before the session checks for overrun.
+        self.phrase.len() >= self.max_phrase || (self.since_tick >= self.next_due.max(1) && !self.phrase.is_empty())
     }
 
     /// Ein Schritt: VAD, ggf. Festschreiben, ggf. Zwischen-Durchlauf. `Some` nur, wenn sich die Anzeige ändert.
@@ -387,7 +388,7 @@ impl Streamer {
             }
             // Pause hat begonnen: nächsten Tick genau dann, wenn der Vorab-Durchlauf fällig wird
             if let Some(v) = self.tun.speculative_ms.filter(|_| silence > 0 && !spec_due) {
-                self.next_due = (ms(v) - silence).clamp(ms(40), self.step);
+                self.next_due = (ms(v) - silence).clamp(ms(40).min(self.step), self.step);
             }
         }
         Ok(self.changed(before))
@@ -1070,5 +1071,22 @@ mod tests {
         assert_eq!(acc, "Der Daemon,");
         append_words(&mut acc, &[seg("schickt"), seg(" nein"), seg(" nein")]);
         assert_eq!(acc, "Der Daemon, schickt nein nein", "repeated words must survive");
+    }
+
+    #[test]
+    fn regression_short_step_after_speech() {
+        let mut s = Streamer::new(&SessionOptions { step_ms: 20, ..SessionOptions::default() });
+        s.push(&blocks(1, 1));
+        s.ranges.push(0..ms(450));
+        s.vad_upto = ms(500);
+        s.tick(&mut Windowed { lens: vec![], window: None }).unwrap();
+        assert_eq!(s.next_due, ms(20));
+    }
+
+    #[test]
+    fn regression_long_step_cannot_starve_phrase_cut() {
+        let mut s = Streamer::new(&SessionOptions { step_ms: 5000, max_phrase_ms: 2000, ..SessionOptions::default() });
+        s.push(&blocks(1, 4));
+        assert!(s.due());
     }
 }

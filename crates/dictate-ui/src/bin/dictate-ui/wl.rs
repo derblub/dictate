@@ -98,15 +98,24 @@ pub struct Held {
     pub sent: Option<Instant>,
     /// Last fetch of a text type before the `Ctrl+V`: another program reads along (a clipboard history, xwayland-satellite)
     pub before: Option<Instant>,
-    /// Last fetch of a text type after it
-    pub after: Option<Instant>,
+    pub after: Receipt,
 }
 
-impl Held {
-    /// A program fetched one type
-    fn fetched(&mut self, mime: &str, at: Instant) {
-        if TEXT_TYPES.contains(&mime) {
-            *(if self.sent.is_some() { &mut self.after } else { &mut self.before }) = Some(at);
+#[derive(Clone, Default)]
+pub struct Receipt(Arc<std::sync::Mutex<Option<Instant>>>);
+
+impl Receipt {
+    pub fn time(&self) -> Option<Instant> {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn confirm(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
+
+    fn transfer(&self, fd: OwnedFd, data: &[u8]) {
+        if serve(fd, data) {
+            self.confirm();
         }
     }
 }
@@ -253,9 +262,14 @@ impl Dispatch<ExtDataControlSourceV1, Items> for St {
         use ext_data_control_source_v1::Event;
         match event {
             Event::Send { mime_type, fd } => {
-                if let Some(h) = st.held.as_mut().filter(|h| h.src == *src) {
-                    h.fetched(&mime_type, Instant::now());
-                }
+                let receipt = st.held.as_mut().filter(|h| h.src == *src && TEXT_TYPES.contains(&mime_type.as_str())).and_then(|h| {
+                    if h.sent.is_none() {
+                        h.before = Some(Instant::now());
+                        None
+                    } else {
+                        Some(h.after.clone())
+                    }
+                });
                 let data = items.iter().find(|(m, _)| *m == mime_type).map(|(_, d)| d.clone());
                 debug!("clipboard: send of one type requested ({} bytes)", data.as_ref().map_or(0, |d| d.0.len()));
                 if let Some(d) = data {
@@ -267,7 +281,11 @@ impl Dispatch<ExtDataControlSourceV1, Items> for St {
                     }
                     // Im eigenen Thread: ein langsamer Leser hält die Ausgabe nie auf
                     let spawned = std::thread::Builder::new().name("clip-serve".into()).spawn(move || {
-                        serve(fd, &d.0);
+                        if let Some(receipt) = receipt {
+                            receipt.transfer(fd, &d.0);
+                        } else {
+                            serve(fd, &d.0);
+                        }
                         SERVING.fetch_sub(1, SeqCst);
                     });
                     if let Err(e) = spawned {
@@ -295,7 +313,7 @@ impl Dispatch<ExtDataControlSourceV1, Items> for St {
 }
 
 /// Inhalt in die Pipe eines anderen Programms schreiben, mit Frist; danach schließen
-fn serve(fd: OwnedFd, data: &[u8]) {
+fn serve(fd: OwnedFd, data: &[u8]) -> bool {
     set_nonblocking(fd.as_raw_fd());
     let deadline = Instant::now() + SERVE_TIMEOUT;
     let mut off = 0;
@@ -303,7 +321,7 @@ fn serve(fd: OwnedFd, data: &[u8]) {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() || !poll_one(fd.as_fd(), libc::POLLOUT, left) {
             debug!("clipboard: reader too slow, gave up");
-            return;
+            return false;
         }
         // SAFETY: gültiger Deskriptor, Puffer ab `off` mit passender Länge
         let n = unsafe { libc::write(fd.as_raw_fd(), data[off..].as_ptr().cast(), data.len() - off) };
@@ -312,10 +330,14 @@ fn serve(fd: OwnedFd, data: &[u8]) {
             if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted {
                 continue;
             }
-            return;
+            return false;
+        }
+        if n == 0 {
+            return false;
         }
         off += n as usize;
     }
+    true
 }
 
 pub fn set_nonblocking(fd: RawFd) {
@@ -656,4 +678,22 @@ fn memfd(data: &[u8]) -> Result<OwnedFd, String> {
         off += n as usize;
     }
     Ok(fd)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn regression_closed_reader_does_not_confirm_a_paste() {
+        let receipt = Receipt::default();
+        let (reader, writer) = UnixStream::pair().unwrap();
+        drop(reader);
+        receipt.transfer(writer.into(), b"text");
+        assert!(receipt.time().is_none());
+        let (_reader, writer) = UnixStream::pair().unwrap();
+        receipt.transfer(writer.into(), b"text");
+        assert!(receipt.time().is_some());
+    }
 }

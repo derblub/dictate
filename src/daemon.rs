@@ -2072,7 +2072,7 @@ impl Core {
             Cmd::Status => Reply::ok(self.state()),
             Cmd::Shutdown => Reply::ok(self.state()),
             Cmd::Toggle => {
-                if self.recording.is_some() {
+                if self.recording.is_some() || self.pending_start {
                     self.command(Cmd::Stop, CaptureApp::Unknown)
                 } else {
                     self.command(Cmd::Start, app)
@@ -2344,6 +2344,10 @@ impl Core {
         }
         let kind = reload_kind(&self.cfg, &new);
         let source_changed = new.source != self.cfg.source;
+        if source_changed || new.features.preroll != self.cfg.features.preroll {
+            self.standing_retry = None;
+            self.standing_backoff = self.timings.preroll_retry;
+        }
         info!("config changed ({})", kind.as_str());
         let history_changed = new.history != self.cfg.history;
         self.cfg = new.clone();

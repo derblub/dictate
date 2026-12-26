@@ -290,3 +290,17 @@ fn a_new_source_is_honoured_when_the_recording_ends() {
     h.wait_until("the stream reopens on the new source", || live(&h) == 1);
     assert_eq!(h.ctl.opened_sources.lock().unwrap().last().map(String::as_str), Some("alsa_input.other"));
 }
+
+#[test]
+fn regression_new_source_skips_previous_retry_delay() {
+    let ctl = realtime();
+    ctl.audio_fail.store(true, Ordering::SeqCst);
+    let h = Harness::start_full(cfg(true), ctl.clone(), true, retry(60_000));
+    h.wait_state("idle");
+    h.wait_until("failed open", || opens(&h) >= 1 && live(&h) == 0);
+    ctl.audio_fail.store(false, Ordering::SeqCst);
+    let mut c = cfg(true);
+    c.source = "other".into();
+    assert_eq!(h.req(&json!({"cmd":"set_config","config":c.to_json()}).to_string())["ok"], true);
+    h.wait_until("new source", || live(&h) == 1);
+}

@@ -705,3 +705,18 @@ fn history_requests_over_the_socket_validate_their_fields() {
         assert_eq!(h.req(line), serde_json::json!({"ok": true, "entries": []}), "{line}");
     }
 }
+
+#[test]
+fn regression_toggle_twice_during_finish() {
+    let ctl = std::sync::Arc::new(Ctl::default());
+    ctl.finish_delay_ms.store(600, Ordering::SeqCst);
+    let h = Harness::start_with(quick_cfg(), ctl);
+    h.wait_state("idle");
+    let mut s = h.subscribe();
+    h.cmd("start");
+    h.cmd("stop");
+    h.cmd("toggle");
+    h.cmd("toggle");
+    s.until(is_final);
+    h.wait_state("idle");
+}
