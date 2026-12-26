@@ -450,7 +450,8 @@ Settings › History (or `features.history = true`) to keep what you dictated: o
 raw speech, final text) in `~/.local/state/dictate/history.jsonl`, in a directory only you can enter (0700) and a file
 only you can read (0600). If `history.jsonl` is a symbolic link (some dotfile managers make one), dictate writes no
 new dictation through it: each one ends in an error with the path until you replace the link by a regular file. Reading does follow the
-link, and deleting or trimming entries puts a regular file in its place or removes the link; the file behind it stays as it is. The history never leaves your computer: no network, never sent to the AI. The command palette's voice
+link, but nothing is deleted through it: "Clear history" and "Delete" refuse with a message, and old entries stay in the file (they are not shown any
+more, and the log says why). Delete the file behind the link and the link yourself. The history never leaves your computer: no network, never sent to the AI. The command palette's voice
 input is never stored.
 
 - **Retention:** `history.retention_days` (default **7**, 0 to 3650, 0 = no time limit) and `history.max_entries`

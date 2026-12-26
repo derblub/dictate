@@ -31,7 +31,8 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - "Clear history" and "Delete" tell when they fail, and the list stays. Dictation confirms the deletion only when the file is really gone, and
-  says so if `history.jsonl` is a symbolic link, whose target it does not touch. A history that cannot be read is an error and no longer an empty list.
+  says so if `history.jsonl` is a symbolic link. Neither the link nor the file behind it is touched then, also not by "Delete" and when old entries
+  are trimmed: that put a regular file in place of the link, and the texts behind it stayed unnoticed. A history that cannot be read is an error and no longer an empty list.
 - The settings windows of the tools no longer ask the provider for its models when they open or save, only when you open the list or press
   Refresh. A provider that is not on this machine is asked only while something uses AI (dictation, text actions or diagnosis; the palette in its
   own window).

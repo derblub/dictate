@@ -275,6 +275,8 @@ impl History {
     /// Schreibt `lines` atomar als neue Datei (0600); ohne Zeilen wird die Datei entfernt. `abort_before_rename` ist
     /// der Prüfhaken der Tests für einen Abbruch mitten im Umschreiben.
     fn replace(&self, lines: &[&str], abort_before_rename: bool) -> Result<()> {
+        // a regular file in place of the link would hide that the texts behind it are still there, also from `clear`
+        self.refuse_link()?;
         if lines.is_empty() {
             return self.remove();
         }
@@ -365,10 +367,7 @@ impl History {
     /// Deletes everything on request of the user. `Ok` only if nothing is left on the disk: neither the file nor a temporary one, and no
     /// file behind a symlink, which is not followed.
     pub fn clear(&self) -> Result<()> {
-        let path = self.path.display();
-        if std::fs::symlink_metadata(&self.path).is_ok_and(|m| m.file_type().is_symlink()) {
-            anyhow::bail!("{path} is a symbolic link, nothing was deleted. Delete the file behind it and the link yourself");
-        }
+        self.refuse_link()?;
         self.remove()?;
         for p in [&self.path, &self.tmp_path()] {
             match std::fs::symlink_metadata(p) {
@@ -376,6 +375,14 @@ impl History {
                 Err(e) => return Err(e).with_context(|| format!("checking that {} is gone", p.display())),
                 Ok(_) => anyhow::bail!("{} is still there", p.display()),
             }
+        }
+        Ok(())
+    }
+
+    /// An error if a symlink stands in place of the file. Nothing is deleted then, neither the link nor what is behind it.
+    fn refuse_link(&self) -> Result<()> {
+        if std::fs::symlink_metadata(&self.path).is_ok_and(|m| m.file_type().is_symlink()) {
+            anyhow::bail!("{} is a symbolic link, nothing was deleted. Delete the file behind it and the link yourself", self.path.display());
         }
         Ok(())
     }
@@ -664,6 +671,46 @@ mod tests {
         std::os::unix::fs::symlink(&real, h.path()).unwrap();
         assert!(h.clear().unwrap_err().to_string().contains("symbolic link"));
         assert!(real.exists() && h.path().is_symlink());
+    }
+
+    /// A history behind a symlink, with entries of these ages: the history, the file behind the link and what is in it.
+    fn linked(d: &TestDir, ages_days: &[u64]) -> (History, PathBuf, String) {
+        let h = History::new(d.join("h/history.jsonl"));
+        seeded(&h, ages_days);
+        let real = d.join("real.jsonl");
+        std::fs::rename(h.path(), &real).unwrap();
+        std::os::unix::fs::symlink(&real, h.path()).unwrap();
+        let before = std::fs::read_to_string(&real).unwrap();
+        (History::new(h.path().to_path_buf()), real, before)
+    }
+
+    /// Clear never reports success while the texts are still behind the link, also not after an entry was to be deleted.
+    #[test]
+    fn delete_and_then_clear_leave_a_link_alone() {
+        // one entry left over, and none
+        for ages in [&[1, 0][..], &[0]] {
+            let d = temp();
+            let (h, real, before) = linked(&d, ages);
+            let id = h.entries("", 10, pol(200, 7), at(T0)).unwrap()[0]["id"].as_str().unwrap().to_string();
+            assert!(h.delete(&id).unwrap_err().to_string().contains("symbolic link"));
+            assert!(h.clear().unwrap_err().to_string().contains("symbolic link"));
+            assert!(h.path().is_symlink());
+            assert_eq!(std::fs::read_to_string(&real).unwrap(), before);
+        }
+    }
+
+    /// The same after trimming, by age (some entries and all of them) and by number.
+    #[test]
+    fn trimming_and_then_clear_leave_a_link_alone() {
+        for (ages, policy) in [(&[30, 0][..], pol(200, 7)), (&[30], pol(200, 7)), (&[1, 0], pol(1, 0))] {
+            let d = temp();
+            let (h, real, before) = linked(&d, ages);
+            assert!(h.prune(policy, at(T0)).unwrap_err().to_string().contains("symbolic link"));
+            h.entries("", 10, policy, at(T0)).unwrap();
+            assert!(h.clear().unwrap_err().to_string().contains("symbolic link"));
+            assert!(h.path().is_symlink());
+            assert_eq!(std::fs::read_to_string(&real).unwrap(), before);
+        }
     }
 
     #[test]
