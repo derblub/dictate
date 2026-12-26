@@ -142,7 +142,7 @@ fn notes(file: &Path) -> Vec<Note> {
             return Err(std::io::Error::other("not a file of the overlay"));
         }
         let mut text = String::new();
-        f.by_ref().take(MAX_NOTES).read_to_string(&mut text)?;
+        (&mut f).take(MAX_NOTES).read_to_string(&mut text)?;
         Ok(text)
     };
     match read() {
