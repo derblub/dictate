@@ -89,9 +89,12 @@ pub fn save(path: &Path, from: Option<&Path>, saved: &Settings, s: &Settings) ->
         }
     }
     .map_err(|e| match (e.downcast_ref::<ChangedTwice>(), e.downcast_ref::<ConfigError>()) {
-        (Some(twice), _) => {
-            FieldError { field: Some(twice.field.clone()), msg: format!("{e}. Note your change, press Revert to see what the file holds, and make it there") }
-        }
+        (Some(twice), _) => FieldError {
+            field: Some(twice.field.clone()),
+            msg: format!(
+                "{e}. Note your changes, then press Revert: it shows the new value and drops everything that you have not saved yet. Make your changes there"
+            ),
+        },
         (_, Some(e)) => refused(e.clone()),
         _ => other(format!("{e:#}")),
     })?;
