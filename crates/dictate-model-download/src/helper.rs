@@ -196,6 +196,9 @@ mod tests {
         let end = run(&root, &AtomicBool::new(false), |_| panic!("no work"));
         assert!(matches!(end, End::NotNeeded(_)), "{end:?}");
         assert_eq!(fs::read_dir(&*root).unwrap().count(), 0);
+        set_automatic(&root, true).unwrap();
+        assert!(matches!(run(&root, &AtomicBool::new(false), |_| panic!("no model")), End::NotNeeded(_)));
+        assert!(automatic(&root));
         let end = run(&root.join("missing"), &AtomicBool::new(false), |_| panic!("no work"));
         assert!(matches!(end, End::NotNeeded(_)), "{end:?}");
     }
