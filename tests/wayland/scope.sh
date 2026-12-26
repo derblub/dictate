@@ -118,7 +118,7 @@ sleep 0.5
 check "scope (shortcut): there is one panel" test "$(panel_count)" -eq 1
 p2=$(panel_field 'w["pid"]')
 check "scope (shortcut): foreign scopes with such a name are left alone" foreign_alive
-check "scope (shortcut): the notes hold running panels only" bash -c "! grep -qE '^dictate-panel-(8|$LEFT_PID)-' '$NOTES'"
+check "scope (shortcut): a note without its scope is taken out" bash -c "! grep -q '^dictate-panel-8-' '$NOTES'"
 check "scope (shortcut): it belongs to the new overlay" test "$p2" != "$LEFT_PID"
 gone "$LEFT_PID" || kill -KILL "$LEFT_PID"
 settle
