@@ -256,7 +256,7 @@ fn every_unit_names_what_it_needs_in_run() {
         let bound: Vec<&str> =
             lines.iter().filter(|(k, _)| k.starts_with("Bind")).map(|(_, v)| v.as_str()).filter(|v| !v.contains("%h") && !v.contains("%D")).collect();
         assert_eq!(bound, expected, "{unit}");
-        assert!(!lines.iter().any(|(k, v)| k == "BindPaths" && v.contains("/run") || k == "BindPaths" && v.contains("%t")), "{unit}");
+        assert!(!lines.iter().any(|(k, v)| k == "BindPaths" && (v.contains("/run") || v.contains("%t"))), "{unit}");
     }
 }
 
