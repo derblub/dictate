@@ -45,13 +45,25 @@ nested_spawn scope python3 "$HERE/target.py" text dictate-test-scope "$OLD"
 nested_wait 10 has_win dictate-test-scope || bad "scope: window"
 nested_wait 5 grep -q '^selected' "$NESTED_DIR/scope.log"
 nested_private_bus session-scope || bad "scope: private bus"
-UI_SESSBUS=$NESTED_PRIVATE_BUS_ADDR start_ui && nested_wait 15 grep -q 'connected to the daemon' "$UI_LOG" || bad "scope: start dictate-ui without a user manager"
+# Run directly, so the PID we signal is the parent itself and no unit ends its children.
+start_direct() { local -a UI_UNDER=(); start_ui; }
+UI_SESSBUS=$NESTED_PRIVATE_BUS_ADDR start_direct && nested_wait 15 grep -q 'connected to the daemon' "$UI_LOG" || bad "scope: start dictate-ui without a user manager"
 check "scope: without a user manager the panel opens" open_panel dictate-test-scope
 check "scope: and the log says what that means" nested_wait 3 grep -q 'has no scope of its own' "$UI_LOG"
-key escape
-nested_wait 5 panel_down
-kill -TERM "$UI_PID"
+settle
+r0=$(runs) l0=$(copies)
+key r
+check "scope (direct): result" result_shown "$r0" "$l0"
+settle
+direct_pid=$(panel_field 'w["pid"]')
+kill -STOP "$UI_PID"
+key return
+sleep 0.5
+check "scope (direct): the panel is waiting" panel_up
+kill -KILL "$UI_PID"
 nested_wait 5 gone "$UI_PID"
+check "scope (direct): the panel ends with its parent" nested_wait 5 panel_down
+gone "$direct_pid" || kill -KILL "$direct_pid"
 UI_PID=""
 cp "$UI_LOG" "$D/ui-scope-none.log"
 
@@ -66,6 +78,24 @@ echo
 key escape
 check "scope: Esc closes the panel" nested_wait 5 panel_down
 check "scope: nothing of the scope is left" nested_wait 5 no_scope
+
+# Block the atomic write. The panel still offers the result for Copy.
+mkdir "$NESTED_RT/dictate/ui.panels.new" || bad "scope: block writing the record"
+check "scope (record): panel" open_panel dictate-test-scope
+settle
+r0=$(runs) l0=$(copies)
+key r
+check "scope (record): result" result_shown "$r0" "$l0"
+settle
+key return
+check "scope (record): Replace refused" nested_wait 5 grep -q 'replace: Refused' "$UI_LOG"
+check "scope (record): result still visible" panel_up
+check "scope (record): target unchanged" text_is scope "$OLD"
+settle
+key return
+check "scope (record): Copy closes the panel" nested_wait 5 panel_down
+check "scope (record): result copied" clip_is_replaced
+rmdir "$NESTED_RT/dictate/ui.panels.new" || bad "scope: unblock writing the record"
 
 # Processes that are no panels, in scopes with names of the same form that somebody else made. The second one is noted as well, but
 # with the ID of another start: a name that was taken again

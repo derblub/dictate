@@ -217,7 +217,7 @@ pub fn run(fake_keys: Option<PathBuf>, boot_timing: Timing, programs: Programs, 
     // both sockets only in $XDG_RUNTIME_DIR/dictate (or the override variables), never in a shared directory
     let sock = protocol::socket_path()?;
     let ctl = ctl::socket_path()?;
-    let panels = ctl.with_extension("panels");
+    let panels = crate::scopes::file_for(&ctl);
     let _ctl = CtlServer::bind(ctl, tx.clone())?;
     // the overlay has no window of its own, only a layer surface with a namespace of its own; the program name stays the
     // `app_id` of the panels, so that whatever GTK would ever open here is taken for one of them
@@ -1308,18 +1308,33 @@ fn launch_panel(this: &Shared, mut start: Start) {
     let kind = start.kind;
     complete_meta(&mut start, a.logind.as_ref().is_some_and(Logind::off));
     match launch::launch(start, a.fake_programs.as_deref(), a.tx.clone()) {
-        Ok((ticket, process)) => {
+        Ok((ticket, process, input)) => {
             let tx = a.tx.clone();
             let pid = ticket.pid;
             a.ticket = Some(ticket);
             let scope = crate::scopes::name(pid);
-            match (scope, process.and_then(|p| Ok((p.try_clone()?, p)))) {
+            let pending = match (scope, process.and_then(|p| Ok((p.try_clone()?, p)))) {
                 (Ok(scope), Ok((process, handle))) => {
                     a.children.insert(pid, launch::Child { scope: scope.clone(), process, left: false });
-                    crate::scopes::enclose(a.panels.clone(), scope, pid, handle);
+                    Some(crate::scopes::enclose(a.panels.clone(), scope, pid, handle))
                 }
-                (Err(e), _) | (_, Err(e)) => warn!("panel process {pid} has no scope of its own: {e}"),
-            }
+                (Err(e), _) | (_, Err(e)) => {
+                    warn!("panel process {pid} has no scope of its own: {e}");
+                    None
+                }
+            };
+            let app = this.clone();
+            glib::spawn_future_local(async move {
+                let lifetime = match pending {
+                    Some(pending) => pending.await,
+                    None => crate::scopes::Lifetime::Unavailable,
+                };
+                if let Some(ticket) = app.borrow_mut().ticket.as_mut().filter(|t| t.pid == pid) {
+                    if let Err(e) = ticket.release(input, lifetime) {
+                        warn!("panel process {pid} did not receive its ticket: {e}");
+                    }
+                }
+            });
             glib::timeout_add_local_once(launch::WAIT, move || {
                 let _ = tx.try_send(Msg::TicketExpired(pid));
             });

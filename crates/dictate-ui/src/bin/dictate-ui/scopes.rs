@@ -39,15 +39,14 @@
 //! The panel is asked with SIGTERM and not through `Stop`: a panel that has closed its window and only offers the copied
 //! text to other programs ignores the signal, as the text would be gone from the clipboard.
 //!
-//! Without a session bus or a user manager the panel starts all the same. It then stays in the control group of the overlay:
-//! under the unit systemd ends both together, so nothing is left behind that the lock would have to reach.
+//! In a session without a user manager the actions panel instead binds itself to its parent before asking for Replace.
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tracing::{debug, info, warn};
 
@@ -108,7 +107,7 @@ fn is_hex(s: &str) -> bool {
 
 /// A scope that an overlay made
 #[derive(Clone, Debug, PartialEq)]
-struct Note {
+pub struct Note {
     name: String,
     invocation: [u8; 16],
 }
@@ -128,51 +127,80 @@ impl Note {
         for (i, b) in invocation.iter_mut().enumerate() {
             *b = u8::from_str_radix(&id[2 * i..2 * i + 2], 16).ok()?;
         }
-        Some(Note { name: name.into(), invocation })
+        (invocation != [0; 16]).then(|| Note { name: name.into(), invocation })
     }
 }
 
-/// The scopes noted in `file`. A file that is not the user's own, or that others may write, counts as empty
-fn notes(file: &Path) -> Vec<Note> {
-    let read = || -> std::io::Result<String> {
-        let mut f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(file)?;
-        let m = f.metadata()?;
-        // SAFETY: no arguments, always succeeds
-        if !m.is_file() || m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o022 != 0 || m.len() > MAX_NOTES {
-            return Err(std::io::Error::other("not a file of the overlay"));
-        }
-        let mut text = String::new();
-        (&mut f).take(MAX_NOTES).read_to_string(&mut text)?;
-        Ok(text)
+/// Keep the original file for the standard socket on upgrade. Only that socket may adopt it.
+/// All other sockets use their complete lock name, even when they have no extension.
+pub fn file_for(socket: &Path) -> PathBuf {
+    if socket.file_name().is_some_and(|n| n == "ui.sock") {
+        return socket.with_file_name("ui.panels");
+    }
+    let mut file = socket.to_owned();
+    file.add_extension("lock.panels");
+    file
+}
+
+fn notes(file: &Path) -> std::io::Result<Vec<Note>> {
+    let mut f = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(file) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e),
     };
-    match read() {
-        Ok(text) => text.lines().filter_map(Note::parse).collect(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
-        Err(e) => {
-            warn!("cannot read which panels an earlier overlay started: {e}");
-            vec![]
-        }
+    let m = f.metadata()?;
+    // SAFETY: no arguments, always succeeds
+    if !m.is_file() || m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o022 != 0 || m.len() > MAX_NOTES {
+        return Err(std::io::Error::other("not a file of the overlay"));
     }
+    let mut text = String::new();
+    (&mut f).take(MAX_NOTES + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > MAX_NOTES || (!text.is_empty() && !text.ends_with('\n')) {
+        return Err(std::io::Error::other("incomplete panel records"));
+    }
+    text.lines().map(|l| Note::parse(l).ok_or_else(|| std::io::Error::other("invalid panel record"))).collect()
 }
 
-/// Changes the notes in one go: the file is the old or the new one, also after a crash
-fn change_notes(file: &Path, change: impl FnOnce(&mut Vec<Note>)) {
-    let old = notes(file);
+/// Replace the file atomically and check that the next overlay can read the entire result.
+fn change_notes(file: &Path, change: impl FnOnce(&mut Vec<Note>)) -> std::io::Result<()> {
+    let old = notes(file)?;
     let mut new = old.clone();
     change(&mut new);
     if new == old {
-        return;
+        return Ok(());
     }
-    let part = file.with_extension("panels.new");
-    let write = || -> std::io::Result<()> {
-        // left by a crash; nobody else writes here, there is one overlay for each control socket
-        let _ = std::fs::remove_file(&part);
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&part)?;
-        f.write_all(new.iter().map(Note::line).collect::<String>().as_bytes())?;
-        std::fs::rename(&part, file)
-    };
-    if let Err(e) = write() {
-        warn!("cannot note which panels this overlay started: {e}");
+    let text = new.iter().map(Note::line).collect::<String>();
+    if text.len() as u64 > MAX_NOTES {
+        return Err(std::io::Error::other("too many panel records"));
+    }
+    let mut part = file.to_owned();
+    part.add_extension("new");
+    // Only the holder of the socket lock writes this file.
+    let _ = std::fs::remove_file(&part);
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&part)?;
+    f.write_all(text.as_bytes())?;
+    std::fs::rename(&part, file)?;
+    if notes(file)? != new {
+        return Err(std::io::Error::other("cannot verify panel records"));
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+pub enum Lifetime {
+    #[default]
+    Unavailable,
+    Parent,
+    Managed(PathBuf, Note),
+}
+
+impl Lifetime {
+    pub fn allows_replace(&self) -> bool {
+        match self {
+            Self::Unavailable => false,
+            Self::Parent => true, // the panel also checks its parent after arming the death signal
+            Self::Managed(file, note) => notes(file).is_ok_and(|saved| saved.contains(note)),
+        }
     }
 }
 
@@ -225,39 +253,74 @@ fn path_of(answer: &glib::Variant) -> Result<String, String> {
     answer.child_value(0).str().map(String::from).ok_or_else(|| "no object".into())
 }
 
-async fn start_scope(name: &str, process: &OwnedFd) -> Result<Note, String> {
-    let conn = bus().await?;
+/// The manager returns the name and invocation together for the process behind this descriptor.
+/// Until the start job runs the process may still belong to the overlay's unit.
+async fn lookup(conn: &gio::DBusConnection, fds: &gio::UnixFDList, fd: i32) -> Result<Option<Note>, String> {
+    let ty = glib::VariantTy::new("(osay)").expect("a fixed type");
+    let args = (glib::variant::Handle(fd),).to_variant();
+    let (answer, _) = conn
+        .call_with_unix_fd_list_future(
+            Some(SYSTEMD),
+            PATH,
+            MANAGER,
+            "GetUnitByPIDFD",
+            Some(&args),
+            Some(ty),
+            gio::DBusCallFlags::NO_AUTO_START,
+            CALL_MS,
+            Some(fds),
+        )
+        .await
+        .map_err(why)?;
+    let name = answer.child_value(1).str().unwrap_or_default().to_owned();
+    let id = answer.child_value(2).get::<Vec<u8>>().unwrap_or_default();
+    Ok(<[u8; 16]>::try_from(id).ok().filter(|id| *id != [0; 16]).map(|invocation| Note { name, invocation }))
+}
+
+fn record(file: PathBuf, first: Note, current: Option<Note>) -> Result<Lifetime, String> {
+    if current.as_ref() != Some(&first) {
+        return Err("the panel scope changed during startup".into());
+    }
+    change_notes(&file, |n| n.push(first.clone())).map_err(|e| e.to_string())?;
+    Ok(Lifetime::Managed(file, first))
+}
+
+async fn start_scope(file: PathBuf, name: &str, process: &OwnedFd) -> Result<Lifetime, String> {
+    let Ok(conn) = bus().await else { return Ok(Lifetime::Parent) };
     let fds = gio::UnixFDList::new();
     let fd = fds.append(process.as_fd()).map_err(why)?;
     let args = request(name, fd);
     let ty = glib::VariantTy::new("(o)").expect("a fixed type");
     let flags = gio::DBusCallFlags::NO_AUTO_START;
-    conn.call_with_unix_fd_list_future(Some(SYSTEMD), PATH, MANAGER, "StartTransientUnit", Some(&args), Some(ty), flags, CALL_MS, Some(&fds))
-        .await
-        .map_err(why)?;
-    let unit = path_of(&ask(&conn, (PATH, MANAGER, "GetUnit"), (name,).to_variant(), "(o)").await.map_err(why)?)?;
-    // the answer comes before the job has run, and the ID with the start
+    if let Err(e) =
+        conn.call_with_unix_fd_list_future(Some(SYSTEMD), PATH, MANAGER, "StartTransientUnit", Some(&args), Some(ty), flags, CALL_MS, Some(&fds)).await
+    {
+        return match gio::DBusError::remote_error(&e).as_deref() {
+            Some("org.freedesktop.DBus.Error.ServiceUnknown" | "org.freedesktop.DBus.Error.NameHasNoOwner") => Ok(Lifetime::Parent),
+            _ => Err(why(e)),
+        };
+    }
     for _ in 0..40 {
-        let id = property(&conn, &unit, "InvocationID").await?.get::<Vec<u8>>().and_then(|id| <[u8; 16]>::try_from(id).ok());
-        if let Some(invocation) = id.filter(|id| *id != [0; 16]) {
-            return Ok(Note { name: name.into(), invocation });
+        if let Some(first) = lookup(&conn, &fds, fd).await?.filter(|n| n.name == name) {
+            return record(file, first, lookup(&conn, &fds, fd).await?);
         }
         glib::timeout_future(Duration::from_millis(25)).await;
     }
     Err("it did not start in time".into())
 }
 
-/// Moves the panel `pid` with the pidfd `process` into the scope `name` and notes it in `file`
-pub fn enclose(file: std::path::PathBuf, name: String, pid: u32, process: OwnedFd) {
-    glib::spawn_future_local(async move {
-        match start_scope(&name, &process).await {
-            Ok(note) => {
-                change_notes(&file, |n| n.push(note));
-                debug!("panel process {pid} has its own scope");
-            }
-            Err(e) => warn!("panel process {pid} has no scope of its own ({e}): systemd ends it together with the overlay"),
+pub async fn enclose(file: PathBuf, name: String, pid: u32, process: OwnedFd) -> Lifetime {
+    match start_scope(file, &name, &process).await {
+        Ok(Lifetime::Parent) => {
+            debug!("panel process {pid} has no scope of its own");
+            Lifetime::Parent
         }
-    });
+        Ok(lifetime) => lifetime,
+        Err(e) => {
+            warn!("cannot register panel process {pid}: {e}");
+            Lifetime::Unavailable
+        }
+    }
 }
 
 /// Asks the noted scope to end, if it is still the same one. `false`: it is gone
@@ -281,7 +344,13 @@ async fn end(conn: &gio::DBusConnection, note: &Note) -> Result<bool, String> {
 /// this overlay has started, which are not touched
 pub fn end_others(file: std::path::PathBuf, mine: impl Fn() -> Vec<String> + 'static, done: impl FnOnce() + 'static) {
     glib::spawn_future_local(async move {
-        let noted = notes(&file);
+        let noted = match notes(&file) {
+            Ok(notes) => notes,
+            Err(e) => {
+                warn!("cannot read panel records: {e}");
+                return done();
+            }
+        };
         let mut gone = vec![];
         let ended = async {
             if noted.is_empty() {
@@ -299,7 +368,9 @@ pub fn end_others(file: std::path::PathBuf, mine: impl Fn() -> Vec<String> + 'st
         if let Err(e) = ended {
             warn!("cannot look for panels of earlier overlays: {e}");
         }
-        change_notes(&file, |n| n.retain(|n| !gone.contains(n)));
+        if let Err(e) = change_notes(&file, |n| n.retain(|n| !gone.contains(n))) {
+            warn!("cannot remove old panel records: {e}");
+        }
         done();
     });
 }
@@ -340,19 +411,19 @@ fn the_notes_are_private_and_a_foreign_file_counts_as_none() {
     let file = dir.join("ui.panels");
     let note = |n: u8| Note { name: name(n.into()).unwrap(), invocation: [n; 16] };
     let (a, b) = (note(1), note(2));
-    assert!(notes(&file).is_empty());
-    change_notes(&file, |n| n.push(a.clone()));
-    change_notes(&file, |n| n.push(b.clone()));
-    assert_eq!(notes(&file), [a.clone(), b.clone()]);
+    assert!(notes(&file).unwrap().is_empty());
+    change_notes(&file, |n| n.push(a.clone())).unwrap();
+    change_notes(&file, |n| n.push(b.clone())).unwrap();
+    assert_eq!(notes(&file).unwrap(), [a.clone(), b.clone()]);
     assert_eq!(std::fs::metadata(&file).unwrap().mode() & 0o777, 0o600);
-    change_notes(&file, |n| n.retain(|n| *n != a));
-    assert_eq!(notes(&file), std::slice::from_ref(&b));
+    change_notes(&file, |n| n.retain(|n| *n != a)).unwrap();
+    assert_eq!(notes(&file).unwrap(), std::slice::from_ref(&b));
     assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), 1, "nothing else is left");
     let link = dir.join("link.panels");
     std::os::unix::fs::symlink(&file, &link).unwrap();
-    assert!(notes(&link).is_empty(), "a link");
+    assert!(notes(&link).is_err(), "a link");
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o620)).unwrap();
-    assert!(notes(&file).is_empty(), "others may write it");
+    assert!(notes(&file).is_err(), "others may write it");
 }
 
 /// The types that systemd wants (`busctl --user introspect org.freedesktop.systemd1 /org/freedesktop/systemd1`)
@@ -374,4 +445,50 @@ fn a_handle_of_an_ended_child_reaches_nobody() {
     terminate(&fd).unwrap();
     assert!(!child.wait().unwrap().success());
     assert_eq!(terminate(&fd).unwrap_err().raw_os_error(), Some(libc::ESRCH));
+}
+
+#[test]
+fn a_new_invocation_of_the_same_name_is_never_recorded() {
+    let dir = crate::test_dir::TestDir::new("scope-change");
+    let file = dir.join("ui.panels");
+    let first = Note { name: name(42).unwrap(), invocation: [1; 16] };
+    let other = Note { invocation: [2; 16], ..first.clone() };
+    assert!(record(file.clone(), first.clone(), Some(other)).is_err());
+    assert!(record(file.clone(), first, None).is_err());
+    assert!(!file.exists());
+}
+
+#[test]
+fn only_the_standard_socket_inherits_the_old_records() {
+    let dir = crate::test_dir::TestDir::new("scope-files");
+    let legacy = dir.join("ui.panels");
+    let note = Note { name: name(42).unwrap(), invocation: [1; 16] };
+    std::fs::write(&legacy, note.line()).unwrap();
+    let standard = file_for(&dir.join("ui.sock"));
+    for socket in ["ui.test", "ui", "ui.other.sock"] {
+        let custom = file_for(&dir.join(socket));
+        assert!(notes(&custom).unwrap().is_empty());
+        change_notes(&custom, |n| n.push(Note { invocation: [2; 16], ..note.clone() })).unwrap();
+        assert_eq!(notes(&standard).unwrap(), std::slice::from_ref(&note));
+    }
+}
+
+#[test]
+fn replace_requires_a_readable_current_record() {
+    let dir = crate::test_dir::TestDir::new("scope-replace");
+    let file = dir.join("ui.panels");
+    let note = Note { name: name(42).unwrap(), invocation: [1; 16] };
+    let register = || record(file.clone(), note.clone(), Some(note.clone()));
+    let part = dir.join("ui.panels.new");
+    std::fs::create_dir(&part).unwrap();
+    assert!(register().is_err());
+    std::fs::remove_dir(part).unwrap();
+    let lifetime = register().unwrap();
+    assert!(lifetime.allows_replace());
+    std::fs::write(&file, format!("{}partial", note.line())).unwrap();
+    assert!(!lifetime.allows_replace());
+    assert!(register().is_err());
+    std::fs::remove_file(file).unwrap();
+    assert!(!lifetime.allows_replace());
+    assert!(!Lifetime::Unavailable.allows_replace());
 }

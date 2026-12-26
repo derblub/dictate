@@ -554,8 +554,11 @@ fn the_end_of_a_replace_is_pushed_to_the_panel() {
 /// written, neither a request that is read after the panel hung up nor a job that has not begun
 #[test]
 fn a_replace_is_not_carried_out_once_its_panel_has_hung_up() {
-    for hung_up in [false, true] {
+    for (hung_up, registered) in [(false, true), (true, true), (false, false)] {
         let mut s = Sessions::default();
+        if registered {
+            s.lifetime = crate::scopes::Lifetime::Parent;
+        }
         let (otx, _orx) = std::sync::mpsc::channel();
         let (panel, here) = UnixStream::pair().unwrap();
         let out = Writer { tx: otx, queued: Arc::default(), peer: Arc::new(here) };
@@ -566,9 +569,9 @@ fn a_replace_is_not_carried_out_once_its_panel_has_hung_up() {
             panel.shutdown(std::net::Shutdown::Both).unwrap();
         }
         let effects = s.handle(LinkMsg::Req { id: 1, req: Request::Replace { window: 7, text: SecretText::new("neu".into()) } }, false);
-        assert_eq!(effects.iter().any(|e| matches!(e, Effect::Replace { .. })), !hung_up);
+        assert_eq!(effects.iter().any(|e| matches!(e, Effect::Replace { .. })), registered && !hung_up);
         let effects = s.handle(LinkMsg::Gone { id: 1, idle: false }, false);
-        assert_eq!(effects.iter().any(|e| matches!(e, Effect::StopReplace { id: 1 })), !hung_up);
+        assert_eq!(effects.iter().any(|e| matches!(e, Effect::StopReplace { id: 1 })), registered && !hung_up);
         assert!(!s.is_open());
     }
 }

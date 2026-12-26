@@ -146,6 +146,13 @@ fn offer_until_replaced() {
     }
 }
 
+/// The launch reply identifies the parent even if it exits before prctl runs.
+/// Check after arming the signal to cover reparenting during startup.
+fn bind_parent(parent: Option<u64>) -> bool {
+    // SAFETY: integer arguments only. SIGKILL also closes a stalled window.
+    unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) == 0 && Some(libc::getppid() as u64) == parent }
+}
+
 fn worker(secret: SecretText, tx: async_channel::Sender<Msg>, jobs: mpsc::Receiver<Effect>) {
     let Some(sock) = path("DICTATE_UI_SOCKET", "dictate/ui.sock") else { return };
     let (closed, ended) = (tx.clone(), tx.clone());
@@ -165,8 +172,14 @@ fn worker(secret: SecretText, tx: async_channel::Sender<Msg>, jobs: mpsc::Receiv
         return;
     };
     let meta = std::mem::take(&mut link.metadata);
-    let target =
+    let parent = meta["parent_pid"].as_u64();
+    let managed = meta["managed"] == true;
+    let mut target =
         if meta["handoff"] == true { Target { window: meta["window"].as_u64(), app_id: meta["app"].as_str().map(str::to_string) } } else { niri::target() };
+    if !managed && !bind_parent(parent) {
+        // Keep the result available for Copy without ever entering the waiting state.
+        target.window = None;
+    }
     let app = target.app_id.clone();
     let Ok(interrupt) = link.interrupt_handle() else { return };
     if tx.send_blocking(Msg::Ready(target, meta, interrupt)).is_err() {
@@ -241,6 +254,9 @@ fn worker(secret: SecretText, tx: async_channel::Sender<Msg>, jobs: mpsc::Receiv
                 // before the request: the end may come right after the answer
                 waiting.store(true, Ordering::SeqCst);
                 let res = answer(ended, link.replace(window, SecretText::new(text)));
+                if managed && matches!(res, Answer::Refused(_)) && !bind_parent(parent) {
+                    return;
+                }
                 if res != Answer::Follows {
                     waiting.store(false, Ordering::SeqCst);
                 }

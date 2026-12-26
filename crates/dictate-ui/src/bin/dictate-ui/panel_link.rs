@@ -176,6 +176,7 @@ impl Writer {
 pub struct Sessions {
     link: PanelLink,
     pub start: Start,
+    lifetime: crate::scopes::Lifetime,
     writers: HashMap<u64, Writer>,
     /// The connection of the open session (0: none), for the helper threads: they check it right before they read the
     /// selection or fill the clipboard, so nothing happens for a session that ended meanwhile (lock, close)
@@ -214,14 +215,15 @@ impl Sessions {
     pub fn admit(&mut self, ticket: &mut Option<crate::launch::Ticket>, m: LinkMsg, locked: bool) -> (Option<u64>, Vec<Effect>) {
         let mut opened = None;
         if let LinkMsg::Open { id, pid, secret, out, kind } = &m {
-            let Some(start) = crate::launch::redeem(ticket, *pid, secret, kind) else {
+            let Some(launch) = crate::launch::redeem(ticket, *pid, secret, kind) else {
                 info!("panel session {id}: refused: {}", wire::NO_SESSION);
                 out.reply(err(wire::NO_SESSION));
                 out.end();
                 return (None, vec![]);
             };
             if !self.link.is_open() {
-                self.start = start;
+                self.start = launch.start;
+                self.lifetime = launch.lifetime;
             }
             opened = Some(*id);
         }
@@ -247,6 +249,12 @@ impl Sessions {
                     // it gave up waiting and offers the text for Copy: written now, it could be there twice
                     info!("panel session {id}: the panel hung up before its replace began, nothing is written");
                     self.link.gave_up(id)
+                } else if matches!(req, Request::Replace { .. })
+                    && self.link.current() == Some(id)
+                    && self.link.kind() == Some(crate::ui::panel_link::Kind::Actions)
+                    && !self.lifetime.allows_replace()
+                {
+                    self.link.refuse_replace(id)
                 } else {
                     self.link.request(id, req)
                 }

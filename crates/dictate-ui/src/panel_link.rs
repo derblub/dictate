@@ -561,6 +561,14 @@ impl PanelLink {
         out
     }
 
+    /// Keep the window and output block in place. The panel now offers Copy and may stay after a hangup.
+    pub fn refuse_replace(&mut self, id: u64) -> Vec<Effect> {
+        if let Some(s) = self.cur.as_mut().filter(|s| s.id == id) {
+            s.replaced = true;
+        }
+        vec![Effect::Reply { id, reply: Reply::Error("the panel could not be registered".into()) }]
+    }
+
     /// Connection `id` hung up before its Replace was read: nothing is written, and the panel shows the text
     pub fn gave_up(&mut self, id: u64) -> Vec<Effect> {
         if let Some(s) = self.cur.as_mut().filter(|s| s.id == id) {

@@ -33,7 +33,7 @@ use dictate_guard::{wipe_bytes, SecretText};
 use dictate_protocol::Source;
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
-use std::process::{Command, Stdio};
+use std::process::{ChildStdin, Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub struct Start {
@@ -81,6 +81,7 @@ pub struct Ticket {
     secret: SecretText,
     until: Instant,
     pub start: Start,
+    pub lifetime: crate::scopes::Lifetime,
 }
 
 /// A panel process that this overlay has started and that still runs
@@ -95,19 +96,31 @@ pub struct Child {
 #[cfg(test)]
 impl Ticket {
     pub fn for_test(pid: u32, secret: SecretText, until: Instant, start: Start) -> Self {
-        Self { pid, secret, until, start }
+        Self { pid, secret, until, start, lifetime: crate::scopes::Lifetime::Parent }
+    }
+}
+
+impl Ticket {
+    /// The panel waits on stdin until the overlay knows which lifetime applies.
+    pub fn release(&mut self, mut input: ChildStdin, lifetime: crate::scopes::Lifetime) -> std::io::Result<()> {
+        if self.start.kind == Kind::Actions {
+            self.start.meta["managed"] = matches!(lifetime, crate::scopes::Lifetime::Managed(..)).into();
+            self.start.meta["parent_pid"] = std::process::id().into();
+        }
+        self.lifetime = lifetime;
+        input.write_all(self.secret.as_str().as_bytes())
     }
 }
 
 /// Redeem the ticket for a `panel_open` of `kind` (the wire name) from process `pid` with `secret`. The ticket belongs to
 /// one kind of session: a ticket of the text actions never opens a palette session, nor the other way round. A refusal
 /// keeps the ticket, so the program that was launched may still ask for the right kind
-pub fn redeem(slot: &mut Option<Ticket>, pid: u32, secret: &SecretText, kind: &str) -> Option<Start> {
+pub fn redeem(slot: &mut Option<Ticket>, pid: u32, secret: &SecretText, kind: &str) -> Option<Ticket> {
     let t = slot.as_ref()?;
     if pid != t.pid || Instant::now() >= t.until || t.secret.as_str() != secret.as_str() || t.start.kind.wire() != kind {
         return None;
     }
-    slot.take().map(|t| t.start)
+    slot.take()
 }
 
 pub const WAIT: Duration = Duration::from_secs(10);
@@ -176,7 +189,7 @@ pub fn launch(
     start: Start,
     fake_programs: Option<&std::path::Path>,
     tx: async_channel::Sender<Msg>,
-) -> Result<(Ticket, std::io::Result<OwnedFd>), LaunchError> {
+) -> Result<(Ticket, std::io::Result<OwnedFd>, ChildStdin), LaunchError> {
     let exe = std::env::current_exe()?.with_file_name(program(start.kind));
     let missing = missing(start.kind, exe.parent().unwrap_or(std::path::Path::new("/")));
     if !missing.is_empty() {
@@ -199,24 +212,30 @@ pub fn launch(
     let mut child = command.stdin(Stdio::piped()).spawn()?;
     let pid = child.id();
     let process = crate::scopes::pidfd(pid);
-    let mut input = child.stdin.take().unwrap();
+    let input = child.stdin.take().unwrap();
     std::thread::spawn(move || {
         let _ = child.wait();
         let _ = tx.send_blocking(Msg::ChildExited(pid));
     });
-    input.write_all(secret.as_str().as_bytes())?;
-    Ok((Ticket { pid, secret, until: Instant::now() + WAIT, start }, process))
+    Ok((Ticket { pid, secret, until: Instant::now() + WAIT, start, lifetime: Default::default() }, process, input))
 }
 
 #[test]
 fn ticket_is_private_expires_and_cannot_be_replayed() {
     let key = SecretText::new("example".into());
-    let mut slot = Some(Ticket { pid: 42, secret: SecretText::new(key.as_str().into()), until: Instant::now() + WAIT, start: Start::default() });
+    let mut slot = Some(Ticket {
+        lifetime: Default::default(),
+        pid: 42,
+        secret: SecretText::new(key.as_str().into()),
+        until: Instant::now() + WAIT,
+        start: Start::default(),
+    });
     assert!(redeem(&mut slot, 41, &key, "actions").is_none());
     assert!(redeem(&mut slot, 42, &SecretText::default(), "actions").is_none());
     assert!(redeem(&mut slot, 42, &key, "actions").is_some());
     assert!(redeem(&mut slot, 42, &key, "actions").is_none());
-    let mut expired = Some(Ticket { pid: 42, secret: SecretText::new(key.as_str().into()), until: Instant::now(), start: Start::default() });
+    let mut expired =
+        Some(Ticket { lifetime: Default::default(), pid: 42, secret: SecretText::new(key.as_str().into()), until: Instant::now(), start: Start::default() });
     assert!(redeem(&mut expired, 42, &key, "actions").is_none());
 }
 
@@ -224,22 +243,29 @@ fn ticket_is_private_expires_and_cannot_be_replayed() {
 #[test]
 fn a_ticket_belongs_to_one_kind_of_session() {
     let key = SecretText::new("example".into());
-    let ticket =
-        |kind| Some(Ticket { pid: 42, secret: SecretText::new(key.as_str().into()), until: Instant::now() + WAIT, start: Start { kind, ..Start::default() } });
+    let ticket = |kind| {
+        Some(Ticket {
+            lifetime: Default::default(),
+            pid: 42,
+            secret: SecretText::new(key.as_str().into()),
+            until: Instant::now() + WAIT,
+            start: Start { kind, ..Start::default() },
+        })
+    };
     let mut actions = ticket(Kind::Actions);
     assert!(redeem(&mut actions, 42, &key, "palette").is_none(), "an actions ticket opens no palette session");
     assert!(redeem(&mut actions, 42, &key, "other").is_none());
     assert!(redeem(&mut actions, 42, &key, "actions").is_some(), "the refusals kept the ticket");
     let mut palette = ticket(Kind::Palette);
     assert!(redeem(&mut palette, 42, &key, "actions").is_none(), "a palette ticket opens no actions session");
-    assert_eq!(redeem(&mut palette, 42, &key, "palette").map(|s| s.kind), Some(Kind::Palette));
+    assert_eq!(redeem(&mut palette, 42, &key, "palette").map(|t| t.start.kind), Some(Kind::Palette));
     assert_eq!(program(Kind::Actions), "dictate-actions");
     assert_eq!(program(Kind::Palette), "dictate-palette");
     let mut diagnose = ticket(Kind::Diagnose);
     for other in ["actions", "palette"] {
         assert!(redeem(&mut diagnose, 42, &key, other).is_none(), "a ticket of the diagnosis opens no {other} session");
     }
-    assert_eq!(redeem(&mut diagnose, 42, &key, "diagnose").map(|s| s.kind), Some(Kind::Diagnose));
+    assert_eq!(redeem(&mut diagnose, 42, &key, "diagnose").map(|t| t.start.kind), Some(Kind::Diagnose));
     assert!(redeem(&mut ticket(Kind::Palette), 42, &key, "diagnose").is_none());
     assert_eq!(program(Kind::Diagnose), "dictate-diagnose");
 }

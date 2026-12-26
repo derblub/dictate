@@ -384,8 +384,10 @@ its own (`StartTransientUnit`, `crates/dictate-ui/src/bin/dictate-ui/scopes.rs`)
 Replace outlives a crash of the overlay. The unit needs no change for this, and the sandbox stays: mounts, system call filter,
 `NoNewPrivileges` and the empty capability sets belong to the process, not to the control group. `tests/wayland/scope.sh` runs the
 unit in a user manager of its own and compares them. The panel is handed over as a pidfd, so a number that
-was given to another process meanwhile does no harm. Each scope is noted with its name and invocation ID in `ui.panels`, next to the
-control socket in the runtime directory. For the panels of an earlier overlay, SIGTERM goes only to a noted scope whose ID is still in
+was given to another process meanwhile does no harm. The overlay queries `GetUnitByPIDFD` twice to confirm the same scope and invocation
+before recording them. The default control socket retains `ui.panels` on upgrade. Other sockets use their full name
+with `.lock.panels` appended. A managed Replace needs a matching record on disk. Without a manager the actions panel
+uses `PR_SET_PDEATHSIG` and verifies the parent PID after arming the signal. For the panels of an earlier overlay, SIGTERM goes only to a noted scope whose ID is still in
 use, through the object that systemd gives for this ID. A scope of another program with such a name is never touched.
 
 ### Programs started by dictate (`programs.py`)
