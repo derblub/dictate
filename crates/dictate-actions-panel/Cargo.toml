@@ -20,4 +20,5 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 gtk = { package = "gtk4", version = "0.11.5", features = ["v4_24"] }
 async-channel = "2"
+libc = "0.2"
 niri-ipc = "=26.4.0"

@@ -308,6 +308,8 @@ nested_down() {
     NESTED_PGIDS=()
     local leftover
     leftover="$(fuser "$NESTED_RT" 2>/dev/null | tr -s ' ')"
+    # a user manager of its own (scope.sh) leaves a folder without write permission
+    [[ -d $NESTED_RT/systemd/inaccessible ]] && chmod -R u+rwx -- "$NESTED_RT/systemd/inaccessible"
     [[ -n ${NESTED_KEEP:-} ]] || rm -rf -- "${NESTED_DIR:?}"
     if ((${#alive[@]})) || [[ -n $leftover ]]; then
         nested_log "teardown left processes: ${alive[*]} $leftover"

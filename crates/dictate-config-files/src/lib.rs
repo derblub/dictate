@@ -59,6 +59,9 @@ const SCHEMA_KEY: &str = "schema_version";
 /// The old file with every section. Its path also names the set: `--config` and the field `config` of the requests.
 pub const OLD_NAME: &str = "config.toml";
 
+/// The answer to a test (`ai_test`) while nothing uses AI ([`ConfigSet::ai_users`]), wherever it is refused
+pub const AI_OFF: &str = "AI is off, so nothing was sent. Turn on AI for dictation, the text actions or the diagnosis first.";
+
 /// A file of the new layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum File {
@@ -324,6 +327,24 @@ impl ConfigSet {
 
     fn at(&self, path: &Path, e: &str) -> String {
         format!("{}: {e}", path.display())
+    }
+
+    /// What is switched on and uses AI: dictation, the text actions, the diagnosis. The palette is on from the start and asks a
+    /// model only on request, so its switch says nothing about AI: it counts only for a request of its own window (`own`).
+    /// What cannot be read or was lost counts as off. Nothing in the list: AI is off, and a test sends nothing
+    /// ([`AI_OFF`]).
+    pub fn ai_users(&self, own: Option<File>) -> Vec<&'static str> {
+        let on = |reader, file, section: &str, key: &str, default: bool| {
+            let Ok(c) = self.compose(reader) else { return false };
+            !c.lost(file) && c.doc.get(section).and_then(|s| s.get(key)).map_or(default, |v| v.as_bool() == Some(true))
+        };
+        let users = [
+            ("dictation", on(Reader::Dictation, File::Dictate, "features", "ai", false)),
+            ("the text actions", on(Reader::Actions, File::Actions, "features", "actions", false)),
+            ("the diagnosis", on(Reader::Diagnose, File::Diagnose, "diagnose", "enabled", false)),
+            ("the command palette", own == Some(File::Palette) && on(Reader::Palette, File::Palette, "palette", "enabled", true)),
+        ];
+        users.into_iter().filter(|(_, on)| *on).map(|(name, _)| name).collect()
     }
 
     /// The set as `reader` sees it.

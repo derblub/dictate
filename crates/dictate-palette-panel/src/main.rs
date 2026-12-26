@@ -425,6 +425,8 @@ async fn events(
                     info!("palette: final of {} chars", text.as_str().chars().count());
                     pal.voice_final(text.as_str(), now)
                 }
+                // the end of a Replace goes to the text actions alone
+                Event::Replaced { .. } => vec![],
             },
             // niri or the program took the command: a vanish closes now (decision 17), nothing else
             Msg::Accepted { run } => pal.ran(run),

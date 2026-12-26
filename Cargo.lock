@@ -782,6 +782,7 @@ dependencies = [
  "dictate-guard",
  "dictate-socket",
  "gtk4",
+ "libc",
  "niri-ipc",
  "serde_json",
  "tracing",

@@ -199,7 +199,7 @@ fn refuse(c: Cmd, why: &str, back: &async_channel::Sender<Msg>) -> bool {
         Cmd::Job(job, _) => {
             let done = Done::Failed(why.to_string());
             info!("output {}: {done:?}", job.describe());
-            back.send_blocking(Msg::OutputDone { id: job.id, done }).is_ok()
+            back.send_blocking(Msg::OutputDone { id: job.id, done, began: false }).is_ok()
         }
         Cmd::ReadPrimary(slot, reply) => {
             if claim(&slot).is_some() {
@@ -266,7 +266,7 @@ impl Output {
         let thread = std::thread::Builder::new()
             .name("output".into())
             .spawn(move || match Wl::connect() {
-                Ok(wl) => Worker { wl, rx, wake: w2, ctl: c2, back, open_keys, im_since: None, keys_sent: None }.run(),
+                Ok(wl) => Worker { wl, rx, wake: w2, ctl: c2, back, open_keys, im_since: None, keys_sent: None, began: Arc::default() }.run(),
                 Err(e) => {
                     warn!("text output unavailable: {e}");
                     // Aufträge trotzdem beantworten, damit Warteschlange und Panel nicht stehen
@@ -342,6 +342,9 @@ struct Worker {
     im_since: Option<Instant>,
     /// Window (niri's id, `None`: unknown) and end of the last output that went by keys ([`AFTER_KEYS`])
     keys_sent: Option<(Option<u64>, Instant)>,
+    /// The running job has sent its first piece of text, its first key or its `Ctrl+V`: from then on the window may have
+    /// something of it, however the job ends
+    began: Arc<AtomicBool>,
 }
 
 impl Worker {
@@ -420,7 +423,8 @@ impl Worker {
                     Ok(Cmd::Job(job, cfg)) => {
                         let done = self.job(&job, &cfg);
                         info!("output {}: {done:?}", job.describe());
-                        if self.back.send_blocking(Msg::OutputDone { id: job.id, done }).is_err() {
+                        let began = self.began.load(Ordering::SeqCst);
+                        if self.back.send_blocking(Msg::OutputDone { id: job.id, done, began }).is_err() {
                             return self.finish();
                         }
                         if self.wl.has_im() {
@@ -519,6 +523,7 @@ impl Worker {
 
     fn job(&mut self, job: &Job, cfg: &OutCfg) -> Done {
         let t0 = Instant::now();
+        self.began.store(false, Ordering::SeqCst);
         if self.stopped(job.id) {
             return Done::Stopped;
         }
@@ -566,7 +571,7 @@ impl Worker {
         let terminal = output::is_terminal(&target, cfg);
         if job.replace.is_some() && terminal {
             // `replace_ok` des Daemons kennt nur die Liste; der Zweck des Felds (Eingabemethode) erkennt mehr Terminals
-            return Done::Failed("Replace is off in terminals, nothing was written".into());
+            return Done::Failed("Replace is off in terminals".into());
         }
         info!(
             "output job {}: route {}, app_id {}, terminal {terminal}, input method active {im_active} (settled after {trips} round trips), {} ms to decide (modifiers {} ms, niri {} ms)",
@@ -614,7 +619,7 @@ impl Worker {
             }
             if Instant::now() >= until {
                 info!("output job {id}: window {want} did not get the focus back");
-                return Err(Done::Failed("the window changed, so the text was not replaced. Copy it instead".into()));
+                return Err(Done::Failed("the window did not get the focus back".into()));
             }
             self.wl.pump(Instant::now() + Duration::from_millis(50)).map_err(Done::Failed)?;
         }
@@ -644,6 +649,7 @@ impl Worker {
                 if !self.wl.im_state().0 {
                     return Ok(Done::Failed(FOCUS_MOVED.into()));
                 }
+                self.began.store(true, Ordering::SeqCst);
                 self.wl.im_commit(part)?;
             }
             rest = &pieces[n_text..];
@@ -659,6 +665,7 @@ impl Worker {
                 let stopped2 = stopped.clone();
                 let open_keys = self.open_keys.clone();
                 let back = self.back.clone();
+                let began = self.began.clone();
                 let mut ctrl_v = move |wl: &mut Wl, kbd: &mut Vkbd| -> CtrlV {
                     if stopped2() {
                         return CtrlV::Stopped;
@@ -684,6 +691,7 @@ impl Worker {
                     if !clip::offered(wl) {
                         return CtrlV::TakenOver;
                     }
+                    began.store(true, Ordering::SeqCst);
                     if let Err(e) = kbd.set_keymap(&Keymap::standard()).and_then(|()| kbd.stroke(&Stroke::ctrl_v())).and_then(|()| wl.flush()) {
                         return CtrlV::Failed(e);
                     }
@@ -767,6 +775,7 @@ impl Worker {
 
     /// Ein Anschlag: senden, `flush`, dann die Pause (`typing.delay_ms`) mit Verteilen
     fn tap(&mut self, kbd: &mut Vkbd, s: &Stroke, cfg: &OutCfg) -> Result<(), String> {
+        self.began.store(true, Ordering::SeqCst);
         kbd.stroke(s)?;
         self.wl.flush()?;
         kbd.flushed();

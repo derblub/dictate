@@ -56,6 +56,20 @@ pub fn page_header(ui: &mut Ui, title: &str, intro: &str) {
     ui.add_space(32.0);
 }
 
+/// The part of the window that messages outside the page may take at most
+const MESSAGES_PART: f32 = 0.25;
+
+/// Messages above or below the page: as high as they are, but at most a quarter of the window, and then with a scroll bar of
+/// their own. So the page and its buttons stay usable however long a message is. `what` stands for the text: another one
+/// starts at its top.
+pub fn messages<R>(ui: &mut Ui, what: impl std::hash::Hash + std::fmt::Debug, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let max = ui.ctx().content_rect().height() * MESSAGES_PART;
+    // not limited by the height that the messages had in the last frame
+    let place = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), max));
+    let area = egui::ScrollArea::vertical().id_salt(("messages", egui::IdSalt::new(what))).max_height(max).auto_shrink([false, true]);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(place), |ui| area.show(ui, add).inner).inner
+}
+
 /// Gruppe: Label (0,8 em, Gewicht 600, Nebentext; L40), darunter der Inhalt, danach 32 px Abstand. Keine Kästen.
 pub fn group<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.label(group_label(label));

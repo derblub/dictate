@@ -48,6 +48,16 @@ All notable changes to this project are documented here. The format follows
   interrupted answer that the selection is still there. The command palette names `dictate-palette` and how to enable it.
 - Errors that were dropped silently are shown or logged: the settings do not open from the text actions, a replacement fails, a link on the
   page About does not open, the lists of microphones and models do not load, dictation cannot take a connection or follow the default microphone.
+- The text actions keep the text of Replace until it is in the window. If it is refused, stopped or the window does not get the focus back, or if the
+  overlay crashes, restarts or stops answering, the panel shows the text with the reason, for Copy; before, the text was lost. It says so if the text may
+  already be in the window, and never inserts it twice. Copy then works without the overlay. While a Replace runs, the shortcuts of the panels are
+  refused with a notice. A panel that a crashed overlay left behind closes when the session locks and when a shortcut opens another panel.
+- "Test" in the settings windows of the tools sends nothing while every use of AI is off: dictation, the text actions and the diagnosis (and the
+  palette in its own window). One of them is enough for the test. The page says what holds, and `dictate-text` and dictation refuse the test of an
+  older window themselves.
+- A long message at the bottom of `dictate-settings` is shown in full. Before, it was cut off, often before the part that says what to do. Messages above
+  and below the page, also in the settings windows of the tools, take at most a quarter of the window and scroll by themselves.
+- The diagnosis is called "Diagnosis" everywhere. Its panel, its settings window and the palette called it "Diagnose" in some places.
 - Every program that holds texts or keys switches core dumps off, also when it is started by hand and not by its unit.
 - Settings › Model says that Silero VAD is needed next to every speech model, not only Whisper. The palette calls the pages "AI" and "Voice commands" as
   the settings window does.

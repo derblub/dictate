@@ -315,12 +315,27 @@ fn modes(s: &mut State, ui: &mut Ui, ask: &mut Requests) {
     }
 }
 
+/// Stands above the test while nothing uses AI
+const TEST_IS_OFF: &str = "AI is off: neither dictation, the text actions nor the diagnosis uses it. The test sends nothing until one of them is on.";
+
+/// What uses AI, and where the sample text goes
+fn test_goes_to(s: &State) -> String {
+    let ai = s.base.cfg();
+    let host = dictate_ai_config::parse_endpoint(&ai.resolved().1).map_or_else(|_| "the saved server".into(), |e| e.host);
+    format!("AI is on for {}. The test sends the text below to {host}{}.", s.ai_users.join(", "), if ai.is_cloud() { " (cloud)" } else { "" })
+}
+
 fn test(s: &mut State, ui: &mut Ui, ask: &mut Requests) {
     ui.add(egui::Label::new(secondary("Runs the saved settings on a sample text. Apply your changes first.")).wrap());
+    ui.add_space(4.0);
+    // what holds, before the user presses the button
+    let on = !s.ai_users.is_empty();
+    let r = ui.add(egui::Label::new(if on { small(test_goes_to(s)) } else { text(TEST_IS_OFF, Size::Small, FontFamily::Proportional, th().text) }).wrap());
+    note(ui, if on { "test.on" } else { "test.off" }, &r);
     ui.add_space(8.0);
     let r = at(ui, "test.input", |ui| text_area(ui, &mut s.test.input, 2, false, WIDE));
     note(ui, "test.input", &r);
-    let ready = !s.test.busy && !s.test.input.trim().is_empty();
+    let ready = on && !s.test.busy && !s.test.input.trim().is_empty();
     ui.horizontal(|ui| {
         let r = ui.add_enabled_ui(ready, |ui| secondary_button(ui, "Test")).inner;
         note(ui, "test", &r);

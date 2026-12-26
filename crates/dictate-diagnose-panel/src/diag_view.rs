@@ -149,17 +149,17 @@ impl PanelUi {
     }
 
     fn diag_title(&self, d: &DiagPanel) -> String {
-        let profile = || d.profile.as_ref().and_then(|n| d.profiles.iter().find(|p| &p.name == n)).map(|p| format!("Diagnose · {}", p.label));
+        let profile = || d.profile.as_ref().and_then(|n| d.profiles.iter().find(|p| &p.name == n)).map(|p| format!("Diagnosis · {}", p.label));
         match d.view {
-            View::Items | View::Error => profile().unwrap_or_else(|| "Diagnose".into()),
-            View::Progress if d.check_round => "Diagnose · Checks".into(),
-            View::Progress => profile().unwrap_or_else(|| "Diagnose".into()),
+            View::Items | View::Error => profile().unwrap_or_else(|| "Diagnosis".into()),
+            View::Progress if d.check_round => "Diagnosis · Checks".into(),
+            View::Progress => profile().unwrap_or_else(|| "Diagnosis".into()),
             View::Preview => match d.preview.as_ref().map(|p| p.rounds).filter(|r| *r > 1) {
-                Some(r) => format!("Diagnose · Report · round {r}"),
-                None => "Diagnose · Report".into(),
+                Some(r) => format!("Diagnosis · Report · round {r}"),
+                None => "Diagnosis · Report".into(),
             },
-            View::Send | View::Answer => "Diagnose · Answer".into(),
-            _ => "Diagnose".into(),
+            View::Send | View::Answer => "Diagnosis · Answer".into(),
+            _ => "Diagnosis".into(),
         }
     }
 

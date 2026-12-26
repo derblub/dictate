@@ -56,6 +56,8 @@ pub enum Msg {
     OutputDone {
         id: u64,
         done: crate::output::Done,
+        /// Something of the job was sent to the window ([`crate::output`], `began`)
+        began: bool,
     },
     /// Ausgabe-Thread: Hinweis im Overlay
     OutputNotice(String, crate::ui::view::NoticeKind),
@@ -79,6 +81,8 @@ pub enum Msg {
     /// SIGTERM, SIGINT oder SIGHUP: geordnet beenden
     Quit,
     ChildExited(u32),
+    /// The panels of earlier overlays have ended (`scopes.rs`): the panel that was asked for may open
+    OpenPanel,
     TicketExpired(u32),
     WindowDeadline(u64),
     /// Medien pausieren: Zeitgeber und Ergebnisse der Bus-Aufrufe (`mpris.rs`)

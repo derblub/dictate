@@ -163,9 +163,11 @@ impl Mpris {
                     let tx = self.tx.clone();
                     let pending = self.pending.clone();
                     glib::spawn_future_local(async move {
+                        debug!("media: pause check started");
                         if glib::future_with_timeout(DEADLINE, pause_playing(pending)).await.is_err() {
                             debug!("media: pausing hit the deadline");
                         }
+                        debug!("media: pause check finished");
                         let _ = tx.send_blocking(Msg::Media(MediaMsg::Paused));
                     });
                 }
@@ -191,7 +193,7 @@ impl Mpris {
 }
 
 /// Gibt es einen Session-Bus, den gio ohne `dbus-launch` erreicht?
-fn bus_configured() -> bool {
+pub fn bus_configured() -> bool {
     let env = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().filter(|a| !a.is_empty());
     env.is_some() || std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| std::path::Path::new(&d).join("bus").exists())
 }

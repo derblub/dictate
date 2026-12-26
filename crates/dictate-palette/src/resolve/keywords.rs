@@ -221,7 +221,7 @@ pub static KEYWORDS: &[Keyword] = &[
     ),
     kw(
         "last_crash",
-        "Diagnose · Last crash",
+        "Diagnosis · Last crash",
         &[
             "crash",
             "absturz",
@@ -256,7 +256,7 @@ pub static KEYWORDS: &[Keyword] = &[
     ),
     kw(
         "now",
-        "Diagnose · Right now",
+        "Diagnosis · Right now",
         &[
             "diagnose now",
             "diagnose jetzt",
@@ -275,7 +275,7 @@ pub static KEYWORDS: &[Keyword] = &[
     ),
     kw(
         "unit",
-        "Diagnose · Failed unit",
+        "Diagnosis · Failed unit",
         &[
             "failed",
             "failed unit",
@@ -300,7 +300,7 @@ pub static KEYWORDS: &[Keyword] = &[
     ),
     kw(
         "docker",
-        "Diagnose · Docker",
+        "Diagnosis · Docker",
         &[
             "diagnose docker",
             "diagnose container",
@@ -322,7 +322,7 @@ pub static KEYWORDS: &[Keyword] = &[
     ),
     kw(
         "network",
-        "Diagnose · Network",
+        "Diagnosis · Network",
         &[
             "diagnose network",
             "diagnose netzwerk",
@@ -345,7 +345,7 @@ pub static KEYWORDS: &[Keyword] = &[
     ),
     kw(
         "heat",
-        "Diagnose · Heat",
+        "Diagnosis · Heat",
         &[
             "diagnose heat",
             "diagnose temperature",

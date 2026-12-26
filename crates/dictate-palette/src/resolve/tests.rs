@@ -1428,7 +1428,7 @@ fn diagnose_keywords_in_german_and_english_open_the_right_profile() {
 #[test]
 fn diagnose_display_and_target_ids_come_from_the_catalog_not_from_the_input() {
     let r = run("diagnose absturz");
-    assert_eq!(top(&r).display, "Diagnose · Last crash");
+    assert_eq!(top(&r).display, "Diagnosis · Last crash");
     assert_eq!(top(&r).target_id, "last_crash");
     let r = run("warum");
     assert_eq!(top(&r).display, "Diagnose this computer");
@@ -1574,7 +1574,7 @@ fn diagnose_from_the_model_resolves_without_a_probe_or_says_it_is_off() {
         |features: Features, intent: &Intent| resolve_intent_with(features, intent, "irgendwas mit cups", &ctx(), &apps(), &projects(), None, NOW);
     for (intent, display, id) in [
         (diagnose(None), "Diagnose this computer", "diagnose"),
-        (diagnose(Some(DiagProfile::Heat)), "Diagnose · Heat", "heat"),
+        (diagnose(Some(DiagProfile::Heat)), "Diagnosis · Heat", "heat"),
         (with_term(DiagProfile::Unit, Some("cups"), None), "Diagnose unit cups", "unit"),
         (Intent::Diagnose { profile: None, unit: Some("cups".into()), container: None }, "Diagnose unit cups", "unit"),
         (Intent::Diagnose { profile: None, unit: None, container: Some("dataroom".into()) }, "Diagnose container dataroom", "container"),

@@ -68,10 +68,11 @@ impl Net {
         self.spawn(move |set| Msg::Models(number, tool(set, "dictate-text", json!({"cmd": "ai_models"}), Duration::from_secs(15)).map(|v| names(&v))));
     }
 
-    /// `limit_ms` is the AI timeout of the mode, after which `dictate-text` answers itself.
-    pub fn test(&self, mode: String, text: String, limit_ms: u64) {
+    /// `program`: the tool of this window, for which `dictate-text` checks again whether AI is on. `limit_ms` is the AI timeout of
+    /// the mode, after which it answers itself.
+    pub fn test(&self, program: &'static str, mode: String, text: String, limit_ms: u64) {
         self.spawn(move |set| {
-            let r = tool(set, "dictate-text", json!({"cmd": "ai_test", "mode": mode, "text": text}), Duration::from_millis(limit_ms + 2000));
+            let r = tool(set, "dictate-text", json!({"cmd": "ai_test", "mode": mode, "text": text, "tool": program}), Duration::from_millis(limit_ms + 2000));
             Msg::Test(r.map(|v| v["text"].as_str().unwrap_or_default().to_string()))
         });
     }

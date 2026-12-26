@@ -31,7 +31,7 @@
 //!
 //! Zeile: `dictate-settings: layout <id> <x> <y> <w> <h> visible|hidden`, Koordinaten in logischen Pixeln relativ zur
 //! linken oberen Ecke des Fensterinhalts (egui-Punkte; `tests/gui/lib.sh` rechnet wie bisher in diese Koordinaten),
-//! `visible`, wenn das Element ganz im sichtbaren Ausschnitt seines Bereichs liegt (sonst muss der Test erst scrollen).
+//! `visible`, wenn das Element ganz im sichtbaren Ausschnitt seines Bereichs liegt (auf einen halben Punkt genau; sonst muss der Test erst scrollen).
 //! Verschwindet ein Element, folgt `dictate-settings: layout <id> gone`. Geschrieben wird nur, was sich gegenüber dem
 //! vorigen Frame geändert hat; ohne `DICTATE_DEBUG` kostet [`note`] nur eine Abfrage.
 //!
@@ -85,7 +85,8 @@ pub fn note(ui: &Ui, id: impl FnOnce() -> String, resp: &Response) {
     if !enabled() {
         return;
     }
-    let spot = Spot { rect: resp.rect, visible: ui.clip_rect().contains_rect(resp.rect) };
+    // half a point: egui rounds text to whole pixels, but not the area that it stands in
+    let spot = Spot { rect: resp.rect, visible: ui.clip_rect().expand(0.5).contains_rect(resp.rect) };
     LOG.with(|l| {
         let (mut l, id) = (l.borrow_mut(), id());
         if resp.has_focus() {
