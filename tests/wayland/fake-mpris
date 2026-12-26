@@ -54,6 +54,10 @@ def call(conn, sender, path, iface, method, params, inv):
         if method == "Pause" and os.environ.get("FAKE_MPRIS_HANG") == "pause":
             return  # keine Antwort, der Aufruf bleibt offen
         status = {"Pause": "Paused", "Play": "Playing", "Stop": "Stopped"}[method]
+        if method == "Pause" and os.environ.get("FAKE_MPRIS_HANG") == "reply":
+            changed()
+            note("paused without reply")
+            return  # Keep serving PlaybackStatus and Play while the Pause reply is outstanding.
         inv.return_value(None)
         changed()
     elif iface == "org.dictate.FakeMpris" and method == "SetStatus":
