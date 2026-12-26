@@ -211,8 +211,8 @@ start_ui() {
     nested_spawn ui env DICTATE_LOG=dictate_ui=debug,dictate_actions_panel=debug,dictate_palette_panel=debug,dictate_diagnose_panel=debug,dictate_gtk_panel=debug,info NIRI_SOCKET="${UI_NIRI_SOCKET:-$NESTED_NIRI_SOCKET}" XDG_SESSION_ID="${UI_SESSION_ID:-2}" DBUS_SYSTEM_BUS_ADDRESS="${UI_SYSBUS:-$DBUS_SYSTEM_BUS_ADDRESS}" DBUS_SESSION_BUS_ADDRESS="${UI_SESSBUS:-disabled:}" "${UI_UNDER[@]}" "$UI" run --fake-keys "$KEYS" --fake-programs "$FAKES" ${UI_BOOT_MS:+--boot-hint-ms "$UI_BOOT_MS"}
     UI_PID=$NESTED_LAST_PID
     nested_wait 10 test -S "$NESTED_RT/dictate/ui.sock" || return 1
-    # nur mit den Fakes weiter (die Zeile kommt vor dem Steuer-Socket)
-    grep -q "palette programs only from $FAKES (test mode)" "$D/ui.log" || { echo "FAILED: dictate-ui without fake programs"; return 1; }
+    # nur mit den Fakes weiter (die Zeile kommt vor dem Steuer-Socket; after a crash the old socket is still there)
+    nested_wait 10 grep -q "palette programs only from $FAKES (test mode)" "$D/ui.log" || { echo "FAILED: dictate-ui without fake programs"; return 1; }
 }
 start_ui || { echo "FAILED: dictate-ui did not start"; cat "$UI_LOG"; exit 1; }
 UI_LOG=$D/ui.log

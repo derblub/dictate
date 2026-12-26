@@ -64,6 +64,7 @@ clip_is_result() {
     clip_get 'text/plain;charset=utf-8' >"$D/copy.bin" || return 1
     cmp -s "$D/copy.bin" "$D/result.txt"
 }
+clip_is_replaced() { [[ $(clip_get 'text/plain;charset=utf-8') == "$REPLACED" ]]; }
 run_done() { nested_wait "${2:-8}" bash -c "(( \$(grep -cE 'act_run [0-9]+: (result|error|cancelled|ended)' '$UI_LOG') > $1 ))"; }
 runs() { grep -cE 'act_run [0-9]+: (result|error|cancelled|ended)' "$UI_LOG"; }
 # Ergebnis im Panel gezeichnet: `run_done` sieht nur die Zeile des Arbeiters; der Hauptthread wechselt erst danach in
@@ -257,7 +258,7 @@ nested_shot "$D/panel-replace-failed.png"
 check "actions: the panel stays until the user decides" panel_up
 key return
 check "actions: Copy after the failed Replace closes the panel" nested_wait 5 panel_down
-check "actions: CLIPBOARD holds the text of the failed Replace" clip_is_result
+check "actions: CLIPBOARD holds the text of the failed Replace" clip_is_replaced
 check "actions: still nothing in the other windows" text_is rep "$rep_before"
 
 nested_spawn term python3 "$HERE/target.py" text dictate-test-term "$OLD"
@@ -350,12 +351,14 @@ set_config '{"typing": {"output": "paste"}, "actions": {"terminal_classes": ["Al
 
 # --- 26d. The overlay hangs and then crashes while it has the text of Replace: the panel keeps it, says that it may be in the
 # window, and copies it without the overlay ------------------------------------------------------------------------------------
-check "actions: panel before the crash" open_panel dictate-test-rep
+nested_spawn crash python3 "$HERE/target.py" text dictate-test-crash "$OLD"
+nested_wait 10 has_win dictate-test-crash || bad "actions: window of the crash"
+nested_wait 5 grep -q '^selected' "$NESTED_DIR/crash.log"
+check "actions: panel before the crash" open_panel dictate-test-crash
 settle
 r0=$(runs) l0=$(copies)
 key r
-result_shown "$r0" "$l0"
-rep_before=$(text_of rep)
+check "actions: a result before the crash" result_shown "$r0" "$l0"
 panel_pid=$(panel_field 'w["pid"]')
 settle
 kill -STOP "$UI_PID"
@@ -372,12 +375,12 @@ nested_shot "$D/panel-overlay-gone.png"
 key return
 check "actions: Copy without the overlay closes the window" nested_wait 5 panel_down
 check "actions: it came from the panel" grep -q 'copied without the overlay' "$UI_LOG"
-check "actions: CLIPBOARD holds the text without the overlay" clip_is_result
-check "actions: the crashed Replace wrote nothing" text_is rep "$rep_before"
+check "actions: CLIPBOARD holds the text without the overlay" clip_is_replaced
+check "actions: the crashed Replace wrote nothing" text_is crash "$OLD"
 check "actions: the panel's process offers the text" kill -0 "$panel_pid"
 cp "$UI_LOG" "$D/ui-actions-crash.log"
 start_ui && nested_wait 15 grep -q 'connected to the daemon' "$UI_LOG" || bad "actions: restart dictate-ui after the crash"
-check "actions: the text survives the restart of the overlay" clip_is_result
+check "actions: the text survives the restart of the overlay" clip_is_replaced
 mkdir -p "$D/other-clip"
 echo "text/plain;charset=utf-8" >"$D/other-clip/types.txt"
 printf other >"$D/other-clip/0.bin"

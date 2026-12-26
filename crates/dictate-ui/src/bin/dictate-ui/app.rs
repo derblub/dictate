@@ -913,6 +913,11 @@ fn replace_ended(this: &Shared, r: Replacing, done: &Done, began: bool) -> Optio
     let (outcome, reason) = replace_outcome(done, began);
     let (heard, effects) = this.borrow_mut().sessions.replace_done(r.session, outcome, reason);
     apply_link(this, effects);
+    if heard && matches!(done, Done::Stopped | Done::Failed(_)) {
+        // "Replacing ... Mod+Ctrl+E stops" no longer holds, and the panel says the rest
+        this.borrow_mut().clear_notice();
+        render(this);
+    }
     match done {
         Done::Written => Some((format!("Replaced {}", crate::ui::panel::plural(r.chars, "character", "characters")), NoticeKind::Info)),
         Done::Unconfirmed => Some((format!("The window {UNCONFIRMED}"), NoticeKind::Info)),
