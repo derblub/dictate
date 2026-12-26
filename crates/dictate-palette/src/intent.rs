@@ -130,6 +130,7 @@ name_enum! {
         Vocabulary = "vocabulary",
         Profiles = "profiles",
         Ai = "ai",
+        Tools = "tools",
         Actions = "actions",
         Palette = "palette",
         Diagnose = "diagnose",
@@ -151,6 +152,7 @@ impl SettingsPage {
             SettingsPage::Vocabulary => "Vocabulary",
             SettingsPage::Profiles => "Profiles",
             SettingsPage::Ai => "AI",
+            SettingsPage::Tools => "Tools",
             SettingsPage::Actions => "Actions",
             SettingsPage::Palette => "Palette",
             SettingsPage::Diagnose => "Diagnose",
@@ -721,7 +723,6 @@ mod tests {
         let moved = src.split("const MOVED").nth(1).and_then(|m| m.split_once(" = [")).expect("Page::MOVED").1;
         let moved = &moved[..moved.find("];").expect("end of Page::MOVED")];
         args.extend(moved.split("(\"").skip(1).filter_map(|m| m.split('"').next()).map(str::to_string));
-        args.retain(|a| a != "tools");
         let mut names = SettingsPage::NAMES.iter().map(|n| n.to_string()).collect::<Vec<_>>();
         args.sort();
         names.sort();

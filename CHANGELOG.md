@@ -7,6 +7,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Settings › Model now lets you opt into automatic Parakeet fp32 downloads (2.3 GiB). The default is off,
+  including for existing installations. You can still download fp32 manually and use installed models.
+- The command palette finds Settings › Tools by its name and by Text actions, Command palette and Diagnosis.
 - AUR packages for the tools: `dictate-text`, `dictate-actions`, `dictate-palette` and `dictate-diagnose`, built together by the
   recipe `dictate-tools`, without CUDA, for use with `dictate` or `dictate-cpu`. **After an update from 0.4.0 with the AUR package, install
   the ones you use** and enable their sockets; `dictate` and `dictate-cpu` contain dictation only. The update prints the commands. Until

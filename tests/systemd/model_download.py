@@ -123,6 +123,9 @@ def main():
         try:
             if not wait(lambda: ctl("show", "-P", "Version").returncode == 0 or manager.poll() is not None, 15) or manager.poll() is not None:
                 sys.exit("FAILED: the private user manager did not start")
+            off = ctl("start", UNIT)
+            check("without opt-in the helper exits before checking or downloading", off.returncode == 0 and state() is None, seen())
+            (model.parent / ".allow-automatic-parakeet-fp32-download").write_bytes(b"yes\n")
             took = timed("start", "dictate.service")
             wait(waits)
             if state() is None and show(UNIT, "ExecMainStatus") == "0":

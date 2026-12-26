@@ -278,6 +278,8 @@ pub struct App {
     /// Runtime speech engine choice and reason reported by the daemon in `get_config` (E6)
     pub daemon_engine: Option<DaemonEngine>,
     pub encoder_upgrade: Option<String>,
+    automatic_download: bool,
+    automatic_download_error: Option<&'static str>,
     next_engine_poll: Option<Instant>,
     upgrade_running: bool,
     pub errors: HashMap<String, String>,
@@ -322,6 +324,7 @@ impl App {
         app.tool_windows = Tool::ALL.map(|t| ToolWindow::new(t, tool_window::session()));
         app.net.spawn_subscriber();
         // Nur hier, nie in `with_context` (Tests): die Prüfung liest und beschreibt das echte Modellverzeichnis
+        app.automatic_download = dictate_model_download::helper::automatic(&models::models_dir());
         app.start_verification_in(models::CATALOG, models::models_dir());
         app
     }
@@ -381,6 +384,8 @@ impl App {
             daemon_state: String::new(),
             daemon_engine: None,
             encoder_upgrade: None,
+            automatic_download: false,
+            automatic_download_error: None,
             next_engine_poll: None,
             upgrade_running: false,
             errors: HashMap::new(),
