@@ -1,0 +1,29 @@
+name: Release
+
+# Attaches the source and the checksum lists for the AUR recipes to a release that was published by hand. It makes no tag and
+# no release, and it publishes nothing to the AUR (docs/agents/release.md).
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ github.event.release.tag_name }}
+          persist-credentials: false
+      - run: scripts/release-source.sh "$RUNNER_TEMP/release" HEAD "$TAG"
+      # Without --clobber: a file that is there already is never replaced
+      - run: gh release upload "$TAG" "$RUNNER_TEMP"/release/* --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -1,0 +1,16 @@
+post_install() {
+  cat <<'EOF'
+==> dictate-text (AI rewriting of dictated text): it starts on first use. Enable it, as your user:
+    systemctl --user enable --now dictate-text.socket
+==> choose an AI mode in the settings window of dictation (dictate-settings, page "AI").
+==> settings: dictate-text settings
+EOF
+}
+
+post_upgrade() {
+  cat <<'EOF'
+==> dictate-text: to use the new version, as your user:
+    systemctl --user daemon-reload
+    systemctl --user try-restart dictate-text.service
+EOF
+}

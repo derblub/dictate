@@ -128,3 +128,23 @@ jobs:
           if find target/release -name 'libonnxruntime*' | grep .; then echo "an ONNX Runtime library was downloaded into the build tree" >&2; exit 1; fi
       - run: cargo clippy --release --locked --all-targets --no-default-features --features onnx -- -D warnings
       - run: cargo test --release --locked --no-default-features --features onnx
+
+  # The recipes under packaging/aur/, built from this commit as makepkg does for a user (block 13 of
+  # PLAN-phase-1-core-split.md): dictation with CUDA, dictation for the CPU, and the four tools, which need neither. The source is
+  # the one that scripts/release-source.sh makes for a release. The jobs above run the tests, so this one leaves them out.
+  packages:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        recipe: [dictate, dictate-cpu, dictate-tools]
+    env:
+      CUDA_PATH: ""
+      MAKEFLAGS: -j4
+    steps:
+      # Without git in the container the checkout would have no history to make the source from
+      - run: pacman -Syu --noconfirm --needed git
+      - uses: actions/checkout@v7
+      - run: scripts/aur-build.sh --nocheck ${{ matrix.recipe }}
