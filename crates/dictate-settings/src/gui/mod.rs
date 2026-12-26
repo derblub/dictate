@@ -1735,9 +1735,9 @@ mod tests {
         full.shapes
     }
 
-    /// The focus moves with one frame, the page after it.
+    /// The focus moves with one frame, the page after it, and once more if the bar has grown.
     fn settle(app: &mut App) -> Vec<egui::epaint::ClippedShape> {
-        (0..4).map(|_| frame(app, vec![])).last().unwrap()
+        (0..6).map(|_| frame(app, vec![])).last().unwrap()
     }
 
     fn small_window(page: Page) -> (TestDir, App) {

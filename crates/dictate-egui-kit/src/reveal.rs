@@ -70,6 +70,10 @@ pub struct Reveal {
     at_error: bool,
     /// What was shown last was still in view in the last frame. Otherwise the user has scrolled away from it.
     in_view: bool,
+    /// The page was scrolled in the last frame. Its elements still are where they were, and scrolling again would add up.
+    scrolled: bool,
+    /// The bar has grown meanwhile: look again when the page has moved
+    again: bool,
 }
 
 impl Reveal {
@@ -94,12 +98,19 @@ impl Reveal {
         let error = error.filter(|_| self.at_error);
         let shown = error.or_else(|| focus.and_then(|id| on_page(ui, id)));
         let was_in_view = std::mem::replace(&mut self.in_view, shown.is_some_and(|r| ui.clip_rect().y_range().contains(r.center().y)));
-        let Some(shown) = shown.filter(|_| refused || moved || grown && was_in_view) else { return };
+        let scrolled = std::mem::take(&mut self.scrolled);
+        let again = std::mem::take(&mut self.again) || grown && was_in_view;
+        if again && scrolled && !refused && !moved {
+            self.again = true;
+            ui.ctx().request_repaint();
+            return;
+        }
+        let Some(shown) = shown.filter(|_| refused || moved || again) else { return };
         let rect = match error {
             Some(r) => Rect::from_min_max(r.min - vec2(0.0, AROUND_FOCUS), r.max + vec2(0.0, BELOW_ERROR)),
             None => shown.expand(AROUND_FOCUS),
         };
-        self.in_view = true;
+        (self.in_view, self.scrolled) = (true, true);
         ui.scroll_to_rect_animation(rect, None, ScrollAnimation::none());
     }
 }
