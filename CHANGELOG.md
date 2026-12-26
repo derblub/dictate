@@ -7,6 +7,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- AUR packages for the tools: `dictate-text`, `dictate-actions`, `dictate-palette` and `dictate-diagnose`, built together by the
+  recipe `dictate-tools`, without CUDA, for use with `dictate` or `dictate-cpu`. **After an update from 0.4.0 with the AUR package, install
+  the ones you use** and enable their sockets; `dictate` and `dictate-cpu` contain dictation only. The update prints the commands. Until
+  then dictated text is typed without AI, with a notice. Nothing changes for an installation from source. Each tool has an entry for its
+  settings in the application menu.
 - Development tool for recording the speech test sentences on a phone: a small Android app under
   `android/testrecorder/` and its receiver `tests/speech/recorder_server.py`, reached through `tailscale serve`
   (see `android/testrecorder/README.md`). Not part of the installed programs.
@@ -170,7 +175,7 @@ All notable changes to this project are documented here. The format follows
   copy its units as the README says (`systemd/dictate-palette.socket` and `systemd/dictate-palette.service` to
   `~/.config/systemd/user/`), then run `systemctl --user daemon-reload` and
   `systemctl --user enable --now dictate-palette.socket`; restart `dictate.service` once after the update, so that the
-  daemon moves the counts. The AUR packages install the program and its units.
+  daemon moves the counts. The AUR has a package for it.
   The counts of frequent picks move from `~/.local/state/dictate/frecency.json` to
   `~/.local/state/dictate-palette/frecency.json`: the daemon moves them once when it starts and empties the old file. If
   the new file exists already (the palette wrote counts before the daemon moved the old ones), the new file wins and
@@ -192,7 +197,7 @@ All notable changes to this project are documented here. The format follows
   `dictate-palette open`, which asks the overlay, and the overlay starts the window (with a ticket, as for the text actions)
   and only serves its session on `ui.sock`; the window asks `dictate-palette` directly and runs what you choose. The built-in
   window and the short commands are gone from `dictate-ui`. The new binary is installed by `scripts/install.sh` and the AUR
-  packages next to `dictate-palette`; `niri/dictate-binds.kdl` has the new key (copy the file again, `dictate-ui palette`
+  package `dictate-palette`; `niri/dictate-binds.kdl` has the new key (copy the file again, `dictate-ui palette`
   still works for the transition release). Details: the voice of the hold-to-talk shortcut reaches the palette only once its
   window is verified, a cleared history stays cleared when the daemon moves an old one, and a relative
   `DICTATE_PALETTE_SOCKET` is refused. A command that waits when the window is refused or the session ends does not run;
@@ -206,7 +211,7 @@ All notable changes to this project are documented here. The format follows
   with a notice that it moved, and the hint after an unclean shutdown stays silent. Install it with `scripts/install.sh` and
   copy its units as the README says (`systemd/dictate-diagnose.socket` and `systemd/dictate-diagnose.service` to
   `~/.config/systemd/user/`), then run `systemctl --user daemon-reload` and
-  `systemctl --user enable --now dictate-diagnose.socket`. The AUR packages install the program and its units. It
+  `systemctl --user enable --now dictate-diagnose.socket`. The AUR has a package for it. It
   remembers the last boot checked for the hint in `~/.local/state/dictate-diagnose/diagnose.json`; the old
   `~/.local/state/dictate/diagnose.json` is not read any more and can be deleted, so the hint can appear once more after the
   update. A daemon started with `--config FILE` reaches it only through an instance of its own:
@@ -215,7 +220,7 @@ All notable changes to this project are documented here. The format follows
 - The window of the Linux diagnosis is a program of its own, `dictate-diagnose-panel`: `Mod+Shift+I` now runs
   `dictate-diagnose open`, which asks the overlay, and the overlay starts the window (with a ticket, as for the text actions and
   the palette). The window and the hint after an unclean shutdown ask `dictate-diagnose` directly, so the diagnosis no longer
-  needs a running daemon. The new binary is installed by `scripts/install.sh` and the AUR packages;
+  needs a running daemon. The new binary is installed by `scripts/install.sh` and the AUR package `dictate-diagnose`;
   `niri/dictate-binds.kdl` has the new key (copy the file again, `dictate-ui diagnose` still works for the transition release).
   If you run an instance of your own, `DICTATE_DIAGNOSE_SOCKET` must now be set for the overlay as well.
 - A diagnosis report leaves the memory for certain: the window and the overlay repeat the deletion until `dictate-diagnose`

@@ -33,3 +33,17 @@ Aus der früheren `CLAUDE.md` (Fallen), unverändert verschoben.
   Bau-Test des PKGBUILD im Container `archlinux:latest` (Skript privat gesichert) belegt mit allen
   Standardarchitekturen den Host über eine Stunde: Wiederholungen mit `CMAKE_CUDA_ARCHITECTURES=86` und unter dem
   gemeinsamen Host-Lock (Datei in `~/.cache`, Vorgabe der Sitzungen).
+- **Rezepte und Pakete** (Block 13b, `packaging/aur/`): `PKGBUILD` (`dictate`, CUDA), `dictate-cpu/` und `dictate-tools/` (ein Bau, vier
+  Pakete `dictate-text`, `dictate-actions`, `dictate-palette`, `dictate-diagnose`, ohne CUDA und ONNX Runtime). Eine Datei gehört genau
+  einem Paket; `ai.toml` gehört keinem. Ein neues Programm eines Werkzeugs kommt in `_crates` und in seine Funktion `package_…` von
+  `dictate-tools`, bei neuem Namen auch in `_not_here` der beiden anderen Rezepte.
+- **Bau-Test der Rezepte:** `scripts/aur-build.sh dictate|dictate-cpu|dictate-tools` im Container (Aufruf im Kopf des Skripts), aus dem
+  committeten Stand, mit `--released` aus der Quelle, die das Rezept nennt. Prüft `.SRCINFO`, doppelte Dateien, fremde Units, Bibliotheken
+  und die Installation. Die CI baut alle drei ohne `check()` (Job `packages`). Lokal unter dem Host-Lock mit
+  `CMAKE_CUDA_ARCHITECTURES=86`.
+- **Reihenfolge eines Release**, jeder Schritt nach außen mit Freigabe: (1) Version in `Cargo.toml`, `CHANGELOG.md`, `README.md` (dort steht, ab wann es
+  die Pakete der Werkzeuge gibt). (2) Tag und GitHub-Release; `.github/workflows/release.yml` hängt danach `dictate-VERSION.tar.gz` und die
+  Listen `dictate.sha256`, `dictate-cpu.sha256`, `dictate-tools.sha256` an (`scripts/release-source.sh`). (3) In allen drei Rezepten `pkgver`,
+  `pkgrel=1`, die Quelle auf den Anhang `$url/releases/download/v$pkgver/dictate-$pkgver.tar.gz` umstellen (für 0.4.0 gibt es ihn nicht, darum steht dort noch
+  das Archiv des Tags) und die Prüfsumme aus der Liste des Rezepts eintragen; dann `.SRCINFO`. (4) Bau-Test mit `--released`. (5) Upload:
+  zuerst `dictate-tools` (neues AUR-Repo), dann `dictate` und `dictate-cpu`, damit der Hinweis beim Update auf Pakete zeigt, die es gibt.

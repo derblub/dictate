@@ -116,8 +116,8 @@ and nothing else), `pal_frecency_clear` and the refusal of another configuration
 of the server (`server::`, the examples of `docs/interfaces/palette.jsonl` among them) pass in the unit. The unit starts no program: the window and the commands the palette
 chooses run in the child of `dictate-ui.service` (`dictate-palette-panel`, since block 10c-2: `dictate-ui` launches it through `dictate-palette open --from-overlay`, which replaces itself with the panel, so the panel keeps the hardening of the overlay's unit and runs no short command or niri spawn the overlay did not run before). The panel runs the launch command of an application (`argv` of a desktop entry) that the palette names; it cannot check it (no file I/O in its sources), so **the palette is trusted for argv**: a compromised `dictate-palette` could name a shell as the program. The panel starts the program only through the session's search path, as separate arguments and never through a shell (`docs/interfaces/palette.md`); this is the residual risk that the security review of block 10c-2 looks at. The same two remaining limits as for
 `dictate-text` apply (key file outside `%t` and `/tmp`, abstract sockets reachable). The unit files are in the repository; `scripts/install.sh` installs
-the programs and no unit, the user copies the units from the repository as the README says; the AUR packages install the units of
-all four tools as well (block 11c). Nothing enables a unit by itself.
+the programs and no unit, the user copies the units from the repository as the README says; in the AUR each tool is a package with its
+own units (block 13b). Nothing enables a unit by itself.
 
 **`dictate-diagnose.service`** (with `dictate-diagnose.socket`, phase 1, block 11a) runs the Linux diagnosis. It is **not**
 hardened like the three programs above, on purpose: its probes (`systemctl`, `journalctl`, `ss`, `findmnt`, `docker`, …) are its
@@ -441,6 +441,8 @@ the binaries), so the hardened units ship with the first release after 0.1.0; `d
 without hardening. For that release the PKGBUILD should also install this page as
 `/usr/share/doc/dictate/docs/systemd-hardening.md`, next to the README that links to it (the unit files name the page
 in the repository). Since `0.2.0`, both AUR PKGBUILDs install the hardened units and this documentation page.
+The units of the tools are in the packages of the tools (`packaging/aur/dictate-tools/PKGBUILD`, same change of the path); no unit of a package
+starts or pulls in something of another package, which `scripts/aur-build.sh` checks.
 
 The unit file of the overlay and the `dictate-ui` binary belong together: a `dictate-ui` from before this change
 under the new unit would start the settings window inside the sandbox.
