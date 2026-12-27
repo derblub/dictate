@@ -861,6 +861,12 @@ fn a_lost_dictate_file_never_brings_the_old_settings_back() {
 fn who_uses_ai() {
     let dir = TestDir::new("ai-users");
     let set = ConfigSet::of(&dir.join("config.toml"));
+    std::fs::write(set.base(), "[features]\nai = true\n").unwrap();
+    put(&set, File::Ai, "invalid = = 1");
+    assert!(set.for_dictation(None).unwrap().ai_off.is_some());
+    assert!(set.ai_users(None).is_empty());
+    std::fs::remove_file(set.path(File::Ai).unwrap()).unwrap();
+    std::fs::remove_file(set.base()).unwrap();
     assert!(set.ai_users(Some(File::Text)).is_empty(), "nothing is on from the start");
     assert_eq!(set.ai_users(Some(File::Palette)), ["the command palette"], "the palette in its own window");
     assert!(set.ai_users(None).is_empty(), "a request that names no window");

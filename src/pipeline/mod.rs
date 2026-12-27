@@ -86,7 +86,7 @@ pub fn process_with(
         Err(crate::text_tool::Failure::Cancelled) => Rewrite::Cancelled,
         Err(e) => Rewrite::Failed(crate::text_tool::event_message(&e)),
     };
-    let rewrite: Option<dictate_finish::RewriteStep> = if cfg.features.ai { Some(&mut rewrite) } else { None };
+    let rewrite: Option<dictate_finish::RewriteStep> = if cfg.features.ai && cfg.ai.off.is_none() { Some(&mut rewrite) } else { None };
     dictate_finish::process(&opts, raw, app, last_typed, rewrite)
 }
 
@@ -209,6 +209,19 @@ mod tests {
         let auto = with("auto");
         assert_eq!(auto.region_in("de_CH.UTF-8"), crate::config::Region::Ch);
         assert_eq!(with("AT").region_in("de_CH.UTF-8"), crate::config::Region::At);
+    }
+
+    #[test]
+    fn a_profile_cannot_request_a_rewrite_while_ai_is_off() {
+        let mut c = Config::default();
+        c.features.ai = true;
+        c.ai.off = Some("AI unavailable".into());
+        c.profiles = vec![ProfileCfg { ai_mode: "email".into(), ..terminal() }];
+        let target = crate::tool::Target::Off(crate::tool::Failure::Missing);
+        let out = process_with(&c, "hello", Some("kitty"), None, None, &target);
+        assert_eq!(out.ai_mode.as_deref(), Some("email"));
+        assert_eq!(out.text, "hello");
+        assert_eq!(out.error, None);
     }
 
     #[test]

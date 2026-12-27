@@ -505,6 +505,8 @@ time you save there, it writes them to `~/.config/dictate/ai.toml`, and from the
 file instead of the `[ai]` section of `config.toml`, which stays as it is. A model for dictated text only goes to `text.toml`. If you never save there, nothing changes. The
 window follows changes that you make in the files by hand, and asks when both sides changed the same setting. If `ai.toml` is deleted, AI is off until you save in this window again;
 the `[ai]` section of `config.toml` does not come back by itself.
+If dictation cannot read `ai.toml` or its settings are invalid, local dictation still works. Even a profile with an AI mode
+keeps the local text. Correct the file and restart dictation to enable rewriting again.
 
 A daemon started with `dictate daemon --config FILE` does not send text to the `dictate-text` of the session, which
 reads the default file and could use another provider: it types the text without AI and says so. The same holds when
