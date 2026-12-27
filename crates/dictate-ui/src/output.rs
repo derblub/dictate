@@ -320,6 +320,8 @@ pub struct Job {
     /// Replace der Textaktionen: niri-ID des Fensters, in dem ersetzt wird (nur dort, nie in einem Terminal; die
     /// Ausgabe wartet begrenzt, bis niri den Fokus nach dem Schließen des Panels dorthin zurückgegeben hat)
     pub replace: Option<u64>,
+    /// Confirmed dictation target, consumed by a single undo request.
+    pub undo: Option<UndoTarget>,
 }
 
 /// Text eines Auftrags (Diktat, Antwort beim Replace) beim Verwerfen überschreiben (Durchsicht W3 N4)
@@ -361,8 +363,21 @@ pub struct Queue {
 enum Undo {
     #[default]
     None,
-    Pending(u64),
-    Ready,
+    Pending(u64, std::time::Instant),
+    Ready(UndoTarget),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UndoTarget {
+    window: u64,
+    received: std::time::Instant,
+}
+
+impl UndoTarget {
+    pub fn current(&self, focused: Option<u64>) -> bool {
+        // Enforce the daemon's undo deadline again after waiting for modifiers.
+        focused == Some(self.window) && self.received.elapsed() <= std::time::Duration::from_secs(30)
+    }
 }
 
 impl Queue {
@@ -388,36 +403,45 @@ impl Queue {
         }
         let previous = std::mem::take(&mut self.undo);
         let keys: Vec<String> = allowed_keys(keys).cloned().collect();
-        let undo = sanitize(text).is_empty();
-        if discard || (undo && (keys.is_empty() || previous != Undo::Ready)) {
+        if discard {
             return false;
         }
+        let undo = match (sanitize(text).is_empty(), keys.is_empty(), previous) {
+            (true, false, Undo::Ready(target)) => Some(target),
+            (false, true, _) => None,
+            _ => return false,
+        };
         self.next_id += 1;
         if keys.is_empty() {
-            self.undo = Undo::Pending(self.next_id);
+            self.undo = Undo::Pending(self.next_id, std::time::Instant::now());
         }
-        self.waiting.push_back(Job { id: self.next_id, text: text.to_string(), keys, replace: None });
+        self.waiting.push_back(Job { id: self.next_id, text: text.to_string(), keys, undo, replace: None });
         true
     }
 
     /// Letztes Diktat erneut ausgeben (`paste-last`): ein gewöhnlicher Textauftrag, ohne Tasten und ohne Replace
     pub fn push_text(&mut self, text: String) -> u64 {
         self.next_id += 1;
-        self.waiting.push_back(Job { id: self.next_id, text, keys: Vec::new(), replace: None });
+        // A replay moves the target only on successful delivery. Never extend the deadline.
+        if let Undo::Pending(_, received) | Undo::Ready(UndoTarget { received, .. }) = self.undo {
+            self.undo = Undo::Pending(self.next_id, received);
+        }
+        self.waiting.push_back(Job { id: self.next_id, text, keys: Vec::new(), undo: None, replace: None });
         self.next_id
     }
 
     /// Replace der Textaktionen einreihen (hinter laufende Diktate); liefert die Nummer des Auftrags
     pub fn push_replace(&mut self, text: String, window: u64) -> u64 {
+        self.forget_undo();
         self.next_id += 1;
-        self.waiting.push_back(Job { id: self.next_id, text, keys: Vec::new(), replace: Some(window) });
+        self.waiting.push_back(Job { id: self.next_id, text, keys: Vec::new(), undo: None, replace: Some(window) });
         self.next_id
     }
 
     /// Mod+Ctrl+E: wartende Aufträge verwerfen, den laufenden abbrechen. `in_flight`: eine Aufnahme lief (lädt, hört
     /// zu oder schließt ab); dann wird das nächste `final` verworfen (Befund 3)
     pub fn cancel(&mut self, in_flight: bool) -> Cancelled {
-        if matches!(self.undo, Undo::Pending(_)) {
+        if matches!(self.undo, Undo::Pending(..)) {
             self.forget_undo();
         }
         let dropped = self.waiting.len();
@@ -447,10 +471,12 @@ impl Queue {
 
     /// Auftrag `id` ist fertig (oder abgebrochen); erst jetzt darf der nächste beginnen (ein abgebrochenes Einfügen
     /// legt die Zwischenablage erst zurück, Befund 2)
-    pub fn done(&mut self, id: u64, written: bool) {
+    pub fn done(&mut self, id: u64, written_window: Option<u64>) {
         if self.running == Some(id) {
-            if self.undo == Undo::Pending(id) {
-                self.undo = if written { Undo::Ready } else { Undo::None };
+            if let Undo::Pending(pending, received) = self.undo {
+                if pending == id {
+                    self.undo = written_window.map_or(Undo::None, |window| Undo::Ready(UndoTarget { window, received }));
+                }
             }
             self.running = None;
         }
@@ -482,11 +508,11 @@ mod tests {
         let a = q.take_next().unwrap();
         assert_eq!(a.replace, None);
         assert!(q.take_next().is_none());
-        q.done(a.id, true);
+        q.done(a.id, Some(7));
         let b = q.take_next().unwrap();
         assert_eq!((b.id, b.replace, b.text.as_str()), (id, Some(7), "Neu"));
         // Abbruch verwirft auch ein wartendes Replace
-        q.done(b.id, true);
+        q.done(b.id, Some(7));
         q.push_replace("x".into(), 7);
         assert_eq!(q.cancel(false).dropped, 1);
     }
@@ -685,12 +711,12 @@ mod tests {
         let a = q.take_next().unwrap();
         assert_eq!(a.text, "eins");
         assert_eq!(q.take_next(), None, "one at a time");
-        q.done(a.id + 100, true);
+        q.done(a.id + 100, Some(7));
         assert_eq!(q.take_next(), None, "unknown id does not free the queue");
-        q.done(a.id, true);
+        q.done(a.id, Some(7));
         let b = q.take_next().unwrap();
         assert_eq!(b.text, "two");
-        q.done(b.id, true);
+        q.done(b.id, Some(7));
         assert!(q.idle());
     }
 
@@ -705,7 +731,7 @@ mod tests {
         assert!(!q.on_final("spät", &[], false), "late final after cancel is discarded");
         // danach wieder normal
         assert!(q.on_final("neu", &[], false));
-        q.done(a.id, true);
+        q.done(a.id, Some(7));
         assert_eq!(q.take_next().unwrap().text, "neu");
     }
 
@@ -718,7 +744,7 @@ mod tests {
         let a = q.take_next().unwrap();
         assert!(!q.take_back(a.id), "it runs");
         assert!(q.take_back(replace) && !q.take_back(replace));
-        q.done(a.id, true);
+        q.done(a.id, Some(7));
         assert_eq!(q.take_next().unwrap().text, "c");
     }
 
@@ -741,10 +767,26 @@ mod tests {
 
     #[test]
     fn job_description_has_no_text() {
-        let mut q = Queue::new();
-        q.on_final("Geheimer Satz", &keys(&["BackSpace", "x"]), false);
-        let d = q.take_next().unwrap().describe();
+        let job = Job { id: 1, text: "Geheimer Satz".into(), keys: keys(&["BackSpace", "x"]), replace: None, undo: None };
+        let d = job.describe();
         assert!(d.contains("13 chars, 1 keys") && !d.contains("Geheim"), "{d}");
+    }
+
+    #[test]
+    fn undo_requires_a_current_confirmed_window() {
+        let mut q = Queue::new();
+        for window in [None, Some(41)] {
+            q.on_final("sample", &[], false);
+            let id = q.take_next().unwrap().id;
+            q.done(id, window);
+            assert_eq!(q.on_final("", &keys(&["BackSpace"]), false), window.is_some());
+        }
+        let mut target = q.take_next().unwrap().undo.unwrap();
+        assert!(target.current(Some(41)));
+        assert!(!target.current(None));
+        assert!(!target.current(Some(42)));
+        target.received -= std::time::Duration::from_secs(31);
+        assert!(!target.current(Some(41)));
     }
 
     #[test]
@@ -753,14 +795,14 @@ mod tests {
         q.on_final("long text", &[], false);
         let id = q.take_next().unwrap().id;
         q.cancel(false);
-        q.done(id, true);
+        q.done(id, Some(7));
         q.on_final("", &keys(&["BackSpace"]), false);
         assert!(q.take_next().is_none());
 
         for written in [false, true] {
             q.on_final("next", &[], false);
             let next = q.take_next().unwrap().id;
-            q.done(next, written);
+            q.done(next, written.then_some(7));
             assert_eq!(q.on_final("", &keys(&["BackSpace"]), false), written);
             assert!(!q.on_final("", &keys(&["BackSpace"]), false));
         }

@@ -575,7 +575,7 @@ fn handle_msg(this: &Shared, msg: Msg) {
             a.out_cfg = c;
         }
         Msg::Media(m) => this.borrow_mut().media.on(m),
-        Msg::OutputDone { id, done, began } => {
+        Msg::OutputDone { id, done, began, written_window } => {
             let replaced = this.borrow_mut().replaces.remove(&id);
             let note = if let Some(r) = replaced {
                 replace_ended(this, r, &done, began)
@@ -588,7 +588,7 @@ fn handle_msg(this: &Shared, msg: Msg) {
             };
             {
                 let mut a = this.borrow_mut();
-                a.queue.done(id, matches!(done, Done::Written));
+                a.queue.done(id, written_window);
                 a.pump_output();
             }
             if let Some((text, kind)) = note {
@@ -1373,6 +1373,7 @@ fn locked(this: &Shared, reason: crate::ui::lock::Reason) {
         // Sperre: die Aufnahme endet (der Abbruch kommt als Zustand nach), die Medien laufen weiter
         a.media.recording(false);
         a.last.clear();
+        a.queue.forget_undo();
         a.ticket = None;
         a.opening = None;
         a.act_origin = None;

@@ -76,6 +76,58 @@ pub fn focus() -> Result<Option<Focus>, NoAnswer> {
     ask_focus(2)
 }
 
+/// A short-lived event stream catches focus changes away and back between
+/// the two window queries. An incomplete snapshot never authorizes deletion.
+pub struct FocusWatch(BufReader<UnixStream>);
+
+impl FocusWatch {
+    pub fn start() -> Option<Self> {
+        let mut stream = UnixStream::connect(socket().ok()?).ok()?;
+        stream.set_write_timeout(Some(TIMEOUT)).ok()?;
+        stream.set_read_timeout(Some(TIMEOUT)).ok()?;
+        writeln!(stream, "{}", serde_json::to_string(&Request::EventStream).ok()?).ok()?;
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.by_ref().take(MAX_REPLY).read_line(&mut line).ok()?;
+        if !matches!(serde_json::from_str::<niri_ipc::Reply>(&line), Ok(Ok(Response::Handled))) {
+            return None;
+        }
+        reader.get_ref().set_nonblocking(true).ok()?;
+        Some(Self(reader))
+    }
+
+    pub fn confirmed(mut self, window: u64) -> Option<u64> {
+        // Query after flushing the output, then drain the intervening events.
+        if focused()?.id != window {
+            return None;
+        }
+        let mut snapshot = false;
+        let mut line = String::new();
+        let mut events = self.0.by_ref().take(MAX_REPLY);
+        loop {
+            line.clear();
+            match events.read_line(&mut line) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && line.is_empty() && snapshot => return Some(window),
+                Ok(_) if line.ends_with('\n') => {}
+                _ => return None,
+            }
+            use niri_ipc::Event;
+            match serde_json::from_str::<Event>(&line).ok()? {
+                Event::WindowsChanged { windows } => {
+                    if !windows.iter().any(|w| w.id == window && w.is_focused) {
+                        return None;
+                    }
+                    snapshot = true;
+                }
+                Event::WindowFocusChanged { id } if id != Some(window) => return None,
+                Event::WindowClosed { id } if id == window => return None,
+                Event::WindowOpenedOrChanged { window: w } if w.is_focused != (w.id == window) => return None,
+                _ => {}
+            }
+        }
+    }
+}
+
 fn ask_focus(tries: u32) -> Result<Option<Focus>, NoAnswer> {
     let Ok(path) = socket() else {
         log_once(false, "NIRI_SOCKET is not set: focus unknown, text output types instead of pasting");

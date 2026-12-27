@@ -56,6 +56,7 @@ pub enum Msg {
     OutputDone {
         id: u64,
         done: crate::output::Done,
+        written_window: Option<u64>,
         /// Something of the job was sent to the window ([`crate::output`], `began`)
         began: bool,
     },
