@@ -202,6 +202,7 @@ dictate-finish  allow  proc-macro2
 dictate-finish  allow  quote
 dictate-finish  allow  syn
 dictate-finish  allow  unicode-ident
+dictate-finish  allow  unicode-segmentation
 dictate-finish  allow  serde
 dictate-finish  allow  serde_core
 dictate-finish  allow  serde_derive

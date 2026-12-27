@@ -207,9 +207,8 @@ pub fn process(opts: &FinishOptions, raw: &str, app: Option<&str>, last_typed: O
     // 3. Vokabular; ein Schlüssel mit Zahlwörtern, `ß` in der Schweiz oder einer Schreibweise der Listen passt auch in
     //    der Form, die die Stufen davor schreiben
     if opts.vocabulary && !opts.replacements.is_empty() {
-        let (added, dropped) = stage_keys(opts.replacements, numbers, lang);
-        let own = opts.replacements.iter().filter(|(k, _)| !dropped.contains(k));
-        text = vocabulary::replace(&text, own.chain(added.iter().map(|(k, v)| (k, *v))));
+        let added = stage_keys(opts.replacements, numbers, lang);
+        text = vocabulary::replace(&text, opts.replacements.iter().chain(added.iter().map(|(k, v)| (k, *v))));
     }
     // 4. Profil
     if let Some(p) = prof {
@@ -245,32 +244,24 @@ fn number_mode(opts: &FinishOptions, lang: Lang) -> Option<numbers::Mode> {
     }
 }
 
-/// Vocabulary keys as the stages before the vocabulary write them, where that differs (`Ubuntu vierundzwanzig` →
-/// `Ubuntu 24`, `Straße` → `Strasse` in Switzerland, `E Mail` → `E-Mail`): the keys to add with their replacement, and
-/// the keys the spelling stage makes useless (the text no longer holds their form, `Straße` in Switzerland), which are
-/// replaced instead of doubled. Without the added keys a key the user wrote the way it is spoken would never match
-/// again, and the built-in stages would win over the user. When the written form is a key of its own, that key wins.
-fn stage_keys(
-    replacements: &BTreeMap<String, String>,
-    mode: Option<numbers::Mode>,
-    lang: Lang,
-) -> (Vec<(String, &String)>, std::collections::BTreeSet<&String>) {
+/// Add the written forms of spoken keys after explicit keys. Keep the originals:
+/// some spellings depend on the recognizer's capitalization or the surrounding words.
+fn stage_keys(replacements: &BTreeMap<String, String>, mode: Option<numbers::Mode>, lang: Lang) -> Vec<(String, &String)> {
     let mut added = Vec::new();
-    let mut dropped = std::collections::BTreeSet::new();
     for (k, v) in replacements {
+        // The matcher treats every whitespace run as a single separator. Use the
+        // same form for aliases, including when number formatting is disabled.
+        let normalized = k.split_whitespace().collect::<Vec<_>>().join(" ");
         let numbered: String = match mode {
-            Some(mode) => numbers::rewrite(k, lang.region, mode, rules::Rules::default()).chars().filter(|&c| c != KEEP).collect(),
-            None => k.clone(),
+            Some(mode) => numbers::rewrite(&normalized, lang.region, mode, rules::Rules::default()).chars().filter(|&c| c != KEEP).collect(),
+            None => normalized,
         };
-        let written: String = spelling::apply(&numbered, lang).chars().filter(|&c| c != KEEP).collect();
-        if written != numbered {
-            dropped.insert(k);
-        }
+        let written: String = spelling::vocabulary_form(&numbered, lang).chars().filter(|&c| c != KEEP).collect();
         if written != *k && !replacements.contains_key(&written) {
             added.push((written, v));
         }
     }
-    (added, dropped)
+    added
 }
 
 /// Befehlstabelle für `{"cmd":"commands"}`.
@@ -430,6 +421,24 @@ mod tests {
     /// Decision of 18.12.2026 (review S9): numbers have their own switch, independent of voice commands. Rows: voice
     /// commands, number formatting, raw text, text.
     #[test]
+    fn repeated_spaces_in_compound_keys_match_the_written_form() {
+        let single = BTreeMap::from([("E Mail".to_owned(), "inbox".to_owned())]);
+        let spaced = BTreeMap::from([("E  Mail".to_owned(), "inbox".to_owned())]);
+        for format_numbers in [false, true] {
+            let one = FinishOptions { format_numbers, ..options(&single, false, "de") };
+            let two = FinishOptions { format_numbers, ..options(&spaced, false, "de") };
+            assert_eq!(process(&two, "E-Mail", None, None, None).text, "inbox");
+            for raw in ["E Mail", "E  Mail", "E-Mails", "E Mail Adresse", "Meine E-Mail", "St Gallen", "dreizehn"] {
+                assert_eq!(process(&two, raw, None, None, None).text, process(&one, raw, None, None, None).text, "{raw}");
+            }
+        }
+        let explicit = BTreeMap::from([("E  Mail".to_owned(), "alias".to_owned()), ("E-Mail".to_owned(), "explicit".to_owned())]);
+        let opts = options(&explicit, false, "de");
+        assert_eq!(process(&opts, "E-Mail", None, None, None).text, "explicit");
+        assert_eq!(process(&opts, "E-Mails", None, None, None).text, "E-Mails");
+    }
+
+    #[test]
     fn numbers_and_commands_switch_apart() {
         let replacements = BTreeMap::new();
         let raw = "Es kommen dreizehn Gäste um acht Uhr fünfzehn Komma sagt er";
@@ -451,5 +460,26 @@ mod tests {
         // Without commands a mark the stage wrote stays, nothing else is touched
         let numbers_only = options(&replacements, false, "de");
         assert_eq!(process(&numbers_only, "  am zweiten Mai  ", None, None, None).text, "am 2. Mai");
+    }
+
+    #[test]
+    fn saint_alias_normalizes_whitespace_without_number_formatting() {
+        for key in ["st  gallen", "st\tgallen", "st\u{00a0} gallen"] {
+            let replacements = BTreeMap::from([(key.to_owned(), "SG".to_owned())]);
+            let mut opts = options(&replacements, false, "de");
+            opts.format_numbers = false;
+            assert_eq!(process(&opts, "St Gallen", None, None, None).text, "SG");
+        }
+    }
+
+    #[test]
+    fn regression_saint_abbreviation_keeps_user_priority() {
+        for key in ["st gallen", "St Gallen"] {
+            let replacements = BTreeMap::from([(key.to_owned(), "SG".to_owned())]);
+            let opts = options(&replacements, false, "de");
+            for raw in ["St Gallen", "st gallen"] {
+                assert_eq!(process(&opts, raw, None, None, None).text, "SG");
+            }
+        }
     }
 }

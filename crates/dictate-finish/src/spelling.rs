@@ -265,10 +265,18 @@ pub fn apply(text: &str, lang: Lang) -> Cow<'_, str> {
 
 /// [`apply`] with the rules `off` switched off (for tests that show what a rule changes).
 pub fn apply_without<'a>(text: &'a str, lang: Lang, off: &[Rule]) -> Cow<'a, str> {
-    let rules = Rules { off };
+    apply_rules(text, lang, Rules { off }, false)
+}
+
+/// The recognizer rule for St is case sensitive. A vocabulary key matches any case.
+pub(crate) fn vocabulary_form(text: &str, lang: Lang) -> Cow<'_, str> {
+    apply_rules(text, lang, Rules::default(), true)
+}
+
+fn apply_rules<'a>(text: &'a str, lang: Lang, rules: Rules<'_>, vocabulary: bool) -> Cow<'a, str> {
     let mut out: Cow<str> = Cow::Borrowed(text);
     if lang.language == Language::German {
-        if let Some(changed) = lists(&out, rules) {
+        if let Some(changed) = lists(&out, rules, vocabulary) {
             out = Cow::Owned(changed);
         }
     }
@@ -279,7 +287,7 @@ pub fn apply_without<'a>(text: &'a str, lang: Lang, off: &[Rule]) -> Cow<'a, str
 }
 
 /// `Sankt` → `St.` before a listed place and the Denglisch compounds; `None` when nothing changes.
-fn lists(text: &str, rules: Rules) -> Option<String> {
+fn lists(text: &str, rules: Rules, vocabulary: bool) -> Option<String> {
     let spans = word_spans(text);
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     let mut i = 0;
@@ -294,7 +302,11 @@ fn lists(text: &str, rules: Rules) -> Option<String> {
             continue;
         }
         // The recognizer's `St` without the dot (`St Gallen`); `St.` has its dot already and is no word end here
-        if rules.on(Rule::SaintForms) && word == "St" && text[e..].starts_with(' ') && starts_with_place(&text[e + 1..]) {
+        if rules.on(Rule::SaintForms)
+            && (word == "St" || (vocabulary && word.eq_ignore_ascii_case("st")))
+            && text[e..].starts_with(' ')
+            && starts_with_place(&text[e + 1..])
+        {
             edits.push((s, e, format!("St{KEEP}.")));
             i += 1;
             continue;
