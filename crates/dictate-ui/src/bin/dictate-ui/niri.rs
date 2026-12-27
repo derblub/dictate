@@ -63,7 +63,7 @@ pub fn focused_app_id() -> Option<String> {
 
 /// Das fokussierte Fenster; `None`: keins fokussiert, kein niri oder Fehler
 pub fn focused() -> Option<Focus> {
-    ask_focus(1).unwrap_or(None)
+    ask_focus(1).ok()?.1
 }
 
 /// niri gave no usable answer: the focus is unknown. That is not the answer "no window has the focus"
@@ -73,7 +73,12 @@ pub struct NoAnswer;
 /// The focused window for the text output (block 11c): a missing answer is asked for once more ([`TIMEOUT`] each) and is
 /// never taken for "no window"
 pub fn focus() -> Result<Option<Focus>, NoAnswer> {
-    ask_focus(2)
+    ask_focus(2).map(|(_, focus)| focus)
+}
+
+pub fn focus_session() -> Option<(FocusSession, Focus)> {
+    let (session, focus) = ask_focus(2).ok()?;
+    Some((session, focus?))
 }
 
 /// A short-lived event stream catches focus changes away and back between
@@ -96,9 +101,9 @@ impl FocusWatch {
         Some(Self(reader))
     }
 
-    pub fn confirmed(mut self, window: u64) -> Option<u64> {
+    pub fn confirmed(mut self, window: u64, session: &FocusSession) -> Option<u64> {
         // Query after flushing the output, then drain the intervening events.
-        if focused()?.id != window {
+        if session.focused().ok()??.id != window {
             return None;
         }
         let mut snapshot = false;
@@ -128,7 +133,25 @@ impl FocusWatch {
     }
 }
 
-fn ask_focus(tries: u32) -> Result<Option<Focus>, NoAnswer> {
+/// niri v26.04 allocates mapped IDs from a process-wide u64 counter
+/// (src/window/mapped.rs, src/utils/id.rs). Keep the original request socket
+/// for undo: handle_client in src/ipc/server.rs accepts repeated queries.
+pub struct FocusSession(UnixStream);
+
+impl FocusSession {
+    fn connect_at(path: &Path) -> Result<Self, String> {
+        connect(path).map(Self)
+    }
+
+    pub fn focused(&self) -> Result<Option<Focus>, String> {
+        match ask_on(&self.0, &Request::FocusedWindow, MAX_REPLY)? {
+            Response::FocusedWindow(w) => Ok(w.map(|w| Focus { id: w.id, app_id: w.app_id.filter(|a| !a.is_empty()) })),
+            _ => Err("unexpected reply".into()),
+        }
+    }
+}
+
+fn ask_focus(tries: u32) -> Result<(FocusSession, Option<Focus>), NoAnswer> {
     let Ok(path) = socket() else {
         log_once(false, "NIRI_SOCKET is not set: focus unknown, text output types instead of pasting");
         return Err(NoAnswer);
@@ -138,9 +161,9 @@ fn ask_focus(tries: u32) -> Result<Option<Focus>, NoAnswer> {
     Ok(f)
 }
 
-fn ask_focus_at(path: &Path, tries: u32) -> Result<Option<Focus>, NoAnswer> {
+fn ask_focus_at(path: &Path, tries: u32) -> Result<(FocusSession, Option<Focus>), NoAnswer> {
     for _ in 0..tries {
-        match focused_at(path) {
+        match FocusSession::connect_at(path).and_then(|session| session.focused().map(|focus| (session, focus))) {
             Ok(f) => return Ok(f),
             Err(e) => warn!("niri IPC: {e}"),
         }
@@ -160,23 +183,32 @@ fn log_once(up: bool, msg: &str) {
 
 /// Eine Anfrage, eine Antwort. Fehler ohne Inhalte der Antwort (serde zitiert sonst Werte, etwa Fenstertitel)
 fn ask(path: &Path, req: &Request, max: u64) -> Result<Response, String> {
-    let mut s = UnixStream::connect(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    ask_on(&connect(path)?, req, max)
+}
+
+fn connect(path: &Path) -> Result<UnixStream, String> {
+    let s = UnixStream::connect(path).map_err(|e| format!("{}: {e}", path.display()))?;
     s.set_read_timeout(Some(TIMEOUT)).map_err(|e| e.to_string())?;
     s.set_write_timeout(Some(TIMEOUT)).map_err(|e| e.to_string())?;
+    Ok(s)
+}
+
+fn ask_on(mut s: &UnixStream, req: &Request, max: u64) -> Result<Response, String> {
     let mut line = serde_json::to_string(req).map_err(|e| e.to_string())?;
     line.push('\n');
     s.write_all(line.as_bytes()).map_err(|e| format!("write: {e}"))?;
     let mut line = String::new();
-    BufReader::new((&s).take(max)).read_line(&mut line).map_err(|e| format!("read: {e}"))?;
+    BufReader::new(s.take(max)).read_line(&mut line).map_err(|e| format!("read: {e}"))?;
+    if !line.ends_with('\n') {
+        return Err("incomplete niri reply".into());
+    }
     let reply: niri_ipc::Reply = serde_json::from_str(line.trim()).map_err(|e| format!("unexpected reply ({:?} at line {})", e.classify(), e.line()))?;
     reply.map_err(|_| "niri answered with an error".to_string())
 }
 
-pub fn focused_at(path: &Path) -> Result<Option<Focus>, String> {
-    match ask(path, &Request::FocusedWindow, MAX_REPLY)? {
-        Response::FocusedWindow(w) => Ok(w.map(|w| Focus { id: w.id, app_id: w.app_id.filter(|a| !a.is_empty()) })),
-        _ => Err("unexpected reply".into()),
-    }
+#[cfg(test)]
+fn focused_at(path: &Path) -> Result<Option<Focus>, String> {
+    FocusSession::connect_at(path)?.focused()
 }
 
 /// Has the window of process `pid` with `app_id` the focus? The check of the panel session before it reads the
@@ -239,6 +271,26 @@ mod tests {
     }
 
     #[test]
+    fn undo_does_not_follow_a_reopened_window_id_into_a_new_session() {
+        let reply = r#"{"Ok":{"FocusedWindow":{"id":3,"title":"t","app_id":"Alacritty","pid":1,"workspace_id":1,"is_focused":true,"is_floating":false,"is_urgent":false,"layout":{"pos_in_scrolling_layout":null,"tile_size":[1.0,1.0],"window_size":[1,1],"tile_pos_in_workspace_view":null,"window_offset_in_tile":[0.0,0.0]},"focus_timestamp":null}}}
+"#;
+        let (path, first) = fake(reply);
+        let session = FocusSession::connect_at(&path).unwrap();
+        let original = session.focused().unwrap().unwrap();
+        first.join().unwrap(); // The first window and its compositor are gone.
+        std::fs::remove_file(&path).unwrap();
+        let replacement = UnixListener::bind(&path).unwrap();
+        let second = std::thread::spawn(move || {
+            let (mut client, _) = replacement.accept().unwrap();
+            BufReader::new(&client).read_line(&mut String::new()).unwrap();
+            client.write_all(reply.as_bytes()).unwrap();
+        });
+        assert!(session.focused().is_err(), "undo must stay with the original compositor");
+        assert_eq!(focused_at(&path).unwrap(), Some(original));
+        second.join().unwrap();
+    }
+
+    #[test]
     fn asks_for_the_focused_window() {
         let (p, h) = fake(
             r#"{"Ok":{"FocusedWindow":{"id":3,"title":"t","app_id":"Alacritty","pid":1,"workspace_id":1,"is_focused":true,"is_floating":false,"is_urgent":false,"layout":{"pos_in_scrolling_layout":null,"tile_size":[1.0,1.0],"window_size":[1,1],"tile_pos_in_workspace_view":null,"window_offset_in_tile":[0.0,0.0]},"focus_timestamp":null}}}
@@ -275,9 +327,9 @@ mod tests {
     #[test]
     fn a_missing_answer_is_not_no_window() {
         let (p, h) = fake("{\"Ok\":{\"FocusedWindow\":null}}\n");
-        assert_eq!(ask_focus_at(&p, 2), Ok(None));
+        assert_eq!(ask_focus_at(&p, 2).map(|(_, focus)| focus), Ok(None));
         h.join().unwrap();
-        assert_eq!(ask_focus_at(Path::new("/nonexistent/niri.sock"), 2), Err(NoAnswer));
+        assert_eq!(ask_focus_at(Path::new("/nonexistent/niri.sock"), 2).map(|(_, focus)| focus), Err(NoAnswer));
         // the first connection is closed without an answer, the second one is answered
         let dir = TestDir::new("niri-twice");
         let path = dir.join("niri.sock");
@@ -288,7 +340,7 @@ mod tests {
             BufReader::new(&s).read_line(&mut String::new()).unwrap();
             (&s).write_all(b"{\"Ok\":{\"FocusedWindow\":null}}\n").unwrap();
         });
-        assert_eq!(ask_focus_at(&path, 2), Ok(None));
+        assert_eq!(ask_focus_at(&path, 2).map(|(_, focus)| focus), Ok(None));
         h.join().unwrap();
     }
 

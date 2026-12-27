@@ -266,7 +266,9 @@ impl Output {
         let thread = std::thread::Builder::new()
             .name("output".into())
             .spawn(move || match Wl::connect() {
-                Ok(wl) => Worker { wl, rx, wake: w2, ctl: c2, back, open_keys, im_since: None, keys_sent: None, began: Arc::default() }.run(),
+                Ok(wl) => {
+                    Worker { wl, rx, wake: w2, ctl: c2, back, open_keys, im_since: None, keys_sent: None, undo_session: None, began: Arc::default() }.run()
+                }
                 Err(e) => {
                     warn!("text output unavailable: {e}");
                     // Aufträge trotzdem beantworten, damit Warteschlange und Panel nicht stehen
@@ -342,6 +344,8 @@ struct Worker {
     im_since: Option<Instant>,
     /// Window (niri's id, `None`: unknown) and end of the last output that went by keys ([`AFTER_KEYS`])
     keys_sent: Option<(Option<u64>, Instant)>,
+    // Only the most recent confirmed output can be undone. Never reconnect for undo.
+    undo_session: Option<(niri::FocusSession, Instant)>,
     /// The running job has sent its first piece of text, its first key or its `Ctrl+V`: from then on the window may have
     /// something of it, however the job ends
     began: Arc<AtomicBool>,
@@ -423,6 +427,9 @@ impl Worker {
                     Ok(Cmd::Job(job, cfg)) => {
                         let mut written_window = None;
                         let done = self.job(&job, &cfg, &mut written_window);
+                        if written_window.is_none() {
+                            self.undo_session = None;
+                        }
                         info!("output {}: {done:?}", job.describe());
                         let began = self.began.load(Ordering::SeqCst);
                         if self.back.send_blocking(Msg::OutputDone { id: job.id, done, began, written_window }).is_err() {
@@ -438,6 +445,9 @@ impl Worker {
                 if self.quitting() {
                     return self.finish();
                 }
+            }
+            if self.undo_session.as_ref().is_some_and(|(_, at)| at.elapsed() >= Duration::from_secs(30)) {
+                self.undo_session = None;
             }
             if self.im_since.is_some_and(|t| t.elapsed() >= IM_IDLE) {
                 debug!("input method idle: destroyed");
@@ -461,6 +471,7 @@ impl Worker {
     /// [`RECONNECT`] neu verbinden. `false`: beim Beenden aufgegeben. Eine zurückgelegte Zwischenablage ist mit der
     /// alten Verbindung verloren.
     fn reconnect(&mut self) -> bool {
+        self.undo_session = None;
         let _ = self.back.send_blocking(Msg::OutputNotice("Dictation: text output lost the Wayland connection".into(), NoticeKind::Error));
         loop {
             let deadline = Instant::now() + RECONNECT;
@@ -522,6 +533,10 @@ impl Worker {
         wait_mods_with(&mut self.wl, &self.open_keys, &stopped, &self.back)
     }
 
+    fn undo_focus(&self) -> Option<niri::Focus> {
+        self.undo_session.as_ref()?.0.focused().ok()?
+    }
+
     fn job(&mut self, job: &Job, cfg: &OutCfg, written_window: &mut Option<u64>) -> Done {
         let t0 = Instant::now();
         self.began.store(false, Ordering::SeqCst);
@@ -542,7 +557,14 @@ impl Worker {
             },
             // no answer (asked twice) and no window: the target is unknown in both cases, and `route` picks a way that
             // needs no knowledge of it
-            None => niri::focus().unwrap_or(None),
+            None if job.undo.is_some() => self.undo_focus(),
+            None => {
+                self.undo_session = None;
+                niri::focus_session().map(|(session, focus)| {
+                    self.undo_session = Some((session, Instant::now()));
+                    focus
+                })
+            }
         };
         let window = focus.as_ref().map(|f| f.id);
         if job.undo.is_some_and(|target| !target.current(window)) {
@@ -609,7 +631,7 @@ impl Worker {
         drop(kbd);
         let flushed = self.wl.flush();
         if flushed.is_ok() && matches!(res, Ok(Done::Written)) && !self.stopped(job.id) {
-            *written_window = watch.and_then(|(watch, id)| watch.confirmed(id));
+            *written_window = watch.and_then(|(watch, id)| watch.confirmed(id, &self.undo_session.as_ref()?.0));
         }
         match res {
             Ok(d) => d,
@@ -775,7 +797,7 @@ impl Worker {
                         kbd.set_keymap(&map_of_all.clone().unwrap_or_else(Keymap::standard))?;
                     }
                     // Compare with the confirmed insertion, not the focus at undo start.
-                    if !job.undo.is_some_and(|target| target.current(niri::focused().map(|f| f.id))) {
+                    if !job.undo.is_some_and(|target| target.current(self.undo_focus().map(|f| f.id))) {
                         return Ok(Done::Failed("Nothing to undo in this window".into()));
                     }
                     if self.stopped(job.id) || self.panel_open() {
