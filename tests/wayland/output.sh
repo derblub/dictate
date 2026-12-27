@@ -185,27 +185,44 @@ d0=$(done_count)
 send_final "original"
 wait_done "$d0" || bad "undo: original output completed"
 focus undo-sibling || bad "undo: return to sibling"
+# GTK may show the marker before its output job finishes. Wait for that
+# specific completion before counting jobs for the focus round trip.
+marker_count() { grep -cE 'output job [0-9]+: 1 chars, 0 keys: Written' "$UI_LOG"; }
+markers=$(marker_count)
+marker_done() { (( $(marker_count) > markers )); }
 send_final "" BackSpace
-# A subsequent output is a barrier even if the undo was refused before queueing.
 send_final "!"
 check "undo: another window of the same application keeps its text" nested_wait 5 text_is sibling "keep!"
-# Leave and return during a single slow keyboard output. Equal endpoints alone
-# must not authorize deletion after a split delivery.
+check "undo: marker completed" nested_wait 5 marker_done
+# Require input in both fields and further input after returning to the first.
 set_config '{"typing":{"output":"type","delay_ms":40,"keyboard_only_app_ids":["dictate-test-kbd"]}}' || bad "undo: slow typing"
 d0=$(done_count)
 size_before=$(tlen sibling)
-typing_started() { (( $(tlen sibling) > size_before )); }
+other_size=$(tlen kb)
+grew() { (( $(tlen "$1") > $2 )); }
 send_final "$(printf '%0160d' 0)"
-check "undo: typing started" nested_wait 3 typing_started
+check "undo: typing started" nested_wait 3 grew sibling "$size_before"
 nmsg action focus-window --id "$original"
 check "undo: focus left during typing" nested_wait 3 focused_is "$original"
+check "undo: typing reached the other field" nested_wait 3 grew kb "$other_size"
+at_return=$(tlen sibling)
 focus undo-sibling || bad "undo: focus returned"
+check "undo: typing continued after return" nested_wait 3 grew sibling "$at_return"
 check "undo: output still active" test "$(done_count)" -eq "$d0"
 wait_done "$d0" 15 || bad "undo: slow typing completed"
+all_delivered() { (( $(tlen sibling) + $(tlen kb) == size_before + other_size + 160 )); }
+check "undo: both fields received the complete output between them" nested_wait 3 all_delivered
 before=$(text_of sibling)
+other_before=$(text_of kb)
+discarded_undos() { grep -c 'final: 0 chars, 1 keys, discarded' "$UI_LOG"; }
+discarded_before=$(discarded_undos)
+markers=$(marker_count)
 send_final "" BackSpace
 send_final "!"
-check "undo: a temporary focus change revokes undo" nested_wait 5 text_is sibling "$before!"
+check "undo: marker after temporary focus change completed" nested_wait 5 marker_done
+check "undo: a temporary focus change revokes undo" test "$(discarded_undos)" -eq "$((discarded_before + 1))"
+check "undo: the starting field retains all its text" nested_wait 5 text_is sibling "$before!"
+check "undo: the other field retains all its text" text_is kb "$other_before"
 set_config '{"typing":{"output":"type","keyboard_only_app_ids":["dictate-test-kbd"]},"actions":{"terminal_classes":["Alacritty","XTerm","xterm"]}}' || bad "undo: restore typing"
 kill -TERM "$sibling_pid"
 nested_wait 3 focused_is "$original" || focus "$KBAPP" || bad "undo: return to original"

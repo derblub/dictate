@@ -373,19 +373,3 @@ impl Default for Tracer {
 
 /// The level meter lives in `dictate-core` (phase 1, block 4); the old names stay.
 pub use dictate_core::level::{rms_db, Level, LevelMeter, SPEECH_DB};
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Braucht einen laufenden Pulse-/PipeWire-Server.
-    #[test]
-    #[ignore]
-    fn list_sources_real() {
-        let v = list_sources().unwrap();
-        eprintln!("{v:?}");
-        assert!(!v.is_empty());
-        assert!(v.iter().all(|s| !s.name.ends_with(".monitor")));
-        assert!(v.iter().filter(|s| s.default).count() <= 1);
-    }
-}

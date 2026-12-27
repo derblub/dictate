@@ -192,6 +192,7 @@ the architecture before building, for example `CMAKE_CUDA_ARCHITECTURES=86` for 
 ```bash
 scripts/install.sh        # installs dictate, dictate-ui, dictate-hotkey, dictate-settings, dictate-text, dictate-text-settings, dictate-actions, dictate-actions-settings, dictate-actions-panel, dictate-palette, dictate-palette-settings, dictate-palette-panel, dictate-diagnose, dictate-diagnose-settings, dictate-diagnose-panel and dictate-model-download to ~/.cargo/bin
 
+mkdir -p ~/.config/systemd/user
 cp systemd/dictate.service systemd/dictate-ui.service ~/.config/systemd/user/
 systemctl --user enable --now dictate.service dictate-ui.service
 # only with Parakeet (--onnx or --cpu), dictate.service starts it by itself (see Models and engines):
@@ -230,8 +231,8 @@ before building again.
 Without an NVIDIA GPU or the CUDA toolkit, build the variant that the package `dictate-cpu` ships: `scripts/install.sh
 --cpu` (it passes `--no-default-features --features onnx` to `dictate`, `dictate-settings` and `dictate-model-download`; the Cargo feature `cuda` is
 on by default). It defaults to
-Parakeet on the CPU. Without `onnx` as well (`--no-default-features` on the `cargo install` commands of the script for `.` and
-`crates/dictate-settings`, by hand), only Whisper is available, and
+Parakeet on the CPU. Without `onnx` as well (`--no-default-features` on the `cargo install` commands of the script for `.`,
+`crates/dictate-settings` and `crates/dictate-model-download`, by hand), only Whisper is available, and
 it runs on the CPU, which is slow with the large model.
 
 `dictate-binds.kdl` and `dictate-ui` belong together: install a new version of one only together with the matching

@@ -179,6 +179,19 @@ fn server_with_a_and_b() -> (PrivateServer, String, String) {
 
 #[test]
 #[ignore]
+fn list_sources_real() {
+    let server = PrivateServer::start();
+    server.load_null_sink("dictate_list_sink");
+    server.create_virtual_source("dictate_list_source");
+    server.assert_isolated();
+    let sources = dictate::audio::list_sources().unwrap();
+    assert!(sources.iter().any(|s| s.name == "dictate_list_source"));
+    assert!(sources.iter().all(|s| !s.name.ends_with(".monitor")));
+    assert!(sources.iter().filter(|s| s.default).count() <= 1);
+}
+
+#[test]
+#[ignore]
 fn an_ended_server_leaves_a_dead_environment_never_a_fallback_to_the_real_server() {
     {
         let server = PrivateServer::start();

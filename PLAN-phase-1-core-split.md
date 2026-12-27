@@ -1,7 +1,8 @@
 # Plan: Phase 1, split the Linux core and run the tools as separate programs
 
-Status on 27 December 2026 at `7e0dd2b`: blocks 1–11, 12a–d and 13 are on main. Block 12e and final acceptance
-(block 14) remain open. The measurements below describe the starting point at `765cc5e` after #62.
+Status on 27 December 2026 at `2ffab53`: blocks 1–13 are on main. Block 12e was merged with the typed reader
+retained for the daemon and compatibility commands (#150–152). Final acceptance (block 14) remains open.
+The measurements below describe the starting point at `765cc5e` after #62.
 The block descriptions record the original targets. Later results in each block supersede earlier proposals.
 
 ## 0. Goal and fixed decisions
@@ -1880,7 +1881,7 @@ Two pull requests: fixes (this section's first list), then the download of the P
   The private connection holds the preview until Apply or cancellation (see `docs/interfaces/configuration.md`).
   The typed reader remains in `dictate-config` for the daemon and compatibility commands.
 
-- **12d, points left of the second review of #133 and #134 (25.12.2026)** (not part 12e of the table, which is still open):
+- **12d, points left of the second review of #133 and #134 (25.12.2026)**:
   - Every unknown setting stops the split now, in any section and at the top level, also when dictation has its own file already. The two
     paragraphs above were narrower: `enabld = false` in `[palette]` was only reported and dropped.
   - Without a daemon, `dictate-settings` does not save a list that the file has changed too since the window read it. Before, a window that had
@@ -1946,7 +1947,8 @@ Record the commit and results of the following runs before closing this block. A
 - [ ] Start each of the four tools separately, then repeat without dictation. Check usable operations and missing-service notices.
 - [ ] Check the preview, apply and rollback of the synthetic 0.4.0 fixture in `tests/config_migrate.rs`.
 - [ ] Live test of the overlay, daemon and palette together on the author's desktop.
-- [ ] Block 12e complete and all changes merged.
+- [x] Block 12e complete and merged (#150–152).
+- [ ] All remaining changes merged.
 
 - **Goal:** prove the done criteria. Full suite once in the main session; dictation in nested niri on CPU and on CUDA
   with only `dictate` and `dictate-ui` running; each tool started alone and with dictation missing; migration of a

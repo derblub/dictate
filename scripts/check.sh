@@ -45,7 +45,7 @@
 #           deutsche Satz (tests/speech_german.rs: marks und start je Zeile, bekannte Fehlschläge in
 #           tests/speech/german-known-misses.tsv); Ergebnis speech-german.tsv
 #   gpu     übrige GPU-/Pulse-Tests (engine_real, stream_real ohne bench_*, daemon_pulse_real, daemon_audio_real,
-#           audio::tests::list_sources_real); Testaudio unter $DICTATE_TEST_ROOT/audio (nicht im Repo, fehlt es,
+#           daemon_preroll_pulse including list_sources_real); Testaudio unter $DICTATE_TEST_ROOT/audio (nicht im Repo, fehlt es,
 #           scheitert der Schritt)
 #
 # Testordner DICTATE_TEST_ROOT (scripts/test-root.sh, Vorgabe ${XDG_CACHE_HOME:-$HOME/.cache}/dictate-test, auf
@@ -164,8 +164,7 @@ step_gpu() {
   local sink="dictate_check_$$"
   pactl load-module module-null-sink "sink_name=$sink" sink_properties=device.description=dictate-check >/dev/null
   DICTATE_NO_FALLBACK=1 DICTATE_TEST_SOURCE="$sink.monitor" cargo test --release --test engine_real --test stream_real --test daemon_pulse_real --test daemon_audio_real --test daemon_preroll_pulse \
-    -- --ignored --nocapture --test-threads=1 --skip bench_ &&
-    DICTATE_NO_FALLBACK=1 cargo test --release --lib audio::tests::list_sources_real -- --ignored --exact
+    -- --ignored --nocapture --test-threads=1 --skip bench_
 }
 
 # name, in der Reihenfolge, in der sie laufen (billig zuerst)
