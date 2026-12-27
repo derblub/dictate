@@ -109,7 +109,9 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   changes only its own keys, checks the result as the readers do and replaces the file in one step (mode 0600). Two windows
   at once lose nothing of each other. A lock held for more than five seconds is an error, and nothing is written.
 - A file that is a symbolic link is not written.
-- A window compares under the lock what the file holds with what it has read. What the user has not touched follows the file.
+- A tool window compares the exact file contents under the write locks before it writes either page. A file that has
+  changed since the last read, even just a comment, stops Apply. This includes a file that disappeared, was emptied
+  or can no longer be read. The window reads again and keeps pending edits. What the user has not touched follows the file.
   If both changed the same setting, nothing is written and the window asks which one holds. Provider, endpoint, key file and
   model are one setting there, so a key file never ends up next to the address of another provider.
 - `dictate-settings` without a running dictation reads the file under its lock and works its changes in by the same rules as dictation

@@ -134,6 +134,7 @@ pub struct State {
     pub lost_own: Lost,
     /// The files whose old section has an API key in the place of a model ([`file::Disk::stray_key`])
     pub stray_key: Vec<File>,
+    seen: file::Snapshot,
     loaded: bool,
     /// Field and message of the last refused save
     error: Option<(String, String)>,
@@ -163,6 +164,7 @@ impl State {
             lost: Lost::default(),
             lost_own: Lost::default(),
             stray_key: Vec::new(),
+            seen: file::Snapshot::default(),
             loaded: false,
             error: None,
             status: Status::None,
@@ -178,7 +180,15 @@ impl State {
 
     /// Reads the files again. What the user has not touched follows them, the rest stays as typed ([`Form::follow`]).
     pub fn read(&mut self) {
-        match file::load(&self.set, self.tool.file, self.own.as_deref_mut()) {
+        let loaded = file::Snapshot::read(&self.set, self.tool.file).and_then(|seen| {
+            let disk = file::load(&self.set, self.tool.file, self.own.as_deref_mut())?;
+            if !seen.matches(&self.set, self.tool.file) {
+                return Err("The settings have changed on disk meanwhile.".into());
+            }
+            self.seen = seen;
+            Ok(disk)
+        });
+        match loaded {
             Err(e) => {
                 self.unreadable = Some(e);
                 self.ai_users.clear();
@@ -277,7 +287,7 @@ impl State {
         }
         (self.error, self.status) = (None, Status::None);
         let stray = |f: File| self.stray_key.contains(&f);
-        let known = Files { ai: self.lost.known(stray(File::Ai)), own: self.lost_own.known(stray(self.tool.file)) };
+        let known = Files { seen: &self.seen, ai: self.lost.known(stray(File::Ai)), own: self.lost_own.known(stray(self.tool.file)) };
         let (written, result) = file::save(&self.set, self.tool.file, self.own.as_deref_mut(), &self.base, &self.form, known);
         // also after an error: one file may be written, and after a conflict this shows what has changed
         self.read();

@@ -38,7 +38,7 @@ fn load(set: &ConfigSet, own: File) -> Result<Disk, String> {
 }
 
 fn save(set: &ConfigSet, own: File, base: &Form, mine: &Form, known: Known) -> (Vec<File>, Result<(), SaveError>) {
-    super::save(set, own, None, base, mine, Files { ai: known, own: Known::Missing })
+    super::save(set, own, None, base, mine, Files { seen: &Snapshot::read(set, own).unwrap(), ai: known, own: Known::Missing })
 }
 
 fn set(name: &str, old: &str) -> (TestDir, ConfigSet) {
@@ -274,7 +274,15 @@ fn windows_that_save_at_once_lose_nothing() {
             s.spawn(move || {
                 let mut mine = base.clone();
                 mine.add_mode(&format!("w{i}"), "x", "");
-                save(set, File::Text, base, &mine, Known::Missing).1.unwrap();
+                // Each other writer can invalidate one snapshot. The window reloads before retrying.
+                for _ in 0..8 {
+                    match save(set, File::Text, base, &mine, Known::Missing).1 {
+                        Ok(()) => return,
+                        Err(SaveError::Conflict) => continue,
+                        Err(e) => panic!("{e:?}"),
+                    }
+                }
+                panic!("no save after all other writers finished");
             });
         }
     });

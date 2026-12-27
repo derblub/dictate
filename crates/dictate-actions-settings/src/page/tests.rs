@@ -92,6 +92,48 @@ fn the_file_holds_what_differs() {
     assert!(!said.contains("prompts") && said.contains("enabled = false"), "{said}");
 }
 
+/// Apply can arrive before the next file event, including while an editor has truncated the file.
+#[test]
+fn apply_waits_for_the_window_to_see_the_exact_file() {
+    for name in ["actions.toml", "ai.toml"] {
+        for (case, replacement) in [
+            ("empty", Some("")),
+            ("removed", None),
+            ("invalid", Some("[")),
+            ("unreadable", Some("directory")),
+            ("comment", Some("schema_version = 2\n# by hand\n")),
+        ] {
+            let (dir, mut w) = window(&format!("before-watch-{name}-{case}"), "");
+            let path = dir.join(name);
+            std::fs::write(&path, "schema_version = 2\n").unwrap();
+            w.read();
+            if name == "ai.toml" {
+                w.set_ai_timeout(9000);
+            } else {
+                w.set("timeout_ms", json!(9000));
+            }
+            std::fs::remove_file(&path).unwrap();
+            match replacement {
+                Some("directory") => std::fs::create_dir(&path).unwrap(),
+                Some(text) => std::fs::write(&path, text).unwrap(),
+                None => {}
+            }
+            assert!(matches!(w.save(), Err(e) if e.contains("changed on disk")), "{name}, {case}");
+            assert!(w.dirty());
+            match replacement {
+                Some("directory") => assert!(path.is_dir() && w.unreadable().is_some()),
+                Some(text) => assert_eq!(std::fs::read_to_string(&path).unwrap(), text),
+                None => assert!(!path.exists()),
+            }
+            if case == "comment" {
+                assert!(w.save().is_ok());
+                let saved = std::fs::read_to_string(path).unwrap();
+                assert!(saved.contains("# by hand") && saved.contains("9000"));
+            }
+        }
+    }
+}
+
 /// Somebody edits the file by hand while the window is open: another setting is taken over, the same one is a conflict, also when
 /// the window has not noticed yet. A comment stays.
 #[test]
@@ -102,6 +144,8 @@ fn a_change_by_hand_is_never_overwritten() {
     w.read();
     w.set("timeout_ms", json!(5000));
     write("max_chars = 700 # enough\n");
+    assert!(w.save().unwrap_err().contains("changed on disk"));
+    assert!(w.conflicts().is_empty() && w.dirty());
     assert!(w.save().is_ok());
     assert!(text(&dir).contains("max_chars = 700 # enough") && text(&dir).contains("timeout_ms = 5000"), "{}", text(&dir));
     w.set("max_chars", json!(900));
@@ -169,6 +213,7 @@ fn both_pages_are_saved_together() {
     std::fs::write(dir.join("actions.toml"), "schema_version = 2\nmax_chars = 700\n").unwrap();
     assert!(w.save().unwrap_err().contains("changed on disk"));
     assert_eq!(w.conflicts(), ["Longest selection"]);
+    assert!(ai(&dir).contains("timeout_ms = 9000"));
     assert!(text(&dir).contains("max_chars = 700"));
 }
 
