@@ -419,6 +419,37 @@ fn notices(h: &Harness, s: &mut Sub) -> Vec<String> {
     ev.into_iter().filter_map(|e| if let Event::Error { msg, .. } = e { Some(msg) } else { None }).collect()
 }
 
+#[test]
+fn a_broken_ai_file_leaves_local_dictation_available() {
+    let (_dir, base, set) = lost_ai();
+    let path = set.path(File::Ai).unwrap();
+    for body in ["PRIVATE = =", "schema_version = 3", "schema_version = 2\ntimeout_ms = \"PRIVATE\"", "schema_version = 2\ntimeout_ms = 5"] {
+        std::fs::write(&path, body).unwrap();
+        assert!(dictate_text::config::load(&base).is_err());
+        assert!(dictate::config::migrate::Plan::new(&base).is_err());
+        let cfg = Config::load(Some(&base)).unwrap();
+        assert!(cfg.ai.default_mode.is_empty() && cfg.ai.api_key_file.is_empty());
+        assert_eq!(cfg.profiles[0].ai_mode, "mine");
+        let h = Harness::start_at(&base);
+        h.wait_state("idle");
+        let mut s = h.subscribe();
+        s.until_state(State::Idle);
+        let first = notices(&h, &mut s);
+        assert_eq!(first.len(), 1);
+        assert!(first[0].contains("ai.toml") && !first[0].contains("PRIVATE"));
+        assert_eq!(h.req(r#"{"cmd":"set_config","config":{"threads":2}}"#)["ok"], true);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+        std::fs::write(&path, "schema_version = 2\ntimeout_ms = 4321\n").unwrap();
+        let reply = h.req(r#"{"cmd":"reload"}"#);
+        assert!(reply["ok"] == true && reply.get("ai_off").is_none());
+        assert_eq!(h.req(r#"{"cmd":"get_config"}"#)["config"]["ai"]["timeout_ms"], 4321);
+        std::fs::write(&path, body).unwrap();
+        assert!(h.req(r#"{"cmd":"reload"}"#)["ai_off"].is_string());
+    }
+    std::fs::write(set.path(File::Dictate).unwrap(), "schema_version = 2\nthreads = 999\n").unwrap();
+    assert!(Config::load(Some(&base)).is_err());
+}
+
 /// A lost `ai.toml` takes the default mode with it, so a dictation would not even ask for the correction. The daemon says why
 /// when it loads the settings and with the first dictation, after a `reload` as after a restart.
 #[test]

@@ -38,6 +38,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Local dictation remains available when `ai.toml` cannot be read or contains invalid settings. Repair the file and reload to resume rewriting.
 - "Clear history" and "Delete" tell when they fail, and the list stays. Dictation confirms the deletion only when the file is really gone, and
   says so if `history.jsonl` is a symbolic link. Neither the link nor the file behind it is touched then, also not by "Delete" and when old entries
   are trimmed: that put a regular file in place of the link, and the texts behind it stayed unnoticed. A history that cannot be read is an error and no longer an empty list.

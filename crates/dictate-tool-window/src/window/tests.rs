@@ -71,6 +71,28 @@ fn a_conflict_waits_for_the_user() {
     }
 }
 
+/// The file still matches when Apply starts. It changes while another writer holds the lock.
+#[test]
+fn apply_checks_the_contents_after_waiting_for_the_lock() {
+    let (dir, mut s) = state("under-lock", "# original\n");
+    s.form.timeout_ms = 9000;
+    let path = dir.join("ai.toml");
+    let lock = s.set.lock(File::Ai).unwrap();
+    std::thread::scope(|scope| {
+        let file = &path;
+        scope.spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            std::fs::write(file, "").unwrap();
+            drop(lock);
+        });
+        assert!(s.save().is_empty());
+    });
+    assert!(matches!(s.status, Status::Err(m) if m.contains("changed on disk")));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "");
+    assert_eq!(s.form.timeout_ms, 9000);
+    assert!(s.unreadable.is_some());
+}
+
 /// The watch has not fired yet when the user saves: the same conflict, found by the save itself.
 #[test]
 fn a_save_that_finds_a_change_shows_it() {
@@ -538,6 +560,7 @@ fn defaults_in_place_of_lost_settings_are_named() {
 fn a_window_that_has_shown_the_loss_stays_with_it() {
     let (dir, mut first) = state("lost-link", "");
     std::fs::write(dir.join("config.toml"), "[ai]\npreset = \"openai\"\nprovider = \"openai\"\nmodel = \"m\"\napi_key_file = \"/run/old\"\n").unwrap();
+    first.read();
     first.form.timeout_ms = 5000;
     assert_eq!(first.save(), [File::Ai]);
     std::fs::remove_file(dir.join("ai.toml")).unwrap();
