@@ -46,7 +46,7 @@ mod split;
 mod write;
 
 pub use split::{Applied, Planned, Undone, MANIFEST_NAME};
-pub use write::{Lock, OldLock, LOCK_WAIT};
+pub use write::{Lock, OldLock, Snapshot, LOCK_WAIT};
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -163,7 +163,8 @@ pub struct Composed {
     pub doc: Table,
     /// `[ai] model` of `text.toml`; empty = no override (only for [`Reader::Text`])
     pub text_model: String,
-    /// Why there is no AI: `ai.toml` is lost ([`ConfigSet::lost`]). [`Composed::doc`] has no section `[ai]` then.
+    /// Why there is no AI: `ai.toml` is lost ([`ConfigSet::lost`]) or dictation could not read it.
+    /// [`Composed::doc`] has no section `[ai]` then.
     pub ai_off: Option<String>,
     present: Vec<File>,
     gone: Vec<File>,
@@ -365,6 +366,16 @@ impl ConfigSet {
 
     /// [`ConfigSet::compose_with`] for several files at once.
     pub fn compose_over(&self, reader: Reader, replaced: &[(Option<File>, &str)]) -> Result<Composed, String> {
+        self.compose_inner(reader, replaced, false)
+    }
+
+    /// Only a local dictation load may continue without a readable AI file. In particular, keep the checks
+    /// for migration and for provider requests (`ai_users`) strict.
+    pub fn for_dictation(&self, replacement: Option<(Option<File>, &str)>) -> Result<Composed, String> {
+        self.compose_inner(Reader::Dictation, replacement.as_slice(), true)
+    }
+
+    fn compose_inner(&self, reader: Reader, replaced: &[(Option<File>, &str)], local_fallback: bool) -> Result<Composed, String> {
         let text_of = |f: Option<File>| replaced.iter().find(|(r, _)| *r == f).map(|(_, text)| *text);
         let present: Vec<File> = File::ALL.into_iter().filter(|f| self.has(*f) || text_of(Some(*f)).is_some()).collect();
         let has = |f: File| present.contains(&f);
@@ -425,7 +436,15 @@ impl ConfigSet {
         }
         for (f, v) in &mut sections {
             if has(*f) {
-                *v = new(*f)?.map(|mut t| {
+                let section = match new(*f) {
+                    Err(_) if local_fallback && *f == File::Ai => {
+                        // Never substitute the old provider. Tools and migration still require a valid file.
+                        out.ai_off = Some("AI is off because ai.toml could not be read. Check the file".into());
+                        None
+                    }
+                    other => other?,
+                };
+                *v = section.map(|mut t| {
                     if *f == File::Actions {
                         switch = t.remove("enabled");
                     }

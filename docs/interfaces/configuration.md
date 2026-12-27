@@ -36,6 +36,10 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   replaces a selection, stands in this file. A `dictate.toml` made by hand counts from the first save by dictation on.
 - A first write that is interrupted before the file is there leaves a different note in the lock file. The programs treat the file as lost, and the message says that
   its writing was interrupted; the old section still holds every setting, so nothing is gone.
+- If the separate `ai.toml` cannot be read or fails validation, dictation ignores that entire file and sets `ai_off`.
+  It keeps the local text even for profiles that name a mode. A successful reload after repair clears the notice.
+  The tools still validate their input and migration still validates the complete configuration. An invalid legacy
+  file or a bad dictation field still stops the load.
 - Dictation loses its default mode with `ai.toml`, so without a notice it would only stop correcting. With AI switched on it says
   why AI is off when it reads the files (in its log, after a `reload` also as an `error` event) and once with the first
   dictation, whose text comes as dictated. `get_config` and `reload` answer with the reason in `ai_off`, which is
@@ -105,7 +109,9 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   changes only its own keys, checks the result as the readers do and replaces the file in one step (mode 0600). Two windows
   at once lose nothing of each other. A lock held for more than five seconds is an error, and nothing is written.
 - A file that is a symbolic link is not written.
-- A window compares under the lock what the file holds with what it has read. What the user has not touched follows the file.
+- A tool window compares the exact file contents under the write locks before it writes either page. A file that has
+  changed since the last read, even just a comment, stops Apply. This includes a file that disappeared, was emptied
+  or can no longer be read. The window reads again and keeps pending edits. What the user has not touched follows the file.
   If both changed the same setting, nothing is written and the window asks which one holds. Provider, endpoint, key file and
   model are one setting there, so a key file never ends up next to the address of another provider.
 - Without a running service, `dictate-settings` starts the copy of `dictate` next to it to read and save under the same locks

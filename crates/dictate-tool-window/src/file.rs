@@ -175,9 +175,11 @@ impl Known {
     }
 }
 
+pub use dictate_config_files::Snapshot;
+
 /// What the window knows about the two files that it writes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Files {
+pub struct Files<'a> {
+    pub seen: &'a Snapshot,
     pub ai: Known,
     pub own: Known,
 }
@@ -187,7 +189,14 @@ pub struct Files {
 ///
 /// With [`Known::Lost`] all of `mine` goes into a new file, and nothing out of the old section. A loss that the user does not
 /// know of yet is a conflict: somebody may have deleted the file on purpose.
-pub fn save(set: &ConfigSet, own: File, page: Option<&mut (dyn Own + 'static)>, base: &Form, mine: &Form, known: Files) -> (Vec<File>, Result<(), SaveError>) {
+pub fn save(
+    set: &ConfigSet,
+    own: File,
+    page: Option<&mut (dyn Own + 'static)>,
+    base: &Form,
+    mine: &Form,
+    known: Files<'_>,
+) -> (Vec<File>, Result<(), SaveError>) {
     let mut written = Vec::new();
     let mut base = base.clone();
     // a new file starts with the defaults
@@ -210,7 +219,7 @@ fn save_into(
     page: Option<&mut (dyn Own + 'static)>,
     base: &Form,
     mine: &Form,
-    known: Files,
+    known: Files<'_>,
     written: &mut Vec<File>,
 ) -> Result<(), SaveError> {
     mine.check(base).map_err(|e| SaveError::Field(e.field, e.msg))?;
@@ -226,17 +235,28 @@ fn save_into(
         let e = mine.check_hidden_address().and_then(|()| mine.check_key_file());
         e.map_err(|e| SaveError::Field(e.field, e.msg))?;
     }
-    if !changes.is_empty() || known.ai.is_written() && !(new_ai && left) {
+    let write_shared = !changes.is_empty() || known.ai.is_written() && !(new_ai && left);
+    let write_tool = !own_changes.is_empty() || known.own.is_written();
+    // Take locks in the same order as migration. Check both inputs before the first write, even if a
+    // change would disappear on parsing (an empty document, or a comment). The watch may still be pending.
+    let changed = |e| if known.seen.matches(set, own) { SaveError::Other(e) } else { SaveError::Conflict };
+    let _old = set.lock_old().map_err(changed)?;
+    let shared = write_shared.then(|| set.lock(File::Ai)).transpose().map_err(changed)?;
+    let tool = write_tool.then(|| set.lock(own)).transpose().map_err(changed)?;
+    if !known.seen.matches(set, own) {
+        return Err(SaveError::Conflict);
+    }
+    if let Some(lock) = shared.as_ref() {
         let mut stop = None;
         let change = |doc: &mut DocumentMut| {
             start(set, File::Ai, known.ai, doc, &mut stop)?;
             write_ai(doc, !set.has(File::Ai), base, mine, &mut stop)
         };
-        let r = set.update(File::Ai, change, check_ai);
+        let r = set.update_locked(File::Ai, lock, change, check_ai);
         finish(r, stop)?;
         written.push(File::Ai);
     }
-    if !own_changes.is_empty() || known.own.is_written() {
+    if let Some(lock) = tool.as_ref() {
         let mut stop = None;
         let defaults = page.as_ref().map(|p| p.defaults()).unwrap_or_default();
         // what the program would read if its file held `text`
@@ -269,7 +289,7 @@ fn save_into(
             Ok(())
         };
         let check = |text: &str| set.compose_with(reader_of(own), Some((Some(own), text))).and_then(|_| read(text)).map(drop);
-        let r = set.update(own, change, check);
+        let r = set.update_locked(own, lock, change, check);
         finish(r, stop)?;
         written.push(own);
     }

@@ -54,7 +54,7 @@ pub mod migrate;
 pub mod window;
 
 pub use dictate_config_files::{ConfigSet, AI_OFF};
-use dictate_config_files::{File, Lock, OldLock, Reader, SCHEMA_VERSION, SECTIONS};
+use dictate_config_files::{File, Lock, OldLock, SCHEMA_VERSION, SECTIONS};
 
 /// Version des Konfigurationsschemas (`get_config` meldet sie).
 pub const SCHEMA: u32 = 2;
@@ -884,10 +884,18 @@ impl Config {
             };
         }
         let own = set.has(File::Dictate).then_some(File::Dictate);
-        let mut composed = set.compose_with(Reader::Dictation, text.map(|t| (own, t))).map_err(anyhow::Error::msg)?;
+        let mut composed = set.for_dictation(text.map(|t| (own, t))).map_err(anyhow::Error::msg)?;
         // the window of a tool may remove a mode that a profile still names: dictation goes on, and an AI call with that mode
         // answers that it is unknown
         let elsewhere = composed.has(File::Ai) || composed.ai_off.is_some();
+        if let Some(section) = composed.doc.get("ai").filter(|_| composed.has(File::Ai)) {
+            // Check the separate section in isolation. A bad dictation setting must still stop the load.
+            let ai = serde_json::to_value(section)?;
+            if dictate_ai_config::ai_section(Some(ai), &|key| composed.line_of(key)).is_err() {
+                composed.doc.remove("ai");
+                composed.ai_off = Some("AI is off because ai.toml contains invalid settings. Correct the file".into());
+            }
+        }
         let mut config = Config::from_table(std::mem::take(&mut composed.doc), &|_| elsewhere, &|key| composed.line_of(key)).map_err(|e| {
             let home = e.downcast_ref::<ConfigError>().map_or_else(|| set.dictation_file(), |c| set.home_of(&c.field));
             e.context(format!("parsing {}", home.display()))

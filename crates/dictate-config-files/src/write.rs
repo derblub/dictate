@@ -57,6 +57,36 @@ fn begun(file: File) -> String {
     format!("dictate has begun to write {} next to this file.\n", file.name())
 }
 
+/// The exact input of the window, including comments and the difference between absent and empty.
+/// Do not derive Debug. These texts can hold private values.
+#[derive(Default, PartialEq, Eq)]
+pub struct Snapshot {
+    ai: Option<String>,
+    own: Option<String>,
+    old: Option<String>,
+}
+
+impl Snapshot {
+    pub fn read(set: &ConfigSet, own: File) -> Result<Self, String> {
+        let ai = set.read(File::Ai)?;
+        let tool = set.read(own)?;
+        let old = if ai.is_none() || tool.is_none() && own.section().is_some() {
+            match std::fs::read_to_string(set.base()) {
+                Ok(text) => Some(text),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(format!("reading {}: {e}", set.base().display())),
+            }
+        } else {
+            None
+        };
+        Ok(Self { ai, own: tool, old })
+    }
+
+    pub fn matches(&self, set: &ConfigSet, own: File) -> bool {
+        Self::read(set, own).is_ok_and(|now| *self == now)
+    }
+}
+
 /// The lock on one file, held until it drops (or the process ends). The lock file `<name>.lock` stays: removing it would
 /// let two writers hold locks on two different files of the same name. It is empty until the file is written for the first
 /// time ([`written`]).
@@ -319,6 +349,18 @@ impl ConfigSet {
         check: impl FnOnce(&str) -> Result<(), String>,
     ) -> Result<(), String> {
         let lock = self.lock(file)?;
+        self.update_locked(file, &lock, change, check)
+    }
+
+    /// Like [`Self::update`] with the lock of `file` already held. A window editing two files can check both
+    /// under their locks before writing either of them.
+    pub fn update_locked(
+        &self,
+        file: File,
+        lock: &Lock,
+        change: impl FnOnce(&mut DocumentMut) -> Result<(), String>,
+        check: impl FnOnce(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
         let before = self.read(file)?;
         let text = match &before {
             Some(t) => t.clone(),
@@ -337,7 +379,7 @@ impl ConfigSet {
         if before.as_deref() == Some(after.as_str()) && lock.marked(file).unwrap_or(false) {
             return Ok(());
         }
-        self.write(file, &after, &lock)
+        self.write(file, &after, lock)
     }
 }
 

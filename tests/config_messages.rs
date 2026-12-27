@@ -713,7 +713,8 @@ fn an_unknown_setting_is_named_by_its_section_and_line() {
     check(None, "[actions.prompts]\nexplan = \"a\"\n", 2, "actions.prompts: unknown action (line 2), did you mean `explain`?");
     // the new files have another shape
     check(Some(File::Dictate), "schema_version = 2\n[typing]\ndelay = 1\n", 1, "typing: unknown setting (line 3), did you mean `delay_ms`?");
-    check(Some(File::Ai), "schema_version = 2\nmodle = \"m\"\n", 5, "ai: unknown setting (line 2), did you mean `model`?");
+    // Dictation reports ai_off instead of refusing the whole configuration.
+    check(Some(File::Ai), "schema_version = 2\nmodle = \"m\"\n", 4, "ai: unknown setting (line 2), did you mean `model`?");
     check(Some(File::Actions), "schema_version = 2\n\n\nsecret = \"block\"\n", 1, "actions: unknown setting (line 4), did you mean `secrets`?");
     check(Some(File::Palette), "schema_version = 2\nfrequency = true\n", 1, "palette: unknown setting (line 2), did you mean `frecency`?");
     check(
