@@ -2057,7 +2057,7 @@ mod tests {
         assert_eq!(expand_tilde("~/a/b"), home.join("a/b"));
         assert_eq!(expand_tilde("/abs"), PathBuf::from("/abs"));
         let c = Config::default();
-        assert!(c.model_path().starts_with(&home));
+        assert!(c.model_path().starts_with(models_dir()));
     }
 
     #[test]

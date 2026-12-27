@@ -151,7 +151,9 @@ img = Image.open(sys.argv[1]).convert("RGB")
 s, ox, oy = float(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
 ar, ag, ab = (int(sys.argv[5][i:i + 2], 16) for i in (0, 2, 4))
 lum = lambda p: 0.3 * p[0] + 0.59 * p[1] + 0.11 * p[2]
-inside = img.getpixel((round(ox * s), round(oy * s)))
+# Sample a 3x3 patch left of the pointer hotspot after click-through.
+cx, cy = round(ox * s) - 6, round(oy * s)
+inside = sorted(lum(img.getpixel((cx + dx, cy + dy))) for dx in (-1, 0, 1) for dy in (-1, 0, 1))[4]
 outside = img.getpixel((round(ox * s), round(300 * s)))
 teal = 0
 for y in range(round((oy - 60) * s), round((oy + 35) * s)):
@@ -160,7 +162,7 @@ for y in range(round((oy - 60) * s), round((oy + 35) * s)):
         if abs(r - ar) < 30 and abs(g - ag) < 30 and abs(b - ab) < 30:
             teal += 1
 print(f"inside={inside} outside={outside} accent_px={teal}")
-sys.exit(0 if lum(inside) < 110 and lum(outside) > 150 and teal > 20 else 1)
+sys.exit(0 if inside < 110 and lum(outside) > 150 and teal > 20 else 1)
 PY
 }
 
