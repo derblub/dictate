@@ -23,6 +23,7 @@
 #           Cargo.lock und Toolchain (scripts/third-party-licenses.py --check); offline, ohne Build, unter 2 s
 #   clippy  cargo clippy --release --all-targets, Warnungen sind Fehler (alle Mitglieder des Workspace, `default-members`)
 #   unit    cargo test --release (Mock-Tests, ohne ignorierte; alle Mitglieder des Workspace)
+#   startup Real services and settings windows one at a time, then dictation and overlay alone in nested niri
 #   wayland dictate-ui im verschachtelten niri (kopfloses sway, pixman) gegen einen Mock-Daemon: Overlay ohne Fokus und
 #           klick-durch, Kürzel aus niri/dictate-binds.kdl, Halten/Loslassen, Rückfall Umschalten, Abbruch; Textausgabe
 #           über Eingabemethode, virtuelle Tastatur und Zwischenablage in GTK, Alacritty und xterm (XWayland);
@@ -68,7 +69,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" CARGO_TERM_COLOR=never
-# GUI-Programme nie auf dem echten Desktop öffnen: die Schritte wayland und gui starten sie nur im verschachtelten
+# GUI-Programme nie auf dem echten Desktop öffnen: die Schritte startup, wayland und gui starten sie nur im verschachtelten
 # niri (tests/wayland/nested/harness.sh). Die echte Sitzung darum hier schon entfernen; ein Programm ohne eigenes
 # Display findet so keins statt das echte (am 20.11. öffnete der damalige Schritt xephyr dictate-settings auf dem
 # echten Desktop)
@@ -79,12 +80,17 @@ source "$ROOT/scripts/test-root.sh"
 SKIP=77
 
 need() { command -v "$1" >/dev/null || { echo "FAILED: $1 is not installed (needed by this step)." >&2; return 1; }; }
-# Gemeinsam für wayland und gui: Programme des Harness und der Injektor (eigener Workspace)
-need_nested() {
-  need sway && need niri && need grim && need xkbcli && need python3 || return 1
-  python3 -c 'import PIL' || { echo "FAILED: python-pillow is needed (screenshots)"; return 1; }
+# The nested session and the input injector (separate workspace).
+need_session() {
+  need sway && need niri && need xkbcli && need python3 || return 1
   cargo build --locked --manifest-path tests/wayland/nested/Cargo.toml &&
     cargo test --locked --manifest-path tests/wayland/nested/Cargo.toml # Wächter (src/guard.rs)
+}
+
+need_nested() {
+  need grim || return 1
+  python3 -c 'import PIL' || { echo "FAILED: python-pillow is needed (screenshots)"; return 1; }
+  need_session
 }
 
 step_fmt() { cargo fmt --all --check -- --color never; }
@@ -102,6 +108,14 @@ step_clippy() { cargo clippy --release --all-targets -- -D warnings; }
 # Socket paths of dictate-text, dictate-actions, dictate-palette and dictate-diagnose that do not exist: no test daemon reaches the programs of the session, whose units may be
 # installed on this machine (review of block 8, N7); tests that need the program start their own on a socket of their own
 step_unit() { DICTATE_TEXT_SOCKET="$RUN/no-dictate-text.sock" DICTATE_ACTIONS_SOCKET="$RUN/no-dictate-actions.sock" DICTATE_PALETTE_SOCKET="$RUN/no-dictate-palette.sock" DICTATE_DIAGNOSE_SOCKET="$RUN/no-dictate-diagnose.sock" cargo test --release; }
+step_startup() {
+  python3 -c 'from gi.repository import Gio, GLib' || { echo "FAILED: python-gobject is needed (fake logind)"; return 1; }
+  need_session || return 1
+  cargo build --release --bin dictate --bin dictate-ui --bin dictate-text --bin dictate-text-settings \
+    --bin dictate-actions --bin dictate-actions-settings --bin dictate-palette --bin dictate-palette-settings \
+    --bin dictate-diagnose --bin dictate-diagnose-settings &&
+    tests/wayland/startup.sh
+}
 step_wayland() {
   need_nested || return 1
   python3 -c 'import gi; gi.require_version("Gtk", "4.0"); from gi.repository import Gtk' ||
@@ -155,7 +169,7 @@ step_gpu() {
 }
 
 # name, in der Reihenfolge, in der sie laufen (billig zuerst)
-steps=(fmt xref deps recorder licenses clippy unit wayland gui speech gpu)
+steps=(fmt xref deps recorder licenses clippy unit startup wayland gui speech gpu)
 # Schritte ohne gemeinsame Sperre (je unter etwa 2 s, kein Build)
 cheap_steps=" fmt xref deps recorder licenses "
 

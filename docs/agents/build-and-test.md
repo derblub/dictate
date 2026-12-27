@@ -6,7 +6,7 @@ Bau und Hitze), unverändert verschoben.
 ## Bauen und installieren
 
 ```bash
-scripts/check.sh --list        # Prüfschritte: fmt xref deps recorder licenses clippy unit wayland gui speech gpu (billig zuerst)
+scripts/check.sh --list        # Prüfschritte: fmt xref deps recorder licenses clippy unit startup wayland gui speech gpu (billig zuerst)
 scripts/check.sh --only fmt,clippy,unit   # nur betroffene Schritte; ohne --only alles, Abbruch beim ersten Fehler
 cargo build --release          # Toolchain 1.95.0 über rust-toolchain.toml (eframe 0.37); Default-Toolchain 1.91 bleibt
 scripts/install.sh             # (--cpu, --cuda --onnx; --dry-run zeigt die Befehle) installiert alle sechzehn Programme nach ~/.cargo/bin
@@ -53,8 +53,11 @@ die Schritte laufen, die ihre Änderung berührt; die volle Suite (ca. 25 min, g
 | Android-Werkzeug `android/testrecorder/` (nicht in `check.sh` und CI: kein Android-SDK dort) | `./gradlew testDebugUnitTest lintDebug assembleDebug` unter dem Host-Lock (README dort); bei `gradlew` auch `unit` (Lizenzkopf-Ausnahme) |
 | Download des fp32-Encoders (`crates/dictate-model-download/`, `crates/dictate-models/src/upgrade_status.rs`, `src/daemon/encoder.rs`) | `fmt,deps,clippy,unit`, dazu mit `--no-default-features --features onnx`: `cargo clippy --release --all-targets …` und `cargo test --release … -p dictate -p dictate-models -p dictate-model-download` (ohne `onnx` fehlt `encoder.rs`; CI-Job `onnx`) |
 | Units (`systemd/*.service`) und alles, was `dictate-diagnose` oder `dictate-ui` als Kindprozess startet (Katalog der Diagnose, Kurzläufer der Palette) | `tests/systemd/probe.py dictate`, `tests/systemd/probe.py dictate-ui`, `tests/systemd/probe.py dictate-model-download`, `tests/systemd/restart_loop.py`, `tests/systemd/run_folder.py`, `tests/systemd/model_download.py` (vorher `cargo build -p dictate-model-download --no-default-features --features onnx`), `tests/systemd/programs.py` (je unter 1 min, lesend, nicht in `check.sh`: sie brauchen den User-Manager), `systemd-analyze --user security --offline=yes systemd/<unit>.service`; bei `dictate-ui.service` dazu `DICTATE_UI_UNDER_UNIT=1 tests/wayland/run.sh`, bei `dictate.service` die GPU-Tests über `tests/systemd/under-unit.py dictate -- <Test-Binary> --ignored …` |
+| Independent startup (phase 1, block 14). Each tool service answers on its own socket. Each settings window opens alone. Then the real daemon and overlay connect with no tool service. Nested niri, fresh empty homes, private buses, fake logind and fake keys. No recording or model inference. | `startup` (tests/wayland/startup.sh) |
 | Wayland-Oberfläche und Textausgabe (`crates/dictate-ui/`, `niri/dictate-binds.kdl`; die KDL auch `gui`, dort prüft `tests/gui/lib.sh` das Schweben von `dictate-settings`). `wayland` = `tests/wayland/run.sh` mit `output.sh`, `actions.sh`, `diagnose.sh` (Diagnose-Panel, Boot-Hinweis), `palette.sh` (Befehlspalette gegen Mock und Fake-Programme, P1–P27), `lock.sh`, `scope.sh` (die Unit des Repos in einem eigenen User-Manager, `unit.sh`; dort läuft auch der Absturz aus `actions.sh`, 26d: Scopes der Panels, Absturz, Sperre, Kürzel, Abmelden), `logout.sh` (P28, beendet das verschachtelte niri, darum zuletzt) | `fmt,clippy,unit,wayland` (gezielt statt `unit`: `cargo test --release -p dictate-ui` (Binary **und** Bibliothek, 2 s), bei `crates/dictate-ui/src/pal_*`/`cmdpal*` auch `--test palette_ui_mirror` (Hauptpaket, braucht beide Seiten); nur die Bibliothek ließ `sources_stay_apart` vier Commits lang rot) |
 
+- Run `startup` locally under the host build lock. The remote build container denied execution of `sway`
+  (exit 126, `Operation not permitted`) before it could create its IPC socket.
 - **Testsatz:** `tests/speech/testset.tsv`, Aufnahmen des Users unter `$DICTATE_TEST_ROOT/audio/testset/<id>.wav`
   (nur er nimmt auf: `scripts/record-testset.sh` braucht ein Terminal). Schwellen und harte Prüfungen in
   `tests/speech/thresholds.tsv`, nur nach absichtlicher Änderung neu ableiten (Regel steht dort), nie zum Grünmachen.
