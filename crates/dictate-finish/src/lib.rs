@@ -249,9 +249,12 @@ fn number_mode(opts: &FinishOptions, lang: Lang) -> Option<numbers::Mode> {
 fn stage_keys(replacements: &BTreeMap<String, String>, mode: Option<numbers::Mode>, lang: Lang) -> Vec<(String, &String)> {
     let mut added = Vec::new();
     for (k, v) in replacements {
+        // The matcher treats every whitespace run as a single separator. Use the
+        // same form for aliases, including when number formatting is disabled.
+        let normalized = k.split_whitespace().collect::<Vec<_>>().join(" ");
         let numbered: String = match mode {
-            Some(mode) => numbers::rewrite(k, lang.region, mode, rules::Rules::default()).chars().filter(|&c| c != KEEP).collect(),
-            None => k.clone(),
+            Some(mode) => numbers::rewrite(&normalized, lang.region, mode, rules::Rules::default()).chars().filter(|&c| c != KEEP).collect(),
+            None => normalized,
         };
         let written: String = spelling::vocabulary_form(&numbered, lang).chars().filter(|&c| c != KEEP).collect();
         if written != *k && !replacements.contains_key(&written) {
@@ -439,6 +442,16 @@ mod tests {
         // Without commands a mark the stage wrote stays, nothing else is touched
         let numbers_only = options(&replacements, false, "de");
         assert_eq!(process(&numbers_only, "  am zweiten Mai  ", None, None, None).text, "am 2. Mai");
+    }
+
+    #[test]
+    fn saint_alias_normalizes_whitespace_without_number_formatting() {
+        for key in ["st  gallen", "st\tgallen", "st\u{00a0} gallen"] {
+            let replacements = BTreeMap::from([(key.to_owned(), "SG".to_owned())]);
+            let mut opts = options(&replacements, false, "de");
+            opts.format_numbers = false;
+            assert_eq!(process(&opts, "St Gallen", None, None, None).text, "SG");
+        }
     }
 
     #[test]
