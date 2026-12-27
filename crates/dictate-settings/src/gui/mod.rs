@@ -605,6 +605,10 @@ impl App {
         }
         self.errors.clear();
         self.status = Status::None;
+        if !self.edited.vocabulary.duplicate_rows().is_empty() {
+            self.fail("Use each search text only once.".into(), Some("vocabulary.replacements".into()));
+            return;
+        }
         let unreadable = self.unreadable.take().is_some();
         if self.online {
             self.applying = true;
@@ -1920,6 +1924,25 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn regression_duplicate_rows_survive_apply() {
+        let dir = TestDir::new("duplicate-replacements");
+        for online in [false, true] {
+            let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::General);
+            app.config_path = dir.join("config.toml");
+            let text = "[vocabulary.replacements]\nalias = \"Alpha\"\n";
+            std::fs::write(&app.config_path, text).unwrap();
+            app.on_connected(false);
+            app.online = online;
+            app.edited.vocabulary.replacements.push(("alias".into(), "Beta".into()));
+            app.apply();
+            assert!(app.err("vocabulary.replacements").is_some());
+            assert_eq!(app.edited.vocabulary.replacements.len(), 2);
+            assert!(!app.applying);
+            assert_eq!(std::fs::read_to_string(&app.config_path).unwrap(), text);
+        }
     }
 
     /// A replacement without a search text is refused as any other empty entry, with and without a daemon, and nothing is saved.

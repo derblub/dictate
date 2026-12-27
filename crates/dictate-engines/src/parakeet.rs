@@ -279,11 +279,14 @@ impl Vocab {
             entries.push((tok, id));
         }
         ensure!(!entries.is_empty(), "vocab.txt is empty");
-        let size = entries.iter().map(|e| e.1).max().unwrap_or(0) + 1;
-        ensure!(size == entries.len() && size < 1 << 20, "vocab.txt: ids are not 0..{} without gaps", entries.len());
+        let size = entries.len();
+        ensure!(size < 1 << 20, "vocab.txt: too many entries");
+        let mut seen = vec![false; size];
         let mut pieces = vec![String::new(); size];
         let mut blank = None;
         for (tok, id) in entries {
+            ensure!(id < size && !seen[id], "vocab.txt: ids must cover 0..{size} exactly once");
+            seen[id] = true;
             if tok == "<blk>" {
                 blank = Some(id);
             } else if !(tok.starts_with('<') && tok.ends_with('>') && tok.len() > 2) {
@@ -908,5 +911,10 @@ mod tests {
         ] {
             assert!(!is_ort_model_file_error(code), "{code:?}");
         }
+    }
+
+    #[test]
+    fn regression_duplicate_id_hiding_a_gap() {
+        assert!(Vocab::parse("a 0\nb 0\n<blk> 2\n").is_err());
     }
 }

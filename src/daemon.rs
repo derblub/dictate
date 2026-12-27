@@ -748,7 +748,8 @@ fn model_fingerprint(path: &Path) -> ModelFingerprint {
         let mut entries = Vec::new();
         if let Ok(rd) = std::fs::read_dir(path) {
             for entry in rd.flatten() {
-                if let Ok(m) = entry.metadata() {
+                // The model loader follows links in custom model directories.
+                if let Ok(m) = std::fs::metadata(entry.path()) {
                     entries.push((entry.file_name(), m.len(), m.modified().ok()));
                 }
             }
@@ -1005,7 +1006,9 @@ impl Worker {
                         }
                     }
                 }
-                GlobalLoad::Failed { msg: format!("cannot load model: {e:#}"), model_missing: false, status: None, gpu_failure_update: None }
+                let msg = format!("cannot load model: {e:#}");
+                let status = res.status.map(|plan| crate::engine::EngineStatus { engine: "Unavailable".into(), fallback: false, reason: msg.clone(), ..plan });
+                GlobalLoad::Failed { msg, model_missing: false, status, gpu_failure_update: None }
             }
         }
     }
@@ -2132,7 +2135,11 @@ impl Core {
                 // If a startup/runtime CUDA-unavailable status was recorded without Parakeet,
                 // installing Parakeet on disk lets live resolution supersede it without a restart.
                 // Keep non-CUDA load failures (e.g. corrupt ModelFileError) visible until reload.
-                (Some(rt), Some(live)) if rt.engine == "Unavailable" && rt.cuda_unavailable && live.engine != "Unavailable" => Some(live.clone()),
+                // A missing fallback names the configured Whisper model. If the fallback itself
+                // failed to load, its files being present is no evidence of recovery.
+                (Some(rt), Some(live)) if rt.engine == "Unavailable" && rt.cuda_unavailable && live.engine != "Unavailable" && rt.model != live.model => {
+                    Some(live.clone())
+                }
                 (Some(rt), _) => Some(rt.clone()),
                 (None, live) => live.clone(),
             }
@@ -2152,6 +2159,10 @@ impl Core {
             data["ai_off"] = json!(why);
         }
         if let Some(status) = engine_status {
+            if status.engine == "Unavailable" && res.problem.is_none() {
+                data["model_ready"] = json!(false);
+                data["model_hint"] = json!("Speech model could not be loaded");
+            }
             data["engine"] = json!(status);
             #[cfg(feature = "onnx")]
             if status.engine == "Parakeet (CPU)" {
@@ -3975,5 +3986,18 @@ mod tests {
         assert_eq!(super::gpu_retry_delay(base, 4), Duration::from_secs(480));
         assert_eq!(super::gpu_retry_delay(base, 5), Duration::from_secs(600));
         assert_eq!(super::gpu_retry_delay(base, 20), Duration::from_secs(600));
+    }
+
+    #[test]
+    fn regression_linked_vocabulary_repair_changes_fingerprint() {
+        let dir = crate::test_dir::TestDir::new("linked-vocab");
+        let model = dir.join("model");
+        let file = dir.join("words");
+        std::fs::create_dir(&model).unwrap();
+        std::fs::write(&file, "bad").unwrap();
+        std::os::unix::fs::symlink(&file, model.join("vocab.txt")).unwrap();
+        let before = super::model_fingerprint(&model);
+        std::fs::write(&file, "fixed").unwrap();
+        assert_ne!(before, super::model_fingerprint(&model));
     }
 }

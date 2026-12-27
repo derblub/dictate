@@ -131,6 +131,20 @@ pub struct Vocabulary {
     pub replacements: Vec<(String, String)>,
 }
 
+impl Vocabulary {
+    /// Preserve both rows before converting the editable list to an object.
+    pub fn duplicate_rows(&self) -> std::collections::BTreeSet<usize> {
+        let mut first = std::collections::BTreeMap::new();
+        let mut duplicates = std::collections::BTreeSet::new();
+        for (i, (key, _)) in self.replacements.iter().enumerate() {
+            if let Some(other) = first.insert(key.trim(), i) {
+                duplicates.extend([other, i]);
+            }
+        }
+        duplicates
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Profile {
