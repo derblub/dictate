@@ -39,14 +39,14 @@ use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
 /// Nachricht an den Hauptthread
 pub enum Msg {
     Event(Event),
-    /// Verbindung zum Daemon steht (`subscribe` gesendet)
-    Connected,
     Disconnected,
     /// `max_listen_s` des Daemons
     Limit(u64),
@@ -56,6 +56,7 @@ pub enum Msg {
     OutputDone {
         id: u64,
         done: crate::output::Done,
+        written_window: Option<u64>,
         /// Something of the job was sent to the window ([`crate::output`], `began`)
         began: bool,
     },
@@ -132,11 +133,36 @@ fn with_app(c: DaemonCmd) -> Request {
     }
 }
 
-fn window_capture(sock: &Path, cmd: DaemonCmd) -> anyhow::Result<Option<Reply>> {
-    let Some(mut s) = connect(sock)? else { return Ok(None) };
+/// A separate command connection can reach a restarted service before its event stream is ready.
+/// Wake the listener on demand, but never start a delayed recording once the shortcut has been released.
+pub struct Subscription {
+    peer: Arc<AtomicU32>,
+    listener: std::thread::Thread,
+}
+
+impl Subscription {
+    fn connect(&self, sock: &Path) -> anyhow::Result<Option<UnixStream>> {
+        let pid = self.peer.load(Ordering::Acquire);
+        if pid != 0 {
+            let Some(s) = connect(sock)? else { return Ok(None) };
+            if dictate_socket::peer_pid(&s)? == pid && self.peer.load(Ordering::Acquire) == pid {
+                return Ok(Some(s));
+            }
+        }
+        self.listener.unpark();
+        anyhow::bail!("Reconnecting to the dictation service. Try again in a moment.")
+    }
+}
+
+fn capture(sock: &Path, cmd: DaemonCmd, target: Target, events: &Subscription) -> anyhow::Result<Option<Reply>> {
+    let Some(mut s) = events.connect(sock)? else { return Ok(None) };
+    if target == Target::Palette {
+        return request_on(&mut s, &Request::PaletteVoice { toggle: cmd == DaemonCmd::Toggle, app: None }).map(Some);
+    }
     let reply = request_on(&mut s, &Request::WindowCapture { toggle: cmd == DaemonCmd::Toggle })?;
     if reply.error.as_deref().is_some_and(|err| matches!(err, "unknown command: window_start" | "unknown command: window_toggle")) {
-        return request(sock, &with_app(cmd));
+        let Some(mut legacy) = events.connect(sock)? else { return Ok(None) };
+        return request_on(&mut legacy, &with_app(cmd)).map(Some);
     }
     if reply.ok && reply.extra.get("focus_pending").and_then(|v| v.as_bool()) == Some(true) {
         // Keep Stop/Cancel on the command thread even while niri is answering.
@@ -203,7 +229,7 @@ pub struct Commander {
 }
 
 impl Commander {
-    pub fn spawn(sock: PathBuf, back: async_channel::Sender<Msg>) -> Commander {
+    pub fn spawn(sock: PathBuf, back: async_channel::Sender<Msg>, events: Subscription) -> Commander {
         let (tx, rx) = std::sync::mpsc::channel::<(DaemonCmd, Target, u64)>();
         std::thread::Builder::new()
             .name("daemon-cmd".into())
@@ -216,11 +242,8 @@ impl Commander {
                     if matches!(c, DaemonCmd::Start | DaemonCmd::Toggle) {
                         debug!(target: "dictate_capture", stage = "ui_daemon_request", seq);
                     }
-                    let result = match (c, target) {
-                        (DaemonCmd::Start | DaemonCmd::Toggle, Target::Palette) => {
-                            request(&sock, &Request::PaletteVoice { toggle: c == DaemonCmd::Toggle, app: None })
-                        }
-                        (DaemonCmd::Start | DaemonCmd::Toggle, Target::Window) => window_capture(&sock, c),
+                    let result = match c {
+                        DaemonCmd::Start | DaemonCmd::Toggle => capture(&sock, c, target, &events),
                         _ => request(&sock, &daemon_request(c)),
                     };
                     let (msg, model_missing, profile) = match result {
@@ -268,8 +291,10 @@ impl Commander {
 
 /// Events des Daemons: verbinden, `subscribe`, Zeilen lesen; bei Verbindungsende neu mit Wartezeit 1 s bis 30 s
 /// (wie `start_listener` in `init.lua`)
-pub fn spawn_listener(sock: PathBuf, tx: async_channel::Sender<Msg>) {
-    std::thread::Builder::new()
+pub fn spawn_listener(sock: PathBuf, tx: async_channel::Sender<Msg>) -> Subscription {
+    let peer = Arc::new(AtomicU32::new(0));
+    let subscribed = peer.clone();
+    let worker = std::thread::Builder::new()
         .name("daemon-events".into())
         .spawn(move || {
             let mut backoff = Duration::from_secs(1);
@@ -280,17 +305,19 @@ pub fn spawn_listener(sock: PathBuf, tx: async_channel::Sender<Msg>) {
                     Ok(Some(mut s)) => {
                         send_config(&sock, &tx);
                         if writeln!(s, "{}", Request::Subscribe.to_line()).is_ok() {
-                            info!("connected to the daemon at {}", sock.display());
-                            up = true;
-                            if tx.send_blocking(Msg::Connected).is_err() {
-                                return;
-                            }
+                            let pid = dictate_socket::peer_pid(&s).unwrap_or_default();
                             for line in BufReader::new(s).lines() {
                                 let Ok(line) = line else { break };
                                 // Antwortzeile auf `subscribe` und unbekannte Zeilen überspringen
                                 let Ok(ev) = serde_json::from_str::<Event>(&line) else { continue };
                                 // `terminals` kommt beim Abonnieren und nach jeder Änderung der Config: dann auch die
                                 // Einstellungen der Ausgabe neu holen
+                                // The initial state, not the write of the request, confirms registration.
+                                if !up && matches!(ev, Event::State { .. }) {
+                                    up = true;
+                                    subscribed.store(pid, Ordering::Release);
+                                    info!("connected to the daemon at {}", sock.display());
+                                }
                                 let changed = matches!(ev, Event::Terminals { .. });
                                 if tx.send_blocking(Msg::Event(ev)).is_err() {
                                     return;
@@ -308,13 +335,14 @@ pub fn spawn_listener(sock: PathBuf, tx: async_channel::Sender<Msg>) {
                     Err(e) => warn!("daemon socket: {e:#}"),
                 }
                 if up {
+                    subscribed.store(0, Ordering::Release);
                     up = false;
                     info!("lost the daemon connection");
                     if tx.send_blocking(Msg::Disconnected).is_err() {
                         return;
                     }
                 }
-                std::thread::sleep(backoff);
+                std::thread::park_timeout(backoff);
                 backoff = (backoff * 2).min(Duration::from_secs(30));
                 if tx.is_closed() {
                     return;
@@ -322,6 +350,7 @@ pub fn spawn_listener(sock: PathBuf, tx: async_channel::Sender<Msg>) {
             }
         })
         .expect("thread");
+    Subscription { peer, listener: worker.thread().clone() }
 }
 
 /// `get_config`: Höchstdauer und Einstellungen der Ausgabe an den Hauptthread (ein älterer Daemon ohne die neuen
@@ -542,5 +571,21 @@ mod tests {
         drop(UnixListener::bind(&stale).unwrap());
         let (tx, _rx) = async_channel::unbounded::<Msg>();
         drop(CtlServer::bind(stale.clone(), tx).unwrap());
+    }
+
+    #[test]
+    fn regression_start_needs_subscription() {
+        let dir = TestDir::new("ui-subscribe");
+        let path = dir.join("server.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let (tx, rx) = async_channel::unbounded();
+        let events = Subscription { peer: Arc::new(AtomicU32::new(0)), listener: std::thread::current() };
+        let cmd = Commander::spawn(path, tx, events);
+        cmd.send(DaemonCmd::Start);
+        drop(cmd);
+        let events: Vec<_> = std::iter::from_fn(|| rx.recv_blocking().ok()).collect();
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_err());
+        assert!(matches!(events.as_slice(), [Msg::Failed { cmd: DaemonCmd::Start, .. }]));
     }
 }

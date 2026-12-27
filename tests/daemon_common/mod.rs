@@ -482,7 +482,7 @@ impl Harness {
         Harness::start_tools(cfg, ctl, true, Timings::default(), With::Diagnose)
     }
 
-    fn start_full(cfg: Config, ctl: Arc<Ctl>, with_file: bool, timings: Timings) -> Harness {
+    pub fn start_full(cfg: Config, ctl: Arc<Ctl>, with_file: bool, timings: Timings) -> Harness {
         Harness::start_tools(cfg, ctl, with_file, timings, With::Nothing)
     }
 

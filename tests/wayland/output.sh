@@ -169,6 +169,62 @@ send_final "" BackSpace Return ctrl+w BackSpace
 wait_done "$d0"
 check "T2: only BackSpace from final.keys (two removed)" nested_wait 3 text_is kb "${before%??}"
 
+# Undo must follow the original window, even when both windows share an app ID.
+original=$(win_id "$KBAPP")
+nested_spawn sibling env TARGET_TITLE=undo-sibling python3 "$HERE/target.py" text "$KBAPP"
+sibling_pid=$NESTED_LAST_PID
+nested_wait 10 has_win undo-sibling || bad "undo: sibling window"
+focus undo-sibling || bad "undo: focus sibling"
+d0=$(done_count)
+send_final "keep"
+check "undo: sibling has text" nested_wait 5 text_is sibling keep
+wait_done "$d0"
+nmsg action focus-window --id "$original"
+check "undo: original focused" nested_wait 3 focused_is "$original"
+d0=$(done_count)
+send_final "original"
+wait_done "$d0" || bad "undo: original output completed"
+focus undo-sibling || bad "undo: return to sibling"
+send_final "" BackSpace
+# A subsequent output is a barrier even if the undo was refused before queueing.
+send_final "!"
+check "undo: another window of the same application keeps its text" nested_wait 5 text_is sibling "keep!"
+# Leave and return during a single slow keyboard output. Equal endpoints alone
+# must not authorize deletion after a split delivery.
+set_config '{"typing":{"output":"type","delay_ms":40,"keyboard_only_app_ids":["dictate-test-kbd"]}}' || bad "undo: slow typing"
+d0=$(done_count)
+size_before=$(tlen sibling)
+typing_started() { (( $(tlen sibling) > size_before )); }
+send_final "$(printf '%0160d' 0)"
+check "undo: typing started" nested_wait 3 typing_started
+nmsg action focus-window --id "$original"
+check "undo: focus left during typing" nested_wait 3 focused_is "$original"
+focus undo-sibling || bad "undo: focus returned"
+check "undo: output still active" test "$(done_count)" -eq "$d0"
+wait_done "$d0" 15 || bad "undo: slow typing completed"
+before=$(text_of sibling)
+send_final "" BackSpace
+send_final "!"
+check "undo: a temporary focus change revokes undo" nested_wait 5 text_is sibling "$before!"
+set_config '{"typing":{"output":"type","keyboard_only_app_ids":["dictate-test-kbd"]},"actions":{"terminal_classes":["Alacritty","XTerm","xterm"]}}' || bad "undo: restore typing"
+kill -TERM "$sibling_pid"
+nested_wait 3 focused_is "$original" || focus "$KBAPP" || bad "undo: return to original"
+
+# Lock the private test session after a completed output.
+before=$(text_of kb)
+d0=$(done_count)
+send_final "safe"
+wait_done "$d0" || bad "undo: output completed before lock"
+locks_before=$(grep -c 'session locked' "$UI_LOG")
+if [[ $DBUS_SYSTEM_BUS_ADDRESS == "unix:path=$NESTED_RT/"* ]]; then
+    gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" -d org.freedesktop.login1 -o /org/dictate/test -m org.dictate.Test.Lock _32 >/dev/null
+fi
+lock_seen() { (( $(grep -c 'session locked' "$UI_LOG") > locks_before )); }
+check "undo: lock observed" nested_wait 5 lock_seen
+send_final "" BackSpace
+send_final "!"
+check "undo: lock revokes completed output" nested_wait 5 text_is kb "${before}safe!"
+
 # --- 13. Modifikator gehalten: nichts wird geschrieben, bis er los ist; Positivkontrolle Mod+Q --------------------
 before=$(text_of kb)
 echo "0 mod" >"$KEYS"
