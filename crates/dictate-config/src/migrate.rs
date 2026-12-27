@@ -47,8 +47,7 @@ const HIDDEN: &str = "(as in config.toml, not shown here)";
 
 /// Whether there is an old file `path` with a section that has no file of its own yet. Looks at names only.
 pub fn is_possible(path: &Path) -> bool {
-    let set = ConfigSet::of(path);
-    set.path(File::Dictate).is_some() && path.exists() && FILES.into_iter().any(|f| !set.has(f))
+    ConfigSet::of(path).can_split()
 }
 
 /// The new files, not written yet.
@@ -174,6 +173,10 @@ impl Plan {
     /// The names of the files and what each will hold, but for the path of the key file.
     pub fn files(&self) -> impl Iterator<Item = (&'static str, &str)> {
         self.files.iter().zip(&self.shown).map(|(p, shown)| (p.file.name(), shown.as_str()))
+    }
+
+    pub(crate) fn digest(&self) -> [u8; 32] {
+        Planned::digest(&self.files)
     }
 
     /// What a user should know, in whole sentences.

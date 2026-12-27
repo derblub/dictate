@@ -245,7 +245,11 @@ pub struct DlEntry {
     pub job: Option<Job>,
 }
 
+type ConfigJob = Box<dyn FnOnce() -> Msg + Send>;
+
 pub struct App {
+    jobs: Option<std::sync::mpsc::Sender<ConfigJob>>,
+    revision: u64,
     pub ctx: egui::Context,
     pub net: Net,
     rx: Receiver<Msg>,
@@ -319,10 +323,54 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, sock: PathBuf, start_page: Page) -> App {
-        let mut app = Self::with_context(cc.egui_ctx.clone(), sock, start_page);
+    // Serialize the private helper calls. Only their completions touch the form, on the event loop.
+    fn start_jobs(&mut self) {
+        let (send, receive) = channel::<ConfigJob>();
+        let (tx, ctx) = (self.net.sender(), self.ctx.clone());
+        std::thread::Builder::new()
+            .name("settings-files".into())
+            .spawn(move || {
+                while let Ok(job) = receive.recv() {
+                    if tx.send(job()).is_err() {
+                        break;
+                    }
+                    ctx.request_repaint();
+                }
+            })
+            .expect("settings worker");
+        self.jobs = Some(send);
+    }
+
+    fn background<F>(&mut self, work: impl FnOnce() -> F + Send + 'static)
+    where
+        F: FnOnce(&mut App) + Send + 'static,
+    {
+        // Headless form tests drive each result directly. The real window always starts the queue.
+        #[cfg(test)]
+        if self.jobs.is_none() {
+            work()(self);
+            return;
+        }
+        let jobs = self.jobs.as_ref().expect("settings worker started");
+        if jobs.send(Box::new(move || Msg::Config(Box::new(work())))).is_err() {
+            self.applying = false;
+            self.status = Status::Err("The settings worker is unavailable. Your edits are still here.".into());
+        }
+    }
+
+    pub fn new(cc: &eframe::CreationContext<'_>, sock: PathBuf, start_page: Option<Page>) -> App {
+        let mut app = Self::with_context(cc.egui_ctx.clone(), sock, start_page.unwrap_or(Page::General));
+        app.start_jobs();
         app.tool_windows = Tool::ALL.map(|t| ToolWindow::new(t, tool_window::session()));
-        app.net.spawn_subscriber();
+        let path = app.config_path.clone();
+        app.background(move || {
+            crate::config::load_defaults();
+            let start = start_page.unwrap_or_else(|| default_start_page(&path));
+            move |app: &mut App| {
+                app.page = start;
+                app.net.spawn_subscriber();
+            }
+        });
         // Nur hier, nie in `with_context` (Tests): die Prüfung liest und beschreibt das echte Modellverzeichnis
         app.automatic_download = dictate_model_download::helper::automatic(&models::models_dir());
         app.start_verification_in(models::CATALOG, models::models_dir());
@@ -363,6 +411,8 @@ impl App {
         let (tx, rx) = channel();
         let net = Net::new(sock, tx, ctx.clone());
         App {
+            jobs: None,
+            revision: 0,
             ctx,
             net,
             rx,
@@ -503,14 +553,24 @@ impl App {
 
     /// Reads the settings without a daemon.
     fn read_files(&mut self) {
-        let source = store::source(&self.config_path);
-        match store::load(&self.config_path) {
-            Ok(s) => {
-                (self.source, self.ai_off) = (source, store::ai_off(&self.config_path));
-                self.set_loaded(s);
+        self.revision += 1;
+        let (revision, path) = (self.revision, self.config_path.clone());
+        self.background(move || {
+            let source = store::source(&path);
+            let result = store::load(&path);
+            move |app: &mut App| {
+                if app.revision != revision {
+                    return;
+                }
+                match result {
+                    Ok(s) => {
+                        (app.source, app.ai_off) = (source, s.ai_off.clone());
+                        app.set_loaded(s);
+                    }
+                    Err(e) => app.set_unreadable(e),
+                }
             }
-            Err(e) => self.set_unreadable(e),
-        }
+        });
     }
 
     /// The reason that the AI settings are missing, for a page and a user it matters to.
@@ -550,6 +610,7 @@ impl App {
     }
 
     fn on_connected(&mut self, on: bool) {
+        self.revision += 1;
         let was = self.online;
         self.online = on;
         self.meter_on = false;
@@ -599,8 +660,8 @@ impl App {
     }
 
     pub fn apply(&mut self) {
-        // there is no state yet that a change could be compared with
-        if !self.loaded {
+        // Only one save can own the pending form.
+        if !self.loaded || self.applying {
             return;
         }
         self.errors.clear();
@@ -609,25 +670,36 @@ impl App {
             self.fail("Use each search text only once.".into(), Some("vocabulary.replacements".into()));
             return;
         }
+        self.revision += 1;
         let unreadable = self.unreadable.take().is_some();
         if self.online {
             self.applying = true;
             self.sent = Some(self.edited.clone());
             self.net.request(Tag::Apply, self.edited.request(&self.saved));
         } else {
-            match store::save(&self.config_path, self.source.as_deref(), &self.saved, &self.edited) {
-                Ok(now) => {
-                    (self.saved, self.edited) = (now.clone(), now);
-                    self.source = store::source(&self.config_path);
-                    self.ai_off = store::ai_off(&self.config_path);
-                    self.status = Status::Ok("Saved to the config file. Applies on the next daemon start.".into());
+            self.applying = true;
+            let (path, source) = (self.config_path.clone(), self.source.clone());
+            let (saved, sent) = (self.saved.clone(), self.edited.clone());
+            self.background(move || {
+                let result = store::save(&path, source.as_deref(), &saved, &sent);
+                move |app: &mut App| {
+                    app.applying = false;
+                    match result {
+                        Ok(now) => {
+                            // Only the values sent to the writer count as saved. Keep anything typed while it ran.
+                            app.saved = sent;
+                            app.set_loaded(now);
+                            app.source = store::source(&path);
+                            app.ai_off.clone_from(&app.saved.ai_off);
+                            app.status = Status::Ok("Saved to the config file. Applies on the next daemon start.".into());
+                        }
+                        Err(e) => {
+                            app.unreadable = (unreadable && e.field.is_none()).then(|| e.msg.clone());
+                            app.fail(e.msg, e.field);
+                        }
+                    }
                 }
-                Err(e) => {
-                    // the reason stays above the page as long as the file cannot be read
-                    self.unreadable = (unreadable && e.field.is_none()).then(|| e.msg.clone());
-                    self.fail(e.msg, e.field);
-                }
-            }
+            });
         }
     }
 
@@ -645,7 +717,24 @@ impl App {
             return;
         };
         let key = normalize_path(&field);
-        let (page, name) = setting::place(&key).unwrap_or_else(|| (None, field.clone()));
+        if key.starts_with("ai.") {
+            let revision = self.revision;
+            self.background(move || {
+                let place = setting::place(&key);
+                move |app: &mut App| {
+                    if app.revision == revision {
+                        app.show_failure(msg, field, key, place);
+                    }
+                }
+            });
+        } else {
+            let place = setting::place(&key);
+            self.show_failure(msg, field, key, place);
+        }
+    }
+
+    fn show_failure(&mut self, msg: String, field: String, key: String, place: Option<(Option<Page>, String)>) {
+        let (page, name) = place.unwrap_or_else(|| (None, field.clone()));
         // the answer of the daemon begins with the key, a check without a daemon names it apart
         let msg = format!("{name}: {}", msg.strip_prefix(&format!("{field}: ")).unwrap_or(&msg));
         // the user may have gone to another page before Apply
@@ -662,6 +751,7 @@ impl App {
 
     fn handle(&mut self, m: Msg) {
         match m {
+            Msg::Config(done) => done(self),
             Msg::Connected(on) => self.on_connected(on),
             Msg::Event(v) => self.on_event(v),
             Msg::Reply { tag, res } => self.on_reply(tag, res),
@@ -740,18 +830,30 @@ impl App {
             Tag::GetConfig => match (failure, v.get("config")) {
                 (Some((m, _)), _) if !self.loaded => self.set_unreadable(m),
                 (Some((m, _)), _) => self.status = Status::Err(m),
-                (None, Some(c)) => match Settings::from_value(c.clone()) {
-                    Ok(s) => {
-                        if let Some(p) = v.get("path").and_then(Value::as_str) {
-                            self.config_path = PathBuf::from(p);
+                (None, Some(c)) => {
+                    self.revision += 1;
+                    let (revision, config) = (self.revision, c.clone());
+                    self.background(move || {
+                        let result = Settings::from_value(config);
+                        move |app: &mut App| {
+                            if app.revision != revision {
+                                return;
+                            }
+                            match result {
+                                Ok(s) => {
+                                    if let Some(p) = v.get("path").and_then(Value::as_str) {
+                                        app.config_path = PathBuf::from(p);
+                                    }
+                                    app.update_engine_status(&v);
+                                    app.ai_off = v.get("ai_off").and_then(Value::as_str).map(Into::into);
+                                    app.set_loaded(s);
+                                }
+                                Err(e) if !app.loaded => app.set_unreadable(format!("bad config from daemon: {e}")),
+                                Err(e) => app.status = Status::Err(format!("bad config from daemon: {e}")),
+                            }
                         }
-                        self.update_engine_status(&v);
-                        self.ai_off = v.get("ai_off").and_then(Value::as_str).map(Into::into);
-                        self.set_loaded(s);
-                    }
-                    Err(e) if !self.loaded => self.set_unreadable(format!("bad config from daemon: {e}")),
-                    Err(e) => self.status = Status::Err(format!("bad config from daemon: {e}")),
-                },
+                    });
+                }
                 _ if !self.loaded => self.set_unreadable("the daemon answers without its settings".into()),
                 _ => {}
             },
@@ -947,8 +1049,8 @@ impl App {
 
 /// Startseite ohne `--page`: `Model`, solange das konfigurierte Modell oder Silero-VAD fehlen.
 pub fn default_start_page(config_path: &std::path::Path) -> Page {
-    let cfg = crate::config::Config::load_or_default(config_path).unwrap_or_default();
-    if models::configured_paths_present(&cfg.model_path(), &cfg.vad_model_path()) {
+    let cfg = store::load(config_path).unwrap_or_default();
+    if models::configured_paths_present(&models::expand_tilde(&cfg.model), &models::expand_tilde(&cfg.vad_model)) {
         Page::General
     } else {
         Page::Model
@@ -1401,7 +1503,7 @@ mod tests {
     }
 
     /// The text that `page` draws.
-    fn drawn(app: &mut App, page: fn(&mut App, &mut egui::Ui)) -> String {
+    pub(super) fn drawn(app: &mut App, page: fn(&mut App, &mut egui::Ui)) -> String {
         fn collect(shape: &egui::Shape, out: &mut String) {
             match shape {
                 egui::Shape::Text(t) => *out += &format!("{}\n", t.galley.text()),
@@ -2066,7 +2168,7 @@ mod tests {
 
                 repair(dir.path());
                 if daemon {
-                    let config = crate::config::Config::load(Some(&app.config_path)).unwrap().to_json();
+                    let config = store::load(&app.config_path).unwrap().to_value();
                     app.on_connected(true);
                     let path = app.config_path.display().to_string();
                     app.on_reply(Tag::GetConfig, Ok(json!({"ok": true, "config": config, "path": path, "schema": 2})));
@@ -2162,11 +2264,12 @@ mod tests {
 
     /// Every number of the configuration at the lowest or at the highest value that dictation takes, found by asking its check.
     fn numbers_at_their_limits(highest: bool) -> Vec<(String, Value)> {
-        let defaults = crate::config::Config::default().to_json();
-        let valid = |at: &str, v: &Value| {
+        let defaults = crate::config::defaults().config.clone();
+        let mut connection = crate::config::Connection::open().unwrap();
+        let mut valid = |at: &str, v: &Value| {
             let mut c = defaults.clone();
             *c.pointer_mut(at).unwrap() = v.clone();
-            crate::config::Config::from_value(c).is_ok()
+            connection.request::<Value>(dictate_protocol::window::Request::Validate(c)).is_ok()
         };
         let mut found = vec![];
         let mut open = vec![(String::new(), &defaults)];
@@ -2235,7 +2338,6 @@ mod tests {
     /// the daemon (the window writes the file) and with it (the daemon merges what the window sends).
     #[test]
     fn looking_and_applying_changes_no_other_setting() {
-        use crate::config::Config;
         for own in ["config.toml", "dictate.toml"] {
             for highest in [false, true] {
                 let dir = TestDir::new("dictate-limits-apply");
@@ -2254,7 +2356,7 @@ mod tests {
                     }
                 }
                 std::fs::write(dir.join(own), text).unwrap();
-                let before = Config::load(Some(&config)).unwrap();
+                let before = store::load(&config).unwrap();
                 let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::General);
                 app.config_path = config.clone();
                 app.on_connected(false);
@@ -2266,15 +2368,15 @@ mod tests {
                 expected.typing.trailing_space ^= true;
                 let r = app.edited.request(&app.saved);
                 // the window writes every setting as dictation does, or a change would look like one on both sides
-                assert_eq!(Settings::from_value(before.to_json()).unwrap().to_value(), before.to_json(), "{own}");
-                let section = |c: &Config| json!({"typing": c.to_json()["typing"]});
+                assert_eq!(Settings::from_value(before.to_value()).unwrap().to_value(), before.to_value(), "{own}");
+                let section = |c: &Settings| json!({"typing": c.to_value()["typing"]});
                 assert_eq!(crate::config::merge_changes(&r["base"], &r["config"], &section(&before)), Ok(section(&expected)), "{own}");
                 app.apply();
                 assert!(matches!(app.status, Status::Ok(_)), "{:?}", app.status);
-                let after = Config::load(Some(&config)).unwrap();
+                let after = store::load(&config).unwrap();
                 assert_eq!(after, expected, "{own}");
                 if own == "config.toml" {
-                    let json = after.to_json();
+                    let json = after.to_value();
                     numbers.iter().for_each(|(at, v)| assert_eq!(json.pointer(at), Some(v), "{at}"));
                 }
             }

@@ -191,3 +191,11 @@ fn the_command_needs_no_readable_configuration() {
     assert!(migrate(&dir, &["--apply"]).0);
     assert_eq!(std::fs::read_to_string(own.join("dictate.toml")).unwrap(), "schema_version = 2\nthreads = 3\n");
 }
+
+#[test]
+fn the_window_protocol_refuses_ordinary_standard_streams() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_dictate")).args(["config", "window"]).output().unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("expected a private socket"));
+}

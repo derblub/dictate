@@ -105,6 +105,7 @@ GUI_W=1180 GUI_H=860
 bare=$NESTED_DIR/bare
 mkdir -p "$bare"
 cp "$BIN" "$bare/dictate-settings"
+cp "$(dirname "$BIN")/dictate" "$bare/dictate"
 ln -s "$(command -v fc-match)" "$bare/fc-match"
 if gui_start -- /usr/bin/env PATH="$bare" "$bare/dictate-settings" --page ai; then
     check "the page says that the program is missing" '[[ $(gui_spot ai.open.problem) == *visible ]]'

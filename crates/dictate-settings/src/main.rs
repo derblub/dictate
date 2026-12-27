@@ -26,10 +26,9 @@
 
 //! `dictate-settings`: Einstellungsfenster für dictate (egui). Einzelinstanz per Lock-Datei.
 //!
-//! Die Konfigurationslogik kommt aus dem Crate `dictate-config`, damit das Fenster keine Whisper-/CUDA-Bibliothek
-//! mitlinkt.
+//! The sibling `dictate` validates files and applies changes even when the daemon is stopped.
 
-use dictate_config as config;
+mod config;
 mod gui;
 // the guard of the test directories, shared by the tests of every crate (only for tests, std only)
 #[cfg(test)]
@@ -91,11 +90,7 @@ fn main() -> eframe::Result<()> {
     // Mit `--page NAME` direkt auf eine Seite starten (Tests, Desktop-Aktionen); ohne `--page` auf Model, solange
     // Modell oder Silero-VAD fehlen
     let args: Vec<String> = std::env::args().collect();
-    let start = args
-        .windows(2)
-        .find(|w| w[0] == "--page")
-        .and_then(|w| gui::Page::from_arg(&w[1]))
-        .unwrap_or_else(|| gui::default_start_page(&gui::store::config_path()));
+    let start = args.windows(2).find(|w| w[0] == "--page").and_then(|w| gui::Page::from_arg(&w[1]));
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Dictate Settings")

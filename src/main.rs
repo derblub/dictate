@@ -95,6 +95,8 @@ enum Sub {
 
 #[derive(Subcommand)]
 enum ConfigSub {
+    #[command(hide = true)]
+    Window,
     /// Split config.toml into one file for each program and a shared ai.toml
     #[command(
         after_help = "config.toml itself is never changed. Nothing is split unless you ask for it, and everything works without it.\nAn older version of dictate reads only config.toml: before you go back to one, run --rollback, or take over by hand what you have changed since."
@@ -180,6 +182,10 @@ fn migrate(path: &std::path::Path, apply: bool, rollback: bool) -> Result<()> {
 }
 
 fn run(cli: Cli) -> Result<i32> {
+    if let Sub::Config { command: ConfigSub::Window } = cli.command {
+        dictate::config::window::serve()?;
+        return Ok(0);
+    }
     if let Sub::Config { command: ConfigSub::Migrate { preview: _, apply, rollback } } = cli.command {
         migrate(&cli.config.unwrap_or_else(Config::default_path), apply, rollback)?;
         return Ok(0);

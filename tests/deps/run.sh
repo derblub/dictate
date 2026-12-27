@@ -39,12 +39,13 @@ crate e 'p = { path = "../p" }' '' 'q = { path = "../q" }'
 crate f '' '' 'r = { path = "../r" }' 'q = { path = "../q" }'
 crate p 'r = { path = "../r", optional = true }' 'f = ["dep:r"]'
 # The overlay must not reach AI configuration through another crate.
+crate dictate-settings 'bridge = { path = "../bridge" }' ''
 crate dictate-ui 'bridge = { path = "../bridge" }' ''
 crate bridge 'dictate-ai-config = { path = "../dictate-ai-config" }' ''
 crate dictate-ai-config '' ''
 crate q '' ''
 crate r '' ''
-printf '[workspace]\nresolver = "2"\nmembers = ["a", "b", "c", "d", "e", "f", "p", "q", "r", "dictate-ui", "bridge", "dictate-ai-config"]\n' >"$fx/Cargo.toml"
+printf '[workspace]\nresolver = "2"\nmembers = ["a", "b", "c", "d", "e", "f", "p", "q", "r", "dictate-ui", "dictate-settings", "bridge", "dictate-ai-config"]\n' >"$fx/Cargo.toml"
 # same toolchain as the repository (rustup has no default toolchain in CI, the folder lies outside the repository)
 cp -- "$repo/rust-toolchain.toml" "$fx/"
 mkdir -p "$fx/scripts"
@@ -77,6 +78,9 @@ missing_policy() {
 
 case_ "overlay: indirect AI configuration dependency" 1 "dictate-ui links dictate-ai-config" \
   "$(awk '$1 == "dictate-ui" && $2 == "deny" && $3 == "dictate-ai-config"' "$repo/scripts/deps-policy.txt")"
+
+case_ "settings: indirect AI configuration dependency" 1 "dictate-settings links dictate-ai-config" \
+  "$(awk '$1 == "dictate-settings" && $2 == "deny" && $3 == "dictate-ai-config"' "$repo/scripts/deps-policy.txt")"
 
 # controls: a real edge fails, the sets are exact, a clean policy passes
 case_ "control: direct edge fails" 1 "feature set: no-default" 'b deny p'

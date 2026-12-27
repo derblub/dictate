@@ -207,6 +207,7 @@ GUI_W=1180 GUI_H=860
 bare=$NESTED_DIR/bare
 mkdir -p "$bare"
 cp "$SETTINGS" "$bare/dictate-settings"
+cp "$(dirname "$SETTINGS")/dictate" "$bare/dictate"
 ln -s "$(command -v fc-match)" "$bare/fc-match"
 export GUI_PALETTE=dark
 gui_fixtures

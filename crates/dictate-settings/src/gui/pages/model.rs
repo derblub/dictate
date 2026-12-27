@@ -29,7 +29,7 @@ use crate::gui::model_verification::Verdict;
 use crate::gui::{downloads, downloads::DlState, layout_log, theme::*, widgets::*, App, CatalogItem, DaemonEngine, Verify};
 use egui::Ui;
 
-use dictate_config::expand_tilde;
+use dictate_models::expand_tilde;
 use dictate_models::{self as models, CatalogEntry, Engine, Languages};
 
 /// One-line summary of the speech engine and its capabilities for a configured model path.
@@ -502,8 +502,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 ui.add(egui::Label::new(text(line, Size::Body, egui::FontFamily::Proportional, color)).wrap());
             });
         }
-        let model_status = model_field_line(&s.model, &dictate_config::default_model(), true, onnx, &app.verify);
-        let vad_status = model_field_line(&s.vad_model, &dictate_config::default_vad_model(), false, onnx, &app.verify);
+        let model_status = model_field_line(&s.model, &dictate_models::default_model(), true, onnx, &app.verify);
+        let vad_status = model_field_line(&s.vad_model, &dictate_models::default_vad_model(), false, onnx, &app.verify);
         let caps_line = capabilities_summary(&s.model);
         field(ui, "Model file or folder", model_status.as_deref(), errs[0].as_deref(), |ui, e| {
             mono_edit(ui, &mut s.model, e, 520.0);

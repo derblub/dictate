@@ -53,6 +53,7 @@ pub enum Tag {
 }
 
 pub enum Msg {
+    Config(Box<dyn FnOnce(&mut super::App) + Send>),
     Connected(bool),
     Event(Value),
     Reply {

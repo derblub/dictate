@@ -30,7 +30,7 @@
 use super::net::Tag;
 use super::theme::*;
 use super::{layout_log, widgets::*, App};
-use crate::config::migrate::{is_possible, Plan};
+use crate::config::{is_possible, ApplyError, Plan};
 use egui::{FontFamily, Frame, Label, Margin, Ui};
 use serde_json::json;
 
@@ -39,7 +39,8 @@ use serde_json::json;
 pub enum Split {
     #[default]
     Closed,
-    Shown(Plan),
+    Pending,
+    Shown(Box<Plan>),
     /// Why it cannot be split
     Refused(String),
     Done(String),
@@ -52,6 +53,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         layout_log::note(ui, || "split.done".into(), &r);
     }
     if !is_possible(&app.config_path) {
+        // A missing reply or a concurrent edit can leave every filename present without a confirmed split.
+        show_refusal(&app.split, ui);
         return;
     }
     ui.add_space(12.0);
@@ -62,6 +65,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     let mut close = false;
     let dirty = app.dirty();
     match &app.split {
+        Split::Pending => {}
         Split::Shown(plan) => {
             for (name, text) in plan.files() {
                 ui.label(mono(name));
@@ -93,11 +97,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             if r.clicked() {
                 app.show_split();
             }
-            if let Split::Refused(why) = &app.split {
-                ui.add_space(8.0);
-                let r = ui.add(Label::new(text(why, Size::Small, FontFamily::Proportional, th().error)).wrap());
-                layout_log::note(ui, || "split.refused".into(), &r);
-            }
+            show_refusal(&app.split, ui);
         }
     }
     if write {
@@ -107,32 +107,53 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
 }
 
+fn show_refusal(split: &Split, ui: &mut Ui) {
+    if let Split::Refused(why) = split {
+        ui.add_space(8.0);
+        let r = ui.add(Label::new(text(why, Size::Small, FontFamily::Proportional, th().error)).wrap());
+        layout_log::note(ui, || "split.refused".into(), &r);
+    }
+}
+
 impl App {
     pub fn show_split(&mut self) {
-        self.split = match Plan::new(&self.config_path) {
-            Ok(plan) if plan.is_empty() => Split::Closed,
-            Ok(plan) => Split::Shown(plan),
-            Err(why) => Split::Refused(why),
-        };
+        let path = self.config_path.clone();
+        self.split = Split::Pending;
+        self.background(move || {
+            let split = match Plan::new(&path) {
+                Ok(plan) if plan.is_empty() => Split::Closed,
+                Ok(plan) => Split::Shown(Box::new(plan)),
+                Err(why) => Split::Refused(why),
+            };
+            move |app: &mut App| {
+                app.split = if app.config_path == path { split } else { Split::Closed };
+            }
+        });
     }
 
     /// Writes what the page shows, and nothing if something has changed since.
     pub fn write_split(&mut self) {
         let Split::Shown(plan) = std::mem::take(&mut self.split) else { return };
-        self.split = match plan.apply() {
-            Ok(Some(done)) => {
-                let names: Vec<&str> = done.written.iter().map(|f| f.name()).collect();
-                Split::Done(format!("Written: {}. To go back, run dictate config migrate --rollback in a terminal.", names.join(", ")))
+        self.split = Split::Pending;
+        self.background(move || {
+            let result = plan.apply();
+            let reload = matches!(result, Ok(Some(_)) | Err(ApplyError::Unconfirmed(_)));
+            let split = match result {
+                Ok(Some(names)) => Split::Done(format!("Written: {}. To go back, run dictate config migrate --rollback in a terminal.", names.join(", "))),
+                Ok(None) => Split::Closed,
+                Err(ApplyError::Refused(why) | ApplyError::Unconfirmed(why)) => Split::Refused(why),
+            };
+            move |app: &mut App| {
+                app.split = split;
+                if reload {
+                    if app.online {
+                        app.net.request(Tag::Reload, json!({"cmd": "reload"}));
+                    } else {
+                        app.refresh();
+                    }
+                }
             }
-            Ok(None) => Split::Closed,
-            Err(why) => Split::Refused(why),
-        };
-        // dictation reads its new file now, and this window shows what it has then
-        if self.online {
-            self.net.request(Tag::Reload, json!({"cmd": "reload"}));
-        } else {
-            self.refresh();
-        }
+        });
     }
 }
 
@@ -141,6 +162,148 @@ mod tests {
     use super::*;
     use crate::gui::Page;
     use crate::test_dir::TestDir;
+
+    #[test]
+    fn released_files_round_trip_through_the_window() {
+        use crate::gui::store;
+        for old in [
+            include_str!("../../../../tests/fixtures/config/v0.1.0.toml"),
+            include_str!("../../../../tests/fixtures/config/v0.2.1.toml"),
+            include_str!("../../../../tests/fixtures/config/v0.3.2.toml"),
+            include_str!("../../../../tests/fixtures/config/v0.4.0.toml"),
+        ] {
+            let dir = TestDir::new("window-release");
+            let path = dir.join("config.toml");
+            std::fs::write(&path, old).unwrap();
+            let before = store::load(&path).unwrap();
+            let plan = Plan::new(&path).unwrap();
+            let shown: Vec<_> = plan.files().map(|(name, text)| (dir.join(name), text.to_owned())).collect();
+            assert_eq!(shown.len(), 5);
+            assert!(shown.iter().all(|(path, _)| !path.exists()));
+            assert_eq!(plan.apply().unwrap().unwrap().len(), shown.len());
+            for (file, preview) in shown {
+                let visible = |s: &str| s.lines().filter(|l| !l.starts_with("api_key_file")).map(String::from).collect::<Vec<_>>();
+                assert_eq!(visible(&std::fs::read_to_string(file).unwrap()), visible(&preview));
+            }
+            let after = store::load(&path).unwrap();
+            assert_eq!(before.typing, after.typing);
+            assert_eq!(before.actions.terminal_classes, after.actions.terminal_classes);
+            assert_eq!(before.threads, after.threads);
+            crate::config::ConfigSet::of(&path).undo_split().unwrap().unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+            assert_eq!(store::load(&path).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn a_preview_cannot_be_applied_from_another_connection() {
+        let dir = TestDir::new("window-private");
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "threads = 3\n").unwrap();
+        let pending = Plan::new(&path).unwrap();
+        assert!(crate::config::request::<serde_json::Value>(dictate_protocol::window::Request::Apply).is_err());
+        drop(pending);
+        assert!(!dir.join("dictate.toml").exists());
+    }
+
+    #[test]
+    fn the_window_stops_on_unknown_settings_and_invalid_legacy_values() {
+        let dir = TestDir::new("window-unknown");
+        let path = dir.join("config.toml");
+        for section in ["", "[ai]", "[actions]", "[palette]", "[diagnose]"] {
+            let old = format!("{section}\nunknown_setting = 1\n");
+            std::fs::write(&path, &old).unwrap();
+            assert!(matches!(Plan::new(&path), Err(e) if e.contains("is unknown")));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+            assert!(!dir.join("dictate.toml").exists());
+        }
+        std::fs::write(&path, "threads = 'invalid'\n").unwrap();
+        assert!(crate::gui::store::load(&path).is_err());
+        assert!(Plan::new(&path).is_err());
+    }
+
+    #[test]
+    fn offline_save_preserves_edits_made_while_waiting_for_the_file() {
+        let dir = TestDir::new("window-pending-save");
+        let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::General);
+        app.config_path = dir.join("config.toml");
+        std::fs::write(&app.config_path, "threads = 3\n").unwrap();
+        app.on_connected(false);
+        let lock = crate::config::ConfigSet::of(&app.config_path).lock_old().unwrap().unwrap();
+        app.start_jobs();
+        app.edited.threads = 4;
+        app.apply();
+        assert!(app.applying);
+        app.edited.threads = 5;
+        drop(lock);
+        let reply = app.rx.recv_timeout(std::time::Duration::from_secs(8)).unwrap();
+        app.handle(reply);
+        assert!(app.dirty() && !app.applying);
+        assert_eq!((app.saved.threads, app.edited.threads), (4, 5));
+        assert_eq!(crate::gui::store::load(&app.config_path).unwrap().threads, 4);
+    }
+
+    #[test]
+    fn applying_a_stalled_preview_keeps_the_window_responsive_and_edits_intact() {
+        use std::time::{Duration, Instant};
+        let dir = TestDir::new("window-stalled-apply");
+        let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::General);
+        app.config_path = dir.join("config.toml");
+        std::fs::write(&app.config_path, "threads = 3\n").unwrap();
+        app.on_connected(false);
+        app.show_split();
+        let Split::Shown(plan) = &app.split else { panic!("no preview") };
+        let pid = plan.suspend();
+        app.start_jobs();
+        let start = Instant::now();
+        app.write_split();
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(matches!(app.split, Split::Pending));
+        app.edited.threads = 5;
+        let reply = app.rx.recv_timeout(Duration::from_secs(16)).unwrap();
+        app.handle(reply);
+        assert!(matches!(&app.split, Split::Refused(message) if message.contains("stopped responding")));
+        assert!(app.dirty() && app.edited.threads == 5 && app.saved.threads == 3);
+        assert!(!dir.join("dictate.toml").exists());
+        for _ in 0..100 {
+            if !std::path::Path::new("/proc").join(pid.to_string()).exists() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("preview helper was not reaped");
+    }
+
+    #[test]
+    fn window_recovers_a_lost_split_reply_by_checking_the_files() {
+        for changed in [false, true] {
+            let dir = TestDir::new("window-lost-reply");
+            let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::General);
+            app.config_path = dir.join("config.toml");
+            std::fs::write(&app.config_path, "threads = 3\n").unwrap();
+            app.on_connected(false);
+            app.show_split();
+            let Split::Shown(plan) = &mut app.split else { panic!("no preview") };
+            let output = dir.join("dictate.toml");
+            plan.lose_reply(move || {
+                assert!(output.exists());
+                if changed {
+                    std::fs::write(output, "schema_version = 2\nthreads = 4\n").unwrap();
+                }
+            });
+            app.edited.threads = 5;
+            app.write_split();
+            assert!(!is_possible(&app.config_path));
+            let drawn = crate::gui::tests::drawn(&mut app, show);
+            if changed {
+                assert!(matches!(app.split, Split::Refused(_)) && drawn.contains("Could not confirm"));
+            } else {
+                assert!(matches!(app.split, Split::Done(_)) && drawn.contains("Written:"), "completed split was not recognized");
+            }
+            assert_eq!(app.source, Some(dir.join("dictate.toml")));
+            assert!(app.dirty() && app.edited.threads == 5);
+        }
+    }
 
     #[test]
     fn the_window_writes_what_it_has_shown() {

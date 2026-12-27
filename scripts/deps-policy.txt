@@ -574,9 +574,8 @@ dictate-config  deny  eframe
 dictate-config  deny  egui
 
 # --- The front ends (from block 7). They never link the speech core or the engines, and none of them the network except the
-# settings window (model downloads, `dictate-net`). The rule `dictate-ai` for `dictate-ui` and `dictate-settings`, which block 7
-# deferred, starts in block 8: the typed configuration and the AI page of the settings window link only the network-free
-# `dictate-ai-config`, and `ai_models` and `ai_test` go to `dictate-text` through the daemon (plan, block 8).
+# settings window (model downloads, `dictate-net`). Both the overlay and the settings window deny the typed configuration
+# and the AI client. Offline validation and migration run in the sibling executable (block 12e).
 # No allow lists: GTK and egui bring large trees, and `dictate-guard` has dev dependencies of its own that the workspace
 # tree would count.
 
@@ -685,6 +684,8 @@ dictate-settings  deny  dictate-core
 dictate-settings  deny  dictate-engines
 dictate-settings  deny  dictate-ui
 dictate-settings  deny  dictate-ai
+dictate-settings  deny  dictate-ai-config
+dictate-settings  deny  dictate-config
 dictate-settings  deny  whisper-rs*
 dictate-settings  deny  ort
 dictate-settings  deny  libpulse*

@@ -24,8 +24,7 @@ cuda = ["dictate-models/cuda"]
 onnx = ["dictate-models/onnx"]
 
 [dependencies]
-dictate-ai-config = { path = "../dictate-ai-config" }
-dictate-config = { path = "../dictate-config" }
+dictate-config-files = { path = "../dictate-config-files" }
 dictate-egui-kit = { path = "../dictate-egui-kit" }
 dictate-gtk-kit = { path = "../dictate-gtk-kit" }
 dictate-guard = { path = "../dictate-guard" }

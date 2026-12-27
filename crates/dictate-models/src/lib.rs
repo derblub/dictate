@@ -623,6 +623,32 @@ pub fn list_json() -> Value {
     list_json_in(&models_dir())
 }
 
+fn default_model_entry_path(name: &str) -> String {
+    if dirs::data_dir().is_some_and(|dir| dirs::home_dir().is_some_and(|home| dir == home.join(".local/share"))) {
+        format!("~/.local/share/dictate/models/{name}")
+    } else {
+        models_dir().join(name).display().to_string()
+    }
+}
+
+/// Default model for the enabled engines, before any user override.
+pub fn default_model() -> String {
+    if default_model_id() == PARAKEET_INT8_ID {
+        parakeet_int8_path().display().to_string()
+    } else {
+        default_model_entry_path("ggml-large-v3-turbo-q5_0.bin")
+    }
+}
+
+/// Default VAD model, also used with Parakeet.
+pub fn default_vad_model() -> String {
+    if default_model_id() == PARAKEET_INT8_ID {
+        models_dir().join(SILERO_VAD_FILE).display().to_string()
+    } else {
+        default_model_entry_path(SILERO_VAD_FILE)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

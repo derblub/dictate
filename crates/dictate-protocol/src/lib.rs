@@ -46,7 +46,9 @@
 
 pub mod client;
 pub mod ctl;
+pub mod limits;
 pub mod peer;
+pub mod window;
 // the guard of the test directories, shared by the tests of every crate (only for tests, std only)
 #[cfg(test)]
 #[path = "../../../tests/test_dir/mod.rs"]
