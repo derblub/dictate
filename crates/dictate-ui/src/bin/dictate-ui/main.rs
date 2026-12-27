@@ -46,7 +46,6 @@
 //! Schlank: die Teile ohne GTK stehen in der Bibliothek dieses Pakets, ohne die Bibliothek `dictate` (kein
 //! Whisper, kein CUDA im Link). Der Daemon bekommt keinen Bezug zum Display.
 
-use dictate_config as config;
 use dictate_protocol as protocol;
 use dictate_protocol::client as sock_client;
 use dictate_ui as ui;
