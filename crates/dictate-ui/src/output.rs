@@ -195,14 +195,14 @@ pub struct OutCfg {
 
 impl Default for OutCfg {
     fn default() -> Self {
-        // Vorgaben wie `config::TypingCfg` und `ActionsCfg`, falls der Daemon (älter) die Schlüssel nicht kennt
-        let t = dictate_config::TypingCfg::default();
+        // Use the wire defaults when an older daemon omits fields.
+        let t = dictate_protocol::TypingCfg::default();
         OutCfg {
             delay_ms: t.delay_ms,
             paste: t.output == "paste",
             keyboard_only: t.keyboard_only_app_ids,
-            terminals: dictate_config::ActionsCfg::default().terminal_classes,
-            pause_media: dictate_config::FeaturesCfg::default().pause_media,
+            terminals: dictate_protocol::default_terminals(),
+            pause_media: dictate_protocol::DEFAULT_PAUSE_MEDIA,
         }
     }
 }
@@ -215,7 +215,7 @@ impl OutCfg {
             v.as_array().map(|a| a.iter().filter_map(|s| s.as_str()).map(str::to_string).filter(|s| !s.trim().is_empty()).collect())
         };
         if let Some(d) = c["typing"]["delay_ms"].as_u64() {
-            o.delay_ms = d.min(dictate_config::limits::TYPING_DELAY_MS.1);
+            o.delay_ms = d.min(dictate_protocol::TYPING_DELAY_MS.1);
         }
         if let Some(out) = c["typing"]["output"].as_str() {
             o.paste = out != "type";
@@ -699,6 +699,10 @@ mod tests {
         assert!(old.paste && old.keyboard_only.is_empty() && old.terminals.iter().any(|t| t == "com.mitchellh.ghostty"));
         // an, solange der Daemon es nicht anders sagt (F2)
         assert!(old.pause_media);
+        let empty = OutCfg::from_config_json(&serde_json::json!({}));
+        assert_eq!(empty, old);
+        let slow = OutCfg::from_config_json(&serde_json::json!({"typing": {"delay_ms": u64::MAX}}));
+        assert_eq!(slow.delay_ms, 1000);
     }
 
     #[test]

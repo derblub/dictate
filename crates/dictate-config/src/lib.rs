@@ -133,34 +133,14 @@ impl Default for FeaturesCfg {
             profiles: true,
             ai: false,
             actions: false,
-            pause_media: true,
+            pause_media: dictate_protocol::DEFAULT_PAUSE_MEDIA,
             preroll: false,
         }
     }
 }
 
 // `OverlayCfg` is the payload of the `overlay` event; it lives in `dictate-protocol` since phase 1, block 7
-pub use dictate_protocol::OverlayCfg;
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct TypingCfg {
-    pub delay_ms: u64,
-    /// Ersetzt den alten Top-Level-Schlüssel `trailing_space` (bleibt beim Lesen als Alias gültig)
-    pub trailing_space: bool,
-    /// Nur `dictate-ui` (Wayland): `paste` fügt außerhalb von Terminals über die Zwischenablage ein, wenn das Zielfeld
-    /// keine Eingabemethode aktiviert; `type` tippt dann immer (PLAN-wayland.md, Entscheidung 11).
-    pub output: String,
-    /// Nur `dictate-ui`: Wayland-`app_id`s, die nie über die Eingabemethode (T3) schreiben, sondern wie Programme ohne
-    /// sie behandelt werden (Ausnahmen zu Entscheidung 8; heute ist keins bekannt). Exakt, Groß/klein egal.
-    pub keyboard_only_app_ids: Vec<String>,
-}
-
-impl Default for TypingCfg {
-    fn default() -> Self {
-        TypingCfg { delay_ms: 12, trailing_space: true, output: "paste".into(), keyboard_only_app_ids: Vec::new() }
-    }
-}
+pub use dictate_protocol::{OverlayCfg, TypingCfg};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -204,6 +184,9 @@ use dictate_ai_config::{is_key_model, refused, unknown_key, LineOf, Step};
 // paths stay (`dictate_config::actions::BUILTIN`, `dictate_config::ACTION_PROMPTS`).
 pub use dictate_ai_config::actions::{self, ACTIONS_MAX_CHARS, ACTIONS_MAX_TIMEOUT_MS, ACTION_PROMPTS};
 
+// The selection limit on the wire must match the limit enforced by the actions server.
+const _: () = assert!(dictate_protocol::ACTIONS_MAX_CHARS == ACTIONS_MAX_CHARS);
+
 /// Textaktionen auf der Markierung (Katalog in `dictate_ai_config::actions`, ausgeführt von `dictate-actions`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -237,25 +220,7 @@ impl Default for ActionsCfg {
             secrets: "local_only".into(),
             language: String::new(),
             include_ai_modes: true,
-            terminal_classes: [
-                "Alacritty",
-                "kitty",
-                "XTerm",
-                "URxvt",
-                "st-256color",
-                "org.wezfurlong.wezterm",
-                "foot",
-                // Wayland-`app_id`s (dictate-ui unter niri; XWayland-Programme melden dort ihre X11-Klasse)
-                "footclient",
-                "com.mitchellh.ghostty",
-                "org.gnome.Console",
-                "org.gnome.Ptyxis",
-                "org.gnome.Terminal",
-                "org.kde.konsole",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
+            terminal_classes: dictate_protocol::default_terminals(),
             prompts: ACTION_PROMPTS.iter().map(|(name, prompt)| (name.to_string(), prompt.to_string())).collect(),
         }
     }

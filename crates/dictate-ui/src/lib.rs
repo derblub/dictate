@@ -27,7 +27,7 @@
 //! Teile von `dictate-ui` (Wayland-Oberfläche, PLAN-wayland.md) ohne GTK und ohne Wayland: Haltelogik, Tastenzustand,
 //! das Modell des Overlays und die Logik der Textausgabe (Warteschlange, Wege, Belegung der virtuellen Tastatur). Die
 //! Bibliothek enthält sie für die Unit-Tests; das Binary `dictate-ui` (`src/bin/dictate-ui/`) benutzt sie. Darum nur
-//! `std`, `libc`, `serde_json`, `dictate-config`, `dictate-protocol` und `dictate-guard` (Überschreiben von Text,
+//! `std`, `libc`, `serde_json`, `dictate-protocol` und `dictate-guard` (Überschreiben von Text,
 //! Codeblöcke) als Abhängigkeiten. Dazu die Sperr-Erkennung über logind (`lock`, ohne D-Bus). Ab W5 die Befehlspalette ohne GTK und ohne
 //! niri-Typen: Kontext aus niri (`pal_context`), Ausführer mit Suchpfad und Wirt (`pal_exec`), Prüfung der Adressen
 //! (`pal_url`), dazu der Automat ihres Panels (`cmdpal`) und der Besitz der Aufnahme zwischen Fenster und Palette

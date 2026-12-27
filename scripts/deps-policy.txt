@@ -661,6 +661,8 @@ dictate-ui  deny  dictate-core
 dictate-ui  deny  dictate-engines
 dictate-ui  deny  dictate-net
 dictate-ui  deny  dictate-ai
+dictate-ui  deny  dictate-ai-config
+dictate-ui  deny  dictate-config
 dictate-ui  deny  dictate-text
 dictate-ui  deny  dictate-actions
 dictate-ui  deny  dictate-palette

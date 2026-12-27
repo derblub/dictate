@@ -94,6 +94,52 @@ impl Source {
     }
 }
 
+/// Upper bound for a selection sent to the actions server.
+pub const ACTIONS_MAX_CHARS: usize = 30_000;
+pub const TYPING_DELAY_MS: (u64, u64) = (0, 1000);
+pub const DEFAULT_PAUSE_MEDIA: bool = true;
+
+/// Fallback for an older daemon that does not send the terminal list.
+pub fn default_terminals() -> Vec<String> {
+    [
+        "Alacritty",
+        "kitty",
+        "XTerm",
+        "URxvt",
+        "st-256color",
+        "org.wezfurlong.wezterm",
+        "foot",
+        // Native Wayland app IDs. XWayland clients report their X11 class.
+        "footclient",
+        "com.mitchellh.ghostty",
+        "org.gnome.Console",
+        "org.gnome.Ptyxis",
+        "org.gnome.Terminal",
+        "org.kde.konsole",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TypingCfg {
+    pub delay_ms: u64,
+    /// The old top-level key `trailing_space` remains a read alias.
+    pub trailing_space: bool,
+    /// Outside terminals, `paste` uses the clipboard if the target has no input method. `type` uses the keyboard.
+    pub output: String,
+    /// Wayland app IDs for which the overlay skips the input method. Exact, case-insensitive matches.
+    pub keyboard_only_app_ids: Vec<String>,
+}
+
+impl Default for TypingCfg {
+    fn default() -> Self {
+        TypingCfg { delay_ms: 12, trailing_space: true, output: "paste".into(), keyboard_only_app_ids: Vec::new() }
+    }
+}
+
 /// Wird als `overlay`-Event an `dictate-ui` gestreamt.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

@@ -39,10 +39,10 @@
 //! Zwischenablage nach Entscheidung 10). Inhalt nie loggen, nur Längen.
 
 use crate::clip::read_offer;
-use crate::config::ACTIONS_MAX_CHARS;
 use crate::selection::{MAX_BYTES, TIMEOUT};
 use crate::wl::{Wl, HINT};
 use dictate_guard::{wipe_bytes, SecretText};
+use dictate_protocol::ACTIONS_MAX_CHARS;
 use std::time::Instant;
 use tracing::debug;
 

@@ -39,9 +39,9 @@
 //! Zeit bis zum ersten Bild wird gemessen und geloggt (Prozessstart und je Einblenden bis `after-paint`), für den
 //! Live-Test auf NVIDIA.
 
-use crate::config::OverlayCfg;
 use crate::ui::palette::{Palette, Rgb};
 use crate::ui::view::{self, size, Content, Tone, Wave};
+use dictate_protocol::OverlayCfg;
 use gtk::prelude::*;
 use gtk::{cairo, gdk, glib, pango};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
