@@ -421,6 +421,24 @@ mod tests {
     /// Decision of 18.12.2026 (review S9): numbers have their own switch, independent of voice commands. Rows: voice
     /// commands, number formatting, raw text, text.
     #[test]
+    fn repeated_spaces_in_compound_keys_match_the_written_form() {
+        let single = BTreeMap::from([("E Mail".to_owned(), "inbox".to_owned())]);
+        let spaced = BTreeMap::from([("E  Mail".to_owned(), "inbox".to_owned())]);
+        for format_numbers in [false, true] {
+            let one = FinishOptions { format_numbers, ..options(&single, false, "de") };
+            let two = FinishOptions { format_numbers, ..options(&spaced, false, "de") };
+            assert_eq!(process(&two, "E-Mail", None, None, None).text, "inbox");
+            for raw in ["E Mail", "E  Mail", "E-Mails", "E Mail Adresse", "Meine E-Mail", "St Gallen", "dreizehn"] {
+                assert_eq!(process(&two, raw, None, None, None).text, process(&one, raw, None, None, None).text, "{raw}");
+            }
+        }
+        let explicit = BTreeMap::from([("E  Mail".to_owned(), "alias".to_owned()), ("E-Mail".to_owned(), "explicit".to_owned())]);
+        let opts = options(&explicit, false, "de");
+        assert_eq!(process(&opts, "E-Mail", None, None, None).text, "explicit");
+        assert_eq!(process(&opts, "E-Mails", None, None, None).text, "E-Mails");
+    }
+
+    #[test]
     fn numbers_and_commands_switch_apart() {
         let replacements = BTreeMap::new();
         let raw = "Es kommen dreizehn Gäste um acht Uhr fünfzehn Komma sagt er";
