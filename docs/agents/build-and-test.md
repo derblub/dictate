@@ -6,7 +6,7 @@ Bau und Hitze), unverändert verschoben.
 ## Bauen und installieren
 
 ```bash
-scripts/check.sh --list        # Prüfschritte: fmt xref deps recorder licenses clippy unit wayland gui speech gpu (billig zuerst)
+scripts/check.sh --list        # Prüfschritte: fmt xref deps recorder licenses clippy unit startup wayland gui speech gpu (billig zuerst)
 scripts/check.sh --only fmt,clippy,unit   # nur betroffene Schritte; ohne --only alles, Abbruch beim ersten Fehler
 cargo build --release          # Toolchain 1.95.0 über rust-toolchain.toml (eframe 0.37); Default-Toolchain 1.91 bleibt
 scripts/install.sh             # (--cpu, --cuda --onnx; --dry-run zeigt die Befehle) installiert alle sechzehn Programme nach ~/.cargo/bin
@@ -56,6 +56,8 @@ die Schritte laufen, die ihre Änderung berührt; die volle Suite (ca. 25 min, g
 | Independent startup (phase 1, block 14). Each tool service answers on its own socket. Each settings window opens alone. Then the real daemon and overlay connect with no tool service. Nested niri, fresh empty homes, private buses, fake logind and fake keys. No recording or model inference. | `startup` (tests/wayland/startup.sh) |
 | Wayland-Oberfläche und Textausgabe (`crates/dictate-ui/`, `niri/dictate-binds.kdl`; die KDL auch `gui`, dort prüft `tests/gui/lib.sh` das Schweben von `dictate-settings`). `wayland` = `tests/wayland/run.sh` mit `output.sh`, `actions.sh`, `diagnose.sh` (Diagnose-Panel, Boot-Hinweis), `palette.sh` (Befehlspalette gegen Mock und Fake-Programme, P1–P27), `lock.sh`, `scope.sh` (die Unit des Repos in einem eigenen User-Manager, `unit.sh`; dort läuft auch der Absturz aus `actions.sh`, 26d: Scopes der Panels, Absturz, Sperre, Kürzel, Abmelden), `logout.sh` (P28, beendet das verschachtelte niri, darum zuletzt) | `fmt,clippy,unit,wayland` (gezielt statt `unit`: `cargo test --release -p dictate-ui` (Binary **und** Bibliothek, 2 s), bei `crates/dictate-ui/src/pal_*`/`cmdpal*` auch `--test palette_ui_mirror` (Hauptpaket, braucht beide Seiten); nur die Bibliothek ließ `sources_stay_apart` vier Commits lang rot) |
 
+- Run `startup` locally under the host build lock. The remote build container denied execution of `sway`
+  (exit 126, `Operation not permitted`) before it could create its IPC socket.
 - **Testsatz:** `tests/speech/testset.tsv`, Aufnahmen des Users unter `$DICTATE_TEST_ROOT/audio/testset/<id>.wav`
   (nur er nimmt auf: `scripts/record-testset.sh` braucht ein Terminal). Schwellen und harte Prüfungen in
   `tests/speech/thresholds.tsv`, nur nach absichtlicher Änderung neu ableiten (Regel steht dort), nie zum Grünmachen.

@@ -45,10 +45,6 @@ fresh_home() {
     config="$dir/config.toml"
     : >"$config" || fail "empty configuration"
 }
-fresh_home
-nested_spawn logind env DBUS_SESSION_BUS_ADDRESS="$DBUS_SYSTEM_BUS_ADDRESS" FAKE_LOGIND_LOG="$NESTED_DIR/logind.calls" python3 "$here/fake-logind"
-nested_wait 5 grep -q ready "$NESTED_DIR/logind.log" || fail "fake logind"
-
 # Start clients by PID. No process group or session-wide signal. The harness covers early exits.
 start() {
     local name=$1
@@ -57,6 +53,10 @@ start() {
     pid=$!
     NESTED_PIDS+=("$pid")
 }
+fresh_home
+start logind env DBUS_SESSION_BUS_ADDRESS="$DBUS_SYSTEM_BUS_ADDRESS" FAKE_LOGIND_LOG="$NESTED_DIR/logind.calls" python3 "$here/fake-logind"
+nested_wait 5 grep -q ready "$NESTED_DIR/logind.log" || fail "fake logind"
+
 stop_last() {
     kill -TERM "$pid" || fail "$1 exited early"
     nested_wait 5 gone "$pid" || fail "$1 did not stop"
