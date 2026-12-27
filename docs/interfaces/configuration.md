@@ -112,7 +112,10 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   as dictation. The window sends the original and the edited values together. The writer reads the current file under the
   lock before merging (below). So a window that found no file, or one half written, does not replace a list of the whole one.
   A private socket pair carries those values, the server summary and migration previews. Nothing listens on a new address.
-  Only the process that prepared a preview can apply it. Closing the preview discards the plan. The window passes tool
+  Only the process that prepared a preview can apply it. Closing the preview discards the plan.
+  A worker handles file requests and a separate thread supervises each helper. The 12-second deadline covers sending
+  and receiving together. An idle preview stays open until the user decides. If a request times out, the window
+  retains pending edits and asks the user to check the files before retrying. The window passes tool
   sections back as JSON for older services and links no typed tool configuration.
 - If `ai.toml` or the file of the tool is lost, an open window says so and keeps what it shows. Saving then writes all of it to a new file. A loss that
   the window has not shown yet stops the save, because somebody may have deleted the file on purpose. The window that has read
