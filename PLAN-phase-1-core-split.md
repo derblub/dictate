@@ -1,7 +1,8 @@
 # Plan: Phase 1, split the Linux core and run the tools as separate programs
 
-Status 17.12.2026: plan and measurement only. No code has changed for this plan. Measured on `main` at `765cc5e`
-(after PR #62). Every block below is one pull request and at most one agent session (2 to 4 hours).
+Status on 27 December 2026 at `7e0dd2b`: blocks 1–11, 12a–d and 13 are on main. Block 12e and final acceptance
+(block 14) remain open. The measurements below describe the starting point at `765cc5e` after #62.
+The block descriptions record the original targets. Later results in each block supersede earlier proposals.
 
 ## 0. Goal and fixed decisions
 
@@ -1877,8 +1878,8 @@ Two pull requests: fixes (this section's first list), then the download of the P
   - Every unknown setting stops the split now, in any section and at the top level, also when dictation has its own file already. The two
     paragraphs above were narrower: `enabld = false` in `[palette]` was only reported and dropped.
   - Without a daemon, `dictate-settings` does not save a list that the file has changed too since the window read it. Before, a window that had
-    found no file, or one half written, replaced the whole list. **Open:** a running dictation has the same gap in `Config::save_changes`: a
-    list counts as one field there, so a list edited by hand without a `reload` is replaced by the one of the window.
+    found no file, or one half written, replaced the whole list. Since #137 a running daemon also merges
+    list edits under the lock and reports conflicts (see `a_list_changed_by_hand_is_never_replaced` in `tests/config_files.rs`).
   - `Config::lock` looks for a lost `dictate.toml` only under the lock. Before, a save between the mark and the file of a split was refused instead of waiting.
   - The test of the tool window that failed now and then had "Text file busy": a child that another test forked (`fc-match`) held the new program open for
     writing. The tests write it through a process of its own now. Other test modules that write a program and start it have the same gap or repeat the start.
@@ -1919,7 +1920,7 @@ Two pull requests: fixes (this section's first list), then the download of the P
   did not name have to stay writable: the folder of the models (marker of a killed fp32 start) and the state folder of the palette (move of an old
   `frecency.json`). The CUDA driver gets its cache below `~/.cache/dictate`. `dictate-diagnose.service` keeps its options and has its own pinned list now.
   A PulseAudio server over TCP and settings that are a link into another folder need a drop-in. System services
-  and input devices that a program does not use are closed in all units but the one of the diagnosis (`InaccessiblePaths=`, probes in `inside.py`). **13b** (packaging) is not started.
+  and input devices that a program does not use are closed in all units but the one of the diagnosis (`InaccessiblePaths=`, probes in `inside.py`).
 
 - **13b, result (26.12.2026):** `dictate` and `dictate-cpu` contain dictation only; the recipe `packaging/aur/dictate-tools/` builds the four packages of
   the tools once, without CUDA, ONNX Runtime, clang and cmake. Each tool needs `dictate` (which `dictate-cpu` provides, now with its version): its window
@@ -1930,6 +1931,16 @@ Two pull requests: fixes (this section's first list), then the download of the P
   `docs/agents/release.md`.
 
 ### Block 14: Phase 1 acceptance
+
+Status at `7e0dd2b`: the [rule map](docs/agents/rule-map.md#phase-1-acceptance) links the automated checks.
+Record the commit and results of the following runs before closing this block. A passing CI build alone covers only part of the list.
+
+- [ ] Full `scripts/check.sh` run, including Wayland, GUI, speech and GPU.
+- [ ] Nested niri with only dictation and the overlay, once on CPU and once on CUDA. Verify delivery of locally corrected text.
+- [ ] Start each of the four tools separately, then repeat without dictation. Check usable operations and missing-service notices.
+- [ ] Check the preview, apply and rollback of the synthetic 0.4.0 fixture in `tests/config_migrate.rs`.
+- [ ] Live test of the overlay, daemon and palette together on the author's desktop.
+- [ ] Block 12e complete and all changes merged.
 
 - **Goal:** prove the done criteria. Full suite once in the main session; dictation in nested niri on CPU and on CUDA
   with only `dictate` and `dictate-ui` running; each tool started alone and with dictation missing; migration of a

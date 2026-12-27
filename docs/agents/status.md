@@ -17,8 +17,14 @@ Aufgabe), Messung der Modelle `diagnose-ai.md`. Diese drei Pläne beschreiben de
 Protokoll und Daemon-Teile gelten weiter.
 Kleine Funktionen und freie Modellwahl über mehrere Engines samt CPU-Weg (Bausteine 7 und 8, nur Plan) sowie die Messung
 des GlobalShortcuts-Portals: `PLAN-features.md`.
-Phase 1 (Kern abtrennen, Werkzeuge als eigene Programme; Messung und 14 Blöcke, nur Plan, Stand 17.12.2026):
-`PLAN-phase-1-core-split.md`.
+## Phase 1 am 27.12.2026
+
+Auf `main` bei `7e0dd2b` laufen Umschreiben, Textaktionen, Palette und Diagnose als eigene Programme.
+Die Blöcke 1 bis 11, 12a bis 12d und 13 sind integriert. Die Paketrezepte sind vorbereitet.
+Die [Konfiguration](../interfaces/configuration.md) lässt sich auf Wunsch mit `dictate config migrate` aufteilen.
+Block 12e trennt die Werkzeugtypen von der Diktatkonfiguration und den Fenstern.
+Für die [Abnahme](../../PLAN-phase-1-core-split.md#block-14-phase-1-acceptance) fehlen noch die vollständigen Laufnachweise
+und der Test auf dem echten Desktop. Der folgende Stand vom November ist historisch.
 
 ## Stand (26.11.2026)
 

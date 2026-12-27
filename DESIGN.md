@@ -1,7 +1,8 @@
 # dictate – Design (Noctalia)
 
-Verbindlich für alles Sichtbare von dictate unter niri: Overlay, Panels und Befehlspalette in `dictate-ui` (GTK 4) und
-das Einstellungsfenster `dictate-settings` (egui). Grundlage ist die Entscheidung vom 20.11.2026 (Entscheidung 9 in
+Verbindlich für alles Sichtbare von dictate unter niri: das Overlay `dictate-ui`, die GTK-Fenster
+`dictate-actions-panel`, `dictate-palette-panel` und `dictate-diagnose-panel` sowie `dictate-settings` und die
+Einstellungsfenster der Werkzeuge (egui). Grundlage ist die Entscheidung vom 20.11.2026 (Entscheidung 9 in
 `PLAN-wayland.md`): dictate richtet sich nach der Palette, die Noctalia auch für niri, Alacritty und niri-coach
 erzeugt; das frühere Design nach dem Pushing Pixels Design Guide (Tokens, Versalien, Ecken 0, Glühen) entfällt und
 steht nur noch in der Git-Geschichte (bis W6, Commit vor Block E). Herleitung der Einzelheiten: `PLAN-wayland.md` 6h
@@ -32,7 +33,7 @@ das Zeichen im Logo. Ein Akzent (`primary`).
 
 ### Rollen und ihre Verwendung
 
-| Rolle | `dictate-ui` (Overlay, Panels) | Einstellungsfenster |
+| Rolle | Overlay und Panels (GTK 4) | Einstellungsfenster |
 |---|---|---|
 | `surface` | Karte des Overlays (mit eingestellter Deckkraft), Grund der Panels | Inhalt und Aktionsleiste |
 | `surface_container_low` | – | Seitenleiste, Bildschirm der Overlay-Vorschau |
@@ -79,7 +80,7 @@ Abgeschaltete Bedienelemente (30 % bzw. 50 %) treten bewusst zurück und sind au
   Seitenleiste, Knöpfe und Chips (Gewicht 400); 0,85 em Hinweise, Meldungen unter Feldern, Textknöpfe in Tabellen
   und Mono; 0,8 em Gruppenlabels (Gewicht 600, `on_surface_variant`); 1,1 em Seitentitel im Fenster und Überschriften im Panel
   (Gewicht 600). Der Kopf des Panels (`.dp-title`) ist 0,85 em, 600, `on_surface_variant`.
-- **Keine Versalien, keine Laufweite** im Einstellungsfenster. Das Panel von `dictate-ui` hat bei Titel und
+- **Keine Versalien, keine Laufweite** im Einstellungsfenster. Ein Panel hat bei Titel und
   Gruppenlabels noch `letter-spacing: 1px` (vermerkte Abweichung, L50).
 - Gewicht 600: dieselbe Datei mit Achse `wght`, sonst die statische Datei, die fontconfig für `semibold` nennt.
 
@@ -109,7 +110,7 @@ Abgeschaltete Bedienelemente (30 % bzw. 50 %) treten bewusst zurück und sind au
   leere Zellen (`on_surface` 12 %), die letzte im Akzent. Fehler: die letzte als gestrichelter Slot (40 %).
 - Gezeichnet wird nur bei Pegel-Events und Zustandswechseln, kein Animations-Timer. Keine Statustexte.
 
-## Panels und Befehlspalette (`dictate-ui`)
+## Panels und Befehlspalette (GTK 4)
 
 GTK-Fenster mit `app_id` `dictate-panel`, CSS aus den Rollen (`crates/dictate-gtk-panel/src/lib.rs`, `css`): Grund
 `surface`, Rand 1 px `outline_variant`, Ecken 12; Kopf mit Titel in `on_surface_variant` (0,85 em, 600), Zeilen
