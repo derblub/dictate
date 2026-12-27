@@ -15,5 +15,6 @@ publish = false
 dictate-socket = { path = "../dictate-socket" }
 # `O_NOFOLLOW` for the lock file
 libc = "0.2"
+sha2 = "0.11"
 toml = "1.2"
 toml_edit = "0.25"

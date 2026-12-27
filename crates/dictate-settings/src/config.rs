@@ -37,6 +37,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{
@@ -50,6 +51,8 @@ const UNAVAILABLE: &str = "Could not read the settings. Install dictate and dict
 pub struct Connection {
     #[cfg(test)]
     pid: i32,
+    #[cfg(test)]
+    after_reply: Option<Box<dyn FnOnce() + Send>>,
     limit: Duration,
     watch: mpsc::Sender<Option<Duration>>,
     expired: Arc<AtomicBool>,
@@ -94,12 +97,23 @@ impl Connection {
             let _ = child.kill();
             let _ = child.wait();
         })?;
-        let child = Command::new(exe.with_file_name("dictate"))
-            .args(["config", "window"])
-            .stdin(OwnedFd::from(remote.try_clone()?))
-            .stdout(OwnedFd::from(remote))
-            .stderr(Stdio::null())
-            .spawn()?;
+        let mut command = Command::new(exe.with_file_name("dictate"));
+        let parent = std::process::id();
+        // Neither the GUI nor the supervisor can run cleanup after process exit. Also cover a stopped helper.
+        // SAFETY: only async-signal-safe Linux system calls and non-allocating error construction after fork.
+        unsafe {
+            command.process_group(0).pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // The parent could have exited before the kernel installed the signal.
+                if libc::getppid() as u32 != parent {
+                    return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                }
+                Ok(())
+            });
+        }
+        let child = command.args(["config", "window"]).stdin(OwnedFd::from(remote.try_clone()?)).stdout(OwnedFd::from(remote)).stderr(Stdio::null()).spawn()?;
         #[cfg(test)]
         let pid = child.id() as i32;
         if let Err(mpsc::SendError(mut child)) = owner.send(child) {
@@ -110,6 +124,8 @@ impl Connection {
         Ok(Self {
             #[cfg(test)]
             pid,
+            #[cfg(test)]
+            after_reply: None,
             limit: Duration::from_secs(12),
             watch,
             expired,
@@ -123,18 +139,28 @@ impl Connection {
         self.stream.get_mut().write_all(&bytes)?;
         let mut line = Vec::new();
         self.stream.read_until(b'\n', &mut line)?;
+        #[cfg(test)]
+        if let Some(discard) = self.after_reply.take() {
+            discard();
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
         Ok(serde_json::from_slice(&line)?)
     }
 
-    pub fn request<T: DeserializeOwned>(&mut self, request: Request) -> Result<T, FieldError> {
+    // Distinguish a missing reply from an explicit refusal. Only the latter confirms that the helper answered.
+    fn answered(&mut self, request: Request) -> Result<Reply, String> {
         // A save may wait for the existing five-second file lock.
         self.watch.send(Some(self.limit)).map_err(|_| UNAVAILABLE.to_owned())?;
         let reply = self.exchange(request);
         let _ = self.watch.send(None);
         if self.expired.load(Ordering::Acquire) {
-            return Err("The settings helper stopped responding. Your edits are still here. Check the files before trying again.".to_owned().into());
+            return Err("The settings helper stopped responding. Your edits are still here. Check the files before trying again.".to_owned());
         }
-        let value = reply.map_err(|_| UNAVAILABLE.to_owned())??;
+        reply.map_err(|_| UNAVAILABLE.to_owned())
+    }
+
+    pub fn request<T: DeserializeOwned>(&mut self, request: Request) -> Result<T, FieldError> {
+        let value = self.answered(request)??;
         serde_json::from_value(value).map_err(|_| UNAVAILABLE.to_owned().into())
     }
 }
@@ -171,7 +197,14 @@ pub fn is_possible(path: &Path) -> bool {
     ConfigSet::of(path).can_split()
 }
 
+#[derive(Debug)]
+pub enum ApplyError {
+    Refused(String),
+    Unconfirmed(String),
+}
+
 pub struct Plan {
+    path: Vec<u8>,
     connection: Connection,
     preview: Preview,
 }
@@ -179,8 +212,9 @@ pub struct Plan {
 impl Plan {
     pub fn new(path: &Path) -> Result<Self, String> {
         let mut connection = Connection::open().map_err(|_| UNAVAILABLE.to_owned())?;
-        let preview = connection.request(Request::Preview { path: path.as_os_str().as_bytes().to_vec() }).map_err(|e| e.msg)?;
-        Ok(Self { connection, preview })
+        let path = path.as_os_str().as_bytes().to_vec();
+        let preview = connection.request(Request::Preview { path: path.clone() }).map_err(|e| e.msg)?;
+        Ok(Self { path, connection, preview })
     }
 
     #[cfg(test)]
@@ -195,6 +229,11 @@ impl Plan {
         pid
     }
 
+    #[cfg(test)]
+    pub fn lose_reply(&mut self, after_write: impl FnOnce() + Send + 'static) {
+        self.connection.after_reply = Some(Box::new(after_write));
+    }
+
     pub fn is_empty(&self) -> bool {
         self.preview.files.is_empty()
     }
@@ -207,8 +246,25 @@ impl Plan {
         &self.preview.notes
     }
 
-    pub fn apply(mut self) -> Result<Option<Vec<String>>, String> {
-        self.connection.request(Request::Apply).map_err(|e| e.msg)
+    pub fn apply(mut self) -> Result<Option<Vec<String>>, ApplyError> {
+        let timeout = match self.connection.answered(Request::Apply) {
+            Ok(Ok(value)) => match serde_json::from_value(value) {
+                Ok(names) => return Ok(names),
+                Err(_) => None,
+            },
+            Ok(Err(e)) => return Err(ApplyError::Refused(e.msg)),
+            Err(why) => self.connection.expired.load(Ordering::Acquire).then_some(why),
+        };
+        // A disconnected writer may already have committed. Verify on a fresh connection, never replay Apply.
+        drop(self.connection);
+        let names: Vec<_> = self.preview.files.into_iter().map(|(name, _)| name).collect();
+        let check = Request::CheckSplit { path: self.path, names: names.clone(), digest: self.preview.digest };
+        if matches!(request::<bool>(check), Ok(true)) {
+            Ok(Some(names))
+        } else {
+            let advice = timeout.as_deref().unwrap_or("Your edits are still here. Check the files before trying again.");
+            Err(ApplyError::Unconfirmed(format!("Could not confirm that all files match the preview. {advice}")))
+        }
     }
 }
 
@@ -222,6 +278,38 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn window_exit_stops_a_suspended_helper() {
+        const CHILD: &str = "DICTATE_TEST_WINDOW_EXIT_DIR";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let dir = Path::new(&dir);
+            let plan = Plan::new(&dir.join("config.toml")).unwrap();
+            std::fs::write(dir.join("pid"), plan.suspend().to_string()).unwrap();
+            // The whole process exits with the preview still open, without running destructors.
+            std::process::exit(0);
+        }
+
+        let dir = crate::test_dir::TestDir::new("window-exit");
+        std::fs::write(dir.join("config.toml"), "threads = 3\n").unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "config::tests::window_exit_stops_a_suspended_helper"])
+            .env(CHILD, dir.join("."))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let pid: i32 = std::fs::read_to_string(dir.join("pid")).unwrap().parse().unwrap();
+        for _ in 0..100 {
+            let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { return };
+            if stat.contains(") Z ") {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // SAFETY: this is the stopped helper reported by our test window.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        panic!("the stopped helper survived the window");
+    }
 
     #[test]
     fn a_stalled_request_cannot_block_a_large_write() {

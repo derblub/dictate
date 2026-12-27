@@ -30,7 +30,7 @@
 use super::net::Tag;
 use super::theme::*;
 use super::{layout_log, widgets::*, App};
-use crate::config::{is_possible, Plan};
+use crate::config::{is_possible, ApplyError, Plan};
 use egui::{FontFamily, Frame, Label, Margin, Ui};
 use serde_json::json;
 
@@ -40,7 +40,7 @@ pub enum Split {
     #[default]
     Closed,
     Pending,
-    Shown(Plan),
+    Shown(Box<Plan>),
     /// Why it cannot be split
     Refused(String),
     Done(String),
@@ -53,6 +53,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         layout_log::note(ui, || "split.done".into(), &r);
     }
     if !is_possible(&app.config_path) {
+        // A missing reply or a concurrent edit can leave every filename present without a confirmed split.
+        show_refusal(&app.split, ui);
         return;
     }
     ui.add_space(12.0);
@@ -95,17 +97,21 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             if r.clicked() {
                 app.show_split();
             }
-            if let Split::Refused(why) = &app.split {
-                ui.add_space(8.0);
-                let r = ui.add(Label::new(text(why, Size::Small, FontFamily::Proportional, th().error)).wrap());
-                layout_log::note(ui, || "split.refused".into(), &r);
-            }
+            show_refusal(&app.split, ui);
         }
     }
     if write {
         app.write_split();
     } else if close {
         app.split = Split::Closed;
+    }
+}
+
+fn show_refusal(split: &Split, ui: &mut Ui) {
+    if let Split::Refused(why) = split {
+        ui.add_space(8.0);
+        let r = ui.add(Label::new(text(why, Size::Small, FontFamily::Proportional, th().error)).wrap());
+        layout_log::note(ui, || "split.refused".into(), &r);
     }
 }
 
@@ -116,7 +122,7 @@ impl App {
         self.background(move || {
             let split = match Plan::new(&path) {
                 Ok(plan) if plan.is_empty() => Split::Closed,
-                Ok(plan) => Split::Shown(plan),
+                Ok(plan) => Split::Shown(Box::new(plan)),
                 Err(why) => Split::Refused(why),
             };
             move |app: &mut App| {
@@ -130,15 +136,16 @@ impl App {
         let Split::Shown(plan) = std::mem::take(&mut self.split) else { return };
         self.split = Split::Pending;
         self.background(move || {
-            let split = match plan.apply() {
+            let result = plan.apply();
+            let reload = matches!(result, Ok(Some(_)) | Err(ApplyError::Unconfirmed(_)));
+            let split = match result {
                 Ok(Some(names)) => Split::Done(format!("Written: {}. To go back, run dictate config migrate --rollback in a terminal.", names.join(", "))),
                 Ok(None) => Split::Closed,
-                Err(why) => Split::Refused(why),
+                Err(ApplyError::Refused(why) | ApplyError::Unconfirmed(why)) => Split::Refused(why),
             };
             move |app: &mut App| {
-                let written = matches!(split, Split::Done(_));
                 app.split = split;
-                if written {
+                if reload {
                     if app.online {
                         app.net.request(Tag::Reload, json!({"cmd": "reload"}));
                     } else {
@@ -265,6 +272,37 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("preview helper was not reaped");
+    }
+
+    #[test]
+    fn window_recovers_a_lost_split_reply_by_checking_the_files() {
+        for changed in [false, true] {
+            let dir = TestDir::new("window-lost-reply");
+            let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::General);
+            app.config_path = dir.join("config.toml");
+            std::fs::write(&app.config_path, "threads = 3\n").unwrap();
+            app.on_connected(false);
+            app.show_split();
+            let Split::Shown(plan) = &mut app.split else { panic!("no preview") };
+            let output = dir.join("dictate.toml");
+            plan.lose_reply(move || {
+                assert!(output.exists());
+                if changed {
+                    std::fs::write(output, "schema_version = 2\nthreads = 4\n").unwrap();
+                }
+            });
+            app.edited.threads = 5;
+            app.write_split();
+            assert!(!is_possible(&app.config_path));
+            let drawn = crate::gui::tests::drawn(&mut app, show);
+            if changed {
+                assert!(matches!(app.split, Split::Refused(_)) && drawn.contains("Could not confirm"));
+            } else {
+                assert!(matches!(app.split, Split::Done(_)) && drawn.contains("Written:"), "completed split was not recognized");
+            }
+            assert_eq!(app.source, Some(dir.join("dictate.toml")));
+            assert!(app.dirty() && app.edited.threads == 5);
+        }
     }
 
     #[test]

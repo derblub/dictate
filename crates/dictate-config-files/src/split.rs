@@ -48,6 +48,21 @@ pub struct Planned {
     pub text: String,
 }
 
+impl Planned {
+    /// Compare all bytes including values hidden from the preview, without sending those values to the window.
+    pub fn digest(files: &[Self]) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        for p in files {
+            hash.update(p.file.name());
+            hash.update([0]);
+            hash.update((p.text.len() as u64).to_le_bytes());
+            hash.update(&p.text);
+        }
+        hash.finalize().into()
+    }
+}
+
 /// What [`ConfigSet::apply_split`] has done.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Applied {
@@ -131,6 +146,26 @@ impl ConfigSet {
             Ok(_) => Err(format!("{} was changed meanwhile. Look at the preview again", self.base().display())),
             Err(e) => Err(format!("reading {}: {e}", self.base().display())),
         }
+    }
+
+    /// Recover a lost reply using the recorded plan and the actual files. An interrupted split can have a
+    /// manifest before it has any files. Only check the parts in this preview, including on a resumed split.
+    pub fn matches_split(&self, names: &[String], digest: [u8; 32]) -> Result<bool, String> {
+        let path = self.beside(MANIFEST_NAME);
+        if names.is_empty() || !path.exists() {
+            return Ok(false);
+        }
+        let _own = self.lock(File::Dictate)?;
+        let Some(manifest) = Manifest::read(&path)? else { return Ok(false) };
+        let mut files = Vec::new();
+        for name in names {
+            let Some(p) = manifest.files.iter().find(|p| p.file.name() == name) else { return Ok(false) };
+            if !std::fs::symlink_metadata(self.beside(name)).is_ok_and(|m| m.is_file()) || self.read(p.file)?.as_deref() != Some(&p.text) {
+                return Ok(false);
+            }
+            files.push(p.clone());
+        }
+        Ok(Planned::digest(&files) == digest)
     }
 
     /// Writes `files`, in this order, made from the old file with the content `old`. A file that is there already is never

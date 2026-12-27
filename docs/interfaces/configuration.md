@@ -120,8 +120,11 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
   A private socket pair carries those values, the server summary and migration previews. Nothing listens on a new address.
   Only the process that prepared a preview can apply it. Closing the preview discards the plan.
   A worker handles file requests and a separate thread supervises each helper. The 12-second deadline covers sending
-  and receiving together. An idle preview stays open until the user decides. If a request times out, the window
-  retains pending edits and asks the user to check the files before retrying. The window passes tool
+  and receiving together. An idle preview stays open until the user decides. Linux terminates the helper if the
+  window exits, even when the helper is stopped. If the split reply is lost, a fresh helper checks the files
+  against the migration manifest and the digest of the original plan under the migration lock. The window reloads
+  the settings, keeps pending edits and reports success only for an exact match. It never repeats the write.
+  The window passes tool
   sections back as JSON for older services and links no typed tool configuration.
 - If `ai.toml` or the file of the tool is lost, an open window says so and keeps what it shows. Saving then writes all of it to a new file. A loss that
   the window has not shown yet stops the save, because somebody may have deleted the file on purpose. The window that has read

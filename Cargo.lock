@@ -851,6 +851,7 @@ version = "0.4.0"
 dependencies = [
  "dictate-socket",
  "libc",
+ "sha2",
  "toml",
  "toml_edit",
 ]

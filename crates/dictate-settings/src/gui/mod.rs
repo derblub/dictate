@@ -1503,7 +1503,7 @@ mod tests {
     }
 
     /// The text that `page` draws.
-    fn drawn(app: &mut App, page: fn(&mut App, &mut egui::Ui)) -> String {
+    pub(super) fn drawn(app: &mut App, page: fn(&mut App, &mut egui::Ui)) -> String {
         fn collect(shape: &egui::Shape, out: &mut String) {
             match shape {
                 egui::Shape::Text(t) => *out += &format!("{}\n", t.galley.text()),

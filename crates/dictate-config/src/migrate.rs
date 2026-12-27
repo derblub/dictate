@@ -175,6 +175,10 @@ impl Plan {
         self.files.iter().zip(&self.shown).map(|(p, shown)| (p.file.name(), shown.as_str()))
     }
 
+    pub(crate) fn digest(&self) -> [u8; 32] {
+        Planned::digest(&self.files)
+    }
+
     /// What a user should know, in whole sentences.
     pub fn notes(&self) -> &[String] {
         &self.notes

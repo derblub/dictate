@@ -108,10 +108,11 @@ fn handle(request: Request, pending: &mut Option<Plan>) -> Reply {
         Request::Preview { path: p } => {
             let plan = Plan::new(path(&p))?;
             let files = plan.files().map(|(name, shown)| (name.to_owned(), shown.to_owned())).collect();
-            let preview = Preview { files, notes: plan.notes().to_owned() };
+            let preview = Preview { files, notes: plan.notes().to_owned(), digest: plan.digest() };
             *pending = Some(plan);
             Ok(json!(preview))
         }
+        Request::CheckSplit { path: p, names, digest } => Ok(json!(ConfigSet::of(path(&p)).matches_split(&names, digest)?)),
         Request::Apply => {
             let plan = previous.ok_or_else(|| "No preview".to_string())?;
             Ok(json!(plan.apply()?.map(|done| done.written.iter().map(|f| f.name()).collect::<Vec<_>>())))

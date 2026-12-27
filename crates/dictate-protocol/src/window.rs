@@ -39,6 +39,7 @@ pub enum Request {
     Save { path: Vec<u8>, from: Option<Vec<u8>>, before: Value, wanted: Value },
     Preview { path: Vec<u8> },
     Apply,
+    CheckSplit { path: Vec<u8>, names: Vec<String>, digest: [u8; 32] },
     Validate(Value),
     Merge { before: Value, wanted: Value, now: Value },
 }
@@ -66,6 +67,7 @@ pub struct Loaded {
 
 #[derive(Serialize, Deserialize)]
 pub struct Preview {
+    pub digest: [u8; 32],
     pub files: Vec<(String, String)>,
     pub notes: Vec<String>,
 }
