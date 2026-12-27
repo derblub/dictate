@@ -216,7 +216,9 @@ cp niri/dictate-binds.kdl ~/.config/niri/
 This build has Whisper on CUDA only. Use `scripts/install.sh --onnx` to build Parakeet in as well, like the AUR package `dictate`;
 that needs the system library ONNX Runtime (see [Models and engines](#parakeet-on-the-cpu)). The script installs all
 programs with one feature set. `dictate`, `dictate-settings` and `dictate-model-download` must be built with the same features,
-or the settings window and the service disagree about the default model and about Parakeet. The shortcuts start `dictate-hotkey` and
+or the settings window and the service disagree about the default model and about Parakeet. Keep `dictate-settings` and
+`dictate` in the same directory. The window uses that copy of `dictate` for offline editing and migration even when the
+service is stopped. The shortcuts start `dictate-hotkey` and
 `dictate-ui` by name, so `~/.cargo/bin` must be in the `PATH` of your niri session.
 
 The first CUDA build takes several minutes. It compiles whisper.cpp for the GPU in the machine that builds it (CMake

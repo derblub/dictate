@@ -30,20 +30,4 @@
 /// The sections that the tools read too
 pub use dictate_ai_config::limits::*;
 
-pub const THREADS: (usize, usize) = (1, 64);
-pub const MAX_GAIN_DB: (u32, u32) = (0, 40);
-pub const STEP_MS: (u64, u64) = (20, 5000);
-pub const COMMIT_SILENCE_MS: (u64, u64) = (100, 10_000);
-pub const MAX_PHRASE_MS: (u64, u64) = (2000, 60_000);
-/// Up to a week, 0 = never
-pub const IDLE_UNLOAD_S: (u64, u64) = (0, 604_800);
-pub const FINAL_BEAM_SIZE: (usize, usize) = (1, 8);
-/// Up to a day, 0 = no limit
-pub const MAX_LISTEN_S: (u64, u64) = (0, 86_400);
-pub const OVERLAY_MAX_WIDTH: (u32, u32) = (120, 7680);
-pub const OVERLAY_OPACITY: (f64, f64) = (0.0, 1.0);
-pub const OVERLAY_BOTTOM_MARGIN: (u32, u32) = (0, 4000);
-pub use dictate_protocol::TYPING_DELAY_MS;
-pub const HISTORY_MAX_ENTRIES: (usize, usize) = (1, 100_000);
-/// 0 = no limit by age
-pub const HISTORY_RETENTION_DAYS: (u32, u32) = (0, 3650);
+pub use dictate_protocol::limits::*;

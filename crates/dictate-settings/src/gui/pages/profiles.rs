@@ -25,8 +25,8 @@
 // Program grant you additional permission to convey the resulting work.
 
 use crate::gui::{downloads, dto::Profile, layout_log, pages::model as model_page, theme::*, widgets::*, App};
-use dictate_config::expand_tilde;
 use dictate_models as models;
+use dictate_models::expand_tilde;
 use egui::Ui;
 
 pub fn show(app: &mut App, ui: &mut Ui) {

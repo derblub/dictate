@@ -26,10 +26,9 @@
 
 //! `dictate-settings`: Einstellungsfenster für dictate (egui). Einzelinstanz per Lock-Datei.
 //!
-//! Die Konfigurationslogik kommt aus dem Crate `dictate-config`, damit das Fenster keine Whisper-/CUDA-Bibliothek
-//! mitlinkt.
+//! The sibling `dictate` validates files and applies changes even when the daemon is stopped.
 
-use dictate_config as config;
+mod config;
 mod gui;
 // the guard of the test directories, shared by the tests of every crate (only for tests, std only)
 #[cfg(test)]

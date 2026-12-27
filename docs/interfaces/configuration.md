@@ -108,8 +108,12 @@ All files stand in one folder, `~/.config/dictate/` unless a program is started 
 - A window compares under the lock what the file holds with what it has read. What the user has not touched follows the file.
   If both changed the same setting, nothing is written and the window asks which one holds. Provider, endpoint, key file and
   model are one setting there, so a key file never ends up next to the address of another provider.
-- `dictate-settings` without a running dictation reads the file under its lock and works its changes in by the same rules as dictation
-  (below). So a window that found no file, or one half written, does not replace a list of the whole one.
+- Without a running service, `dictate-settings` starts the copy of `dictate` next to it to read and save under the same locks
+  as dictation. The window sends the original and the edited values together. The writer reads the current file under the
+  lock before merging (below). So a window that found no file, or one half written, does not replace a list of the whole one.
+  A private socket pair carries those values, the server summary and migration previews. Nothing listens on a new address.
+  Only the process that prepared a preview can apply it. Closing the preview discards the plan. The window passes tool
+  sections back as JSON for older services and links no typed tool configuration.
 - If `ai.toml` or the file of the tool is lost, an open window says so and keeps what it shows. Saving then writes all of it to a new file. A loss that
   the window has not shown yet stops the save, because somebody may have deleted the file on purpose. The window that has read
   the file knows this also without the mark (a file made by hand); the programs then use the old section, and the window says that.

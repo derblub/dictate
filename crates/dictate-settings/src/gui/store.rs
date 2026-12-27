@@ -24,81 +24,35 @@
 // Agreement or the NVIDIA Driver License Agreement, the licensors of this
 // Program grant you additional permission to convey the resulting work.
 
-//! Ohne Daemon: TOML direkt lesen und schreiben. Validierung, Kommentar erhaltendes Schreiben (toml_edit),
-//! atomares Ersetzen und Modus 0600 kommen aus `config.rs` (dieselbe Logik wie im Daemon).
+//! Offline editing uses the same validator and locked writer as the daemon, via the installed sibling.
 
 use super::dto::Settings;
 use std::path::{Path, PathBuf};
 
-/// Fehler mit optionalem Feldpfad (`ai.timeout_ms`).
-#[derive(Debug, Clone)]
-pub struct FieldError {
-    pub field: Option<String>,
-    pub msg: String,
-}
+pub use dictate_protocol::window::FieldError;
+use dictate_protocol::window::Request;
+use std::os::unix::ffi::OsStrExt;
 
 pub fn config_path() -> PathBuf {
-    crate::config::Config::default_path()
+    dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("dictate/config.toml")
 }
 
-/// Liest die TOML (fehlt sie, gelten die Defaults) als `Settings`. Eine fehlende Datei fällt nicht auf den
-/// Standardpfad zurück (sonst läse ein Test oder `--config` die echte Konfiguration).
+fn bytes(path: &Path) -> Vec<u8> {
+    path.as_os_str().as_bytes().to_vec()
+}
+
 pub fn load(path: &Path) -> Result<Settings, String> {
-    let cfg = crate::config::Config::load_or_default(path).map_err(|e| format!("{e:#}"))?;
-    Settings::from_value(cfg.to_json())
+    Settings::from_loaded(crate::config::request(Request::Load { path: bytes(path) }).map_err(|e| e.msg)?)
 }
 
-/// Why dictation works without the AI settings, `None` when it has them or [`load`] fails.
-pub fn ai_off(path: &Path) -> Option<String> {
-    crate::config::Config::load_or_default(path).ok()?.ai.off
-}
-
-/// The file that [`load`] takes the settings of dictation from, `None` when there is none.
 pub fn source(path: &Path) -> Option<PathBuf> {
     Some(crate::config::ConfigSet::of(path).dictation_file()).filter(|p| std::fs::symlink_metadata(p).is_ok())
 }
 
-/// Prüft mit der Validierung aus `config.rs` (gegenüber der bisher gespeicherten Datei, siehe
-/// `Config::from_request`) und schreibt die Datei. Only the fields that differ from `saved` are taken from `s`. `from` is the
-/// file that `saved` was loaded from ([`source`]): if it is gone, all of `s` is written, or nothing. A setting that both the window and
-/// the file have changed since, each in its own way, stops the save. Returns the settings that the file holds then.
+/// Submit the original and edited states together. The sibling reads the current file under the write lock.
 pub fn save(path: &Path, from: Option<&Path>, saved: &Settings, s: &Settings) -> Result<Settings, FieldError> {
-    use crate::config::{ChangedTwice, Config, ConfigError};
-    let other = |msg| FieldError { field: None, msg };
-    let refused = |e: ConfigError| FieldError { field: (!e.field.is_empty()).then_some(e.field), msg: e.msg };
-    let gone = from.filter(|f| std::fs::symlink_metadata(f).is_err());
-    let cfg = match gone {
-        Some(f) if f != path => {
-            // once a program has written it, the old file does not step in when the window is opened again either
-            let set = crate::config::ConfigSet::of(path);
-            let or = match set.dictation_is_lost() {
-                Some(lock) => format!("delete {} too and open this window again to use {} with its old values", lock.display(), path.display()),
-                None => "open this window again to start from the files that are there".into(),
-            };
-            return Err(other(format!("{} is gone, nothing saved. Put it back, or {or}", f.display())));
-        }
-        // the whole state of the window: the file held more than the last change
-        Some(_) if source(path).is_none() => {
-            let before = Config::from_value(saved.to_value()).map_err(|e| other(e.to_string()))?;
-            let cfg = Config::from_request(s.to_value(), Some(&before), Some(path)).map_err(refused)?;
-            cfg.save(path).map(|()| cfg)
-        }
-        _ => {
-            // the file is read under its lock: a save that waits for another program sees what that one has written
-            Config::save_request(&saved.to_value(), &s.to_value(), path)
-        }
-    }
-    .map_err(|e| match (e.downcast_ref::<ChangedTwice>(), e.downcast_ref::<ConfigError>()) {
-        (Some(twice), _) => FieldError {
-            field: Some(twice.field.clone()),
-            msg: format!(
-                "{e}. Note your changes, then press Revert: it shows the new value and drops everything that you have not saved yet. Make your changes there"
-            ),
-        },
-        (_, Some(e)) => refused(e.clone()),
-        _ => other(format!("{e:#}")),
-    })?;
-    Settings::from_value(cfg.to_json()).map_err(|e| other(e.to_string()))
+    let loaded = crate::config::request(Request::Save { path: bytes(path), from: from.map(bytes), before: saved.to_value(), wanted: s.to_value() })?;
+    Settings::from_loaded(loaded).map_err(Into::into)
 }
 
 #[cfg(test)]
@@ -138,11 +92,11 @@ mod tests {
         assert_eq!(s.changes(&loaded).keys().collect::<Vec<_>>(), ["language"]);
         super::save(&p, super::source(&p).as_deref(), &loaded, &s).unwrap();
         let now = load(&p).unwrap();
-        assert_eq!((now.language.as_str(), now.threads, now.vocabulary.terms[0].as_str(), now.ai.provider.as_str()), ("en", 5, "new", "openai"));
+        assert_eq!((now.language.as_str(), now.threads, now.vocabulary.terms[0].as_str(), now.ai["provider"].as_str().unwrap()), ("en", 5, "new", "openai"));
         assert!(std::fs::read_to_string(&ai).unwrap().contains("model = \"m\""));
         // a change of the moved section is refused with the name of its file
         let mut s = now.clone();
-        s.ai.model = "other".into();
+        s.ai["model"] = "other".into();
         let e = super::save(&p, super::source(&p).as_deref(), &now, &s).unwrap_err();
         assert!(e.field.as_deref() == Some("ai") && e.msg.contains("ai.toml"), "{e:?}");
     }
@@ -365,13 +319,13 @@ mod tests {
         let p = tmp("prof");
         let mut s = Settings::default();
         s.profiles.push(crate::gui::dto::Profile { name: "term".into(), match_class: vec!["kitty".into()], ..Default::default() });
-        s.ai.modes.retain(|(k, _)| k != "email");
+        s.ai["modes"].as_object_mut().unwrap().remove("email");
         s.features.history = true;
         save(&p, &s).unwrap();
         let back = load(&p).unwrap();
         assert_eq!(back.profiles, s.profiles);
         assert!(back.features.history);
-        assert_eq!(back.ai.modes.len(), crate::config::BUILTIN_MODES.len() - 1);
+        assert_eq!(back.mode_names().len(), Settings::default().mode_names().len() - 1);
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 
@@ -380,18 +334,19 @@ mod tests {
         // so hatte das Fenster die eingebauten Modi wortgleich in die Datei geschrieben
         let p = tmp("frozen");
         let mut src = String::from("# mine\n[ai]\npreset = \"anthropic\"\nprovider = \"anthropic\"\n[ai.modes]\n");
-        for (name, prompt) in crate::config::BUILTIN_MODES {
+        for (name, prompt) in Settings::default().ai["modes"].as_object().unwrap() {
+            let prompt = prompt.as_str().unwrap();
             src.push_str(&format!("{name} = \"\"\"\n{prompt}\"\"\"\n"));
         }
         std::fs::write(&p, &src).unwrap();
         let mut s = load(&p).unwrap();
-        assert_eq!(s.ai.modes, Settings::default().ai.modes);
+        assert_eq!(s.ai["modes"], Settings::default().ai["modes"]);
         save(&p, &s).unwrap();
         let out = std::fs::read_to_string(&p).unwrap();
         assert!(out.contains("# mine") && !out.contains("[ai.modes]"), "{out}");
         // ein geänderter und ein entfernter Modus: nur diese stehen danach in der Datei
-        s.ai.modes.retain(|(k, _)| k != "email");
-        s.ai.modes.iter_mut().find(|(k, _)| k == "clean").unwrap().1 = "Fix it.".into();
+        s.ai["modes"].as_object_mut().unwrap().remove("email");
+        s.ai["modes"]["clean"] = "Fix it.".into();
         save(&p, &s).unwrap();
         let out = std::fs::read_to_string(&p).unwrap();
         assert!(out.contains("removed_modes = [\"email\"]") && out.contains("clean = \"Fix it.\"") && !out.contains("to_de"), "{out}");
@@ -404,11 +359,11 @@ mod tests {
         let p = tmp("model");
         let mut s = Settings::default();
         s.features.actions = true;
-        s.ai.preset = "anthropic".into();
-        s.ai.provider = "anthropic".into();
-        s.ai.model = "qwen2.5:7b-instruct".into();
+        s.ai["preset"] = "anthropic".into();
+        s.ai["provider"] = "anthropic".into();
+        s.ai["model"] = "qwen2.5:7b-instruct".into();
         assert_eq!(save(&p, &s).unwrap_err().field.as_deref(), Some("ai.model"));
-        s.ai.model.clear();
+        s.ai["model"] = "".into();
         save(&p, &s).unwrap();
         assert!(!std::fs::read_to_string(&p).unwrap().contains("model"));
         let _ = std::fs::remove_dir_all(p.parent().unwrap());

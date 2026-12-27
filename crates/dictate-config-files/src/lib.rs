@@ -273,6 +273,11 @@ impl ConfigSet {
         &self.base
     }
 
+    /// Whether there may be work for the split preview. The plan itself checks the contents.
+    pub fn can_split(&self) -> bool {
+        self.path(File::Dictate).is_some() && self.base().exists() && SECTIONS.into_iter().chain([File::Dictate]).any(|f| !self.has(f))
+    }
+
     fn split(&self) -> bool {
         self.base.file_name().is_some_and(|n| n == OLD_NAME)
     }

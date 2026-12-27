@@ -30,7 +30,7 @@
 use super::net::Tag;
 use super::theme::*;
 use super::{layout_log, widgets::*, App};
-use crate::config::migrate::{is_possible, Plan};
+use crate::config::{is_possible, Plan};
 use egui::{FontFamily, Frame, Label, Margin, Ui};
 use serde_json::json;
 
@@ -120,10 +120,7 @@ impl App {
     pub fn write_split(&mut self) {
         let Split::Shown(plan) = std::mem::take(&mut self.split) else { return };
         self.split = match plan.apply() {
-            Ok(Some(done)) => {
-                let names: Vec<&str> = done.written.iter().map(|f| f.name()).collect();
-                Split::Done(format!("Written: {}. To go back, run dictate config migrate --rollback in a terminal.", names.join(", ")))
-            }
+            Ok(Some(names)) => Split::Done(format!("Written: {}. To go back, run dictate config migrate --rollback in a terminal.", names.join(", "))),
             Ok(None) => Split::Closed,
             Err(why) => Split::Refused(why),
         };
@@ -141,6 +138,65 @@ mod tests {
     use super::*;
     use crate::gui::Page;
     use crate::test_dir::TestDir;
+
+    #[test]
+    fn released_files_round_trip_through_the_window() {
+        use crate::gui::store;
+        for old in [
+            include_str!("../../../../tests/fixtures/config/v0.1.0.toml"),
+            include_str!("../../../../tests/fixtures/config/v0.2.1.toml"),
+            include_str!("../../../../tests/fixtures/config/v0.3.2.toml"),
+            include_str!("../../../../tests/fixtures/config/v0.4.0.toml"),
+        ] {
+            let dir = TestDir::new("window-release");
+            let path = dir.join("config.toml");
+            std::fs::write(&path, old).unwrap();
+            let before = store::load(&path).unwrap();
+            let plan = Plan::new(&path).unwrap();
+            let shown: Vec<_> = plan.files().map(|(name, text)| (dir.join(name), text.to_owned())).collect();
+            assert_eq!(shown.len(), 5);
+            assert!(shown.iter().all(|(path, _)| !path.exists()));
+            assert_eq!(plan.apply().unwrap().unwrap().len(), shown.len());
+            for (file, preview) in shown {
+                let visible = |s: &str| s.lines().filter(|l| !l.starts_with("api_key_file")).map(String::from).collect::<Vec<_>>();
+                assert_eq!(visible(&std::fs::read_to_string(file).unwrap()), visible(&preview));
+            }
+            let after = store::load(&path).unwrap();
+            assert_eq!(before.typing, after.typing);
+            assert_eq!(before.actions.terminal_classes, after.actions.terminal_classes);
+            assert_eq!(before.threads, after.threads);
+            crate::config::ConfigSet::of(&path).undo_split().unwrap().unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+            assert_eq!(store::load(&path).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn a_preview_cannot_be_applied_from_another_connection() {
+        let dir = TestDir::new("window-private");
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "threads = 3\n").unwrap();
+        let pending = Plan::new(&path).unwrap();
+        assert!(crate::config::request::<serde_json::Value>(dictate_protocol::window::Request::Apply).is_err());
+        drop(pending);
+        assert!(!dir.join("dictate.toml").exists());
+    }
+
+    #[test]
+    fn the_window_stops_on_unknown_settings_and_invalid_legacy_values() {
+        let dir = TestDir::new("window-unknown");
+        let path = dir.join("config.toml");
+        for section in ["", "[ai]", "[actions]", "[palette]", "[diagnose]"] {
+            let old = format!("{section}\nunknown_setting = 1\n");
+            std::fs::write(&path, &old).unwrap();
+            assert!(matches!(Plan::new(&path), Err(e) if e.contains("is unknown")));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+            assert!(!dir.join("dictate.toml").exists());
+        }
+        std::fs::write(&path, "threads = 'invalid'\n").unwrap();
+        assert!(crate::gui::store::load(&path).is_err());
+        assert!(Plan::new(&path).is_err());
+    }
 
     #[test]
     fn the_window_writes_what_it_has_shown() {

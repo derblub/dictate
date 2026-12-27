@@ -506,7 +506,7 @@ impl App {
         let source = store::source(&self.config_path);
         match store::load(&self.config_path) {
             Ok(s) => {
-                (self.source, self.ai_off) = (source, store::ai_off(&self.config_path));
+                (self.source, self.ai_off) = (source, s.ai_off.clone());
                 self.set_loaded(s);
             }
             Err(e) => self.set_unreadable(e),
@@ -619,7 +619,7 @@ impl App {
                 Ok(now) => {
                     (self.saved, self.edited) = (now.clone(), now);
                     self.source = store::source(&self.config_path);
-                    self.ai_off = store::ai_off(&self.config_path);
+                    self.ai_off.clone_from(&self.saved.ai_off);
                     self.status = Status::Ok("Saved to the config file. Applies on the next daemon start.".into());
                 }
                 Err(e) => {
@@ -947,8 +947,8 @@ impl App {
 
 /// Startseite ohne `--page`: `Model`, solange das konfigurierte Modell oder Silero-VAD fehlen.
 pub fn default_start_page(config_path: &std::path::Path) -> Page {
-    let cfg = crate::config::Config::load_or_default(config_path).unwrap_or_default();
-    if models::configured_paths_present(&cfg.model_path(), &cfg.vad_model_path()) {
+    let cfg = store::load(config_path).unwrap_or_default();
+    if models::configured_paths_present(&models::expand_tilde(&cfg.model), &models::expand_tilde(&cfg.vad_model)) {
         Page::General
     } else {
         Page::Model
@@ -2066,7 +2066,7 @@ mod tests {
 
                 repair(dir.path());
                 if daemon {
-                    let config = crate::config::Config::load(Some(&app.config_path)).unwrap().to_json();
+                    let config = store::load(&app.config_path).unwrap().to_value();
                     app.on_connected(true);
                     let path = app.config_path.display().to_string();
                     app.on_reply(Tag::GetConfig, Ok(json!({"ok": true, "config": config, "path": path, "schema": 2})));
@@ -2162,11 +2162,12 @@ mod tests {
 
     /// Every number of the configuration at the lowest or at the highest value that dictation takes, found by asking its check.
     fn numbers_at_their_limits(highest: bool) -> Vec<(String, Value)> {
-        let defaults = crate::config::Config::default().to_json();
-        let valid = |at: &str, v: &Value| {
+        let defaults = crate::config::defaults().config.clone();
+        let mut connection = crate::config::Connection::open().unwrap();
+        let mut valid = |at: &str, v: &Value| {
             let mut c = defaults.clone();
             *c.pointer_mut(at).unwrap() = v.clone();
-            crate::config::Config::from_value(c).is_ok()
+            connection.request::<Value>(dictate_protocol::window::Request::Validate(c)).is_ok()
         };
         let mut found = vec![];
         let mut open = vec![(String::new(), &defaults)];
@@ -2235,7 +2236,6 @@ mod tests {
     /// the daemon (the window writes the file) and with it (the daemon merges what the window sends).
     #[test]
     fn looking_and_applying_changes_no_other_setting() {
-        use crate::config::Config;
         for own in ["config.toml", "dictate.toml"] {
             for highest in [false, true] {
                 let dir = TestDir::new("dictate-limits-apply");
@@ -2254,7 +2254,7 @@ mod tests {
                     }
                 }
                 std::fs::write(dir.join(own), text).unwrap();
-                let before = Config::load(Some(&config)).unwrap();
+                let before = store::load(&config).unwrap();
                 let mut app = App::with_context(egui::Context::default(), dir.join("missing.sock"), Page::General);
                 app.config_path = config.clone();
                 app.on_connected(false);
@@ -2266,15 +2266,15 @@ mod tests {
                 expected.typing.trailing_space ^= true;
                 let r = app.edited.request(&app.saved);
                 // the window writes every setting as dictation does, or a change would look like one on both sides
-                assert_eq!(Settings::from_value(before.to_json()).unwrap().to_value(), before.to_json(), "{own}");
-                let section = |c: &Config| json!({"typing": c.to_json()["typing"]});
+                assert_eq!(Settings::from_value(before.to_value()).unwrap().to_value(), before.to_value(), "{own}");
+                let section = |c: &Settings| json!({"typing": c.to_value()["typing"]});
                 assert_eq!(crate::config::merge_changes(&r["base"], &r["config"], &section(&before)), Ok(section(&expected)), "{own}");
                 app.apply();
                 assert!(matches!(app.status, Status::Ok(_)), "{:?}", app.status);
-                let after = Config::load(Some(&config)).unwrap();
+                let after = store::load(&config).unwrap();
                 assert_eq!(after, expected, "{own}");
                 if own == "config.toml" {
-                    let json = after.to_json();
+                    let json = after.to_value();
                     numbers.iter().for_each(|(at, v)| assert_eq!(json.pointer(at), Some(v), "{at}"));
                 }
             }

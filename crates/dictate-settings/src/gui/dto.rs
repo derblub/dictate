@@ -173,104 +173,21 @@ impl Default for Profile {
     }
 }
 
-/// The AI settings as dictation reads them. This window shows them and changes none ([`Settings::changes`]); they belong to the
-/// tools, whose windows write them (`dictate-text settings`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Ai {
-    /// Anbieter-Vorauswahl (leer = Custom)
-    pub preset: String,
-    pub provider: String,
-    pub endpoint: String,
-    pub model: String,
-    pub api_key_file: String,
-    pub timeout_ms: u32,
-    pub default_mode: String,
-    /// `auto` | `informal` | `formal`
-    pub formality: String,
-    #[serde(with = "pairs")]
-    pub modes: Vec<(String, String)>,
-    /// Modus → Modell; fehlt ein Modus, gilt `model`
-    #[serde(with = "pairs")]
-    pub mode_models: Vec<(String, String)>,
-}
-
-impl Ai {
-    /// Die Server-Felder als Daemon-Konfiguration, damit Cloud-Regel, Basis-URL und Modellregeln aus einer Quelle
-    /// kommen.
-    fn server(&self) -> crate::config::AiCfg {
-        crate::config::AiCfg {
-            preset: self.preset.clone(),
-            provider: self.provider.clone(),
-            endpoint: self.endpoint.clone(),
-            model: self.model.clone(),
-            ..Default::default()
-        }
-    }
-
-    /// [`Ai::effective_model`] for a page: a key that an older version has saved as the model is not shown.
-    pub fn shown_model(&self) -> String {
-        let model = self.effective_model();
-        if dictate_ai_config::is_key_model(&model) {
-            return "not shown, it looks like an API key".into();
-        }
-        model
-    }
-
-    /// Modell, das ohne Modus-Modell gilt: `model`, leer = Vorgabe des Servers.
-    pub fn effective_model(&self) -> String {
-        self.server().effective_model().to_string()
-    }
-
-    /// Geht der Text an einen Cloud-Anbieter? (gleiche Regel wie im Daemon)
-    pub fn is_cloud(&self) -> bool {
-        self.server().is_cloud()
-    }
-
-    /// Host des aufgelösten Servers, wie ihn das Aktions-Panel zeigt. An address that cannot be read is not repeated: it may
-    /// be a key in the wrong place.
-    pub fn host(&self) -> String {
-        let (_, base) = self.server().resolved();
-        crate::config::parse_endpoint(&base).map_or_else(|_| "not a valid address".into(), |e| e.host)
-    }
-}
-
-impl Default for Ai {
-    fn default() -> Self {
-        Ai {
-            preset: String::new(),
-            provider: "ollama".into(),
-            endpoint: String::new(),
-            // leer = Vorgabemodell des Anbieters, wie im Daemon
-            model: crate::config::AiCfg::default().model,
-            api_key_file: String::new(),
-            timeout_ms: 4000,
-            default_mode: String::new(),
-            formality: crate::config::AiCfg::default().formality,
-            // dieselben Vorgaben wie der Daemon (eine Quelle; `BTreeMap` und `pairs` sortieren gleich)
-            modes: crate::config::AiCfg::default().modes.into_iter().collect(),
-            mode_models: Vec::new(),
-        }
-    }
-}
-
 /// `[actions]` as dictation reads it. This window changes only the list of the terminals, which belongs to dictation; the rest is in
 /// the window of `dictate-actions` and stays here as it was read.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Actions {
+pub struct Terminals {
     pub terminal_classes: Vec<String>,
     #[serde(flatten)]
     others: Map<String, Value>,
 }
 
-impl Default for Actions {
+impl Default for Terminals {
     fn default() -> Self {
-        // not through `Deserialize`: that takes what is missing from here
-        let cfg = crate::config::ActionsCfg::default();
-        let Ok(Value::Object(mut others)) = serde_json::to_value(&cfg) else { unreachable!("ActionsCfg is an object") };
+        let mut others = crate::config::defaults().config["actions"].as_object().cloned().unwrap_or_default();
         others.remove("terminal_classes");
-        Actions { terminal_classes: cfg.terminal_classes, others }
+        Terminals { terminal_classes: dictate_protocol::default_terminals(), others }
     }
 }
 
@@ -302,8 +219,12 @@ pub struct Settings {
     pub history: HistoryCfg,
     pub vocabulary: Vocabulary,
     pub profiles: Vec<Profile>,
-    pub ai: Ai,
-    pub actions: Actions,
+    pub ai: Value,
+    #[serde(skip)]
+    pub server: dictate_protocol::window::Display,
+    #[serde(skip)]
+    pub ai_off: Option<String>,
+    pub actions: Terminals,
     /// `[palette]` and `[diagnose]` as dictation reads them: changed in the windows of their programs, kept here as they were read
     pub palette: Value,
     pub diagnose: Value,
@@ -320,7 +241,7 @@ impl Default for Settings {
             model: crate::config::default_model(),
             vad_model: crate::config::default_vad_model(),
             language: "de".into(),
-            region: crate::config::REGION_AUTO.into(),
+            region: "auto".into(),
             source: String::new(),
             max_gain_db: 30,
             threads: 4,
@@ -351,10 +272,12 @@ impl Default for Settings {
             history: HistoryCfg::default(),
             vocabulary: Vocabulary::default(),
             profiles: Vec::new(),
-            ai: Ai::default(),
-            actions: Actions::default(),
-            palette: serde_json::to_value(crate::config::PaletteCfg::default()).expect("PaletteCfg serialisierbar"),
-            diagnose: serde_json::to_value(crate::config::DiagnoseCfg::default()).expect("DiagnoseCfg serialisierbar"),
+            ai: crate::config::defaults().config["ai"].clone(),
+            server: crate::config::defaults().server.clone(),
+            ai_off: None,
+            actions: Terminals::default(),
+            palette: crate::config::defaults().config["palette"].clone(),
+            diagnose: crate::config::defaults().config["diagnose"].clone(),
             trailing_space: None,
             extra: Map::new(),
         }
@@ -365,6 +288,19 @@ impl Settings {
     /// Aus dem JSON von `get_config` bzw. aus der TOML (als JSON-Wert). Der alte Schlüssel `trailing_space`
     /// gilt als Alias für `typing.trailing_space`, wenn dort nichts steht.
     pub fn from_value(v: Value) -> Result<Settings, String> {
+        let mut s = Self::decode(v)?;
+        s.server = crate::config::display(&s.ai)?;
+        Ok(s)
+    }
+
+    pub fn from_loaded(loaded: dictate_protocol::window::Loaded) -> Result<Self, String> {
+        let mut s = Self::decode(loaded.config)?;
+        s.server = loaded.server;
+        s.ai_off = loaded.off;
+        Ok(s)
+    }
+
+    fn decode(v: Value) -> Result<Self, String> {
         let has_typing_ts = v.get("typing").and_then(|t| t.get("trailing_space")).is_some();
         let mut s: Settings = serde_json::from_value(v).map_err(|e| e.to_string())?;
         if let Some(t) = s.trailing_space.take() {
@@ -415,7 +351,11 @@ impl Settings {
         // named one by one without `..`, so that a new section cannot be left out
         macro_rules! sections {
             ($($name:ident)*) => {{
-                let Settings { $($name,)* trailing_space: _ } = now;
+                saved.server.clone_from(&now.server);
+                edited.server.clone_from(&now.server);
+                saved.ai_off.clone_from(&now.ai_off);
+                edited.ai_off.clone_from(&now.ai_off);
+                let Settings { $($name,)* trailing_space: _, server: _, ai_off: _ } = now;
                 $(if edited.$name == saved.$name && !same(&$name, &saved.$name) {
                     edited.$name.clone_from(&$name);
                     saved.$name = $name;
@@ -431,7 +371,9 @@ impl Settings {
 
     /// Namen der KI-Modi in Anzeigereihenfolge.
     pub fn mode_names(&self) -> Vec<String> {
-        self.ai.modes.iter().map(|(k, _)| k.clone()).filter(|k| !k.trim().is_empty()).collect()
+        let mut names: Vec<_> = self.ai["modes"].as_object().into_iter().flat_map(|m| m.keys()).filter(|k| !k.trim().is_empty()).cloned().collect();
+        names.sort();
+        names
     }
 }
 
@@ -440,12 +382,17 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn validated(v: Value) -> Result<Settings, String> {
+        let config = crate::config::request(dictate_protocol::window::Request::Validate(v)).map_err(|e| e.msg)?;
+        Settings::from_value(config)
+    }
+
     #[test]
     fn roundtrip_keeps_unknown_keys() {
         let v = json!({"language":"en","future_key":{"a":1},"ai":{"modes":{"b":"x","a":"y"}}});
         let s = Settings::from_value(v).unwrap();
         assert_eq!(s.language, "en");
-        assert_eq!(s.ai.modes[0].0, "a");
+        assert_eq!(s.mode_names(), ["a", "b"]);
         let out = s.to_value();
         assert_eq!(out["future_key"]["a"], 1);
         assert_eq!(out["ai"]["modes"]["b"], "x");
@@ -471,7 +418,7 @@ mod tests {
         let saved = Settings::default();
         let mut s = saved.clone();
         s.features.ai = true;
-        s.ai.model = "other".into();
+        s.ai["model"] = "other".into();
         s.palette["project_depth"] = 1.into();
         s.diagnose["rounds"] = 1.into();
         let r = s.request(&saved);
@@ -502,19 +449,18 @@ mod tests {
     #[test]
     fn ai_defaults_mirror_the_daemon() {
         // Das Fenster zeigt vor dem ersten Speichern dieselben Vorgaben, die der Daemon anwendet (auch die Prompts).
-        let from_daemon = Settings::from_value(crate::config::Config::default().to_json()).unwrap();
+        let from_daemon = Settings::from_value(crate::config::defaults().config.clone()).unwrap();
         assert_eq!(Settings::default().ai, from_daemon.ai);
-        let prompt = |name: &str| Settings::default().ai.modes.into_iter().find(|(k, _)| k == name).unwrap().1;
-        assert_eq!(prompt("to_de"), crate::config::PROMPT_TO_DE);
-        assert_eq!(prompt("to_en"), crate::config::PROMPT_TO_EN);
+        let modes = from_daemon.mode_names();
+        assert!(modes.contains(&"to_de".to_string()) && modes.contains(&"to_en".to_string()));
     }
 
     #[test]
     fn input_gain_default_mirrors_the_daemon() {
-        let from_daemon = Settings::from_value(crate::config::Config::default().to_json()).unwrap();
+        let from_daemon = Settings::from_value(crate::config::defaults().config.clone()).unwrap();
         assert_eq!(Settings::default().max_gain_db, from_daemon.max_gain_db);
-        assert_eq!(from_daemon.max_gain_db, crate::config::DEFAULT_MAX_GAIN_DB);
-        let cfg = crate::config::Config::from_value(Settings { max_gain_db: 0, ..Settings::default() }.to_value()).unwrap();
+        assert_eq!(from_daemon.max_gain_db, 30);
+        let cfg = validated(Settings { max_gain_db: 0, ..Settings::default() }.to_value()).unwrap();
         assert_eq!(cfg.max_gain_db, 0);
     }
 
@@ -522,19 +468,19 @@ mod tests {
     /// the round trip.
     #[test]
     fn command_prompt_default_mirrors_the_daemon_and_roundtrips() {
-        let from_daemon = Settings::from_value(crate::config::Config::default().to_json()).unwrap();
+        let from_daemon = Settings::from_value(crate::config::defaults().config.clone()).unwrap();
         assert!(!from_daemon.command_prompt && !Settings::default().command_prompt);
         assert!(!Settings::from_value(json!({"language": "de"})).unwrap().command_prompt);
         let on = Settings::from_value(json!({"command_prompt": true})).unwrap();
         assert!(on.command_prompt);
         assert_eq!(on.to_value()["command_prompt"], true);
-        assert!(crate::config::Config::from_value(on.to_value()).unwrap().command_prompt);
-        assert_eq!(crate::config::Config::default().to_json()["command_prompt"], Settings::default().to_value()["command_prompt"]);
+        assert!(validated(on.to_value()).unwrap().command_prompt);
+        assert_eq!(crate::config::defaults().config.clone()["command_prompt"], Settings::default().to_value()["command_prompt"]);
     }
 
     #[test]
     fn pause_media_default_mirrors_the_daemon() {
-        let from_daemon = Settings::from_value(crate::config::Config::default().to_json()).unwrap();
+        let from_daemon = Settings::from_value(crate::config::defaults().config.clone()).unwrap();
         assert!(from_daemon.features.pause_media && Settings::default().features.pause_media);
         let off = Settings::from_value(json!({"features": {"pause_media": false}})).unwrap();
         assert!(!off.features.pause_media);
@@ -549,34 +495,34 @@ mod tests {
         let s = Settings::from_value(json!({"region": "CH"})).unwrap();
         assert_eq!(s.region, "CH");
         assert_eq!(s.to_value()["region"], "CH");
-        assert_eq!(crate::config::Config::default().to_json()["region"], Settings::default().to_value()["region"]);
+        assert_eq!(crate::config::defaults().config.clone()["region"], Settings::default().to_value()["region"]);
     }
 
     #[test]
     fn format_numbers_default_mirrors_the_daemon() {
-        let from_daemon = Settings::from_value(crate::config::Config::default().to_json()).unwrap();
+        let from_daemon = Settings::from_value(crate::config::defaults().config.clone()).unwrap();
         assert!(from_daemon.features.format_numbers && Settings::default().features.format_numbers);
         // A daemon without the key (older version) leaves it on
         assert!(Settings::from_value(json!({"features": {"voice_commands": false}})).unwrap().features.format_numbers);
         let off = Settings::from_value(json!({"features": {"format_numbers": false}})).unwrap();
         assert!(!off.features.format_numbers);
         assert_eq!(off.to_value()["features"]["format_numbers"], false);
-        assert!(!crate::config::Config::from_value(off.to_value()).unwrap().features.format_numbers);
+        assert!(!validated(off.to_value()).unwrap().features.format_numbers);
     }
 
     #[test]
     fn preroll_default_mirrors_the_daemon() {
-        let from_daemon = Settings::from_value(crate::config::Config::default().to_json()).unwrap();
+        let from_daemon = Settings::from_value(crate::config::defaults().config.clone()).unwrap();
         assert!(!from_daemon.features.preroll && !Settings::default().features.preroll);
         let on = Settings::from_value(json!({"features": {"preroll": true}})).unwrap();
         assert!(on.features.preroll);
         assert_eq!(on.to_value()["features"]["preroll"], true);
-        assert!(crate::config::Config::from_value(on.to_value()).unwrap().features.preroll);
+        assert!(validated(on.to_value()).unwrap().features.preroll);
     }
 
     #[test]
     fn actions_defaults_mirror_the_daemon() {
-        let from_daemon = Settings::from_value(crate::config::Config::default().to_json()).unwrap();
+        let from_daemon = Settings::from_value(crate::config::defaults().config.clone()).unwrap();
         assert_eq!(Settings::default().actions, from_daemon.actions);
         assert!(!from_daemon.features.actions);
         let v = json!({"features": {"actions": true}, "actions": {"language": "en"}});
@@ -589,22 +535,22 @@ mod tests {
 
     #[test]
     fn server_host_and_cloud_follow_the_daemon_rules() {
-        let a = Ai::default();
-        assert_eq!((a.host(), a.is_cloud()), ("127.0.0.1".to_string(), false));
-        let a = Ai { preset: "anthropic".into(), provider: "anthropic".into(), ..Ai::default() };
-        assert_eq!((a.host(), a.is_cloud()), ("api.anthropic.com".to_string(), true));
-        let a = Ai { preset: "custom".into(), provider: "openai".into(), endpoint: "http://localhost:8080/v1".into(), ..Ai::default() };
-        assert_eq!((a.host(), a.is_cloud()), ("localhost".to_string(), false));
-        // what is no address may be a key
+        let summary = |ai| {
+            let server = crate::config::display(&ai).unwrap();
+            (server.host, server.cloud)
+        };
+        assert_eq!(summary(json!({"provider":"ollama"})), ("127.0.0.1".to_string(), false));
+        assert_eq!(summary(json!({"preset":"anthropic","provider":"anthropic"})), ("api.anthropic.com".to_string(), true));
+        let custom = |address| json!({"preset":"custom","provider":"openai","endpoint":address});
+        assert_eq!(summary(custom("http://localhost:8080/v1")), ("localhost".to_string(), false));
         for wrong in ["sk-PRIVATE", "sk-PRIVATE/v1"] {
-            let a = Ai { preset: "custom".into(), provider: "openai".into(), endpoint: wrong.into(), ..Ai::default() };
-            assert_eq!((a.host(), a.is_cloud()), ("not a valid address".to_string(), true));
+            assert_eq!(summary(custom(wrong)), ("not a valid address".to_string(), true));
         }
     }
 
     #[test]
     fn typing_defaults_mirror_the_daemon_and_the_wayland_keys_survive() {
-        let from_daemon = Settings::from_value(crate::config::Config::default().to_json()).unwrap();
+        let from_daemon = Settings::from_value(crate::config::defaults().config.clone()).unwrap();
         assert_eq!(Settings::default().typing, from_daemon.typing);
         // Ein Speichern im Fenster verliert die Schlüssel von dictate-ui nicht (unbekannte Schlüssel in `typing`
         // fielen sonst still weg, `extra` hält nur die oberste Ebene)
@@ -612,7 +558,7 @@ mod tests {
         let out = Settings::from_value(v).unwrap().to_value();
         assert_eq!(out["typing"]["output"], "type");
         assert_eq!(out["typing"]["keyboard_only_app_ids"], json!(["com.example.App"]));
-        let cfg = crate::config::Config::from_value(out).unwrap();
+        let cfg = validated(out).unwrap();
         assert_eq!(cfg.typing.output, "type");
         assert_eq!(cfg.typing.keyboard_only_app_ids, vec!["com.example.App".to_string()]);
     }
@@ -644,7 +590,11 @@ mod tests {
             language = "en"
             model = "~/models/other.bin"
         "#;
-        let config = crate::config::Config::from_toml(text).unwrap().to_json();
+        let dir = crate::test_dir::TestDir::new("settings-lists");
+        let path = dir.join("config.toml");
+        std::fs::write(&path, text).unwrap();
+        let dictate_protocol::window::Loaded { config, .. } =
+            crate::config::request(dictate_protocol::window::Request::Load { path: path.as_os_str().as_encoded_bytes().to_vec() }).unwrap();
         assert_eq!(Settings::from_value(config.clone()).unwrap().to_value(), config);
     }
 

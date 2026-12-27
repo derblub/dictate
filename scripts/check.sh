@@ -110,7 +110,7 @@ step_wayland() {
     DICTATE_TEST_LOGS="$RUN/wayland" tests/wayland/run.sh
 }
 step_gui() {
-  need_nested && cargo build --release --bin dictate-settings --bin dictate-text --bin dictate-text-settings --bin dictate-actions --bin dictate-actions-settings --bin dictate-palette --bin dictate-palette-settings --bin dictate-diagnose --bin dictate-diagnose-settings &&
+  need_nested && cargo build --release --bin dictate --bin dictate-settings --bin dictate-text --bin dictate-text-settings --bin dictate-actions --bin dictate-actions-settings --bin dictate-palette --bin dictate-palette-settings --bin dictate-diagnose --bin dictate-diagnose-settings &&
     LOGS="$RUN/gui" tests/gui/smoke.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/history.sh "$ROOT/target/release/dictate-settings" &&
     LOGS="$RUN/gui" tests/gui/media.sh "$ROOT/target/release/dictate-settings" &&

@@ -48,7 +48,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.add_space(24.0);
     }
 
-    let ai = &app.edited.ai;
+    let server = &app.edited.server;
     // without its settings AI is off, and the notice above the page says so: the defaults in their place are nobody's choice
     if app.ai_off.is_none() {
         group(ui, "In use", |ui| {
@@ -57,21 +57,21 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     // two words, not a row of controls
                     ui.spacing_mut().interact_size.y = 20.0;
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(mono(ai.host()));
-                        ui.label(small(if ai.is_cloud() { "Cloud" } else { "Local" }));
+                        ui.label(mono(&server.host));
+                        ui.label(small(if server.cloud { "Cloud" } else { "Local" }));
                     });
                 });
-                if ai.is_cloud() {
+                if server.cloud {
                     let warning = "The dictated text is sent to this provider. Leave the AI mode empty in a profile (for example for terminals) to keep that app's text local.";
                     let r = ui.add(Label::new(text(warning, Size::Small, FontFamily::Proportional, th().text)).wrap());
                     layout_log::note(ui, || "ai.cloud".into(), &r);
                 }
             });
-            let model = ai.shown_model();
+            let model = server.model.clone();
             field(ui, "Model", None, None, |ui, _| {
                 ui.add(Label::new(if model.is_empty() { secondary("Not set yet") } else { body(model) }).wrap());
             });
-            let (mode, hint) = match ai.default_mode.as_str() {
+            let (mode, hint) = match app.edited.ai["default_mode"].as_str().unwrap_or_default() {
                 "" => ("None", "Only text for an app whose profile has an AI mode is cleaned up."),
                 m => (m, "Used when the app has no profile with its own mode."),
             };

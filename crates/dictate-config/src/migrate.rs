@@ -47,8 +47,7 @@ const HIDDEN: &str = "(as in config.toml, not shown here)";
 
 /// Whether there is an old file `path` with a section that has no file of its own yet. Looks at names only.
 pub fn is_possible(path: &Path) -> bool {
-    let set = ConfigSet::of(path);
-    set.path(File::Dictate).is_some() && path.exists() && FILES.into_iter().any(|f| !set.has(f))
+    ConfigSet::of(path).can_split()
 }
 
 /// The new files, not written yet.

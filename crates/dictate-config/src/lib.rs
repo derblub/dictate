@@ -51,6 +51,7 @@ mod test_dir;
 
 mod merge;
 pub mod migrate;
+pub mod window;
 
 pub use dictate_config_files::{ConfigSet, AI_OFF};
 use dictate_config_files::{File, Lock, OldLock, Reader, SCHEMA_VERSION, SECTIONS};
@@ -754,31 +755,7 @@ pub use dictate_models::{
     SILERO_VAD_FILE, SILERO_VAD_ID, WHISPER_DEFAULT_ID,
 };
 
-fn default_model_entry_path(name: &str) -> String {
-    if dirs::data_dir().is_some_and(|dir| dirs::home_dir().is_some_and(|home| dir == home.join(".local/share"))) {
-        format!("~/.local/share/dictate/models/{name}")
-    } else {
-        models_dir().join(name).display().to_string()
-    }
-}
-
-/// Standardmodell der gebauten Fassung. Explizite Pfade in der Konfiguration gehen vor.
-pub fn default_model() -> String {
-    if default_model_id() == PARAKEET_INT8_ID {
-        parakeet_int8_path().display().to_string()
-    } else {
-        default_model_entry_path("ggml-large-v3-turbo-q5_0.bin")
-    }
-}
-
-/// Lege das für Parakeet ebenfalls benötigte VAD-Modell zum Katalogordner.
-pub fn default_vad_model() -> String {
-    if default_model_id() == PARAKEET_INT8_ID {
-        models_dir().join(SILERO_VAD_FILE).display().to_string()
-    } else {
-        default_model_entry_path(SILERO_VAD_FILE)
-    }
-}
+pub use dictate_models::{default_model, default_vad_model};
 
 impl Default for Config {
     fn default() -> Self {
