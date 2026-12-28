@@ -162,7 +162,11 @@ pub struct CatalogEntry {
 
 impl CatalogEntry {
     pub fn includes_fp32(&self) -> bool {
-        self.id == PARAKEET_INT8_ID && Memory::system().prefers_fp32()
+        self.includes_fp32_for(Memory::system().prefers_fp32(), false)
+    }
+
+    pub fn includes_fp32_for(&self, cpu_fp32: bool, cuda: bool) -> bool {
+        self.id == PARAKEET_INT8_ID && (cpu_fp32 || cuda)
     }
 
     /// The base files alone determine whether recognition is available.
@@ -171,7 +175,11 @@ impl CatalogEntry {
     }
 
     pub fn disk_bytes(&self) -> u64 {
-        self.base_bytes() + if self.includes_fp32() { FP32_BYTES } else { 0 }
+        self.disk_bytes_for(Memory::system().prefers_fp32(), false)
+    }
+
+    pub fn disk_bytes_for(&self, cpu_fp32: bool, cuda: bool) -> u64 {
+        self.base_bytes() + if self.includes_fp32_for(cpu_fp32, cuda) { FP32_BYTES } else { 0 }
     }
 
     pub fn expected_ram_mib(&self) -> Option<u32> {

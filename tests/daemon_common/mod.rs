@@ -58,6 +58,7 @@ pub struct Ctl {
     /// Total `Backend::load` invocations (including failed ones)
     pub load_attempts: AtomicUsize,
     pub unloads: AtomicUsize,
+    pub needs_reload: AtomicBool,
     pub opens: AtomicUsize,
     /// Wie viele `open` über `open_pinned` kamen (geprüfte Quelle, Rückfall mit Vorlauf-Puffer)
     pub pinned_opens: AtomicUsize,
@@ -146,6 +147,13 @@ struct MockSession {
 }
 
 impl Backend for MockBackend {
+    #[cfg(feature = "onnx")]
+    fn parakeet_status(&self, status: &mut dictate::engine::EngineStatus) {
+        if self.0.live_gpu_sessions.load(Ordering::SeqCst) != 0 {
+            status.engine = "Parakeet (CUDA)".into();
+            status.reason = "NVIDIA runs the fp32 encoder.".into();
+        }
+    }
     fn load(&self, cfg: &Config) -> Result<Box<dyn Session>> {
         self.0.load_attempts.fetch_add(1, Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(self.0.load_delay_ms.load(Ordering::SeqCst)));
@@ -210,6 +218,9 @@ impl Drop for MockSession {
 }
 
 impl Session for MockSession {
+    fn needs_reload(&self) -> bool {
+        self.ctl.needs_reload.load(Ordering::SeqCst)
+    }
     fn push(&mut self, pcm: &[f32]) {
         self.samples += pcm.len();
         self.since_tick += pcm.len();

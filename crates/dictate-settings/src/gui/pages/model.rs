@@ -114,7 +114,7 @@ pub(crate) fn beam_size_hint(global_model: &str) -> &'static str {
     }
 }
 
-fn metadata(entry: &CatalogEntry) -> [String; 3] {
+fn metadata(entry: &CatalogEntry, cpu_fp32: bool, cuda: bool) -> [String; 3] {
     let engine = match entry.engine {
         Engine::Whisper => "Whisper",
         Engine::Parakeet => "Parakeet (requires ONNX support)",
@@ -129,7 +129,7 @@ fn metadata(entry: &CatalogEntry) -> [String; 3] {
     [
         format!(
             "{engine}  ·  Disk {}  ·  RAM {}  ·  VRAM {}",
-            human(entry.disk_bytes()),
+            human(entry.disk_bytes_for(cpu_fp32, cuda)),
             memory(entry.expected_ram_mib()),
             if entry.engine == Engine::Parakeet { format!("0 MiB (CPU) / {} (NVIDIA)", memory(entry.vram_mib)) } else { memory(entry.vram_mib) }
         ),
@@ -405,7 +405,7 @@ fn default_model_banner(app: &mut App, ui: &mut Ui) {
             (d_sum, t_sum)
         }
     });
-    let missing_bytes: u64 = missing.iter().map(|e| e.disk_bytes()).sum();
+    let missing_bytes: u64 = missing.iter().map(|e| e.disk_bytes_for(models::Memory::system().prefers_fp32(), app.edited.parakeet_device == "cuda")).sum();
 
     egui::Frame::new().fill(th().raised).corner_radius(CONTROL).inner_margin(egui::Margin::symmetric(20, 16)).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -631,7 +631,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 _ => "Not installed",
             };
             let missing_fp32 = have
-                && c.spec.is_some_and(|entry| entry.includes_fp32() || (entry.id == models::PARAKEET_INT8_ID && app.edited.parakeet_device == "cuda"))
+                && c.spec.is_some_and(|entry| entry.includes_fp32_for(models::Memory::system().prefers_fp32(), app.edited.parakeet_device == "cuda"))
                 && models::verification::encoder_records(&models::parakeet_int8_path()).is_none();
             let action = row_action(c, have, models::onnx_available(), status, missing_fp32);
             ui.horizontal(|ui| {
@@ -653,7 +653,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         _ => {
                             if let Some(entry) = c.spec {
                                 ui.add(egui::Label::new(small(entry.note)).wrap());
-                                for line in metadata(entry) {
+                                for line in metadata(entry, models::Memory::system().prefers_fp32(), app.edited.parakeet_device == "cuda") {
                                     ui.add(egui::Label::new(small(line)).wrap());
                                 }
                             } else {
@@ -771,9 +771,16 @@ mod tests {
     }
 
     #[test]
+    fn review_cuda_disk_size_includes_fp32_on_low_ram_hosts() {
+        let entry = models::find(models::PARAKEET_INT8_ID).unwrap();
+        assert!(metadata(entry, false, false)[0].contains(&human(entry.base_bytes())));
+        assert!(metadata(entry, false, true)[0].contains(&human(entry.base_bytes() + models::FP32_BYTES)));
+    }
+
+    #[test]
     fn metadata_shows_parakeet_license_languages_and_memory() {
         let entry = dictate_models::find("parakeet-tdt-0.6b-v3-int8").unwrap();
-        let [resources, languages, license] = metadata(entry);
+        let [resources, languages, license] = metadata(entry, entry.includes_fp32(), false);
         assert!(resources.contains("ONNX") && resources.contains("Disk") && resources.contains("VRAM 0 MiB (CPU) / 4096 MiB (NVIDIA)"));
         assert!(languages.contains("de,") && languages.ends_with("uk"));
         assert!(license.contains("CC-BY-4.0") && license.contains("NVIDIA") && license.contains("istupakov"));

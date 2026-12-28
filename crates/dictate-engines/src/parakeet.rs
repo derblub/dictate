@@ -256,6 +256,7 @@ struct Encoder<T> {
     choice: Arc<Choice>,
     active: Arc<Active>,
     warming_fp32: bool,
+    needs_reload: bool,
     guard: Option<StartGuard>,
 }
 
@@ -267,7 +268,7 @@ impl<T> Encoder<T> {
 
     fn load_on(base: &Path, choice: Arc<Choice>, prefer: bool, managed: bool, mut device: Device, load: impl Fn(&Path, bool) -> Result<T>) -> Result<Self> {
         let active = Arc::new(Active { label: "pending", device });
-        let mut enc = Self { session: None, base: base.to_owned(), choice, active, warming_fp32: false, guard: None };
+        let mut enc = Self { session: None, base: base.to_owned(), choice, active, warming_fp32: false, needs_reload: false, guard: None };
         let mut load = |path: &Path| {
             if device == Device::Cuda && path.ends_with(FP32_ENCODER[0].name) {
                 if let Ok(session) = load(path, true) {
@@ -346,21 +347,39 @@ impl<T> Encoder<T> {
         self.guard = None;
     }
 
-    fn run<R>(&mut self, load: impl FnOnce(&Path) -> Result<T>, mut run: impl FnMut(&mut T) -> Result<R>) -> Result<R> {
-        let result = run(self.session.as_mut().context("encoder not loaded")?);
+    fn run<R>(&mut self, allow_fallback: bool, mut load: impl FnMut(&Path) -> Result<T>, mut run: impl FnMut(&mut T) -> Result<R>) -> Result<R> {
+        // A preview may have exhausted its retry. The final pass can still recover on CPU.
+        if self.session.is_none() {
+            self.set(load(&self.base)?, self.active.label, self.active.device);
+        }
+        let result = run(self.session.as_mut().unwrap());
         if result.is_ok() || (!self.warming_fp32 && self.active.device != Device::Cuda) {
             return result;
         }
         let (device, label) = if self.active.device == Device::Cuda {
+            if !allow_fallback {
+                return result;
+            }
             self.finish_start();
             (Device::Fallback(GPU_FAILED), if self.base.ends_with(FP32_ENCODER[0].name) { "fp32 (custom model)" } else { "int8" })
         } else {
             self.fail();
             (self.active.device, "int8 (fp32 load failed)")
         };
-        // Release ORT buffers before constructing the replacement session.
+        // Release ORT buffers and withdraw the old status before loading the replacement.
         self.session = None;
-        self.set(load(&self.base)?, label, device);
+        self.active = Arc::new(Active { label, device });
+        let replacement = match load(&self.base) {
+            Ok(session) => session,
+            Err(_) => {
+                self.needs_reload = true;
+                // Keep the features and the current phrase alive for one retry, before the
+                // session resets the stream. Never store audio or repeat committed phrases.
+                tracing::warn!("Parakeet CPU encoder failed to load, retrying this pass");
+                load(&self.base).context("could not reload the Parakeet CPU encoder")?
+            }
+        };
+        self.set(replacement, label, device);
         run(self.session.as_mut().unwrap())
     }
 }
@@ -601,6 +620,7 @@ fn make_session(env: &ort::environment::Environment, threads: usize, f: &Path, c
 }
 
 pub struct ParakeetEngine {
+    allow_fallback: bool,
     // Reihenfolge = Drop-Reihenfolge: erst die Sitzungen, dann die Umgebung
     pre: Session,
     enc: Encoder<Session>,
@@ -614,7 +634,7 @@ pub struct ParakeetEngine {
 impl ParakeetEngine {
     /// Lädt den Modellordner `opts.model_path` und das Silero-VAD. Eigenes Einlesen aller Dateien vor dem ersten Aufruf
     /// (ORT plant je Eingabelänge neu, [`Engine::warmup`] nimmt den ersten langsamen Lauf vorweg).
-    pub fn load(opts: &EngineOptions) -> Result<ParakeetEngine> {
+    pub fn load(opts: &EngineOptions, allow_fallback: bool) -> Result<ParakeetEngine> {
         let dir = opts.model_path.clone();
         if !dir.is_dir() {
             return Err(crate::model_file_err(format!("Parakeet model folder not found: {}", dir.display())));
@@ -645,7 +665,7 @@ impl ParakeetEngine {
             }
             make_session(&env, threads, path, cuda)
         })?;
-        Ok(ParakeetEngine { pre, enc, threads, dec, _env: env, vocab, vad })
+        Ok(ParakeetEngine { allow_fallback, pre, enc, threads, dec, _env: env, vocab, vad })
     }
 
     /// Erkennt `pcm` (16 kHz mono) und gibt die Wörter mit Zeiten zurück.
@@ -676,6 +696,7 @@ impl ParakeetEngine {
         let (frames, enc, enc_len) = self
             .enc
             .run(
+                self.allow_fallback,
                 |path| make_session(&self._env, self.threads, path, false),
                 |session| {
                     let eo = session.run(ort::inputs![
@@ -697,6 +718,10 @@ impl ParakeetEngine {
 }
 
 impl Engine for ParakeetEngine {
+    fn needs_reload(&self) -> bool {
+        self.enc.needs_reload
+    }
+
     fn capabilities(&self) -> Capabilities {
         CAPABILITIES
     }
@@ -776,6 +801,7 @@ mod tests {
         assert_eq!(status.engine, "Parakeet (CUDA)");
         let mut calls = Vec::new();
         enc.run(
+            true,
             |path| {
                 assert_eq!(path, base);
                 Ok(false)
@@ -792,6 +818,51 @@ mod tests {
         assert!(status.fallback && status.cuda_unavailable);
         assert_eq!(status.engine, "Parakeet (CPU)");
         assert_eq!(status.reason, GPU_FAILED);
+    }
+
+    #[test]
+    fn review_cuda_retry_keeps_input_when_first_cpu_load_fails() {
+        let dir = TestDir::new("cuda-retry");
+        let base = dir.join("encoder-model.int8.onnx");
+        let mut enc = Encoder::load_on(&base, choice(&dir), true, false, Device::Cuda, |_, cuda| Ok(cuda)).unwrap();
+        enc.finish_start();
+        let mut loads = 0;
+        let mut calls = Vec::new();
+        let result = enc.run(
+            true,
+            |_| {
+                loads += 1;
+                ensure!(loads > 1, "temporary CPU failure");
+                Ok(false)
+            },
+            |gpu| {
+                calls.push(*gpu);
+                ensure!(!*gpu, "GPU failed");
+                Ok(42)
+            },
+        );
+        assert!(!using_cuda(&dir), "failed GPU session must be retired");
+        assert_eq!(result.unwrap(), 42);
+        assert!(enc.needs_reload);
+        assert_eq!(calls, [true, false]);
+    }
+
+    #[test]
+    fn review_no_fallback_rejects_late_cuda_failure() {
+        let dir = TestDir::new("cuda-strict");
+        let base = dir.join("encoder-model.int8.onnx");
+        let mut enc = Encoder::load_on(&base, choice(&dir), true, false, Device::Cuda, |_, cuda| Ok(cuda)).unwrap();
+        enc.finish_start();
+        let result = enc.run(
+            false,
+            |_| Ok(false),
+            |gpu| {
+                ensure!(!*gpu, "GPU failed");
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(enc.session, Some(true));
     }
 
     fn vocab() -> Vocab {
@@ -974,7 +1045,7 @@ mod tests {
         };
         for _ in 0..2 {
             let mut enc = Encoder::load(&base, choice(&dir), true, false, load).unwrap();
-            enc.run(load, |session| {
+            enc.run(true, load, |session| {
                 ensure!(session.is_none(), "allocation failed");
                 Ok(())
             })
@@ -1005,7 +1076,7 @@ mod tests {
         let mut next = start(Arc::default());
         assert_eq!(next.session.as_ref().unwrap(), &dir.join("encoder-model.onnx"));
         next.finish_start();
-        let error = next.run::<()>(load, |_| anyhow::bail!("runtime failure")).unwrap_err();
+        let error = next.run::<()>(true, load, |_| anyhow::bail!("runtime failure")).unwrap_err();
         assert_eq!(error.to_string(), "runtime failure");
         assert!(next.choice.fallback.get().is_none());
     }

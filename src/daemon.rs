@@ -90,6 +90,9 @@ pub trait Session: Send {
     fn due(&self) -> bool;
     fn tick(&mut self) -> Result<Option<Partial>>;
     fn finish(&mut self) -> Result<String>;
+    fn needs_reload(&self) -> bool {
+        false
+    }
     fn reset(&mut self);
     /// Wächst die offene Phrase unkontrolliert (Festschreiben scheitert dauerhaft)?
     fn overrun(&self) -> bool {
@@ -113,6 +116,11 @@ pub trait Backend: Send + Sync + 'static {
     /// Whether this model uses GPU VRAM (enforces the single-GPU-engine cache limit).
     fn uses_gpu(&self, cfg: &Config) -> bool {
         crate::models::uses_gpu(&cfg.model_path(), cfg.parakeet_device == "cuda")
+    }
+    /// Refresh the live encoder after a possible switch during recognition.
+    #[cfg(feature = "onnx")]
+    fn parakeet_status(&self, status: &mut crate::engine::EngineStatus) {
+        crate::engine::update_device(status);
     }
     /// Runtime CUDA/ONNX environment for E6 automatic fallback (`None` in existing unit-test mocks).
     fn cuda_fallback_env(&self) -> Option<crate::engine::CudaFallbackEnv> {
@@ -190,6 +198,10 @@ fn session_with(mut engine: Box<dyn Engine>, cfg: &Config) -> Result<Box<dyn Ses
 }
 
 impl Session for RealSession {
+    fn needs_reload(&self) -> bool {
+        self.engine.needs_reload()
+    }
+
     fn push(&mut self, pcm: &[f32]) {
         self.streamer.push(pcm)
     }
@@ -455,6 +467,7 @@ enum Msg {
     },
     Partial(Partial),
     Final(FinalMsg),
+    Discarded(PathBuf),
     /// Nicht fatale Fehlermeldung (z. B. ein fehlgeschlagener Zwischen-Durchlauf)
     Error(String),
     /// Der Engine-Thread hat einen Panic abgefangen; die Session ist weg
@@ -880,6 +893,10 @@ impl Worker {
             if !notified {
                 let _ = self.core.send(Msg::Panicked(live::panic_message()));
             }
+        }
+        if !panicked && self.cache.get(&live.model_path).is_some_and(|slot| live::engine(&slot).needs_reload()) {
+            self.cache.unload_paths(std::slice::from_ref(&live.model_path));
+            let _ = self.core.send(Msg::Discarded(live.model_path.clone()));
         }
         let final_ms = live.final_ms.load(Ordering::Relaxed);
         Some(Concluded { end, panicked, audio_ms, final_ms, model_path: live.model_path })
@@ -2149,23 +2166,19 @@ impl Core {
 
     fn get_config(&self) -> Reply {
         let desired = self.desired();
-        let gpu_fail = (desired == &self.cfg).then(|| active_gpu_failure(&self.runtime_gpu_failure)).flatten();
-        let res = resolve_global(self.backend.as_ref(), desired, gpu_fail);
-        let engine_status = if desired == &self.cfg {
-            match (&self.runtime_engine_status, &res.status) {
-                // If a startup/runtime CUDA-unavailable status was recorded without Parakeet,
-                // installing Parakeet on disk lets live resolution supersede it without a restart.
-                // Keep non-CUDA load failures (e.g. corrupt ModelFileError) visible until reload.
-                // A missing fallback names the configured Whisper model. If the fallback itself
-                // failed to load, its files being present is no evidence of recovery.
-                (Some(rt), Some(live)) if rt.engine == "Unavailable" && rt.cuda_unavailable && live.engine != "Unavailable" && rt.model != live.model => {
-                    Some(live.clone())
-                }
-                (Some(rt), _) => Some(rt.clone()),
-                (None, live) => live.clone(),
+        // Show saved settings immediately, but the device stays with the current recording.
+        let res = resolve_global(self.backend.as_ref(), &self.cfg, active_gpu_failure(&self.runtime_gpu_failure));
+        let engine_status = match (&self.runtime_engine_status, &res.status) {
+            // If a startup/runtime CUDA-unavailable status was recorded without Parakeet,
+            // installing Parakeet on disk lets live resolution supersede it without a restart.
+            // Keep non-CUDA load failures (e.g. corrupt ModelFileError) visible until reload.
+            // A missing fallback names the configured Whisper model. If the fallback itself
+            // failed to load, its files being present is no evidence of recovery.
+            (Some(rt), Some(live)) if rt.engine == "Unavailable" && rt.cuda_unavailable && live.engine != "Unavailable" && rt.model != live.model => {
+                Some(live.clone())
             }
-        } else {
-            res.status.clone()
+            (Some(rt), _) => Some(rt.clone()),
+            (None, live) => live.clone(),
         };
         let mut data = json!({
             "config": desired.to_json(),
@@ -2185,16 +2198,19 @@ impl Core {
                 data["model_hint"] = json!("Speech model could not be loaded");
             }
             #[cfg(feature = "onnx")]
-            let status = if desired.parakeet_device == "cuda" && crate::models::is_parakeet_path(&desired.model_path()) && status.engine != "Unavailable" {
+            let status = if self.cfg.parakeet_device == "cuda" && crate::models::is_parakeet_path(&self.cfg.model_path()) && status.engine != "Unavailable" {
                 let mut status = status;
-                crate::engine::update_device(&mut status);
+                self.backend.parakeet_status(&mut status);
                 status
             } else {
                 status
             };
             data["engine"] = json!(status);
+            if desired.parakeet_device != self.cfg.parakeet_device || desired.model != self.cfg.model {
+                data["engine"]["pending"] = json!(true);
+            }
             #[cfg(feature = "onnx")]
-            if status.engine == "Parakeet (CPU)" && (desired.parakeet_device != "cuda" || !crate::models::is_parakeet_path(&desired.model_path())) {
+            if status.engine == "Parakeet (CPU)" && (self.cfg.parakeet_device != "cuda" || !crate::models::is_parakeet_path(&self.cfg.model_path())) {
                 let label = crate::engine::encoder_status(Path::new(&status.model));
                 data["engine"]["reason"] = json!(format!("{} {label}", status.reason));
             }
@@ -2854,6 +2870,12 @@ impl Core {
                     // Nie der Text, auch nicht mit DICTATE_DEBUG: nur die Zeichenzahlen
                     debug!("partial: {} + {} chars", p.stable.chars().count(), p.tail.chars().count());
                     self.emit(&Event::Partial { stable: p.stable, tail: p.tail });
+                }
+            }
+            Msg::Discarded(path) => {
+                self.cached_models.retain(|(cached, _)| cached != &path);
+                if self.runtime_engine_status.as_ref().is_some_and(|status| model_cache_key(PathBuf::from(&status.model)) == path) {
+                    self.runtime_engine_status = None;
                 }
             }
             Msg::Final(f) => {

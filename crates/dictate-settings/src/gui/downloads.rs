@@ -96,7 +96,7 @@ pub fn start(id: String, url: String, sha256: String, expected: u64, dest_dir: P
 
 /// Startet den Download eines Katalogeintrags (Einzeldatei oder Mehrdateien-Ordner).
 pub fn start_entry(entry: &'static models::CatalogEntry, cuda: bool, dest_dir: PathBuf, tx: Sender<Msg>, ctx: egui::Context) -> Job {
-    start_source(DlSource::Entry(entry, entry.includes_fp32() || (cuda && entry.id == models::PARAKEET_INT8_ID)), dest_dir, tx, ctx)
+    start_source(DlSource::Entry(entry, entry.includes_fp32_for(models::Memory::system().prefers_fp32(), cuda)), dest_dir, tx, ctx)
 }
 
 enum DlSource {
@@ -137,7 +137,7 @@ fn start_source(source: DlSource, dest_dir: PathBuf, tx: Sender<Msg>, ctx: egui:
                 DlSource::Single { id, url, sha256, expected } => download(&id, &url, &sha256, expected, &dest_dir, &c2, report).map(|()| Outcome::Ready),
                 DlSource::Entry(entry, fp32) => match entry.files {
                     [file] => download(entry.id, file.url, file.sha256, file.size, &dest_dir, &c2, report).map(|()| Outcome::Ready),
-                    _ => download_bundle(entry, &dest_dir, &c2, waiting, &mut report).and_then(|()| {
+                    _ => download_bundle(entry, &dest_dir, &c2, waiting, |done, _| report(done, total)).and_then(|()| {
                         if !fp32 {
                             return Ok(Outcome::Ready);
                         }

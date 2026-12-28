@@ -415,10 +415,14 @@ pub fn capabilities_for_path(path: &std::path::Path) -> Capabilities {
 ///
 /// Gewählt wird nach `model`: Dateien für Whisper, Ordner für Parakeet (Feature `onnx`).
 pub fn load(opts: &EngineOptions) -> Result<Box<dyn Engine>> {
+    load_configured(opts, true)
+}
+
+fn load_configured(opts: &EngineOptions, _allow_fallback: bool) -> Result<Box<dyn Engine>> {
     let path = &opts.model_path;
     if path.is_dir() {
         #[cfg(feature = "onnx")]
-        return Ok(Box::new(parakeet::ParakeetEngine::load(opts)?));
+        return Ok(Box::new(parakeet::ParakeetEngine::load(opts, _allow_fallback)?));
         #[cfg(not(feature = "onnx"))]
         anyhow::bail!("{}", models::no_onnx_message());
     }
@@ -456,7 +460,7 @@ pub fn load_with_fallback(opts: &EngineOptions, allow_fallback: bool) -> Result<
             let engine = load(&opts.cpu_fallback(path))?;
             Ok(LoadedEngine { engine, status })
         }
-        GlobalPlan::Configured { status } => match load(opts) {
+        GlobalPlan::Configured { status } => match load_configured(opts, allow_fallback) {
             Ok(engine) => {
                 #[cfg(feature = "onnx")]
                 let status = if opts.parakeet_cuda && models::is_parakeet_path(&opts.model_path) {
