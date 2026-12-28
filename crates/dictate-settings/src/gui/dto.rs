@@ -196,6 +196,7 @@ impl Default for Terminals {
 pub struct Settings {
     pub model: String,
     pub vad_model: String,
+    pub parakeet_device: String,
     pub language: String,
     /// `auto` (system locale), `DE`, `AT` or `CH`: region of the voice commands, numbers and spelling (decision D5)
     pub region: String,
@@ -244,6 +245,7 @@ impl Default for Settings {
             region: "auto".into(),
             source: String::new(),
             max_gain_db: 30,
+            parakeet_device: "auto".into(),
             threads: 4,
             step_ms: 250,
             commit_silence_ms: 700,
@@ -363,7 +365,7 @@ impl Settings {
             }};
         }
         sections! {
-            model vad_model language region source max_gain_db threads step_ms commit_silence_ms max_phrase_ms idle_unload_s final_beam_size
+            model vad_model parakeet_device language region source max_gain_db threads step_ms commit_silence_ms max_phrase_ms idle_unload_s final_beam_size
             max_listen_s initial_prompt command_prompt blocklist support_url features overlay typing history vocabulary profiles ai actions
             palette diagnose extra
         }

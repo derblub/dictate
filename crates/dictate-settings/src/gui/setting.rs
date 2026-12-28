@@ -61,6 +61,7 @@ pub fn place(key: &str) -> Option<(Option<Page>, String)> {
         "source" => (Page::Audio, "Microphone"),
         "max_gain_db" => (Page::Audio, "Boost quiet input up to"),
         "model" => (Page::Model, "Model file or folder"),
+        "parakeet_device" => (Page::Model, "Parakeet device"),
         "vad_model" => (Page::Model, "Voice activity model"),
         "threads" => (Page::Model, "CPU threads"),
         "idle_unload_s" => (Page::Model, "Unload when idle"),

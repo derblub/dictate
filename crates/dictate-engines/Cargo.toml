@@ -12,7 +12,7 @@ publish = false
 
 [features]
 # whisper.cpp with the CUDA backend; forwarded from the root feature of the same name
-cuda = ["whisper-rs/cuda", "dictate-models/cuda"]
+cuda = ["ort?/cuda", "whisper-rs/cuda", "dictate-models/cuda"]
 # ONNX Runtime engine for Parakeet TDT v3; forwarded from the root feature of the same name
 onnx = ["dep:ort", "dictate-models/onnx"]
 

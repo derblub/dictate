@@ -34,4 +34,4 @@ pub use dictate_engines::{
     Engine, EngineOptions, EngineStatus, GlobalPlan, LoadedEngine, ModelFileError, Segment, PARAKEET_CAPABILITIES, WHISPER_CAPABILITIES,
 };
 #[cfg(feature = "onnx")]
-pub use dictate_engines::{encoder_status, initial_encoder};
+pub use dictate_engines::{encoder_status, initial_encoder, update_device, using_cuda};

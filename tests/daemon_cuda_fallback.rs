@@ -76,6 +76,52 @@ fn profile(name: &str, app: &str, model: &str) -> ProfileCfg {
     ProfileCfg { name: name.into(), match_class: vec![app.into()], capitalize_first: true, model: model.into(), ..ProfileCfg::default() }
 }
 
+#[test]
+fn review_recovered_final_discards_damaged_session() {
+    let h = Harness::start(quick_cfg());
+    h.wait_state("idle");
+    let mut s = h.subscribe();
+    s.until_state(State::Idle);
+    h.ctl.needs_reload.store(true, Ordering::SeqCst);
+    assert!(!dictate_app(&h, &mut s, None, "one").is_empty());
+    assert_eq!(h.ctl.live_sessions.load(Ordering::SeqCst), 0);
+    h.ctl.needs_reload.store(false, Ordering::SeqCst);
+    assert!(!dictate_app(&h, &mut s, None, "two").is_empty());
+    assert_eq!(h.ctl.loads.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn review_deferred_cpu_choice_keeps_current_engine_until_stop() {
+    let tmp = temp_dir();
+    let parakeet = tmp.join("parakeet");
+    create_parakeet_dir(&parakeet);
+    let vad = tmp.join("vad.bin");
+    std::fs::write(&vad, b"vad").unwrap();
+    let ctl = Arc::new(Ctl::default());
+    *ctl.cuda_fallback_env.lock().unwrap() =
+        Some(CudaFallbackEnv { cuda_build: true, onnx_build: true, cuda_available: true, parakeet_path: parakeet.clone(), allow_fallback: true });
+    let mut cfg = quick_cfg();
+    cfg.model = parakeet.display().to_string();
+    cfg.vad_model = vad.display().to_string();
+    cfg.parakeet_device = "cuda".into();
+    let h = Harness::start_with_file_ctl(cfg, ctl);
+    h.wait_state("idle");
+    h.cmd("start");
+    h.wait_state("listening");
+    let before = h.req(r#"{"cmd":"get_config"}"#);
+    #[cfg(feature = "onnx")]
+    assert_eq!(before["engine"]["engine"], "Parakeet (CUDA)");
+    let reply = h.req(r#"{"cmd":"set_config","config":{"parakeet_device":"cpu"}}"#);
+    assert_eq!(reply["deferred"], true);
+    let during = h.req(r#"{"cmd":"get_config"}"#);
+    assert_eq!(during["config"]["parakeet_device"], "cpu");
+    assert_eq!(during["engine"]["engine"], before["engine"]["engine"]);
+    assert_eq!(during["engine"]["pending"], true);
+    h.cmd("stop");
+    h.wait_state("idle");
+    assert_eq!(h.req(r#"{"cmd":"get_config"}"#)["engine"]["engine"], "Parakeet (CPU)");
+}
+
 /// Without a CUDA GPU in a CUDA+ONNX build, the daemon automatically selects Parakeet int8 (CPU) when installed,
 /// leaves `config.toml` untouched, and reports the choice and reason in `get_config`.
 #[test]

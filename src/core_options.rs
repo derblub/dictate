@@ -76,7 +76,13 @@ pub const SERVICE_QUEUE_MARGIN_MS: u64 = 5_000;
 
 /// Options to load the configured engine (`engine::load`, `engine::load_with_fallback`, `engine::plan_global`).
 pub fn engine(cfg: &Config) -> EngineOptions {
-    EngineOptions { model_path: cfg.model_path(), vad_model_path: cfg.vad_model_path(), threads: cfg.threads, language: cfg.language.clone() }
+    EngineOptions {
+        parakeet_cuda: cfg.parakeet_device == "cuda",
+        model_path: cfg.model_path(),
+        vad_model_path: cfg.vad_model_path(),
+        threads: cfg.threads,
+        language: cfg.language.clone(),
+    }
 }
 
 /// Options of a decode over a whole recording (`engine::decode_batch`).

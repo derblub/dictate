@@ -801,7 +801,9 @@ impl App {
             self.refresh_bundles(dir);
         }
         self.upgrade_running = running;
-        self.next_engine_poll = running.then(|| Instant::now() + Duration::from_secs(1));
+        let watch_device = v["config"]["parakeet_device"] == "cuda" && self.daemon_engine.as_ref().is_some_and(|e| e.engine.starts_with("Parakeet"));
+        self.next_engine_poll =
+            (running || watch_device || v["engine"]["pending"] == true).then(|| Instant::now() + Duration::from_secs(if running { 1 } else { 3 }));
     }
 
     fn on_reply(&mut self, tag: Tag, res: Result<Value, String>) {
@@ -995,11 +997,13 @@ impl App {
             return;
         }
         let job = match c.spec {
-            Some(entry) if entry.files.len() > 1 => downloads::start_entry(entry, dir, self.net.sender(), self.ctx.clone()),
+            Some(entry) if entry.files.len() > 1 => {
+                downloads::start_entry(entry, self.edited.parakeet_device == "cuda", dir, self.net.sender(), self.ctx.clone())
+            }
             _ => downloads::start(c.id.clone(), c.url.clone(), c.sha256.clone(), c.size, dir, self.net.sender(), self.ctx.clone()),
         };
-        self.downloads
-            .insert(c.id.clone(), DlEntry { progress: Progress { id: c.id.clone(), done: 0, total: c.size, state: DlState::Running }, job: Some(job) });
+        let total = c.spec.map_or(c.size, |entry| entry.disk_bytes_for(models::Memory::system().prefers_fp32(), self.edited.parakeet_device == "cuda"));
+        self.downloads.insert(c.id.clone(), DlEntry { progress: Progress { id: c.id.clone(), done: 0, total, state: DlState::Running }, job: Some(job) });
     }
 
     /// Startet fehlende Downloads aus `entries` in `dir` über `downloads::start` bzw. `start_entry`.

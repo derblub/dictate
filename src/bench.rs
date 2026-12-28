@@ -152,6 +152,7 @@ fn engine_label(engine: CatalogEngine, cuda: bool) -> &'static str {
     match engine {
         CatalogEngine::Whisper if cuda => "Whisper (CUDA)",
         CatalogEngine::Whisper => "Whisper (CPU)",
+        CatalogEngine::Parakeet if cuda => "Parakeet (CPU/CUDA)",
         CatalogEngine::Parakeet => "Parakeet (CPU)",
         CatalogEngine::SileroVad => "Silero VAD",
     }
@@ -192,7 +193,7 @@ fn catalog_row(entry: &CatalogEntry, models_dir: &Path, onnx: bool, cuda: bool) 
         path: models::entry_path_in(entry, models_dir).display().to_string(),
         disk_bytes: entry.disk_bytes(),
         ram_mib: entry.expected_ram_mib(),
-        vram_mib: if entry.engine == CatalogEngine::Whisper && !cuda { None } else { entry.vram_mib },
+        vram_mib: if cuda { entry.vram_mib } else { None },
         languages: languages_label(entry.languages),
         license: entry.license.into(),
         attribution: entry.attribution.into(),
@@ -812,6 +813,10 @@ where
     }
 
     // Finish memory sampling while the engine is still resident so peak VRAM reflects loaded weights.
+    #[cfg(feature = "onnx")]
+    if model.engine == "Parakeet (CUDA)" && !engine::using_cuda(Path::new(&model.path)) {
+        bail!("Parakeet switched to the CPU during the benchmark");
+    }
     let memory = mem.finish();
     drop(engine);
 
@@ -908,7 +913,7 @@ pub fn run(cfg: &Config, model_spec: &str, dir: &Path, no_preview_cap: bool) -> 
     let resolved = validate_model_spec_in(model_spec, &models::models_dir())?;
     let loaded_clips = load_clips_from_dir(dir)?;
     let bench_cfg = cfg.with_model(&resolved.path.display().to_string());
-    let uses_gpu = models::uses_gpu(&resolved.path);
+    let uses_gpu = models::uses_gpu(&resolved.path, cfg.parakeet_device == "cuda");
     if uses_gpu && crate::protocol::socket_path().is_ok_and(|s| daemon_socket_active(&s)) {
         eprintln!(
             "dictate bench: note: the dictate daemon is running; bench loads its own copy of the model into VRAM (with large models and little free VRAM, stop the daemon or let it unload first)."

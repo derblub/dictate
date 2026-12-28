@@ -33,6 +33,8 @@ pub mod verification;
 
 pub const SILERO_VAD_FILE: &str = "ggml-silero-v5.1.2.bin";
 pub const SILERO_VAD_ID: &str = "silero-v5.1.2";
+/// Admission budget for the optional fp32 encoder, including headroom above the measured peak.
+pub const PARAKEET_CUDA_MIB: u32 = 4096;
 pub const PARAKEET_INT8_ID: &str = "parakeet-tdt-0.6b-v3-int8";
 pub const WHISPER_DEFAULT_ID: &str = "large-v3-turbo-q5_0";
 
@@ -160,7 +162,11 @@ pub struct CatalogEntry {
 
 impl CatalogEntry {
     pub fn includes_fp32(&self) -> bool {
-        self.id == PARAKEET_INT8_ID && Memory::system().prefers_fp32()
+        self.includes_fp32_for(Memory::system().prefers_fp32(), false)
+    }
+
+    pub fn includes_fp32_for(&self, cpu_fp32: bool, cuda: bool) -> bool {
+        self.id == PARAKEET_INT8_ID && (cpu_fp32 || cuda)
     }
 
     /// The base files alone determine whether recognition is available.
@@ -169,7 +175,11 @@ impl CatalogEntry {
     }
 
     pub fn disk_bytes(&self) -> u64 {
-        self.base_bytes() + if self.includes_fp32() { FP32_BYTES } else { 0 }
+        self.disk_bytes_for(Memory::system().prefers_fp32(), false)
+    }
+
+    pub fn disk_bytes_for(&self, cpu_fp32: bool, cuda: bool) -> u64 {
+        self.base_bytes() + if self.includes_fp32_for(cpu_fp32, cuda) { FP32_BYTES } else { 0 }
     }
 
     pub fn expected_ram_mib(&self) -> Option<u32> {
@@ -406,10 +416,10 @@ pub const CATALOG: &[CatalogEntry] = &[
         files: PARAKEET_FILES,
         // CPU-Messung der Rust-Engine, PLAN-features.md, E3.
         ram_mib: Some(1_660),
-        vram_mib: Some(0),
+        vram_mib: Some(PARAKEET_CUDA_MIB),
         license: "CC-BY-4.0",
         attribution: "© NVIDIA; ONNX export and quantization by istupakov",
-        note: "Parakeet TDT 0.6B v3 on CPU. At 16 GiB RAM or more, includes an fp32 encoder (+2.3 GiB).",
+        note: "Parakeet TDT 0.6B v3 on CPU or NVIDIA. At 16 GiB RAM or more, includes an fp32 encoder (+2.3 GiB).",
     },
 ];
 
@@ -493,13 +503,13 @@ pub fn engine_for_path(model: &std::path::Path) -> Engine {
 }
 
 /// Whether `model` uses GPU VRAM when CUDA support is `cuda`.
-pub fn uses_gpu_for(model: &std::path::Path, cuda: bool) -> bool {
-    cuda && engine_for_path(model) == Engine::Whisper
+pub fn uses_gpu_for(model: &std::path::Path, cuda: bool, parakeet_cuda: bool) -> bool {
+    cuda && (engine_for_path(model) == Engine::Whisper || parakeet_cuda)
 }
 
 /// Whether `model` uses GPU VRAM in this build.
-pub fn uses_gpu(model: &std::path::Path) -> bool {
-    uses_gpu_for(model, cfg!(feature = "cuda"))
+pub fn uses_gpu(model: &std::path::Path, parakeet_cuda: bool) -> bool {
+    uses_gpu_for(model, cfg!(feature = "cuda"), parakeet_cuda)
 }
 
 /// Short display name for a configured model path (strips the default models directory when under it).
@@ -769,7 +779,7 @@ mod tests {
         assert_eq!(names, ["nemo128.onnx", "encoder-model.int8.onnx", "decoder_joint-model.int8.onnx", "vocab.txt"]);
         assert_eq!(entry.base_bytes(), 670_619_706);
         assert_eq!(entry.disk_bytes(), if Memory::system().prefers_fp32() { 3_147_810_732 } else { 670_619_706 });
-        assert_eq!(entry.vram_mib, Some(0));
+        assert_eq!(entry.vram_mib, Some(PARAKEET_CUDA_MIB));
     }
 
     #[test]
@@ -922,12 +932,14 @@ mod tests {
         assert_eq!(engine_for_path(&parakeet), Engine::Parakeet);
         assert_eq!(engine_for_path(&parakeet_int8_path()), Engine::Parakeet);
 
-        assert!(uses_gpu_for(&whisper, true));
-        assert!(!uses_gpu_for(&whisper, false));
-        assert!(!uses_gpu_for(&parakeet, true));
-        assert!(!uses_gpu_for(&parakeet, false));
-        assert_eq!(uses_gpu(&whisper), cfg!(feature = "cuda"));
-        assert!(!uses_gpu(&parakeet));
+        assert!(uses_gpu_for(&whisper, true, false));
+        assert!(!uses_gpu_for(&whisper, false, false));
+        assert!(!uses_gpu_for(&parakeet, true, false));
+        assert!(!uses_gpu_for(&parakeet, false, false));
+        assert_eq!(uses_gpu(&whisper, false), cfg!(feature = "cuda"));
+        assert!(!uses_gpu(&parakeet, false));
+        assert!(uses_gpu_for(&parakeet, true, true));
+        assert!(!uses_gpu_for(&parakeet, false, true));
 
         let in_dir = models_dir().join("ggml-small.bin");
         assert_eq!(display_name(&in_dir.display().to_string()), "ggml-small.bin");

@@ -84,5 +84,22 @@ if gui_start MOCK_MODELS_REAL=1 -- "$BIN" --page model; then
 fi
 gui_stop
 
+if [ "$BUILD" = onnx ]; then
+  for state in auto cuda fallback; do
+    if gui_start MOCK_PARAKEET="$state" -- "$BIN" --page model; then
+      gui_reveal model.device.cuda
+      gshot "$LOGS/model-parakeet-$state.png"
+      if [ "$state" = auto ]; then
+        gclick_id model.device.cuda
+        gclick_id apply
+        gui_waitfor 'grep -q parakeet_device "$MOCK_LOG"' 5
+        check "Apply sends the NVIDIA preference" "$(python3 -c 'import json, sys
+print(next((req["config"].get("parakeet_device") for req in map(json.loads, open(sys.argv[1])) if req["cmd"] == "set_config"), ""))' "$MOCK_LOG")" cuda
+      fi
+    fi
+    gui_stop
+  done
+fi
+
 echo "== $fail check(s) failed, screenshots: $LOGS/model-*.png =="
 [ "$fail" -eq 0 ]

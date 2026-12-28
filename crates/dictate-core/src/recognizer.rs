@@ -80,6 +80,10 @@ impl Capabilities {
 /// Modell und Speicher (bei CUDA den VRAM) frei.
 pub trait Recognizer: Send {
     fn capabilities(&self) -> Capabilities;
+    /// Finish the current recording, then release this engine instead of caching it.
+    fn needs_reload(&self) -> bool {
+        false
+    }
     /// Zwischenstand einer laufenden Phrase: ein Segment ohne Zeitstempel, ohne Temperatur-Fallback und mit einer
     /// Obergrenze für die Länge nach Audiolänge (jeder Fallback ist ein weiterer kompletter Lauf, im Test bis 2,7 s
     /// statt 150 ms; Wiederholungsschleifen dürfen den Takt nicht sprengen).

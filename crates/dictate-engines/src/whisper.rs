@@ -135,7 +135,7 @@ pub(crate) fn cuda_device_count() -> usize {
 /// Queries free VRAM on the current CUDA device via `libcudart::cudaMemGetInfo`, returning an error code instead of
 /// aborting on failure (unlike `ggml_backend_cuda_get_device_memory`, which calls `CUDA_CHECK`; 55-S2).
 #[cfg(feature = "cuda")]
-fn cuda_free_vram_bytes() -> std::result::Result<u64, i32> {
+pub(crate) fn cuda_free_vram_bytes() -> std::result::Result<u64, i32> {
     let mut free: usize = 0;
     let mut total: usize = 0;
     // SAFETY: valid pointers to stack `usize` (`size_t`) variables; `cudaMemGetInfo` returns 0 on success.
@@ -694,7 +694,8 @@ mod tests {
 
         // Truncate immediately after the 48-byte header (valid header, missing body).
         std::fs::write(&model, &complete[..WHISPER_HEADER_BYTES]).unwrap();
-        let cfg = EngineOptions { model_path: model.clone(), vad_model_path: dir.join("missing-vad.bin"), threads: 4, language: "de".into() };
+        let cfg =
+            EngineOptions { parakeet_cuda: false, model_path: model.clone(), vad_model_path: dir.join("missing-vad.bin"), threads: 4, language: "de".into() };
         let err = WhisperEngine::load(&cfg).err().expect("header-only file must fail");
         assert!(crate::is_model_file_error(&err), "header-only file must fail as ModelFileError: {err:#}");
         assert!(crate::cuda_failure(&err).is_none(), "header-only file must never look like CUDA failure: {err:#}");

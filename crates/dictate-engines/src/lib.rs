@@ -36,7 +36,7 @@ pub use dictate_models as models;
 #[cfg(feature = "onnx")]
 mod parakeet;
 #[cfg(feature = "onnx")]
-pub use parakeet::{encoder_status, initial_encoder};
+pub use parakeet::{encoder_status, initial_encoder, update_device, using_cuda};
 mod whisper;
 // the guard of the test directories, shared by the tests of every crate (only for tests, std only)
 #[cfg(test)]
@@ -141,6 +141,7 @@ pub fn fallback_disabled_by(value: Option<&str>) -> bool {
 /// from its configuration (`crate::core_options::engine`); the engine reads no configuration file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineOptions {
+    pub parakeet_cuda: bool,
     /// Whisper model file or Parakeet model folder
     pub model_path: PathBuf,
     /// Silero VAD model file (always required: the VAD is never switched off)
@@ -152,9 +153,9 @@ pub struct EngineOptions {
 }
 
 impl EngineOptions {
-    /// The same options with another model (fallback to Parakeet, profile models).
-    pub fn with_model_path(&self, model_path: PathBuf) -> EngineOptions {
-        EngineOptions { model_path, ..self.clone() }
+    /// Whisper recovery must never try CUDA again through Parakeet.
+    fn cpu_fallback(&self, model_path: PathBuf) -> EngineOptions {
+        EngineOptions { model_path, parakeet_cuda: false, ..self.clone() }
     }
 }
 
@@ -191,9 +192,9 @@ impl CudaFallbackEnv {
 /// Active speech engine choice and reason reported in `get_config`, Settings › Model, and daemon logs (E6).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EngineStatus {
-    /// Active engine label (`"Whisper (CUDA)"`, `"Whisper (CPU)"`, `"Parakeet (CPU)"`, or `"Unavailable"`).
+    /// Active engine and device, or an idle/unavailable status.
     pub engine: String,
-    /// True when CUDA was unavailable or failed and a configured Whisper model fell back to Parakeet (CPU).
+    /// True when a requested CUDA engine fell back to Parakeet on the CPU.
     pub fallback: bool,
     /// True when CUDA is unavailable or failed in a CUDA build (whether or not Parakeet fallback succeeded).
     pub cuda_unavailable: bool,
@@ -239,6 +240,17 @@ pub fn plan_global(opts: &EngineOptions, env: &CudaFallbackEnv, runtime_gpu_fail
                 problem: msg.clone(),
                 overlay_hint: None,
                 status: EngineStatus { engine: "Unavailable".into(), fallback: false, cuda_unavailable: false, reason: msg, model: configured_str },
+            };
+        }
+        if opts.parakeet_cuda {
+            return GlobalPlan::Configured {
+                status: EngineStatus {
+                    engine: "Parakeet (idle)".into(),
+                    fallback: false,
+                    cuda_unavailable: false,
+                    reason: "The device is checked when the model loads.".into(),
+                    model: configured_str,
+                },
             };
         }
         let reason = if !env.cuda_build && env.onnx_build && configured_path == env.parakeet_path {
@@ -403,10 +415,14 @@ pub fn capabilities_for_path(path: &std::path::Path) -> Capabilities {
 ///
 /// Gewählt wird nach `model`: Dateien für Whisper, Ordner für Parakeet (Feature `onnx`).
 pub fn load(opts: &EngineOptions) -> Result<Box<dyn Engine>> {
+    load_configured(opts, true)
+}
+
+fn load_configured(opts: &EngineOptions, _allow_fallback: bool) -> Result<Box<dyn Engine>> {
     let path = &opts.model_path;
     if path.is_dir() {
         #[cfg(feature = "onnx")]
-        return Ok(Box::new(parakeet::ParakeetEngine::load(opts)?));
+        return Ok(Box::new(parakeet::ParakeetEngine::load(opts, _allow_fallback)?));
         #[cfg(not(feature = "onnx"))]
         anyhow::bail!("{}", models::no_onnx_message());
     }
@@ -441,11 +457,22 @@ pub fn load_with_fallback(opts: &EngineOptions, allow_fallback: bool) -> Result<
         }
         GlobalPlan::FallbackParakeet { path, status } => {
             tracing::warn!("speech engine: {} ({})", status.engine, status.reason);
-            let engine = load(&opts.with_model_path(path))?;
+            let engine = load(&opts.cpu_fallback(path))?;
             Ok(LoadedEngine { engine, status })
         }
-        GlobalPlan::Configured { status } => match load(opts) {
+        GlobalPlan::Configured { status } => match load_configured(opts, allow_fallback) {
             Ok(engine) => {
+                #[cfg(feature = "onnx")]
+                let status = if opts.parakeet_cuda && models::is_parakeet_path(&opts.model_path) {
+                    let mut status = status;
+                    update_device(&mut status);
+                    if !allow_fallback && status.fallback {
+                        anyhow::bail!("{}", status.reason);
+                    }
+                    status
+                } else {
+                    status
+                };
                 tracing::info!("speech engine: {} ({})", status.engine, status.reason);
                 Ok(LoadedEngine { engine, status })
             }
@@ -455,7 +482,7 @@ pub fn load_with_fallback(opts: &EngineOptions, allow_fallback: bool) -> Result<
                     match plan_global(opts, &env, Some(&detail)) {
                         GlobalPlan::FallbackParakeet { path, status } => {
                             tracing::warn!("speech engine: {} ({})", status.engine, status.reason);
-                            let engine = load(&opts.with_model_path(path))?;
+                            let engine = load(&opts.cpu_fallback(path))?;
                             return Ok(LoadedEngine { engine, status });
                         }
                         GlobalPlan::Unavailable { problem, .. } => anyhow::bail!("{problem}"),
@@ -597,7 +624,7 @@ mod tests {
 
     /// Options as the default configuration builds them, with the given model and VAD paths.
     fn test_options(model: &std::path::Path, vad: &std::path::Path) -> EngineOptions {
-        EngineOptions { model_path: model.to_path_buf(), vad_model_path: vad.to_path_buf(), threads: 4, language: "de".into() }
+        EngineOptions { parakeet_cuda: false, model_path: model.to_path_buf(), vad_model_path: vad.to_path_buf(), threads: 4, language: "de".into() }
     }
 
     #[test]
