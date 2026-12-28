@@ -1,7 +1,7 @@
 # Maintainer: Daniel Kurdoghlian <daniel@pushingpixels.at>
 #
 # Built from source. CUDA comes from the system (packages cuda and nvidia-utils) and is never part of this package.
-# Builds both whisper.cpp (CUDA, default engine) and Parakeet TDT v3 (ONNX Runtime on CPU via onnxruntime-cpu).
+# Builds both whisper.cpp (CUDA, default engine) and Parakeet TDT v3 (ONNX Runtime on CPU or NVIDIA).
 # whisper.cpp is compiled with the GPU architectures it picks by default: makepkg sets SOURCE_DATE_EPOCH, which turns
 # GGML_NATIVE off, so the build needs no GPU and runs on Turing (RTX 20xx) and newer. Every CMAKE_* and GGML_*
 # variable in the environment reaches whisper.cpp, for example CMAKE_CUDA_ARCHITECTURES=86 to build only for an
@@ -31,7 +31,7 @@ depends=(
   'libxkbcommon'
   'niri'
   'nvidia-utils'
-  'onnxruntime-cpu'
+  'onnxruntime'
   'pango'
   'wayland'
 )
@@ -41,6 +41,7 @@ makedepends=(
   'cmake'
 )
 optdepends=(
+  'onnxruntime-cuda: run the Parakeet fp32 encoder on NVIDIA'
   'dictate-text: AI rewriting of dictated text'
   'dictate-actions: text actions on the selection'
   'dictate-palette: command palette'

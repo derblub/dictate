@@ -801,7 +801,8 @@ impl App {
             self.refresh_bundles(dir);
         }
         self.upgrade_running = running;
-        self.next_engine_poll = running.then(|| Instant::now() + Duration::from_secs(1));
+        let watch_device = v["config"]["parakeet_device"] == "cuda" && self.daemon_engine.as_ref().is_some_and(|e| e.engine.starts_with("Parakeet"));
+        self.next_engine_poll = (running || watch_device).then(|| Instant::now() + Duration::from_secs(if running { 1 } else { 3 }));
     }
 
     fn on_reply(&mut self, tag: Tag, res: Result<Value, String>) {
@@ -995,7 +996,9 @@ impl App {
             return;
         }
         let job = match c.spec {
-            Some(entry) if entry.files.len() > 1 => downloads::start_entry(entry, dir, self.net.sender(), self.ctx.clone()),
+            Some(entry) if entry.files.len() > 1 => {
+                downloads::start_entry(entry, self.edited.parakeet_device == "cuda", dir, self.net.sender(), self.ctx.clone())
+            }
             _ => downloads::start(c.id.clone(), c.url.clone(), c.sha256.clone(), c.size, dir, self.net.sender(), self.ctx.clone()),
         };
         self.downloads

@@ -88,26 +88,26 @@ pub fn sha256_valid(s: &str) -> bool {
 
 pub fn start(id: String, url: String, sha256: String, expected: u64, dest_dir: PathBuf, tx: Sender<Msg>, ctx: egui::Context) -> Job {
     let source = match models::find(&id).filter(|entry| entry.files.len() > 1) {
-        Some(entry) => DlSource::Entry(entry),
+        Some(entry) => DlSource::Entry(entry, entry.includes_fp32()),
         None => DlSource::Single { id, url, sha256, expected },
     };
     start_source(source, dest_dir, tx, ctx)
 }
 
 /// Startet den Download eines Katalogeintrags (Einzeldatei oder Mehrdateien-Ordner).
-pub fn start_entry(entry: &'static models::CatalogEntry, dest_dir: PathBuf, tx: Sender<Msg>, ctx: egui::Context) -> Job {
-    start_source(DlSource::Entry(entry), dest_dir, tx, ctx)
+pub fn start_entry(entry: &'static models::CatalogEntry, cuda: bool, dest_dir: PathBuf, tx: Sender<Msg>, ctx: egui::Context) -> Job {
+    start_source(DlSource::Entry(entry, entry.includes_fp32() || (cuda && entry.id == models::PARAKEET_INT8_ID)), dest_dir, tx, ctx)
 }
 
 enum DlSource {
     Single { id: String, url: String, sha256: String, expected: u64 },
-    Entry(&'static models::CatalogEntry),
+    Entry(&'static models::CatalogEntry, bool),
 }
 
 fn start_source(source: DlSource, dest_dir: PathBuf, tx: Sender<Msg>, ctx: egui::Context) -> Job {
     let id = match &source {
         DlSource::Single { id, .. } => id.clone(),
-        DlSource::Entry(entry) => entry.id.to_string(),
+        DlSource::Entry(entry, _) => entry.id.to_string(),
     };
     let cancel = Arc::new(AtomicBool::new(false));
     let c2 = cancel.clone();
@@ -122,7 +122,7 @@ fn start_source(source: DlSource, dest_dir: PathBuf, tx: Sender<Msg>, ctx: egui:
             let mut last_report = std::time::Instant::now();
             let total = match &source {
                 DlSource::Single { expected, .. } => *expected,
-                DlSource::Entry(entry) => entry.disk_bytes(),
+                DlSource::Entry(entry, fp32) => entry.base_bytes() + if *fp32 { models::FP32_BYTES } else { 0 },
             };
             let mut last = (0u64, total);
             let mut report = |done, total| {
@@ -135,10 +135,10 @@ fn start_source(source: DlSource, dest_dir: PathBuf, tx: Sender<Msg>, ctx: egui:
             let waiting = || send(0, total, DlState::Waiting);
             let res = match source {
                 DlSource::Single { id, url, sha256, expected } => download(&id, &url, &sha256, expected, &dest_dir, &c2, report).map(|()| Outcome::Ready),
-                DlSource::Entry(entry) => match entry.files {
+                DlSource::Entry(entry, fp32) => match entry.files {
                     [file] => download(entry.id, file.url, file.sha256, file.size, &dest_dir, &c2, report).map(|()| Outcome::Ready),
                     _ => download_bundle(entry, &dest_dir, &c2, waiting, &mut report).and_then(|()| {
-                        if !entry.includes_fp32() {
+                        if !fp32 {
                             return Ok(Outcome::Ready);
                         }
                         // Publish the usable int8 bundle first. Cancellation or an optional
@@ -682,8 +682,8 @@ mod tests {
         let dir = tmpdir("start-entry");
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = egui::Context::default();
-        let _bundle_job = start_entry(bundle_entry, dir.to_path_buf(), tx.clone(), ctx.clone());
-        let _vad_job = start_entry(vad_entry, dir.to_path_buf(), tx, ctx);
+        let _bundle_job = start_entry(bundle_entry, false, dir.to_path_buf(), tx.clone(), ctx.clone());
+        let _vad_job = start_entry(vad_entry, false, dir.to_path_buf(), tx, ctx);
 
         let mut done_ids = Vec::new();
         while done_ids.len() < 2 {

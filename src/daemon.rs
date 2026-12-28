@@ -112,7 +112,7 @@ pub trait Backend: Send + Sync + 'static {
     }
     /// Whether this model uses GPU VRAM (enforces the single-GPU-engine cache limit).
     fn uses_gpu(&self, cfg: &Config) -> bool {
-        crate::models::uses_gpu(&cfg.model_path())
+        crate::models::uses_gpu(&cfg.model_path(), cfg.parakeet_device == "cuda")
     }
     /// Runtime CUDA/ONNX environment for E6 automatic fallback (`None` in existing unit-test mocks).
     fn cuda_fallback_env(&self) -> Option<crate::engine::CudaFallbackEnv> {
@@ -634,7 +634,8 @@ fn resolve_global(backend: &dyn Backend, cfg: &Config, runtime_gpu_failure: Opti
                 }
             }
             crate::engine::GlobalPlan::FallbackParakeet { path, status } => {
-                let fb_cfg = cfg.with_model(&path.display().to_string());
+                let mut fb_cfg = cfg.with_model(&path.display().to_string());
+                fb_cfg.parakeet_device = "cpu".into();
                 if let Some(problem) = backend.problem(&fb_cfg) {
                     return GlobalResolution {
                         path: model_cache_key(path.clone()),
@@ -700,7 +701,12 @@ impl ModelTarget {
 
     fn config(&self, cfg: &Config) -> Config {
         if self.profile.is_some() {
-            cfg.with_model(&self.raw)
+            let mut profile = cfg.with_model(&self.raw);
+            // A Whisper fallback and an explicit profile may share one cache entry.
+            if !crate::models::is_parakeet_path(&cfg.model_path()) {
+                profile.parakeet_device = "cpu".into();
+            }
+            profile
         } else {
             cfg.clone()
         }
@@ -936,6 +942,15 @@ impl Worker {
                     Some(None)
                 } else {
                     None
+                };
+                #[cfg(feature = "onnx")]
+                let res = {
+                    let mut res = res;
+                    if let Some(status) = res.status.as_mut().filter(|_| res.cfg.parakeet_device == "cuda" && crate::models::is_parakeet_path(&res.path)) {
+                        crate::engine::update_device(status);
+                        res.uses_gpu = crate::engine::using_cuda(&res.path);
+                    }
+                    res
                 };
                 match &res.status {
                     Some(st) if st.fallback => warn!("speech engine: {} ({}, loaded in {} ms)", st.engine, st.reason, t.elapsed().as_millis()),
@@ -1630,7 +1645,13 @@ impl Core {
             return None;
         }
         // Respect MAX_GPU_ENGINES = 1: never load a second GPU engine concurrently if a GPU model is already cached.
-        if self.cached_models.iter().any(|(p, _)| self.backend.uses_gpu(&self.cfg.with_model(&p.display().to_string()))) {
+        if self.cached_models.iter().any(|(p, _)| {
+            #[cfg(feature = "onnx")]
+            if crate::models::is_parakeet_path(p) {
+                return crate::engine::using_cuda(p);
+            }
+            self.backend.uses_gpu(&self.cfg.with_model(&p.display().to_string()))
+        }) {
             return None;
         }
         self.runtime_gpu_failure.as_ref().map(|f| f.next_retry_at)
@@ -2163,9 +2184,17 @@ impl Core {
                 data["model_ready"] = json!(false);
                 data["model_hint"] = json!("Speech model could not be loaded");
             }
+            #[cfg(feature = "onnx")]
+            let status = if desired.parakeet_device == "cuda" && crate::models::is_parakeet_path(&desired.model_path()) && status.engine != "Unavailable" {
+                let mut status = status;
+                crate::engine::update_device(&mut status);
+                status
+            } else {
+                status
+            };
             data["engine"] = json!(status);
             #[cfg(feature = "onnx")]
-            if status.engine == "Parakeet (CPU)" {
+            if status.engine == "Parakeet (CPU)" && (desired.parakeet_device != "cuda" || !crate::models::is_parakeet_path(&desired.model_path())) {
                 let label = crate::engine::encoder_status(Path::new(&status.model));
                 data["engine"]["reason"] = json!(format!("{} {label}", status.reason));
             }

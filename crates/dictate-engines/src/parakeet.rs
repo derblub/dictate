@@ -114,7 +114,7 @@ fn model_files(dir: &Path, managed: bool) -> Result<[PathBuf; 4]> {
 struct Choice {
     verified: OnceLock<Option<Vec<VerifiedFile>>>,
     fallback: OnceLock<&'static str>,
-    active: Mutex<Option<std::sync::Weak<str>>>,
+    active: Mutex<Option<std::sync::Weak<Active>>>,
 }
 
 impl Choice {
@@ -165,22 +165,121 @@ pub fn initial_encoder(dir: &Path) -> bool {
 
 pub fn encoder_status(dir: &Path) -> String {
     let active = choice(dir).active.lock().unwrap().as_ref().and_then(std::sync::Weak::upgrade);
-    let label = active.as_deref().unwrap_or("pending");
+    let label = active.as_ref().map_or("pending", |a| a.label);
     format!("Encoder: {label}, {}.", Memory::system().description())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Device {
+    Cpu,
+    Cuda,
+    Fallback(&'static str),
+}
+
+const NEED_MODEL: &str = "Download the fp32 encoder on this page and restart dictate to use NVIDIA.";
+const NEED_RUNTIME: &str = "Install onnxruntime-cuda with its dependencies and restart dictate to enable NVIDIA.";
+const GPU_FAILED: &str = "NVIDIA inference failed, so close GPU applications and reload the model to retry.";
+
+fn select_device(requested: bool, built: bool, provider: bool, fp32: bool, free_mib: Option<u64>) -> Device {
+    if !requested {
+        Device::Cpu
+    } else if !built {
+        Device::Fallback("Install the CUDA build of dictate with ONNX support to use NVIDIA.")
+    } else if !provider {
+        Device::Fallback(NEED_RUNTIME)
+    } else if !fp32 {
+        Device::Fallback(NEED_MODEL)
+    } else {
+        match free_mib {
+            None => Device::Fallback("Check the NVIDIA driver and restart dictate to make the GPU available."),
+            Some(mib) if mib < u64::from(dictate_models::PARAKEET_CUDA_MIB) => {
+                Device::Fallback("Free at least 4 GiB of graphics memory and reload the model to use NVIDIA.")
+            }
+            Some(_) => Device::Cuda,
+        }
+    }
+}
+
+fn device(requested: bool, fp32: bool) -> Device {
+    #[cfg(feature = "cuda")]
+    let (provider, free) = {
+        use ort::ep::{ExecutionProvider, CUDA};
+        let available = requested && CUDA::is_available().unwrap_or(false);
+        let free = if available && fp32 { crate::whisper::cuda_free_vram_bytes().ok().map(|bytes| bytes >> 20) } else { None };
+        (available, free)
+    };
+    #[cfg(not(feature = "cuda"))]
+    let (provider, free) = (false, None);
+    select_device(requested, cfg!(feature = "cuda"), provider, fp32, free)
+}
+
+struct Active {
+    label: &'static str,
+    device: Device,
+}
+
+/// Read the live session, including any switch during warmup or decoding.
+pub fn using_cuda(dir: &Path) -> bool {
+    choice(dir).active.lock().unwrap().as_ref().and_then(std::sync::Weak::upgrade).is_some_and(|a| a.device == Device::Cuda)
+}
+
+pub fn update_device(status: &mut crate::EngineStatus) {
+    let dir = Path::new(&status.model);
+    let active = choice(dir).active.lock().unwrap().as_ref().and_then(std::sync::Weak::upgrade);
+    status.fallback = false;
+    status.cuda_unavailable = false;
+    match active.as_ref().map(|a| a.device) {
+        Some(Device::Cuda) => {
+            status.engine = "Parakeet (CUDA)".into();
+            status.reason = "NVIDIA runs the fp32 encoder.".into();
+        }
+        Some(Device::Fallback(reason)) => {
+            status.engine = "Parakeet (CPU)".into();
+            status.reason = reason.into();
+            status.fallback = true;
+            status.cuda_unavailable = true;
+        }
+        Some(Device::Cpu) => {
+            status.engine = "Parakeet (CPU)".into();
+            status.reason = encoder_status(dir);
+        }
+        None => {
+            status.engine = "Parakeet (idle)".into();
+            status.reason = "The device is checked when the model loads.".into();
+        }
+    }
 }
 
 struct Encoder<T> {
     session: Option<T>,
     base: PathBuf,
     choice: Arc<Choice>,
-    label: Arc<str>,
+    active: Arc<Active>,
     warming_fp32: bool,
     guard: Option<StartGuard>,
 }
 
 impl<T> Encoder<T> {
+    #[cfg(test)]
     fn load(base: &Path, choice: Arc<Choice>, prefer: bool, managed: bool, load: impl Fn(&Path) -> Result<T>) -> Result<Self> {
-        let mut enc = Self { session: None, base: base.to_owned(), choice, label: Arc::from("pending"), warming_fp32: false, guard: None };
+        Self::load_on(base, choice, prefer, managed, Device::Cpu, |path, _| load(path))
+    }
+
+    fn load_on(base: &Path, choice: Arc<Choice>, prefer: bool, managed: bool, mut device: Device, load: impl Fn(&Path, bool) -> Result<T>) -> Result<Self> {
+        let active = Arc::new(Active { label: "pending", device });
+        let mut enc = Self { session: None, base: base.to_owned(), choice, active, warming_fp32: false, guard: None };
+        let mut load = |path: &Path| {
+            if device == Device::Cuda && path.ends_with(FP32_ENCODER[0].name) {
+                if let Ok(session) = load(path, true) {
+                    return Ok(session);
+                }
+                device = Device::Fallback("CUDA could not start, so check onnxruntime-cuda and free graphics memory, then restart dictate.");
+                if path != base && !Memory::system().prefers_fp32() {
+                    anyhow::bail!("CPU needs int8");
+                }
+            }
+            load(path, false)
+        };
         if prefer && enc.choice.fallback.get().is_none() {
             if managed {
                 match StartGuard::begin(base.parent().context("missing model directory")?) {
@@ -199,7 +298,7 @@ impl<T> Encoder<T> {
                             StartBlock::MultipleLinks => "int8 (fp32 startup marker has multiple links)",
                             StartBlock::Malformed => "int8 (cannot repair invalid fp32 startup marker length)",
                         });
-                        enc.set(load(base)?, label);
+                        enc.set(load(base)?, label, device);
                         return Ok(enc);
                     }
                 }
@@ -207,7 +306,7 @@ impl<T> Encoder<T> {
             if let Ok(session) = load(&base.with_file_name(FP32_ENCODER[0].name)) {
                 enc.warming_fp32 = true;
                 let label = if enc.guard.as_ref().is_some_and(|guard| guard.repaired) { "fp32 (repaired invalid startup marker length)" } else { "fp32" };
-                enc.set(session, label);
+                enc.set(session, label, device);
                 return Ok(enc);
             }
             enc.fail();
@@ -221,14 +320,20 @@ impl<T> Encoder<T> {
         } else {
             "int8"
         };
-        enc.set(load(base)?, label);
+        enc.set(load(base)?, label, device);
         Ok(enc)
     }
 
-    fn set(&mut self, session: T, label: &'static str) {
+    fn set(&mut self, session: T, label: &'static str, mut device: Device) {
+        if device == Device::Cuda && !self.warming_fp32 && !self.base.ends_with(FP32_ENCODER[0].name) {
+            device = Device::Fallback("The fp32 startup check failed, so verify the encoder and restart dictate.");
+        }
+        if let Device::Fallback(reason) = device {
+            tracing::warn!("Parakeet (CPU): {reason}");
+        }
         self.session = Some(session);
-        self.label = Arc::from(label);
-        *self.choice.active.lock().unwrap() = Some(Arc::downgrade(&self.label));
+        self.active = Arc::new(Active { label, device });
+        *self.choice.active.lock().unwrap() = Some(Arc::downgrade(&self.active));
     }
 
     fn fail(&mut self) {
@@ -243,14 +348,19 @@ impl<T> Encoder<T> {
 
     fn run<R>(&mut self, load: impl FnOnce(&Path) -> Result<T>, mut run: impl FnMut(&mut T) -> Result<R>) -> Result<R> {
         let result = run(self.session.as_mut().context("encoder not loaded")?);
-        if result.is_ok() || !self.warming_fp32 {
+        if result.is_ok() || (!self.warming_fp32 && self.active.device != Device::Cuda) {
             return result;
         }
-        self.fail();
+        let (device, label) = if self.active.device == Device::Cuda {
+            self.finish_start();
+            (Device::Fallback(GPU_FAILED), if self.base.ends_with(FP32_ENCODER[0].name) { "fp32 (custom model)" } else { "int8" })
+        } else {
+            self.fail();
+            (self.active.device, "int8 (fp32 load failed)")
+        };
         // Release ORT buffers before constructing the replacement session.
         self.session = None;
-        self.label = Arc::from("pending");
-        self.set(load(&self.base)?, "int8 (fp32 load failed)");
+        self.set(load(&self.base)?, label, device);
         run(self.session.as_mut().unwrap())
     }
 }
@@ -464,8 +574,22 @@ fn environment() -> Result<ort::environment::Environment> {
     ENV.get_or_init(|| ort::init().with_name("dictate").build().map_err(|e| format!("initializing ONNX Runtime: {e}"))).clone().map_err(|e| anyhow!(e))
 }
 
-fn make_session(env: &ort::environment::Environment, threads: usize, f: &Path) -> Result<Session> {
-    let build = || -> ort::Result<Session> { Session::builder(env)?.with_intra_threads(threads)?.with_inter_threads(1)?.commit_from_file(f) };
+fn make_session(env: &ort::environment::Environment, threads: usize, f: &Path, cuda: bool) -> Result<Session> {
+    let build = || -> ort::Result<Session> {
+        let builder = Session::builder(env)?.with_intra_threads(threads)?.with_inter_threads(1)?;
+        #[cfg(feature = "cuda")]
+        let builder = if cuda {
+            // Speech changes shape on almost every pass. Avoid benchmarking kernels for each new length.
+            let provider = ort::ep::CUDA::default().with_conv_algorithm_search(ort::ep::cuda::ConvAlgorithmSearch::Heuristic);
+            builder.with_execution_providers([provider.build().error_on_failure()])?
+        } else {
+            builder
+        };
+        #[cfg(not(feature = "cuda"))]
+        debug_assert!(!cuda);
+        let mut builder = builder;
+        builder.commit_from_file(f)
+    };
     build().map_err(|e| {
         let msg = format!("loading {}: {e}", f.display());
         if is_ort_model_file_error(e.code()) {
@@ -502,14 +626,16 @@ impl ParakeetEngine {
         let vad = SileroVad::load(opts)?;
         let env = environment()?;
         let threads = opts.threads.max(1);
-        let session = |f: &Path| make_session(&env, threads, f);
+        let session = |f: &Path| make_session(&env, threads, f, false);
         let pre = session(&pre_f)?;
         let dec = session(&dec_f)?;
         let choice = choice(&dir);
         let prefer = enc_f.ends_with("encoder-model.int8.onnx")
-            && Memory::system().prefers_fp32()
+            && (Memory::system().prefers_fp32() || opts.parakeet_cuda)
             && if managed { initial_encoder(&dir) } else { choice.verified.get_or_init(|| custom_records(&dir)).is_some() };
-        let enc = Encoder::load(&enc_f, choice.clone(), prefer, managed, |path| {
+        let device = device(opts.parakeet_cuda, prefer || enc_f.ends_with(FP32_ENCODER[0].name));
+        let prefer = prefer && (Memory::system().prefers_fp32() || device == Device::Cuda);
+        let enc = Encoder::load_on(&enc_f, choice.clone(), prefer, managed, device, |path, cuda| {
             if path != enc_f {
                 let records = choice.verified.get().and_then(Option::as_ref).unwrap();
                 ensure!(
@@ -517,7 +643,7 @@ impl ParakeetEngine {
                     "fp32 files changed"
                 );
             }
-            session(path)
+            make_session(&env, threads, path, cuda)
         })?;
         Ok(ParakeetEngine { pre, enc, threads, dec, _env: env, vocab, vad })
     }
@@ -550,7 +676,7 @@ impl ParakeetEngine {
         let (frames, enc, enc_len) = self
             .enc
             .run(
-                |path| make_session(&self._env, self.threads, path),
+                |path| make_session(&self._env, self.threads, path, false),
                 |session| {
                     let eo = session.run(ort::inputs![
                         "audio_signal" => Tensor::from_array(([1usize, 128, t], feats.to_vec()))?,
@@ -607,6 +733,66 @@ impl Engine for ParakeetEngine {
 mod tests {
     use super::*;
     use crate::test_dir::TestDir;
+
+    #[test]
+    fn device_selection_never_opts_in_automatically() {
+        use Device::*;
+        assert_eq!(select_device(false, true, true, true, Some(8192)), Cpu);
+        assert!(matches!(select_device(true, false, false, true, None), Fallback(_)));
+        assert_eq!(select_device(true, true, false, true, None), Fallback(NEED_RUNTIME));
+        assert_eq!(select_device(true, true, true, false, None), Fallback(NEED_MODEL));
+        for free in [None, Some(0), Some(4095)] {
+            assert!(matches!(select_device(true, true, true, true, free), Fallback(_)));
+        }
+        assert_eq!(select_device(true, true, true, true, Some(4096)), Cuda);
+    }
+
+    #[test]
+    fn failed_cuda_registration_reuses_the_cpu_model() {
+        let dir = TestDir::new("cuda-provider");
+        let base = dir.join("encoder-model.onnx");
+        let calls = std::cell::RefCell::new(Vec::new());
+        let enc = Encoder::load_on(&base, choice(&dir), false, false, Device::Cuda, |path, cuda| {
+            assert_eq!(path, base);
+            calls.borrow_mut().push(cuda);
+            ensure!(!cuda, "missing provider library");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(*calls.borrow(), [true, false]);
+        assert!(matches!(enc.active.device, Device::Fallback(_)));
+        assert!(!using_cuda(&dir));
+    }
+
+    #[test]
+    fn cuda_decode_failure_after_warmup_retries_the_same_input_and_updates_status() {
+        let dir = TestDir::new("cuda-decode");
+        let base = dir.join("encoder-model.int8.onnx");
+        let mut enc = Encoder::load_on(&base, choice(&dir), true, false, Device::Cuda, |_, cuda| Ok(cuda)).unwrap();
+        enc.finish_start();
+        let mut status =
+            crate::EngineStatus { model: dir.display().to_string(), engine: String::new(), reason: String::new(), fallback: false, cuda_unavailable: false };
+        update_device(&mut status);
+        assert_eq!(status.engine, "Parakeet (CUDA)");
+        let mut calls = Vec::new();
+        enc.run(
+            |path| {
+                assert_eq!(path, base);
+                Ok(false)
+            },
+            |gpu| {
+                calls.push(*gpu);
+                ensure!(!*gpu, "GPU failed");
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(calls, [true, false]);
+        update_device(&mut status);
+        assert!(status.fallback && status.cuda_unavailable);
+        assert_eq!(status.engine, "Parakeet (CPU)");
+        assert_eq!(status.reason, GPU_FAILED);
+    }
 
     fn vocab() -> Vocab {
         let text = "<unk> 0\n<|nospeech|> 1\n\u{2581}Der 2\n\u{2581}D 3\naemon 4\n\u{2581}schickt 5\n, 6\n\u{2581}. 7\n\u{2581}a 8\n\u{2581} 9\n\u{2581}1 10\n<blk> 11\n";
@@ -834,7 +1020,7 @@ mod tests {
         let mut first = start(Arc::default());
         assert_eq!(first.session.as_ref().unwrap(), &dir.join("encoder-model.onnx"));
         assert_eq!(marker.metadata().unwrap().len(), 1);
-        assert!(first.label.contains("repaired"));
+        assert!(first.active.label.contains("repaired"));
         let contender = start(choice(&dir));
         assert_eq!(contender.session.as_ref().unwrap(), &base);
         assert!(encoder_status(&dir).contains("another process"));

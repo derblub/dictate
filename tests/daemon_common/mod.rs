@@ -183,9 +183,9 @@ impl Backend for MockBackend {
         if let Some(list) = self.0.gpu_models.lock().unwrap().as_ref() {
             list.contains(&cfg.model_path())
         } else if let Some(env) = self.0.cuda_fallback_env.lock().unwrap().as_ref() {
-            dictate::models::uses_gpu_for(&cfg.model_path(), env.cuda_build)
+            dictate::models::uses_gpu_for(&cfg.model_path(), env.cuda_build, cfg.parakeet_device == "cuda")
         } else {
-            dictate::models::uses_gpu(&cfg.model_path())
+            dictate::models::uses_gpu(&cfg.model_path(), cfg.parakeet_device == "cuda")
         }
     }
 

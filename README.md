@@ -65,7 +65,7 @@ Features marked *since the next release* are on the `main` branch but not in the
   there 30 to 200 ms after you release the key (measured with Whisper on an RTX 3060, see
   [Performance](#performance)).
 - **Two speech engines.** Whisper (whisper.cpp, `large-v3-turbo`, quantized) on an NVIDIA GPU, and NVIDIA Parakeet TDT
-  0.6B v3 on the CPU for machines without one. Silero VAD keeps the recognizer from inventing text in pauses; quiet
+  0.6B v3 on the CPU or optionally on NVIDIA. Silero VAD keeps the recognizer from inventing text in pauses; quiet
   microphones are boosted before detection. [Models and engines](#models-and-engines) covers the catalog, the choice of
   a model per profile and the automatic switch to Parakeet when CUDA is missing.
 - **Lands in the field.** Text goes through the field's input method where possible, otherwise it is pasted (your
@@ -118,7 +118,7 @@ a dictation tool, though, not a replacement for full voice control of the deskto
   ship any NVIDIA libraries)
 - **For Parakeet (package `dictate-cpu`):** no GPU, CUDA or NVIDIA driver, only about 1.7 GB of free RAM and a CPU that
   keeps up with live use (an Intel i7-7700K with four threads does, see [Models and engines](#models-and-engines))
-- ONNX Runtime (Arch package `onnxruntime`, provided by `onnxruntime-cpu`) for every build with Parakeet, which covers
+- ONNX Runtime (Arch package `onnxruntime`, provided by `onnxruntime-cpu` or `onnxruntime-cuda`) for every build with Parakeet, which covers
   both AUR packages
 - PipeWire (with its PulseAudio interface) or PulseAudio
 - GTK 4 and gtk4-layer-shell
@@ -144,7 +144,7 @@ Two mutually exclusive AUR packages build dictate from the same release tag (`di
 
 | Package | When to choose | Engine & dependencies | Default model | PKGBUILD |
 |---|---|---|---|---|
-| `dictate` | Systems with an NVIDIA GPU (Turing / RTX 20xx or newer) | whisper.cpp with CUDA + Parakeet ONNX (`cuda`, `nvidia-utils`, `onnxruntime-cpu`) | Whisper (`large-v3-turbo-q5_0`) | [`packaging/aur/`](packaging/aur/) |
+| `dictate` | Systems with an NVIDIA GPU (Turing / RTX 20xx or newer) | whisper.cpp with CUDA + Parakeet ONNX (`cuda`, `nvidia-utils`, `onnxruntime`) | Whisper (`large-v3-turbo-q5_0`) | [`packaging/aur/`](packaging/aur/) |
 | `dictate-cpu` | Systems without an NVIDIA GPU or CUDA driver | Parakeet ONNX + whisper.cpp CPU (`onnxruntime-cpu` only, no `cuda` / `nvidia-utils`) | Parakeet TDT v3 int8 + Silero VAD | [`packaging/aur/dictate-cpu/`](packaging/aur/dictate-cpu/) |
 
 ```bash
@@ -810,7 +810,15 @@ A build with `onnx` and without `cuda` defaults to the Parakeet int8 catalog fol
 Parakeet in the CUDA build, open **Model**, download `parakeet-tdt-0.6b-v3-int8`, select it under **Installed** with
 **Use** and apply the change.
 
-On Linux, dictate automatically selects the more accurate fp32 encoder with the int8 decoder and joiner when
+**Settings › Model › Parakeet device** controls where the encoder runs. **Automatic** (the default,
+`parakeet_device = "auto"`) and **Processor** (`"cpu"`) both use the CPU. **Graphics card (NVIDIA)**
+(`"cuda"`) requires a build with both `cuda` and `onnx`, the system package `onnxruntime-cuda` in place of
+`onnxruntime-cpu`, and at least 4 GiB of free graphics memory. Restart dictate after changing the runtime.
+The GPU uses the same fp32 files as the CPU. The preprocessor, decoder and Silero VAD stay on the CPU.
+If CUDA cannot start or fails during recognition, the processor takes over. **Active engine** shows the
+device in use and how to retry. Whisper's automatic fallback always uses Parakeet on the CPU.
+
+On Linux, the CPU path automatically selects the more accurate fp32 encoder with the int8 decoder and joiner when
 `MemTotal` in `/proc/meminfo` is **at least 16 GiB** and no detected cgroup memory limit is lower. At startup,
 dictate checks `memory.max` (v2) or `memory.limit_in_bytes` (v1) for the process and its parent groups under
 the standard mounts. If RAM is unknown or below the threshold, dictate uses int8.

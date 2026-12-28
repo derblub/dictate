@@ -19,6 +19,7 @@ BLOB = (b"dictate-test-model" * 1000) * 700  # ca. 12,6 MB
 BLOB_SHA = hashlib.sha256(BLOB).hexdigest()
 
 config = {
+    "parakeet_device": "auto",
     "model": "~/.local/share/dictate/models/ggml-large-v3-turbo-q5_0.bin",
     "vad_model": "~/.local/share/dictate/models/ggml-silero-v5.1.2.bin",
     "language": "de", "region": "auto", "source": "", "max_gain_db": 30, "threads": 4, "step_ms": 250, "commit_silence_ms": 700,
@@ -65,6 +66,11 @@ config = {
                  "ping_targets": [{"name": "gateway", "address": "192.0.2.1"}, {"name": "nas", "address": "nas.example.org"}],
                  "pseudonymize": True, "boot_hint": True},
 }
+parakeet = os.environ.get("MOCK_PARAKEET")
+if parakeet:
+    config["model"] = os.path.join(os.environ["XDG_DATA_HOME"], "dictate/models/parakeet-tdt-0.6b-v3-int8")
+    config["vad_model"] = os.path.join(os.environ["XDG_DATA_HOME"], "dictate/models/ggml-silero-v5.1.2.bin")
+    config["parakeet_device"] = "auto" if parakeet == "auto" else "cuda"
 ACTION_NAMES = ["explain", "translate", "rephrase", "refine_prompt", "analyze_error", "explain_code"]
 # MOCK_CLOUD=1: KI-Server in der Cloud (Anthropic), etwa für die Hinweise auf den Seiten AI und Actions
 if os.environ.get("MOCK_CLOUD"):
@@ -139,7 +145,17 @@ def handle_cmd(conn, req):
     global config
     cmd = req.get("cmd")
     if cmd == "get_config":
-        return {"ok": True, "config": config, "path": config_path, "schema": 2}
+        reply = {"ok": True, "config": config, "path": config_path, "schema": 2}
+        if parakeet:
+            requested = config["parakeet_device"] == "cuda"
+            fallback = requested and parakeet == "fallback"
+            reason = "Encoder: fp32."
+            if requested:
+                reason = ("Install onnxruntime-cuda with its dependencies and restart dictate to enable NVIDIA."
+                          if fallback else "NVIDIA runs the fp32 encoder.")
+            reply["engine"] = {"engine": "Parakeet (CUDA)" if requested and not fallback else "Parakeet (CPU)",
+                               "model": config["model"], "reason": reason, "fallback": fallback, "cuda_unavailable": fallback}
+        return reply
     if cmd == "set_config":
         log({"cmd": "set_config", "config": req["config"]})
         # as the daemon: the request replaces only the sections it names
@@ -149,7 +165,7 @@ def handle_cmd(conn, req):
         log({"cmd": "set_config_result", "ok": not bad, "field": bad[1] if bad else ""})
         if bad:
             return {"ok": False, "error": bad[0], "field": bad[1]}
-        reload = "model" if any(wanted[k] != config[k] for k in ("model", "language", "threads", "vad_model")) else "live"
+        reload = "model" if any(wanted[k] != config[k] for k in ("model", "language", "threads", "vad_model", "parakeet_device")) else "live"
         config = wanted
         for s in list(subs):
             send(s, {"event": "overlay", "overlay": config["overlay"]})

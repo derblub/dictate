@@ -708,6 +708,7 @@ pub const MAX_GAIN_DB_LIMIT: u32 = limits::MAX_GAIN_DB.1;
 pub struct Config {
     pub model: String,
     pub vad_model: String,
+    pub parakeet_device: String,
     pub language: String,
     /// Region of the German voice commands and spelling (decision D5): `DE`, `AT`, `CH`, or `auto` (the default) for
     /// the region of the system locale (`de_AT`, `de_CH`; without a German locale the time zone: `Europe/Vienna` is AT, `Europe/Zurich` and `Europe/Vaduz` CH; otherwise DE). `CH` writes `ss` for `ß`, Swiss quotes and
@@ -766,6 +767,7 @@ impl Default for Config {
             region: REGION_AUTO.into(),
             source: String::new(),
             max_gain_db: DEFAULT_MAX_GAIN_DB,
+            parakeet_device: "auto".into(),
             threads: 4,
             step_ms: 250,
             commit_silence_ms: 700,
@@ -834,7 +836,12 @@ fn normalize_region(v: &mut Value) {
 }
 
 pub fn reload_kind(old: &Config, new: &Config) -> ReloadKind {
-    if old.model != new.model || old.vad_model != new.vad_model || old.language != new.language || old.threads != new.threads {
+    if old.parakeet_device != new.parakeet_device
+        || old.model != new.model
+        || old.vad_model != new.vad_model
+        || old.language != new.language
+        || old.threads != new.threads
+    {
         ReloadKind::Model
     } else {
         ReloadKind::Live
@@ -992,6 +999,7 @@ impl Config {
         if !lang_ok(&self.language) {
             return err("language", "must be \"auto\" or a language code like \"de\"");
         }
+        one_of("parakeet_device", &self.parakeet_device, &["auto", "cpu", "cuda"])?;
         one_of("region", &self.region, &REGIONS)?;
         range("threads", self.threads, limits::THREADS)?;
         range("max_gain_db", self.max_gain_db, limits::MAX_GAIN_DB)?;
@@ -2154,6 +2162,7 @@ email = "e"
         assert_eq!(field_of("[overlay]\nopacity = 1.5"), "overlay.opacity");
         assert_eq!(field_of("[overlay]\nposition = \"left\""), "overlay.position");
         assert_eq!(field_of("[overlay]\nmax_width = 10"), "overlay.max_width");
+        assert_eq!(field_of("parakeet_device = \"gpu\""), "parakeet_device");
         assert_eq!(field_of("threads = 0"), "threads");
         assert_eq!(field_of("language = \"Deutsch\""), "language");
         assert_eq!(field_of("support_url = \"javascript:1\""), "support_url");
@@ -2642,7 +2651,8 @@ format_numbers = \"yes\"
         b.source = "x".into();
         b.step_ms = 100;
         assert_eq!(reload_kind(&a, &b), ReloadKind::Live);
-        let changes: [fn(&mut Config); 4] = [|c| c.model = "x".into(), |c| c.vad_model = "x".into(), |c| c.language = "en".into(), |c| c.threads = 2];
+        let changes: [fn(&mut Config); 5] =
+            [|c| c.parakeet_device = "cuda".into(), |c| c.model = "x".into(), |c| c.vad_model = "x".into(), |c| c.language = "en".into(), |c| c.threads = 2];
         for f in changes {
             let mut m = a.clone();
             f(&mut m);

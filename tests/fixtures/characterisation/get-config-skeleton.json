@@ -98,6 +98,7 @@
       "timeout_ms": "number",
       "web_search_url": "string"
     },
+    "parakeet_device": "string",
     "profiles": [],
     "region": "string",
     "source": "string",
